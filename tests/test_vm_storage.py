@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -129,6 +130,10 @@ if os.environ.get("FAKE_AT"):
                 replace_in_place(k[1], k[2])
             elif k[0] == "repoint":
                 repoint_third(k[1], empty=True)
+            elif k[0] == "repoint-unplug":                # LOC names a third folder, and its old drive goes away
+                old = os.path.dirname(path(k[1]))
+                repoint_third(k[1], empty=True)
+                os.rename(old, old + "-unplugged")
 for x in fails:
     # replace-when-set-victim:LOC:VICTIM: once the watched settings file names a location, VICTIM's folder replaced
     if x.startswith("replace-when-set-victim:") and "VM_STORAGE=" in open(os.environ["FAKE_WATCH"]).read():
@@ -344,9 +349,14 @@ class Lab(Box):
         return open(os.path.join(self.co, rel)).read()
 
     def run_alone(self, *args, env=None, timeout=300):
-        """b.run, in a session of its own: a signal the stand-in runner sends its group's leader reaches only it."""
+        """b.run, in a session of its own: a signal the stand-in runner sends its group's leader reaches only it. INT,
+        TERM and HUP start at their defaults there, whatever this test inherited (a job started in the background
+        has INT ignored, and bash can't trap a signal ignored when it started)."""
+        def defaults():
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, signal.SIG_DFL)
         return subprocess.run([self.mc, *args], env=env or self.env(), capture_output=True, text=True,
-                              timeout=timeout, stdin=subprocess.DEVNULL, start_new_session=True)
+                              timeout=timeout, stdin=subprocess.DEVNULL, start_new_session=True, preexec_fn=defaults)
 
 
 def named(calls, verb, name):
@@ -1580,6 +1590,17 @@ def guard_checks(td):
         check("an unpinned copy: named where the runner keeps it (the location repointed meanwhile) too",
               r.returncode != 0 and f"(the runner keeps it at {third})" in r.stderr and untouched(at), r.stderr[-400:])
         shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
+        # 2c. ...and with the drive it was meant for gone too (repointed, then unplugged): still named as unpinned, where
+        # the runner keeps it; the copy made before it, pinned, named as maybe left on the drive that went away.
+        r, calls, at = run(FAKE_AT=f"1|{clone2}|repoint-unplug:ext")
+        os.rename(os.path.join(b.root, "drive-unplugged"), os.path.join(b.root, "drive"))
+        third = os.path.realpath(os.path.join(b.root, "third-drive", "vms", "demo-baseline"))
+        tail = r.stderr[r.stderr.find("look at each before deleting it by hand: "):] if "look at each" in r.stderr else ""
+        check("an unpinned copy with the destination's drive gone: named as unpinned, where the runner keeps it; the "
+              "pinned one as maybe left", r.returncode != 0 and "demo-baseline: may be left at" in tail
+              and f"(the runner keeps it at {third})" in tail and "demo: may be left at" in r.stderr
+              and "demo: may be left at" not in tail and untouched(at), r.stderr[-500:])
+        shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
         # 3. A clone that fails pins nothing: the drive put in place holds an unrelated demo-baseline, the clone fails on
         # it, and it's never deleted.
         r, calls, at = run(FAKE_AT=f"1|{clone2}|loc-plant:ext:demo-baseline")
@@ -1675,6 +1696,22 @@ def settings_choice_cases(td, co):
                                 env["MCOMP_CONFIG"] = cfg
                             label = ", ".join(x for x in (f"MCOMP_VM={vm}" if vm else "", cl, dv[0], ll, wl, ml) if x)
                             out.append((label, files, env, local if ll == "local.env unreadable" else None))
+    # config/vms/ there but impossible to enter (no execute permission), for every choice, config/local.env absent or
+    # naming mainvm, work.env and metacomputer.env there.
+    for vm in ("", "metacomputer", "work"):
+        for cl, cfg in cfgs.items():
+            for ll in ("no local.env", "local.env names mainvm"):
+                files = {local: locals_[ll], work: works["work.env"], meta: metas["metacomputer.env"],
+                         os.path.join(co, "config", "default-vm"): None, clean: "IMPORT_MIN_FREE_GB=10\n",
+                         alias: ("link", work) if cfg == alias else None, sub: None,
+                         os.path.join(vms, "-bad.env"): None, os.path.join(vms, ".env"): None}
+                env = {}
+                if vm:
+                    env["MCOMP_VM"] = vm
+                if cfg:
+                    env["MCOMP_CONFIG"] = cfg
+                label = ", ".join(x for x in (f"MCOMP_VM={vm}" if vm else "", cl, ll, "config/vms/ locked") if x)
+                out.append((label, files, env, vms))
     return out
 
 
@@ -1693,7 +1730,7 @@ def settings_choice_checks(td):
         finally:
             sys.path[:] = saved_path
         cases = settings_choice_cases(td, b.co)
-        differ = []
+        differ, locked, got_py = [], [], ""
         for label, files, extra, unreadable in cases:
             for f, text in files.items():
                 if os.path.lexists(f):
@@ -1706,7 +1743,7 @@ def settings_choice_checks(td):
                     os.makedirs(os.path.dirname(f), exist_ok=True)
                     write(f, text)
             if unreadable:
-                os.chmod(unreadable, 0o000)
+                os.chmod(unreadable, 0o600 if os.path.isdir(unreadable) else 0o000)
             env = {k: v for k, v in b.env().items() if k not in ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")}
             env.update(extra)
             r = subprocess.run(["/bin/bash", "-c", CHOOSE, "choose", b.co], env=env, capture_output=True, text=True,
@@ -1720,7 +1757,9 @@ def settings_choice_checks(td):
             except (OSError, lc.Unclear, lc.Refused) as e:
                 py, got_py = "REFUSED", str(e)
             if unreadable:
-                os.chmod(unreadable, 0o600)
+                os.chmod(unreadable, 0o755 if os.path.isdir(unreadable) else 0o600)
+            if unreadable == os.path.join(b.co, "config", "vms") and (bash == "REFUSED" or py == "REFUSED"):
+                locked.append((label, got, got_py if py == "REFUSED" else ""))
             if bash != py:
                 differ.append(f"{label}: lib.sh {got[:160]!r}, strict_choice {py!r}")
         print(f"  {len(cases)} cases, {len(differ)} disagreeing")
@@ -1728,6 +1767,54 @@ def settings_choice_checks(td):
             print("    " + d.replace(b.co, "CO").replace(td, "TD"))
         check(f"strict_choice chooses what mc_load_settings chooses, refusals included, in every one of {len(cases)} cases",
               not differ and len(cases) > 200, f"{len(differ)} disagree")
+        # config/vms/ that can't be entered: both refuse in words of their own (never every file taken for one in a
+        # folder under it, as an empty prefix would make it).
+        said = "config/vms/ is there but can't be read"
+        bad = [x for x in locked if "in a folder under config/vms/" in x[1] + x[2]]
+        both = [x for x in locked if said in x[1] and said in x[2]]
+        check(f"config/vms/ that can't be entered: never every file taken for one in a folder under it, and where a file "
+              f"was chosen both refuse saying config/vms/ can't be read ({len(both)} of {len(locked)} refusals)",
+              locked and not bad and len(both) >= 3, [(l, g[:120], p[:120]) for l, g, p in bad[:3]] or len(both))
+        # mc_realpath (scripts/lib.sh) and its mirror (lib/labconfig.py _mc_realpath): the same answer for odd paths.
+        rp = os.path.join(td, "rp")
+        os.makedirs(os.path.join(rp, "real", "sub"), exist_ok=True)
+        if not os.path.islink(os.path.join(rp, "link")):
+            os.symlink("real", os.path.join(rp, "link"))
+        odd = ("real/x.env", "link/x.env", "link/sub/../x.env", "real/sub/", "link/", "real/sub/..", "x.env",
+               "./x.env", "nope/x.env", "link/sub//x.env", "real//")
+        sh = ('MC_LIB_DEFS_ONLY=1 . "$1/scripts/lib.sh" >/dev/null 2>&1; shift; '
+              'for p in "$@"; do mc_realpath "$p" || printf FAIL; printf "\\n"; done')
+        r = subprocess.run(["/bin/bash", "-c", sh, "rp", b.co, *odd], cwd=rp, env=b.env(), capture_output=True, text=True)
+        here = os.getcwd()
+        os.chdir(rp)
+        try:
+            mine = [lc._mc_realpath(p) or "FAIL" for p in odd]
+        finally:
+            os.chdir(here)
+        check("mc_realpath and lib/labconfig.py's mirror of it agree (links, .., a trailing slash, a missing folder)",
+              r.stdout.splitlines() == mine, list(zip(odd, r.stdout.splitlines(), mine)))
+        # computers() (what the handoff gates read) refuses as scripts/lib.sh does: a file in a folder under
+        # config/vms/, and a link to config/vms/work.env as MCOMP_CONFIG beside MCOMP_VM=work.
+        for f in (os.path.join(b.co, "config", "local.env"),):
+            if os.path.exists(f):
+                os.remove(f)
+        write(os.path.join(b.co, "config", "vms", "work.env"), "SSH_PORT=2411\nVNC_PORT=6111\n")
+        write(os.path.join(b.co, "config", "vms", "archive", "work.env"), "SSH_PORT=2414\nVNC_PORT=6114\n")
+        alias = os.path.join(td, "alias.env")
+        if os.path.lexists(alias):
+            os.remove(alias)
+        os.symlink(os.path.join(b.co, "config", "vms", "work.env"), alias)
+        for what, env_, want in (("a file in a folder under config/vms/",
+                                  {"MCOMP_CONFIG": os.path.join(b.co, "config", "vms", "archive", "work.env")},
+                                  "in a folder under config/vms/"),
+                                 ("a link to config/vms/work.env beside MCOMP_VM=work",
+                                  {"MCOMP_CONFIG": alias, "MCOMP_VM": "work"}, "choose different settings")):
+            try:
+                lc.computers(root=b.co, home=b.home, env=env_)
+                e = None
+            except lc.Unclear as x:
+                e = str(x)
+            check(f"computers(): MCOMP_CONFIG {what}: refused, as scripts/lib.sh refuses it", e is not None and want in e, e)
     finally:
         b.close()
 

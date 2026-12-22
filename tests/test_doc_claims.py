@@ -5627,6 +5627,7 @@ def vm_move_guard_sound():
                                                           pin.index('[ "$id" = "$MV_DESTID" ]'),
                                                           pin.index('vm_dir_is "$d" "$1"'), pin.index("MV_CIDS+=")])
             and u.index('if [ -z "$(vm_move_pinned "$n")" ]; then') < u.index('vm_move_delete "$n"')
+            and u.index('if [ -z "$(vm_move_pinned "$n")" ]; then') < u.index('if [ ! -d "$dest" ]; then kept+=')
             and "unpinned+=" in u and 'p="$(MC_LOC="$loc" vm_dir "$n" 2>/dev/null)" || p=""' in u)
 
 

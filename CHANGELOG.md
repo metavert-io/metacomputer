@@ -23,9 +23,7 @@ All notable changes to metacomputer are recorded here. The format follows
   it back, and only then deletes the originals through the checked delete, each only when its folder and its copy's
   are physically apart (device and inode, links followed); a failure, Ctrl-C, TERM or HUP before that deletes its
   copies (only those it made and pinned; naming, with its path, any it couldn't delete or can't tell is gone, and what
-  a copy that failed left). A settings file in a folder under `config/vms/` is refused (it's neither a VM's own nor a
-  file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no `config/local.env` and leaves the originals and the
-  settings as they were. A move whose process was killed is found by the next one, its copies checked against their
+  a copy that failed left) and leaves the originals and the settings as they were. A move whose process was killed is found by the next one, its copies checked against their
   originals (MAC address, machine identifier, disk size), and finished (`--finish`) or undone (`--undo`) only when
   asked. It's refused while any copy of the VM runs (asked where the runner has each, and in the destination) or its
   state can't be told, a session holds it or a handoff is open, for a VM kept for a controlling Mac, and while the
@@ -37,9 +35,11 @@ All notable changes to metacomputer are recorded here. The format follows
   `VM_STORAGE`'s location when it's set. Folder volumes and reference disks are refused at, inside or around every
   storage location the runner lists (failing closed when the list can't be read, or a location in it isn't absolute,
   has `..` or can't be read). Every delete a move makes goes through one check that finds both folders again from
-  the runner's settings just before it. The parsing of the runner's
-  `config get` is one function now (`mc_lume_locations`), used by the identity rule, `vm_dir` and the new check.
-  Tests: `tests/test_vm_storage.py`.
+  the runner's settings just before it. A settings file in a folder under `config/vms/` is refused (it's neither a
+  VM's own nor a file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no
+  `config/local.env`; with `config/vms/` there but impossible to enter, any settings file is refused, saying so. The
+  parsing of the runner's `config get` is one function now (`mc_lume_locations`), used by the identity rule, `vm_dir`
+  and the new check. Tests: `tests/test_vm_storage.py`.
 - **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
   `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
   `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps

@@ -1772,17 +1772,19 @@ vm_move_undo() {
   local item n from rc p gone=() kept=() same=() unpinned=() TAB=$'\t'
   for item in ${MV_MADE[@]+"${MV_MADE[@]}"}; do
     n="${item%%"$TAB"*}"; from="${item#*"$TAB"}"
-    if [ ! -d "$dest" ]; then kept+=("$n: may be left at $dest/$n (the drive wasn't reachable)"); continue; fi
-    # Never pinned (its clone failed, or what it made couldn't be verified in LOC): never deleted, only named when
-    # something of it may be there.
+    # Never pinned (its clone failed, or what it made couldn't be verified in LOC): never deleted, only named, as
+    # unpinned, where the move made its copies and where the runner says it is (when that can be read: a location
+    # repointed meanwhile is elsewhere), whether or not DEST can be reached now.
     if [ -z "$(vm_move_pinned "$n")" ]; then
-      if { [ -e "$dest/$n" ] || [ -L "$dest/$n" ]; } || [ "$(MC_LOC="$loc" vm_lookup "$n" 2>/dev/null)" != absent ]; then
-        # Where the runner says it is, too, when that can be read (a location repointed meanwhile is elsewhere).
-        p="$(MC_LOC="$loc" vm_dir "$n" 2>/dev/null)" || p=""
+      p="$(MC_LOC="$loc" vm_dir "$n" 2>/dev/null)" || p=""
+      if [ ! -d "$dest" ]; then
+        unpinned+=("$n: may be left at $dest/$n (the drive wasn't reachable)$([ -z "$p" ] || [ "$p" = "$dest/$n" ] || printf ' (the runner keeps it at %s)' "$p")")
+      elif { [ -e "$dest/$n" ] || [ -L "$dest/$n" ]; } || [ -n "$p" ] || [ "$(MC_LOC="$loc" vm_lookup "$n" 2>/dev/null)" != absent ]; then
         unpinned+=("$n at $dest/$n$([ -z "$p" ] || [ "$p" = "$dest/$n" ] || printf ' (the runner keeps it at %s)' "$p")")
       fi
       continue
     fi
+    if [ ! -d "$dest" ]; then kept+=("$n: may be left at $dest/$n (the drive wasn't reachable)"); continue; fi
     rc=0; vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" "$(vm_move_recorded "$n")" --partial || rc=$?
     case "$rc" in
       0) gone+=("$n") ;;

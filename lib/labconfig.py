@@ -517,18 +517,28 @@ def _selected_file(env, main, vms):
         mine = os.path.join(vms, name + ".env") if _NAME.fullmatch(name) else ""
         if mine and not os.path.isfile(mine):
             mine = main["file"] if os.path.isfile(main["file"]) and main["name"] == name else ""
-        if not mine or os.path.realpath(mine) != os.path.realpath(cfg):
+        if not mine or _mc_realpath(mine) is None or _mc_realpath(mine) != _mc_realpath(cfg):
             raise Unclear(f"MCOMP_CONFIG ({cfg}) and MCOMP_VM ({name}) choose different settings")
     return cfg
 
 
 def _mc_realpath(path):
-    """scripts/lib.sh's mc_realpath: the path absolute, its folder's links resolved, the file itself as named (a link
-    there isn't followed); None when its folder isn't there (mc_realpath then gives nothing)."""
-    d = os.path.dirname(os.path.abspath(path))
-    if not os.path.isdir(d):
+    """scripts/lib.sh's mc_realpath, step for step: `dirname` and `basename` (trailing slashes ignored, as the tools
+    ignore them), then bash's `cd` into the folder (logical: `..` takes off the component before it, against the
+    current folder) and `pwd -P` (every link resolved), and the name put back as given (a link there isn't followed;
+    a last component of .. stays ..). None when the folder can't be entered (mc_realpath then gives nothing)."""
+    p = path.rstrip("/") or "/"
+    if p == "/":
+        d, b = "/", "/"
+    elif "/" in p:
+        d, b = p.rsplit("/", 1)
+        d = d.rstrip("/") or "/"
+    else:
+        d, b = ".", p
+    logical = os.path.normpath(os.path.join(os.getcwd(), d))
+    if not os.path.isdir(logical) or not os.access(logical, os.X_OK):
         return None
-    return os.path.join(os.path.realpath(d), os.path.basename(path))
+    return os.path.realpath(logical) + "/" + b          # printf '%s/%s' "$d" "$b", as it is ("//x" for "/x" too)
 
 
 def _under_vms_folder(path):
@@ -609,6 +619,9 @@ def strict_choice(env=None, home=None):
         path = MAIN_CONFIG if os.path.isfile(MAIN_CONFIG) else None
     if path is not None and not os.access(path, os.R_OK):
         raise Unclear(f"can't read the settings file {_label(path)} (scripts/lib.sh refuses it)")
+    if path is not None and os.path.isdir(VMS_DIR) and not os.access(VMS_DIR, os.X_OK):
+        raise Unclear(f"config/vms/ is there but can't be read (it can't be entered), so whether {_label(path)} is a "
+                      "VM's own settings file can't be told (scripts/lib.sh refuses it)")
     if path is not None and os.path.isdir(VMS_DIR) and _under_vms_folder(path):
         raise Unclear(f"{_label(path)} is in a folder under config/vms/, which holds VMs' own settings files only")
     vm = _vms_stem(path) if path is not None else None
@@ -701,6 +714,10 @@ def computers(root=None, home=None, env=None):
     if cfg:
         real = os.path.realpath(cfg)
         vms_real = os.path.realpath(vms)
+        named = _mc_realpath(cfg)
+        if named and os.path.isdir(vms) and os.path.dirname(named).startswith(vms_real + os.sep):
+            raise Unclear(f"MCOMP_CONFIG ({cfg}) is in a folder under config/vms/, which holds VMs' own settings files "
+                          "only (scripts/lib.sh refuses it)")
         if real == os.path.realpath(main_file):
             return out
         if os.path.dirname(real) == vms_real and real.endswith(".env"):
