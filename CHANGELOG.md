@@ -151,6 +151,64 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A form whose human check is built into the page can be filled after you hand the computer back** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/botcheck.py`, `lib/owners.py`; SECURITY.md "Human checks on screen"). A sign-up
+  or contact form's "I'm not a robot" box stays on the page whether it's ticked or not, so every read marked the window
+  again and its form stayed locked, even after `metacomputer handoff --why captcha` and your Hand back. Now, when you end
+  such a handoff with Hand back, `handoff done` at your terminal or Enter where it waits (the handoff's record, which
+  only those routes of yours end as done; a cancel, the time limit or the agent's own cancel clear nothing), each window
+  marked then, whose mark started at most 30 minutes before the handoff opened (at its last read, or at an earlier
+  hand-back that kept it), counts as cleared by you, if a whole read of it (no
+  `query`, no `since`) showed the check: a later read that shows the same check, with the same title and site and only
+  the texts that whole read's marks matched (at most 8, kept in memory), gets a note saying you handled it at that time
+  and to hand the computer back for the check and the submit, instead of a mark. A narrow read never replaces what a
+  whole one showed; a window no whole read showed the check in stays marked after the hand-back, and until a whole read
+  shows the check each note says so and to read the window whole before handing it over again.
+  Only what could reach the check stays refused there: its widget's rows by element token, from the whole read that
+  handed the token out (the rows under the check's own frame inside the page, or under its container when the page
+  draws it, and the rows above it up to the page; a frame row named for the check is the widget with its rows, never
+  the form around it), a token from a read the hub didn't see whole or a row it couldn't
+  place, pixel input aimed at the window (a click with no point and `parallel_mouse_drag`'s drags too), a page tool's
+  input there, `run_script`, and what the hub can't place. Scrolling, keys to the focused element, a page's scroll,
+  navigating it and answering its dialog aren't refused (a stated limit). The rows are read in the role names the
+  driver writes on each guest (`check box`, `heading 2`, `AXCheckBox`); a line it can't read makes only its own rows,
+  and those under it, unknown. The clearance stays through the hub's own reconnect after the handoff's input reset
+  (the widget's rows come from the next whole read). A change of title, site, kind or wording, the window going, a new
+  driver runtime, 30 minutes or a change of `BOT_CHECK` ends it, and the next read that shows a check marks the window
+  again. The skill and the hub's instructions say how to work such a form: read the window whole and hand over first
+  ("look it over and hand back"), fill it through element tokens from a whole read, then hand over again for the check
+  and the submit. `BOT_CHECK=note` and `off` are unchanged. Tests: `tests/test_hub.py` ("a human check the person
+  handled" and its routes, through the real input reset and reconnect), `tests/test_botcheck.py` (what the marks
+  matched, the widget's rows on Linux and macOS role names and on lines it can't read; a fixture with a real widget's
+  rows on an invented form), `tests/test_hubguards.py`, `tests/test_doc_claims.py`; the parity corpus's hub
+  instructions recorded again.
+- **While a window is marked for a human check, the calls that could still reach it are refused too** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/hubguards/targets.py`, `lib/mcp_hub.py`; SECURITY.md "Human checks on
+  screen"). An element token from that window's read is refused whatever `window_id` the call names, directly or in a
+  `run_steps` step; each of `parallel_mouse_drag`'s drags is read for its window; a page tool (`browser_click`,
+  `browser_type`, `browser_navigate` and the others) is matched to the window an exact bind of `get_browser_state`
+  bound its target to (a snapshot call never moves a target to another window), and one whose target the hub didn't
+  see bound is refused while any window is marked; `run_script`, whose calls the hub doesn't read, is refused while any
+  window is marked, and so are pixel input aimed at the desktop (a click with or without a point, a drag, typing at
+  x,y, a batch step), which lands on whatever window is there, and an element token whose read the hub can't place
+  (out of its memory, or a read that named no window). A mark that ends (30 minutes on, its window gone) takes what its
+  reads showed of the check with it; while a `--why captcha` handoff that opened within 30 minutes of a mark is open,
+  the mark's age counts only until the handoff opened, a mark the hand-back couldn't clear counts its 30 minutes from
+  the hand-back (a read without the check after the handoff still lifts it), and a handoff record that can't be read
+  holds every mark. A `--why captcha` handoff you hand back counts as a handoff since every mark older than its
+  opening, so a read without the check then lifts those even when no call met the handoff while it was open. The mark
+  also stays through the hub's own reconnect after an input reset, where
+  it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
+  routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place", "a
+  human check's mark: its 30 minutes and the handoff"),
+  `tests/test_hubguards.py`.
+- **Empty rows a long form has off-screen aren't reported as hidden text** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). The driver gives a row with no name or value of its own (an empty section or list item) its own
+  off-screen note as its label, so on a long form each such row was reported as hidden text quoting that note. That
+  note, word for word with at most 8 characters of whitespace around it, isn't page text any more; text a page puts
+  after "off-screen:" still is, and so is a label or value that only starts like the note, carries an invisible
+  character or runs on past padding of any length. Tests: `tests/test_hidden_text.py` ("the driver's off-screen note
+  on rows without text of their own", the padded and invisible-character copies).
 - **The live view takes your clicks and keys again when its server has fallen behind** (`lib/live_view_reset.py`,
   `guests/ubuntu/live_view_reset.py`, session-init; SECURITY.md "Handing the computer to you", docs/guide.md "When
   Claude needs you"). x11vnc read a viewer's input more slowly than a viewer sends it, so a Screen Sharing window left

@@ -168,6 +168,7 @@ def order_checks():
     hub = Stand(coord_on=True, bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, foreground_only=False, replay_mode="off",
                 pacing_on=False, bounded_mode=False, act_seq=0, coord_guard=lambda *a: ("coordinate's", {"code": "c"}),
                 bot_target=lambda *a: (7, "recaptcha"), chrome_guard=lambda *a: ("chrome's", None),
+                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}),
                 trace_call=lambda *a: None)
     out = hubguards.run(registry.ACTING, hub, call_of("click", {"x": 1, "y": 1}))
     check("ACTING: the coordinate guard's refusal comes before the bot check's and the Chrome guard's",
@@ -285,6 +286,20 @@ def targets_checks():
     for i in range(targets.MAX_SNAPSHOTS + 5):
         h.learn_apps({"snapshot_id": f"s{i:08x}", "pid": 1, "window_id": 1})
     check("what it learns is capped, oldest out first", len(h.snapshots) == targets.MAX_SNAPSHOTS)
+    h._named, seq0, sent = None, h.call_seq, []
+    real_ask = h.ask_up
+
+    def ask(method, params, timeout=25, force=False):
+        sent.append(time.time())
+        h.call_seq += 1                                       # another call starts while this request is in flight
+        return real_ask(method, params, timeout, force)
+    h.ask_up = ask
+    rec = h.named_record()
+    h.ask_up = real_ask
+    check("named_record: one record (seq, windows, complete, asked_at), its call and time taken before the request is "
+          "sent, stored as one", rec.seq == seq0 and sent and rec.asked_at <= sent[0] and h._named is rec
+          and rec.complete and [w["window_id"] for w in rec.windows] == [1, 2], (rec, sent))
+    h._named = None
     check("resolve_named follows the driver's rules (a case-folded part of the app name, best first)",
           [w["window_id"] for w in h.resolve_named({"app": "CHROME"})] == [2]
           and [w["window_id"] for w in h.resolve_named({"window": "o"})] == [2, 1])
@@ -295,6 +310,23 @@ def targets_checks():
           h.app_verdict({"app": "o"}, None, rx, strict=True)[0] is True)
     check("…not strict (pacing): only when every window it could be is", h.app_verdict({"app": "o"}, None, rx,
                                                                                       strict=False)[0] is False)
+    # Two clients: another call replaces the window list between app_verdict's check of its record and the name's
+    # resolution. The verdict comes from the one record it checked (a browser window it showed counts), never a
+    # second read of the list.
+    h2 = TargetsHub([win(1, 10, "Mousepad", "notes", 1), win(2, 20, "Google-chrome", "Inbox", 2)])
+    real_rec, lists = h2.named_record, []
+
+    def other_client():
+        rec = real_rec()
+        lists.append(rec)
+        h2.call_seq += 1                                      # another client's call, while this one decides
+        h2.windows = [win(1, 10, "Mousepad", "notes", 1)]     # its list: the browser window has gone
+        return rec
+    h2.named_record = other_client
+    verdict = h2.app_verdict({"app": "o"}, None, rx, strict=True)
+    check("app_verdict resolves a name against the one window list record it checked: another client's list replacing "
+          "it meanwhile is never read", verdict[0] is True and len(lists) == 1
+          and len([a for a in h2.asked if a[0] == "tools/call"]) == 1, (verdict, len(lists), h2.asked))
     check("a token whose read the hub never saw can't be told (None, \"token\")",
           h.app_verdict({"element_token": "s0000ffff:3"}, None, rx) == (None, "token"))
     sw = h.step_windows({"pid": 10, "window_id": 1, "steps": [{"tool": "click", "args": {"x": 1, "y": 1}},
@@ -307,6 +339,31 @@ def targets_checks():
         {"pid": 33, "app_name": "Thunar", "window_id": 5}]}}, None)
     targets.learn(h, r)
     check("its step (RESULT) learns from a window list", h.app_of.get(33) == "Thunar")
+    # A page tool's target is learned only from get_browser_state's bind mode (the bot check places page tools by it).
+    h.browser_targets = collections.OrderedDict()
+
+    def bound(args, sc, err=False):
+        h.learn_target(args, {"isError": err, "structuredContent": sc})
+    good = {"target_id": "t-1", "binding_quality": "exact"}
+    bound({"pid": 10, "window_id": 1}, dict(good, mode="snapshot"))
+    bound({"pid": 10, "window_id": 1, "target_id": "t-1", "tab_id": "tab-1"}, good)
+    bound({"pid": 10, "window_id": 1, "tab_id": "tab-1"}, good)
+    bound({"pid": 10, "window_id": 1}, dict(good, binding_quality="heuristic"))
+    bound({"pid": 10, "window_id": 1}, {"target_id": "t-1"})
+    bound({"pid": 10, "window_id": 1}, dict(good, window_id=2))
+    bound({"pid": 10, "window_id": 1}, dict(good, window_id=True))
+    bound({"pid": 10, "window_id": True}, good)
+    bound({"pid": 10, "window_id": 1}, good, err=True)
+    check("learn_target: a snapshot (by its mode, or a call naming a target or tab), a bind that isn't exact, an answer "
+          "naming another window, a window id that isn't one and an error teach nothing", not h.browser_targets,
+          dict(h.browser_targets))
+    bound({"pid": 10, "window_id": 1}, dict(good, window_id=1))
+    bound({"pid": 20, "window_id": 2}, dict(good, target_id="t-2"))
+    check("…an exact bind teaches its target's window", dict(h.browser_targets) == {"t-1": 1, "t-2": 2}
+          and h.page_window({"target_id": "t-1"}) == 1, dict(h.browser_targets))
+    bound({"pid": 20, "window_id": 2}, good)
+    check("…and a target bound to two windows can't be placed", h.page_window({"target_id": "t-1"}) is None
+          and "t-1" in h.browser_targets, dict(h.browser_targets))
 
 
 def controller_checks():
@@ -1002,7 +1059,8 @@ def key_guard_checks():
 
 def human_checks_checks():
     print("human_checks.py: a human check on screen")
-    hub = Stand(bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, bot_target=lambda n, a: (7, "recaptcha"))
+    hub = Stand(bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, bot_target=lambda n, a, m: (7, "recaptcha"),
+                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}))
     out = human_checks.gate(hub, call_of("click", {"window_id": 7}))
     check("an acting call aimed at a marked window is refused (bot_check)", isinstance(out, Refusal)
           and out.structured["code"] == "bot_check" and out.structured["hint"] == human_checks.BOT_CHECK_HINT)
@@ -1012,6 +1070,231 @@ def human_checks_checks():
     human_checks.mark(Stand(bot_mode="off", mark_bot_check=lambda *a: marked.append(1)),
                       hubguards.Result({"tool": "get_window_state", "client": None}, {}, {}, None))
     check("BOT_CHECK=off marks nothing", not marked)
+    # A window whose check the person handled (bot_cleared): only what reaches its widget is refused, saying why.
+    for why in ("widget", "pixels", "unclear"):
+        hub = Stand(bot_mode="on", bot_marks={}, bot_cleared={7: {}}, host_of=lambda c: "shell",
+                    bot_snapshot=lambda n: ({}, {7: {}}, {}),
+                    bot_cleared_target=lambda n, a, c, r, why=why: (7, "recaptcha", why, 1766250000.0))
+        out = human_checks.gate(hub, call_of("click", {"window_id": 7}))
+        check(f"a call that could reach a handled check's widget is refused ({why}): bot_check, with the reason, when it "
+              "was handled, and a hint that names no command", isinstance(out, Refusal)
+              and out.structured["code"] == "bot_check" and out.structured["reason"] == why
+              and out.structured["handled_at"] == 1766250000 and out.structured["hint"] == human_checks.CLEARED_HINTS[why]
+              and "metacomputer" not in out.structured["hint"] and out.text.endswith("Nothing was sent."), out and out.text)
+    hub = Stand(bot_mode="on", bot_marks={}, bot_cleared={7: {}}, bot_cleared_target=lambda *a: None,
+                bot_snapshot=lambda n: ({}, {7: {}}, {}))
+    check("…and one that doesn't (a field beside it, scrolling) goes on",
+          human_checks.gate(hub, call_of("click", {"window_id": 7})) is None)
+    hub.bot_mode, hub.bot_cleared_target = "note", lambda *a: (7, "recaptcha", "widget", 0.0)
+    check("…BOT_CHECK=note refuses nothing there either", human_checks.gate(hub, call_of("click", {"window_id": 7})) is None)
+    # Pixel input on the desktop while a clearance holds: a click with no point lands wherever the pointer is.
+    check("desktop_pixels: a click, double or right click on the desktop with no point counts as pixel input; a pointer "
+          "move or scroll there doesn't",
+          all(human_checks.desktop_pixels(t, {"scope": "desktop"}) for t in human_checks.CLICK_TOOLS)
+          and human_checks.desktop_pixels("click", {}, {"scope": "desktop"})
+          and not human_checks.desktop_pixels("move_cursor", {"scope": "desktop", "x": 1, "y": 1})
+          and not human_checks.desktop_pixels("click", {"window_id": 7}))
+    # mark's failure step: a mark past its 30 minutes isn't one that stays.
+    import time as _time
+
+    def failed_note(when):
+        hub = Stand(bot_marks={7: ("recaptcha", 50, when)}, bot_life={})
+        r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {},
+                             {"content": [{"type": "text", "text": "x"}], "structuredContent": {"window_id": 7}}, None)
+        human_checks.mark_failed(hub, r)
+        return r.res["content"][0]["text"]
+    check("mark_failed: a read that couldn't be checked says a live mark stays, never one past its 30 minutes",
+          "still counts as showing" in failed_note(_time.time() - 60)
+          and "still counts as showing" not in failed_note(_time.time() - human_checks.BOT_MARK_MAX_S - 60))
+    n, m = _time.time(), 60
+    ended = human_checks.mark_ended
+    check("mark_ended: a mark ends 30 minutes on, unless a captcha handoff that opened within 30 minutes of it is open "
+          "(or the handoff record can't be asked: HOLD_ALL, nothing ends)",
+          ended(n - 31 * m, n, None) and not ended(n - 10 * m, n, None) and not ended(n - 31 * m, n, n - 29 * m)
+          and ended(n - 62 * m, n, n - 31 * m) and not ended(n - 31 * m, n, human_checks.HOLD_ALL))
+    real_open = owners.open_handoff
+    try:
+        answers = {}
+        for name, rec in (("captcha", {"why": "captcha", "opened": n - 29 * m}),
+                          ("unreadable", {"why": "other", "unreadable": True, "opened": n - 5 * m}),
+                          ("login", {"why": "login", "opened": n - 29 * m}), ("none", None)):
+            owners.open_handoff = lambda now=None, rec=rec: rec
+            answers[name] = human_checks.open_captcha(n)
+
+        def boom(now=None):
+            raise OSError("no record")
+        owners.open_handoff = boom
+        answers["error"] = human_checks.open_captcha(n)
+    finally:
+        owners.open_handoff = real_open
+    # Another thread drops a mark while expire_marks reads the handoff record (open_captcha): it waits for bot_lock,
+    # and expire_marks goes on with the marks that are still there.
+    hub = Stand(bot_marks=collections.OrderedDict({7: ("recaptcha", 50, n - 31 * m), 8: ("recaptcha", 51, n - 31 * m)}),
+                bot_seen={7: {}, 8: {}}, bot_missed={}, bot_life={}, bot_lock=threading.RLock())
+    for meth in ("expire_marks", "drop_mark", "mark_start"):
+        setattr(hub, meth, getattr(human_checks.HumanChecks, meth).__get__(hub))
+    real_captcha, seen_inside, err = human_checks.open_captcha, [], []
+
+    def racing(now):
+        t = threading.Thread(target=hub.drop_mark, args=(7,))
+        t.start()
+        t.join(0.3)
+        seen_inside.append((t.is_alive(), 7 in hub.bot_marks))
+        hub.racer = t
+        return None
+    human_checks.open_captcha = racing
+    try:
+        hub.expire_marks(n)
+    except Exception as e:
+        err.append(type(e).__name__)
+    finally:
+        human_checks.open_captcha = real_captcha
+    hub.racer.join(5)
+    check("expire_marks: a mark another thread drops while it reads the handoff record waits for bot_lock (no "
+          "KeyError), and every mark past its life ends", not err and seen_inside == [(True, True)]
+          and not hub.racer.is_alive() and not hub.bot_marks and not hub.bot_seen,
+          (err, seen_inside, dict(hub.bot_marks)))
+    try:
+        owners.open_handoff = lambda now=None: {"why": "captcha", "opened": _time.time() - 29 * 60}
+        held_note = failed_note(_time.time() - 31 * 60)
+    finally:
+        owners.open_handoff = real_open
+    check("mark_failed: while a captcha handoff that opened within 30 minutes of the mark is open, the mark still "
+          "stays",
+          "still counts as showing" in held_note, held_note[:200])
+    check("open_captcha: an open captcha handoff's opening; HOLD_ALL (every mark held) for a record that can't be read "
+          "(its time is the file's, not the handoff's opening) and when the record can't be asked; nothing for another "
+          "reason or none", answers == {"captcha": n - 29 * m, "unreadable": human_checks.HOLD_ALL, "login": None,
+                                        "none": None, "error": human_checks.HOLD_ALL}, answers)
+    # The marked window's gate and the cleared one's read pixel input on the desktop alike (desktop_pixels).
+    hub = Stand(bot_mode="on", bot_marks=collections.OrderedDict({7: ("recaptcha", 50, 1e18)}), bot_cleared={},
+                bot_missed={}, bot_seen={}, bot_life={}, bot_lock=threading.RLock(), snapshots={},
+                bot_handed_back=lambda now: None,
+                step_windows=lambda a: [
+                    (0, t, s, [targets.window_keys(s)]) for t, s in targets.steps_of(a)],
+                page_window=lambda a: None)
+    for meth in ("bot_target", "call_specs", "call_parts", "token_unplaced", "spec_windows", "expire_marks",
+                 "drop_mark", "mark_start"):
+        setattr(hub, meth, getattr(human_checks.HumanChecks, meth).__get__(hub))
+    desk = [("click", {"scope": "desktop", "x": 300, "y": 400}), ("click", {"scope": "desktop"}),
+            ("drag", {"scope": "desktop", "from_x": 10, "from_y": 10, "to_x": 300, "to_y": 400}),
+            ("type_text", {"scope": "desktop", "x": 300, "y": 400, "text": "x"}),
+            ("run_steps", {"steps": [{"click": {"scope": "desktop", "x": 300, "y": 400}}]}),
+            ("run_steps", {"scope": "desktop", "steps": [{"click": {"x": 300, "y": 400}}]})]
+    check("bot_target: while a window is marked, pixel input on the desktop (a click with or without a point, a drag, "
+          "typing at x,y, a batch step or a batch on the desktop) could land on it: refused", all(
+              hub.bot_target(n, a, hub.bot_marks) == (7, "recaptcha") for n, a in desk),
+          [hub.bot_target(n, a, hub.bot_marks) for n, a in desk])
+    check("…a key with no point, a pointer move and a call aimed at another window aren't",
+          hub.bot_target("press_key", {"scope": "desktop", "key": "Tab"}, hub.bot_marks) is None
+          and hub.bot_target("move_cursor", {"scope": "desktop", "x": 1, "y": 1}, hub.bot_marks) is None
+          and hub.bot_target("click", {"window_id": 8, "x": 1, "y": 1}, hub.bot_marks) is None)
+    check("drag_specs: each drag of parallel_mouse_drag by its window; one without a window id can't be placed",
+          human_checks.drag_specs({"drags": [{"window_id": 7}, {"window_id": True}, "x"]})
+          == [{"window_id": 7}, human_checks.UNPLACED, human_checks.UNPLACED]
+          and human_checks.drag_specs({}) == [human_checks.UNPLACED])
+
+
+class BotHub(human_checks.HumanChecks, targets.Targets, Stand):
+    """The bot check's own methods on a stand-in hub; the window list (named_record) is the test's, and `during` runs
+    while it's asked for (another thread's change while the request is in flight)."""
+
+    def __init__(self, listed=None, listed_at=None, during=None):
+        Stand.__init__(self, bot_mode="on", bot_marks=collections.OrderedDict(), bot_cleared=collections.OrderedDict(),
+                       bot_seen=collections.OrderedDict(), bot_missed=collections.OrderedDict(),
+                       bot_life=collections.OrderedDict(), bot_rows=collections.OrderedDict(),
+                       bot_lock=threading.RLock(), bot_handback=None, handoff_seen=0.0,
+                       snapshots=collections.OrderedDict(), browser_targets=collections.OrderedDict(),
+                       app_of=collections.OrderedDict(), window_pid=collections.OrderedDict(), call_seq=1, _named=None)
+        self.listed, self.listed_at, self.during, self.asked = listed, listed_at, during, None
+
+    def bot_handed_back(self, now=None):
+        pass
+
+    def page_site(self, wid):
+        return None
+
+    def named_record(self):
+        self.asked = time.time()
+        if self.during:
+            self.during(self)
+        return targets.NamedList(self.call_seq, self.listed, self.listed is not None,
+                                 self.listed_at if self.listed_at is not None else self.asked)
+
+
+def bot_race_checks():
+    print("human_checks.py: one snapshot for every decision, and the prune after the window list")
+    import time as _time
+
+    def clearance(at):
+        return {"kind": "recaptcha", "pid": 50, "at": at, "title": "", "site": None, "matches": frozenset(),
+                "mode": "on", "since": at}
+
+    def move(h):                     # the reader's mark_bot_check: the window's check changed, so it's marked again
+        with h.bot_lock:
+            h.drop_clearance(7)
+            h.bot_marks[7] = ("recaptcha", 50, _time.time())
+    call = call_of("click", {"pid": 50, "window_id": 7, "x": 10, "y": 10})
+    for other in (False, True):
+        hub = BotHub()
+        hub.bot_cleared[7] = clearance(_time.time())
+        if other:
+            hub.bot_marks[8] = ("recaptcha", 51, _time.time())
+        real, moved = hub.bot_snapshot, []
+
+        def snap_then_move(name, hub=hub, real=real, moved=moved):
+            out = real(name)
+            if not moved:
+                moved.append(1)
+                move(hub)            # right after the gate's snapshot: between its two decisions
+            return out
+        hub.bot_snapshot = snap_then_move
+        out = human_checks.gate(hub, call)
+        check("gate: a window moving from cleared to marked between the gate's decisions is in its one snapshot: the "
+              "call is refused" + (" (another window marked too)" if other else ""), isinstance(out, Refusal)
+              and out.structured["code"] == "bot_check" and moved, getattr(out, "structured", out))
+
+    # The prune after the window list: only what was there before the request, unchanged and older than the list.
+    now = _time.time()
+    hub = BotHub(listed=[{"window_id": 1}, {"window_id": 10}])
+    hub.bot_marks.update({10: ("recaptcha", 50, now - 60), 30: ("recaptcha", 51, now - 60)})
+    hub.bot_cleared[40] = clearance(now - 60)
+
+    def newcomers(h):
+        with h.bot_lock:
+            h.bot_marks[20] = ("recaptcha", 52, _time.time())
+            h.bot_cleared[21] = clearance(_time.time())
+    hub.during = newcomers
+    marks, cleared, _rows = hub.bot_snapshot("click")
+    check("bot_snapshot: a window the list doesn't show is gone if it was marked or cleared before the list was asked "
+          "for; one marked or cleared while the list was in flight stays, in the state and the snapshot",
+          set(hub.bot_marks) == {10, 20} and set(hub.bot_cleared) == {21} and set(marks) == {10, 20}
+          and set(cleared) == {21}, (dict(hub.bot_marks), dict(hub.bot_cleared)))
+    hub = BotHub(listed=[{"window_id": 1}], listed_at=now - 10)
+    hub.bot_marks[50] = ("recaptcha", 53, now)
+    hub.bot_cleared[51] = clearance(now)
+    hub.bot_snapshot("click")
+    check("…and a list read before a mark or clearance was made (cached earlier in the call) ends neither",
+          50 in hub.bot_marks and 51 in hub.bot_cleared, (dict(hub.bot_marks), dict(hub.bot_cleared)))
+
+    # The window list is one record: another call replacing the cached list right after this call got its record
+    # changes nothing this prune reads (its list, whether it's whole, when it was asked for).
+    class Racing(BotHub):
+        def named_record(self):
+            rec = targets.Targets.named_record(self)          # this call's record (read earlier in the call: cached)
+            self.call_seq += 1                                # another call asks for its own list meanwhile
+            with self._named_lock:
+                self._named = targets.NamedList(self.call_seq, [{"window_id": 1}, {"window_id": 20}], True,
+                                                _time.time() + 5)
+            return rec
+    hub = Racing()
+    hub._named = targets.NamedList(hub.call_seq, [{"window_id": 1}], True, now - 10)
+    hub.bot_marks[20] = ("recaptcha", 52, now - 5)            # marked after this call's list was asked for
+    hub.bot_marks[30] = ("recaptcha", 53, now - 60)           # marked before it, and not in it: gone
+    hub.bot_snapshot("click")
+    check("bot_snapshot prunes by the one window-list record it got: another call replacing the cached list meanwhile "
+          "doesn't lend it a later time (a mark made after its list was asked for stays; one gone before then ends)",
+          20 in hub.bot_marks and 30 not in hub.bot_marks, dict(hub.bot_marks))
 
 
 def chrome_guard_checks():
@@ -3268,6 +3551,7 @@ def main():
     coordinate_checks()
     key_guard_checks()
     human_checks_checks()
+    bot_race_checks()
     chrome_guard_checks()
     devices_checks()
     pacing_and_tracing_checks()

@@ -372,9 +372,26 @@ def _frame(e):
     return (x, y, w, h) if all(abs(v) < 1e9 for v in (x, y, w, h)) else None
 
 
+# The driver's own note on a row it calls off-screen (Cua Driver 0.53.0). It's the row's description, and a row with no
+# name or value of its own (an empty section or list item) also gets it as its label: either way it isn't page text.
+DRIVER_OFFSCREEN_NOTE = "off-screen: scroll it into view before a pixel action; element actions still reach it"
+
+
+DRIVER_NOTE_SLACK = 8                # whitespace the driver's note may carry around it (_driver_note)
+
+
+def _driver_note(s):
+    """Is s exactly the driver's off-screen note? Only the whole note, as it is with its whitespace folded (norm's
+    whitespace rule alone), and only a string at most DRIVER_NOTE_SLACK characters longer: never a prefix, never text
+    norm would cut (it reads MAX_UNIT_CHARS) and never one with invisible characters, so text a page puts after the
+    note, past padding of any kind, is still page text."""
+    return (isinstance(s, str) and len(s) <= len(DRIVER_OFFSCREEN_NOTE) + DRIVER_NOTE_SLACK
+            and WS_RE.sub(" ", s).strip() == DRIVER_OFFSCREEN_NOTE)
+
+
 def _elem_text(e):
-    label = e.get("label") if isinstance(e.get("label"), str) else ""
-    value = e.get("value") if isinstance(e.get("value"), str) else ""
+    label = e.get("label") if isinstance(e.get("label"), str) and not _driver_note(e.get("label")) else ""
+    value = e.get("value") if isinstance(e.get("value"), str) and not _driver_note(e.get("value")) else ""
     desc = e.get("description") if isinstance(e.get("description"), str) else ""
     parts = [label]
     if value and value.replace("\ufffc", "").strip() and value not in label:

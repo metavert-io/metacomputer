@@ -183,8 +183,10 @@ class Result:
         self.tool, self.client = pend.get("tool"), pend["client"]
         self.sess, self.args = pend.get("session"), pend.get("args") or {}
         self._sc = None
-        # The bot check's look at a window read before any step reshaped it (human_checks.look): (kind, checked).
+        # The bot check's look at a window read before any step reshaped it (human_checks.look): (kind, checked,
+        # matches), and the check's widget rows in a whole tree (botcheck.widget_rows).
         self.bot_scan = None
+        self.bot_rows = None
         self.layout = None           # the window layout the coordinate guard kept from this answer (keep_layout)
         # The checks (their steps' names) whose decision is on the answer and in the hub's state: one that raises after
         # that (its log line, its event) is logged, and its failure step doesn't run (run_each).

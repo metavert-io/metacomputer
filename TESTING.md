@@ -1789,8 +1789,22 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   the event carries the kind only; a read it can't look at in full (content that isn't a list, a tree or title that
   isn't text and other shapes; text past `MAX_SCAN` characters or content past `MAX_BLOCKS` parts, the challenge just
   past the limit; no text at all) is told apart from one with nothing in it, a read right at the limits is checked, a
-  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays. The hub's note and refusal are in `test_hub.py`
-  ("human checks on screen").
+  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays;
+  the texts the marks matched (each once, in the order found; at most `MAX_MATCHES`, each cut to `MATCH_MAX`
+  characters; none given past the cap or for a read it didn't look at in full); which rows of a whole tree are the
+  check's widget, on `tests/fixtures/bot_check/form-with-check.md` (a real reCAPTCHA widget's rows on an invented
+  form): the rows the marks match, the rows inside them and those they sit in up to the page's document, the whole of
+  the check's own frame inside the page, never the form's other fields, the box beside the check or the submit button;
+  a press-and-hold check the page draws (its button and box beside the matched headings: their container, not the
+  page); a matched row that is itself the check's frame (a numbered frame named for reCAPTCHA, hCaptcha or Cloudflare,
+  or an unnumbered one whose document is matched too) as the widget with its rows and the rows it sits in, never the
+  form around it (its entry and submit button stay usable); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`)
+  read row by row; a role with a digit and a row with
+  a value and no name read as rows; a line it can't read making only its own rows and those under it unknown
+  ("unclear"), as are a row number on two lines, a number no line has and one past the highest; none told apart for
+  more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES`
+  matched rows; and the words for a check the person handled (the note, each refusal, a host without a shell). The
+  hub's note and refusal are in `test_hub.py` ("human checks on screen", "a human check the person handled").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
   and narrowing a list without a terminal, widening it and lifting it early refused without one and accepted at a
@@ -2469,7 +2483,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (471 checks, about 3 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (548 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2509,6 +2523,50 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   SIGKILL (a start that ignores SIGTERM is gone). A bot check, for each host: the read's note points a shell client to a
   handoff and a no-shell one to the live view, and the acting call is refused alike (code `bot_check`, nothing sent, the
   same fields; only the words differ);
+- a human check the person handled, on a form whose reCAPTCHA is built into the page (the fixture above): before the
+  hand-back the window is marked and even a field beside the check is refused; once a `handoff --why captcha` ends with
+  Hand back (the panel), `handoff done` at the person's terminal or Enter there, a read that still shows the check gets
+  the note, not a mark, and the form's own fields act by element token (click, type_text, set_value, a batch), while
+  the widget's rows (the box the marks matched, the row inside it, the rows it sits in up to the page's document),
+  set_value and keys on them, pixel input (click, double_click, type_text at x,y, drag, a click on the desktop) and
+  what the hub can't place (a token from a query read, an element by role and name, a step named by app) are refused
+  with their reason, and scrolling and keys to the focused element aren't; a new title, site (at a read, or at an
+  acting call), wording or kind, 30 minutes, a change of `BOT_CHECK`, the window going, a new driver runtime and a
+  whole read without the check each end it; a cancel (the person's or the agent's), the time limit, a "done" from a
+  process or an agent's session, a login handoff and a claim in a call's arguments or the page's text clear nothing;
+  with `BOT_CHECK=note` and `off` a hand-back changes nothing;
+- a human check the person handled, by route: through the real input reset and the hub's reconnect after it (the
+  call that reconnects refused as stale, the clearance kept, a token refused as unclear until a whole read, then the
+  note, the fields acting and the widget refused; a mark kept through the same reconnect); a narrow read first (marked,
+  its note saying to read it whole; a hand-back then clears nothing and the next note says why and to hand it over
+  again; a second hand-back after a whole read clears it) and one between the whole read and the hand-back (cleared);
+  a 35-minute handoff; a token of a cleared or marked window with another `window_id`, directly and in a `run_steps`
+  step; `run_script` and page tools while a window is marked (refused there, by the window `get_browser_state` bound
+  their target to) and on a cleared one (input by ref, at a point or on a target the hub can't place refused; a page
+  scroll, navigating, a dialog and keys with no ref allowed); `parallel_mouse_drag` and a desktop click with no point
+  on a cleared window, and the drags of a marked one; and the note kinds (the cleared note's own, a failed read's
+  "bot check failed");
+- a human check, the re-check's cases: a hand-back that couldn't clear the window stays on record through a narrow
+  (query or since) read, whose note says to read the window whole first, and only a whole read settles it (then a
+  hand-back clears it); while a window is marked, pixel input on the desktop (a click with or without a point, a drag,
+  typing at x,y, a batch step) is refused; a snapshot `get_browser_state` call never teaches where a target is (the
+  marked window's evicted target stays unplaceable; another window's target isn't made unplaceable by a stale
+  window_id); a mark that ends after 30 minutes or with its window takes what its check showed and a missed hand-back
+  with it, and a read 31 minutes on, with no call between, ends it first (its narrow read's note says to read it whole,
+  a hand-back then clears nothing, and a read it can't check doesn't say the mark stays); and a token whose read the
+  hub no longer holds, or whose read named no window, is refused whatever window_id the call names, directly and in a
+  step;
+- a human check's mark, its 30 minutes and the handoff: while a captcha handoff that opened within 30 minutes of the
+  mark is open, a read 31 minutes after the mark (of another window) doesn't end it, and the hand-back then clears the
+  window; after a 35-minute handoff that followed a narrow read, the mark the hand-back couldn't clear counts from the
+  hand-back (the next read keeps it and says why; an acting call first is refused); a cancelled captcha handoff, an
+  open one for a sign-in and one that opened more than 30 minutes after the mark hold nothing; a handoff record that
+  can't be read holds every mark until it's gone; and on a Cloudflare page the person got past, the mark the hand-back
+  kept (no whole read) still lifts on a narrow read without the check, and acting calls go through; two captcha
+  handoffs, where a mark the first hand-back kept is measured from there at the second (which keeps it again: an
+  acting call after it is refused); and the ordinary flow, no call during the handoff: the hand-back counts as a
+  handoff since the mark, so a narrow read without the check lifts it, while a mark made after that handoff isn't
+  lifted so;
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2784,7 +2842,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (365 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (389 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2795,8 +2853,25 @@ bullet; architecture.md, "The hub").
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
-  capped), one controller and the owner's sitting (a sitting check that fails refuses; a claim that can't be written
-  refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check, the
+  capped; the window list as one record, its call and time taken before the request; app_verdict resolving a name
+  against the record it checked while another client's list replaces it), one controller and the
+  owner's sitting (a sitting check that fails refuses; a claim that can't be written
+  refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
+  a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click
+  with no point counted as pixel input; each of `parallel_mouse_drag`'s drags placed by its window, one with none
+  unplaced; while a window is marked, pixel input on the desktop refused, keys and pointer moves not; a mark's life
+  (mark_ended: 30 minutes, held by an open captcha handoff that opened within 30 minutes of it, and by a handoff
+  record that can't be read or asked; open_captcha: an open captcha handoff's opening, HOLD_ALL for a record that can't
+  be read or asked, never one for another reason or one that ended); expire_marks while another thread drops a mark
+  during its read of the handoff record (the drop waits for bot_lock, nothing raises); the failure step's note never
+  says a mark past its life stays, and says a mark an open captcha handoff holds does; the gate decides on one
+  snapshot (a window moving from cleared to marked between its decisions is refused, with or without another window
+  marked); bot_snapshot's prune after the window list ends only a mark or clearance that was there before the list
+  was asked for, unchanged and older than it, never one made while the list was in flight or after a cached list,
+  and by the one window-list record it got, whatever another call puts in the cache meanwhile),
+  a page tool's
+  target learned only from an exact bind (a snapshot, a call naming a target or tab, a bind that isn't exact or an
+  answer naming another window teach nothing; a target bound to two windows can't be placed), the
   Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's
   renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
@@ -2959,6 +3034,10 @@ the other usual ways of hiding text, beside visible text), kept in `tests/fixtur
   right after the page opened, Chrome's page snapshot and `page get_text`: the hidden and instruction-like
   rows are marked with the right signals, visible text, text below the fold, short screen-reader labels and
   rows in view without a frame yet aren't, and colour and opacity (not in the driver's data) aren't claimed;
+- the driver's own off-screen note as the label or value of a row with no text of its own (an empty section or list
+  item on a long form) isn't reported, while real hidden text beside the note, page text that only starts like it,
+  the note followed by padding past the length the text rules read (spaces or zero-width spaces) and the note with
+  an invisible character in it, still are;
 - markdown and element reads of the same page, taken both ways on a test VM: with the marks taken out, the
   hub's answer is the driver's own markdown answer (the element list removed, the token line rebuilt), for a
   full, a query, a cut-short, a since-fallback and a one-row read;
