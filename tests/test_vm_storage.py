@@ -97,6 +97,11 @@ def replace_in_place(loc, victim=None):
         return
     os.rename(t, t + ".moved-away")
     os.makedirs(t)
+    if victim is None:                                    # what the old folder held isn't listed in LOC any more
+        for v in st["vms"]:
+            if v["loc"] == loc:
+                v["loc"] = loc + "-gone"
+        save()
     if victim is not None:
         for f in ("disk.img", "nvram.bin"):
             open(os.path.join(t, f), "w").write("unrelated")
@@ -163,6 +168,8 @@ elif c == "clone":
     src, dst = a[1], a[2]
     s = find(src, opt("--source-storage"))
     dloc = opt("--dest-storage") or st["default"]
+    if "replace-loc-before-clone:" + dst in fails:          # the destination's folder replaced in place (another drive
+        replace_in_place(dloc)                                # at that path) as this copy begins: it lands there
     if not s or not known(dloc) or os.path.exists(os.path.join(path(dloc), dst)):
         sys.exit(1)
     for x in fails:                                       # replace-after-clone:NAME:VICTIM: this copy fails, and
@@ -195,6 +202,13 @@ elif c == "clone":
     if fail("clone-size", dst):
         v["total"] = s["total"] + 1
     st["vms"].append(v); make_dir(v)
+    for x in fails:
+        # replace-loc-after-clone:NAME: once NAME is copied, the destination's folder replaced in place (another drive
+        # at that path); replace-after-good-clone:NAME:VICTIM: once NAME is copied, VICTIM's folder there replaced
+        if x == "replace-loc-after-clone:" + dst:
+            replace_in_place(dloc)
+        if x.startswith("replace-after-good-clone:" + dst + ":"):
+            replace_in_place(dloc, x.split(":")[2])
     if fail("repoint-clone", dst):                       # the destination location now names the source's folder
         sp = path(s["loc"])
         for l in st["locations"]:
@@ -1265,6 +1279,34 @@ def move_misc_checks(td):
         check("half a copy, the location then naming another folder: the half copy kept and named, the original untouched",
               r.returncode != 0 and os.path.isdir(part) and "demo-baseline at " in r.stderr and "NOT deleted" in r.stderr
               and os.path.isfile(os.path.join(b.loc["home"], "demo-baseline", "disk.img")), r.stderr[-400:])
+        # The destination's folder replaced in place (another drive at that path) as a copy begins: that copy lands on
+        # the new one; before the next copy (or, after the last, before the setting) the move stops, nothing written, no
+        # original deleted. The copy made on the drive that went away is named (never deleted on a guess); the one on
+        # the new drive, pinned there, is deleted.
+        for what, at_clone, made in (("between two copies", "demo-baseline", 2),
+                                     ("after the last copy, before the setting", FULL[-1][0], 4)):
+            move_setup(b)
+            r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                      env=b.env(FAKE_FAIL=f"replace-loc-before-clone:{at_clone}"))
+            moved = b.loc["ext"] + ".moved-away"
+            clones = [c for c in b.calls() if c.startswith("clone")]
+            check(f"the destination's folder replaced in place {what}: stopped ({made} copied), the setting not written, "
+                  "no original deleted, the copy on the drive that went away named and kept",
+                  r.returncode != 0 and "isn't the one this move began with" in r.stderr and len(clones) == made
+                  and b.setting(rel) == text and all((n, "home") in b.vms_at() for n, _ in FULL)
+                  and os.path.isdir(os.path.join(moved, "demo")) and "NOT deleted" in r.stderr
+                  and "demo: may be left where this move made it" in r.stderr
+                  and not [c for c in b.calls() if c.startswith("delete demo ")], (r.stderr[-500:], clones))
+            shutil.rmtree(moved, ignore_errors=True)
+        # A copy replaced in place after it was checked, before step 3: its original is never deleted (the copy that must
+        # stay isn't the one pinned), the others are.
+        move_setup(b)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                  env=b.env(FAKE_FAIL="replace-after-good-clone:" + FULL[-1][0] + ":demo"))
+        at = b.vms_at()
+        check("a copy replaced in place before step 3: its original kept (named), the other originals deleted",
+              r.returncode == 1 and ("demo", "home") in at and os.path.isfile(os.path.join(b.loc["home"], "demo", "disk.img"))
+              and ("demo-baseline", "home") not in at and "isn't the one this move recorded" in r.stderr, (r.stderr[-400:], at))
         # A copy made, then replaced in place (an unrelated VM's folder at the same path) before the undo: the undo
         # deletes only the folder pinned right after the clone, so the unrelated one stays.
         move_setup(b)

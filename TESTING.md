@@ -288,7 +288,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (214 checks, about five minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (217 checks, about five minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -357,7 +357,10 @@ call with its arguments, and fails where a check asks it to.
   maybe left there; the destination location repointed to the original's folder between a copy and the undo (the
   folder the delete would take is resolved again: the original is never deleted), and half a copy after which the
   location names another folder (kept and named); a copy replaced in place before the undo (only the identity pinned
-  right after its clone is deleted, so the folder now there stays); the destination repointed mid-move to a third folder holding
+  right after its clone is deleted, so the folder now there stays); the destination's folder replaced in place
+  (another drive at that path) as a copy begins, between two copies and after the last one (the move stops before
+  the next copy or the setting, nothing written, no original deleted, the copy on the drive that went away named);
+  a copy replaced in place before step 3 (its original kept, the others deleted); the destination repointed mid-move to a third folder holding
   another VM of that name, and the originals' location so repointed once the setting is written (nothing deleted
   there: each delete takes only the very folder meant); no `VM_STORAGE` with the runner's default location on a drive that isn't connected refused (not
   "nothing to move"); `checkpoints` with the drive not connected, or the runner's list not to be had, refused (not "no
@@ -2344,8 +2347,10 @@ parent, refuses its real parent) and, run on its own, the settings' `LUME`, read
 an absolute path, `~/`, `$HOME`, `${HOME}`, `$LAB_ROOT`, `${LAB_ROOT}`; `${VAR:-x}`, `$(...)`, a backquote, `$1`,
 another variable, a quoted `~` or `$HOME` and a `..` step refused, and an `MCOMP_LUME` that isn't a plain absolute
 path; a `LUME` in the environment never used for an empty one in the settings; the settings file chosen as
-scripts/lib.sh chooses it: `MCOMP_CONFIG` naming a file that isn't there, `MCOMP_VM` naming a computer with no settings
-here, or the two disagreeing, refused); locks (a live holder
+scripts/lib.sh chooses it, in a checkout of its own: `MCOMP_CONFIG` naming a file that isn't there, `MCOMP_VM`
+naming a computer with no settings here, or the two disagreeing, refused; `MCOMP_CONFIG` alone with
+`config/local.env` unreadable, its own `LUME` (config/local.env not read); `config/local.env` and `config/vms/NAME.env`
+both claiming the VM, by its name, by the default name, or through `MCOMP_CONFIG`, refused); locks (a live holder
 refuses and is named, a dead or reused pid doesn't count, the same VM may take its own
 again, a lock file from another computer refuses, release); holder records read strictly (a
 running VM's record unreadable, not JSON, not a record or with a `vm` that isn't text: a

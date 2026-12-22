@@ -447,12 +447,15 @@ metacomputer vm create other --storage external              # or make a new VM 
   original that can't be deleted afterwards is listed, and running the move again deletes it. Every delete a move
   makes (an original, a copy it made, an earlier move's copy) goes one way: the folder the runner's delete would take,
   and the other one's, are found again from the runner's own settings just before it (never a path kept from
-  earlier), and must be apart; the first must still be the very folder meant (same device and inode as recorded
-  before, never looked up at the delete: a copy, as pinned right after this move made it, or when its plan checked an
-  earlier move's copy; an original, as its plan saw it), so a location repointed meanwhile, or a folder replaced in
-  place (another drive mounted at the same path, say), leads to nothing deleted; one that can't be told isn't
-  deleted, and is named. The plan made again after the prompt compares the destination's folder and every earlier
-  copy by identity too, so a change while you confirm refuses the move. `--dry-run` says what it would copy,
+  earlier), and must be apart; both must still be the very folders meant (each delete names the device and inode
+  it expects for the folder it removes and for the one that must stay, recorded before, never looked up at the
+  delete: a copy, as pinned right after this move made it, or when its plan checked an earlier move's copy; an
+  original, as its plan saw it), so a location repointed meanwhile, or a folder replaced in place (another drive
+  mounted at the same path, say), leads to nothing deleted; one that can't be told isn't deleted, and is named. The
+  plan made again after the prompt compares the destination's folder and every earlier copy by identity too, so a
+  change while you confirm refuses the move; and before each copy, and before the setting is written, the
+  destination's folder must still be the one the move began with (its path, device and inode): another drive mounted
+  there stops the move, and a copy left on the drive that went away is named. `--dry-run` says what it would copy,
   from and to where, the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
   (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk
   image sparse there, so a 50 GB disk that holds 5 GB takes 50 GB on the drive. Copies within that drive afterwards (a

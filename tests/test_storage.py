@@ -269,20 +269,66 @@ def test_runner_storage():
         with_lume("LUME=", {"MCOMP_LUME": "/usr/local/bin/$(id)"})
         e = raises(storage.runner_bin)
         check("MCOMP_LUME that isn't a plain absolute path: refused", e is not None and "plain absolute path" in e, e)
-        # The settings file chosen as scripts/lib.sh chooses it, never a fallback to the defaults' LUME.
-        with_lume(f"LUME={os.path.join(fake_home, 'bin', 'runner')}", {"MCOMP_CONFIG": settings + ".missing"})
-        e = raises(storage.runner_bin)
-        check("MCOMP_CONFIG naming a settings file that isn't there: refused (never the defaults' LUME)",
-              e is not None and "isn't a settings file" in e, e)
-        with_lume(f"LUME={os.path.join(fake_home, 'bin', 'runner')}", {"MCOMP_VM": "no-such-vm"})
-        os.environ.pop("MCOMP_CONFIG")
-        e = raises(storage.runner_bin)
-        check("MCOMP_VM naming a computer with no settings here: refused (never config/local.env's)",
-              e is not None and "no settings for" in e, e)
-        with_lume(f"LUME={os.path.join(fake_home, 'bin', 'runner')}", {"MCOMP_VM": "other-vm"})
-        e = raises(storage.runner_bin)
-        check("MCOMP_CONFIG and MCOMP_VM choosing different settings: refused", e is not None
-              and "choose different settings" in e, e)
+        # The settings file chosen as scripts/lib.sh's mc_load_settings chooses it (a checkout of its own: its config/
+        # folder), never a fallback to the defaults' or config/local.env's LUME, and config/local.env read only where
+        # scripts/lib.sh reads it.
+        lc = storage.labconfig
+        fake_lab = os.path.join(base, "lab")
+        os.makedirs(os.path.join(fake_lab, "config", "vms"), exist_ok=True)
+        shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(fake_lab, "config", "defaults.env"))
+        local, work = os.path.join(fake_lab, "config", "local.env"), os.path.join(fake_lab, "config", "vms", "work.env")
+        saved_lc = {k: getattr(lc, k) for k in ("LAB", "VMS_DIR", "MAIN_CONFIG", "DEFAULT_VM_FILE")}
+        lc.LAB, lc.VMS_DIR = fake_lab, os.path.join(fake_lab, "config", "vms")
+        lc.MAIN_CONFIG, lc.DEFAULT_VM_FILE = local, os.path.join(fake_lab, "config", "default-vm")
+        runner = os.path.join(fake_home, "bin", "runner")
+
+        def pick(files, extra, drop_cfg=False):
+            for f in (local, work, os.path.join(fake_lab, "config", "vms", "metacomputer.env")):
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+                    os.remove(f)
+            for f, text in files.items():
+                with open(f, "w") as fh:
+                    fh.write(text)
+            with_lume(f"LUME={runner}", extra)
+            if drop_cfg:
+                os.environ.pop("MCOMP_CONFIG")
+        try:
+            pick({}, {"MCOMP_CONFIG": settings + ".missing"})
+            e = raises(storage.runner_bin)
+            check("MCOMP_CONFIG naming a settings file that isn't there: refused (never the defaults' LUME)",
+                  e is not None and "isn't a settings file" in e, e)
+            pick({}, {"MCOMP_VM": "no-such-vm"}, drop_cfg=True)
+            e = raises(storage.runner_bin)
+            check("MCOMP_VM naming a computer with no settings here: refused (never config/local.env's)",
+                  e is not None and "no settings for" in e, e)
+            pick({work: "SSH_PORT=2401\nVNC_PORT=6101\n"}, {"MCOMP_VM": "work"})
+            e = raises(storage.runner_bin)
+            check("MCOMP_CONFIG and MCOMP_VM choosing different settings: refused", e is not None
+                  and "choose different settings" in e, e)
+            pick({local: "LUME=/opt/other/runner\n"}, {})
+            os.chmod(local, 0o000)
+            got = raises(storage.runner_bin) or storage.runner_bin()
+            check("MCOMP_CONFIG alone with config/local.env unreadable: its own LUME (config/local.env not read)",
+                  got == runner, got)
+            for what, files, extra, drop in (
+                    ("config/local.env naming it", {local: "VM_NAME=work\n", work: "SSH_PORT=2401\nVNC_PORT=6101\n"},
+                     {"MCOMP_VM": "work"}, True),
+                    ("config/local.env with the default name",
+                     {local: "SSH_PORT=2400\n", os.path.join(fake_lab, "config", "vms", "metacomputer.env"):
+                      "SSH_PORT=2401\nVNC_PORT=6101\n"}, {"MCOMP_VM": "metacomputer"}, True),
+                    ("MCOMP_CONFIG naming config/vms/work.env, config/local.env naming work",
+                     {local: "VM_NAME=work\n", work: "SSH_PORT=2401\nVNC_PORT=6101\n"}, {"MCOMP_CONFIG": work}, False)):
+                pick(files, extra, drop_cfg=drop)
+                e = raises(storage.runner_bin)
+                check(f"both config/local.env and config/vms/ claiming the VM ({what}): refused, as scripts/lib.sh does",
+                      e is not None and "are both settings for the VM" in e, e)
+        finally:
+            for f in (local, work):
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+            for k, v in saved_lc.items():
+                setattr(lc, k, v)
         with_lume('LUME=""', {"LUME": saved})
         e = raises(storage.runner_storage)
         check("LUME empty in the settings and another in the environment: lib.sh's default, never the environment's",
