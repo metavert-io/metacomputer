@@ -51,6 +51,46 @@ All notable changes to metacomputer are recorded here. The format follows
   (`BENCH_KEY_GUARD`, default `off` as earlier runs) passes `MCOMP_KEY_GUARD` and records it in the run and its
   report. Tests: `tests/test_hubguards.py` and `tests/test_hub.py`'s key guard checks; `tests/test_hub_parity.py`'s
   corpus is recorded again with the key guard at its default (`note`).
+- **Uncertain outcomes are reconciled, never replayed: the hub enforces it** (`REPLAY_GUARD=on`; SECURITY.md,
+  "Uncertain outcomes"). "Never resend to make sure" was only words in the hub's instructions. Now, when an acting
+  call's outcome is uncertain, its result gets the hub's note, and the same call on that window is refused
+  (`uncertain_outcome_replay`, nothing sent) until a read of it. Uncertain: the driver's `effect` is `unverifiable`,
+  `suspected_noop` or `partial` (where it gives nothing structured, a `run_steps` step's or a failed batch's words
+  that it wasn't verified, only in the driver's fixed forms and with quoted names taken out line by line, since the
+  driver doesn't escape them: a line of its own that keeps a quote it can't pair counts as uncertain; a batch's
+  read of a window, which begins only at the driver's own line, is the VM's text, where the driver's words still
+  count; a batch's text whose step lines and read aren't one whole sequence (numbered from 1, each once and in order,
+  up to the last step's, the read after that, no step-shaped line in the read) is unclear, every covered step
+  uncertain; a batch's
+  answer that leaves a step out, repeats one or can't be matched to the steps counts as uncertain, and so do a
+  structured step it reports as not ok and a failing step that failed in its `action` or `expect` phase or names
+  none, but not one that failed at `wait_for` or `find`, before anything was sent); it ended in a JSON-RPC error
+  after it was sent; its answer never came (the driver connection dropped, a write failed, the answer was too complex
+  or withheld); its client cancelled it or went away (counted while it runs, for at most 30 minutes from when it was
+  sent); it ran past the hub's new 120 s deadline (counted while it runs, with no time limit while its client waits;
+  then the driver's answer decides); or the
+  hub stopped with it in flight, which a marker in `RUN_DIR/hub/inflight/` (when and which places, none of its
+  arguments; written under a temporary name and renamed; one that can't be read marks every place) tells the next
+  hub, for every client, for up to 30 minutes. Covered: typing, clicks, keys other than navigation, `invoke_menu`,
+  `set_value`, `browser_click` and `browser_type`, as calls and as `run_steps` steps, across both, with human
+  pacing's added moves and typing runs mapped back to the caller's steps; navigation keys and scroll are exempt.
+  "The same call" is an HMAC with a key each hub draws at random, over the canonical arguments without the session
+  label: nothing is kept in clear. A mark is kept per place (each window a step could have run in, a browser tab, a
+  process), and a read of that place ends it (`get_window_state`, `verify_state`, `get_browser_state` and the tabs it
+  lists, a screenshot, `zoom`, `get_desktop_state`; not `get_accessibility_tree`, `list_windows` or
+  `parse_visual_regions`), as long as its client was still waiting for it; so do a batch's own `observe` and a `zoom`
+  after its last action (the only read step the driver runs: it skips one between actions), and its
+  `expect`/`wait_for` after the step on that step's own window. It runs first of the guards a read of the window
+  satisfies (before the coordinate guard, the key guard and the bot check), so when one of them would refuse the same
+  call too, the replay guard's refusal is the one given. The action log gets
+  `uncertain_outcome` and `replay_refused` records, with no text. `note` notes the repeat instead of refusing; `off`
+  turns it off; the hub's instructions to its clients say which. Measured first on 277 recorded sessions (2,604
+  acting calls, 5,705 acts): the guard would have refused 10 calls (0.38%) in 8 sessions, each costing one read (3
+  of them repeating a step whose batch failed in its `action` phase; 7 with a batch's checks counted only on the
+  step's own window before the phases counted), and 17 if a batch's own checks didn't count as reads; of 325 steps
+  repeated within a batch, 280 were navigation keys or scroll. The idea is the one known as
+  reconciliation instead of replay. `tests/test_hubguards.py` covers each source, the restart markers, the reads,
+  batches, exemptions and modes, and that no hash, mark, marker or record holds the call's text.
 
 ### Changed
 

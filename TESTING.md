@@ -1546,13 +1546,15 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (20 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (23 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
 replayed copy of its final checkpoint (or an earlier one).
 It also runs the relay against a fake driver and checks that
-messages pass through unchanged.
+messages pass through unchanged, and that the hub's own records (the replay
+guard's `uncertain_outcome` and `replay_refused`) are logged with their known
+fields only: no text, no arguments, nothing of another kind.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the
@@ -2467,7 +2469,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (463 checks, about 3 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (471 checks, about 3 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2643,6 +2645,13 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   (Without the hub's pacing call these checks fail.)
 - bounded mode: `launch_app` by path; when the session ends its clients stay
   ended and a later client gets a new driver connection;
+- uncertain outcomes (`REPLAY_GUARD`): a marker an earlier hub left in its state
+  folder refuses a covered call on its window from the start
+  (`uncertain_outcome_replay`, nothing sent) and is removed; after a read the call
+  goes, a driver `effect: unverifiable` puts the hub's note first, the same call
+  again is refused, and a read with a query lets it go again; with the action
+  log on, the marker's record, made before any driver connection, reaches the
+  log once one is ready;
 - the action log through the hub (the real relay in front of the stand-in): one
   file, each call naming its client, refusals logged with the client and without
   the value, none of the hub's notes reaching the driver, a final signature that
@@ -2741,7 +2750,10 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   `list_windows`); in a batch a key step whose window changed is refused before any step runs, and one after a click
   isn't; a `run_steps` observation and `verify_state` are reads of their window; desktop keys against
   `get_desktop_state`'s top window, both ways; `note` sends the keys with the note on the answer; `off` asks for no
-  window list at all.
+  window list at all;
+- the replay guard and the key guard (`on`) on one call, each with its own reason to refuse it (the same uncertain
+  typing again, to a window whose title changed since its read): the replay guard's refusal is the one given, the
+  key guard refuses other keys there, and after the read both let the call go.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py G` (19 checks) runs
 against a running test VM. It opens Mousepad, the calculator and a throwaway
@@ -2772,13 +2784,14 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (231 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (365 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
   the hub; every module in the folder plugged in; and the order as it shows: a point stops at its first refusal, the
-  coordinate guard refuses before the key guard, the key guard before the bot check and the bot check before the
-  Chrome guard, a call's notes go bounded
+  replay guard refuses before the coordinate guard, the coordinate guard before the key guard, the key guard before
+  the bot check and the bot check before the Chrome guard (each found by the order checks), one call both the replay
+  guard and the key guard (`on`) would refuse gets the replay guard's refusal, a call's notes go bounded
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
@@ -2846,15 +2859,72 @@ bullet; architecture.md, "The hub").
   callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log;
   nor does one from the dispatch lock or a step at SEND (an `OSError`: the call is refused in the hub's words), an
   event, the tools refresh, or a thread of the hub's that ends with it (serve's hooks log its type);
+- the replay guard (`replay.py`, `REPLAY_GUARD`), on the real Hub with the driver's side replaced: which calls are
+  covered (typing, clicks of every kind, Return and other keys, menus, `set_value`, the page tools) and which exempt
+  (navigation keys alone or with Shift or Ctrl, scroll; not Alt+Tab); what makes two calls the same (Return and
+  Enter, `press_key` and `hotkey`, 100 and 100.0, session labels and delivery options aside) and what doesn't; the
+  hash (32 hex digits, the same within a hub, different in another); each source of an uncertain outcome (the
+  driver's `effect` unverifiable, suspected_noop or partial but not confirmed or refused; its words only without an
+  effect; a dropped connection, a failed write, an answer too complex, a withheld answer, a cancel, the deadline, a
+  client gone), each refusing the same call with its code, hint, window and `next_call`, and another text or window
+  going; a running call (cancelled) refused whatever was read meanwhile and again after its late answer; each read
+  ending it (`get_window_state` with and without a query, `verify_state`, `zoom`, `get_browser_state`, and
+  `get_desktop_state` for every window), not a read of another window, a failed read or one sent before the
+  uncertain answer; the page tools' tabs bound to a window; batches (a step's words, the repeat in a later batch with
+  its `failed_step`, a single call repeating a step and the other way round, a failed batch's lines, a check the
+  batch held and its `observe` of the step's window settling it, another window's observe not, the driver's own
+  window for a step); `note` and `off`; the restart markers (written while a covered call runs, 0600 and holding no
+  text, removed on its answer, kept when the hub stops, read by the next hub for any covered call there, from every
+  client, older than 30 minutes ignored, removed with `off`, a folder that can't be read failing closed, a marker
+  that can't be written refusing the call or, with `note`, noting it, none in a client's own core); the action log's
+  records (every source named, no text) and its refusals through the refusal path; and settle failing (the call
+  counts as uncertain, its note says it wasn't checked, no exception text). Also: a paced batch (pointer moves added,
+  typing in runs) mapped back to the caller's steps, a step uncertain when any of its runs is or when only some ran;
+  a check on another window not settling a step, one on its own window settling it; a mark per place (a read of
+  window 7 leaves 8 marked; a marker's window and a place the hub can't name each ended by its own read; of two
+  markers of one window, the later counts); JSON-RPC errors (the driver's own, an answer the card check couldn't
+  finish, a cancelled call that ends in one, marked from its end); records made with no driver connection going once
+  one is ready, and tried again; a cancelled call never answered refused for at most 30 minutes from when it was
+  sent; a call past the deadline decided by the driver's answer, and one still running 30 minutes after it was sent
+  with its client waiting refused whatever was read until its answer; a cancelled batch's `observe` and a cancelled
+  read's late answer not counting as reads; the browser tabs a `get_browser_state` answer lists, and its `next_call`
+  for a tab; a batch's `observe` with no covered step, and a `zoom` after its last action, counting as reads
+  (settling a step of its own batch on that window), and a read written between its actions not (the driver skips
+  it: `get_desktop_state` then a scroll, `get_window_state` between an uncertain hotkey and a key); a step's own
+  `wait_for` and an earlier step's not settling it; the driver's words only in its fixed forms outside quotes (a
+  button named "Email not verified"), a later line or entry never clearing an earlier uncertain one, a step with no
+  line, a failed batch's answer that can't be read step by step, and a batch refused before running anything;
+  quotes read line by line (`15" Laptop`, `C:\`, `Buy "now` hiding none of the driver's words, in a failed batch and
+  in one that ran; a confirmed step whose line keeps a quote it can't pair uncertain, `C:\` not; a name that runs
+  past a line break; the VM's text after `observation:` read for the words only); a batch's read begun only at
+  the driver's own line (`observation: x` not a read), and a batch's text taken only as one whole sequence: a correct
+  one sent again; a line twice, out of order, a step 0, a step past the batch's, the last step's line missing, the
+  read before it, a step line in the read (`1. click ok: done` with no step lines, `ERROR` lines in a failed batch's
+  recovery read, a page's step-like line in a real-looking read) and a failed batch with no failing step's line all
+  unclear, every covered step refused; lines forged in an earlier step's name (the failing step's line and a read,
+  a line past the last step's, a step 0, a step 2 of 1) leaving the step refused; a three-line name holding a
+  read's line uncertain in a call's own answer, a structured message and an earlier step's lines, and in the last
+  step's name read like the read (its words counted, with quotes left in where they don't pair); a line naming
+  another tool uncertain;
+  where a failing step failed
+  (`expect` after a click on "Pay", `action`, or no phase: uncertain; `wait_for` and `find`: not) and a structured
+  step reported as not ok; a batch
+  that ran with no structured steps (nothing uncertain without the driver's words; by its lines, one per step, where
+  it has them; by its words for every step where it hasn't); the instructions' words for `on`, `note` and `off`,
+  from the hub and from the bridge; markers that are truncated, too large, not JSON, of another version, without a
+  time or dated in the future failing closed, a temporary one removed and marking nothing, a failed write leaving no
+  file; and the stop keeping every marker before a client goes, and an answer that comes while the hub stops leaving
+  its call's marker;
 - a lint: no `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/` uses `e` other than as `type(e)`,
   `isinstance(e, ...)`, `e.rec` (a handoff's record), `raise e` or `x = e`; `EXC_TEXT_ALLOW` names the two exceptions
   whose text is the hub's own words (`batch_steps.Refused`, `HubError`) and why; it finds one planted in each form.
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
-hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
-hub and a stand-in driver (with the key guard at its default, `note`: the corpus was recorded again when it came, so
-the window lists it asks for at reads and before keys are in the driver's messages), in
+hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it, and the
+instructions' habits line says the hub refuses a replay after an uncertain outcome), through the hub and a stand-in
+driver (with the key guard at its default, `note`, and the replay guard at its own, `on`: the corpus was recorded again
+when the key guard came, so the window lists it asks for at reads and before keys are in the driver's messages), in
 8 scenarios (standard; bounded mode; a computer without background input; the
 coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
 with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
@@ -2989,6 +3059,17 @@ update the row with the doc's new wording. What it pins:
   shape), exception text by its type only (no `{e}`, `{e!r}`, `str(e)` in the hub's code but the two whose text is the
   hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
   files it lists on this checkout, the same in both copies;
+- the replay guard (SECURITY.md, "Uncertain outcomes"): its setting, code, hint and `next_call`; what makes an outcome
+  uncertain (the driver's effects, its words only in their fixed forms outside quotes, quotes read line by line, a
+  batch's text taken only as one whole sequence of step lines and read, a batch's answer accounted for step by
+  step, a failing step's phase, a structured step not ok, JSON-RPC errors, a
+  cancelled call's 30-minute cap and its late answer read by nobody, the deadline left to the driver's answer with no
+  cap while the client waits); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
+  read and the read-only tools that don't, a batch's own reads (only those the driver runs), and its checks only on
+  the step's own window; the
+  markers (their places, written under a temporary name and renamed, unreadable ones failing closed, kept from the
+  start of a stop); the instructions' words for each setting; the records' sources and their wait for a driver
+  connection; and where in the pipeline it runs;
 - the hub's limits (frame, write deadline, JSON depth and size, unusable messages,
   client message and backlog, tools refresh, windows per layout, stderr tail, the
   activity window and the kill grace, the socket's modes), the coordinate guard's codes and

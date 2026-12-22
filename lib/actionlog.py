@@ -43,6 +43,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -442,6 +443,41 @@ def verify_file(path, base, pub):
     return {"file": name, "ok": not problems, "problems": problems, "records": len(recs), "calls": calls,
             "signed_through": signed_through, "unsigned": unsigned, "final": final,
             "project": (start.get("session") or {}).get("cwd"), "signing_key": start.get("signing_key")}
+
+
+# The hub's own records (lib/hubguards/replay.py, through the relay: notifications/metacomputer/record): an uncertain
+# outcome, and a call refused (or noted) as its replay. Their kinds, and the fields kept: names, numbers and fixed words,
+# never text from the call or the VM.
+HUB_RECORDS = ("uncertain_outcome", "replay_refused")
+HUB_RECORD_SOURCES = ("driver", "error", "deadline", "dropped", "cancelled", "client_gone", "answer_too_complex",
+                      "withheld", "restart", "repeat")
+
+
+def hub_record(params):
+    """(kind, fields) for a record the hub sent of its own, else None: the kind one of HUB_RECORDS, and only tool (a
+    tool's name), window_id and step (numbers), steps (at most 16 numbers), source (HUB_RECORD_SOURCES) and mode (on or
+    note)."""
+    p = params if isinstance(params, dict) else {}
+    kind = p.get("kind")
+    if kind not in HUB_RECORDS:
+        return None
+
+    def num(v):
+        return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 1 << 53
+    fields = {}
+    tool = p.get("tool")
+    if isinstance(tool, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", tool):
+        fields["tool"] = tool
+    for k in ("window_id", "step"):
+        if num(p.get(k)):
+            fields[k] = p[k]
+    if isinstance(p.get("steps"), list):
+        fields["steps"] = [v for v in p["steps"][:16] if num(v)]
+    if p.get("source") in HUB_RECORD_SOURCES:
+        fields["source"] = p["source"]
+    if p.get("mode") in ("on", "note"):
+        fields["mode"] = p["mode"]
+    return kind, fields
 
 
 # What `event` keeps from its input: the result `mcomp-vault fill|session` prints, which

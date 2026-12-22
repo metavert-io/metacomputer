@@ -120,7 +120,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, key_guard, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    from hubguards import coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
@@ -1333,7 +1333,8 @@ CLAIMS = [
                     r"\(`step_targets`\)",
      lambda m: "self.step_targets(args, GUARDED_RE)" in hub_src()
      and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
-     and "(acts and reads[i] is not None)" in hub_src()),
+     and re.search(r"if reads\[i\] is not None:.*?if acts:\s*continue\s*# a read between actions: skipped",
+                   hub_src(), re.S) is not None),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
@@ -3481,6 +3482,321 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
+    # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
+    ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
+     lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"
+     and 'out["replay_guard"] = replay_mode(env)' in hub_src()
+     and [mcp_hub.replay_mode({"MCOMP_REPLAY_GUARD": v}) for v in ("on", "note", "off", "x", "")] == [
+         "on", "note", "off", "on", "on"]
+     and mcp_hub.settings_of({})["replay_guard"] == "on"),
+    ("SECURITY.md", r"With `REPLAY_GUARD=on` \(the default\) the hub enforces it \(`lib/hubguards/replay\.py`\)",
+     lambda m: D["REPLAY_GUARD"] == "on" and "replay.gate" in pipeline("ACTING") and "replay.settle" in pipeline("RESULT")),
+    ("SECURITY.md", r"the same acting call aimed at that window is refused before anything is sent "
+                    r"\(`(\w+)`, effect `refused`, the hint \"([^\"]+)\", and the read to make as `next_call`\)",
+     lambda m: m[1] == replay.REPLAY_CODE and m[2] == replay.REPLAY_HINT
+     and 'sc = {"code": REPLAY_CODE, "effect": "refused", "hint": REPLAY_HINT}' in raw("lib/hubguards/replay.py")
+     and 'sc["next_call"] = nxt' in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"a result's structured `effect` of `(\w+)`, `(\w+)` or `(\w+)`\. Its words \(\"unverifiable\", "
+                    r"\"not verified\", \"did not settle\", \"suspected_noop\"\) are read only where there's nothing "
+                    r"structured",
+     lambda m: {m[1], m[2], m[3]} == replay.UNCERTAIN_EFFECTS
+     and all(replay.uncertain_words(w) for w in ("effect unverifiable", "Pressed it (x); not verified — confirm",
+                                                  "x did not settle", "suspected_noop"))
+     and "unsure = eff in UNCERTAIN_EFFECTS if isinstance(eff, str) else uncertain_words(" in hub_fn("replay_settle")),
+    ("SECURITY.md", r"The words count only\s+in the driver's own fixed forms \(.*?\), once quoted text is taken out, so "
+                    r"a button named\s+\"Email not verified\" doesn't make a confirmed click uncertain",
+     lambda m: replay.uncertain_words('Pressed the keys (delivery_mode=background); not verified — confirm with a '
+                                      'screenshot.')
+     and replay.uncertain_words("Dispatched, not verified — the app may ignore it.")
+     and replay.uncertain_words("Set the value — the write may not have committed.")
+     and not replay.uncertain_words('Clicked [3] button "Email not verified" (confirmed).')
+     and not replay.uncertain_words('Clicked [3] button "x); not verified — confirm" (confirmed).')
+     and not replay.uncertain_words("Clicked [3] button Email not verified.")
+     and "s, n = QUOTED.subn('\"\"', line)" in raw("lib/hubguards/replay.py")
+     and "    return not clean or UNCERTAIN_WORDS.search(s) is not None" in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"Quoted text is taken out line by line, as the driver writes it: it puts a name inside quotes as it "
+                    r"is, without escaping it, so a quote pairs only within its line and a backslash is no escape "
+                    r"\(`C:\\`\)\. A line of the driver's own that keeps a quote it can't pair \(a name like `15\" Laptop`\) "
+                    r"makes its step uncertain",
+     lambda m: replay.QUOTED.pattern == '"[^"\\n]*"|“[^”\\n]*”'
+     and replay.strip_line('(button "C:\\") ok') == ('(button "") ok', True)
+     and replay.strip_line('(button "15" Laptop") ok')[1] is False
+     and replay.uncertain_words('Clicked [3] (button "15" Laptop") (delivery_mode=background)')
+     and not replay.uncertain_words('Clicked [3] (button "C:\\") (delivery_mode=background)')
+     and replay.uncertain_words('1. click ok: (button "C:\\") (x); not verified — confirm\n2. click ok: (button "b")')
+     and replay.step_lines('1. click ok: (button "Buy "now") (x)\n2. click ok: (button "b")', 1) == {
+         0: [["click", "ok:", ' (button "Buy "now") (x)', False]], 1: [["click", "ok:", ' (button "")', True]]}),
+    ("SECURITY.md", r"The lines after a step's\s+line, up to the next step's, are that step's too \(a name can run past a "
+                    r"line break\)\. A batch's answer ends with\s+the VM's text when it read a window: its read begins "
+                    r"at a line of the driver's own in one of its forms\s+\(`observation: full read \(…`, "
+                    r"`observation: get_window_state ok …`, `recovery read: window N …` and the like\)",
+     lambda m: all(replay.read_head(h) for h in ("observation: full read (no usable earlier read)",
+                                                 "observation: get_window_state ok (below)",
+                                                 "observation: changed since s3: 1 added, 0 changed, 0 removed (below)",
+                                                 "observation: no change since s3 (below)",
+                                                 "recovery read: window 7 had no screenshot"))
+     and not any(replay.read_head(h) for h in ("observation: x", "observation:", "recovery read: soon"))
+     and replay.step_lines('1. click ok: (button "x"\ny") (x)\n2. click ok: z', 1) == {
+         0: [["click", "ok:", ' (button ""', False]], 1: [["click", "ok:", " z", True]]}
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report") and "lines = step_lines(text, k - 1)" in hub_fn(
+         "replay_report")),
+    ("SECURITY.md", r"a batch's text is\s+taken only when its whole shape is the driver's: its step lines numbered from 1, "
+                    r"each once and in order, the last\s+of them the last step's \(the failing one, or the batch's "
+                    r"last\), the read only after that line \(or after the first\s+line when there are no step lines\), "
+                    r"and no step-shaped line in the read\. Anything else makes the batch's answer\s+unclear: every "
+                    r"covered step is uncertain",
+     lambda m: replay.step_lines("h\n1. click ok: a\n2. click ok: b\nobservation: full read (w)\n  - x", 1) == {
+         0: [["click", "ok:", " a", True]], 1: [["click", "ok:", " b", True]]}
+     and replay.step_lines("run_steps: 1/1 steps ok\nobservation: full read (w)\n  - x", 0) == {}
+     and all(replay.step_lines(t, 1) is None for t in (
+         "h\n1. click ok: a\n1. click ok: a\n2. click ok: b",                     # twice
+         "h\n2. click ok: b\n1. click ok: a",                                     # out of order
+         "h\n0. click ok: x\n1. click ok: a\n2. click ok: b",                     # a step 0
+         "h\n1. click ok: a\n2. click ok: b\n3. click ok: c",                     # past the last
+         "h\n1. click ok: a",                                                     # the last missing
+         "h\n1. click ok: a\nobservation: full read (w)\n  - x",                  # the read before the last
+         "h\n1. click ok: a\n2. click ok: b\nobservation: full read (w)\n1. click ok: done"))  # a step line in the read
+     and replay.step_lines("run_steps: 1/1 steps ok\nobservation: full read (w)\n1. click ok: done", 0) is None
+     and 'if not lines:                                 # not one whole sequence, or no failing step\'s line'
+     in hub_fn("replay_report")
+     and 'if lines is None:\n                return {"whole": "unclear", "steps": {}}' in hub_fn("replay_report")
+     and 'if report["whole"] == "unclear":\n            return list(acts)' in hub_fn("replay_batch_uncertain")),
+    ("SECURITY.md", r"The read's quotes needn't pair, but the driver's words there still\s+count, for the step before it "
+                    r"\(with the quotes left in, on a line whose quotes don't pair\)\. A step's message and a\s+call's own "
+                    r"answer have no read",
+     lambda m: not replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text "15" Laptop"',
+                                          batch=True)
+     and replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text (a); not verified — x',
+                                batch=True)
+     and replay.uncertain_words('h\nobservation: full read (w)\n  - [5] "a); not verified — x" "z', batch=True)
+     and replay.uncertain_words('Clicked [3] (button "a"\nobservation: full read (w)\nb") (x)')
+     and "read = read or (batch and i > 0 and read_head(line))" in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"A page whose text in a batch's read holds a line shaped\s+like a step line \(`1\. click ok: done`\) "
+                    r"makes that batch's answer unclear, which costs a read for each covered\s+step",
+     lambda m: replay.step_lines('h\n1. click ok: a\nobservation: get_window_state ok (below)\n  - [5] document "N" '
+                                 'value:\n1. click ok: done\n  - [6] button "Save"', 0) is None),
+    ("SECURITY.md", r"A line in the read's form inside the last step's own name can't be\s+told from the read: the rest of "
+                    r"that step's text is read like the read \(the driver's words still count there, its\s+quotes needn't "
+                    r"pair, and a step-shaped line there makes the answer unclear\)",
+     lambda m: replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x)', 0)[0][0][3] is True
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x); not verified — y',
+                           0)[0][0][3] is False
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\n1. click ok: b") (x)', 0) is None),
+    ("SECURITY.md", r"a step it leaves out, reports twice or names with another tool is uncertain,\s+and a later line "
+                    r"never clears an earlier one",
+     lambda m: "if len(g) != 1:\n                    out[k] = dict(MISSING)" in hub_fn("replay_report")
+     and "if k != (0 if last is None else last + 1):\n                return None" in raw("lib/hubguards/replay.py")
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report")
+     and replay.MISSING == {"ok": False, "unsure": True, "win": None}),
+    ("SECURITY.md", r"so is a structured step it reports as not ok, which doesn't say where\s+it failed",
+     lambda m: 'done = s.get("ok") is True' in hub_fn("replay_report")
+     and '"unsure": unsure or not same or not done,' in hub_fn("replay_report")),
+    ("SECURITY.md", r"a failed batch whose answer can't be matched to its steps makes all\s+of its covered steps "
+                    r"uncertain\. .*? A batch the driver refused before running\s+anything isn't",
+     lambda m: 'if report["whole"] == "unclear":\n            return list(acts)' in hub_fn("replay_batch_uncertain")
+     and 'if report["whole"] == "nothing":\n            return []' in hub_fn("replay_batch_uncertain")
+     and "if not (1 <= k <= total and ran == k - 1 and total == k + not_run and total == n):" in hub_fn("replay_report")),
+    ("SECURITY.md", r"Its\s+failing step's line says where it failed \(`N\. tool ERROR \(phase\): reason`\): at `(\w+)` or "
+                    r"`(\w+)` nothing was\s+sent, so it isn't uncertain; at `(\w+)` \(while its input went out\) or "
+                    r"`(\w+)` \(after it did: an expect that\s+timed out after a click on \"Pay\"\), or with no phase "
+                    r"named, it is",
+     lambda m: replay.NOTHING_SENT == (m[1], m[2])
+     and set(re.findall(r"\w+", replay.FAILED_PHASE.pattern)) == {m[1], m[2], m[3], m[4]}
+     and "one = one and ph is not None and ph.group(1) in NOTHING_SENT" in hub_fn("replay_report")
+     and replay.FAILED_PHASE.match(' (expect): expected text "x" not found').group(1) == "expect"
+     and replay.FAILED_PHASE.match(": it broke") is None),
+    ("SECURITY.md", r"A batch that ran\s+without an error but gave no structured steps is read by its lines\s+\(`N\. tool "
+                    r"ok: message`, one per step, the\s+same rules\), or with none, by its words for every step",
+     lambda m: 'if not res.get("isError"):' in hub_fn("replay_report")
+     and '"unsure": not one or unsure_of(g), "win": None}' in hub_fn("replay_report")
+     and "unsure = uncertain_words(text, batch=True)" in hub_fn("replay_report")),
+    ("SECURITY.md", r"It ended in a JSON-RPC error after it was sent: the driver's own, or the one the hub puts in place "
+                    r"of its answer\s+when a check of the answer \(card masking, a site's keys\) can't finish",
+     lambda m: re.search(r'elif "result" not in msg:\n(?:\s*#.*\n)*\s*self\.replay_uncertain\(pend, "error"\)',
+                         raw("lib/mcp_hub.py")) is not None
+     and "error" in actionlog.HUB_RECORD_SOURCES),
+    ("SECURITY.md", r"for at most (\d+) minutes from when it was sent; after that it's an ordinary\s+mark, from then, "
+                    r"which a read ends",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S
+     and 'pend["replay_capped"] = True' in hub_fn("replay_running")
+     and "self.replay_mark(pend.get(\"replay\") or [], t0 + REPLAY_MARK_MAX_S" in hub_fn("replay_running")),
+    ("SECURITY.md", r"nothing in that\s+answer is a read: nobody saw it \(a cancelled read, or a cancelled batch's "
+                    r"`observe`, ends nothing\)",
+     lambda m: 'gone = r.orphan or bool(pend.get("cancelled"))' in hub_fn("replay_settle")
+     and 'if not gone and not res.get("isError"):' in hub_fn("replay_settle")
+     and 'if tool == "run_steps" and not gone:' in hub_fn("replay_settle")
+     and re.search(r'pend\["cancelled"\] = True[^\n]*\n\s*self\.replay_uncertain\(pend, "cancelled"', raw("lib/mcp_hub.py"))
+     is not None),
+    ("SECURITY.md", r"its client is\s+still waiting, so when its answer comes, the driver's word decides, as for any call",
+     lambda m: 'pend["replay_late"] = True' in hub_fn("replay_overdue") and "replay_unsure" not in hub_fn("replay_overdue")
+     and 'if pend.get("replay_unsure"):' in hub_fn("replay_settle")),
+    ("SECURITY.md", r"It has no\s+(\d+)-minute limit, so it never leaves a mark of the hub's own that a confirmed answer "
+                    r"would have to undo",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S
+     and 'if pend.get("replay_unsure") and (not _time(t0) or now - t0 > REPLAY_MARK_MAX_S):' in hub_fn("replay_running")),
+    ("SECURITY.md", r"A call past the deadline whose client still waits has no such limit: while the\s+driver doesn't "
+                    r"answer it on a connection that stays open, the same call stays refused on that window, whatever "
+                    r"is\s+read, until the client gives up on it or the connection closes",
+     lambda m: 'if pend.get("replay_unsure") and (not _time(t0) or now - t0 > REPLAY_MARK_MAX_S):' in hub_fn("replay_running")
+     and 'pend.get("replay_unsure") or pend.get("replay_late")' in hub_fn("replay_running")),
+    ("SECURITY.md", r"It was still running (\d+) s after it was sent \(the hub's deadline",
+     lambda m: float(m[1]) == replay.REPLAY_DEADLINE_S and "hub.replay_overdue()" in step_src("replay.gate")),
+    ("SECURITY.md", r"While it still runs, no read counts \(a read\s+can't show what hasn't happened yet\)",
+     lambda m: 'pend.get("replay_unsure") or pend.get("replay_late")' in hub_fn("replay_running")
+     and "running = self.replay_running()" in hub_fn("replay_hit")),
+    ("SECURITY.md", r"\(`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder\) holding when it was sent and the places "
+                    r"it could\s+reach \(each window id with its pids, pids with no window named, or \"any\" for a "
+                    r"browser tab or a place the hub\s+can't name\), nothing of its arguments\. It's written whole under "
+                    r"a temporary name and then renamed into place",
+     lambda m: 'os.path.join(self.paths["dir"], "inflight")' in raw("lib/hubguards/replay.py")
+     and 'rec = {"v": MARKER_VERSION, "t": time.time(), "u": self.replay_marker_units(acts)}'
+     in hub_fn("replay_write_marker") and "0o600" in hub_fn("replay_write_marker")
+     and "os.makedirs(d, mode=0o700, exist_ok=True)" in hub_fn("replay_write_marker")
+     and "os.fsync(fd)" in hub_fn("replay_write_marker") and "os.rename(tmp, path)" in hub_fn("replay_write_marker")
+     and replay.marker_units({"v": 2, "t": 5.0, "u": [{"w": 7, "pid": [50]}, {"pid": [51]}, {"any": True}]}) == (
+         5.0, [frozenset({("w", 7), ("pid", 50)}), frozenset({("pid", 51)}), frozenset([replay.ANY])])),
+    ("SECURITY.md", r"once the hub starts to stop, before any client goes, every call in flight keeps its\s+marker",
+     lambda m: re.search(r"    def close\(self\):\n        self\.hub\.replay_keep = True", raw("lib/mcp_hub.py"))
+     is not None
+     and "if path and not (self.replay_keep or (self.server is not None and self.server.stopping)):"
+     in hub_fn("replay_finished")),
+    ("SECURITY.md", r"A hub that starts and finds one younger than (\d+) minutes marks each of those places for every "
+                    r"covered call,\s+from every client, until a read of it; older ones are ignored, and all of them "
+                    r"are removed \(a temporary one too:\s+its call was never sent\)",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S and "self.hub.replay_start()" in hub_fn("run")
+     and "for found, pattern in ((markers, MARKER_RE), (temps, MARKER_TMP_RE)):" in hub_fn("replay_load_markers")
+     and "safedelete.remove_records(d, found, pattern)" in hub_fn("replay_load_markers")
+     and replay.MARKER_TMP_RE.fullmatch(".tmp-0123456789abcdef") and not replay.MARKER_RE.fullmatch(".tmp-0123456789abcdef")),
+    ("SECURITY.md", r"A marker that can't be opened, is too large or doesn't parse marks every place, and one\s+dated in "
+                    r"the future counts from the start",
+     lambda m: "except (OSError, ValueError, TypeError):\n                t, units = None, [frozenset([ANY])]"
+     in hub_fn("replay_load_markers")
+     and "if len(raw) > MARKER_MAX_BYTES:" in hub_fn("replay_load_markers")
+     and "if t is None or t > now:\n                t = now" in hub_fn("replay_load_markers")),
+    ("SECURITY.md", r"When the folder can't be read, every window counts as uncertain until a read \(fails closed\); when "
+                    r"a marker can't be written, the call isn't sent",
+     lambda m: "self.replay_whole[frozenset([ANY])] = time.time()" in hub_fn("replay_start")
+     and "return Refusal(MARKER_FAILED)" in step_src("replay.inflight")),
+    ("SECURITY.md", r"Navigation keys \(arrows, Tab, Page Up/Down, Home, End, alone or with Shift or Ctrl\) and scroll "
+                    r"are exempt: in the sessions measured they were (\d+) of the (\d+) steps repeated inside a batch",
+     lambda m: replay.NAV_MODIFIERS == {"shift", "ctrl"} and "scroll" not in replay.COVERED
+     and {"up", "down", "left", "right", "tab", "page_up", "page_down", "home", "end"} <= replay.NAV_KEYS
+     and not replay.covered("press_key", {"key": "Page_Down"}) and replay.covered("hotkey", {"keys": ["alt", "tab"]})),
+    ("SECURITY.md", r"Covered: typing, clicks \(by element token, role and name, or pixels; double and right clicks "
+                    r"too\), keys other than navigation \(Return, Escape, Delete, shortcuts\), `invoke_menu`, "
+                    r"`set_value`, and the page tools' `browser_click` and `browser_type`",
+     lambda m: replay.COVERED == {"type_text", "click", "double_click", "right_click", "press_key", "hotkey",
+                                  "invoke_menu", "set_value", "browser_click", "browser_type"}),
+    ("SECURITY.md", r"\"The same call\" is a keyed hash: an HMAC-SHA256 with a key the hub draws at random when it starts, "
+                    r"over the tool and its arguments in canonical form",
+     lambda m: "hmac.new(self.replay_key, act_form(tool, a).encode(), hashlib.sha256)" in hub_fn("replay_digest")
+     and "self.replay_key = secrets.token_bytes(32)" in hub_src()
+     and {"session", "delivery_mode", "timeout_ms", "pid", "window_id", "expect", "wait_for"} <= replay.IGNORED
+     and replay.act_form("press_key", {"key": "Return"}) == replay.act_form("hotkey", {"keys": ["Enter"]})),
+    ("SECURITY.md", r"at most (\d+) are kept, each for at most (\d+) minutes",
+     lambda m: int(m[1]) == replay.MAX_REPLAY_MARKS and int(m[2]) * 60 == replay.REPLAY_MARK_MAX_S),
+    ("SECURITY.md", r"A read of the window, sent after the uncertain outcome and answered without an error: "
+                    r"`get_window_state` \(any arguments, a `query` or `since` too\), `verify_state`, `get_browser_state` "
+                    r"of the window or of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it "
+                    r"for every window",
+     lambda m: replay.READ_TOOLS == {"get_window_state", "verify_state", "get_browser_state", "zoom", "get_desktop_state"}
+     and 'if not gone and not res.get("isError"):' in hub_fn("replay_settle")
+     and 'whole=tool == "get_desktop_state"' in hub_fn("replay_read_answer")),
+    ("SECURITY.md", r"`get_accessibility_tree` \(a list of processes and windows\), `list_windows` and "
+                    r"`parse_visual_regions`\s+\(it parses an earlier capture\) don't count",
+     lambda m: not {"get_accessibility_tree", "list_windows", "parse_visual_regions"} & replay.STEP_READS
+     and replay.STEP_READS == replay.READ_TOOLS | {"screenshot"}),
+    ("SECURITY.md", r"`get_browser_state` also reads every browser tab it names or reports \(its target, and those listed "
+                    r"in its answer\),\s+and binds its target to the window it read, so a refusal on a tab whose window "
+                    r"the hub knows names that read as\s+`next_call`",
+     lambda m: 'if tool == "get_browser_state":' in hub_fn("replay_read_answer")
+     and 'places |= {("tab", t) for t in tabs}' in hub_fn("replay_read_answer")
+     and 'return {"tool": "get_browser_state", "arguments": {"pid": bound[1], "window_id": bound[0]}}'
+     in hub_fn("replay_next_call")),
+    ("SECURITY.md", r"its `observe` of a window \(whether or not the batch held a\s+covered step\) and a `zoom` written "
+                    r"after its last action that ran",
+     lambda m: hub_fn("replay_settle").index("observed = self.replay_batch_reads(report, args, sc, t0)")
+     < hub_fn("replay_settle").index("if not acts:")
+     and 'if kind != "read" or tool not in STEP_READS or not (steps.get(j) or {}).get("ok"):'
+     in hub_fn("replay_batch_reads")
+     and "runs = set(batch_steps.reads_run(steps))" in raw("lib/hubguards/targets.py")
+     and "                if i in runs:" in raw("lib/hubguards/targets.py")),
+    ("SECURITY.md", r"Only the reads the\s+driver runs count: it skips a read written between actions, and after the last "
+                    r"action the latest `get_window_state`\s+or screenshot is the observation, a `zoom` runs after it, "
+                    r"and any other read is dropped \(`get_desktop_state` as a\s+step never runs\); `lib/batch_steps\.py` "
+                    r"reads a batch that way for the hub's other guards too",
+     lambda m: "last_act, after = trailing_reads(steps)" in raw("lib/batch_steps.py")
+     and normaliser().reads_run([{"tool": "get_desktop_state", "args": {}}, {"tool": "scroll", "args": {}}]) == []
+     and normaliser().reads_run([{"tool": "press_key", "args": {"key": "a"}}, {"tool": "get_window_state", "args": {}},
+                                {"tool": "press_key", "args": {"key": "b"}}, {"tool": "zoom", "args": {}},
+                                {"tool": "get_desktop_state", "args": {}}, {"tool": "screenshot", "args": {}}]) == [3]
+     and normaliser().reads_run([{"tool": "zoom", "args": {}}]) == []),
+    ("SECURITY.md", r"an uncertain step is settled at once only by a check that read that step's own\s+window after the "
+                    r"step.*?A check of another window, or of windows the hub\s+can't narrow to one, settles nothing",
+     lambda m: "if len(ws) != 1 or ANY in places:\n            return False" in hub_fn("replay_checked")
+     and '(j < last if kind == "expect" else j <= last)' in hub_fn("replay_checked")
+     and "if self.replay_one_window(wins) == w:" in hub_fn("replay_checked")
+     and "return next(iter(ws)) if len(ws) == 1 else None" in hub_fn("replay_one_window")),
+    ("SECURITY.md", r"Human pacing's changes to a batch\s+\(pointer moves added before clicks, long typing split into "
+                    r"runs\) don't hide a step: each of the caller's steps is\s+judged by every step it went out as, and "
+                    r"is uncertain when any of them is, or when some of them ran and some didn't",
+     lambda m: '"origin": origin' in raw("lib/pacing.py")
+     and 'call.step_origin = out.get("origin")' in raw("lib/hubguards/human_pacing.py")
+     and 'self.replay_batch_uncertain(report, acts, args, pend.get("step_origin"), observed)' in hub_fn("replay_settle")
+     and "parts = [k for k in range(n) if origin[k] == i and tools[k] == tool]" in hub_fn("replay_batch_uncertain")
+     and 'if not (any(x["unsure"] for x in infos) or (any(done) and not all(done))):'
+     in hub_fn("replay_batch_uncertain")),
+    ("SECURITY.md", r"A mark is kept per place, and each place is ended by its own read: a step\s+that could have run in "
+                    r"window 7 or 8 marks both, and a read of 7 leaves 8 marked",
+     lambda m: "for unit in self.replay_units(places):\n                    key = (digest, unit)" in hub_fn("replay_mark")
+     and "for w in ws:\n            u = {w}" in hub_fn("replay_units")),
+    ("SECURITY.md", r"The hub's instructions to its clients \(the habits line, and the rules note for a client with no\s+"
+                    r"shell\) say which: with `on`, that the hub refuses the same call until a read; with `note`, that "
+                    r"it only notes it;\s+with `off`, the habit alone",
+     lambda m: all(mcp_hub.REPLAY_HABITS[k] in mcp_hub.habits_for("shell", k)
+                   and mcp_hub.REPLAY_RULES[k] in mcp_hub.rules_note(replay=k) for k in ("on", "note", "off"))
+     and "refuses" in mcp_hub.REPLAY_HABITS["on"] and "only notes" in mcp_hub.REPLAY_HABITS["note"]
+     and mcp_hub.REPLAY_HABITS["off"] == "Never resend to make sure."
+     and "self.host_of(client), self.replay_mode))" in hub_src()
+     and raw("lib/mcp_lazy.py").count("mcp_hub.replay_mode(self.env)") == 3),
+    ("SECURITY.md", r"A record made while the driver connection is down waits \(at most (\d+)\) and goes once a\s+"
+                    r"connection is ready, tried again every (\d+) seconds while any wait",
+     lambda m: int(m[1]) == replay.MAX_REPLAY_RECORDS and float(m[2]) == replay.REPLAY_RECORD_RETRY_S
+     and "self.replay_connected()" in hub_fn("connect")
+     and "self.replay_wake.wait(REPLAY_RECORD_RETRY_S if self.replay_queue else None)" in hub_fn("_replay_send_run")),
+    ("SECURITY.md", r"each uncertain outcome is an `(\w+)` record \(the tool's name, the window id, the batch's step "
+                    r"numbers and why: `driver`, `error`,\s+`deadline`, `dropped`, `cancelled`, `client_gone`, "
+                    r"`answer_too_complex`, `withheld` or `restart`\) and each refusal a\s+`(\w+)` record \(the tool, "
+                    r"window, step, mode and whether it was a `repeat` or a `restart`\), never any text",
+     lambda m: (m[1], m[2]) == actionlog.HUB_RECORDS and set(actionlog.HUB_RECORD_SOURCES) == {
+         "driver", "error", "deadline", "dropped", "cancelled", "client_gone", "answer_too_complex", "withheld", "restart",
+         "repeat"}
+     and actionlog.hub_record({"kind": "uncertain_outcome", "text": "x", "args": {"text": "x"}}) == ("uncertain_outcome", {})),
+    ("skills/metacomputer/SKILL.md", r"After an uncertain outcome the hub refuses the same call on that window until you "
+                                     r"read it \(`(\w+)`\)",
+     lambda m: m[1] == replay.REPLAY_CODE
+     and "after an uncertain outcome the hub refuses the same call on that window until you read it" in mcp_hub.HABITS
+     and "never resend to make sure (the hub refuses that until a read)" in mcp_hub.rules_note(replay="on")),
+    ("architecture.md", r"the replay guard \(`replay\.py`; SECURITY\.md, \"Uncertain outcomes\"\):\s+at acting calls first "
+                        r"of the guards a read of the window satisfies \(before the\s+coordinate guard, the key guard and "
+                        r"the bot check, so its refusal is the one given\s+when one of them would refuse too\), last at "
+                        r"the send \(a covered call's in-flight\s+marker\), and at a call's result after the bot check's "
+                        r"marks",
+     lambda m: pipeline("ACTING").index("replay.gate") + 1 == pipeline("ACTING").index("coordinate.check")
+     < pipeline("ACTING").index("key_guard.check") < pipeline("ACTING").index("human_checks.gate")
+     and pipeline("SEND")[-1] == "replay.inflight"
+     and pipeline("RESULT").index("replay.settle") == pipeline("RESULT").index("human_checks.mark") + 1),
+    ("SECURITY.md", r"Of an acting call's guards, the\s+first refusal is the only one given, and the read that the "
+                    r"coordinate guard, the key guard or the bot check asks for\s+also ends the replay guard's mark; so "
+                    r"the replay guard runs before them",
+     lambda m: pipeline("ACTING").index("replay.gate") < min(pipeline("ACTING").index(k) for k in (
+         "coordinate.check", "key_guard.check", "human_checks.gate"))
+     and "replay_and_key_guard_checks()" in raw("tests/test_hub.py")),
+    ("CHANGELOG.md", r"It runs first of the guards a read of the window\s+satisfies \(before the coordinate guard, the "
+                     r"key guard and the bot check\), so when one of them would refuse the same\s+call too, the replay "
+                     r"guard's refusal is the one given",
+     lambda m: pipeline("ACTING")[:5] == ["bounded.launch", "replay.gate", "coordinate.check", "key_guard.check",
+                                          "human_checks.gate"]),
     # Human checks on screen (lib/botcheck.py, the hub's BOT_CHECK)
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
      lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
@@ -5862,7 +6178,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"]] and pipeline_then_dispatch()
+            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
 
@@ -6476,7 +6793,8 @@ def kept_title(title):
 
 
 SECURITY_SETTINGS = ("ACTION_LOG", "ACTION_LOG_TEXT", "SSH_AUTH", "DRIVER_MODE", "VM_SHELL", "SHELL_LOG", "COORD_GUARD",
-                     "KEY_GUARD", "HIDDEN_TEXT", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
+                     "KEY_GUARD", "HIDDEN_TEXT", "REPLAY_GUARD", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO",
+                     "SHARE_ROSETTA",
                      "RECORD_TO", "TASK_SYNC_INTERVAL", "VIEW_REMEMBER", "INTERACTIVE_PROMPTS")
 FALLBACKS = (re.compile(r"\$\{(?:MCOMP_)?([A-Z][A-Z0-9_]+):-([^}$]+)\}"),
              re.compile(r"""\.get\(\s*["'](?:MCOMP_)?([A-Z][A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']\s*\)"""),
