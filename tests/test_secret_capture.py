@@ -5248,18 +5248,18 @@ def fix27_checks():
           and [x[0] for x in budgets.shortfalls(doctored)] == ["TRANSPORT_GRACE_S"]
           and all(s_ > 0 for _n, _o, inner in budgets.RELATIONS for _m, s_ in inner), (short, sums))
     relay_src, hub_src_ = open(mcp_relay.__file__).read(), open(mcp_hub.__file__).read()
-    teardown = relay_src.split("client_done.set()\n    try:\n        proc.stdin.close()")[1].split("\n    finish()\n")[0]
+    teardown = relay_src.split("    stop[\"up_open\"] = False")[1].split("\n    finish()\n")[0]
     used = {"the hub's grace, reap, write timeout, finish time": (mcp_hub.TRANSPORT_GRACE_S, mcp_hub.TRANSPORT_REAP_S,
                                                                    mcp_hub.WRITE_TIMEOUT_S, mcp_hub.RELAY_FINISH_S)
             == (budgets.TRANSPORT_GRACE_S, budgets.TRANSPORT_REAP_S, budgets.WRITE_TIMEOUT_S, budgets.RELAY_FINISH_S),
             "`hub stop`": inspect.signature(mcp_hub.stop_hub).parameters["wait"].default == budgets.HUB_STOP_S
             and inspect.signature(mcp_hub._wait_gone).parameters["wait"].default == budgets.HUB_STOP_S,
             "shutdown": "self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S)" in hub_src_
-            and "events.flush_async(HUB_SHUTDOWN_EVENTS_S)" in hub_src_
+            and "events.flush_async(HUB_SHUTDOWN_EVENTS_S, limit=HUB_SHUTDOWN_EVENTS_S)" in hub_src_
             and "s.settimeout(HUB_ACCEPT_TICK_S)" in hub_src_,
             "the relay's teardown": all("budgets." + n in teardown for n in (
                 "RELAY_DRIVER_TERM_S", "RELAY_DRIVER_KILL_S", "RELAY_POLL_S", "RELAY_JOIN_S"))
-            and "events.flush_async(budgets.EVENTS_FLUSH_S)" in relay_src
+            and "events.flush_async(budgets.EVENTS_FLUSH_S, limit=budgets.EVENTS_FLUSH_S)" in relay_src
             and not any(x + str(n) in teardown for x in ("timeout=", "flush_async(", "> ") for n in range(10)),
             "signing, the dispatch lock, the relay's writes": (
                 "MCOMP_SIGN_TIMEOUT_S" in os.environ or actionlog.SIGN_TIMEOUT_S == budgets.SIGN_TIMEOUT_S)
@@ -5362,6 +5362,146 @@ def fix27_checks():
         except Exception:      # noqa: BLE001
             pass
         r.stop()
+
+
+# What may wait, for fix28_checks: a call whose last name is one of these (or any `with`) on the stop path must be
+# named in budgets.STOP_PATH.
+STOP_WAITS = {"wait", "join", "acquire", "readline", "read", "write", "flush", "select", "run", "sleep", "recv",
+              "accept", "sendall", "take", "exclusive", "acting", "dispatch", "lock", "open_sitting", "open_handoff",
+              "proc_lstart", "ask_up", "send_up", "idle_for", "recording_active", "_gated_stop", "call", "result",
+              "refused", "event", "close", "to_vm", "to_client", "refuse", "finish", "not_sent", "flush_async",
+              "_end_transport", "_close_input", "_wait_exit_unreaped", "shutdown", "_sign", "_add", "_record_item",
+              "emit_built", "global_lock", "sign_now", "flush_notes", "note", "kill", "terminate", "dup2", "killpg",
+              "communicate", "Popen", "wake", "vm_ended", "_signal_group", "drop_claim", "process_start", "getsockopt",
+              "control", "config_guard", "capture", "check_output", "check_call", "urlopen", "connect", "sendto",
+              "flock", "lockf", "waitpid", "waitid", "sigwait", "sigtimedwait", "pause", "input"}
+NOT_WAITS = {"os.path.join", "' '.join"}         # (string and path joins: never a wait)
+# The functions on the stop path, by file (nested ones as outer.inner); every function nested in the relay's main()
+# must be among them.
+STOP_FUNCS = {
+    "lib/mcp_relay.py": ["main", "main.to_vm", "main.to_client", "main.refuse", "main.finish", "main.not_sent",
+                         "main.on_signal", "main.wake", "main.ending", "main.downstream", "main.vm_ended",
+                         "LineReader.readline"],
+    "lib/actionlog.py": ["ActionLog._add", "ActionLog._sign", "ActionLog.close", "ActionLog._tick"],
+    "lib/events.py": ["flush_async", "_record_item", "emit_built"],
+    "lib/owners.py": ["acting", "dispatch", "open_sitting", "proc_lstart"],
+    "lib/mcp_hub.py": ["Server.run", "Server.stop", "Server.close", "Server._idle_keeper", "Server._gated_stop",
+                       "Hub.shutdown", "Hub._end_transport", "Hub._close_input", "Hub._end_connection.run",
+                       "_wait_exit_unreaped"],
+}
+
+
+def stop_path_scan(sources=None):
+    """{(file:function, call)} for every call on the stop path that may wait, and {file: [nested defs of the relay's
+    main()]}. sources: {file: text} to scan instead of the files (the check's own negative cases)."""
+    import ast
+    found, nested = set(), {}
+    for rel, names in STOP_FUNCS.items():
+        src = (sources or {}).get(rel) or open(os.path.join(LAB, rel)).read()
+        tree = ast.parse(src)
+        defs = {}
+
+        def walk_defs(node, prefix):
+            for ch in ast.iter_child_nodes(node):
+                if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defs[prefix + ch.name] = ch
+                    walk_defs(ch, prefix + ch.name + ".")
+                else:
+                    walk_defs(ch, prefix)
+        walk_defs(tree, "")
+        if rel == "lib/mcp_relay.py":
+            nested[rel] = sorted(n for n in defs if n.startswith("main.") and n.count(".") == 1)
+        for n in names:
+            if n not in defs:
+                found.add((rel + ":" + n, "(missing function)"))
+                continue
+
+            def walk(node):
+                for ch in ast.iter_child_nodes(node):
+                    if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                        continue
+                    if isinstance(ch, ast.Call):
+                        name = ast.unparse(ch.func)
+                        if name.rsplit(".", 1)[-1] in STOP_WAITS and name not in NOT_WAITS:
+                            found.add((rel + ":" + n, name))
+                    if isinstance(ch, (ast.With, ast.AsyncWith)):
+                        for it in ch.items:
+                            found.add((rel + ":" + n, "with " + ast.unparse(it.context_expr)))
+                    walk(ch)
+            walk(defs[n])
+    return found, nested
+
+
+def fix28_checks():
+    print("# review fixes, round 28 (the stop path, swept: every wait named and bounded; the hub's accept loop)")
+    import budgets
+    # the sweep: every call that may wait on the stop path is named, with how it's bounded
+    found, nested = stop_path_scan()
+    listed = {(w, c) for w, c, _h, _t in budgets.STOP_PATH}
+    names = {n for n in dir(budgets) if n.isupper()}
+    funcs = {w.split(":", 1)[1] for w, _c, _h, _t in budgets.STOP_PATH} | {"Server.close", "Hub.shutdown"}
+    bad_terms = [(w, c, t) for w, c, h, t in budgets.STOP_PATH if h == "bounded" and not (
+        {x.strip(" :,;.()") for x in t.split()} & (names | funcs | {"to_vm", "to_client"}) or "timeout" in t)]
+    unknown = [(w, c) for w, c, h, t in budgets.STOP_PATH if h not in budgets.STOP_HOW]
+    by_how = collections.Counter(h for _w, _c, h, _t in budgets.STOP_PATH)
+    # (and nothing the exit itself waits for: every thread these start is a daemon)
+    import ast
+    undaemoned = []
+    for rel in ("lib/mcp_relay.py", "lib/mcp_hub.py", "lib/actionlog.py", "lib/events.py"):
+        for node in ast.walk(ast.parse(open(os.path.join(LAB, rel)).read())):
+            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("threading.Thread") and not any(
+                    k.arg == "daemon" and isinstance(k.value, ast.Constant) and k.value.value is True
+                    for k in node.keywords):
+                undaemoned.append((rel, node.lineno))
+    print("MEASURE: the stop path: %d calls that may wait, %s" % (len(found), dict(by_how)))
+    check("recheck 27 sweep: every call that may wait on the way from a stop to the exit (the relay's two threads, the "
+          "action log, the events' flush, the owners' checks, the hub's accept loop, shutdown, a connection's end) is "
+          "named in budgets.STOP_PATH with how it's bounded, no entry is stale, and every thread they start is a "
+          "daemon (the exit waits for none)",
+          found == listed and not bad_terms and not unknown
+          and set(nested["lib/mcp_relay.py"]) <= set(STOP_FUNCS["lib/mcp_relay.py"])
+          and not [x for x in budgets.STOP_PATH if x[2] == "neither"] and not undaemoned,
+          (sorted(found - listed)[:8], sorted(listed - found)[:8], bad_terms[:4], unknown[:4], nested, undaemoned))
+    relay_src = open(os.path.join(LAB, "lib", "mcp_relay.py")).read()
+    grown = relay_src.replace("        if stop[\"finished\"]:\n            return\n",
+                              "        if stop[\"finished\"]:\n            return\n        time.sleep(0.01)\n", 1)
+    f2, _n2 = stop_path_scan({"lib/mcp_relay.py": grown})
+    first = sorted(listed)[0]
+    check("recheck 27 sweep: the check catches a new wait on the stop path that isn't named (a sleep in the relay's "
+          "finish) and an entry taken out of the table", f2 - listed == {("lib/mcp_relay.py:main.finish", "time.sleep")}
+          and found - (listed - {first}) == {first}, (sorted(f2 - listed), first))
+
+    # recheck 27 G4: `hub stop` while the hub's own looks are under way (an idle check waiting on the driver for a
+    # recording's state, a gated stop waiting for the dispatch lock): the accept loop doesn't wait for them
+    out = {}
+    for case in ("an idle check", "a gated stop"):
+        r = Running()
+        entered, calls = threading.Event(), []
+
+        def slow(*_a, **_k):
+            calls.append(time.time())
+            if not entered.is_set():
+                entered.set()
+                time.sleep(8)
+            return 0.0 if case == "an idle check" else False
+        if case == "an idle check":
+            r.hub.idle_for = slow
+        else:
+            r.server._gated_stop = slow
+            r.server.gated_why = "settings changed (test)"
+        on = entered.wait(10)
+        t0 = time.time()
+        r.server.stop("signal")
+        r.t.join(20)
+        took = round(time.time() - t0, 2)
+        n_after = sum(1 for c in calls if c > t0)
+        out[case] = (on, took, n_after, r.t.is_alive())
+    print("MEASURE: `hub stop` with the hub's own look under way: " + "; ".join(
+        f"{k} {v[1]} s" for k, v in out.items()))
+    check("recheck 27 G4: `hub stop` while the hub's own look is under way (an idle check waiting on the driver, a "
+          "gated stop waiting for the dispatch lock): the accept loop doesn't wait for it, the hub is gone within its "
+          "tick and a quick shutdown, and no look starts once it's stopping",
+          all(v[0] and v[1] < budgets.HUB_ACCEPT_TICK_S + 2.5 and v[2] == 0 and not v[3] for v in out.values()), out)
 
 
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
@@ -7163,6 +7303,7 @@ def main():
         safe("review fixes, round 26 (a connection's input under its write lock; a withheld note isn't stranded)",
              fix26_checks)
         safe("review fixes, round 27 (inner waits within the outer budgets that end them)", fix27_checks)
+        safe("review fixes, round 28 (the stop path, swept; the hub's accept loop)", fix28_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

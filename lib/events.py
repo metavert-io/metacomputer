@@ -1719,15 +1719,20 @@ def emit(family, type_, message, severity=None, action=None, data=None, vm=None,
 
 
 def emit_built(ev, debounce=None, debounce_s=DEBOUNCE_S, deliver_now=True, only_sinks=None, budget=EMIT_BUDGET,
-               exempt=False):
-    """Record an event that build_event made (keeping its id), then try to deliver it."""
-    config_guard()
+               exempt=False, lock_wait=None):
+    """Record an event that build_event made (keeping its id), then try to deliver it. lock_wait: how long to wait for
+    the event log's lock (Busy past it), and then the check of events.json and the spool are left to the next
+    emission (a process on its way out with a budget to keep: flush_async's limit)."""
+    if lock_wait is None:
+        config_guard()
     key = f"{ev['family']}.{ev['type']}:{debounce}" if debounce else None
-    with global_lock():
+    lk = global_lock() if lock_wait is None else global_lock(max(0.0, lock_wait))
+    with lk:
         cfg = config_safe()                     # read under the lock: never queue to a retired generation
         if key and debounced(key, debounce_s):
             return None
-        drain_spool(cfg)
+        if lock_wait is None:
+            drain_spool(cfg)
         record(ev, cfg, only_sinks, exempt)
         if key:
             mark_debounce(key)                  # only once the event is safely recorded
@@ -1762,9 +1767,10 @@ def _finish(item):
             _async["items"].remove(item)
 
 
-def _record_item(item):
+def _record_item(item, lock_wait=None):
     try:
-        emit_built(item["ev"], item["debounce"], item["debounce_s"], deliver_now=False, exempt=item["exempt"])
+        emit_built(item["ev"], item["debounce"], item["debounce_s"], deliver_now=False, exempt=item["exempt"],
+                   lock_wait=lock_wait)
     except Exception as e:
         note_error(f"async emit: {e!r}")
     finally:
@@ -1817,25 +1823,45 @@ def emit_async(family, type_, message, severity=None, action=None, data=None, vm
     return ev
 
 
-def flush_async(timeout=2.0):
+def flush_async(timeout=2.0, limit=None):
     """Before a bridge exits: wait for its events to be recorded. Then record here those the worker hasn't
     started; and, after a short further wait, those it started but didn't finish (the same event, same id:
-    at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission."""
+    at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission.
+    limit: a bound on the whole, for a process that must exit within a budget (the relay and the hub on their way
+    out, lib/budgets.py): the first wait takes at most half of it, each record waits for the event log's lock only
+    for what's left (and leaves the spool), and what isn't recorded by then is counted in `events status` instead."""
     def unfinished():
         with _async["lock"]:
             return [it for it in _async["items"] if it["state"] != "done"]
-    end = time.monotonic() + timeout
+    t0 = time.monotonic()
+    deadline = None if limit is None else t0 + limit
+
+    def left():
+        return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+    def capped(t):
+        return t if deadline is None else min(t, deadline)
+    end = capped(t0 + (timeout if limit is None else min(timeout, limit / 2)))
     while unfinished() and time.monotonic() < end:
         time.sleep(0.05)
+    late = set()
     for it in unfinished():
+        if deadline is not None and time.monotonic() >= deadline:
+            late.add(id(it))
+            continue
         if _claim(it):
-            _record_item(it)
-    end = time.monotonic() + 1.0
+            _record_item(it, left())
+    end = capped(time.monotonic() + 1.0)
     while any(it["state"] == "taken" for it in unfinished()) and time.monotonic() < end:
         time.sleep(0.05)
     for it in unfinished():
+        if deadline is not None and time.monotonic() >= deadline:
+            late.add(id(it))
+            continue
         if _claim(it, "taken", "rescued"):
-            _record_item(it)
+            _record_item(it, left())
+    if late:
+        note_error(f"{len(late)} event(s) not recorded before this process's limit to exit ({limit:g} s)")
 
 
 def drain(force=False, budget=WATCH_BUDGET):

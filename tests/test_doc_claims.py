@@ -5482,40 +5482,61 @@ def capture_claims():
          and "self._end_connection(old)" in hub_fn("connect") and "self._end_connection(proc)" in hub_fn("renew_after_reset")
          and "timeout=SIGN_TIMEOUT_S, start_new_session=True)" in raw("lib/actionlog.py")
          and 'def on_signal(signum, _frame):\n        stop["signal"] = signum\n        log.finishing = True        # (a flag: no lock)\n'
-             '        try:\n            os.write(wake_w, b"x")' in raw("lib/mcp_relay.py")
+             '        if stop["up_open"]:' in raw("lib/mcp_relay.py")
+         and "        wake(wake_w, halt_w)\n\n    signal.signal(signal.SIGTERM, on_signal)" in raw("lib/mcp_relay.py")
          and "finish()" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
          and "log.close" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
-         and 'if line is None:            # (woken: a TERM or HUP)' in raw("lib/mcp_relay.py")
+         and "if line is None:            # (woken: a TERM or HUP, or the VM's side ended)" in raw("lib/mcp_relay.py")
          and "def fix26_checks():" in raw("tests/test_secret_capture.py")
          and "doesn't deadlock it: the signature" in raw("tests/test_actionlog.py")
          and "with self.withheld_lock:" in hub_fn("withheld_note") and "with self.withheld_lock:" in hub_fn("flush_withheld_notes")
          and "def fix25_checks():" in raw("tests/test_secret_capture.py")
          and "doesn't re-enter its finishing or cut" in raw("tests/test_actionlog.py")),
-        ("SECURITY.md", r"From that signal on nothing\s+more goes to the VM: a write to SSH under way gives up, and a call recorded\s+but not "
-         r"yet sent is recorded as not sent\. Every wait in ending a connection\s+or the hub is in `lib/budgets\.py`, and a test holds "
-         r"each one that ends in a\s+kill above the waits it must outlast: the hub's (\d+) s between SIGTERM and\s+SIGKILL to a "
-         r"connection covers the relay ending its driver, one signature\s+under way and its last one, and `hub stop`'s (\d+) s before "
-         r"it kills the hub\s+covers shutdown ending every connection\. A normal stop takes far less: each\s+wait ends as soon as what "
-         r"it waits for is done\. Shutdown doesn't wait out a\s+write that's stuck: after (\d+) s it ends that connection's process "
-         r"group\.",
+        ("SECURITY.md", r"Once the relay has noted\s+that signal nothing more reaches the VM: its handler points the relay's end\s+of the "
+         r"connection at a pipe no one reads, and every write first checks for a\s+stop, so a write under way gives up, a message cut "
+         r"short is never\s+completed, and a call recorded but not yet sent is recorded as not sent\.\s+Whichever comes first \(the "
+         r"signal, the end of its input, the VM's side\s+closing\), the relay finishes from its main thread alone, once, and from then"
+         r"\s+on its log makes only the last signature\. Every wait in ending a connection\s+or the hub is in `lib/budgets\.py`, and a "
+         r"test holds each one that ends in a\s+kill above the waits it must outlast: the hub's (\d+) s between SIGTERM and\s+SIGKILL "
+         r"to a connection covers the relay ending its driver, one signature\s+under way and its last one, and `hub stop`'s (\d+) s "
+         r"before it kills the hub\s+covers shutdown ending every connection\. A normal stop takes far less: each\s+wait ends as soon "
+         r"as what it waits for is done\. Shutdown doesn't wait out a\s+write that's stuck: after (\d+) s it ends that connection's "
+         r"process group\. The\s+hub's own stops \(the idle exit, a restart for other settings\) are decided on\s+a thread of their "
+         r"own, so `hub stop` never waits for their checks\. The same\s+file lists every call on the way from a stop to the exit that "
+         r"can wait, with\s+what bounds it, and a test fails on one it doesn't list\.",
          lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S == budgets.TRANSPORT_GRACE_S
          and int(m[2]) == budgets.HUB_STOP_S and int(m[3]) == budgets.SHUTDOWN_WRITE_WAIT_S
          and budgets.shortfalls() == []
          and [n for n, _o, _i in budgets.RELATIONS] == ["TRANSPORT_GRACE_S", "HUB_STOP_S", "RELAY_FINISH_S"]
          and ("RELAY_STEP_S", budgets.RELAY_STEP_S) in budgets.RELATIONS[0][2]
          and [n for n, _s in budgets.RELATIONS[0][2]].count("SIGN_TIMEOUT_S") == 1
-         and budgets.RELAY_STEP_S >= budgets.SIGN_TIMEOUT_S
-         and "if not select.select([wake_r], [up], [], left)[1]:" in raw("lib/mcp_relay.py")
-         and 'if stop["signal"] is not None:\n                raise Stopped()' in raw("lib/mcp_relay.py")
+         and budgets.RELAY_STEP_S >= max(budgets.SIGN_TIMEOUT_S, budgets.DISPATCH_WAIT_S, budgets.PROC_CHECK_S)
+         and "os.dup2(dead_w, up, inheritable=False)" in raw("lib/mcp_relay.py")
+         and "r, w, _x = select.select([wake_r], [up], [], left)\n                if r or ending():\n                    raise Stopped()"
+             in raw("lib/mcp_relay.py")
+         and 'if ending():\n                raise Stopped()' in raw("lib/mcp_relay.py")
          and raw("lib/mcp_relay.py").count("not_sent(*called)") == 3
+         and "        finish()\n" not in raw("lib/mcp_relay.py").split("    def vm_ended(why):")[1].split("    t = threading.Thread(")[0]
+         and "os._exit" not in raw("lib/mcp_relay.py").split("def main(cmd):")[1].split('if __name__ == "__main__":')[0]
+         and "    log.finishing = True            # (however the loop ended" in raw("lib/mcp_relay.py")
          and "if self.unsigned >= EVERY_N and not self.finishing:" in raw("lib/actionlog.py")
          and "if not self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S):" in hub_fn("shutdown")
          and "self._end_transport, args=(p, True)" in hub_fn("shutdown")
          and "def stop_hub(env=None, wait=HUB_STOP_S):" in raw("lib/mcp_hub.py")
+         and "threading.Thread(target=self._idle_keeper" in hub_fn("run")
+         and "idle_for" not in hub_fn("run") and "_gated_stop" not in hub_fn("run")
+         and "except socket.timeout:\n                    continue" in hub_fn("run")
+         and "with self._stop_lock:\n            if self.stopping:" in hub_fn("_gated_stop")
+         and "def flush_async(timeout=2.0, limit=None):" in raw("lib/events.py")
+         and len(budgets.STOP_PATH) > 100 and set(h for _w, _c, h, _t in budgets.STOP_PATH) <= set(budgets.STOP_HOW)
          and "def fix27_checks():" in raw("tests/test_secret_capture.py")
+         and "def fix28_checks():" in raw("tests/test_secret_capture.py")
+         and "def stop_path_scan(" in raw("tests/test_secret_capture.py")
          and "the write gives up at once (not at" in raw("tests/test_actionlog.py")
          and "the call isn't passed on" in raw("tests/test_actionlog.py")
-         and "its log makes no periodic signature" in raw("tests/test_actionlog.py")),
+         and "its log makes no periodic signature" in raw("tests/test_actionlog.py")
+         and "recheck 27 G2: SIGTERM to the whole group" in raw("tests/test_actionlog.py")
+         and "L11 a flush with a limit" in raw("tests/test_events.py")),
         ("SECURITY.md", r"Every message is judged by the connection it was read\s+from: one from a connection a reconnect, or a bounded session's "
          r"end, has replaced is never the current connection's,\s+whatever id it carries.*?a bounded session's end ends its\s+connection's "
          r"process too\. A reconnect starts the next connection's runtime as one step with a message being looked\s+at: one lock is held "

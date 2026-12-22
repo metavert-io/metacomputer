@@ -1366,6 +1366,25 @@ def main():
               and left["taken but not finished"]["id"] == e_taken["id"] and left["left over at exit"]["origin"] == "bridge"
               and time.time() - t0 < 5, left)
 
+        # L11 (the stop budgets, lib/budgets.py): a process on its way out with a limit (the relay, the hub) doesn't
+        # wait past it for the event log's lock, held elsewhere; what it couldn't record is said in `events status`
+        saved = dict(events._async)
+        events._async.update(q=queue_mod.Queue(), thread=object(), items=[])   # a worker that never runs
+        events.emit_async("lifecycle", "controller_released", "left over past the limit")
+        errlog = os.path.join(events.state_dir(), "errors.log")
+        errs0 = os.path.getsize(errlog) if os.path.exists(errlog) else 0
+        t0 = time.time()
+        with events.global_lock():                       # (another process recording, or delivering)
+            events.flush_async(2.0, limit=1.0)
+        took = round(time.time() - t0, 2)
+        events._async.clear()
+        events._async.update(saved)
+        errs = open(errlog).read()[errs0:] if os.path.exists(errlog) else ""
+        check("L11 a flush with a limit (a bridge on its way out within its stop budget) ends within it while the event "
+              "log's lock is held elsewhere, and says what it didn't record",
+              took < 1.6 and "left over past the limit" not in [e.get("message") for e in local_log()]
+              and ("Busy" in errs or "not recorded" in errs), (took, errs[-300:]))
+
         # L12: a lost counter file doesn't restart numbering
         last = max(e["seq"] for e in local_log() if isinstance(e.get("seq"), int) and e["seq"] < 900000)
         sent = max(stat_of(n)["sent_seq"] for n in events.load_config()["sinks"])

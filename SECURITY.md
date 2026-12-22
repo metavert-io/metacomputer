@@ -97,16 +97,25 @@ How it resists tampering:
   write of the hub's lands on a closed or reused descriptor); the signer runs
   in a session of its own, and a TERM or HUP only makes the relay end its
   connection and finish once any signature under way is done (its handler
-  takes no lock and writes nothing to the log). From that signal on nothing
-  more goes to the VM: a write to SSH under way gives up, and a call recorded
-  but not yet sent is recorded as not sent. Every wait in ending a connection
+  takes no lock and writes nothing to the log). Once the relay has noted
+  that signal nothing more reaches the VM: its handler points the relay's end
+  of the connection at a pipe no one reads, and every write first checks for a
+  stop, so a write under way gives up, a message cut short is never
+  completed, and a call recorded but not yet sent is recorded as not sent.
+  Whichever comes first (the signal, the end of its input, the VM's side
+  closing), the relay finishes from its main thread alone, once, and from then
+  on its log makes only the last signature. Every wait in ending a connection
   or the hub is in `lib/budgets.py`, and a test holds each one that ends in a
   kill above the waits it must outlast: the hub's 30 s between SIGTERM and
   SIGKILL to a connection covers the relay ending its driver, one signature
   under way and its last one, and `hub stop`'s 40 s before it kills the hub
   covers shutdown ending every connection. A normal stop takes far less: each
   wait ends as soon as what it waits for is done. Shutdown doesn't wait out a
-  write that's stuck: after 1 s it ends that connection's process group.
+  write that's stuck: after 1 s it ends that connection's process group. The
+  hub's own stops (the idle exit, a restart for other settings) are decided on
+  a thread of their own, so `hub stop` never waits for their checks. The same
+  file lists every call on the way from a stop to the exit that can wait, with
+  what bounds it, and a test fails on one it doesn't list.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
