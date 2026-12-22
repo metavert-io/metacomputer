@@ -388,8 +388,9 @@ class Coordinate:
                 snap = self.snapshots.get(m.group(1)) if m else None
                 wid = snap[1] if snap and isinstance(snap[1], int) else None
             if wid is None and (w.get("app") or w.get("window")):
-                pool = self.resolve_named(w)              # a pixel step runs in the best match (locate.rs window)
-                if pool is None or not self.named_complete():
+                rec = self.named_record()                 # one record: the list and whether it's whole
+                pool = self.resolve_named(w, rec=rec)     # a pixel step runs in the best match (locate.rs window)
+                if pool is None or not rec.complete:
                     return None                           # the driver may pick a window the hub couldn't see (whole)
                 wid = pool[0]["window_id"] if pool else None
             if wid is None:

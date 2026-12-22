@@ -801,8 +801,9 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.renewing = False                            # the hub's own reconnect after an input reset (renew_after_reset)
         self.handoff_seen = 0.0                          # the last time a call met an open handoff
         self.tracer = traces.Recorder(self.settings["run_dir"])   # metacomputer trace (lib/traces.py)
-        self.call_seq = 0           # one per tools/call: what named_windows reads is fresh for each call
+        self.call_seq = 0           # one per tools/call: what named_record reads is fresh for each call
         self._named = None
+        self._named_lock = threading.Lock()   # the window list record (targets.named_record): stored as one
         self.pace_rng = pacing.rng()
         self.hidden_events = hidden_text.Limiter()   # security.hidden_text: per host, and in all
         self.action_log = self.env.get("MCOMP_ACTION_LOG") == "on"

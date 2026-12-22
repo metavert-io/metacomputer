@@ -1,12 +1,14 @@
 """Where a call's input goes, as the hub knows it (not a guard: the model the guards that ask read; lib/hubguards/).
 
 What the hub learns from the driver's answers (learn: apps by pid, windows by id, and whose element tokens a read
-handed out), the driver's window list read once per call (named_windows) and its rules for a window named by app or
+handed out), the driver's window list read once per call (named_record) and its rules for a window named by app or
 title (resolve_named), the step model of a run_steps batch (step_windows: every window each step could run in, by the
 driver's own rules) and app_verdict, which the Chrome guard (strict: any window it could be, or one it can't tell) and
 human pacing (only when every window it could be) both ask. The coordinate guard and the bot check read step_windows
 too, so the guards agree on which window a step reaches."""
+import collections
 import re
+import threading
 import time
 
 import batch_steps
@@ -18,6 +20,8 @@ MAX_APPS = 4096                     # pid -> app name
 MAX_WINDOW_PIDS = 4096              # window id -> pid
 MAX_BROWSER_TARGETS = 256           # a page tool's target id -> the window get_browser_state bound it to
 TOKEN_RE = re.compile(r"^(s[0-9a-f]{8}):[0-9]+$")    # an element token: <snapshot_id>:<row>
+# The window list one call read (Targets.named_record): built once, read as one.
+NamedList = collections.namedtuple("NamedList", "seq windows complete asked_at")
 # The input tools, and those that send keys (the Chrome guard, foreground-only input and the bot check read them).
 INPUT_TOOLS = {"click", "double_click", "right_click", "drag", "type_text", "press_key", "hotkey", "scroll",
                "mouse_button_down", "mouse_drag", "mouse_button_up", "parallel_mouse_drag"}
@@ -80,8 +84,8 @@ def _num(v):
 class Targets:
     """Its part of the hub (lib/mcp_hub.py's Hub is made of the guards' parts: registry.PARTS); self is the hub. Its
     state there: app_of, window_pid, snapshots (what it learned, capped; cleared for a new driver runtime), call_seq,
-    _named (the window list one call read) and _named_at (when it was asked for)."""
-    _named_at = 0.0
+    _named (the window list one call read: named_record) and _named_lock."""
+    _named_lock = threading.Lock()          # (the hub sets its own; this one is for stand-ins)
     @staticmethod
     def _remember(table, key, value, cap):
         table[key] = value
@@ -133,13 +137,21 @@ class Targets:
             self.learn_apps((((r or {}).get("result") or {}).get("structuredContent") or {}))
             pid = self.window_pid.get(wid)
         return pid
-    def named_windows(self):
+    def named_record(self):
         """The driver's window list with app names and titles, for resolving a target named by app or title
-        (resolve_named). Read once per call (call_seq); None when it can't be read. Bounded: at most MAX_WINDOW_PIDS
-        windows, names and titles cut short (they're only matched, never shown)."""
-        cached = self._named
-        if cached is not None and cached[0] == self.call_seq:
-            return cached[1]
+        (resolve_named), as one record built once: NamedList(seq, windows, complete, asked_at). seq (the call it's
+        for: call_seq) and asked_at (when it was asked for: what it shows is no older than that) are taken before the
+        request is sent; windows is None when it can't be read; complete says every window is listed, none skipped, no
+        name or title cut short (when it isn't, a name may match a window the hub didn't see, or saw only part of).
+        Read once per call; stored in one assignment under _named_lock (never held across the request). A caller reads
+        the list, its completeness and its time from the one record it got, never from the cache again: concurrent
+        calls replace it. Bounded: at most MAX_WINDOW_PIDS windows, names and titles cut short (they're only matched,
+        never shown)."""
+        seq = self.call_seq
+        with self._named_lock:
+            cached = self._named
+        if cached is not None and cached.seq == seq:
+            return cached
         asked = time.time()
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10) if self.connected() else None
         ws = (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows")
@@ -158,27 +170,18 @@ class Targets:
                             "app": app[:400], "title": title[:2000],
                             "on_screen": w.get("is_on_screen") is not False, "z": z if _num(z) else None,
                             "order": order})
-        self._named = (self.call_seq, out, complete)
-        self._named_at = asked
-        return out
-    def named_at(self):
-        """When the window list named_windows read this call was asked for (what it shows is no older than that), or
-        None when it hasn't read one this call."""
-        cached = self._named
-        return self._named_at if cached is not None and cached[0] == self.call_seq else None
-    def named_complete(self):
-        """Whether the window list named_windows read this call is whole: every window listed, none skipped, no name or
-        title cut short. When it isn't, a name may match a window the hub didn't see (or saw only part of)."""
-        cached = self._named
-        return bool(cached is not None and cached[0] == self.call_seq and cached[1] is not None and cached[2])
-    def resolve_named(self, spec, every=False):
+        rec = NamedList(seq, out, complete and out is not None, asked)
+        with self._named_lock:
+            self._named = rec
+        return rec
+    def resolve_named(self, spec, every=False, rec=None):
         """The windows a spec that names an app or a title can resolve to, by the driver's own rules (locate.rs
         listed_windows and search_windows, 0.53.0): the pid's windows if it names one; an app matches a window whose app
         name contains it, a title one whose title contains it (both trimmed, case folded); the window_id if named; the
         on-screen ones if any match, else the rest, best first (on screen, then frontmost). [] when nothing matches here
         (the driver may still find the app through list_apps), None when the list can't be read: both count as
-        unresolved."""
-        ws = self.named_windows()
+        unresolved. rec: the window list record (named_record) the caller reads its completeness from too."""
+        ws = (rec if rec is not None else self.named_record()).windows
         if ws is None:
             return None
         cands = list(ws)
@@ -218,9 +221,10 @@ class Targets:
                 # change (a page loads, a wait_for passes), so a window named by title gets the app's rules while any
                 # window of that app is open; app names don't change, so one named only by app is resolved below. Either
                 # way, a list that can't be read whole (windows skipped, names cut short) gets the app's rules.
-                ws = self.named_windows()
+                rec = self.named_record()
+                ws = rec.windows
                 titled = isinstance(layer.get("window"), str) and layer.get("window").strip()
-                if ws is None or not self.named_complete() or (titled and any(rx.search(w["app"]) for w in ws)):
+                if ws is None or not rec.complete or (titled and any(rx.search(w["app"]) for w in ws)):
                     return True, None
             # strict: every window the name matches, off-screen ones too (a minimised browser window that a step in
             # the batch brings forward is one the driver can resolve the name to later)

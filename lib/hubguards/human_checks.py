@@ -293,11 +293,12 @@ class HumanChecks:
         """What an acting call's bot check is decided on, as one snapshot taken under bot_lock: (marks, cleared, rows)
         (copies of bot_marks, bot_cleared and bot_rows), or None when there's nothing to decide on. Under the lock
         first: a hand-back applied, marks past their life ended, clearances that no longer hold ended. Then the window
-        list (named_windows) is asked for without the lock: a request to the driver, whose answer comes on the reader
-        that marks reads under it. Under the lock again, a window the list doesn't show is gone, but only for a mark or
-        clearance that was there before the request, is unchanged since and was recorded before the list was read
-        (named_at); anything newer stays. The snapshot is taken in that same hold, so a window moving from cleared to
-        marked meanwhile is in one of the two (bot_target, bot_cleared_target decide on it alone)."""
+        list is asked for without the lock (named_record: one record, its list, completeness and time read from it
+        alone): a request to the driver, whose answer comes on the reader that marks reads under it. Under the lock
+        again, a window the list doesn't show is gone, but only for a mark or clearance that was there before the
+        request, is unchanged since and was recorded before the list was asked for (the record's asked_at); anything
+        newer stays. The snapshot is taken in that same hold, so a window moving from cleared to marked meanwhile is in
+        one of the two (bot_target, bot_cleared_target decide on it alone)."""
         if name not in ACTING:
             return None
         now = time.time()
@@ -310,11 +311,11 @@ class HumanChecks:
             if not self.bot_marks and not self.bot_cleared:
                 return None
             before = (dict(self.bot_marks), dict(self.bot_cleared))
-        live = self.named_windows()
-        listed = self.named_at() if live is not None and self.named_complete() else None
+        rec = self.named_record()                     # one record: the list, whether it's whole, when it was asked for
+        listed = rec.asked_at if rec.windows is not None and rec.complete else None
         with self.bot_lock:
             if listed is not None:
-                ids = {w["window_id"] for w in live}
+                ids = {w["window_id"] for w in rec.windows}
                 for w, m in before[0].items():
                     if w not in ids and self.bot_marks.get(w) == m and m[2] < listed:
                         self.drop_mark(w)                     # the window has gone (closed, or a new runtime)
@@ -413,8 +414,9 @@ class HumanChecks:
         if _int(pid):
             out += [w for w, c in cleared.items() if c["pid"] == pid]
         if any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in ("app", "window")):
-            found = self.resolve_named(spec, every=True)
-            if found is None or not self.named_complete():
+            rec = self.named_record()
+            found = self.resolve_named(spec, every=True, rec=rec)
+            if found is None or not rec.complete:
                 return list(cleared)
             out += [w["window_id"] for w in found if w["window_id"] in cleared]
         return list(dict.fromkeys(out))

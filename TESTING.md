@@ -2735,7 +2735,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (166 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (168 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2744,7 +2744,8 @@ bullet; architecture.md, "The hub").
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
-  capped), one controller and the owner's sitting (a sitting check that fails refuses; a claim that can't be written
+  capped; the window list as one record, its call and time taken before the request), one controller and the
+  owner's sitting (a sitting check that fails refuses; a claim that can't be written
   refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
   a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click
   with no point counted as pixel input; each of `parallel_mouse_drag`'s drags placed by its window, one with none
@@ -2756,7 +2757,8 @@ bullet; architecture.md, "The hub").
   says a mark past its life stays, and says a mark an open captcha handoff holds does; the gate decides on one
   snapshot (a window moving from cleared to marked between its decisions is refused, with or without another window
   marked); bot_snapshot's prune after the window list ends only a mark or clearance that was there before the list
-  was asked for, unchanged and older than it, never one made while the list was in flight or after a cached list),
+  was asked for, unchanged and older than it, never one made while the list was in flight or after a cached list,
+  and by the one window-list record it got, whatever another call puts in the cache meanwhile),
   a page tool's
   target learned only from an exact bind (a snapshot, a call naming a target or tab, a bind that isn't exact or an
   answer naming another window teach nothing; a target bound to two windows can't be placed), the

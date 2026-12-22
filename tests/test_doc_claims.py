@@ -1311,14 +1311,15 @@ CLAIMS = [
      and "for n in pass_env_names(sw):" in function_src("bench/bench.py", "session_env")
      and "env = {k: os.environ[k] for k in SESSION_ENV_KEEP if k in os.environ}" in function_src("bench/bench.py", "session_env")),
     ("SECURITY.md", r"A window named by app or title is resolved against the live window list by the driver's own rules",
-     lambda m: "def resolve_named(self, spec, every=False):" in hub_src() and "every=strict)" in hub_src()
+     lambda m: "def resolve_named(self, spec, every=False, rec=None):" in hub_src() and "every=strict)" in hub_src()
      and "return (True, None) if strict else (False, None)" in hub_src()
      and "(any(hits) if strict else all(hits))" in hub_src()),
     ("SECURITY.md", r"a window named by title\s+without a numeric `pid` or `window_id` counts as Chrome whenever a Chrome window\s+is open",
      lambda m: "(titled and any(rx.search(w[\"app\"]) for w in ws))" in hub_src()
-     and "not self.named_complete()" in hub_src()),
+     and "if ws is None or not rec.complete or (titled and" in hub_src()),
     ("SECURITY.md", r"refused the same way when the hub can't read the window list, or not whole",
-     lambda m: "if pool is None or not self.named_complete():" in hub_src()),
+     lambda m: "if pool is None or not rec.complete:" in hub_src()
+     and "pool = self.resolve_named(w, rec=rec)" in hub_src()),
     ("SECURITY.md", r"A batch pixel step is checked against the window the driver runs it in, by the same model as the "
                     r"Chrome guard and human pacing \(`step_windows`",
      lambda m: "wins = {i: w for i, _t, _a, w in self.step_windows(args)}" in hub_src()

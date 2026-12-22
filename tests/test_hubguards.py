@@ -252,6 +252,20 @@ def targets_checks():
     for i in range(targets.MAX_SNAPSHOTS + 5):
         h.learn_apps({"snapshot_id": f"s{i:08x}", "pid": 1, "window_id": 1})
     check("what it learns is capped, oldest out first", len(h.snapshots) == targets.MAX_SNAPSHOTS)
+    h._named, seq0, sent = None, h.call_seq, []
+    real_ask = h.ask_up
+
+    def ask(method, params, timeout=25, force=False):
+        sent.append(time.time())
+        h.call_seq += 1                                       # another call starts while this request is in flight
+        return real_ask(method, params, timeout, force)
+    h.ask_up = ask
+    rec = h.named_record()
+    h.ask_up = real_ask
+    check("named_record: one record (seq, windows, complete, asked_at), its call and time taken before the request is "
+          "sent, stored as one", rec.seq == seq0 and sent and rec.asked_at <= sent[0] and h._named is rec
+          and rec.complete and [w["window_id"] for w in rec.windows] == [1, 2], (rec, sent))
+    h._named = None
     check("resolve_named follows the driver's rules (a case-folded part of the app name, best first)",
           [w["window_id"] for w in h.resolve_named({"app": "CHROME"})] == [2]
           and [w["window_id"] for w in h.resolve_named({"window": "o"})] == [2, 1])
@@ -548,7 +562,7 @@ def human_checks_checks():
     hub = Stand(bot_mode="on", bot_marks=collections.OrderedDict({7: ("recaptcha", 50, 1e18)}), bot_cleared={},
                 bot_missed={}, bot_seen={}, bot_life={}, bot_lock=threading.RLock(), snapshots={},
                 bot_handed_back=lambda now: None,
-                named_windows=lambda: None, named_complete=lambda: False, step_windows=lambda a: [
+                step_windows=lambda a: [
                     (0, t, s, [targets.window_keys(s)]) for t, s in targets.steps_of(a)],
                 page_window=lambda a: None)
     for meth in ("bot_target", "call_specs", "call_parts", "token_unplaced", "spec_windows", "expire_marks",
@@ -574,7 +588,7 @@ def human_checks_checks():
 
 
 class BotHub(human_checks.HumanChecks, targets.Targets, Stand):
-    """The bot check's own methods on a stand-in hub; the window list (named_windows) is the test's, and `during` runs
+    """The bot check's own methods on a stand-in hub; the window list (named_record) is the test's, and `during` runs
     while it's asked for (another thread's change while the request is in flight)."""
 
     def __init__(self, listed=None, listed_at=None, during=None):
@@ -592,17 +606,12 @@ class BotHub(human_checks.HumanChecks, targets.Targets, Stand):
     def page_site(self, wid):
         return None
 
-    def named_windows(self):
+    def named_record(self):
         self.asked = time.time()
         if self.during:
             self.during(self)
-        return self.listed
-
-    def named_complete(self):
-        return self.listed is not None
-
-    def named_at(self):
-        return self.listed_at if self.listed_at is not None else self.asked
+        return targets.NamedList(self.call_seq, self.listed, self.listed is not None,
+                                 self.listed_at if self.listed_at is not None else self.asked)
 
 
 def bot_race_checks():
@@ -659,6 +668,25 @@ def bot_race_checks():
     hub.bot_snapshot("click")
     check("…and a list read before a mark or clearance was made (cached earlier in the call) ends neither",
           50 in hub.bot_marks and 51 in hub.bot_cleared, (dict(hub.bot_marks), dict(hub.bot_cleared)))
+
+    # The window list is one record: another call replacing the cached list right after this call got its record
+    # changes nothing this prune reads (its list, whether it's whole, when it was asked for).
+    class Racing(BotHub):
+        def named_record(self):
+            rec = targets.Targets.named_record(self)          # this call's record (read earlier in the call: cached)
+            self.call_seq += 1                                # another call asks for its own list meanwhile
+            with self._named_lock:
+                self._named = targets.NamedList(self.call_seq, [{"window_id": 1}, {"window_id": 20}], True,
+                                                _time.time() + 5)
+            return rec
+    hub = Racing()
+    hub._named = targets.NamedList(hub.call_seq, [{"window_id": 1}], True, now - 10)
+    hub.bot_marks[20] = ("recaptcha", 52, now - 5)            # marked after this call's list was asked for
+    hub.bot_marks[30] = ("recaptcha", 53, now - 60)           # marked before it, and not in it: gone
+    hub.bot_snapshot("click")
+    check("bot_snapshot prunes by the one window-list record it got: another call replacing the cached list meanwhile "
+          "doesn't lend it a later time (a mark made after its list was asked for stays; one gone before then ends)",
+          20 in hub.bot_marks and 30 not in hub.bot_marks, dict(hub.bot_marks))
 
 
 def chrome_guard_checks():
