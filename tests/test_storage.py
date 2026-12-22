@@ -221,33 +221,63 @@ def test_runner_storage():
         os.environ["MCOMP_LUME"] = saved
     check("the runner listing a location that isn't absolute: every folder refused", e is not None
           and "must be an absolute folder" in e, e)
-    # lib/storage.py on its own (no MCOMP_LUME): the settings' LUME, its $HOME put in.
+    # lib/storage.py on its own (no MCOMP_LUME): the settings' LUME, read strictly (labconfig.strict_setting), each
+    # form bash would expand, and nothing else.
     fake_home = os.path.join(base, "home")
     os.makedirs(os.path.join(fake_home, "bin"), exist_ok=True)
     shutil.copy(saved, os.path.join(fake_home, "bin", "runner"))
-    saved_home, saved_lume = os.environ.get("HOME"), storage.labconfig.CONFIG.get("LUME")
-    os.environ.pop("MCOMP_LUME")
-    os.environ["HOME"] = fake_home
+    settings = os.path.join(base, "settings.env")
+    saved_env = {k: os.environ.get(k) for k in ("MCOMP_LUME", "HOME", "MCOMP_CONFIG", "LUME")}
+
+    def with_lume(line, extra=None):
+        with open(settings, "w") as f:
+            f.write(line + "\n")
+        os.environ.pop("MCOMP_LUME", None)
+        os.environ.pop("LUME", None)
+        os.environ.update(HOME=fake_home, MCOMP_CONFIG=settings, **(extra or {}))
     try:
-        storage.labconfig.CONFIG["LUME"] = "$HOME/bin/runner"
+        lab = os.path.realpath(LAB)
+        for line, want in ((f"LUME={os.path.join(fake_home, 'bin', 'runner')}", os.path.join(fake_home, "bin", "runner")),
+                           ("LUME=~/bin/runner", os.path.join(fake_home, "bin", "runner")),
+                           ("LUME=$HOME/bin/runner", os.path.join(fake_home, "bin", "runner")),
+                           ('LUME="${HOME}/bin/runner"', os.path.join(fake_home, "bin", "runner")),
+                           ("LUME=$LAB_ROOT/bin/runner", os.path.join(storage.labconfig.LAB, "bin", "runner")),
+                           ('LUME="${LAB_ROOT}/bin/runner"', os.path.join(storage.labconfig.LAB, "bin", "runner"))):
+            with_lume(line)
+            got = None
+            try:
+                got = storage.runner_bin()
+            except storage.StorageError as x:
+                got = str(x)
+            check(f"run on its own, {line}: the runner is {want.replace(fake_home, '~').replace(lab, 'LAB')}",
+                  got == want, got)
+        with_lume("LUME=$HOME/bin/runner")
         got, err = None, None
         try:
             got = storage.runner_storage()
         except storage.StorageError as x:
             err = str(x)
-        check("run on its own: the runner the settings name (LUME=$HOME/bin/runner), not lib.sh's default",
-              got is not None and os.path.join(TMP, "runner-vms") in got, err or got)
-        storage.labconfig.CONFIG["LUME"] = "$ELSEWHERE/runner"
+        check("...and its storage is that runner's, not lib.sh's default", got is not None
+              and os.path.join(TMP, "runner-vms") in got, err or got)
+        for line in ('LUME="$HOME/${RUNNER_DIR:-.local}/bin/mcomp-vm"', 'LUME="/usr/local/bin/$(which lume)"',
+                     "LUME='$HOME/bin/runner'", 'LUME="~/bin/runner"', "LUME=$ELSEWHERE/runner", "LUME=/opt/../bin/runner",
+                     "LUME=`which lume`", "LUME=$1/runner"):
+            with_lume(line)
+            e = raises(storage.runner_bin)
+            check(f"run on its own, {line}: refused (never taken as a path)", e is not None and "LUME" in e, e)
+        with_lume("LUME=", {"MCOMP_LUME": "/usr/local/bin/$(id)"})
+        e = raises(storage.runner_bin)
+        check("MCOMP_LUME that isn't a plain absolute path: refused", e is not None and "plain absolute path" in e, e)
+        with_lume('LUME=""', {"LUME": saved})
         e = raises(storage.runner_storage)
-        check("...a LUME that uses another variable: refused (which runner can't be told)", e is not None
-              and "LUME=$ELSEWHERE/runner" in e, e)
+        check("LUME empty in the settings and another in the environment: lib.sh's default, never the environment's",
+              e is not None and "isn't installed" in e, e)
     finally:
-        os.environ["MCOMP_LUME"] = saved
-        os.environ["HOME"] = saved_home
-        if saved_lume is None:
-            storage.labconfig.CONFIG.pop("LUME", None)
-        else:
-            storage.labconfig.CONFIG["LUME"] = saved_lume
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def dead_pid():

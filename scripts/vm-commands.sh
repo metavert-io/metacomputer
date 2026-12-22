@@ -1488,12 +1488,13 @@ vm_move() { # NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo
   # 2. The setting, read back as every command reads it. A failure puts the file back and deletes the copies.
   vm_move_set_storage || vm_move_undo "VM_STORAGE=$loc couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL); the file is as it was"
   ok "$MC_SETTINGS_LABEL: VM_STORAGE=$loc"
-  # 3. Only now the originals, each through vm move's one delete (vm_move_delete: the folder the runner would delete,
+  # 3. Only now the originals, each through vm move's one delete (vm_move_delete: still the folder its plan saw (its
+  # identity, MV_IDS), and the folder the runner would delete,
   # resolved now, and its copy's, apart; then runner_delete, named by its location).
   local gone=() kept=()
   for item in ${MV_COPY[@]+"${MV_COPY[@]}"} ${MV_LEFT[@]+"${MV_LEFT[@]}"} ${MV_MATCH[@]+"${MV_MATCH[@]}"}; do
     n="${item%%"$TAB"*}"; from="$(vm_move_field "$item" 2)"
-    if vm_move_delete "$n" "$from" "$loc"; then gone+=("$n")
+    if vm_move_delete "$n" "$from" "$loc" "$(vm_move_recorded "$n")"; then gone+=("$n")
     else kept+=("$n (in $from${MV_DEL_PATH:+, $MV_DEL_PATH}: $MC_REFUSAL; not deleted)"); fi
   done
   trap - INT TERM HUP
@@ -1532,7 +1533,7 @@ vm_move_places() {
 # location's, or inside it or holding it; or something in LOC already where a copy would go. Uses vm_move's loc, dest.
 vm_move_plan() {
   local out plan kind n from full used mac mid st d why=() items="" a b TAB=$'\t' p
-  MV_COPY=(); MV_THERE=(); MV_LEFT=(); MV_MATCH=(); MV_ROOM=""; MV_ROOM_OK=1
+  MV_COPY=(); MV_THERE=(); MV_LEFT=(); MV_MATCH=(); MV_IDS=(); MV_ROOM=""; MV_ROOM_OK=1
   out="$("$LUME" ls --format json 2>/dev/null)" || die "couldn't list the VMs with $LUME, so it can't tell what to move; nothing was copied"
   plan="$(printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/vms.py" move-plan --vm "$VM_NAME" --baseline "$BASELINE_NAME" \
             --dest "$loc" --setting "${VM_STORAGE:-}")" || die "not moving $VM_NAME: ${plan:-lib/vms.py gave no answer}"
@@ -1563,6 +1564,9 @@ vm_move_plan() {
     # Its original's folder, from the runner's own word, and runner_delete's own check of it, now: one it would refuse
     # to delete afterwards (a link into another drive, say) refuses the move before anything is copied.
     a="$(MC_LOC="$from" vm_dir "$n" 2>&1)" || die "not moving $VM_NAME: where $n is kept in $from can't be told ($a); nothing was copied"
+    # ...recorded as the folder it physically is: step 3 deletes it only while the runner's word still leads there.
+    b="$(vm_move_ident "$a")" || die "not moving $VM_NAME: $n's folder in $from ($a) can't be read; nothing was copied"
+    MV_IDS+=("$n$TAB$b")
     "$PY" -B "$LAB_ROOT/lib/safedelete.py" check-runner -- "$a" \
       || die "not moving $VM_NAME: $n's folder in $from ($a) couldn't be deleted after the copy (above); nothing was copied"
     # Never one folder under two names: the original's folder and LOC's (a copy goes inside it), and an earlier copy's.
@@ -1584,7 +1588,7 @@ vm_move_plan() {
                      --min-free-gb "${IMPORT_MIN_FREE_GB:-10}")" || a=$?
     case "$a" in 0) ;; 3) MV_ROOM_OK=0 ;; *) die "not moving $VM_NAME: ${MV_ROOM:-lib/vms.py gave no answer about the room it needs}; nothing was copied" ;; esac
   fi
-  MV_SIG="copy=${MV_COPY[*]:-} there=${MV_THERE[*]:-} left=${MV_LEFT[*]:-} match=${MV_MATCH[*]:-} settings=$(shasum -a 256 "$LOCAL_CONFIG" 2>/dev/null | cut -c1-16)"
+  MV_SIG="copy=${MV_COPY[*]:-} there=${MV_THERE[*]:-} left=${MV_LEFT[*]:-} match=${MV_MATCH[*]:-} ids=${MV_IDS[*]:-} dest=$dest settings=$(shasum -a 256 "$LOCAL_CONFIG" 2>/dev/null | cut -c1-16)"
 }
 # NAME FULL MAC MACHINE_ID: the copy vm move made of NAME in its loc, checked: the runner lists it there with the
 # original's disk size; its MAC address (and its machine identifier, when the original has one: "-" for none) set
@@ -1622,17 +1626,26 @@ vm_move_interrupted() {
   fi
   MV_UNDO_RC=$((128 + $2)) vm_move_undo "interrupted ($1)"
 }
-# NAME IN OTHER [--partial]: vm move's one way to delete (an original, a copy it made, an earlier move's copy): NAME
-# in the runner's storage location IN, through runner_delete, named by IN, only after the folder that delete takes
-# (vm_dir, resolved now from the runner's own settings, never a path kept from before) and NAME's folder in OTHER
-# (resolved now too) are found apart (lib/vms.py apart: never one folder under two names, nor one inside the other),
-# and read back gone afterwards. --partial: when the runner doesn't list it in IN, a folder of that name in IN's
+# FOLDER -> its physical identity (lib/vms.py ident: device, inode, the part not made yet), to compare; status 1 when
+# it can't be read.
+vm_move_ident() { "$PY" "$LAB_ROOT/lib/vms.py" ident --home "$MC_SYS_HOME" "$1" 2>/dev/null; }
+# NAME -> the identity vm move's plan recorded for NAME's original (MV_IDS); "" when it has none.
+vm_move_recorded() {
+  local x TAB=$'\t'
+  for x in ${MV_IDS[@]+"${MV_IDS[@]}"}; do [ "${x%%"$TAB"*}" != "$1" ] || { printf '%s' "${x#*"$TAB"}"; return 0; }; done
+}
+# NAME IN OTHER WANT [--partial]: vm move's one way to delete (an original, a copy it made, an earlier move's copy):
+# NAME in the runner's storage location IN, through runner_delete, named by IN, only after the folder that delete
+# takes (vm_dir, resolved now from the runner's own settings, never a path kept from before) is still the one meant
+# (its physical identity is WANT: for an original, what the plan recorded; for a copy, DEST/NAME's, where it was made;
+# WANT empty or not matching: not deleted), and it and NAME's folder in OTHER (resolved now too) are found apart
+# (lib/vms.py apart: never one folder under two names, nor one inside the other), and read back gone afterwards. --partial: when the runner doesn't list it in IN, a folder of that name in IN's
 # folder (DEST, which IN must still name, resolved now) is a copy that didn't finish: deleted through safe-rmtree.sh
 # after the same check. MV_DEL_PATH: the folder (when it was told). Status: 0 deleted; 2 nothing of it in IN; 3 not
 # deleted, its folder or the other's not told or not apart (never deleted on a guess); 4 not deleted, the runner's
 # list not to be had; 1 the delete failed or it's still there. MC_REFUSAL says why.
 vm_move_delete() {
-  local n="$1" in="$2" other="$3" partial="${4:-}" st p o out
+  local n="$1" in="$2" other="$3" want="$4" partial="${5:-}" st p o out
   MV_DEL_PATH=""; MC_REFUSAL=""
   st="$(MC_LOC="$in" vm_lookup "$n" 2>/dev/null)" || { MC_REFUSAL="the runner's list of $in couldn't be had"; return 4; }
   if [ "$st" = present ]; then
@@ -1645,6 +1658,11 @@ vm_move_delete() {
     MC_REFUSAL="nothing of it is in $in"; return 2
   fi
   MV_DEL_PATH="$p"
+  # Still the folder meant: a location repointed meanwhile (to another drive holding a VM of that name, say) leads
+  # elsewhere, and that is never deleted.
+  [ -n "$want" ] || { MC_REFUSAL="which folder it should be can not be told"; return 3; }
+  out="$(vm_move_ident "$p")" && [ "$out" = "$want" ] \
+    || { MC_REFUSAL="the runner keeps it at $p now, not the folder this move meant"; return 3; }
   o="$(MC_LOC="$other" vm_dir "$n" 2>/dev/null)" || { MC_REFUSAL="its folder in $other can not be told, so whether the two are one can not be told"; return 3; }
   out="$("$PY" "$LAB_ROOT/lib/vms.py" apart --home "$MC_SYS_HOME" "$p" "$o" 2>&1)" || { MC_REFUSAL="${out:-lib/vms.py gave no answer}"; return 3; }
   if [ "$st" = present ]; then
@@ -1667,7 +1685,7 @@ vm_move_undo() {
   for item in ${MV_MADE[@]+"${MV_MADE[@]}"}; do
     n="${item%%"$TAB"*}"; from="${item#*"$TAB"}"
     if [ ! -d "$dest" ]; then kept+=("$n: may be left at $dest/$n (the drive wasn't reachable)"); continue; fi
-    rc=0; vm_move_delete "$n" "$loc" "$from" --partial || rc=$?
+    rc=0; vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")" --partial || rc=$?
     case "$rc" in
       0) gone+=("$n") ;;
       2) ;;                                     # nothing of it was made in LOC
@@ -1676,7 +1694,7 @@ vm_move_undo() {
       *) kept+=("$n at ${MV_DEL_PATH:-$dest/$n} ($MC_REFUSAL)") ;;
     esac
   done
-  printf '%s\n' "metacomputer: $1. The originals are untouched and $VM_NAME stays where it was$([ ${#gone[@]} -eq 0 ] || printf '; the copies made in %s were deleted: %s' "$loc" "${gone[*]}")$([ ${#kept[@]} -eq 0 ] || printf '; these copies in %s were NOT deleted, so delete them by hand once you can: %s' "$loc" "$(vm_move_join "${kept[@]}")")$([ ${#same[@]} -eq 0 ] || printf '; and these were NOT deleted because they may be their originals under another name (their folders not apart): delete none of them by hand: %s' "$(vm_move_join "${same[@]}")")" >&2
+  printf '%s\n' "metacomputer: $1. The originals are untouched and $VM_NAME stays where it was$([ ${#gone[@]} -eq 0 ] || printf '; the copies made in %s were deleted: %s' "$loc" "${gone[*]}")$([ ${#kept[@]} -eq 0 ] || printf '; these copies in %s were NOT deleted, so delete them by hand once you can: %s' "$loc" "$(vm_move_join "${kept[@]}")")$([ ${#same[@]} -eq 0 ] || printf '; and these were NOT deleted, because the folder the runner would delete is not one this move can vouch for (another folder by now, or one that may be its original): delete none of them by hand: %s' "$(vm_move_join "${same[@]}")")" >&2
   exit "${MV_UNDO_RC:-1}"
 }
 vm_move_join() { local out="" x; for x in "$@"; do out="${out:+$out; }$x"; done; printf '%s' "$out"; }
@@ -1687,7 +1705,7 @@ vm_move_undo_earlier() {
   local item n from gone=() kept=()
   for item in "${MV_MATCH[@]}"; do
     n="${item%%"$TAB"*}"; from="$(vm_move_field "$item" 2)"
-    if vm_move_delete "$n" "$loc" "$from"; then gone+=("$n")
+    if vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")"; then gone+=("$n")
     else kept+=("$n in $loc${MV_DEL_PATH:+ at $MV_DEL_PATH} ($MC_REFUSAL; not deleted)"); fi
   done
   [ ${#gone[@]} -eq 0 ] || ok "deleted the copies in $loc an earlier move left: ${gone[*]}; $VM_NAME stays where it was"

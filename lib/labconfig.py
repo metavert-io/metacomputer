@@ -522,6 +522,31 @@ def _selected_file(env, main, vms):
     return cfg
 
 
+def strict_setting(key, env=None, home=None):
+    """KEY's value in the settings this process acts on, read strictly as computers() reads them: config/defaults.env,
+    then the selected settings file (_selection: MCOMP_CONFIG, MCOMP_VM's file, the default computer's or
+    config/local.env; a config/vms/ file never takes IDENTITY from the defaults), each _parse_strict (a file that
+    isn't plain assignments only raises Unclear, one that is there but can't be read OSError), and the value as bash
+    gives it (_value: quotes as bash takes them, $HOME, $LAB_ROOT and ~ where bash expands it). "" when no file sets
+    it, or sets it empty. Unclear when it uses any other variable. The default computer's settings, which
+    scripts/lib.sh resolved itself, are taken from there (bash's own reading)."""
+    env = os.environ if env is None else env
+    home = home or env.get("HOME") or os.path.expanduser("~")
+    path, resolved = _selection(env)
+    if resolved is not None:
+        return resolved.get(key) or ""
+    vals = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
+    if vm_file_name(path):
+        vals = {k: v for k, v in vals.items() if k not in IDENTITY}
+    vals.update(_parse_strict(path, missing_ok=True))
+    if key not in vals:
+        return ""
+    v = _value(vals[key], LAB, home)
+    if v is None:
+        raise Unclear(f"{_label(path)}: {key} uses a variable this doesn't read ({vals[key]})")
+    return v
+
+
 def computers(root=None, home=None, env=None):
     """The computers a checkout (ROOT, this one by default) has settings for, each {name, file, run_dir, ssh_dir,
     provider, place}: its main one (config/local.env, else the defaults), one per config/vms/NAME.env, whose folders

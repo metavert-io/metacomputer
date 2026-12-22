@@ -538,18 +538,31 @@ def image_dirs():
     return out
 
 
+# The runner's path, as runner_bin takes it: absolute, plain path characters only (no $, backquote, backslash, quote,
+# space or control character), and no .. step.
+RUNNER_PATH = re.compile(r"/[A-Za-z0-9_./:@%+,=-]*")
+
+
 def runner_bin():
-    """The VM runner (LUME), as the rest of this file reads a setting (env): MCOMP_LUME (scripts/lib.sh exports its
-    LUME), else the settings' LUME, its $HOME, $LAB_ROOT and a leading ~ put in as bash would; "" when neither sets
-    one (scripts/lib.sh's default then). StorageError when the setting uses anything else: which runner can't be told."""
-    v = env("LUME")
-    if not v or os.environ.get("MCOMP_LUME"):
-        return v or ""
-    out = labconfig._value(v, lab_root(), os.environ.get("HOME") or HOME)
-    if not out or not out.startswith("/"):
-        raise StorageError(f"the VM runner the settings name (LUME={v}) can't be told, so where it keeps VMs can't be "
-                           "either, and no folder of this Mac's goes into a VM")
-    return out
+    """The VM runner (LUME): MCOMP_LUME (scripts/lib.sh exports the LUME it read), else the settings' LUME read
+    strictly (labconfig.strict_setting: the file this process acts on and the defaults, plain assignments only; $HOME,
+    $LAB_ROOT and ~ put in as bash would, any other variable refused); "" when neither sets one (scripts/lib.sh's
+    default then). Either way it must be an absolute path of plain path characters with no .. step (RUNNER_PATH): a
+    value with anything else (${VAR:-x}, $(...), a backquote, $1, $$, a backslash) is never taken as a path.
+    StorageError otherwise, so no folder goes into a VM while which runner it is can't be told."""
+    v = os.environ.get("MCOMP_LUME") or ""
+    if not v:
+        try:
+            v = labconfig.strict_setting("LUME")
+        except (OSError, labconfig.Unclear, labconfig.Refused) as e:
+            raise StorageError(f"the VM runner the settings name (LUME) can't be told ({e}), so where it keeps VMs "
+                               "can't be either, and no folder of this Mac's goes into a VM") from None
+        if not v:
+            return ""
+    if not RUNNER_PATH.fullmatch(v) or ".." in v.split("/"):
+        raise StorageError(f"the VM runner the settings name (LUME={v}) isn't a plain absolute path, so where it keeps "
+                           "VMs can't be told, and no folder of this Mac's goes into a VM")
+    return v
 
 
 def runner_storage():
@@ -561,6 +574,7 @@ def runner_storage():
     `config get` failing or listing none, a settings file of Lume's that can't be read), so no folder is shared into
     a VM on a guess."""
     env_ = dict(os.environ)
+    env_.pop("LUME", None)                  # never a LUME from the environment: the settings' (runner_bin), or none
     lume = runner_bin()
     if lume:
         env_["LUME"] = lume

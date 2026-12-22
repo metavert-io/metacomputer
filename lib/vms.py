@@ -26,6 +26,7 @@ command resolves them (scripts/lib.sh), and the runner's list (`lume ls --format
                                                original an earlier move left behind
     vms.py copy-facts --name NAME < GET.json    a copy's location, disk size, MAC address and machine identifier
     vms.py apart --home HOME A B                whether two folders, as they physically are, are apart (exit 0)
+    vms.py ident --home HOME PATH               the folder's physical identity (device:inode:the part not made yet)
     vms.py move-room --dest-path PATH [--min-free-gb N] < ITEMS
                                                the space a move needs at PATH (a copy to another volume is written in
                                                full), the free space there and the margin
@@ -493,6 +494,14 @@ def apart(home, a, b):
     return None if rel is None else ("is the same folder as" if rel == "is" else rel)
 
 
+def ident_text(path, home):
+    """The physical identity of the folder at path (physical: links at every level followed; the nearest folder that
+    exists by device and inode, then the part that doesn't exist yet, without case) as one line, to compare later:
+    "DEVICE:INODE:REST". Refused when it can't be read."""
+    dev, ino, rest = physical(path, home, path)[0]
+    return f"{dev}:{ino}:{'/'.join(rest)}"
+
+
 def copy_facts(got, name):
     """(location, disk size, MAC address, machine identifier or "-") of the one VM `lume get NAME --storage LOC` describes,
     or Refused: an answer that isn't exactly that VM is never taken for it."""
@@ -937,6 +946,9 @@ def main(argv=None):
     p.add_argument("--home", required=True)
     p.add_argument("a")
     p.add_argument("b")
+    p = sub.add_parser("ident")
+    p.add_argument("--home", required=True)
+    p.add_argument("path")
     p = sub.add_parser("copy-facts")
     p.add_argument("--name", required=True)
     p = sub.add_parser("move-room")
@@ -953,6 +965,15 @@ def main(argv=None):
             return 1
         if rel:
             print(f"{esc(a.a)} {rel} {esc(a.b)}")
+            return 1
+        return 0
+    if a.cmd == "ident":
+        # One folder's physical identity, to compare with another's, or one recorded earlier: exit 1 when it can't be
+        # told (which never matches anything).
+        try:
+            print(ident_text(a.path, a.home))
+        except Refused as e:
+            print(str(e), file=sys.stderr)
             return 1
         return 0
     if a.cmd == "copy-facts":

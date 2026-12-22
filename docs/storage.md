@@ -447,7 +447,9 @@ metacomputer vm create other --storage external              # or make a new VM 
   original that can't be deleted afterwards is listed, and running the move again deletes it. Every delete a move
   makes (an original, a copy it made, an earlier move's copy) goes one way: the folder the runner's delete would take,
   and the other one's, are found again from the runner's own settings just before it (never a path kept from
-  earlier), and must be apart; one that can't be told isn't deleted, and is named. `--dry-run` says what it would copy,
+  earlier), and must be apart; the first must still be the very folder meant (same device and inode: a copy, the
+  folder this move made it in; an original, the folder its plan saw), so a location repointed meanwhile, at another
+  drive holding a VM of that name say, leads to nothing deleted; one that can't be told isn't deleted, and is named. `--dry-run` says what it would copy,
   from and to where, the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
   (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk
   image sparse there, so a 50 GB disk that holds 5 GB takes 50 GB on the drive. Copies within that drive afterwards (a

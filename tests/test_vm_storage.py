@@ -75,6 +75,27 @@ def signal_after(verb, name):
     for x in fails:
         if x.startswith("sig-" + verb + ":" + name + ":"):
             os.kill(os.getpgrp(), getattr(signal, "SIG" + x.rsplit(":", 1)[1]))
+def repoint_third(loc, empty=False):
+    # LOC now names a third folder, which holds an unrelated VM's folder named demo (another drive, say), or nothing
+    third = os.path.join(os.path.dirname(S), "third-drive", "vms")
+    os.makedirs(third, exist_ok=True)
+    d = os.path.join(third, "demo")
+    if not empty and not os.path.isdir(d):
+        os.makedirs(d)
+        for f in ("disk.img", "nvram.bin"):
+            open(os.path.join(d, f), "w").write("unrelated")
+        json.dump({"macAddress": "aa:00:00:00:00:77"}, open(os.path.join(d, "config.json"), "w"))
+    for l in st["locations"]:
+        if l["name"] == loc:
+            l["path"] = third
+    save()
+for x in fails:
+    # repoint-when-set:LOC: once the watched settings file names a location, LOC names the third folder;
+    # repoint-when-exists:LOC: once the watched file is there
+    if x.startswith("repoint-when-set:") and "VM_STORAGE=" in open(os.environ["FAKE_WATCH"]).read():
+        repoint_third(x.split(":", 1)[1])
+    if x.startswith("repoint-when-exists:") and os.path.exists(os.environ["FAKE_WATCH"]):
+        repoint_third(x.split(":")[1], empty=x.endswith(":empty"))
 st["n"] = st.get("n", 0) + 1
 def new_mac():
     return "02:00:00:00:%02x:%02x" % (st["n"] // 256 % 256, st["n"] % 256)
@@ -90,12 +111,26 @@ elif c == "ls":
     if st.get("lsfail"):
         sys.exit(1)     # the runner's list no longer to be had (clone-lsfail)
     loc = opt("--storage")
+    if loc:
+        # repoint-at-ls:N:LOC: at the Nth list of LOC, LOC names the third folder first
+        st["ls-" + loc] = st.get("ls-" + loc, 0) + 1
+        save()
+        for x in fails:
+            if x == "repoint-at-ls:%d:%s" % (st["ls-" + loc], loc):
+                repoint_third(loc)
     print(json.dumps([entry(v) for l in order() if os.path.isdir(path(l)) and (loc is None or l == loc)
                       for v in st["vms"] if v["loc"] == l]))
 elif c == "get":
     loc = opt("--storage")
     if loc and not known(loc):
         sys.exit(1)
+    if loc:
+        # repoint-at-get:N:NAME@LOC: at the Nth `get NAME --storage LOC`, LOC names the third folder first
+        key = "get-%s@%s" % (a[1], loc)
+        st[key] = st.get(key, 0) + 1
+        save()
+        if "repoint-at-get:%d:%s@%s" % (st[key], a[1], loc) in fails:
+            repoint_third(loc)
     if ("getfail-set:" + a[1] + "@" + str(loc)) in fails and "VM_STORAGE=" in open(os.environ["FAKE_WATCH"]).read():
         sys.exit(1)     # once the watched settings file names a location: the runner can't describe NAME in LOC
     v = find(a[1], loc)
@@ -114,6 +149,8 @@ elif c == "clone":
     dloc = opt("--dest-storage") or st["default"]
     if not s or not known(dloc) or os.path.exists(os.path.join(path(dloc), dst)):
         sys.exit(1)
+    if fail("clone-repoint-third", dst):                  # this copy fails, its location now naming the third folder
+        repoint_third(dloc); sys.exit(1)
     if fail("clone-partial-repoint", dst):                # half a copy, then the location names the source's folder
         os.makedirs(os.path.join(path(dloc), dst)); open(os.path.join(path(dloc), dst, "config.json"), "w").write("{}")
         sp = path(s["loc"])
@@ -1073,6 +1110,38 @@ def interrupt_checks(td):
         check("...a copy whose folder isn't a VM's (its disk gone): --finish checks it again and refuses, nothing deleted",
               r.returncode != 0 and "didn't check out" in r.stderr and b.vms_at() == before and b.setting(rel) == text
               and not [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"])], r.stderr[-300:])
+        # ...--undo, the destination repointed (to a third folder holding another VM named demo) right after its plans,
+        # as the delete resolves its folder: that VM is never deleted. Where that falls (the first description of
+        # demo in ext after the two plans) is found from a dry run, which makes one plan.
+        third = os.path.join(b.root, "third-drive", "vms", "demo")
+        move_setup(b)
+        for n, m in FULL[:2]:
+            b.add(n, loc="ext", mac=m)
+        b.run("vm", "move", "demo", "--storage", "ext", "--undo", "--dry-run")
+        k = 2 * sum(1 for c in b.calls() if c.startswith("get demo ") and "--storage ext" in c) + 1
+        open(b.log, "w").close()
+        move_setup(b)
+        for n, m in FULL[:2]:
+            b.add(n, loc="ext", mac=m)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", "--undo",
+                  env=b.env(FAKE_FAIL=f"repoint-at-get:{k}:demo@ext"))
+        check("...--undo, the destination repointed to a third folder holding another VM named demo just before its "
+              "delete: that VM never deleted", k > 0 and r.returncode != 0 and os.path.isfile(os.path.join(third, "disk.img"))
+              and "not the folder this move meant" in r.stderr and not [c for c in b.calls() if c.startswith("delete demo ")],
+              (k, r.stderr[-400:]))
+        shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
+        # ...and repointed while the move was being confirmed (between its two plans): refused, nothing copied.
+        move_setup(b)
+        lock = os.path.join(b.co, ".run-vms", "demo", "owners", ".lock")
+        if os.path.exists(lock):
+            os.remove(lock)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                  env=b.env(FAKE_FAIL="repoint-when-exists:ext:empty", FAKE_WATCH=lock))
+        check("the destination repointed (to an empty folder) while the move was confirmed: refused (it changed), nothing "
+              "copied",
+              r.returncode != 0 and "changed while you were confirming" in r.stderr
+              and not [c for c in b.calls() if c.startswith("clone")], r.stderr[-300:])
+        shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
         move_setup(b)
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", "--undo")
         check("--undo with no earlier move to undo: refused, nothing changed", r.returncode != 0
@@ -1144,6 +1213,27 @@ def move_misc_checks(td):
         check("half a copy, the location then naming another folder: the half copy kept and named, the original untouched",
               r.returncode != 0 and os.path.isdir(part) and "demo-baseline at " in r.stderr and "NOT deleted" in r.stderr
               and os.path.isfile(os.path.join(b.loc["home"], "demo-baseline", "disk.img")), r.stderr[-400:])
+        # The destination location repointed mid-move to a third folder holding another VM of that name (the
+        # re-check's case): the undo's delete resolves the copy there, isn't where the copy was made, and keeps it.
+        move_setup(b)
+        third = os.path.join(b.root, "third-drive", "vms", "demo")
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                  env=b.env(FAKE_FAIL="clone-repoint-third:demo-baseline"))
+        check("the destination repointed to a third folder holding another VM named demo: that VM never deleted",
+              r.returncode != 0 and os.path.isfile(os.path.join(third, "disk.img")) and "NOT deleted" in r.stderr
+              and "were deleted: demo" not in r.stderr and not [c for c in b.calls() if c.startswith("delete demo ")],
+              (r.stderr[-400:], b.calls()[-4:]))
+        shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
+        # ...and the original's location repointed so, once the setting is written: step 3 deletes an original only
+        # while the runner's word leads to the folder its plan saw.
+        move_setup(b)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                  env=b.env(FAKE_FAIL="repoint-when-set:home", FAKE_WATCH=os.path.join(b.co, rel)))
+        check("the originals' location repointed to a third folder after the setting: no original deleted there (nor the "
+              "other VM), each named", r.returncode == 1 and os.path.isfile(os.path.join(third, "disk.img"))
+              and "not the folder this move meant" in r.stderr and not [c for c in b.calls() if c.startswith("delete ")],
+              (r.stderr[-400:], b.calls()[-4:]))
+        shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
         # F10: no VM_STORAGE, and the runner's default location is on a drive that isn't connected.
         b.settings(rel, text)
         b.reset([dict(name="demo", loc="ext"), dict(name="demo-baseline", loc="ext")])

@@ -1959,7 +1959,8 @@ another VM:
   and inode): never one folder under two names, nor one inside the other. Every delete the
   move makes (an original, a copy it made, an earlier move's copy) goes through one check,
   which finds both folders again from the runner's own settings just before the delete,
-  never from a path kept from earlier. A storage location
+  never from a path kept from earlier, and deletes only the very folder meant (same device
+  and inode as where the move made the copy, or as the original its plan saw). A storage location
   that is, is inside or holds another of the runner's locations is refused for a VM's copies
   (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
   refused while any copy of the VM runs, wherever the runner has it, or its state can't be
