@@ -1118,7 +1118,8 @@ def error_text_checks():
         hub._reader(type("Proc", (), {"stdout": io.BytesIO(line)})(), -7)
         registry.MESSAGE = (secret_boom,)
         note_line = b'{"jsonrpc": "2.0", "method": "notifications/x"}\n'
-        hub._reader(type("Proc", (), {"stdout": io.BytesIO(note_line)})(), -7)
+        # (read on the current connection: one a reconnect replaced has its messages dropped before any step)
+        hub._reader(type("Proc", (), {"stdout": io.BytesIO(note_line)})(), hub.up_gen)
         registry.MESSAGE = saved_message
         check("a callback of the hub's own request, and a step at MESSAGE, that raise with a card number and a key: "
               "logged by the exception's type only", any(x == "internal callback failed: RuntimeError" for x in logged)

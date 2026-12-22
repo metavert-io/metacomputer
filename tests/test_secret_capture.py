@@ -32,6 +32,7 @@ import collections
 import copy
 import glob
 import http.server
+import io
 import json
 import os
 import random
@@ -4575,6 +4576,208 @@ def fix23_checks():
         base_world()
 
 
+def fix24_checks():
+    print("# review fixes, round 24 (a message is judged by the connection it came on; a reconnect is one step)")
+    V1 = "Gm3Wq7Kz1Tb5" + "Rx9Nc4Ld8Hv2"
+    lab = "Secret access key "
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=both, steps_text=None)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+
+    class Cl:
+        """A client of the hub's, as far as an answer goes: what it was sent."""
+        closed = False
+
+        def __init__(self):
+            self.out = []
+
+        def send(self, m):
+            self.out.append(m)
+
+        def __getattr__(self, name):
+            return None
+    try:
+        def reset():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def term_read(text, snap="s00000009"):
+            return {"content": [{"type": "text", "text": text}], "structuredContent": {
+                "pid": 52, "window_id": W_TERM, "app_name": "terminal", "window_title": "Terminal",
+                "snapshot_id": snap, "tree_markdown": text, "truncated": False, "elements_complete": True,
+                "returned_element_count": 1, "total_element_count": 1}}
+
+        def rows_of(ws):
+            return {"content": [{"type": "text", "text": "%d windows" % len(ws)}], "structuredContent": {"windows": [
+                {"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
+                 "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}} for k, v in ws.items()]}}
+
+        def old_reader(*msgs):
+            """Messages read by a replaced connection's reader (its gen one below the current one), through the hub's
+            own reader."""
+            saved_end = r.hub._end_transport
+            r.hub._end_transport = lambda *a, **k: None          # (a stand-in connection: nothing to end)
+            try:
+                data = b"".join(json.dumps(m).encode() + b"\n" for m in msgs)
+                r.hub._reader(type("Proc", (), {"stdout": io.BytesIO(data)})(), r.hub.up_gen - 1)
+            finally:
+                r.hub._end_transport = saved_end
+        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
+        cur = r.hub.up_gen
+        # recheck 23 G1: a replaced connection's reader answering the current connection's ids
+        reset()
+        cl = Cl()
+        r.hub.pending["c998.1"] = {"client": cl, "id": 31, "method": "tools/call", "gen": cur, "t0": time.time(),
+                                   "seq": cap.next_seq(), "tool": "get_window_state",
+                                   "args": {"pid": 52, "window_id": W_TERM}}
+        ev, box = threading.Event(), []
+        r.hub.internal["mcomp-hub-7777"] = (ev, box, None, cur)
+        before = (dict(r.hub.window_pid), dict(r.hub.snapshots))
+        old_reader({"jsonrpc": "2.0", "id": "c998.1", "result": term_read(lab + V1)},
+                   {"jsonrpc": "2.0", "id": "mcomp-hub-7777", "result": rows_of({str(W_CONSOLE): dict(chrome, pid=70)})})
+        d_ = dict(cap.displays.get(None) or {})
+        spoof = {"the call still waits for its own answer": "c998.1" in r.hub.pending and cl.out == [],
+                 "the hub's own request too": "mcomp-hub-7777" in r.hub.internal and box == [] and not ev.is_set(),
+                 "nothing learnt": (dict(r.hub.window_pid), dict(r.hub.snapshots)) == before,
+                 "its key raises every window's shield as a browser the hub can't tell":
+                     set(d_.get("browsers") or ()) == {None} and d_.get("reads") is True and W_TERM not in cap.displays}
+        r.hub.on_upstream({"jsonrpc": "2.0", "id": "mcomp-hub-7777", "result": rows_of(both)}, None, cur)
+        spoof["the current connection's own answer still arrives"] = ev.is_set() and len(box) == 1
+        r.hub.pending.pop("c998.1", None)
+        r.hub.internal.pop("mcomp-hub-7777", None)
+        # ...and its requests and notifications
+        sent, saved_up = [], r.hub.send_up
+        r.hub.send_up = lambda *m: sent.extend(m) or True
+        prog = Cl()
+        r.hub.progress[json.dumps("t24")] = (prog, "t24")
+        try:
+            old_reader({"jsonrpc": "2.0", "id": 5, "method": "ping"},
+                       {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "t24",
+                                                                                         "progress": 1}})
+            spoof["its request gets no answer"] = not any(x.get("id") == 5 for x in sent)
+            spoof["its notification reaches no client"] = prog.out == []
+            r.hub.on_upstream({"jsonrpc": "2.0", "method": "notifications/progress",
+                               "params": {"progressToken": "t24", "progress": 2}}, None, cur)
+            spoof["the current connection's notification does"] = len(prog.out) == 1
+        finally:
+            r.hub.send_up = saved_up
+            r.hub.progress.pop(json.dumps("t24"), None)
+        check("recheck 23 G1: a message read from a replaced driver connection is never the current one's, whatever "
+              "id it carries: an answer naming a current call is scanned for keys and dropped (the call's own answer "
+              "still comes), and its requests and notifications are dropped", all(spoof.values()), spoof)
+        # recheck 23 G2: a reconnect starts the next runtime as one step with a message being looked at
+        reset()
+        entered, release = threading.Event(), threading.Event()
+
+        def pause(hub, m):
+            if m.msg.get("id") == "c998.2":
+                entered.set()
+                release.wait(10)
+            return None
+        saved_msg = hubguards.registry.MESSAGE
+        hubguards.registry.MESSAGE = (pause,) + saved_msg
+        r.hub.window_pid.pop(W_CONSOLE, None)
+        r.hub.pending["c998.2"] = {"client": Cl(), "id": 32, "method": "tools/call", "gen": cur, "t0": time.time(),
+                                   "seq": cap.next_seq(), "tool": "list_windows", "args": {}}
+        g0, proc0 = r.hub.up_gen, r.hub.up
+        a_ = threading.Thread(target=r.hub.on_upstream, args=({"jsonrpc": "2.0", "id": "c998.2",
+                                                               "result": rows_of(both)}, None, cur))
+        b_ = threading.Thread(target=r.hub._begin_runtime, args=(proc0,))
+        try:
+            a_.start()
+            entered.wait(10)
+            b_.start()                                   # (a reconnect, while the answer is being looked at)
+            time.sleep(0.5)
+            waited = r.hub.up_gen == g0
+            release.set()
+            a_.join(15)
+            b_.join(15)
+            race = (waited, r.hub.up_gen == g0 + 1, W_CONSOLE not in r.hub.window_pid)
+        finally:
+            release.set()
+            hubguards.registry.MESSAGE = saved_msg
+            r.hub.pending.pop("c998.2", None)
+            with r.hub.settle_lock:
+                r.hub.gen_procs.pop(g0 + 1, None)
+                r.hub.up_gen, r.hub.up, r.hub.ready = g0, proc0, True
+        check("recheck 23 G2: a reconnect that starts while an answer of the current connection is being looked at "
+              "waits for it (one lock from the look at its connection through the changes it makes), so what it "
+              "learns stays with its own runtime and the new one starts empty", all(race), race)
+        # recheck 23 G3: a withheld answer's action-log note waits for the new connection's handshake
+        notes, ready = [], [False]
+        saved = (r.hub.action_log, r.hub.send_up, r.hub.connected)
+        r.hub.action_log, r.hub.send_up = True, (lambda *m: notes.extend(m) or True)
+        r.hub.connected = lambda: ready[0]
+        try:
+            r.hub.pending["c998.3"] = {"client": Cl(), "id": 33, "method": "tools/call", "gen": cur - 1,
+                                       "t0": time.time(), "seq": cap.next_seq(), "tool": "get_window_state",
+                                       "args": {}}
+            r.hub.on_upstream({"jsonrpc": "2.0", "id": "c998.3", "result": term_read("make: done")}, None, cur)
+            during = [n_ for n_ in notes if n_.get("method") == "notifications/metacomputer/withheld"]
+            ready[0] = True
+            r.hub.flush_withheld_notes()                 # (connect: once the handshake is done)
+            after = [n_ for n_ in notes if n_.get("method") == "notifications/metacomputer/withheld"]
+            ready[0] = False
+            for i in range(mcp_hub.WITHHELD_NOTES_MAX + 10):
+                r.hub.withheld_note("c998.x%d" % i, "get_window_state")
+            bounded_queue = len(r.hub.withheld_notes) == mcp_hub.WITHHELD_NOTES_MAX
+        finally:
+            r.hub.action_log, r.hub.send_up, r.hub.connected = saved
+            r.hub.withheld_notes.clear()
+            r.hub.pending.pop("c998.3", None)
+            reset()
+        check("recheck 23 G3: a withheld answer's action-log note made during a reconnect's handshake waits for the "
+              "connection to be ready and goes then; at most a bounded few wait", during == [] and len(after) == 1
+              and after[0]["params"]["id"] == "c998.3" and bounded_queue, (during, after, bounded_queue))
+        # recheck 23 G4: a call that isn't tools/call gets a JSON-RPC error, not a tool result
+        cl = Cl()
+        r.hub.pending["c998.4"] = {"client": cl, "id": 34, "method": "resources/list", "gen": cur - 1,
+                                   "t0": time.time(), "seq": cap.next_seq()}
+        r.hub.on_upstream({"jsonrpc": "2.0", "id": "c998.4", "result": {"resources": []}}, None, cur)
+        r.hub.pending.pop("c998.4", None)
+        check("recheck 23 G4: a withheld answer to a call other than tools/call (resources/list) is a JSON-RPC error "
+              "in the hub's words, never a tool result", len(cl.out) == 1 and "result" not in cl.out[0]
+              and cl.out[0].get("error", {}).get("code") == -32603
+              and "replaced while this call ran" in cl.out[0]["error"].get("message", ""), cl.out)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+    # recheck 23 G1: a bounded session's end ends its connection's process too, not only its stdin
+    wrap = "import subprocess, sys, time\np = subprocess.Popen(sys.argv[1:])\np.wait()\ntime.sleep(600)\n"
+    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, "-c", wrap, PY, FAKE, STATE]))
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    try:
+        read(h, "list_windows", {})
+        proc = r.hub.up
+        r.hub.bounded_ended()
+        end = time.time() + 15
+        while time.time() < end and proc.poll() is None:
+            time.sleep(0.1)
+        ended = proc.poll() is not None
+        check("recheck 23 G1: when the bounded session ends, its driver connection's process ends too (a driver that "
+              "ignores its closed input can't go on speaking)", ended and r.hub.up is None, (ended, r.hub.up))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -6367,6 +6570,7 @@ def main():
              fix21_checks)
         safe("review fixes, round 22 (a reply on an older driver connection after a reconnect)", fix22_checks)
         safe("review fixes, round 23 (an answer from a replaced driver connection, withheld whole)", fix23_checks)
+        safe("review fixes, round 24 (a message's own connection; a reconnect as one step)", fix24_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

@@ -169,9 +169,12 @@ All notable changes to metacomputer are recorded here. The format follows
   lock the reader takes, a reply an old connection's reader finishes afterwards changing none (its tab call holds a
   browser the hub can't tell, and its desktop read doesn't count). Any answer to a call that went out on a driver
   connection a reconnect replaced is now withheld whole before any check, guard or step sees it: its client gets an
-  error saying so, nothing of the driver runtime the hub keeps changes, a key in it starts every window's shield as
-  for a browser the hub can't tell, a capture waiting on it fails, and the action log records it as withheld (no
-  text); `browser_prepare` and
+  error saying so (a JSON-RPC error for a call other than tools/call), nothing of the driver runtime the hub keeps
+  changes, a key in it starts every window's shield as for a browser the hub can't tell, a capture waiting on it
+  fails, and the action log records it as withheld (no text; a note made during a reconnect's handshake waits for the
+  new connection). Every message is judged by the connection it was read from, so a replaced connection can't answer
+  a current call or send requests and notifications; a bounded session's end ends its connection's process; and a
+  reconnect starts the next runtime under the lock a message holds while it's looked at; `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the

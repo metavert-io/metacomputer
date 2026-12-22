@@ -1471,7 +1471,7 @@ CLAIMS = [
      lambda m: folders_linted()),
     ("SECURITY.md", r"A withheld answer is made anew: the call's id and the hub's words, nothing of the driver's message "
                     r"\(an error or any other field beside its result\)",
-     lambda m: "instead = hubguards.WITHHELD" in hub_fn("on_upstream") and malformed_answers()
+     lambda m: "instead = hubguards.WITHHELD" in hub_fn("_on_upstream_current") and malformed_answers()
      and "self.withheld = True" in raw("lib/hubguards/__init__.py")),
     ("SECURITY.md", r"a refusal from the coordinate guard or the Chrome guard, the end of a bounded session, \"answer too "
                     r"complex\", the Chrome guard's and bounded mode's notes, under `(metacomputer_note)`",
@@ -4334,7 +4334,7 @@ def malformed_answers():
     before the hub's own requests get the message and before observe, sends the call's client withheld_answer's fresh
     answer with MALFORMED, and returns it as unusable."""
     import hubguards
-    up = hub_fn("on_upstream")
+    up = hub_fn("on_upstream") + hub_fn("_on_upstream_current")     # (its body for the current connection)
     i = [up.find(x) for x in ("ok = hubguards.answer_ok(msg)", "slot = self.internal.pop(key, None)",
                               "msg = hubguards.malformed_error(mid)", "instead = None if ok else hubguards.MALFORMED",
                               "if self.observe(pend, msg, key):",
@@ -4463,7 +4463,7 @@ def unchecked_reads():
 def masks_first():
     """on_upstream runs the MESSAGE point first, before the hub's own reads get their answer, before the pending call
     is looked up and before observe: the card masks, then the secret masks."""
-    up = hub_fn("on_upstream")
+    up = hub_fn("on_upstream") + hub_fn("_on_upstream_current")     # (its body for the current connection)
     i = [up.find(x) for x in ("hubguards.run(pipeline.MESSAGE, self, m)", "slot = self.internal.pop(key, None)",
                               "self.observe(pend, msg, key)")]
     return (all(x >= 0 for x in i) and i == sorted(i) and pipeline("MESSAGE") == [STEP["card_mask"], STEP["secret_mask"]]
@@ -4742,7 +4742,7 @@ def hub_renews_after_reset():
             and "if self.up_gen != gen0 and uses_ids:" in bs
             and "with self.settle_lock:" in rn and rn.index("with self.settle_lock:") < rn.index("self._kill_leader(proc)")
             and "return RESET_BUSY" in rn and "if self.recordings or self.driver_browsers:" in rn
-            and "metacomputer/renew" not in hub and "with self.settle_lock:" in hub_fn("on_upstream"))
+            and "metacomputer/renew" not in hub and "with self.settle_lock:" in hub_fn("_on_upstream_current"))
 
 
 def owner_rechecked_at_dispatch():
@@ -5420,7 +5420,8 @@ def capture_claims():
          r"none \(the capture fails\).*?a key, or a value every\s+window's shield saw, in it starts every window's shield as for a browser "
          r"the hub can't tell, with every window's reads\s+needed too",
          lambda m: hub_fn("on_upstream").index("if self.stale_reply(mid if isinstance(mid, str) else json.dumps(mid), msg):")
-         < hub_fn("on_upstream").index("m = hubguards.Message(msg)")
+         < hub_fn("on_upstream").index("return self._on_upstream_current(msg, mid, method, size)")
+         and "m = hubguards.Message(msg)" in hub_fn("_on_upstream_current")
          and 'if not ((slot is not None and slot[3] != gen) or (pend is not None and pend.get("gen") != gen)):' in hub
          and "n, newly = self.capture.stale_reply(msg)" in hub
          and 'pend["client"].send(hubguards.withheld_answer(pend["id"], hubguards.STALE))' in hub
@@ -5429,11 +5430,31 @@ def capture_claims():
              "                                            tab_only=False)" in sm
          and "replaced while this call ran, so its answer was " in raw("lib/hubguards/__init__.py")
          and "def fix23_checks():" in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"Every message is judged by the connection it was read\s+from: one from a connection a reconnect, or a bounded session's "
+         r"end, has replaced is never the current connection's,\s+whatever id it carries.*?a bounded session's end ends its\s+connection's "
+         r"process too\. A reconnect starts the next connection's runtime as one step with a message being looked\s+at: one lock is held "
+         r"from the look at a message's connection through every change it makes, and by the reconnect\s+while it starts the next "
+         r"generation and empties the runtime\.",
+         lambda m: "usable = self.on_upstream(msg, len(line), gen) is not False" in hub
+         and "if gen is not None and gen != self.up_gen:\n                return self.from_replaced(gen, msg, mid, method)" in hub
+         and "self.settle_lock.acquire()" in hub_fn("on_upstream") and "self.settle_lock.release()" in hub_fn("on_upstream")
+         and "self.settle_lock = threading.RLock()" in hub
+         and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
+         and "gen = self._begin_runtime(proc)" in hub_fn("connect")
+         and 'threading.Thread(target=self._end_transport, args=(proc, True), daemon=True,' in hub_fn("bounded_ended")
+         and "self.stale_scan(msg)" in hub_fn("from_replaced")
+         and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
+         and "def fix24_checks():" in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"every answer the hub withheld because the driver connection its call went out on was replaced while it ran \(the\s+"
-         r"call's id and tool, never the answer\)",
-         lambda m: "if method == WITHHELD_NOTE:" in raw("lib/mcp_relay.py")
+         r"call's id and tool, never the answer; one withheld during a reconnect's handshake is recorded once the new\s+connection is "
+         r"ready, at most (\d+) waiting\)",
+         lambda m: mcp_hub.WITHHELD_NOTES_MAX == int(m[1])
+         and "self.flush_withheld_notes()              # (answers withheld meanwhile: the relay is ready now)" in hub
+         and "while self.withheld_notes and self.connected():" in hub
+         and "if method == WITHHELD_NOTE:" in raw("lib/mcp_relay.py")
          and 'log.event("withheld", id=p["id"], tool=str(p.get("tool", ""))[:100],' in raw("lib/mcp_relay.py")
          and '"method": "notifications/metacomputer/withheld", "params": {' in hub
+         and "def fix24_checks():" in raw("tests/test_secret_capture.py")
          and "relay records an answer the hub withheld" in raw("tests/test_actionlog.py")),
         ("SECURITY.md", r"a list that names no window, or a reply on a driver connection a reconnect replaced, changes nothing,\s+and such a "
          r"reply's read of it doesn't count\),",
