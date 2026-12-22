@@ -33,7 +33,9 @@ All notable changes to metacomputer are recorded here. The format follows
   whose location's folder isn't there, and the event stream has `lifecycle.vm_moved`. A macOS VM made `--from` an
   approved source clones it from the source's own location. `install.sh` measures the space and finds the VM in
   `VM_STORAGE`'s location when it's set. Folder volumes and reference disks are refused at, inside or around every
-  storage location the runner lists (failing closed when the list can't be read). The parsing of the runner's
+  storage location the runner lists (failing closed when the list can't be read, or a location in it isn't absolute,
+  has `..` or can't be read). Every delete a move makes goes through one check that finds both folders again from
+  the runner's settings just before it. The parsing of the runner's
   `config get` is one function now (`mc_lume_locations`), used by the identity rule, `vm_dir` and the new check.
   Tests: `tests/test_vm_storage.py`.
 - **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default

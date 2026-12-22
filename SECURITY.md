@@ -1818,8 +1818,8 @@ Common to every kind:
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
   other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
   VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
-  too: at one, inside one or holding one; when the runner's list can't be read, no folder
-  goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
+  too: at one, inside one or holding one; when the runner's list can't be read, or a
+  location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
 - **Mount points** in the VM are limited to `/volume`, `/mnt`, `/data`, `/srv`,
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
@@ -1956,7 +1956,10 @@ another VM:
 - **A VM's copy and its original are never one folder.** `vm move` deletes an original only
   after its copy is checked and the VM's settings name the copy's location, and only when the
   original's folder and the copy's are apart, compared the same way (links followed, device
-  and inode): never one folder under two names, nor one inside the other. A storage location
+  and inode): never one folder under two names, nor one inside the other. Every delete the
+  move makes (an original, a copy it made, an earlier move's copy) goes through one check,
+  which finds both folders again from the runner's own settings just before the delete,
+  never from a path kept from earlier. A storage location
   that is, is inside or holds another of the runner's locations is refused for a VM's copies
   (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
   refused while any copy of the VM runs, wherever the runner has it, or its state can't be

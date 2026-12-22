@@ -96,6 +96,8 @@ elif c == "get":
     loc = opt("--storage")
     if loc and not known(loc):
         sys.exit(1)
+    if ("getfail-set:" + a[1] + "@" + str(loc)) in fails and "VM_STORAGE=" in open(os.environ["FAKE_WATCH"]).read():
+        sys.exit(1)     # once the watched settings file names a location: the runner can't describe NAME in LOC
     v = find(a[1], loc)
     if not v:
         sys.exit(1)
@@ -112,6 +114,13 @@ elif c == "clone":
     dloc = opt("--dest-storage") or st["default"]
     if not s or not known(dloc) or os.path.exists(os.path.join(path(dloc), dst)):
         sys.exit(1)
+    if fail("clone-partial-repoint", dst):                # half a copy, then the location names the source's folder
+        os.makedirs(os.path.join(path(dloc), dst)); open(os.path.join(path(dloc), dst, "config.json"), "w").write("{}")
+        sp = path(s["loc"])
+        for l in st["locations"]:
+            if l["name"] == dloc:
+                l["path"] = sp
+        save(); sys.exit(1)
     if fail("clone-partial", dst) or fail("clone-partial-ro", dst):
         os.makedirs(os.path.join(path(dloc), dst)); open(os.path.join(path(dloc), dst, "config.json"), "w").write("{}")
         if fail("clone-partial-ro", dst):
@@ -129,7 +138,13 @@ elif c == "clone":
         v["mid"] = "TmV3TWFjaGluZQ=="
     if fail("clone-size", dst):
         v["total"] = s["total"] + 1
-    st["vms"].append(v); make_dir(v); save()
+    st["vms"].append(v); make_dir(v)
+    if fail("repoint-clone", dst):                       # the destination location now names the source's folder
+        sp = path(s["loc"])
+        for l in st["locations"]:
+            if l["name"] == dloc:
+                l["path"] = sp
+    save()
     signal_after("clone", dst)
 elif c == "set":
     v = find(a[1], opt("--storage"))
@@ -619,7 +634,8 @@ def move_failure_checks(td):
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(FAKE_FAIL="delete:demo-baseline@home"))
         at = b.vms_at()
         check("an original's delete fails after the setting: exit 1, saying which is left and how to finish",
-              r.returncode == 1 and "couldn't be deleted" in r.stderr and "demo-baseline (in home)" in r.stderr
+              r.returncode == 1 and "couldn't be deleted" in r.stderr and "demo-baseline (in home, " in r.stderr
+              and "not deleted" in r.stderr
               and "VM_STORAGE=ext" in b.setting(rel) and ("demo-baseline", "home") in at
               and all((n, "ext") in at for n, _ in FULL), (r.stderr[-300:], at))
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
@@ -1035,6 +1051,18 @@ def interrupt_checks(td):
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", "--finish")
         check("...a copy that doesn't check out (another MAC address): --finish refused, nothing changed",
               r.returncode != 0 and "they differ" in r.stderr and b.vms_at() == before, r.stderr[-300:])
+        # ...--finish, an original's folder that can't be told once the setting is written: said as such (never another
+        # item's leftover text), not deleted, the rest deleted.
+        move_setup(b)
+        for n, m in FULL[:2]:
+            b.add(n, loc="ext", mac=m)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", "--finish",
+                  env=b.env(FAKE_FAIL="getfail-set:demo@home", FAKE_WATCH=os.path.join(b.co, rel)))
+        at = b.vms_at()
+        check("...--finish, an original whose folder can't be told after the setting: kept, saying why (its own reason)",
+              r.returncode == 1 and "demo (in home: the folder the runner keeps it in, in home, can not be told; not deleted)"
+              in r.stderr and "(in home: demo, demo-baseline" not in r.stderr and ("demo", "home") in at
+              and ("demo-baseline", "home") not in at, (r.stderr[-400:], at))
         # ...and one the same by the runner's word whose folder isn't a VM's (its disk gone): checked again, refused.
         move_setup(b)
         b.add("demo", loc="ext", mac=FULL[0][1])
@@ -1099,6 +1127,23 @@ def move_misc_checks(td):
         check("the runner's list gone mid-move: every copy made named as maybe left there (none left out)",
               r.returncode != 0 and "demo: may be left at" in r.stderr and "couldn't be had" in r.stderr
               and "demo-baseline: may be left at" in r.stderr, r.stderr[-400:])
+        # The destination location changed between a copy and the undo (it names the original's folder now): the
+        # folder the runner's delete would take is resolved again, found to be the original's, and kept.
+        move_setup(b)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(FAKE_FAIL="repoint-clone:demo"))
+        check("the destination location changed to the original's folder before the undo: the original never deleted",
+              r.returncode != 0 and os.path.isfile(os.path.join(b.loc["home"], "demo", "disk.img")) and ("demo", "home") in b.vms_at()
+              and "NOT deleted" in r.stderr and not [c for c in b.calls() if c.startswith("delete demo ")],
+              (r.stderr[-400:], b.calls()[-5:]))
+        # ...and half a copy, after which the location names another folder: kept and named (where the copy was made
+        # isn't where the location is now, so it isn't taken for it), the original untouched.
+        move_setup(b)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                  env=b.env(FAKE_FAIL="clone-partial-repoint:demo-baseline"))
+        part = os.path.join(b.loc["ext"], "demo-baseline")
+        check("half a copy, the location then naming another folder: the half copy kept and named, the original untouched",
+              r.returncode != 0 and os.path.isdir(part) and "demo-baseline at " in r.stderr and "NOT deleted" in r.stderr
+              and os.path.isfile(os.path.join(b.loc["home"], "demo-baseline", "disk.img")), r.stderr[-400:])
         # F10: no VM_STORAGE, and the runner's default location is on a drive that isn't connected.
         b.settings(rel, text)
         b.reset([dict(name="demo", loc="ext"), dict(name="demo-baseline", loc="ext")])
@@ -1246,6 +1291,21 @@ def install_checks(td):
         check("...VM_STORAGE=ext with its drive not connected: where can't be told (status 1), the VM's state unknown "
               "(never \"none\", which would build it again)", out.get("dir", "").endswith("rc=1")
               and out.get("state") == "unknown", (out, r.stderr[-200:]))
+        # No runner installed yet: Lume's settings file, with no defaultLocationName, still says where ext is.
+        bare = os.path.join(b.root, "bare-home")
+        os.makedirs(os.path.join(bare, ".config", "lume"), exist_ok=True)
+        write(os.path.join(bare, ".config", "lume", "config.yaml"),
+              f'vmLocations:\n  - name: home\n    path: "{b.loc["home"]}"\n  - name: ext\n    path: "{b.loc["ext"]}"\n')
+        for storage, want in (("ext", b.loc["ext"] + " rc=0"), ("", " rc=1")):
+            script = (f'account_home() {{ printf "%s" "$HOME"; }}; tool_ok() {{ command -v "$1" >/dev/null; }}\n'
+                      f'LUME_BIN="{bare}/no-runner"; VM_STORAGE="{storage}"\n{fn("vm_storage_dir")}\n'
+                      f'd="$(vm_storage_dir)"; echo "dir=$d rc=$?"')
+            r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=60,
+                               env=dict(b.env(), HOME=bare))
+            got = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln).get("dir", "")
+            check(f"...no runner, Lume's settings without defaultLocationName, VM_STORAGE={storage or '(none)'}: "
+                  + ("ext's folder" if storage else "can't be told (status 1)"),
+                  got == want if storage else got.endswith(want), (got, r.stderr[-200:]))
     finally:
         b.close()
 

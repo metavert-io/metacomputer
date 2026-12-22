@@ -182,6 +182,74 @@ def test_refusals():
     check("refused: a folder that doesn't exist", raises(storage.check_shareable, os.path.join(home, "nope"), **where))
 
 
+def test_runner_storage():
+    """The runner's storage folders are read strictly (lib/storage.py runner_dir): one that isn't absolute, has .. in
+    it or can't be read refuses every folder; one not made yet, under a linked parent, is judged where it really is;
+    and the runner is the settings' LUME when lib/storage.py runs on its own."""
+    print("\nthe VM runner's storage folders, read strictly")
+    base = os.path.join(TMP, "rs")
+    real, link, allowed = os.path.join(base, "real-parent"), os.path.join(base, "link-parent"), os.path.join(base, "own")
+    for d in (real, allowed, os.path.join(base, "noperm")):
+        os.makedirs(d, exist_ok=True)
+    if not os.path.islink(link):
+        os.symlink(real, link)
+    for what, runner in (("a relative path", ["relative/vms"]), ("a path with ..", [os.path.join(base, "own", "..", "x")]),
+                         ("a folder under one it can't read", [os.path.join(base, "noperm", "vms")])):
+        os.chmod(os.path.join(base, "noperm"), 0o000)
+        try:
+            e = raises(storage.check_shareable, allowed, runner=runner)
+        finally:
+            os.chmod(os.path.join(base, "noperm"), 0o755)
+        check(f"a storage location of the runner's that is {what}: every folder refused (never a guessed spelling)",
+              e is not None and "where the VM runner keeps VMs can't be told" in e, e)
+    runner = [os.path.join(link, "vms")]          # not made yet, under a linked parent
+    e = raises(storage.check_shareable, real, runner=runner)
+    check("a storage location not made yet, under a linked parent: its real parent refused (it would hold it)",
+          e is not None and "is or holds" in e and os.path.join(os.path.realpath(real), "vms") in e, e)
+    check("...a folder of its own beside it still allowed", raises(storage.check_shareable, allowed, runner=runner) is None)
+    # From the runner itself: a location it lists that isn't absolute refuses every folder.
+    rel_runner = os.path.join(base, "rel-runner")
+    with open(rel_runner, "w") as f:
+        f.write("#!/bin/sh\n[ \"$1 $2\" = \"config get\" ] || exit 1\n"
+                "printf 'Configured VM storage locations:\\n  - rel: vms-here (default)\\n'\n")
+    os.chmod(rel_runner, 0o755)
+    saved = os.environ["MCOMP_LUME"]
+    os.environ["MCOMP_LUME"] = rel_runner
+    try:
+        e = raises(storage.check_shareable, allowed)
+    finally:
+        os.environ["MCOMP_LUME"] = saved
+    check("the runner listing a location that isn't absolute: every folder refused", e is not None
+          and "must be an absolute folder" in e, e)
+    # lib/storage.py on its own (no MCOMP_LUME): the settings' LUME, its $HOME put in.
+    fake_home = os.path.join(base, "home")
+    os.makedirs(os.path.join(fake_home, "bin"), exist_ok=True)
+    shutil.copy(saved, os.path.join(fake_home, "bin", "runner"))
+    saved_home, saved_lume = os.environ.get("HOME"), storage.labconfig.CONFIG.get("LUME")
+    os.environ.pop("MCOMP_LUME")
+    os.environ["HOME"] = fake_home
+    try:
+        storage.labconfig.CONFIG["LUME"] = "$HOME/bin/runner"
+        got, err = None, None
+        try:
+            got = storage.runner_storage()
+        except storage.StorageError as x:
+            err = str(x)
+        check("run on its own: the runner the settings name (LUME=$HOME/bin/runner), not lib.sh's default",
+              got is not None and os.path.join(TMP, "runner-vms") in got, err or got)
+        storage.labconfig.CONFIG["LUME"] = "$ELSEWHERE/runner"
+        e = raises(storage.runner_storage)
+        check("...a LUME that uses another variable: refused (which runner can't be told)", e is not None
+              and "LUME=$ELSEWHERE/runner" in e, e)
+    finally:
+        os.environ["MCOMP_LUME"] = saved
+        os.environ["HOME"] = saved_home
+        if saved_lume is None:
+            storage.labconfig.CONFIG.pop("LUME", None)
+        else:
+            storage.labconfig.CONFIG["LUME"] = saved_lume
+
+
 def dead_pid():
     p = subprocess.Popen(["sleep", "30"])
     start = storage.proc_start(p.pid)
@@ -2697,6 +2765,7 @@ def main():
     try:
         test_parsing()
         test_refusals()
+        test_runner_storage()
         test_locks()
         test_held_strictly()
         test_network()

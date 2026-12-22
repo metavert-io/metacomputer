@@ -59,6 +59,7 @@ from contextlib import contextmanager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import labconfig  # noqa: E402
 import safedelete  # noqa: E402  (every recursive delete: never a folder a VM uses)
+import vms  # noqa: E402  (the identity rule's reading of a folder: absolute, no .., links followed, physical)
 from termsafe import escape_for_terminal as esc  # noqa: E402
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -537,17 +538,32 @@ def image_dirs():
     return out
 
 
+def runner_bin():
+    """The VM runner (LUME), as the rest of this file reads a setting (env): MCOMP_LUME (scripts/lib.sh exports its
+    LUME), else the settings' LUME, its $HOME, $LAB_ROOT and a leading ~ put in as bash would; "" when neither sets
+    one (scripts/lib.sh's default then). StorageError when the setting uses anything else: which runner can't be told."""
+    v = env("LUME")
+    if not v or os.environ.get("MCOMP_LUME"):
+        return v or ""
+    out = labconfig._value(v, lab_root(), os.environ.get("HOME") or HOME)
+    if not out or not out.startswith("/"):
+        raise StorageError(f"the VM runner the settings name (LUME={v}) can't be told, so where it keeps VMs can't be "
+                           "either, and no folder of this Mac's goes into a VM")
+    return out
+
+
 def runner_storage():
     """Every folder the VM runner keeps VMs in, as scripts/lib.sh's mc_place_records reads them (Lume's own ~/.lume,
     each storage location its `config get` lists, through mc_lume_locations, and those in Lume's settings file): every
     VM_STORAGE's location among them, wherever a VM's disks, baseline and checkpoints are, read by this program's own
-    scripts/lib.sh (whatever checkout is being protected). The runner is MCOMP_LUME (scripts/lib.sh exports its LUME),
-    else lib.sh's default. Fails closed: StorageError when they can't be known (no
-    runner, `config get` failing or listing none, a settings file of Lume's that can't be read), so no folder is
-    shared into a VM on a guess."""
+    scripts/lib.sh (whatever checkout is being protected), as written (protected_paths reads each strictly). The
+    runner is runner_bin's, else lib.sh's default. Fails closed: StorageError when they can't be known (no runner,
+    `config get` failing or listing none, a settings file of Lume's that can't be read), so no folder is shared into
+    a VM on a guess."""
     env_ = dict(os.environ)
-    if os.environ.get("MCOMP_LUME"):
-        env_["LUME"] = os.environ["MCOMP_LUME"]
+    lume = runner_bin()
+    if lume:
+        env_["LUME"] = lume
     try:
         p = subprocess.run(["/bin/bash", "-c", 'MC_LIB_DEFS_ONLY=1 . "$1/scripts/lib.sh" && mc_place_records', "storage",
                             lab_root()], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=env_)
@@ -564,13 +580,43 @@ def runner_storage():
     return paths
 
 
+def runner_dir(path):
+    """(spelling, identity or None) of one of the runner's storage folders, read strictly, by the identity rule's own
+    reading (lib/vms.py absolute() and physical(), called, not copied): absolute (~ is the account's home), no ..,
+    every link at every level followed, anything that can't be read refused. Then the nearest folder of it that exists,
+    as the kernel spells it (canon), plus the part that doesn't exist yet: a location not made yet, under a linked
+    parent, is judged where it really is. StorageError otherwise: the runner's records are there so this fails closed,
+    never a guessed spelling."""
+    acct = safedelete.account_home()
+    what = "a storage location of the VM runner's"
+    try:
+        p = vms.absolute(path, acct, what)
+        vms.physical(p, acct, what)
+    except vms.Refused as e:
+        raise StorageError(f"{e}: where the VM runner keeps VMs can't be told for certain, so no folder of this "
+                           "Mac's goes into a VM") from None
+    parts = [x for x in os.path.realpath(p).split("/") if x]
+    for k in range(len(parts), -1, -1):
+        try:
+            spelled, ident = canon("/" + "/".join(parts[:k]), directory=True)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            raise StorageError(f"{what} ({path}) can't be read ({e.strerror}): where the VM runner keeps VMs can't be "
+                               "told for certain, so no folder of this Mac's goes into a VM") from None
+        rest = parts[k:]
+        return (os.path.join(spelled, *rest), None) if rest else (spelled, ident)
+    raise StorageError(f"{what} ({path}) can't be read: no folder of this Mac's goes into a VM")
+
+
 def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, images=None, runner=None):
     """(home, data, exact, trees): folders that may not be shared, and folders nothing inside may be shared
     from, each as (canonical spelling, identity or None). Their parents are refused as well (sharing a
     parent shares them). The folders holding images are among them: a VM that could write there could swap
     an image (or a snapshot) for a link to any file, whatever the locks say at that moment. So is every folder the
     VM runner keeps VMs in (runner_storage, or `runner`, a list of them: every storage location, the ones VM_STORAGE
-    names among them), where a VM's disks, its baseline and other VMs' are; failing closed when they can't be known."""
+    names among them), where a VM's disks, its baseline and other VMs' are, each read strictly (runner_dir); failing
+    closed when they can't be known, or one isn't absolute, has .. in it or can't be read."""
     def c(p):
         try:
             return canon(p, directory=True)
@@ -589,7 +635,7 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
     trees = [c(p) for p in (j(home, "Library"), j(home, ".ssh"), ssh_dir, lab, j(home, ".lume"), state, "/System",
                             "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/var",
                             "/private/var", "/dev", "/cores", "/opt/homebrew")]
-    trees += [c(p) for p in (runner_storage() if runner is None else runner)]
+    trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]
     # S3 staging folders (stage_folder), where files bound for a shared copy are made before they're quarantined
     trees += [c(stage_folder(r)) for r in reg_all("volume") if r.get("kind") == "s3" and r.get("path")]
     return home, data, exact, trees

@@ -3692,15 +3692,17 @@ def delete_inventory(td):
             elif rel == "scripts/vm-commands.sh":
                 plan = re.search(r"^vm_delete_plan\(\) \{.*?^\}$", text, re.S | re.M).group(0)
                 move = re.search(r"^vm_move\(\) \{.*?^\}$", text, re.S | re.M).group(0)
-                if fn in ("vm_move", "vm_move_undo", "vm_move_undo_earlier"):
-                    # vm move: its lock, then the identity rule, before its plan (so before any copy or delete); its
-                    # undo (the copies it made: from it, or from its interrupt handler, set only by it) and --undo's
-                    # delete of an earlier move's copies run only from it
+                if fn == "vm_move_delete":
+                    # vm move's one delete (vm_move_delete), run only from vm move: its lock, then the identity rule,
+                    # before its plan (so before any copy or delete); from vm move itself, its undo (the copies it
+                    # made: from it, or from its interrupt handler, set only by it) and --undo's delete of an earlier
+                    # move's copies, each run only from vm move
                     def callers(pattern, name):
                         return {shell_function(text, j) for j, l2 in enumerate(text.splitlines(), 1)
                                 if re.search(pattern, l2) and not l2.lstrip().startswith("#")} - {name}
                     ok = (0 < move.index('vm_lock_or_die "metacomputer vm move') < move.index("mc_identity_check --no-ports")
                           < move.index("vm_move_plan")
+                          and callers(r'\bvm_move_delete "', "vm_move_delete") == {"vm_move", "vm_move_undo", "vm_move_undo_earlier"}
                           and callers(r'\bvm_move_undo "', "vm_move_undo") <= {"vm_move", "vm_move_interrupted"}
                           and callers(r"\bvm_move_interrupted\b", "vm_move_interrupted") == {"vm_move"}
                           and callers(r"\bvm_move_undo_earlier\b", "vm_move_undo_earlier") == {"vm_move"})

@@ -678,6 +678,7 @@ vm_storage_dir() {
   if [ -z "$path" ]; then
     if [ -e "$h/.config/lume/config.yaml" ]; then
       path="$(MCOMP_WANT="$want" awk '
+        BEGIN { def = ENVIRON["MCOMP_WANT"] }
         /^defaultLocationName:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); def = (ENVIRON["MCOMP_WANT"] != "") ? ENVIRON["MCOMP_WANT"] : v }
         /^[[:space:]]*-[[:space:]]*name:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); cur = v }
         /^[[:space:]]+path:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); p[cur] = (cur in p) ? "\001" : v }

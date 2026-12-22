@@ -288,7 +288,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (201 checks, about five minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (206 checks, about five minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -345,11 +345,14 @@ call with its arguments, and fails where a check asks it to.
   finished). A move killed outright (copies in `ext` that check out, the setting not written): refused with both
   offers, `--finish` (the copies checked again, the rest copied, the originals deleted) and `--undo` (the copies
   deleted); a copy with another MAC address refused; a copy whose folder lost its disk refused by `--finish`'s second
-  check; `--undo` with nothing to undo refused.
+  check; `--finish` with an original whose folder can't be told once the setting is written: kept, with its own
+  reason; `--undo` with nothing to undo refused.
 - Undo's real answers and the rest: a VM kept for a controlling Mac refused; a partial copy that can't be deleted, a
   copy whose delete fails and one whose delete says done but leaves it listed, each named with its path and never
   reported deleted; the destination drive gone mid-move, and the runner's list gone mid-move, every copy made named as
-  maybe left there; no `VM_STORAGE` with the runner's default location on a drive that isn't connected refused (not
+  maybe left there; the destination location repointed to the original's folder between a copy and the undo (the
+  folder the delete would take is resolved again: the original is never deleted), and half a copy after which the
+  location names another folder (kept and named); no `VM_STORAGE` with the runner's default location on a drive that isn't connected refused (not
   "nothing to move"); `checkpoints` with the drive not connected, or the runner's list not to be had, refused (not "no
   checkpoints"); `list` and `vm list --json` saying "drive not connected" (its `state` and `storage_problem`).
 - A macOS copy made `--from` an approved source (`gs_macos_clone_from`, in a harness): cloned from the source's
@@ -357,7 +360,8 @@ call with its arguments, and fails where a check asks it to.
   name; as before with neither location; only the copy's: from where the runner has it, to the copy's.
 - `install.sh` (its `vm_storage_dir` and `vm_lookup`): with `VM_STORAGE=ext`, the disk-space check measures ext's
   folder and the VM is looked up there; without it, the default location and every location, as before; with ext's
-  drive not connected, where can't be told and the VM's state is unknown (never "none", which would build it again).
+  drive not connected, where can't be told and the VM's state is unknown (never "none", which would build it again);
+  with no runner yet, Lume's config.yaml without `defaultLocationName` still gives `VM_STORAGE`'s folder.
 
 ## Vercel Sandbox: `tests/test_vercel.py`
 
@@ -2327,7 +2331,9 @@ mount points; system folders, dot-folders and the home folder refused) and that 
 helper agrees on every mount point; the folders that may never go into the VM (personal
 folders and their parents, Library and iCloud Drive, dot-folders, `SSH_DIR`, the checkout,
 system folders, the gateway's socket folders, the runner's storage locations: a stand-in runner
-lists one), with links resolved; locks (a live holder
+lists one), with links resolved; the runner's storage folders read strictly (one that is relative, has `..` or
+can't be read refuses every folder, as does the runner listing a relative one; one not made yet, under a linked
+parent, refuses its real parent) and, run on its own, the settings' `LUME` (`$HOME` put in; another variable refused); locks (a live holder
 refuses and is named, a dead or reused pid doesn't count, the same VM may take its own
 again, a lock file from another computer refuses, release); holder records read strictly (a
 running VM's record unreadable, not JSON, not a record or with a `vm` that isn't text: a

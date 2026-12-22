@@ -442,10 +442,13 @@ metacomputer vm create other --storage external              # or make a new VM 
   deletes the originals, through the same checked delete as every other, each only when its folder and its copy's are
   apart (compared as the folders they physically are: links followed, then device and inode; never one folder under two
   names, nor one inside the other). A failure before that last step deletes the copies made so far (each, too, only
-  when it and its original are apart) and leaves the originals and the settings as they were, and names, with its path, every copy it couldn't delete or can't tell is gone
-  ("may be left at PATH" when the drive went away); an original that can't be deleted afterwards is listed, and running
-  the move again deletes it. `--dry-run` says what it would copy, from and to where,
-  the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
+  when it and its original are apart) and leaves the originals and the settings as they were, and names, with its
+  path, every copy it couldn't delete or can't tell is gone ("may be left at PATH" when the drive went away); an
+  original that can't be deleted afterwards is listed, and running the move again deletes it. Every delete a move
+  makes (an original, a copy it made, an earlier move's copy) goes one way: the folder the runner's delete would take,
+  and the other one's, are found again from the runner's own settings just before it (never a path kept from
+  earlier), and must be apart; one that can't be told isn't deleted, and is named. `--dry-run` says what it would copy,
+  from and to where, the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
   (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk
   image sparse there, so a 50 GB disk that holds 5 GB takes 50 GB on the drive. Copies within that drive afterwards (a
   reset, a checkpoint) are clones, as before, on an APFS drive.
@@ -471,7 +474,9 @@ metacomputer vm create other --storage external              # or make a new VM 
   runner has no location of that name), not as not built, in `--json` too (its `state` and `storage_problem`).
 - **Folder volumes never reach the runner's storage.** Every storage location the runner lists (`VM_STORAGE`'s among
   them) is a protected folder: a folder volume or reference disk at one, inside one or holding one is refused, and
-  when the runner's list can't be read, every folder volume is refused ([below](#what-may-not-go-into-the-vm)).
+  when the runner's list can't be read, every folder volume is refused ([below](#what-may-not-go-into-the-vm)). Each
+  location is read as the identity rule reads a folder: one that isn't absolute, has `..` in it or can't be read
+  refuses every folder volume too, and one not made yet is judged where it would be, its parents' links followed.
 
 ## What may not go into the VM
 
@@ -487,7 +492,8 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
   `.config`, ...) or in `SSH_DIR`;
 - this metacomputer checkout, Lume's VMs (`~/.lume` and every storage location the runner
   lists, the one any VM's `VM_STORAGE` names among them: a VM's disks, baseline and
-  checkpoints are there; when they can't be read, no folder is shared), `STORAGE_DIR`
+  checkpoints are there; when they can't be read, or one isn't absolute, has `..` in it
+  or can't be read, no folder is shared), `STORAGE_DIR`
   itself and the storage registry;
 - the folder holding any disk volume's or reference disk's image (a VM writing there
   could swap an image or a checkpoint snapshot for a link), and so any parent of it;
