@@ -524,21 +524,37 @@ def _selected_file(env, main, vms):
 
 def strict_setting(key, env=None, home=None):
     """KEY's value in the settings this process acts on, read strictly as computers() reads them: config/defaults.env,
-    then the selected settings file (_selection: MCOMP_CONFIG, MCOMP_VM's file, the default computer's or
-    config/local.env; a config/vms/ file never takes IDENTITY from the defaults), each _parse_strict (a file that
-    isn't plain assignments only raises Unclear, one that is there but can't be read OSError), and the value as bash
-    gives it (_value: quotes as bash takes them, $HOME, $LAB_ROOT and ~ where bash expands it). "" when no file sets
-    it, or sets it empty. Unclear when it uses any other variable. The default computer's settings, which
-    scripts/lib.sh resolved itself, are taken from there (bash's own reading)."""
+    then the settings file chosen exactly as scripts/lib.sh chooses it (a config/vms/ file never takes IDENTITY from
+    the defaults), each _parse_strict (a file that isn't plain assignments only raises Unclear, one that is there but
+    can't be read OSError), and the value as bash gives it (_value: quotes as bash takes them, $HOME, $LAB_ROOT and ~
+    where bash expands it). The choice never falls back: MCOMP_CONFIG naming a file that isn't there, or one MCOMP_VM
+    disagrees with (_selected_file), and MCOMP_VM naming a computer this checkout has no settings for, raise Unclear;
+    the default computer's settings, which scripts/lib.sh resolved itself (resolve_default), are taken from there
+    (bash's own reading; Refused when it can't). "" when no file sets KEY, or sets it empty. Unclear when it uses any
+    other variable."""
     env = os.environ if env is None else env
     home = home or env.get("HOME") or os.path.expanduser("~")
-    path, resolved = _selection(env)
-    if resolved is not None:
-        return resolved.get(key) or ""
-    vals = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
-    if vm_file_name(path):
-        vals = {k: v for k, v in vals.items() if k not in IDENTITY}
-    vals.update(_parse_strict(path, missing_ok=True))
+    base = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
+    main_vals = dict(base)
+    main_vals.update(_parse_strict(MAIN_CONFIG, missing_ok=True))
+    main = {"file": MAIN_CONFIG, "name": _name(main_vals, LAB, home, _label(MAIN_CONFIG), DEFAULT_VM_NAME)}
+    name = env.get("MCOMP_VM") or ""
+    path = _selected_file(env, main, VMS_DIR)
+    if path is None and name:
+        mine = os.path.join(VMS_DIR, name + ".env") if _NAME.fullmatch(name) else ""
+        if mine and os.path.isfile(mine):
+            path = mine
+        elif main["name"] == name:
+            path = MAIN_CONFIG                  # the main computer (config/local.env, else the defaults)
+        else:
+            raise Unclear(f"MCOMP_VM names {name}, which this checkout has no settings for (scripts/lib.sh refuses it)")
+    if path is None and not env.get("MCOMP_NO_DEFAULT_VM"):
+        pointer = read_default_vm()
+        if pointer:
+            return resolve_default(pointer, env)[1].get(key) or ""
+    path = path or MAIN_CONFIG
+    vals = {k: v for k, v in base.items() if k not in IDENTITY} if vm_file_name(path) else dict(base)
+    vals.update(_parse_strict(path, missing_ok=(path == MAIN_CONFIG)))
     if key not in vals:
         return ""
     v = _value(vals[key], LAB, home)

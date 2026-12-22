@@ -4402,7 +4402,7 @@ CLAIMS = [
     ("docs/storage.md", r"A\s+failure\s+before\s+that\s+last\s+step\s+deletes\s+the\s+copies\s+made\s+so\s+far\s+\(each,\s+too,\s+"
                         r"only\s+when\s+it\s+and\s+its\s+original\s+are\s+apart\)\s+and\s+leaves\s+the\s+originals\s+and\s+"
                         r"the\s+settings\s+as\s+they\s+were",
-     lambda m: 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")" --partial' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
+     lambda m: 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" --partial' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
      and 'out="$(MC_LOC="$in" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'safe-rmtree.sh" "$p" 2>&1)"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
@@ -4481,11 +4481,19 @@ CLAIMS = [
     ("SECURITY.md", r"A\s+VM's\s+copy\s+and\s+its\s+original\s+are\s+never\s+one\s+folder",
      lambda m: 'owners.pop("@loc", {})' in function_src("lib/vms.py", "storage_check")
      and 'vm_move_delete "$n" "$from" "$loc"' in fn_src("scripts/vm-commands.sh", "vm_move") and vm_move_delete_resolves()),
-    ("docs/storage.md", r"the\s+first\s+must\s+still\s+be\s+the\s+very\s+folder\s+meant\s+\(same\s+device\s+and\s+inode:\s+a\s+copy,\s+the\s+"
-                        r"folder\s+this\s+move\s+made\s+it\s+in;\s+an\s+original,\s+the\s+folder\s+its\s+plan\s+saw\)",
+    ("docs/storage.md", r"the\s+first\s+must\s+still\s+be\s+the\s+very\s+folder\s+meant\s+\(same\s+device\s+and\s+inode\s+as\s+recorded\s+"
+                        r"before,\s+never\s+looked\s+up\s+at\s+the\s+delete:\s+a\s+copy,\s+as\s+pinned\s+right\s+after\s+this\s+move\s+made\s+"
+                        r"it,\s+or\s+when\s+its\s+plan\s+checked\s+an\s+earlier\s+move's\s+copy;\s+an\s+original,\s+as\s+its\s+plan\s+saw\s+it\)",
      lambda m: vm_move_delete_identity()),
-    ("SECURITY.md", r"deletes\s+only\s+the\s+very\s+folder\s+meant\s+\(same\s+device\s+and\s+inode\s+as\s+where\s+the\s+move\s+made\s+"
-                    r"the\s+copy,\s+or\s+as\s+the\s+original\s+its\s+plan\s+saw\)",
+    ("docs/storage.md", r"The\s+plan\s+made\s+again\s+after\s+the\s+prompt\s+compares\s+the\s+destination's\s+folder\s+and\s+every\s+earlier\s+"
+                        r"copy\s+by\s+identity\s+too",
+     lambda m: (lambda p: "cids=${MV_CIDS[*]:-} dest=$dest destid=$MV_DESTID" in p
+                and 'MV_DESTID="$(vm_move_ident "$dest")" || die' in p and 'MV_CIDS+=("$n$TAB$b")' in p)(
+         fn_src("scripts/vm-commands.sh", "vm_move_plan"))
+     and '[ "$MV_SIG" = "$first" ] || die' in fn_src("scripts/vm-commands.sh", "vm_move")),
+    ("SECURITY.md", r"deletes\s+only\s+the\s+very\s+folder\s+meant:\s+the\s+same\s+device\s+and\s+inode\s+as\s+recorded\s+when\s+the\s+"
+                    r"move\s+made\s+the\s+copy,\s+or\s+when\s+its\s+plan\s+saw\s+the\s+earlier\s+copy\s+or\s+the\s+original,\s+never\s+"
+                    r"looked\s+up\s+at\s+the\s+delete",
      lambda m: vm_move_delete_identity()),
     ("SECURITY.md", r"Every\s+delete\s+the\s+move\s+makes\s+\(an\s+original,\s+a\s+copy\s+it\s+made,\s+an\s+earlier\s+move's\s+copy\)\s+"
                     r"goes\s+through\s+one\s+check,\s+which\s+finds\s+both\s+folders\s+again\s+from\s+the\s+runner's\s+own\s+settings",
@@ -5540,7 +5548,9 @@ def runner_storage_protected():
             and "lume = runner_bin()" in rs and 'env_.pop("LUME", None)' in rs
             and 'v = labconfig.strict_setting("LUME")' in py_top_fn("lib/storage.py", "runner_bin")
             and "if not RUNNER_PATH.fullmatch(v) or \"..\" in v.split(\"/\"):" in py_top_fn("lib/storage.py", "runner_bin")
-            and "_parse_strict(path, missing_ok=True)" in py_top_fn("lib/labconfig.py", "strict_setting")
+            and "path = _selected_file(env, main, VMS_DIR)" in py_top_fn("lib/labconfig.py", "strict_setting")
+            and "missing_ok=(path == MAIN_CONFIG)" in py_top_fn("lib/labconfig.py", "strict_setting")
+            and "_selection(" not in py_top_fn("lib/labconfig.py", "strict_setting")
             and "trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]" in pp
             and "p = vms.absolute(path, acct, what)" in rd and "vms.physical(p, acct, what)" in rd
             and "except vms.Refused as e:\n        raise StorageError(" in rd and "os.path.abspath" not in rd
@@ -5564,15 +5574,23 @@ def vm_move_delete_resolves():
 
 
 def vm_move_delete_identity():
-    """vm_move_delete deletes only the very folder meant: an original's identity recorded by the plan (MV_IDS, lib/vms.py
-    ident), a copy's that of DEST/NAME where it was made; an empty or other identity deletes nothing."""
+    """vm_move_delete deletes only the very folder meant, by an identity recorded before (lib/vms.py ident), never
+    looked up at the delete: an original's by the plan (MV_IDS), an earlier copy's by the plan and a new copy's right
+    after its clone returned, as one step with it (MV_CIDS, vm_move_pin); an empty or other identity deletes nothing.
+    No call of it in vm move computes the identity it passes (vm_move_ident) there."""
     d, v, p = (fn_src("scripts/vm-commands.sh", f) for f in ("vm_move_delete", "vm_move", "vm_move_plan"))
     u, e = fn_src("scripts/vm-commands.sh", "vm_move_undo"), fn_src("scripts/vm-commands.sh", "vm_move_undo_earlier")
-    return (vm_move_delete_resolves() and '[ -n "$want" ] || {' in d
+    calls = [ln for f in (v, u, e) for ln in f.splitlines() if 'vm_move_delete "' in ln]
+    return (vm_move_delete_resolves() and '[ -n "$want" ] || {' in d and len(calls) == 3
+            and not any("vm_move_ident" in ln for ln in calls)
             and 'vm_move_delete "$n" "$from" "$loc" "$(vm_move_recorded "$n")"' in v
             and 'b="$(vm_move_ident "$a")" || die' in p and 'MV_IDS+=("$n$TAB$b")' in p and "ids=${MV_IDS[*]:-}" in p
-            and 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")" --partial' in u
-            and 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")"' in e
+            and 'MV_CIDS+=("$n$TAB$b")' in p
+            and (lambda i, j, k: 0 < i < j < k)(v.find("MV_PENDING=\"\"; trap 'MV_PENDING=\"INT 2\"' INT"),
+                                                v.find('"$LUME" clone "$n" "$n"'), v.find('vm_move_pin "$n"'))
+            and 'MV_CIDS+=("$1$TAB$id")' in fn_src("scripts/vm-commands.sh", "vm_move_pin")
+            and 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" --partial' in u
+            and 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")"' in e
             and "dev, ino, rest = physical(path, home, path)[0]" in py_top_fn("lib/vms.py", "ident_text"))
 
 

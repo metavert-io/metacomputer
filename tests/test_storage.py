@@ -227,14 +227,15 @@ def test_runner_storage():
     os.makedirs(os.path.join(fake_home, "bin"), exist_ok=True)
     shutil.copy(saved, os.path.join(fake_home, "bin", "runner"))
     settings = os.path.join(base, "settings.env")
-    saved_env = {k: os.environ.get(k) for k in ("MCOMP_LUME", "HOME", "MCOMP_CONFIG", "LUME")}
+    saved_env = {k: os.environ.get(k) for k in ("MCOMP_LUME", "HOME", "MCOMP_CONFIG", "LUME", "MCOMP_VM")}
 
     def with_lume(line, extra=None):
         with open(settings, "w") as f:
             f.write(line + "\n")
         os.environ.pop("MCOMP_LUME", None)
         os.environ.pop("LUME", None)
-        os.environ.update(HOME=fake_home, MCOMP_CONFIG=settings, **(extra or {}))
+        os.environ.pop("MCOMP_VM", None)
+        os.environ.update(dict({"HOME": fake_home, "MCOMP_CONFIG": settings}, **(extra or {})))
     try:
         lab = os.path.realpath(LAB)
         for line, want in ((f"LUME={os.path.join(fake_home, 'bin', 'runner')}", os.path.join(fake_home, "bin", "runner")),
@@ -268,6 +269,20 @@ def test_runner_storage():
         with_lume("LUME=", {"MCOMP_LUME": "/usr/local/bin/$(id)"})
         e = raises(storage.runner_bin)
         check("MCOMP_LUME that isn't a plain absolute path: refused", e is not None and "plain absolute path" in e, e)
+        # The settings file chosen as scripts/lib.sh chooses it, never a fallback to the defaults' LUME.
+        with_lume(f"LUME={os.path.join(fake_home, 'bin', 'runner')}", {"MCOMP_CONFIG": settings + ".missing"})
+        e = raises(storage.runner_bin)
+        check("MCOMP_CONFIG naming a settings file that isn't there: refused (never the defaults' LUME)",
+              e is not None and "isn't a settings file" in e, e)
+        with_lume(f"LUME={os.path.join(fake_home, 'bin', 'runner')}", {"MCOMP_VM": "no-such-vm"})
+        os.environ.pop("MCOMP_CONFIG")
+        e = raises(storage.runner_bin)
+        check("MCOMP_VM naming a computer with no settings here: refused (never config/local.env's)",
+              e is not None and "no settings for" in e, e)
+        with_lume(f"LUME={os.path.join(fake_home, 'bin', 'runner')}", {"MCOMP_VM": "other-vm"})
+        e = raises(storage.runner_bin)
+        check("MCOMP_CONFIG and MCOMP_VM choosing different settings: refused", e is not None
+              and "choose different settings" in e, e)
         with_lume('LUME=""', {"LUME": saved})
         e = raises(storage.runner_storage)
         check("LUME empty in the settings and another in the environment: lib.sh's default, never the environment's",

@@ -1361,7 +1361,7 @@ vm_delete_os_default() {
 # when there isn't room).
 vm_move() { # NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo]
   local name="" loc="" confirm_name="" dry=0 yes_given=0 finish=0 undo=0 args=("$@") v a first item n from full used
-  local mac mid cur TAB=$'\t'
+  local mac mid cur rc TAB=$'\t'
   local usage="vm move NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo]"
   sa_check metacomputer "$usage" 1 1 "--dry-run --finish --undo --yes -y" "--storage= --confirm=" "$@" || return 0
   while [ $# -gt 0 ]; do
@@ -1481,7 +1481,14 @@ vm_move() { # NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo
     { [ ! -e "$dest/$n" ] && [ ! -L "$dest/$n" ]; } || vm_move_undo "$dest/$n appeared meanwhile (not this move's)"
     say "copying $n from $from to $loc (up to $(vm_human "$full") written)"
     MV_MADE+=("$n$TAB$from")
-    "$LUME" clone "$n" "$n" --source-storage "$from" --dest-storage "$loc" >/dev/null || vm_move_undo "copying $n to $loc failed (above)"
+    # The clone and the pin of what it made (vm_move_pin), as one step: a signal meanwhile is held until both are
+    # done (never a copy made and not pinned), then acted on.
+    MV_PENDING=""; trap 'MV_PENDING="INT 2"' INT; trap 'MV_PENDING="TERM 15"' TERM; trap 'MV_PENDING="HUP 1"' HUP
+    rc=0; "$LUME" clone "$n" "$n" --source-storage "$from" --dest-storage "$loc" >/dev/null || rc=$?
+    vm_move_pin "$n"
+    trap 'vm_move_interrupted INT 2' INT; trap 'vm_move_interrupted TERM 15' TERM; trap 'vm_move_interrupted HUP 1' HUP
+    [ -z "$MV_PENDING" ] || vm_move_interrupted $MV_PENDING
+    [ "$rc" = 0 ] || vm_move_undo "copying $n to $loc failed (above)"
     vm_move_check_copy "$n" "$full" "$mac" "$mid" || vm_move_undo "the copy of $n in $loc didn't check out: $MC_REFUSAL"
     ok "$n copied to $loc and checked (its MAC address $mac kept)"
   done
@@ -1532,8 +1539,11 @@ vm_move_places() {
 # would refuse (a link, say: checked now, before anything is copied); an original's folder that is its copy's, or the
 # location's, or inside it or holding it; or something in LOC already where a copy would go. Uses vm_move's loc, dest.
 vm_move_plan() {
-  local out plan kind n from full used mac mid st d why=() items="" a b TAB=$'\t' p
-  MV_COPY=(); MV_THERE=(); MV_LEFT=(); MV_MATCH=(); MV_IDS=(); MV_ROOM=""; MV_ROOM_OK=1
+  local out plan kind n from full used mac mid st d why=() items="" a b c TAB=$'\t' p
+  MV_COPY=(); MV_THERE=(); MV_LEFT=(); MV_MATCH=(); MV_IDS=(); MV_CIDS=(); MV_ROOM=""; MV_ROOM_OK=1
+  # LOC's folder as it physically is now (its device and inode): part of the signature, so another folder put at that
+  # path while the move is confirmed (another drive mounted there, say) refuses it.
+  MV_DESTID="$(vm_move_ident "$dest")" || die "not moving $VM_NAME: the storage location $loc's folder ($dest) can't be read; nothing was copied"
   out="$("$LUME" ls --format json 2>/dev/null)" || die "couldn't list the VMs with $LUME, so it can't tell what to move; nothing was copied"
   plan="$(printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/vms.py" move-plan --vm "$VM_NAME" --baseline "$BASELINE_NAME" \
             --dest "$loc" --setting "${VM_STORAGE:-}")" || die "not moving $VM_NAME: ${plan:-lib/vms.py gave no answer}"
@@ -1573,8 +1583,11 @@ vm_move_plan() {
     b="$("$PY" "$LAB_ROOT/lib/vms.py" apart --home "$MC_SYS_HOME" "$a" "$dest" 2>&1)" \
       || die "not moving $VM_NAME: $n's folder in $from and the storage location $loc aren't apart ($b), so a copy and its original could be one; nothing was copied or deleted"
     if [ "$(vm_move_field "$d" 4)" = - ]; then     # an original left, or a match: its copy in LOC is there already
-      b="$(MC_LOC="$loc" vm_dir "$n" 2>&1)" || die "not moving $VM_NAME: where $n's copy is kept in $loc can't be told ($b); nothing was changed"
-      b="$("$PY" "$LAB_ROOT/lib/vms.py" apart --home "$MC_SYS_HOME" "$a" "$b" 2>&1)" \
+      c="$(MC_LOC="$loc" vm_dir "$n" 2>&1)" || die "not moving $VM_NAME: where $n's copy is kept in $loc can't be told ($c); nothing was changed"
+      # ...pinned as the folder it physically is (MV_CIDS): --undo deletes that folder only.
+      b="$(vm_move_ident "$c")" || die "not moving $VM_NAME: $n's copy in $loc ($c) can't be read; nothing was changed"
+      MV_CIDS+=("$n$TAB$b")
+      b="$("$PY" "$LAB_ROOT/lib/vms.py" apart --home "$MC_SYS_HOME" "$a" "$c" 2>&1)" \
         || die "not moving $VM_NAME: $n in $from and its copy in $loc aren't apart ($b), so they could be one; nothing was changed"
       continue
     fi
@@ -1588,7 +1601,7 @@ vm_move_plan() {
                      --min-free-gb "${IMPORT_MIN_FREE_GB:-10}")" || a=$?
     case "$a" in 0) ;; 3) MV_ROOM_OK=0 ;; *) die "not moving $VM_NAME: ${MV_ROOM:-lib/vms.py gave no answer about the room it needs}; nothing was copied" ;; esac
   fi
-  MV_SIG="copy=${MV_COPY[*]:-} there=${MV_THERE[*]:-} left=${MV_LEFT[*]:-} match=${MV_MATCH[*]:-} ids=${MV_IDS[*]:-} dest=$dest settings=$(shasum -a 256 "$LOCAL_CONFIG" 2>/dev/null | cut -c1-16)"
+  MV_SIG="copy=${MV_COPY[*]:-} there=${MV_THERE[*]:-} left=${MV_LEFT[*]:-} match=${MV_MATCH[*]:-} ids=${MV_IDS[*]:-} cids=${MV_CIDS[*]:-} dest=$dest destid=$MV_DESTID settings=$(shasum -a 256 "$LOCAL_CONFIG" 2>/dev/null | cut -c1-16)"
 }
 # NAME FULL MAC MACHINE_ID: the copy vm move made of NAME in its loc, checked: the runner lists it there with the
 # original's disk size; its MAC address (and its machine identifier, when the original has one: "-" for none) set
@@ -1634,11 +1647,26 @@ vm_move_recorded() {
   local x TAB=$'\t'
   for x in ${MV_IDS[@]+"${MV_IDS[@]}"}; do [ "${x%%"$TAB"*}" != "$1" ] || { printf '%s' "${x#*"$TAB"}"; return 0; }; done
 }
+# NAME -> the identity pinned for NAME's copy in LOC (MV_CIDS: by the plan for an earlier move's copy, by vm_move_pin
+# for one step 1 made); "" when it has none, and then nothing of it is deleted.
+vm_move_pinned() {
+  local x TAB=$'\t'
+  for x in ${MV_CIDS[@]+"${MV_CIDS[@]}"}; do [ "${x%%"$TAB"*}" != "$1" ] || { printf '%s' "${x#*"$TAB"}"; return 0; }; done
+}
+# NAME: what step 1's clone of NAME just made in LOC (DEST/NAME: a whole copy, or half of one) pinned by its physical
+# identity (MV_CIDS) right after the clone returned: the undo deletes that folder only. Nothing there, or a folder that
+# can't be read: no pin, so nothing of it is deleted later (it's named instead).
+vm_move_pin() {
+  local id TAB=$'\t'
+  { [ -e "$dest/$1" ] || [ -L "$dest/$1" ]; } && id="$(vm_move_ident "$dest/$1")" && MV_CIDS+=("$1$TAB$id")
+  return 0
+}
 # NAME IN OTHER WANT [--partial]: vm move's one way to delete (an original, a copy it made, an earlier move's copy):
 # NAME in the runner's storage location IN, through runner_delete, named by IN, only after the folder that delete
 # takes (vm_dir, resolved now from the runner's own settings, never a path kept from before) is still the one meant
-# (its physical identity is WANT: for an original, what the plan recorded; for a copy, DEST/NAME's, where it was made;
-# WANT empty or not matching: not deleted), and it and NAME's folder in OTHER (resolved now too) are found apart
+# (its physical identity is WANT, recorded before: for an original, by the plan (MV_IDS); for a copy, pinned by the
+# plan or right after step 1 made it (MV_CIDS); never computed at delete time; WANT empty or not matching: not
+# deleted), and it and NAME's folder in OTHER (resolved now too) are found apart
 # (lib/vms.py apart: never one folder under two names, nor one inside the other), and read back gone afterwards. --partial: when the runner doesn't list it in IN, a folder of that name in IN's
 # folder (DEST, which IN must still name, resolved now) is a copy that didn't finish: deleted through safe-rmtree.sh
 # after the same check. MV_DEL_PATH: the folder (when it was told). Status: 0 deleted; 2 nothing of it in IN; 3 not
@@ -1685,7 +1713,7 @@ vm_move_undo() {
   for item in ${MV_MADE[@]+"${MV_MADE[@]}"}; do
     n="${item%%"$TAB"*}"; from="${item#*"$TAB"}"
     if [ ! -d "$dest" ]; then kept+=("$n: may be left at $dest/$n (the drive wasn't reachable)"); continue; fi
-    rc=0; vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")" --partial || rc=$?
+    rc=0; vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" --partial || rc=$?
     case "$rc" in
       0) gone+=("$n") ;;
       2) ;;                                     # nothing of it was made in LOC
@@ -1705,7 +1733,7 @@ vm_move_undo_earlier() {
   local item n from gone=() kept=()
   for item in "${MV_MATCH[@]}"; do
     n="${item%%"$TAB"*}"; from="$(vm_move_field "$item" 2)"
-    if vm_move_delete "$n" "$loc" "$from" "$(vm_move_ident "$dest/$n")"; then gone+=("$n")
+    if vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")"; then gone+=("$n")
     else kept+=("$n in $loc${MV_DEL_PATH:+ at $MV_DEL_PATH} ($MC_REFUSAL; not deleted)"); fi
   done
   [ ${#gone[@]} -eq 0 ] || ok "deleted the copies in $loc an earlier move left: ${gone[*]}; $VM_NAME stays where it was"
