@@ -90,7 +90,11 @@ How it resists tampering:
 - **Final signature.** A file whose last signature isn't marked final was cut
   short, or its session crashed. The final signature is the file's last
   record: anything after it was added once the log was closed, and fails
-  verification.
+  verification. When the hub is done with a connection (a reconnect, a
+  renewal after an input reset, a bounded session's end) it closes the
+  relay's input and gives it up to 15 s to finish and sign by itself before
+  any signal; the signer runs in a session of its own, and a signal that
+  arrives while the relay finishes lets it finish rather than starting over.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep

@@ -7,9 +7,11 @@ No VM needed: the relay is pointed at a fake MCP server. Run:
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -191,6 +193,45 @@ def main():
               and held[0].get("tool") == "get_window_state" and "replaced" in held[0].get("reason", "")
               and not {"result", "text", "args"} & set(held[0]), str(held)[:300])
         check("relay's log verifies", verify(newest, base, key + ".pub")["ok"])
+
+        # 10. a TERM to the relay's process group while it finishes (its input closed, signing slowly) doesn't
+        # re-enter finish() or cut the signature: it exits signed, without a deadlock
+        wrapdir = os.path.join(td, "slow-signer")
+        os.makedirs(wrapdir)
+        mark = os.path.join(td, "signing")
+        real = shutil.which("ssh-keygen")
+        open(os.path.join(wrapdir, "ssh-keygen"), "w").write(
+            '#!/bin/sh\ntouch "%s"\nsleep 2\nexec "%s" "$@"\n' % (mark, real))
+        os.chmod(os.path.join(wrapdir, "ssh-keygen"), 0o755)
+        env = dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key,
+                   PATH=wrapdir + os.pathsep + os.environ.get("PATH", ""))
+        before = set(actionlog.files(base))
+        p = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "mcp_relay.py"), sys.executable, fake],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
+        p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": "click", "arguments": {"x": 5}}}) + "\n").encode())
+        p.stdin.flush()
+        p.stdout.readline()
+        p.stdin.close()                                  # (the hub is done with it: the relay finishes)
+        end = time.time() + 15
+        while time.time() < end and not os.path.exists(mark):
+            time.sleep(0.05)
+        signing = os.path.exists(mark)
+        time.sleep(0.3)                                  # (the relay waiting on its signer, holding its log's lock)
+        os.killpg(p.pid, signal.SIGTERM)                 # (a TERM while it signs)
+        try:
+            p.wait(timeout=15)
+            exited = True
+        except subprocess.TimeoutExpired:
+            exited = False
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        new = [f for f in actionlog.files(base) if f not in before]
+        last = json.loads(lines(new[-1])[-1]) if new else {}
+        check("a TERM to the relay's process group while it finishes and signs doesn't re-enter its finishing or cut "
+              "its signature: it exits, its log signed final", signing and exited and last.get("type") == "checkpoint"
+              and last.get("final") is True and verify(new[-1], base, key + ".pub")["ok"],
+              (signing, exited, last.get("type"), last.get("final")))
 
         # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last.
         order = os.path.join(td, "order", "2026-01-02")
