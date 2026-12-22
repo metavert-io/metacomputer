@@ -59,6 +59,10 @@ import time
 LIB = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB)
 import batch_steps  # noqa: E402
+# Every wait in ending a connection or the hub, and the ones they must outlast, in one place (lib/budgets.py)
+from budgets import (HUB_ACCEPT_TICK_S, HUB_SHUTDOWN_EVENTS_S, HUB_STOP_S, RELAY_FINISH_S,  # noqa: E402
+                     SHUTDOWN_WRITE_WAIT_S,
+                     TRANSPORT_GRACE_S, TRANSPORT_REAP_S, WRITE_TIMEOUT_S)
 import hidden_text  # noqa: E402
 import cardmask  # noqa: E402
 import secretmask  # noqa: E402  (keys a site makes: handles, shields; SECURITY.md "Keys a site makes (capture)")
@@ -92,7 +96,6 @@ MAX_UPSTREAM_MSG = 64 << 20         # a message from the driver (screenshots are
 MAX_BACKLOG_MSGS = 256              # what may wait for one client before it's disconnected
 MAX_BACKLOG_BYTES = 128 << 20
 HELLO_TIMEOUT_S = 10
-WRITE_TIMEOUT_S = 30                # a driver that doesn't take a message within this is dropped
 LOG_MAX = 5 << 20                   # hub.log is rotated (one old copy) past this, at start and while it runs
 NOTE_REPEAT_MAX = 5                 # the same kind of note at most this often per NOTE_WINDOW_S, then one summary
 NOTE_WINDOW_S = 60.0
@@ -107,13 +110,6 @@ LEASE_MAX_S = float(os.environ.get("MCOMP_ACTIVE_S") or 600)   # then the hub en
 # while one is open, such a session gets a read of the hub's own this often (list_windows in it: never input).
 BROWSER_KEEP_S = 60.0
 BROWSER_KEEP_TICK_S = 5.0
-TRANSPORT_GRACE_S = 3.0             # ending a driver connection: SIGTERM to its process group (the relay signs its log),
-                                    # this long to exit, then SIGKILL to whatever of the group is left
-# A connection the hub is done with (a bounded session's end, a reconnect, a renewal: _end_connection): its input closes
-# and its own process gets this long to finish and exit by itself before any signal: the action log's relay waits for
-# its SSH to end, writes its last records and signs (the signature measured at 5-8 ms on this Mac, and bounded by
-# actionlog's SIGN_TIMEOUT_S, 10 s; then up to 3 s for its events). A signal while it signs could cut its log short.
-RELAY_FINISH_S = 15.0
 # What the driver can make the hub keep or do, whatever its messages' size (the VM is untrusted):
 MAX_TOOL_PAGES = 50                 # a tools/list refresh: pages, tools, bytes and time (the driver sends one page)
 MAX_TOOLS = 2000
@@ -1439,7 +1435,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     _wait_exit_unreaped(proc, TRANSPORT_GRACE_S)
                     self._signal_group(proc, signal.SIGKILL)
                     try:
-                        proc.wait(timeout=5)         # reaped last: after this its number is free again
+                        proc.wait(timeout=TRANSPORT_REAP_S)  # reaped last: after this its number is free again
                     except (subprocess.TimeoutExpired, OSError):
                         pass
             finally:
@@ -1622,16 +1618,25 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         the end of its own (_end_connection closes its input on its own thread)."""
         return getattr(proc, "mcomp_wlock", None) or self.w_lock
 
-    def _close_input(self, proc):
+    def _close_input(self, proc, timeout=None):
         """Close a connection's input under its write lock, marked closed first: a write under way ends first (or
-        fails at its deadline), and one that comes later refuses (send_up). Waits for that lock: call it where a stalled
-        write can be waited for (the connection-ending thread, a failed handshake's, shutdown)."""
-        with self._write_lock(proc):
-            proc.mcomp_input_closed = True
+        fails at its deadline), and one that comes later refuses (send_up). timeout: how long to wait for that lock
+        (None: until the write ends, on a thread that can wait: the connection-ending thread, a failed handshake's).
+        True once closed; False when a write still held the lock at the timeout: then the input is left open (a fd
+        isn't closed under a write that's using it) and the caller ends the connection's process group instead, which
+        ends that write too (shutdown)."""
+        proc.mcomp_input_closed = True               # (marked first: a write that comes from now on refuses)
+        lock = self._write_lock(proc)
+        if not lock.acquire(timeout=-1 if timeout is None else timeout):
+            return False
+        try:
             try:
                 proc.stdin.close()
             except (OSError, ValueError, AttributeError):
                 pass
+        finally:
+            lock.release()
+        return True
 
     def _reset_runtime(self):
         self.app_of.clear()
@@ -1677,7 +1682,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             r = self.ask_up("initialize", params, timeout=60, force=True)
             if not r or "result" not in r:
                 self._close_input(proc)
-                self._end_transport(proc, False)     # (its reader may be doing the same: it's done once)
+                self._end_transport(proc, True)      # (its reader may be doing the same: it's done once)
                 if self.up is proc:
                     self.up = None
                 tail = self.stderr_tail
@@ -2723,12 +2728,22 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self._ack_stop.set()                         # and its purchase acks (_ack_purchases_run)
         self.capture.close()                         # every handle's value dropped, every shield's record closed
         proc, self.up, self.ready = self.up, None, False
+        # Within HUB_STOP_S (lib/budgets.py), after which `hub stop` SIGKILLs the hub: the current connection's input
+        # closes, or, when a write still holds it after SHUTDOWN_WRITE_WAIT_S, it's left open; then every connection,
+        # earlier ones still finishing too, is ended at once (_end_transport: SIGTERM, so the relay finishes and signs
+        # within TRANSPORT_GRACE_S, then SIGKILL and the reap). Nothing waits on a stalled write.
         if proc:
-            self._close_input(proc)                  # the relay signs its log and SSH ends...
-            self._end_transport(proc, False)         # ...within TRANSPORT_GRACE_S, else the group is killed
-        for old in list(self.gen_procs.values()):    # earlier connections still finishing (a bounded session's end)
-            if old is not proc:
-                self._end_transport(old, True)
+            if not self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S):
+                self.note("a write to the driver was stuck at shutdown: its connection is ended without waiting for it")
+        ending = [p for p in [proc] + list(self.gen_procs.values()) if p is not None]
+        ending = [p for i, p in enumerate(ending) if all(p is not q for q in ending[:i])]
+        ths = [threading.Thread(target=self._end_transport, args=(p, True), daemon=True, name="hub-shutdown-end")
+               for p in ending]
+        for t in ths:
+            t.start()
+        end = time.monotonic() + TRANSPORT_GRACE_S + TRANSPORT_REAP_S
+        for t in ths:
+            t.join(max(0.0, end - time.monotonic()))
         self.flush_notes()
         with self.lease_lock:
             had_lease, self.leases = bool(self.leases), {}
@@ -2741,7 +2756,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 pass
         if events is not None:
             try:
-                events.flush_async(2.0)
+                events.flush_async(HUB_SHUTDOWN_EVENTS_S)
             except Exception:
                 pass
 
@@ -2932,7 +2947,7 @@ class Server:
             os.umask(old)
         os.chmod(self.paths["sock"], 0o600)
         s.listen(32)
-        s.settimeout(0.5)
+        s.settimeout(HUB_ACCEPT_TICK_S)          # (it sees a stop within this: budgets.HUB_STOP_S)
         self.lsock = s
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             try:
@@ -3179,7 +3194,7 @@ def _signal_hub(pid):
     return True
 
 
-def _wait_gone(pid, wait=8.0):
+def _wait_gone(pid, wait=HUB_STOP_S):
     end = time.monotonic() + wait
     while time.monotonic() < end and owners.alive(pid):
         time.sleep(0.1)
@@ -3191,7 +3206,7 @@ def _wait_gone(pid, wait=8.0):
         time.sleep(0.2)
 
 
-def stop_hub(env=None, wait=8.0):
+def stop_hub(env=None, wait=HUB_STOP_S):
     """Stop this VM's hub, if one runs. True when one was stopped."""
     pid = hub_pid(env)
     if not pid or not _signal_hub(pid):

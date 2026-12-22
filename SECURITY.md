@@ -92,12 +92,21 @@ How it resists tampering:
   record: anything after it was added once the log was closed, and fails
   verification. When the hub is done with a connection (a reconnect, a
   renewal after an input reset, a bounded session's end) it closes the
-  relay's input and gives it up to 15 s to finish and sign by itself before
+  relay's input and gives it up to 25 s to finish and sign by itself before
   any signal (its input closed under the connection's own write lock, so no
   write of the hub's lands on a closed or reused descriptor); the signer runs
   in a session of its own, and a TERM or HUP only makes the relay end its
   connection and finish once any signature under way is done (its handler
-  takes no lock and writes nothing to the log).
+  takes no lock and writes nothing to the log). From that signal on nothing
+  more goes to the VM: a write to SSH under way gives up, and a call recorded
+  but not yet sent is recorded as not sent. Every wait in ending a connection
+  or the hub is in `lib/budgets.py`, and a test holds each one that ends in a
+  kill above the waits it must outlast: the hub's 30 s between SIGTERM and
+  SIGKILL to a connection covers the relay ending its driver, one signature
+  under way and its last one, and `hub stop`'s 40 s before it kills the hub
+  covers shutdown ending every connection. A normal stop takes far less: each
+  wait ends as soon as what it waits for is done. Shutdown doesn't wait out a
+  write that's stuck: after 1 s it ends that connection's process group.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
@@ -619,7 +628,7 @@ checks.
 - A lease (above) holds the computer for a call the driver hasn't answered; it
   ends when the answer comes or the driver connection closes. Past the activity
   window (10 min, `MCOMP_ACTIVE_S`) the hub ends that connection's process group
-  (SIGTERM, so the action log's relay can sign its end; 3 s later SIGKILL), so
+  (SIGTERM, so the action log's relay can sign its end; 30 s later SIGKILL), so
   nothing on the Mac's side of the call goes on after the computer is let go.
   The group's leader is reaped only after that SIGKILL, so its number (the
   group's id) can't belong to anyone else while the hub signals it, and a group

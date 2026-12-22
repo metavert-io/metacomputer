@@ -28,6 +28,28 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
 '''
 
+# A VM that answers its first request and then never reads again (its input fills up).
+STALL_SERVER = r"""
+import json, sys, time
+m = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}), flush=True)
+time.sleep(600)
+"""
+
+# A VM that writes down the id of every message it receives (to the file its first argument names), and answers. It
+# ignores SIGTERM, so a call its relay passed on just before ending it is still written down (only the kill ends it).
+IDS_SERVER = r"""
+import json, signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+for line in sys.stdin:
+    m = json.loads(line)
+    with open(sys.argv[1], "a") as f:
+        f.write(json.dumps(m.get("id")) + "\n")
+    if "id" in m and "method" in m:
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "ok"}]}}),
+              flush=True)
+"""
+
 results = []
 
 
@@ -269,6 +291,104 @@ def main():
               signing and exited and sum(1 for r in recs if r.get("type") == "checkpoint") >= 2
               and last.get("type") == "checkpoint" and last.get("final") is True
               and verify(new[-1], base, key + ".pub")["ok"], (signing, exited, last.get("type"), last.get("final")))
+
+        def call_line(i, tool, args):
+            return (json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                "params": {"name": tool, "arguments": args}}) + "\n").encode()
+
+        def ended(p, wait):
+            try:
+                return p.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+                return None
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)         # (whatever of its group is left: its driver)
+                except OSError:
+                    pass
+
+        # 12. a TERM while the relay writes an acting call to a VM that stopped reading: the write gives up at once
+        # (it watches the wake pipe, not only the VM), the call is recorded as not sent, and the relay exits signed
+        stall = os.path.join(td, "stall_server.py")
+        open(stall, "w").write(STALL_SERVER)
+        env12 = dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key,
+                     MCOMP_RELAY_WRITE_TIMEOUT_S="20")
+        before = set(actionlog.files(base))
+        p = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "mcp_relay.py"), sys.executable, stall],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env12, start_new_session=True)
+        p.stdin.write(call_line(1, "click", {"x": 5}))
+        p.stdin.flush()
+        p.stdout.readline()                              # (started: its handlers in place)
+        p.stdin.write(call_line(2, "type_text", {"text": "y" * (1 << 20)}))
+        p.stdin.flush()
+        time.sleep(1.0)                                  # (the relay in its write: the VM's input full)
+        t0 = time.time()
+        os.kill(p.pid, signal.SIGTERM)                   # (the relay only: its VM stays, still not reading)
+        rc = ended(p, 30)
+        took = round(time.time() - t0, 2)
+        new = [f for f in actionlog.files(base) if f not in before]
+        recs = [json.loads(x) for x in lines(new[-1])] if new else []
+        last = recs[-1] if recs else {}
+        res2 = [r for r in recs if r.get("type") == "result" and r.get("id") == 2]
+        check("a TERM while the relay writes a call to a VM that stopped reading: the write gives up at once (not at "
+              "its write timeout), the call is recorded as not sent, and the relay exits with its log signed final",
+              rc == 128 + signal.SIGTERM and took < 5 and len(res2) == 1
+              and "wasn't sent" in res2[0].get("rpc_error", "") and last.get("type") == "checkpoint"
+              and last.get("final") is True and verify(new[-1], base, key + ".pub")["ok"],
+              (rc, took, res2, last.get("type"), last.get("final")))
+
+        # 13. a TERM while the relay records an acting call (its record is the EVERY_N-th, so it signs, slowly): after
+        # the signal the call isn't passed on; it's recorded as not sent, and the log ends signed final
+        got = os.path.join(td, "ids-got")
+        idsrv = os.path.join(td, "ids_server.py")
+        open(idsrv, "w").write(IDS_SERVER)
+        before = set(actionlog.files(base))
+        p = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "mcp_relay.py"), sys.executable, idsrv, got],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
+        p.stdin.write(call_line(1, "click", {"x": 5}))
+        p.stdin.flush()
+        p.stdout.readline()                              # (started; unsigned now: the call and its result)
+        if os.path.exists(mark):
+            os.remove(mark)
+        for i in range(actionlog.EVERY_N - 3):           # (so the next call's record is the EVERY_N-th unsigned)
+            p.stdin.write((json.dumps({"jsonrpc": "2.0", "method": "notifications/metacomputer/refused",
+                                       "params": {"tool": "click", "args": {}, "reason": "test %d" % i}}) + "\n").encode())
+        p.stdin.write(call_line(99, "click", {"x": 7}))
+        p.stdin.flush()
+        end = time.time() + 15
+        while time.time() < end and not os.path.exists(mark):
+            time.sleep(0.05)
+        signing = os.path.exists(mark)
+        time.sleep(0.3)                                  # (the relay signing that call's record)
+        os.kill(p.pid, signal.SIGTERM)                   # (the relay only: its VM would take the call if it were sent)
+        rc = ended(p, 20)
+        ids = open(got).read().split() if os.path.exists(got) else []
+        new = [f for f in actionlog.files(base) if f not in before]
+        recs = [json.loads(x) for x in lines(new[-1])] if new else []
+        last = recs[-1] if recs else {}
+        calls99 = [r for r in recs if r.get("type") == "call" and r.get("id") == 99]
+        res99 = [r for r in recs if r.get("type") == "result" and r.get("id") == 99]
+        check("a TERM while the relay records an acting call (signing, every %d records): the call isn't passed on "
+              "after the signal; it's recorded as not sent, and the log ends signed final" % actionlog.EVERY_N,
+              signing and rc == 128 + signal.SIGTERM and "1" in ids and "99" not in ids and len(calls99) == 1
+              and len(res99) == 1 and "wasn't sent" in res99[0].get("rpc_error", "")
+              and last.get("type") == "checkpoint" and last.get("final") is True
+              and verify(new[-1], base, key + ".pub")["ok"], (signing, rc, ids[-3:], res99, last.get("type")))
+
+        # 14. once the relay is told to stop (the log's finishing flag), no periodic signature, only the last: its stop
+        # budget counts one signature under way and the last one (lib/budgets.py)
+        lg = actionlog.ActionLog({"bridge_pid": 424242}, cfg)
+        lg.finishing = True
+        for i in range(actionlog.EVERY_N * 2):
+            lg.event("note", n=i)
+        lg.close()
+        recs = [json.loads(x) for x in lines(lg.path)]
+        cps = [r for r in recs if r["type"] == "checkpoint"]
+        check("once the relay is told to stop, its log makes no periodic signature (every %d records), only the final "
+              "one" % actionlog.EVERY_N, len(cps) == 1 and cps[0]["final"] is True and recs[-1] == cps[0]
+              and verify(lg.path, base, key + ".pub")["ok"], [r["type"] for r in recs][-4:])
 
         # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last.
         order = os.path.join(td, "order", "2026-01-02")

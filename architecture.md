@@ -251,7 +251,8 @@ changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on
   hub learned about that runtime is forgotten, and the next call reconnects.
   Each driver connection runs in a process group of its own (the relay and its
   SSH, or SSH alone); the hub ends a connection by ending the group (SIGTERM,
-  3 s for the relay to sign its log, then SIGKILL) before it fails that
+  up to 30 s for the relay to sign its log, then SIGKILL; every such wait is in
+  `lib/budgets.py`, which keeps each one within the one that ends it) before it fails that
   connection's calls, and keeps each connection's process by generation until its
   reader is done, so a connection it no longer uses for new calls (after a
   bounded session ended) can still be ended. Ending runs once per connection
