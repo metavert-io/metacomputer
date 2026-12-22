@@ -1454,7 +1454,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (250 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (251 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1546,7 +1546,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (27 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (33 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -3335,7 +3335,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (552 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (555 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination

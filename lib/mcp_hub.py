@@ -2756,7 +2756,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 pass
         if events is not None:
             try:
-                events.flush_async(HUB_SHUTDOWN_EVENTS_S)
+                events.flush_async(HUB_SHUTDOWN_EVENTS_S, limit=HUB_SHUTDOWN_EVENTS_S)
             except Exception:
                 pass
 
@@ -2878,6 +2878,7 @@ class Server:
         self.lock_fd = None
         self.gated_why = None       # a stop the hub decided on itself (a restart for other settings), not yet made
         self.teardown_hold = None   # the dispatch lock, held from that decision through close()
+        self._stop_lock = threading.Lock()   # a gated stop's decision against close() taking its hold (never in stop())
         self.code = code_digest()   # which code this hub runs (hub.pid: metacomputer update compares it)
 
     def stop(self, why="stopped", gated=False):
@@ -2909,8 +2910,29 @@ class Server:
         if self.hub.pending or self.hub.recordings or (why.startswith("idle") and self.hub.idle_for() < self.idle_s):
             hold.close()                         # it's no longer idle, or a call started meanwhile
             return False
-        self.teardown_hold, self.why, self.stopping = hold, why, True
+        with self._stop_lock:
+            if self.stopping:                    # stopped meanwhile (a signal): close() may have taken its hold already
+                hold.close()
+                return False
+            self.teardown_hold, self.why, self.stopping = hold, why, True
         return True
+
+    def _idle_keeper(self):
+        """The hub's own stops (a restart for other settings, the idle exit), decided off the accept loop: their looks
+        can wait (the driver, for a recording's state; the dispatch lock), and `hub stop` mustn't wait for them. It
+        looks every HUB_ACCEPT_TICK_S, and not at all once the hub is stopping."""
+        while not self.stopping:
+            time.sleep(HUB_ACCEPT_TICK_S)
+            if self.stopping:
+                return
+            try:
+                why = self.gated_why
+                if why:
+                    self._gated_stop(why)
+                elif self.hub.idle_for() >= self.idle_s:
+                    self._gated_stop(f"idle for {int(self.idle_s)} s")
+            except Exception as e:      # noqa: BLE001  (a look that fails is made again at the next tick)
+                self.hub.note(f"the idle check failed ({type(e).__name__})")
 
     def run(self):
         private_dir(self.paths["dir"])
@@ -2956,17 +2978,15 @@ class Server:
                 pass                             # not the main thread (tests)
         self.hub.note(f"serving {self.paths['sock']} (idle exit after {int(self.idle_s)} s, coordinate guard "
                       f"{'on' if self.hub.coord_on else 'off'})")
+        # The accept loop does nothing that can wait but accept() itself (HUB_ACCEPT_TICK_S): the hub's own stops
+        # are decided on their own thread (_idle_keeper), so a stop is seen within one tick (budgets.HUB_STOP_S).
+        threading.Thread(target=self._idle_keeper, daemon=True, name="hub-idle").start()
         try:
             while not self.stopping:
-                why = self.gated_why
-                if why and self._gated_stop(why):
-                    break
                 try:
                     conn, _ = s.accept()
                 except socket.timeout:
-                    if self.hub.idle_for() >= self.idle_s:
-                        self._gated_stop(f"idle for {int(self.idle_s)} s")
-                    continue
+                    continue                     # (the loop looks at self.stopping again)
                 except OSError:
                     if self.stopping:
                         break
@@ -2997,8 +3017,10 @@ class Server:
         try:
             self.hub.shutdown()
         finally:
-            if self.teardown_hold is not None:
-                self.teardown_hold.close()   # the connection has ended: a handoff may open now
+            with self._stop_lock:
+                hold, self.teardown_hold = self.teardown_hold, None
+            if hold is not None:
+                hold.close()                 # the connection has ended: a handoff may open now
         self.hub.ack_lock = None             # no more purchase acks from a hub that's going
         if self.lock_fd is not None:
             try:

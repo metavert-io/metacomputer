@@ -941,7 +941,7 @@ def proc_lstart(pid):
     """A process's start as `ps -o lstart=` prints it (its spaces squeezed), or "" when there's no such process."""
     try:
         r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
-                           timeout=5, stdin=subprocess.DEVNULL)
+                           timeout=budgets.PROC_CHECK_S, stdin=subprocess.DEVNULL)   # (a step the relay may be in)
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
     return " ".join(r.stdout.split()) if r.returncode == 0 else ""
