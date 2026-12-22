@@ -76,7 +76,8 @@ With the log on, a relay there writes one file per connection to
   are masked), image count and timing;
 - every call the hub refused, and for whom;
 - every answer the hub withheld because the driver connection its call went out on was replaced while it ran (the
-  call's id and tool, never the answer).
+  call's id and tool, never the answer; one withheld during a reconnect's handshake is recorded once the new
+  connection is ready, at most 64 waiting).
 
 How it resists tampering:
 - **Hash chain.** Each record includes the hash of the one before it. Editing,
@@ -3797,7 +3798,13 @@ window again), the hub's own read for a capture gets none (the capture fails), a
 a driver runtime (no app, window, pid, title or element token learnt, no handle, target or browser bound, no site,
 list or desktop record, no display ended), since the new runtime's ids would read as its own; a key, or a value every
 window's shield saw, in it starts every window's shield as for a browser the hub can't tell, with every window's reads
-needed too, since it can't say which window it came from. A read of a window on display is checked at the
+needed too, since it can't say which window it came from. Every message is judged by the connection it was read
+from: one from a connection a reconnect, or a bounded session's end, has replaced is never the current connection's,
+whatever id it carries (an answer naming a current call is only scanned that way and dropped, and that call's own
+answer can still come; a request or notification from it is dropped), and a bounded session's end ends its
+connection's process too. A reconnect starts the next connection's runtime as one step with a message being looked
+at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
+while it starts the next generation and empties the runtime. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
