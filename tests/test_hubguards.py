@@ -276,6 +276,23 @@ def targets_checks():
           h.app_verdict({"app": "o"}, None, rx, strict=True)[0] is True)
     check("…not strict (pacing): only when every window it could be is", h.app_verdict({"app": "o"}, None, rx,
                                                                                       strict=False)[0] is False)
+    # Two clients: another call replaces the window list between app_verdict's check of its record and the name's
+    # resolution. The verdict comes from the one record it checked (a browser window it showed counts), never a
+    # second read of the list.
+    h2 = TargetsHub([win(1, 10, "Mousepad", "notes", 1), win(2, 20, "Google-chrome", "Inbox", 2)])
+    real_rec, lists = h2.named_record, []
+
+    def other_client():
+        rec = real_rec()
+        lists.append(rec)
+        h2.call_seq += 1                                      # another client's call, while this one decides
+        h2.windows = [win(1, 10, "Mousepad", "notes", 1)]     # its list: the browser window has gone
+        return rec
+    h2.named_record = other_client
+    verdict = h2.app_verdict({"app": "o"}, None, rx, strict=True)
+    check("app_verdict resolves a name against the one window list record it checked: another client's list replacing "
+          "it meanwhile is never read", verdict[0] is True and len(lists) == 1
+          and len([a for a in h2.asked if a[0] == "tools/call"]) == 1, (verdict, len(lists), h2.asked))
     check("a token whose read the hub never saw can't be told (None, \"token\")",
           h.app_verdict({"element_token": "s0000ffff:3"}, None, rx) == (None, "token"))
     sw = h.step_windows({"pid": 10, "window_id": 1, "steps": [{"tool": "click", "args": {"x": 1, "y": 1}},

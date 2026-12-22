@@ -216,19 +216,20 @@ class Targets:
                 return True, None
         if any(isinstance(layer.get(k), str) and layer.get(k).strip() for k in ("app", "window")):
             pinned = any(isinstance(layer.get(k), int) and not isinstance(layer.get(k), bool) for k in ("pid", "window_id"))
+            rec = self.named_record()            # one record: what's checked below is what the name resolves against
             if strict and not pinned:
                 # Named without a numeric pid or window_id: the driver resolves the name again at each step. Titles
                 # change (a page loads, a wait_for passes), so a window named by title gets the app's rules while any
                 # window of that app is open; app names don't change, so one named only by app is resolved below. Either
                 # way, a list that can't be read whole (windows skipped, names cut short) gets the app's rules.
-                rec = self.named_record()
                 ws = rec.windows
                 titled = isinstance(layer.get("window"), str) and layer.get("window").strip()
                 if ws is None or not rec.complete or (titled and any(rx.search(w["app"]) for w in ws)):
                     return True, None
             # strict: every window the name matches, off-screen ones too (a minimised browser window that a step in
             # the batch brings forward is one the driver can resolve the name to later)
-            pool = self.resolve_named({k: layer.get(k) for k in ("pid", "window_id", "app", "window")}, every=strict)
+            pool = self.resolve_named({k: layer.get(k) for k in ("pid", "window_id", "app", "window")}, every=strict,
+                                      rec=rec)
             if not pool:
                 return (True, None) if strict else (False, None)
             hits = [bool(rx.search(w["app"])) for w in pool]

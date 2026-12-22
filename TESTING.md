@@ -2735,7 +2735,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (168 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (169 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2744,7 +2744,8 @@ bullet; architecture.md, "The hub").
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
-  capped; the window list as one record, its call and time taken before the request), one controller and the
+  capped; the window list as one record, its call and time taken before the request; app_verdict resolving a name
+  against the record it checked while another client's list replaces it), one controller and the
   owner's sitting (a sitting check that fails refuses; a claim that can't be written
   refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
   a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click

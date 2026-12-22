@@ -1311,7 +1311,8 @@ CLAIMS = [
      and "for n in pass_env_names(sw):" in function_src("bench/bench.py", "session_env")
      and "env = {k: os.environ[k] for k in SESSION_ENV_KEEP if k in os.environ}" in function_src("bench/bench.py", "session_env")),
     ("SECURITY.md", r"A window named by app or title is resolved against the live window list by the driver's own rules",
-     lambda m: "def resolve_named(self, spec, every=False, rec=None):" in hub_src() and "every=strict)" in hub_src()
+     lambda m: "def resolve_named(self, spec, every=False, rec=None):" in hub_src()
+     and "every=strict,\n                                      rec=rec)" in hub_src()
      and "return (True, None) if strict else (False, None)" in hub_src()
      and "(any(hits) if strict else all(hits))" in hub_src()),
     ("SECURITY.md", r"a window named by title\s+without a numeric `pid` or `window_id` counts as Chrome whenever a Chrome window\s+is open",
