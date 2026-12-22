@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
 ### Added
 
 - **`metacomputer sh --read-only` is confined on Ubuntu computers** (SECURITY.md "`--read-only`, confined";
