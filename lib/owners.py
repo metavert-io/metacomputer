@@ -63,6 +63,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import budgets  # noqa: E402  (DISPATCH_WAIT_S: in the action log relay's stop budget)
 import flockwait  # noqa: E402
 import procinfo  # noqa: E402  (ps, or the kernel where ps can't start)
 from agentkit import manifests as _manifests  # noqa: E402  (the agents' words)
@@ -609,7 +610,7 @@ def lock(timeout=10.0):
 
 
 DISPATCH_FILE = ".dispatch"
-DISPATCH_WAIT_S = 10.0     # an acting step waits this long for a handoff that is being opened
+DISPATCH_WAIT_S = budgets.DISPATCH_WAIT_S     # an acting step waits this long for a handoff that is being opened
 
 
 def dispatch_path():

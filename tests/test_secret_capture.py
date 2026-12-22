@@ -5230,6 +5230,140 @@ def fix26_checks():
         r.stop()
 
 
+def fix27_checks():
+    print("# review fixes, round 27 (inner waits within the outer budgets that end them: lib/budgets.py)")
+    import budgets
+    import inspect
+    import mcp_relay
+    # the budgets themselves: each outer wait that ends in a kill above the sum of the waits it covers, plus a margin
+    short = budgets.shortfalls()
+    sums = {name: (outer, round(sum(s_ for _n, s_ in inner) + budgets.BUDGET_MARGIN_S, 3))
+            for name, outer, inner in budgets.RELATIONS}
+    print("MEASURE: budgets (outer, inner sum + margin): " + "; ".join(f"{k} {v[0]:g} >= {v[1]:g}" for k, v in sums.items()))
+    doctored = [(n, 3.0 if n == "TRANSPORT_GRACE_S" else o, i) for n, o, i in budgets.RELATIONS]
+    check("recheck 26: every outer budget that ends in a kill (the hub's grace for a connection, `hub stop`, a "
+          "finished connection's own time) is above the sum of the waits it must outlast plus %g s, and the check "
+          "catches one that isn't (the old 3 s grace)" % budgets.BUDGET_MARGIN_S,
+          short == [] and {n for n, _o, _i in budgets.RELATIONS} == {"TRANSPORT_GRACE_S", "HUB_STOP_S", "RELAY_FINISH_S"}
+          and [x[0] for x in budgets.shortfalls(doctored)] == ["TRANSPORT_GRACE_S"]
+          and all(s_ > 0 for _n, _o, inner in budgets.RELATIONS for _m, s_ in inner), (short, sums))
+    relay_src, hub_src_ = open(mcp_relay.__file__).read(), open(mcp_hub.__file__).read()
+    teardown = relay_src.split("client_done.set()\n    try:\n        proc.stdin.close()")[1].split("\n    finish()\n")[0]
+    used = {"the hub's grace, reap, write timeout, finish time": (mcp_hub.TRANSPORT_GRACE_S, mcp_hub.TRANSPORT_REAP_S,
+                                                                   mcp_hub.WRITE_TIMEOUT_S, mcp_hub.RELAY_FINISH_S)
+            == (budgets.TRANSPORT_GRACE_S, budgets.TRANSPORT_REAP_S, budgets.WRITE_TIMEOUT_S, budgets.RELAY_FINISH_S),
+            "`hub stop`": inspect.signature(mcp_hub.stop_hub).parameters["wait"].default == budgets.HUB_STOP_S
+            and inspect.signature(mcp_hub._wait_gone).parameters["wait"].default == budgets.HUB_STOP_S,
+            "shutdown": "self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S)" in hub_src_
+            and "events.flush_async(HUB_SHUTDOWN_EVENTS_S)" in hub_src_
+            and "s.settimeout(HUB_ACCEPT_TICK_S)" in hub_src_,
+            "the relay's teardown": all("budgets." + n in teardown for n in (
+                "RELAY_DRIVER_TERM_S", "RELAY_DRIVER_KILL_S", "RELAY_POLL_S", "RELAY_JOIN_S"))
+            and "events.flush_async(budgets.EVENTS_FLUSH_S)" in relay_src
+            and not any(x + str(n) in teardown for x in ("timeout=", "flush_async(", "> ") for n in range(10)),
+            "signing, the dispatch lock, the relay's writes": (
+                "MCOMP_SIGN_TIMEOUT_S" in os.environ or actionlog.SIGN_TIMEOUT_S == budgets.SIGN_TIMEOUT_S)
+            and owners.DISPATCH_WAIT_S == budgets.DISPATCH_WAIT_S
+            and ("MCOMP_RELAY_WRITE_TIMEOUT_S" in os.environ or mcp_relay.WRITE_TIMEOUT_S == budgets.WRITE_TIMEOUT_S)}
+    check("recheck 26: the hub, the relay, the log's signer and the dispatch lock all take those waits from "
+          "lib/budgets.py (no number of their own in the relay's teardown)", all(used.values()), used)
+
+    # recheck 26 G1: the hub ends a connection (SIGTERM to its group, SIGKILL after its grace) whose relay must stop a
+    # stubborn driver (it ignores TERM and stays after its input ends) and sign slowly: the log still ends signed
+    wrapdir = tempfile.mkdtemp(dir=TD)
+    mark = os.path.join(wrapdir, "signing")
+    open(os.path.join(wrapdir, "ssh-keygen"), "w").write(
+        '#!/bin/sh\ntouch "%s"\nsleep 2\nexec "%s" "$@"\n' % (mark, shutil.which("ssh-keygen")))
+    os.chmod(os.path.join(wrapdir, "ssh-keygen"), 0o755)
+    keydir = tempfile.mkdtemp(dir=TD)
+    logs = os.path.join(keydir, "actions")
+    stubborn = ["/bin/sh", "-c", "trap '' TERM; \"$0\" \"$1\" \"$2\"; exec sleep 600", PY, FAKE, STATE]
+    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, os.path.join(LAB, "lib", "mcp_relay.py")] + stubborn),
+                MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, MCOMP_ACTION_LOG_KEY=os.path.join(keydir, "key"),
+                PATH=wrapdir + os.pathsep + os.environ.get("PATH", ""))
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    try:
+        read(h, "list_windows", {})
+        proc = r.hub.up
+        t0_ = time.time()
+        r.hub._end_transport(proc, True)
+        took = round(time.time() - t0_, 2)
+        files = actionlog.files(logs)
+        recs = [json.loads(x) for x in open(files[-1]).read().splitlines()] if files else []
+        last = recs[-1] if recs else {}
+        print(f"MEASURE: the relay stopped its stubborn driver and signed (slowly) in {took} s; the hub's grace is "
+              f"{mcp_hub.TRANSPORT_GRACE_S:g} s")
+        check("recheck 26 G1: the hub ends a relay's connection (SIGTERM, SIGKILL after its grace) while the relay must "
+              "kill a driver that ignores TERM and sign slowly: it does both within the grace, its log signed final",
+              os.path.exists(mark) and last.get("type") == "checkpoint" and last.get("final") is True
+              and proc.returncode == 128 + signal.SIGTERM and took < mcp_hub.TRANSPORT_GRACE_S,
+              (os.path.exists(mark), last.get("type"), last.get("final"), proc.returncode, took))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+
+    # recheck 26 G3: shutdown while a write to the driver is stuck (it never reads): marked closed at once, the write
+    # not waited out, its connection's process group ended, within shutdown's budget
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    saved_wt = mcp_hub.WRITE_TIMEOUT_S
+    try:
+        read(h, "list_windows", {})
+        mcp_hub.WRITE_TIMEOUT_S = 8                     # (a stuck write's own end: bounded, should it be waited for)
+        p = subprocess.Popen([PY, "-c", "import time\ntime.sleep(600)\n"], stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, start_new_session=True)
+        p.mcomp_pgid, p.mcomp_lock, p.mcomp_wlock = p.pid, threading.Lock(), threading.Lock()
+        os.set_blocking(p.stdin.fileno(), False)
+        big = {"jsonrpc": "2.0", "method": "notifications/x", "params": {"pad": "y" * 400000}}
+        res, done = {}, {}
+        r.hub.up = p
+        w = threading.Thread(target=lambda: res.update(sent=r.hub.send_up(big), at=time.time()))
+        w.start()
+        time.sleep(0.5)                                  # (the write stuck: the pipe full, nobody reading)
+
+        def stop_hub_core():
+            done["t0"] = time.time()
+            r.hub.shutdown()
+            done["t1"] = time.time()
+        sd = threading.Thread(target=stop_hub_core)
+        sd.start()
+        time.sleep(0.2)
+        marked = getattr(p, "mcomp_input_closed", False)
+        sd.join(60)
+        w.join(30)
+        took = round(done.get("t1", time.time() + 99) - done.get("t0", time.time()), 2)
+        try:
+            os.killpg(p.pid, 0)
+            group_left = True
+        except OSError:
+            group_left = False
+        try:
+            hub_log = open(r.hub.paths["log"]).read()
+        except OSError:
+            hub_log = ""
+        out = {"marked closed at once": marked,
+               "shutdown within its write wait plus a quick end": took < budgets.SHUTDOWN_WRITE_WAIT_S + 4,
+               "the connection's group ended": p.returncode is not None and not group_left,
+               "the stuck write ended with it": res.get("sent") is False
+               and res.get("at", 1e18) - done.get("t0", 0) < budgets.SHUTDOWN_WRITE_WAIT_S + 4,
+               "the hub's log says so": "a write to the driver was stuck at shutdown" in hub_log}
+        print(f"MEASURE: shutdown with a stuck write took {took} s (its write wait {budgets.SHUTDOWN_WRITE_WAIT_S:g} s, "
+              f"the write's own timeout here {mcp_hub.WRITE_TIMEOUT_S} s)")
+        check("recheck 26 G3: shutdown while a write to the driver is stuck: the connection is marked closed first, the "
+              "write isn't waited out (its lock taken with a short timeout), and its process group is ended, which ends "
+              "the write too", all(out.values()), (out, took))
+    finally:
+        mcp_hub.WRITE_TIMEOUT_S = saved_wt
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -7028,6 +7162,7 @@ def main():
              fix25_checks)
         safe("review fixes, round 26 (a connection's input under its write lock; a withheld note isn't stranded)",
              fix26_checks)
+        safe("review fixes, round 27 (inner waits within the outer budgets that end them)", fix27_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

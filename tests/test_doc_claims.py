@@ -115,6 +115,7 @@ def clean_env():
 
 with clean_env():
     import actionlog  # noqa: E402
+    import budgets  # noqa: E402  (every wait in ending a connection or the hub)
     import events  # noqa: E402
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
@@ -1909,7 +1910,8 @@ CLAIMS = [
      lambda m: teardown_gated()),
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
-     lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
+     lambda m: int(m[1]) == budgets.WRITE_TIMEOUT_S == mcp_hub.WRITE_TIMEOUT_S
+     and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or budgets.WRITE_TIMEOUT_S)'
      in raw("lib/mcp_relay.py") and "text = STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"A fill or session load that ends without an answer from the vault's unlock process \(`secrets` exit "
                     r"5, when the vault withdrew the request unconfirmed, or a crash or a signal\)",
@@ -5472,21 +5474,48 @@ def capture_claims():
              in hub_fn("_end_connection")
          and "proc.mcomp_input_closed = True" in hub_fn("_end_connection")
          and "with self._write_lock(proc):\n                if getattr(proc, \"mcomp_input_closed\", False):" in hub_fn("send_up")
-         and "with self._write_lock(proc):\n            proc.mcomp_input_closed = True" in hub_fn("_close_input")
+         and hub_fn("_close_input").index("proc.mcomp_input_closed = True               # (marked first")
+         < hub_fn("_close_input").index("if not lock.acquire(timeout=-1 if timeout is None else timeout):")
          and "proc.mcomp_wlock = threading.Lock()" in hub_fn("connect")
          and "if tries >= WITHHELD_FLUSH_TRIES or self.up is proc:" in hub_fn("flush_withheld_notes")
          and "self._end_connection(proc)" in hub_fn("bounded_ended")
          and "self._end_connection(old)" in hub_fn("connect") and "self._end_connection(proc)" in hub_fn("renew_after_reset")
          and "timeout=SIGN_TIMEOUT_S, start_new_session=True)" in raw("lib/actionlog.py")
-         and 'def on_signal(signum, _frame):\n        stop["signal"] = signum\n        try:\n            os.write(wake_w, b"x")'
-             in raw("lib/mcp_relay.py")
-         and "finish" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
+         and 'def on_signal(signum, _frame):\n        stop["signal"] = signum\n        log.finishing = True        # (a flag: no lock)\n'
+             '        try:\n            os.write(wake_w, b"x")' in raw("lib/mcp_relay.py")
+         and "finish()" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
+         and "log.close" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
          and 'if line is None:            # (woken: a TERM or HUP)' in raw("lib/mcp_relay.py")
          and "def fix26_checks():" in raw("tests/test_secret_capture.py")
          and "doesn't deadlock it: the signature" in raw("tests/test_actionlog.py")
          and "with self.withheld_lock:" in hub_fn("withheld_note") and "with self.withheld_lock:" in hub_fn("flush_withheld_notes")
          and "def fix25_checks():" in raw("tests/test_secret_capture.py")
          and "doesn't re-enter its finishing or cut" in raw("tests/test_actionlog.py")),
+        ("SECURITY.md", r"From that signal on nothing\s+more goes to the VM: a write to SSH under way gives up, and a call recorded\s+but not "
+         r"yet sent is recorded as not sent\. Every wait in ending a connection\s+or the hub is in `lib/budgets\.py`, and a test holds "
+         r"each one that ends in a\s+kill above the waits it must outlast: the hub's (\d+) s between SIGTERM and\s+SIGKILL to a "
+         r"connection covers the relay ending its driver, one signature\s+under way and its last one, and `hub stop`'s (\d+) s before "
+         r"it kills the hub\s+covers shutdown ending every connection\. A normal stop takes far less: each\s+wait ends as soon as what "
+         r"it waits for is done\. Shutdown doesn't wait out a\s+write that's stuck: after (\d+) s it ends that connection's process "
+         r"group\.",
+         lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S == budgets.TRANSPORT_GRACE_S
+         and int(m[2]) == budgets.HUB_STOP_S and int(m[3]) == budgets.SHUTDOWN_WRITE_WAIT_S
+         and budgets.shortfalls() == []
+         and [n for n, _o, _i in budgets.RELATIONS] == ["TRANSPORT_GRACE_S", "HUB_STOP_S", "RELAY_FINISH_S"]
+         and ("RELAY_STEP_S", budgets.RELAY_STEP_S) in budgets.RELATIONS[0][2]
+         and [n for n, _s in budgets.RELATIONS[0][2]].count("SIGN_TIMEOUT_S") == 1
+         and budgets.RELAY_STEP_S >= budgets.SIGN_TIMEOUT_S
+         and "if not select.select([wake_r], [up], [], left)[1]:" in raw("lib/mcp_relay.py")
+         and 'if stop["signal"] is not None:\n                raise Stopped()' in raw("lib/mcp_relay.py")
+         and raw("lib/mcp_relay.py").count("not_sent(*called)") == 3
+         and "if self.unsigned >= EVERY_N and not self.finishing:" in raw("lib/actionlog.py")
+         and "if not self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S):" in hub_fn("shutdown")
+         and "self._end_transport, args=(p, True)" in hub_fn("shutdown")
+         and "def stop_hub(env=None, wait=HUB_STOP_S):" in raw("lib/mcp_hub.py")
+         and "def fix27_checks():" in raw("tests/test_secret_capture.py")
+         and "the write gives up at once (not at" in raw("tests/test_actionlog.py")
+         and "the call isn't passed on" in raw("tests/test_actionlog.py")
+         and "its log makes no periodic signature" in raw("tests/test_actionlog.py")),
         ("SECURITY.md", r"Every message is judged by the connection it was read\s+from: one from a connection a reconnect, or a bounded session's "
          r"end, has replaced is never the current connection's,\s+whatever id it carries.*?a bounded session's end ends its\s+connection's "
          r"process too\. A reconnect starts the next connection's runtime as one step with a message being looked\s+at: one lock is held "
