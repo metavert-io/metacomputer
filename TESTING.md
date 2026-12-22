@@ -288,7 +288,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (217 checks, about five minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (224 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -314,7 +314,8 @@ call with its arguments, and fails where a check asks it to.
   or deleted; without room for everything and its margin, exit 1, and the move refuses before copying.
 - Each failure before the setting (the second copy failing, half-made, the last one, the MAC address not set or not
   taking, a copy whose size differs, the settings file that can't be written): refused, the originals and the
-  settings file as they were, the copies (and a half-made folder) deleted. The setting written but not read back as
+  settings file as they were, the copies deleted (a half-made folder, from a copy that failed and so was never
+  pinned, kept and named with its path). The setting written but not read back as
   it should be: the file put back byte for byte, its mode too, no copy left beside it. An original whose delete fails after the
   setting: exit 1 naming it; run again, it's deleted.
 - Refused, nothing copied: the VM running (also when it runs in the location already and only its baseline would be
@@ -372,6 +373,22 @@ call with its arguments, and fails where a check asks it to.
   folder and the VM is looked up there; without it, the default location and every location, as before; with ext's
   drive not connected, where can't be told and the VM's state is unknown (never "none", which would build it again);
   with no runner yet, Lume's config.yaml without `defaultLocationName` still gives `VM_STORAGE`'s folder.
+- `vm move`'s one guard (`vm_move_guard`), one case for each thing it writes, sets or deletes, each with the
+  stand-in runner changing what it's about to act on just before (another drive put in place at the destination's
+  path, or a copy replaced in place by an unrelated VM's folder): the clone (not made), the pin (a copy made on the
+  new drive isn't pinned, so it's named, never deleted), a clone that fails on an unrelated folder (nothing pinned,
+  that folder kept), the runner's `set` of a MAC address (nothing set on the replacement), the setting (not
+  written), step 3's delete of an original (kept while its copy isn't the one pinned) and the undo's delete of a
+  folder the runner doesn't list (an unrelated one where the copy was made, kept). Each guard was undone in turn on a
+  copy of the checkout, and its case failed.
+- The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
+  it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
+  bash in the same temporary checkout) over a matrix of 335 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  (there or not), in it (`work.env`, `metacomputer.env`, `-bad.env`, `.env`, a missing one) or `config/local.env`;
+  `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
+  `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
+  `config/default-vm` there or not. Both give the same file, the defaults, or a refusal in every case (an
+  `MCOMP_CONFIG` that isn't there counts as a refusal: scripts/lib.sh then loads the defaults but acts on no VM).
 
 ## Vercel Sandbox: `tests/test_vercel.py`
 

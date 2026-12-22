@@ -89,7 +89,7 @@ def repoint_third(loc, empty=False):
         if l["name"] == loc:
             l["path"] = third
     save()
-def replace_in_place(loc, victim=None):
+def replace_in_place(loc, victim=None, plant=None):
     # LOC's folder (or VICTIM's folder in it) replaced in place: the old one moved aside, a new one at the same path
     # (another drive mounted there, say); a VICTIM's new folder holds an unrelated VM
     t = path(loc) if victim is None else os.path.join(path(loc), victim)
@@ -102,11 +102,35 @@ def replace_in_place(loc, victim=None):
             if v["loc"] == loc:
                 v["loc"] = loc + "-gone"
         save()
+        if plant:                                         # ...and the new one holds an unrelated VM's folder, PLANT
+            os.makedirs(os.path.join(t, plant))
+            for f in ("disk.img", "nvram.bin"):
+                open(os.path.join(t, plant, f), "w").write("unrelated")
+            json.dump({"macAddress": "aa:00:00:00:00:79"}, open(os.path.join(t, plant, "config.json"), "w"))
     if victim is not None:
         for f in ("disk.img", "nvram.bin"):
             open(os.path.join(t, f), "w").write("unrelated")
         json.dump({"macAddress": "aa:00:00:00:00:78"}, open(os.path.join(t, "config.json"), "w"))
+# FAKE_AT="N|ARGV|ACTION": just before the Nth call with exactly these arguments is handled, ACTION: loc:LOC (LOC's
+# folder replaced in place), loc-plant:LOC:NAME (...and an unrelated VM's folder NAME in the new one), victim:LOC:NAME
+# (NAME's folder in LOC replaced in place)
+if os.environ.get("FAKE_AT"):
+    n_at, argv_at, act = os.environ["FAKE_AT"].split("|", 2)
+    if " ".join(a) == argv_at:
+        st["at-count"] = st.get("at-count", 0) + 1
+        save()
+        if st["at-count"] == int(n_at):
+            k = act.split(":")
+            if k[0] == "loc":
+                replace_in_place(k[1])
+            elif k[0] == "loc-plant":
+                replace_in_place(k[1], plant=k[2])
+            elif k[0] == "victim":
+                replace_in_place(k[1], k[2])
 for x in fails:
+    # replace-when-set-victim:LOC:VICTIM: once the watched settings file names a location, VICTIM's folder replaced
+    if x.startswith("replace-when-set-victim:") and "VM_STORAGE=" in open(os.environ["FAKE_WATCH"]).read():
+        replace_in_place(x.split(":")[1], x.split(":")[2])
     # replace-when-exists:LOC[:VICTIM]: once the watched file is there, LOC's folder (or VICTIM's) replaced in place
     if x.startswith("replace-when-exists:") and os.path.exists(os.environ["FAKE_WATCH"]):
         parts = x.split(":")
@@ -667,8 +691,16 @@ def move_failure_checks(td):
             check(f"{what}: refused, saying the originals are untouched and the copies were deleted",
                   r.returncode != 0 and "The originals are untouched" in r.stderr and "could NOT" not in r.stderr,
                   (r.returncode, r.stderr[-400:]))
-            check(f"{what}: ...the originals as they were, nothing left in ext, the settings unchanged",
-                  unchanged(b, before, rel, text), (b.vms_at(), os.listdir(b.loc["ext"]), b.setting(rel)))
+            if "half-made" in what:
+                # A copy that failed pins nothing, so what it left is never deleted: named, with its path.
+                left = sorted(x for x in os.listdir(b.loc["ext"]) if not x.startswith("."))
+                check(f"{what}: ...the originals as they were, the settings unchanged, the half copy kept and named "
+                      "(never pinned), nothing else left in ext", b.vms_at() == before and b.setting(rel) == text
+                      and left == ["demo-baseline"] and "demo-baseline at " in r.stderr and "never verified" in r.stderr,
+                      (b.vms_at(), left, r.stderr[-300:]))
+            else:
+                check(f"{what}: ...the originals as they were, nothing left in ext, the settings unchanged",
+                      unchanged(b, before, rel, text), (b.vms_at(), os.listdir(b.loc["ext"]), b.setting(rel)))
             check(f"{what}: ...and no original was deleted", not [c for c in b.calls() if c.startswith("delete")
                                                                  and "--storage home" in c], b.calls())
         # The setting can't be written: the copies go, the file stays as it was.
@@ -1163,7 +1195,7 @@ def interrupt_checks(td):
                   env=b.env(FAKE_FAIL=f"repoint-at-get:{k}:demo@ext"))
         check("...--undo, the destination repointed to a third folder holding another VM named demo just before its "
               "delete: that VM never deleted", k > 0 and r.returncode != 0 and os.path.isfile(os.path.join(third, "disk.img"))
-              and "not the folder this move meant" in r.stderr and not [c for c in b.calls() if c.startswith("delete demo ")],
+              and "not deleted" in r.stderr and not [c for c in b.calls() if c.startswith("delete demo ")],
               (k, r.stderr[-400:]))
         shutil.rmtree(os.path.join(b.root, "third-drive"), ignore_errors=True)
         # ...and repointed while the move was being confirmed (between its two plans): refused, nothing copied.
@@ -1259,9 +1291,10 @@ def move_misc_checks(td):
         move_setup(b)
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
                   env=b.env(FAKE_FAIL="clone-lsfail:demo-baseline"))
-        check("the runner's list gone mid-move: every copy made named as maybe left there (none left out)",
-              r.returncode != 0 and "demo: may be left at" in r.stderr and "couldn't be had" in r.stderr
-              and "demo-baseline: may be left at" in r.stderr, r.stderr[-400:])
+        check("the runner's list gone mid-move: every copy made named (none left out): the one made as maybe left there, "
+              "the one that failed as never verified", r.returncode != 0 and "demo: may be left at" in r.stderr
+              and "couldn't be had" in r.stderr and "never verified" in r.stderr and "demo-baseline at " in r.stderr,
+              r.stderr[-400:])
         # The destination location changed between a copy and the undo (it names the original's folder now): the
         # folder the runner's delete would take is resolved again, found to be the original's, and kept.
         move_setup(b)
@@ -1298,15 +1331,7 @@ def move_misc_checks(td):
                   and "demo: may be left where this move made it" in r.stderr
                   and not [c for c in b.calls() if c.startswith("delete demo ")], (r.stderr[-500:], clones))
             shutil.rmtree(moved, ignore_errors=True)
-        # A copy replaced in place after it was checked, before step 3: its original is never deleted (the copy that must
-        # stay isn't the one pinned), the others are.
-        move_setup(b)
-        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
-                  env=b.env(FAKE_FAIL="replace-after-good-clone:" + FULL[-1][0] + ":demo"))
-        at = b.vms_at()
-        check("a copy replaced in place before step 3: its original kept (named), the other originals deleted",
-              r.returncode == 1 and ("demo", "home") in at and os.path.isfile(os.path.join(b.loc["home"], "demo", "disk.img"))
-              and ("demo-baseline", "home") not in at and "isn't the one this move recorded" in r.stderr, (r.stderr[-400:], at))
+        # (A copy replaced in place before the setting, and one replaced after it, before step 3: guard_checks.)
         # A copy made, then replaced in place (an unrelated VM's folder at the same path) before the undo: the undo
         # deletes only the folder pinned right after the clone, so the unrelated one stays.
         move_setup(b)
@@ -1503,9 +1528,187 @@ def install_checks(td):
         b.close()
 
 
+def guard_checks(td):
+    print("\nvm move's one guard (vm_move_guard), before each thing it writes, sets or deletes: the destination still the "
+          "folder it began with, the folder acted on and the one that must stay the ones recorded or pinned")
+    b = Lab(td, "guard")
+    try:
+        rel, text = "config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n"
+        clone2 = "clone demo-baseline demo-baseline --source-storage home --dest-storage ext"
+        moved = b.loc["ext"] + ".moved-away"
+
+        def run(**env):
+            move_setup(b)
+            for t in (moved, os.path.join(b.loc["ext"], "demo.moved-away")):
+                shutil.rmtree(t, ignore_errors=True)
+            r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(**env))
+            return r, b.calls(), b.vms_at()
+
+        def untouched(at):
+            return all((n, "home") in at for n, _ in FULL) and b.setting(rel) == text
+        # Where "just before the second clone" falls: the last `config get` before it, in a move with nothing odd.
+        _, calls, _ = run()
+        k = sum(1 for c in calls[:calls.index(clone2)] if c == "config get") if clone2 in calls else 0
+        # 1. The clone: the destination replaced in place (another drive at that path) just before it. Not cloned.
+        r, calls, at = run(FAKE_AT=f"{k}|config get|loc:ext")
+        check("the clone: the destination replaced in place just before the second copy: not copied, nothing written, "
+              "no original deleted", k > 0 and r.returncode != 0 and clone2 not in calls and untouched(at)
+              and "isn't the one this move began with" in r.stderr, (k, r.stderr[-300:]))
+        # 2. The pin: the destination replaced as the second copy is made (it lands on the new drive): not pinned, so
+        # never deleted, only named.
+        r, calls, at = run(FAKE_AT=f"1|{clone2}|loc:ext")
+        tail = r.stderr[r.stderr.find("look at each before deleting it by hand: "):] if "look at each" in r.stderr else ""
+        check("the pin: the second copy made on a drive put in place meanwhile: not pinned (named as never verified), "
+              "not deleted", r.returncode != 0 and "demo-baseline at " in tail and untouched(at)
+              and os.path.isdir(os.path.join(b.loc["ext"], "demo-baseline")), r.stderr[-400:])
+        # 3. A clone that fails pins nothing: the drive put in place holds an unrelated demo-baseline, the clone fails on
+        # it, and it's never deleted.
+        r, calls, at = run(FAKE_AT=f"1|{clone2}|loc-plant:ext:demo-baseline")
+        planted = os.path.join(b.loc["ext"], "demo-baseline", "disk.img")
+        check("a clone that fails (an unrelated folder in its place) pins nothing: that folder never deleted",
+              r.returncode != 0 and os.path.isfile(planted) and open(planted).read() == "unrelated" and untouched(at),
+              r.stderr[-400:])
+        # 4. `lume set`: the copy replaced in place after its pin, before its MAC address is set back. Nothing set.
+        r, calls, at = run(FAKE_AT="1|get demo --storage ext --format json|victim:ext:demo")
+        cfg = os.path.join(b.loc["ext"], "demo", "config.json")
+        check("lume set: the copy replaced in place before its MAC address is set back: nothing set on it",
+              r.returncode != 0 and not [c for c in calls if c.startswith("set demo ")] and untouched(at)
+              and os.path.isfile(cfg) and json.load(open(cfg)).get("macAddress") == "aa:00:00:00:00:78", r.stderr[-300:])
+        # 5. The setting: a copy replaced in place after it was checked, before VM_STORAGE is written. Not written.
+        r, calls, at = run(FAKE_AT="1|get demo-ckpt-one --storage ext --format json|victim:ext:demo")
+        check("the setting: a copy replaced in place before VM_STORAGE is written: not written, no original deleted",
+              r.returncode != 0 and untouched(at) and "not writing VM_STORAGE" in r.stderr, r.stderr[-300:])
+        # 6. Step 3's delete: a copy replaced in place once the setting is written: its original is never deleted (the
+        # folder that must stay isn't the one pinned); the others are.
+        r, calls, at = run(FAKE_FAIL="replace-when-set-victim:ext:demo", FAKE_WATCH=os.path.join(b.co, rel))
+        check("step 3: a copy replaced in place after the setting: its original kept (named), the others deleted",
+              r.returncode == 1 and ("demo", "home") in at and os.path.isfile(os.path.join(b.loc["home"], "demo", "disk.img"))
+              and ("demo-baseline", "home") not in at and "isn't the one this move recorded" in r.stderr, (r.stderr[-400:], at))
+        # 7. The undo's delete of a half copy (the --partial branch): the destination replaced in place, the new one
+        # holding an unrelated demo where the first copy was made: never deleted.
+        r, calls, at = run(FAKE_AT=f"1|{clone2}|loc-plant:ext:demo")
+        planted = os.path.join(b.loc["ext"], "demo", "disk.img")
+        check("the undo (a folder the runner doesn't list): the destination replaced, an unrelated demo where the copy was "
+              "made: never deleted", r.returncode != 0 and os.path.isfile(planted) and open(planted).read() == "unrelated"
+              and untouched(at), r.stderr[-400:])
+    finally:
+        b.close()
+
+
+CHOOSE = r"""
+MC_LIB_DEFS_ONLY=1 . "$1/scripts/lib.sh" >/dev/null 2>&1 || { echo "ERROR lib.sh couldn't be sourced"; exit 0; }
+name="${MCOMP_VM:-}"
+if [ -z "$name" ] && [ -z "${MCOMP_CONFIG:-}" ] && [ -z "${MCOMP_NO_DEFAULT_VM:-}" ]; then
+  if mc_read_default; then name="$MC_DEFAULT_PTR"; else echo "REFUSED $MC_REFUSAL"; exit 0; fi
+fi
+if mc_load_settings "$name" "${MCOMP_CONFIG:-}" >/dev/null 2>&1; then
+  if [ -n "${MC_MISSING_CONFIG:-}" ]; then echo "REFUSED MCOMP_CONFIG names a file that isn't there"
+  elif [ "$MC_SETTINGS_KIND" = defaults ]; then echo "DEFAULTS"
+  else echo "FILE $(mc_realpath "$LOCAL_CONFIG")"; fi
+else echo "REFUSED $MC_REFUSAL"; fi
+"""
+
+
+def settings_choice_cases(td, co):
+    """The matrix: which settings file a command acts on (MCOMP_CONFIG set or not, there or not, in config/vms/ or not,
+    a valid stem or not, its VM_NAME its stem's or not; MCOMP_VM unset, the default name or another, its file there or
+    not; config/local.env absent, claiming another name, the default name or the name asked for, or unreadable;
+    config/default-vm there or not). Each case: (label, {path: text or None}, env, unreadable path or None)."""
+    vms = os.path.join(co, "config", "vms")
+    local, work, meta = (os.path.join(co, "config", "local.env"), os.path.join(vms, "work.env"),
+                         os.path.join(vms, "metacomputer.env"))
+    # (each file's other settings its own, so that nothing but the choice can refuse: ports, baseline names)
+    locals_ = {"no local.env": None, "local.env names mainvm": "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n",
+               "local.env with the default name": "IMPORT_MIN_FREE_GB=10\n",
+               "local.env names work": "VM_NAME=work\nBASELINE_NAME=work-baseline\n",
+               "local.env unreadable": "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n"}
+    works = {"no work.env": None, "work.env": "SSH_PORT=2411\nVNC_PORT=6111\n",
+             "work.env naming other": "SSH_PORT=2411\nVNC_PORT=6111\nVM_NAME=other\n"}
+    metas = {"no metacomputer.env": None, "metacomputer.env": "SSH_PORT=2412\nVNC_PORT=6112\n"}
+    clean = os.path.join(td, "clean.env")
+    cfgs = {"": None, "MCOMP_CONFIG elsewhere": clean, "MCOMP_CONFIG elsewhere, missing": os.path.join(td, "nope.env"),
+            "MCOMP_CONFIG config/vms/work.env": work, "MCOMP_CONFIG config/vms/metacomputer.env": meta,
+            "MCOMP_CONFIG config/vms/-bad.env": os.path.join(vms, "-bad.env"),
+            "MCOMP_CONFIG config/vms/.env": os.path.join(vms, ".env"),
+            "MCOMP_CONFIG config/vms/missing.env": os.path.join(vms, "missing.env"),
+            "MCOMP_CONFIG config/local.env": local}
+    out = []
+    for vm in ("", "metacomputer", "work"):
+        for cl, cfg in cfgs.items():
+            for dv in (("", None), ("default-vm work", "work\n")) if not vm and not cl else (("", None),):
+                wset = works if (vm == "work" or cfg == work or dv[1]) else {"no work.env": None}
+                mset = metas if (vm == "metacomputer" or cfg == meta) else {"no metacomputer.env": None}
+                for ll, lt in locals_.items():
+                    for wl, wt in wset.items():
+                        for ml, mt in mset.items():
+                            files = {local: lt, work: wt, meta: mt, os.path.join(co, "config", "default-vm"): dv[1],
+                                     clean: "IMPORT_MIN_FREE_GB=10\n"}
+                            for odd in (os.path.join(vms, "-bad.env"), os.path.join(vms, ".env")):
+                                files[odd] = "SSH_PORT=2413\nVNC_PORT=6113\n" if cfg == odd else None
+                            env = {}
+                            if vm:
+                                env["MCOMP_VM"] = vm
+                            if cfg:
+                                env["MCOMP_CONFIG"] = cfg
+                            label = ", ".join(x for x in (f"MCOMP_VM={vm}" if vm else "", cl, dv[0], ll, wl, ml) if x)
+                            out.append((label, files, env, local if ll == "local.env unreadable" else None))
+    return out
+
+
+def settings_choice_checks(td):
+    print("\nthe settings file chosen: lib/labconfig.py strict_choice against scripts/lib.sh's mc_load_settings, case by case")
+    import importlib.util
+    b = Lab(td, "choice")
+    try:
+        os.makedirs(os.path.join(b.co, "config", "vms"), exist_ok=True)
+        os.remove(os.path.join(b.co, "config", "vms", "demo.env"))     # (the Lab's own VM: not part of the matrix)
+        spec = importlib.util.spec_from_file_location("labconfig_copy", os.path.join(b.co, "lib", "labconfig.py"))
+        lc = importlib.util.module_from_spec(spec)
+        saved_path = list(sys.path)
+        try:
+            spec.loader.exec_module(lc)
+        finally:
+            sys.path[:] = saved_path
+        cases = settings_choice_cases(td, b.co)
+        differ = []
+        for label, files, extra, unreadable in cases:
+            for f, text in files.items():
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+                    os.remove(f)
+                if text is not None:
+                    write(f, text)
+            if unreadable:
+                os.chmod(unreadable, 0o000)
+            env = {k: v for k, v in b.env().items() if k not in ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")}
+            env.update(extra)
+            r = subprocess.run(["/bin/bash", "-c", CHOOSE, "choose", b.co], env=env, capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL)
+            got = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "ERROR no answer: " + r.stderr[-200:]
+            bash = ("REFUSED" if got.startswith("REFUSED") else "DEFAULTS" if got == "DEFAULTS"
+                    else got if got.startswith("FILE ") else "ERROR " + got)
+            try:
+                path, _ = lc.strict_choice(env, b.home)
+                py = ("DEFAULTS" if path is None or not os.path.exists(path) else "FILE " + os.path.realpath(path))
+            except (OSError, lc.Unclear, lc.Refused) as e:
+                py, got_py = "REFUSED", str(e)
+            if unreadable:
+                os.chmod(unreadable, 0o600)
+            if bash != py:
+                differ.append(f"{label}: lib.sh {got[:160]!r}, strict_choice {py!r}")
+        print(f"  {len(cases)} cases, {len(differ)} disagreeing")
+        for d in differ[:40]:
+            print("    " + d.replace(b.co, "CO").replace(td, "TD"))
+        check(f"strict_choice chooses what mc_load_settings chooses, refusals included, in every one of {len(cases)} cases",
+              not differ and len(cases) > 200, f"{len(differ)} disagree")
+    finally:
+        b.close()
+
+
 SECTIONS = (plumbing_checks, start_stop_checks, build_checks, location_checks, move_checks, move_dry_run_checks,
             move_failure_checks, move_refusal_checks, create_and_list_checks, move_state_checks, alias_checks,
-            folder_volume_checks, interrupt_checks, move_misc_checks, macos_clone_checks, install_checks)
+            folder_volume_checks, interrupt_checks, move_misc_checks, macos_clone_checks, install_checks,
+            guard_checks, settings_choice_checks)
 
 
 def main(argv):

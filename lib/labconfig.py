@@ -522,20 +522,35 @@ def _selected_file(env, main, vms):
     return cfg
 
 
-def strict_setting(key, env=None, home=None):
-    """KEY's value in the settings this process acts on, read strictly: config/defaults.env, then the settings file
-    chosen exactly as scripts/lib.sh's mc_load_settings chooses it (a config/vms/ file never takes IDENTITY from the
-    defaults), each _parse_strict (a file that isn't plain assignments only raises Unclear, one that is there but can't
-    be read OSError), and the value as bash gives it (_value: quotes as bash takes them, $HOME, $LAB_ROOT and ~ where
-    bash expands it). The choice never falls back, and raises Unclear where scripts/lib.sh refuses:
-      MCOMP_VM=NAME: config/vms/NAME.env, else config/local.env when that names NAME, else (no config/local.env) the
-        defaults when NAME is the default name; none of those, or config/local.env and config/vms/NAME.env both
-        claiming NAME, or MCOMP_CONFIG naming another file, refuses;
-      MCOMP_CONFIG alone: that file, which must be there; one in config/vms/ that config/local.env claims too refuses;
-      neither: the default computer's settings, which scripts/lib.sh resolved itself (resolve_default; Refused when it
-        can't), else config/local.env (none: the defaults).
-    config/local.env is read only where scripts/lib.sh reads it: chosen, named by MCOMP_VM, or checked against a
-    config/vms/ file. "" when no file sets KEY, or sets it empty. Unclear when it uses any other variable."""
+def _vms_stem(path):
+    """The VM name a settings file in config/vms/ is for (its name less .env, as scripts/lib.sh's `basename FILE .env`
+    takes it: .env alone stays .env), or None for a file anywhere else."""
+    if not path.endswith(".env"):
+        return None
+    try:
+        if os.path.realpath(os.path.dirname(os.path.abspath(path))) != os.path.realpath(VMS_DIR):
+            return None
+    except (OSError, ValueError):
+        return None
+    b = os.path.basename(path)
+    return b[:-4] if b != ".env" else b
+
+
+def strict_choice(env=None, home=None):
+    """(the settings file scripts/lib.sh's mc_load_settings chooses, or None for the defaults alone; the settings
+    scripts/lib.sh resolved for it, or None), chosen the same way and refused where it refuses (Unclear, OSError, or
+    Refused from the default computer's resolution). tests/test_vm_storage.py settings_choice_checks holds the two to
+    the same answer, refusals included, over a matrix of cases:
+      MCOMP_VM=NAME: NAME a VM name; config/vms/NAME.env, else config/local.env when that names NAME, else (no
+        config/local.env) the defaults when NAME is the default name; none of those, config/local.env and
+        config/vms/NAME.env both claiming NAME, or MCOMP_CONFIG naming another file (the defaults: any file), refuses;
+      MCOMP_CONFIG alone: that file, which must be there (scripts/lib.sh then loads the defaults but acts on no VM);
+      neither: the default computer's settings, which scripts/lib.sh resolves itself (resolve_default), else
+        config/local.env (none: the defaults);
+    then the file chosen must be readable, and one in config/vms/ must be for a VM name (its name less .env), name no
+    other VM (VM_NAME), not be shaped like a VM's copy (-baseline, -baseline-prev, -ckpt-), and not be claimed by
+    config/local.env too. config/local.env is read only where scripts/lib.sh reads it: chosen, named by MCOMP_VM, or
+    checked against a config/vms/ file."""
     env = os.environ if env is None else env
     home = home or env.get("HOME") or os.path.expanduser("~")
     base = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
@@ -558,26 +573,61 @@ def strict_setting(key, env=None, home=None):
             if main_vm == name:
                 raise both(name)
             path = mine
-        elif main_vm == name or (main_vm is None and name == DEFAULT_VM_NAME):
+        elif main_vm == name:
             path = MAIN_CONFIG
+        elif main_vm is None and name == DEFAULT_VM_NAME:
+            path = None                         # the defaults alone (the main VM, with no config/local.env)
         else:
             raise Unclear(f"MCOMP_VM names {name}, which this checkout has no settings for (scripts/lib.sh refuses it)")
-        if cfg and os.path.realpath(cfg) != os.path.realpath(path):
+        if cfg and os.path.realpath(cfg) != os.path.realpath(path or "/nonexistent/none"):
             raise Unclear(f"MCOMP_CONFIG ({cfg}) and MCOMP_VM ({name}) choose different settings")
     elif cfg:
         if not os.path.isfile(cfg):
             raise Unclear(f"MCOMP_CONFIG names {cfg}, which isn't a settings file (scripts/lib.sh then acts on none)")
         path = cfg
-        vm = vm_file_name(path)
-        if vm and os.path.isfile(MAIN_CONFIG) and main_name() == vm:
-            raise both(vm)
     else:
         pointer = None if env.get("MCOMP_NO_DEFAULT_VM") else read_default_vm()
         if pointer:
-            return resolve_default(pointer, env)[1].get(key) or ""
-        path = MAIN_CONFIG
-    vals = {k: v for k, v in base.items() if k not in IDENTITY} if vm_file_name(path) else dict(base)
-    vals.update(_parse_strict(path, missing_ok=(path == MAIN_CONFIG)))
+            return resolve_default(pointer, env)
+        path = MAIN_CONFIG if os.path.isfile(MAIN_CONFIG) else None
+    if path is not None and not os.access(path, os.R_OK):
+        raise Unclear(f"can't read the settings file {_label(path)} (scripts/lib.sh refuses it)")
+    vm = _vms_stem(path) if path is not None else None
+    if vm is not None:
+        if not _NAME.fullmatch(vm):
+            raise Unclear(f"config/vms/{vm}.env: '{vm}' isn't a VM name")
+        vals = {k: v for k, v in base.items() if k not in IDENTITY}
+        vals.update(_parse_strict(path))
+        named = _value(vals["VM_NAME"], LAB, home) if vals.get("VM_NAME") else ""
+        if named is None:
+            raise Unclear(f"config/vms/{vm}.env: VM_NAME uses a variable this doesn't read")
+        if named and named != vm:
+            raise Unclear(f"config/vms/{vm}.env names the VM '{named}'; a file in config/vms/ is for the VM of its own name")
+        if vm.endswith(("-baseline", "-baseline-prev")) or "-ckpt-" in vm:
+            raise Unclear(f"config/vms/{vm}.env: a VM's name can't end in -baseline or -baseline-prev or have -ckpt- in it")
+        if os.path.isfile(MAIN_CONFIG) and main_name() == vm:
+            raise both(vm)
+    return path, None
+
+
+def strict_setting(key, env=None, home=None):
+    """KEY's value in the settings this process acts on, read strictly: config/defaults.env, then the settings file
+    strict_choice chooses (as scripts/lib.sh's mc_load_settings does; a config/vms/ file never takes IDENTITY from the
+    defaults), each _parse_strict (a file that isn't plain assignments only raises Unclear, one that is there but can't
+    be read OSError), and the value as bash gives it (_value: quotes as bash takes them, $HOME, $LAB_ROOT and ~ where
+    bash expands it); the default computer's, from the settings scripts/lib.sh resolved. "" when no file sets KEY, or
+    sets it empty. Unclear when it uses any other variable, and wherever strict_choice refuses."""
+    env = os.environ if env is None else env
+    home = home or env.get("HOME") or os.path.expanduser("~")
+    path, resolved = strict_choice(env, home)
+    if resolved is not None:
+        return resolved.get(key) or ""
+    base = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
+    if path is None:                            # the defaults alone
+        vals, path = dict(base), os.path.join(LAB, "config", "defaults.env")
+    else:
+        vals = {k: v for k, v in base.items() if k not in IDENTITY} if _vms_stem(path) is not None else dict(base)
+        vals.update(_parse_strict(path))
     if key not in vals:
         return ""
     v = _value(vals[key], LAB, home)

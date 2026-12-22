@@ -22,7 +22,8 @@ All notable changes to metacomputer are recorded here. The format follows
   size, the original's MAC address set back on it, and a macOS VM's machine identifier), writes `VM_STORAGE` and reads
   it back, and only then deletes the originals through the checked delete, each only when its folder and its copy's
   are physically apart (device and inode, links followed); a failure, Ctrl-C, TERM or HUP before that deletes its
-  copies (naming, with its path, any it couldn't delete or can't tell is gone) and leaves the originals and the
+  copies (only those it made and pinned; naming, with its path, any it couldn't delete or can't tell is gone, and what
+  a copy that failed left) and leaves the originals and the
   settings as they were. A move whose process was killed is found by the next one, its copies checked against their
   originals (MAC address, machine identifier, disk size), and finished (`--finish`) or undone (`--undo`) only when
   asked. It's refused while any copy of the VM runs (asked where the runner has each, and in the destination) or its

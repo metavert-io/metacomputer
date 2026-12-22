@@ -442,8 +442,9 @@ metacomputer vm create other --storage external              # or make a new VM 
   deletes the originals, through the same checked delete as every other, each only when its folder and its copy's are
   apart (compared as the folders they physically are: links followed, then device and inode; never one folder under two
   names, nor one inside the other). A failure before that last step deletes the copies made so far (each, too, only
-  when it and its original are apart) and leaves the originals and the settings as they were, and names, with its
-  path, every copy it couldn't delete or can't tell is gone ("may be left at PATH" when the drive went away); an
+  when it and its original are apart) and leaves the originals and the settings as they were (it deletes only a copy
+  it made and pinned: what a copy that failed, or was never verified, may have left is named, never deleted), and
+  names, with its path, every copy it couldn't delete or can't tell is gone ("may be left at PATH" when the drive went away); an
   original that can't be deleted afterwards is listed, and running the move again deletes it. Every delete a move
   makes (an original, a copy it made, an earlier move's copy) goes one way: the folder the runner's delete would take,
   and the other one's, are found again from the runner's own settings just before it (never a path kept from
@@ -455,7 +456,11 @@ metacomputer vm create other --storage external              # or make a new VM 
   plan made again after the prompt compares the destination's folder and every earlier copy by identity too, so a
   change while you confirm refuses the move; and before each copy, and before the setting is written, the
   destination's folder must still be the one the move began with (its path, device and inode): another drive mounted
-  there stops the move, and a copy left on the drive that went away is named. `--dry-run` says what it would copy,
+  there stops the move, and a copy left on the drive that went away is named. Everything a move writes, sets or
+  deletes (a copy, its pin, the runner's `set` of its MAC address, the setting, every delete) goes through one guard
+  first: the destination still that folder, the folder acted on of the identity recorded or pinned for it, and the one
+  that must stay of its recorded identity. A copy is pinned only after its copy succeeded, and only the folder the
+  runner says it made, directly in the destination and holding the runner's VM there. `--dry-run` says what it would copy,
   from and to where, the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
   (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk
   image sparse there, so a 50 GB disk that holds 5 GB takes 50 GB on the drive. Copies within that drive afterwards (a

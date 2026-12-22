@@ -4500,6 +4500,16 @@ CLAIMS = [
                     r"when\s+the\s+move\s+made\s+the\s+copy,\s+or\s+when\s+its\s+plan\s+saw\s+the\s+earlier\s+copy\s+or\s+the\s+original,\s+"
                     r"never\s+looked\s+up\s+at\s+the\s+delete",
      lambda m: vm_move_delete_identity()),
+    ("SECURITY.md", r"Everything\s+the\s+move\s+writes,\s+sets\s+or\s+deletes\s+\(a\s+copy,\s+its\s+pin,\s+the\s+runner's\s+`set`,\s+the\s+"
+                    r"setting,\s+every\s+delete\)\s+goes\s+through\s+that\s+one\s+guard;\s+a\s+copy\s+is\s+pinned\s+only\s+after\s+it\s+"
+                    r"succeeded,\s+and\s+what\s+isn't\s+pinned\s+is\s+never\s+deleted",
+     lambda m: vm_move_guard_sound()),
+    ("docs/storage.md", r"Everything\s+a\s+move\s+writes,\s+sets\s+or\s+deletes\s+\(a\s+copy,\s+its\s+pin,\s+the\s+runner's\s+`set`\s+of\s+its\s+"
+                        r"MAC\s+address,\s+the\s+setting,\s+every\s+delete\)\s+goes\s+through\s+one\s+guard\s+first",
+     lambda m: vm_move_guard_sound()),
+    ("docs/storage.md", r"it\s+deletes\s+only\s+a\s+copy\s+it\s+made\s+and\s+pinned:\s+what\s+a\s+copy\s+that\s+failed,\s+or\s+was\s+never\s+"
+                        r"verified,\s+may\s+have\s+left\s+is\s+named,\s+never\s+deleted",
+     lambda m: vm_move_guard_sound()),
     ("SECURITY.md", r"Before\s+each\s+copy,\s+and\s+before\s+the\s+setting\s+is\s+written,\s+the\s+destination's\s+folder\s+must\s+"
                     r"still\s+be\s+the\s+one\s+the\s+move\s+began\s+with",
      lambda m: vm_move_dest_checked()),
@@ -5556,10 +5566,11 @@ def runner_storage_protected():
             and "lume = runner_bin()" in rs and 'env_.pop("LUME", None)' in rs
             and 'v = labconfig.strict_setting("LUME")' in py_top_fn("lib/storage.py", "runner_bin")
             and "if not RUNNER_PATH.fullmatch(v) or \"..\" in v.split(\"/\"):" in py_top_fn("lib/storage.py", "runner_bin")
-            and "raise both(name)" in py_top_fn("lib/labconfig.py", "strict_setting")
-            and "main_vm = main_name() if os.path.isfile(MAIN_CONFIG) else None" in py_top_fn("lib/labconfig.py", "strict_setting")
-            and "missing_ok=(path == MAIN_CONFIG)" in py_top_fn("lib/labconfig.py", "strict_setting")
-            and "_selection(" not in py_top_fn("lib/labconfig.py", "strict_setting")
+            and "raise both(name)" in py_top_fn("lib/labconfig.py", "strict_choice")
+            and "main_vm = main_name() if os.path.isfile(MAIN_CONFIG) else None" in py_top_fn("lib/labconfig.py", "strict_choice")
+            and "path, resolved = strict_choice(env, home)" in py_top_fn("lib/labconfig.py", "strict_setting")
+            and "_selection(" not in py_top_fn("lib/labconfig.py", "strict_choice")
+            and "def settings_choice_checks(" in raw("tests/test_vm_storage.py")
             and "trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]" in pp
             and "p = vms.absolute(path, acct, what)" in rd and "vms.physical(p, acct, what)" in rd
             and "except vms.Refused as e:\n        raise StorageError(" in rd and "os.path.abspath" not in rd
@@ -5575,10 +5586,10 @@ def vm_move_delete_resolves():
     d = fn_src("scripts/vm-commands.sh", "vm_move_delete")
     others = "".join(fn_src("scripts/vm-commands.sh", f) for f in ("vm_move", "vm_move_undo", "vm_move_undo_earlier",
                                                                      "vm_move_plan", "vm_move_interrupted"))
-    return (0 < d.index('p="$(MC_LOC="$in" vm_dir "$n"') < d.index('out="$(vm_move_ident "$p")" && [ "$out" = "$want" ]')
-            < d.index('o="$(MC_LOC="$other" vm_dir "$n"')
+    return (0 < d.index('p="$(MC_LOC="$in" vm_dir "$n"') < d.index('o="$(MC_LOC="$other" vm_dir "$n"')
+            < d.index('vm_move_guard "$n" "$p" "$want" "$o" "$keep" || return 3')
             < d.index('lib/vms.py" apart --home "$MC_SYS_HOME" "$p" "$o"') < d.index('runner_delete "$n"')
-            < d.index('safe-rmtree.sh" "$p"') and '[ "$MC_STORAGE_PATH" = "$dest" ]' in d
+            < d.index('safe-rmtree.sh" "$p"') and vm_move_guard_sound()
             and 'runner_delete "' not in others and "safe-rmtree" not in others)
 
 
@@ -5587,9 +5598,31 @@ def vm_move_dest_checked():
     and inode, MV_DESTID, still the folder the plan saw), else the move stops and undoes what it made."""
     v, ds = fn_src("scripts/vm-commands.sh", "vm_move"), fn_src("scripts/vm-commands.sh", "vm_move_dest_same")
     return ('[ "$MC_STORAGE_PATH" = "$dest" ]' in ds and 'id="$(vm_move_ident "$dest")" && [ "$id" = "$MV_DESTID" ]' in ds
-            and v.count('vm_move_dest_same || vm_move_undo') == 2
-            and v.index('vm_move_dest_same || vm_move_undo') < v.index('"$LUME" clone "$n" "$n"')
-            and v.rindex('vm_move_dest_same || vm_move_undo') < v.index("vm_move_set_storage ||"))
+            and v.index('vm_move_guard "$n" "" "" || vm_move_undo') < v.index('"$LUME" clone "$n" "$n"')
+            and v.index('vm_move_guard_copies || vm_move_undo') < v.index("vm_move_set_storage ||")
+            and vm_move_guard_sound())
+
+
+def vm_move_guard_sound():
+    """vm_move_guard, vm move's one guard (the destination still the folder it began with; the folder acted on, and the
+    one that must stay, of the identities recorded or pinned for them), run before every clone, `lume set`, the setting
+    and every delete; a copy pinned only after its clone succeeded, only the runner's folder directly in the
+    destination; what isn't pinned never deleted."""
+    f = lambda n: fn_src("scripts/vm-commands.sh", n)
+    g, v, c, pin, u, gc = f("vm_move_guard"), f("vm_move"), f("vm_move_check_copy"), f("vm_move_pin"), f("vm_move_undo"), \
+        f("vm_move_guard_copies")
+    return (0 < g.index("vm_move_dest_same || return 1") < g.index('[ "$id" = "$3" ]') < g.index('[ "$id" = "$5" ]')
+            and '[ -n "$3" ] || {' in g and '[ -n "$5" ] || {' in g
+            and v.index('vm_move_guard "$n" "" ""') < v.index('"$LUME" clone "$n" "$n"')
+            and '[ "$rc" != 0 ] || vm_move_pin "$n"' in v
+            and c.index('vm_move_guard "$n" "$d" "$(vm_move_pinned "$n")"') < c.index('"$LUME" set "$n"')
+            and c.index('MC_LOC="$loc" vm_dir_is "$d" "$n"') < c.index('"$LUME" set "$n"')
+            and 'vm_move_guard "$n" "$d" "$(vm_move_pinned "$n")" || return 1' in gc
+            and (lambda i: 0 < i[0] < i[1] < i[2] < i[3])([pin.index("vm_move_dest_same || return 0"),
+                                                          pin.index('[ "$id" = "$MV_DESTID" ]'),
+                                                          pin.index('vm_dir_is "$d" "$1"'), pin.index("MV_CIDS+=")])
+            and u.index('if [ -z "$(vm_move_pinned "$n")" ]; then') < u.index('vm_move_delete "$n"')
+            and "unpinned+=" in u)
 
 
 def vm_move_delete_identity():
@@ -5600,10 +5633,7 @@ def vm_move_delete_identity():
     d, v, p = (fn_src("scripts/vm-commands.sh", f) for f in ("vm_move_delete", "vm_move", "vm_move_plan"))
     u, e = fn_src("scripts/vm-commands.sh", "vm_move_undo"), fn_src("scripts/vm-commands.sh", "vm_move_undo_earlier")
     calls = [ln for f in (v, u, e) for ln in f.splitlines() if 'vm_move_delete "' in ln]
-    return (vm_move_delete_resolves() and '[ -n "$want" ] || {' in d and len(calls) == 3
-            and not any("vm_move_ident" in ln for ln in calls)
-            and '[ -n "$keep" ] || {' in d and 'out="$(vm_move_ident "$o")" && [ "$out" = "$keep" ]' in d
-            and d.index('[ "$out" = "$keep" ]') < d.index('runner_delete "$n"')
+    return (vm_move_delete_resolves() and len(calls) == 3 and not any("vm_move_ident" in ln for ln in calls)
             and 'vm_move_delete "$n" "$from" "$loc" "$(vm_move_recorded "$n")" "$(vm_move_pinned "$n")"' in v
             and 'b="$(vm_move_ident "$a")" || die' in p and 'MV_IDS+=("$n$TAB$b")' in p and "ids=${MV_IDS[*]:-}" in p
             and 'MV_CIDS+=("$n$TAB$b")' in p

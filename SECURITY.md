@@ -1963,7 +1963,10 @@ another VM:
   each delete names the device and inode it expects for the folder it removes and for the one
   that must stay, as recorded when the move made the copy, or when its plan saw the earlier copy
   or the original, never looked up at the delete. Before each copy, and before the setting is
-  written, the destination's folder must still be the one the move began with. A storage location
+  written, the destination's folder must still be the one the move began with. Everything the
+  move writes, sets or deletes (a copy, its pin, the runner's `set`, the setting, every delete)
+  goes through that one guard; a copy is pinned only after it succeeded, and what isn't pinned
+  is never deleted. A storage location
   that is, is inside or holds another of the runner's locations is refused for a VM's copies
   (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
   refused while any copy of the VM runs, wherever the runner has it, or its state can't be
