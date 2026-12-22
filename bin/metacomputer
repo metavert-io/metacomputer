@@ -1908,6 +1908,8 @@ do_checkpoints() {
   # Its storage location (VM_STORAGE): a drive that isn't there says so, never "no checkpoints"; and a list the runner
   # doesn't give is never an empty one.
   mc_storage_need "can't list $VM_NAME's checkpoints"
+  # No runner installed yet (before the first install): no VM, so none (as before).
+  command -v "$LUME" >/dev/null 2>&1 || { echo "no checkpoints (the VM runner $LUME isn't installed yet)"; return 0; }
   mc_sa "$VM_NAME"     # (its storage location's, VM_STORAGE: the checkpoints the runner keeps there)
   out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || die "couldn't list the VMs with $LUME, so $VM_NAME's checkpoints can't be listed"
   names="$(printf '%s' "$out" | "$PY" -c 'import json, sys

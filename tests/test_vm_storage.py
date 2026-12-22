@@ -178,6 +178,12 @@ class Lab(Box):
     def __init__(self, td, tag):
         super().__init__(td, tag)
         write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER.replace("/usr/bin/env python3", PY), 0o755)
+        # The room a move needs is measured on this Mac's own disk (statvfs): the stand-in VMs are a few MB and the
+        # copy's margin (IMPORT_MIN_FREE_GB) is 0, so no check depends on how full this Mac happens to be.
+        dfl = os.path.join(self.co, "config", "defaults.env")
+        text, n = re.subn(r"(?m)^IMPORT_MIN_FREE_GB=10(\s)", r"IMPORT_MIN_FREE_GB=0\1", open(dfl).read())
+        assert n == 1, "config/defaults.env has no IMPORT_MIN_FREE_GB=10 line"
+        write(dfl, text)
         self.loc = {"home": os.path.join(self.root, "lume-home"), "ext": os.path.join(self.root, "drive", "vms")}
         for p in self.loc.values():
             os.makedirs(p, exist_ok=True)
@@ -197,7 +203,7 @@ class Lab(Box):
             self.add(**v)
         open(self.log, "w").close()
 
-    def add(self, name, loc="home", mac=None, status="stopped", total=2 * 10 ** 9, alloc=10 ** 9, mid=None):
+    def add(self, name, loc="home", mac=None, status="stopped", total=2 * 10 ** 6, alloc=10 ** 6, mid=None):
         st = json.load(open(self.state))
         v = {"name": name, "loc": loc, "status": status, "mac": mac or "aa:00:00:00:00:%02x" % (len(st["vms"]) + 1),
              "total": total, "alloc": alloc}
@@ -538,8 +544,8 @@ def move_dry_run_checks(td):
         r = b.run("vm", "move", "demo", "--storage", "ext", "--dry-run")
         out = r.stdout
         check("dry run: exit 0, every copy listed with where it's from and its sizes, and the free space there",
-              r.returncode == 0 and all(n + ": from home" in out for n, _ in FULL) and "1.0 GB used of 2.0 GB" in out
-              and "It writes up to 8.0 GB at " + os.path.realpath(b.loc["ext"]) in out and "free there" in out
+              r.returncode == 0 and all(n + ": from home" in out for n, _ in FULL) and "1 MB used of 2 MB" in out
+              and "It writes up to 8 MB at " + os.path.realpath(b.loc["ext"]) in out and "free there" in out
               and "room enough" in out, (out[-600:], r.stderr[-300:]))
         check("...and nothing was copied, written or deleted", unchanged(b, before, "config/vms/demo.env", text)
               and not [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"], ["set"])], b.calls())
