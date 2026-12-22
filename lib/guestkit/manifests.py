@@ -33,7 +33,11 @@ A manifest is a JSON object, checked by check():
                    restarts a live view server that has fallen behind on its viewers' input before a person takes over;
                    a guest whose live view isn't a VNC server in the guest has none),
                    "compiled" (optional: a folder of sources the build compiles into the payload, which count in what a
-                   VM's guest is built from, lib/update.py guest_digest); each a path in the guest's folder
+                   VM's guest is built from, lib/update.py guest_digest), "read_only_confine" (optional: the program
+                   the shell channel's VM half runs a `metacomputer sh --read-only` script through, sent with every
+                   run, so a computer built before it gets it with no rebuild; standard library Python 3, run with
+                   `python3 -I` (lib/vm_shell_guest.py says how). A guest without one runs --read-only unconfined, and
+                   an agent's is refused while the user has the computer); each a path in the guest's folder
     settings       the settings (config/defaults.env) the build puts in a guest of this kind, besides every guest's:
                    they count in what a VM's guest is built from (lib/update.py guest_digest)
     provides       {"recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking": {"kind": a word,
@@ -96,7 +100,7 @@ FEATURES = ("storage", "secrets", "guest_vnc", "runner_vnc", "admin_password", "
 ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
 HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
 PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect", "live_view_reset",
-             "compiled"}
+             "compiled", "read_only_confine"}
 PART_REQUIRED = ("provision", "entry", "finalize", "inspect")
 PROVIDES = ("recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking")
 FAMILIES = ("linux", "macos")

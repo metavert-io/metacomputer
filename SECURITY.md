@@ -1080,10 +1080,13 @@ notice (`--say` cleaned like every event) and writes a record,
   (it waits for the handoff, at most 2 hours longer); with `MCP_HUB=off`, Claude
   Code's bridge keeps its own connection until the handoff ends;
 - `metacomputer sh` refuses every run that isn't `--read-only`, with or without
-  `--override`, and a `--read-only` one too when an agent session runs it: the script runs as the desktop user, and
-  nothing keeps it off the desktop (it can set `DISPLAY` itself). Yours at your own terminal still runs (your terminal
-  on stdin, or on stderr when the script comes on stdin, with no agent session above it either way). Reads that
-  can't act stay: the desktop tools' reads, `inspect`, `get`, `shot`, `input-reset --check`;
+  `--override`. A `--read-only` one from an agent session goes ahead only on a computer whose guest confines it
+  (Ubuntu's: [`--read-only`, confined](#--read-only-confined)), since it can't reach the desktop or change the
+  computer; one whose confinement can't be made in the guest is refused like the rest. On a guest that doesn't
+  confine it (macOS), an agent's `--read-only` is refused too: the script runs as the desktop user, and nothing keeps
+  it off the desktop (it can set `DISPLAY` itself). Yours at your own terminal still runs (your terminal on stdin, or
+  on stderr when the script comes on stdin, with no agent session above it either way). Reads that can't act stay:
+  the desktop tools' reads, `inspect`, `get`, `shot`, `input-reset --check`;
 - `put`, `ssh` (any role), `rename`, `task start`, `browser profiles --new|--delete`, `security apply`, `record
   start|stop`, `build --replace` (and a computer elsewhere's `build`) and `volume sync`, which reach the guest outside
   the hub and the shell channel, refuse the same way (held like the commands below, under the
@@ -1620,7 +1623,8 @@ What it can't do:
   it's refused while another session is using the computer, unless the user
   agrees to `--override`. The check and the claim are one step under a lock,
   and a run whose claim can't be written is refused. `--read-only` skips
-  that for checks, as a promise rather than a sandbox.
+  that for checks: confined where the computer's guest confines it
+  ([below](#--read-only-confined)), a promise rather than a sandbox elsewhere.
 - **Harm the Mac through what comes back.** The VM, and any program in it
   running as the desktop user, is treated as hostile
   ([docs/shell.md](docs/shell.md#a-vm-that-misbehaves)). The Mac reads a
@@ -1673,8 +1677,75 @@ Settings:
 - (Fixed with the hub: tool calls now check and claim under the same owners lock as
   `metacomputer sh`, so a shell run and an acting tool call from two sessions
   starting in the same moment can't both pass the check.)
-- `--read-only` isn't enforced; it only skips the one-controller check and
-  leaves out the desktop's environment.
+- On a guest that doesn't confine `--read-only` (macOS), it isn't enforced: it only skips the one-controller check
+  and leaves out the desktop's environment. Where it's confined, what the confinement leaves open is below.
+
+### `--read-only`, confined
+
+On a computer whose guest names a confinement in its manifest (`parts.read_only_confine`: Ubuntu's,
+[guests/ubuntu/read_only_confine.py](guests/ubuntu/read_only_confine.py)), the VM's half of the shell channel runs a
+`--read-only` script only through it, never without it. The Mac sends the program with every run, so a computer built
+before it existed gets it too, with no rebuild. It runs as the script's parent and confines the script before it
+starts:
+
+- **Files.** Landlock, at the best ABI the kernel has (ABI 3, Linux 6.2, or later: an older one can't keep an open
+  with `O_TRUNC` from emptying a file the script can only read, so the run is refused), handling every filesystem
+  right of that ABI: read and run everywhere but `/dev`; every right in a fresh scratch folder (the script's
+  `$TMPDIR`, removed after the run without following a link); in `/dev`, `/dev/null` (read and write) and
+  `/dev/zero`, `full`, `random` and `urandom` (read), and no other device. Landlock doesn't govern a file's mode,
+  owner, times or extended attributes, so its seccomp filter refuses those calls everywhere (the scratch folder
+  included), and the `ioctl`s that set a file's flags.
+- **The desktop.** No Unix socket but a stream socket pair between its own processes (so no display, session bus or
+  accessibility bus, by path or abstract name); the desktop's variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
+  `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`) left out; no `ptrace`, `process_vm_readv` or
+  `process_vm_writev`, `pidfd_getfd`; `kill` only as a check (signal 0) or to the sender's own process group, and a
+  check to a process outside the run works below Landlock ABI 6 and is refused from ABI 6 (Linux 6.12), where Landlock
+  keeps every signal inside the run; a thread's signal (`tkill`, `tgkill`) or a queued one only as a check or, for a
+  thread, SIGURG, below ABI 6, and any from ABI 6; never a signal that stops or continues a process (SIGCONT, SIGSTOP,
+  SIGTSTP, SIGTTIN, SIGTTOU), by any of those calls or as the signal for a child's end (`clone`), a parent's end
+  (`PR_SET_PDEATHSIG`) or a descriptor's I/O (`F_SETSIG`), and `clone3` and `timer_create`, whose signal is in memory
+  the filter can't read, get ENOSYS (glibc falls back to `clone`); no SysV shared memory, message queues or semaphores
+  (the display's shared memory among them), no POSIX message queues or keyrings; no `io_uring`, `bpf` or
+  `perf_event_open`; no new session, and no joining another process group; no other process's priority, scheduling or
+  limits.
+- **The network.** With Landlock ABI 4 or later (Ubuntu 24.04's kernel), TCP connects only to ports 80 and 443 and
+  binds nowhere, so the live view (5900) and a browser's DevTools port are out of reach. What Landlock's TCP rules
+  don't see is refused: an IPv4 or IPv6 socket other than TCP (a stream socket, protocol 0 or 6), UDP (a datagram
+  socket, protocol 0 or 17) and ping's ICMP, so no MPTCP, SCTP, UDP-Lite, raw or seqpacket socket; `listen` (on a
+  socket with no address it binds a port itself); a TCP Fast Open send, a connect made by a send. Below ABI 4 it gets
+  no IPv4 or IPv6 socket at all, and the run's answer says so.
+- **What it leaves running.** Nothing it can find: every process the script starts stays in one session, which the
+  confinement's parent leads (a new session is refused). The parent is in a group of its own, and a process of the run
+  can make a new group but never join one (`setpgid` only with its pgid 0 or its own pid). Every process of the run
+  descends from the parent (it's their subreaper), so every group of the run has a member whose parent is in the session
+  but not the group, so no group of the run can become orphaned while the parent lives (the kernel continues the stopped
+  processes of a group that does, with SIGHUP and SIGCONT). When the script ends, or the run is stopped (its deadline,
+  the connection gone; the VM's half signals the parent by its pid), the parent stops every process of that session,
+  round by round until two full looks in a row find none running and none new (a stopped process can't fork, and nothing
+  in the run can continue one), then kills and reaps them, whatever their process group, round by round until a full
+  look finds none (one found running again is stopped first), within a deadline; the VM's half waits for it longer than
+  that. While the script runs, it reaps the orphans it inherits, so none stays a zombie. If processes are still there at
+  the deadline, the scratch folder is kept; if its removal runs out of time, what's left of it is kept; either way the
+  answer says so in the Mac's own words ("confined": `end` `left` or `kept`, or `unknown` when the confinement didn't
+  say). A process still there keeps the confinement: Landlock and the filter stay with it and can't be dropped, so what
+  outlives a run is held to what the run could do.
+- **Fail closed.** No Landlock, a Landlock older than ABI 3, an architecture other than aarch64 or x86_64 (another's
+  calls, i386 and x32 among them, are killed), or any step that fails: the script doesn't run, and `sh` refuses it
+  (exit 125, "this computer can't confine a --read-only run: STEP; nothing ran. Run it without --read-only, which
+  takes the computer", STEP in the Mac's own words). Right before the script starts, the program checks that Landlock
+  was applied and that `/proc/self/status` says `Seccomp: 2`.
+
+What it doesn't stop: reading anything the desktop user can read (browser profiles, the display's cookie) and sending
+it out on ports 80 and 443, or over UDP, which isn't limited (DNS needs it: a UDP socket may bind a port and receive
+on it, and send to any port); using CPU, memory and processes; and holding a lock on a file it can read for as long as
+it runs. It's a confinement against acting, not against reading. Inside it, `kill PID` and job control's `kill %N`
+can't stop one child (`timeout` can: it signals its own process group; its SIGCONT after that is refused, and it
+carries on), nothing can stop or continue a process (`kill -STOP`, `kill -CONT`, `fg` and `bg`), a process can't join
+another's group (under `set -m`, a pipeline's processes after the first stay in the shell's group, and bash says "child
+setpgid ... Operation not permitted"), below Landlock ABI 6
+`raise()` and `pthread_kill` work only with SIGURG (Go's runtime uses it to preempt its own threads), and `chmod`,
+`touch` (of a new file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the scratch folder's too.
+`tests/live/read_only_confine_check.sh` checks it on a running computer.
 
 ## Lessons from your own sessions (`metacomputer learn`)
 

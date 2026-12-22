@@ -206,7 +206,10 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   (auto = logged when `ACTION_LOG=on`) must keep those defaults; a run counts
   as an acting call for the one-controller rule. The VM is untrusted: keep the
   Mac side's wire limits, deadline, strict reply schema and terminal escaping
-  (docs/shell.md, "A VM that misbehaves").
+  (docs/shell.md, "A VM that misbehaves"). A `--read-only` script runs only through its guest's confinement where
+  the manifest names one (`parts.read_only_confine`; SECURITY.md "`--read-only`, confined"): it fails closed (a run
+  it can't confine is refused, never run without it), and a new rule in it gets a BPF or Landlock check in
+  tests/test_guests.py and a line in tests/live/read_only_confine_check.sh.
 - Claude inside the VM (`metacomputer claude`, `lib/vm_claude.py` + `lib/vm_claude_guest.sh`;
   SECURITY.md "Claude inside the VM"): every step goes through `vm_shell.run_guarded`, so it keeps
   the shell channel's refusals, claim and action log. The token comes from `secrets token` on a pipe
@@ -227,7 +230,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   user does or a 2FA prompt the vault can't fill, run `metacomputer handoff --why …
   --say "…"` and wait (lib/handoff.py; the record is owners.py's, written under the
   owners lock). While it's open every acting call waits, in the hub for every client
-  and in `sh` (so `metacomputer claude`'s steps; an agent's `sh --read-only` too, checked again by the dispatch gate),
+  and in `sh` (so `metacomputer claude`'s steps; an agent's `sh --read-only` too where its guest doesn't confine it,
+  checked again by the dispatch gate; a confined one goes ahead, refused if its confinement can't be made),
   fills, the lifecycle checks and the commands that reach the guest outside the hub (`put`, `ssh`, `rename`, `task
   start`, `browser profiles`, `security apply`, `record start|stop`, `volume sync`: `handoff_hold_unless_user`, which
   lets the person at their own terminal through; only the hub's own reset is `--hub-child`), and the inner Claude's

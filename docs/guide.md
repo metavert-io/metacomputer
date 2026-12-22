@@ -840,8 +840,10 @@ past them. It hands the computer to you and waits:
 
 While a handoff is open, Claude's actions on the desktop wait: the hub refuses
 every acting call, from every session and script, with "Paused: the user has
-the computer", and so do `metacomputer sh` (`--read-only` too, unless you run it at
-your own terminal: a script can still reach the desktop), `put`, `ssh`, `rename`,
+the computer", and so do `metacomputer sh` (`--read-only` too on a computer whose
+guest doesn't confine it, macOS's, unless you run it at your own terminal: a
+script can still reach the desktop there; on Ubuntu a `--read-only` script is
+confined, can't reach the desktop and goes ahead), `put`, `ssh`, `rename`,
 `task start`, `browser profiles --new|--delete` and `security apply` (they go ahead
 at your own terminal), `metacomputer
 claude`'s `start`, `send`, `keys`, `show` and `stop` (an inner Claude that's
@@ -1323,7 +1325,7 @@ plain process that `start` and `stop` manage.
 
 **The shell channel** ([docs/shell.md](shell.md)):
 - Output comes back when the script ends, capped per stream; write big outputs to a file and `get` it.
-- `--read-only` is a promise, not a sandbox: it skips the one-controller check and leaves out the desktop's environment, but doesn't stop a script from changing things.
+- `--read-only` skips the one-controller check and leaves out the desktop's environment. On Ubuntu it's confined: the script can't reach the desktop, write outside its scratch folder or connect to a TCP port but 80 and 443 (or listen on any), and `chmod`, `touch`, `cp -p` and `tar x` (without `-m`) fail even in its scratch folder ([docs/shell.md](shell.md#--read-only-confined)). It still reads anything the desktop user can. On macOS it's a promise, not a sandbox: it doesn't stop a script from changing things.
 - The sizes and hashes in a result are the VM's own report; a compromised VM could report anything that fits the schema.
 - One controller at a time is checked and claimed in one step under the owners lock, for tool calls (in the hub, for every client including `web` and the GUI tests) and shell runs alike. It keeps sessions from clashing; it isn't a barrier against a program running as you, which can use the raw driver connection (`MCOMP_DIRECT_BRIDGE=1`) the transport tests use.
 - `VM_SHELL=off` turns off this command, not SSH: `metacomputer ssh ops` still works for the Mac's own plumbing. Deny it in Claude Code's permissions if you want a barrier.

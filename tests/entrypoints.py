@@ -111,6 +111,8 @@ PROGRAMS = {
     "lib/events.py": P("py", [["status"], ["needs-watcher"], ["watch"]], synth=True),
     "lib/guest_import.py": P("py", [["dest"], ["dest", "--quiet", "--timeout", "5", "--", "ssh", "-T", "h"]], synth=True),
     "guests/ubuntu/guest_inspect.py": P("py", [["system"], ["browser"], ["--render"], ["--json-out"], ["all", "--minutes", "5", "--top", "3"]]),
+    "guests/ubuntu/read_only_confine.py": P("py", [["--status-fd", "5", "--", "bash", "--noprofile", "--norc",
+                                                   "/tmp/mcsh.x/script", "a"], ["--status-fd=9", "--", "true"]]),
     # (lib/live_view_reset.py sends it to the guest, as `python3 -I -`, with these words)
     "guests/ubuntu/live_view_reset.py": P("py", [["--limit", "65536", "--upgrade"], ["--limit", "65536", "--check"], []]),
     "lib/guest_profiles.py": P("py", [["new", "firefox", "p"], ["check", "chrome", "p"], ["delete", "firefox", "p"]]),
