@@ -443,7 +443,8 @@ metacomputer vm create other --storage external              # or make a new VM 
   apart (compared as the folders they physically are: links followed, then device and inode; never one folder under two
   names, nor one inside the other). A failure before that last step deletes the copies made so far (each, too, only
   when it and its original are apart) and leaves the originals and the settings as they were (it deletes only a copy
-  it made and pinned: what a copy that failed, or was never verified, may have left is named, never deleted), and
+  it made and pinned: what a copy that failed, or was never verified, may have left is named, where the move made it
+  and where the runner says it is, never deleted), and
   names, with its path, every copy it couldn't delete or can't tell is gone ("may be left at PATH" when the drive went away); an
   original that can't be deleted afterwards is listed, and running the move again deletes it. Every delete a move
   makes (an original, a copy it made, an earlier move's copy) goes one way: the folder the runner's delete would take,
@@ -459,7 +460,7 @@ metacomputer vm create other --storage external              # or make a new VM 
   there stops the move, and a copy left on the drive that went away is named. Everything a move writes, sets or
   deletes (a copy, its pin, the runner's `set` of its MAC address, the setting, every delete) goes through one guard
   first: the destination still that folder, the folder acted on of the identity recorded or pinned for it, and the one
-  that must stay of its recorded identity. A copy is pinned only after its copy succeeded, and only the folder the
+  that must stay of its recorded identity (for a copy, its source: a source replaced in place is never copied). A copy is pinned only after its copy succeeded, and only the folder the
   runner says it made, directly in the destination and holding the runner's VM there. `--dry-run` says what it would copy,
   from and to where, the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
   (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk

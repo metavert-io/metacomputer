@@ -4406,7 +4406,7 @@ CLAIMS = [
      and 'out="$(MC_LOC="$in" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'safe-rmtree.sh" "$p" 2>&1)"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
-     and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 7),
+     and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 8),
     # Round 1 of the review (PR #159): the location never another one under a second name; every copy's state, in its
     # own location; a hosted VM; the default location checked; deletes only of folders apart; an interrupted or killed
     # move; undo's real answers; checkpoints, list and folder volumes with the runner's storage.
@@ -4501,14 +4501,18 @@ CLAIMS = [
                     r"never\s+looked\s+up\s+at\s+the\s+delete",
      lambda m: vm_move_delete_identity()),
     ("SECURITY.md", r"Everything\s+the\s+move\s+writes,\s+sets\s+or\s+deletes\s+\(a\s+copy,\s+its\s+pin,\s+the\s+runner's\s+`set`,\s+the\s+"
-                    r"setting,\s+every\s+delete\)\s+goes\s+through\s+that\s+one\s+guard;\s+a\s+copy\s+is\s+pinned\s+only\s+after\s+it\s+"
-                    r"succeeded,\s+and\s+what\s+isn't\s+pinned\s+is\s+never\s+deleted",
+                    r"setting,\s+every\s+delete\)\s+goes\s+through\s+that\s+one\s+guard\s+\(a\s+copy's\s+source\s+too:\s+one\s+replaced\s+in\s+"
+                    r"place\s+is\s+never\s+copied\);\s+a\s+copy\s+is\s+pinned\s+only\s+after\s+it\s+succeeded,\s+and\s+what\s+isn't\s+pinned\s+is\s+"
+                    r"never\s+deleted",
      lambda m: vm_move_guard_sound()),
     ("docs/storage.md", r"Everything\s+a\s+move\s+writes,\s+sets\s+or\s+deletes\s+\(a\s+copy,\s+its\s+pin,\s+the\s+runner's\s+`set`\s+of\s+its\s+"
                         r"MAC\s+address,\s+the\s+setting,\s+every\s+delete\)\s+goes\s+through\s+one\s+guard\s+first",
      lambda m: vm_move_guard_sound()),
+    ("docs/storage.md", r"\(for\s+a\s+copy,\s+its\s+source:\s+a\s+source\s+replaced\s+in\s+place\s+is\s+never\s+copied\)",
+     lambda m: vm_move_guard_sound()),
     ("docs/storage.md", r"it\s+deletes\s+only\s+a\s+copy\s+it\s+made\s+and\s+pinned:\s+what\s+a\s+copy\s+that\s+failed,\s+or\s+was\s+never\s+"
-                        r"verified,\s+may\s+have\s+left\s+is\s+named,\s+never\s+deleted",
+                        r"verified,\s+may\s+have\s+left\s+is\s+named,\s+where\s+the\s+move\s+made\s+it\s+and\s+where\s+the\s+runner\s+says\s+"
+                        r"it\s+is,\s+never\s+deleted",
      lambda m: vm_move_guard_sound()),
     ("SECURITY.md", r"Before\s+each\s+copy,\s+and\s+before\s+the\s+setting\s+is\s+written,\s+the\s+destination's\s+folder\s+must\s+"
                     r"still\s+be\s+the\s+one\s+the\s+move\s+began\s+with",
@@ -5598,7 +5602,7 @@ def vm_move_dest_checked():
     and inode, MV_DESTID, still the folder the plan saw), else the move stops and undoes what it made."""
     v, ds = fn_src("scripts/vm-commands.sh", "vm_move"), fn_src("scripts/vm-commands.sh", "vm_move_dest_same")
     return ('[ "$MC_STORAGE_PATH" = "$dest" ]' in ds and 'id="$(vm_move_ident "$dest")" && [ "$id" = "$MV_DESTID" ]' in ds
-            and v.index('vm_move_guard "$n" "" "" || vm_move_undo') < v.index('"$LUME" clone "$n" "$n"')
+            and v.index('vm_move_guard "$n" "" "" "$a" "$(vm_move_recorded "$n")" || vm_move_undo') < v.index('"$LUME" clone "$n" "$n"')
             and v.index('vm_move_guard_copies || vm_move_undo') < v.index("vm_move_set_storage ||")
             and vm_move_guard_sound())
 
@@ -5613,7 +5617,8 @@ def vm_move_guard_sound():
         f("vm_move_guard_copies")
     return (0 < g.index("vm_move_dest_same || return 1") < g.index('[ "$id" = "$3" ]') < g.index('[ "$id" = "$5" ]')
             and '[ -n "$3" ] || {' in g and '[ -n "$5" ] || {' in g
-            and v.index('vm_move_guard "$n" "" ""') < v.index('"$LUME" clone "$n" "$n"')
+            and v.index('vm_move_guard "$n" "" "" "$a" "$(vm_move_recorded "$n")"') < v.index('"$LUME" clone "$n" "$n"')
+            and v.index('a="$(MC_LOC="$from" vm_dir "$n" 2>/dev/null)"') < v.index('vm_move_guard "$n" "" "" "$a"')
             and '[ "$rc" != 0 ] || vm_move_pin "$n"' in v
             and c.index('vm_move_guard "$n" "$d" "$(vm_move_pinned "$n")"') < c.index('"$LUME" set "$n"')
             and c.index('MC_LOC="$loc" vm_dir_is "$d" "$n"') < c.index('"$LUME" set "$n"')
@@ -5622,7 +5627,7 @@ def vm_move_guard_sound():
                                                           pin.index('[ "$id" = "$MV_DESTID" ]'),
                                                           pin.index('vm_dir_is "$d" "$1"'), pin.index("MV_CIDS+=")])
             and u.index('if [ -z "$(vm_move_pinned "$n")" ]; then') < u.index('vm_move_delete "$n"')
-            and "unpinned+=" in u)
+            and "unpinned+=" in u and 'p="$(MC_LOC="$loc" vm_dir "$n" 2>/dev/null)" || p=""' in u)
 
 
 def vm_move_delete_identity():

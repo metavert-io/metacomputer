@@ -1477,7 +1477,11 @@ vm_move() { # NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo
   done
   for item in ${MV_COPY[@]+"${MV_COPY[@]}"}; do
     IFS=$'\t' read -r n from full used mac mid <<<"$item"
-    vm_move_guard "$n" "" "" || vm_move_undo "not copying $n: $MC_REFUSAL"
+    # The clone's guard: LOC still the folder the move began with, nothing in it acted on yet (the clone makes its
+    # folder), and the source, the folder that must stay, still the original the plan recorded (a source replaced in
+    # place is never copied).
+    a="$(MC_LOC="$from" vm_dir "$n" 2>/dev/null)" || vm_move_undo "not copying $n: where it is kept in $from can not be told"
+    vm_move_guard "$n" "" "" "$a" "$(vm_move_recorded "$n")" || vm_move_undo "not copying $n: $MC_REFUSAL"
     { [ ! -e "$dest/$n" ] && [ ! -L "$dest/$n" ]; } || vm_move_undo "$dest/$n appeared meanwhile (not this move's)"
     say "copying $n from $from to $loc (up to $(vm_human "$full") written)"
     MV_MADE+=("$n$TAB$from")
@@ -1704,7 +1708,7 @@ vm_move_guard() {
   if [ $# -ge 4 ]; then
     [ -n "$5" ] || { MC_REFUSAL="which folder of $1 must stay can not be told"; return 1; }
     id="$(vm_move_ident "$4")" && [ "$id" = "$5" ] \
-      || { MC_REFUSAL="$1's folder at $4 isn't the one this move recorded, so nothing is deleted"; return 1; }
+      || { MC_REFUSAL="$1's folder at $4 isn't the one this move recorded, so nothing is done"; return 1; }
   fi
   return 0
 }
@@ -1765,7 +1769,7 @@ vm_move_delete() {
 # it stops (exit 1, or MV_UNDO_RC), saying so and naming, with its path, every copy it couldn't delete or can't tell
 # is gone (LOC's drive not reachable, or the runner's list not to be had): never one left out.
 vm_move_undo() {
-  local item n from rc gone=() kept=() same=() unpinned=() TAB=$'\t'
+  local item n from rc p gone=() kept=() same=() unpinned=() TAB=$'\t'
   for item in ${MV_MADE[@]+"${MV_MADE[@]}"}; do
     n="${item%%"$TAB"*}"; from="${item#*"$TAB"}"
     if [ ! -d "$dest" ]; then kept+=("$n: may be left at $dest/$n (the drive wasn't reachable)"); continue; fi
@@ -1773,7 +1777,9 @@ vm_move_undo() {
     # something of it may be there.
     if [ -z "$(vm_move_pinned "$n")" ]; then
       if { [ -e "$dest/$n" ] || [ -L "$dest/$n" ]; } || [ "$(MC_LOC="$loc" vm_lookup "$n" 2>/dev/null)" != absent ]; then
-        unpinned+=("$n at $dest/$n")
+        # Where the runner says it is, too, when that can be read (a location repointed meanwhile is elsewhere).
+        p="$(MC_LOC="$loc" vm_dir "$n" 2>/dev/null)" || p=""
+        unpinned+=("$n at $dest/$n$([ -z "$p" ] || [ "$p" = "$dest/$n" ] || printf ' (the runner keeps it at %s)' "$p")")
       fi
       continue
     fi

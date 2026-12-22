@@ -522,6 +522,21 @@ def _selected_file(env, main, vms):
     return cfg
 
 
+def _mc_realpath(path):
+    """scripts/lib.sh's mc_realpath: the path absolute, its folder's links resolved, the file itself as named (a link
+    there isn't followed); None when its folder isn't there (mc_realpath then gives nothing)."""
+    d = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(d):
+        return None
+    return os.path.join(os.path.realpath(d), os.path.basename(path))
+
+
+def _under_vms_folder(path):
+    """Whether path is in a folder under config/vms/ (scripts/lib.sh refuses such a file: "$vms"/*/*)."""
+    p, v = _mc_realpath(path), os.path.realpath(VMS_DIR)
+    return bool(p) and os.path.dirname(p).startswith(v + os.sep)
+
+
 def _vms_stem(path):
     """The VM name a settings file in config/vms/ is for (its name less .env, as scripts/lib.sh's `basename FILE .env`
     takes it: .env alone stays .env), or None for a file anywhere else."""
@@ -579,7 +594,9 @@ def strict_choice(env=None, home=None):
             path = None                         # the defaults alone (the main VM, with no config/local.env)
         else:
             raise Unclear(f"MCOMP_VM names {name}, which this checkout has no settings for (scripts/lib.sh refuses it)")
-        if cfg and os.path.realpath(cfg) != os.path.realpath(path or "/nonexistent/none"):
+        # No file chosen (the defaults alone): no MCOMP_CONFIG is that. Otherwise the two compared as scripts/lib.sh
+        # compares them (mc_realpath: a link to the file isn't the file).
+        if cfg and (path is None or _mc_realpath(cfg) is None or _mc_realpath(cfg) != _mc_realpath(path)):
             raise Unclear(f"MCOMP_CONFIG ({cfg}) and MCOMP_VM ({name}) choose different settings")
     elif cfg:
         if not os.path.isfile(cfg):
@@ -592,6 +609,8 @@ def strict_choice(env=None, home=None):
         path = MAIN_CONFIG if os.path.isfile(MAIN_CONFIG) else None
     if path is not None and not os.access(path, os.R_OK):
         raise Unclear(f"can't read the settings file {_label(path)} (scripts/lib.sh refuses it)")
+    if path is not None and os.path.isdir(VMS_DIR) and _under_vms_folder(path):
+        raise Unclear(f"{_label(path)} is in a folder under config/vms/, which holds VMs' own settings files only")
     vm = _vms_stem(path) if path is not None else None
     if vm is not None:
         if not _NAME.fullmatch(vm):

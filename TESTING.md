@@ -288,7 +288,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (224 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (226 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -379,12 +379,14 @@ call with its arguments, and fails where a check asks it to.
   new drive isn't pinned, so it's named, never deleted), a clone that fails on an unrelated folder (nothing pinned,
   that folder kept), the runner's `set` of a MAC address (nothing set on the replacement), the setting (not
   written), step 3's delete of an original (kept while its copy isn't the one pinned) and the undo's delete of a
-  folder the runner doesn't list (an unrelated one where the copy was made, kept). Each guard was undone in turn on a
-  copy of the checkout, and its case failed.
+  folder the runner doesn't list (an unrelated one where the copy was made, kept); also the clone's source replaced in
+  place just before it's copied (not copied), and a copy made while the location was repointed (not pinned, and named
+  where the runner keeps it as well). Each guard was undone in turn on a copy of the checkout, and its case failed.
 - The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
   it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
-  bash in the same temporary checkout) over a matrix of 335 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
-  (there or not), in it (`work.env`, `metacomputer.env`, `-bad.env`, `.env`, a missing one) or `config/local.env`;
+  bash in the same temporary checkout) over a matrix of 455 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  (there or not), `/nonexistent/none`, a link to `config/vms/work.env`, in it (`work.env`, `metacomputer.env`,
+  `-bad.env`, `.env`, a missing one), in a folder under it (`archive/work.env`) or `config/local.env`;
   `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
   `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
   `config/default-vm` there or not. Both give the same file, the defaults, or a refusal in every case (an

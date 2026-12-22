@@ -357,7 +357,8 @@ mc_load_settings() {
       MC_REFUSAL="this checkout has no settings for a VM named $name (no config/vms/$name.env). metacomputer vm list shows its VMs; metacomputer vm create $name makes one"
       return 1
     fi
-    if [ -n "$cfg" ] && [ "$(mc_realpath "$cfg")" != "$(mc_realpath "${file:-/nonexistent/none}")" ]; then
+    # (No file chosen, the defaults alone: no MCOMP_CONFIG is that, so any refuses; never a stand-in path to compare.)
+    if [ -n "$cfg" ] && { [ -z "$file" ] || [ "$(mc_realpath "$cfg")" != "$(mc_realpath "$file")" ]; }; then
       MC_REFUSAL="MCOMP_CONFIG ($cfg) and the VM name $name choose different settings; use one of them"
       return 1
     fi
@@ -372,11 +373,16 @@ mc_load_settings() {
   fi
   # A settings file that can't be read (or read cleanly) is refused, never replaced by the defaults (another VM).
   if [ -n "$file" ] && [ ! -r "$file" ]; then MC_REFUSAL="can't read the settings file $(mc_tilde "$file"); nothing was done"; return 1; fi
-  # A file in config/vms/ (however it was chosen) is one VM's own settings.
+  # A file in config/vms/ (however it was chosen) is one VM's own settings; one in a folder under it is neither that nor
+  # a file of its own, and is refused (lib/labconfig.py strict_choice refuses it the same way).
   kind=defaults; [ -n "$file" ] && kind=config
   [ "$file" = "$MC_MAIN_CONFIG" ] && kind=local
   if [ -n "$file" ] && [ -d "$MC_VMS_DIR" ]; then
-    case "$(mc_realpath "$file")" in "$(cd "$MC_VMS_DIR" && pwd -P)"/*.env) kind=vm; name="$(basename "$file" .env)" ;; esac
+    v="$(cd "$MC_VMS_DIR" && pwd -P)"
+    case "$(mc_realpath "$file")" in
+      "$v"/*/*) MC_REFUSAL="$(mc_tilde "$file") is in a folder under config/vms/, which holds VMs' own settings files only; move it out"; return 1 ;;
+      "$v"/*.env) kind=vm; name="$(basename "$file" .env)" ;;
+    esac
   fi
   if [ "$kind" = vm ]; then
     mc_valid_vm_name "$name" || { MC_REFUSAL="config/vms/$name.env: '$name' isn't a VM name"; return 1; }

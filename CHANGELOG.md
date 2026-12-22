@@ -23,7 +23,8 @@ All notable changes to metacomputer are recorded here. The format follows
   it back, and only then deletes the originals through the checked delete, each only when its folder and its copy's
   are physically apart (device and inode, links followed); a failure, Ctrl-C, TERM or HUP before that deletes its
   copies (only those it made and pinned; naming, with its path, any it couldn't delete or can't tell is gone, and what
-  a copy that failed left) and leaves the originals and the
+  a copy that failed left). A settings file in a folder under `config/vms/` is refused (it's neither a VM's own nor a
+  file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no `config/local.env` and leaves the originals and the
   settings as they were. A move whose process was killed is found by the next one, its copies checked against their
   originals (MAC address, machine identifier, disk size), and finished (`--finish`) or undone (`--undo`) only when
   asked. It's refused while any copy of the VM runs (asked where the runner has each, and in the destination) or its
