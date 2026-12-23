@@ -5331,17 +5331,13 @@ def lease_checks():
     def kinds():
         return [c.get("kind") for c in owners.claims()]
 
-    def leaves(name):
-        """A script whose call times out while the driver is still at it: its connection, what it was told, and what
-        lets that call end."""
-        go = os.path.join(TD, "lease-go-" + name)
-        h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=2).connect()
-        return h, h.call("slow", {"until": go}), lambda: open(go, "w").close()
     h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=60).connect()
     h.call("whoami", {})                             # (the driver is up, so a call reaches it at once)
     h.close()
     wait_until(lambda: not kinds(), 10)
-    h, res, ends = leaves("one")
+    go = os.path.join(TD, "lease-go-one")
+    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=2).connect()
+    res = h.call("slow", {"until": go})              # it times out while the driver is still at it
     h.close()
     wait_until(lambda: kinds() == ["lease"], 10)
     leases = [c for c in owners.claims() if c.get("kind") == "lease"]
@@ -5358,32 +5354,43 @@ def lease_checks():
     same = mcp_hub.Client(r.hub, None, os.getpid())
     same.mine, same.claude, same.holder = {os.getpid()}, None, os.getpid()
     check("…but not the same process reconnecting", not [o for o in r.hub.busy_others(same) if o.get("claim") == "lease"])
-    ends()
+    open(go, "w").close()                            # (that call ends)
     wait_until(lambda: "lease" not in kinds() and not r.hub.leases, 10)
     check("once the call ends, the lease ends and nothing else holds the computer",
           not [c for c in owners.claims() if c.get("kind") == "lease"] and not r.hub.leases and not r.hub.busy_others(stranger))
-    # The hand-over happens under the owners lock: while another process holds it, neither the lease nor the drop
-    h, _res, ends = leaves("two")
-    held, let_go = threading.Event(), threading.Event()
+    # The hand-over happens under the owners lock: while something else holds it, neither the lease nor the drop. This
+    # script is a process of its own, so its claim and the hub's lease are two files, and the lease has to come first.
+    go = os.path.join(TD, "lease-go-two")
+    script = subprocess.Popen([PY, "-c", (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import mcomp_sdk\n"
+        "h = mcomp_sdk.Hub(env=json.loads(sys.argv[2]), kind='sdk', timeout=2).connect()\n"
+        "h.call('slow', {'until': sys.argv[3]}); print('told', flush=True); sys.stdin.readline()\n"
+        "h.close(); sys.stdin.readline()\n"),
+        os.path.join(LAB, "lib"), json.dumps(r.env), go], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    during, at_drop, real = None, [], owners.drop_claim
 
-    def holder():
+    def drop(pid, *a, **k):
+        if pid == script.pid:
+            at_drop.append(sorted(map(str, kinds())))    # what holds the computer at the moment its claim goes
+        return real(pid, *a, **k)
+    owners.drop_claim = drop
+    try:
+        script.stdout.readline()
         with owners.lock():
-            held.set()
-            let_go.wait(60)
-    th = threading.Thread(target=holder)
-    th.start()
-    held.wait(10)
-    h.close()
-    time.sleep(0.4)
-    # (Here the hub runs in this process, so its lease and the client's claim are the same file.)
-    seen = [kinds()]
-    during = seen[0]
-    let_go.set()
-    wait_until(lambda: seen.append(kinds()) or seen[-1] == ["lease"], 10)
-    th.join()
-    check("the claim hand-over waits for the owners lock, and the claim is never missing in between",
-          during == [None] and seen[-1] == ["lease"] and all(k in ([None], ["lease"]) for k in seen), seen)
-    ends()
+            script.stdin.write("close\n")
+            script.stdin.flush()
+            wait_until(lambda: r.hub.leases, 10)         # the hub knows it's gone, and wants the lock
+            time.sleep(0.4)
+            during = kinds()
+        wait_until(lambda: kinds() == ["lease"], 10)
+        after = kinds()
+    finally:
+        owners.drop_claim = real
+        open(go, "w").close()
+        script.kill()
+        script.wait()
+    check("the claim hand-over waits for the owners lock, and the claim goes only once the lease is there",
+          during == [None] and at_drop == [["None", "lease"]] and after == ["lease"], (during, at_drop, after))
     wait_until(lambda: not r.hub.leases, 10)
     st = mcp_hub.describe_status(r.hub.status())
     check("the hub's status counts what's left running (none now)", "left running" not in st, st)
