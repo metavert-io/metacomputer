@@ -4227,7 +4227,8 @@ window's shield saw, in it starts every window's shield as for a browser the hub
 needed too, since it can't say which window it came from. Every message is judged by the connection it was read
 from: one from a connection a reconnect, or a bounded session's end, has replaced is never the current connection's,
 whatever id it carries (an answer naming a current call is only scanned that way and dropped, and that call's own
-answer can still come; a request or notification from it is dropped). A reconnect starts the next connection's
+answer can still come; a request or notification from it is dropped). When a bounded session ends, its connection's
+input closes, and what of it is still running 15 seconds later is ended. A reconnect starts the next connection's
 runtime as one step with a message being looked at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
 while it starts the next generation and empties the runtime. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key

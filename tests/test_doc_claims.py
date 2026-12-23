@@ -120,7 +120,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
+    from hubguards import bounded, coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
@@ -7376,7 +7376,8 @@ def capture_claims():
          and "def fix23_checks():" in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"Every message is judged by the connection it was read\s+from: one from a connection a reconnect, or a bounded session's "
          r"end, has replaced is never the current connection's,\s+whatever id it carries.*?"
-         r"notification from it is dropped\)\. A reconnect starts the next connection's\s+runtime as one step with a message being looked at: one lock is held "
+         r"notification from it is dropped\)\. When a bounded session ends, its connection's\s+input closes, and what of it is still "
+         r"running (\d+) seconds later is ended\. A reconnect starts the next connection's\s+runtime as one step with a message being looked at: one lock is held "
          r"from the look at a message's connection through every change it makes, and by the reconnect\s+while it starts the next "
          r"generation and empties the runtime\.",
          lambda m: "usable = self.on_upstream(msg, len(line), gen) is not False" in hub
@@ -7385,6 +7386,7 @@ def capture_claims():
          and "self.settle_lock = threading.RLock()" in hub
          and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
          and "gen = self._begin_runtime(proc)" in hub_fn("connect")
+         and bounded.BOUNDED_FINISH_S == int(m[1])
          and "self.stale_scan(msg)" in hub_fn("from_replaced")
          and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
          and "def fix24_checks():" in raw("tests/test_secret_capture.py")),
