@@ -33,7 +33,8 @@ instance once its first boot has read its user-data. **Billing**: per second whi
 Per region, once: a VPC (10.79.0.0/16), its internet gateway and a route table of its own, tagged
 `metacomputer=network`. Per computer, under the lock creates take: its security group first (journaled by id: what
 comes after is found by its operation's tags), its network ACL and rules, its subnet (a /28) associated with both, then
-the instance with the operation as its ClientToken. Every one is tagged `metacomputer=NAME` and `metacomputer-op=OP` in
+the instance with the operation and its zone as its ClientToken (the next zone that offers the size, with a subnet and
+network ACL of its own, when EC2 has no room in one: `launch_in_zones`). Every one is tagged `metacomputer=NAME` and `metacomputer-op=OP` in
 the call that makes it. Teardown is the other way round, each step read by its id and tags first and done again safely.
 
 ## EC2 Mac hosts

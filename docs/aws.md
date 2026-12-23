@@ -330,6 +330,10 @@ computers go into the one with the lowest id (an arbitrary choice, the same on e
    outside the guest: other computers in the VPC (its own included), your other networks, a tailnet's range.
 3. **Its own subnet**, a /28 of the VPC in an availability zone that offers its size, associated with its network ACL
    and the route table, each read back, before anything is launched in it.
+   When EC2 has no room for the size in that zone (`InsufficientInstanceCapacity`), the same launch is sent once more (EC2
+   answers with the instance, had the first sending made one). Refused again, and with no instance under the operation's
+   tag, the full zone's subnet and network ACL are deleted and the next zone that offers the size is tried, each with its
+   own. With every zone full it says so, naming them, and nothing was launched.
 4. **The instance**: Canonical's newest Ubuntu 24.04 image for the size's architecture (owner 099720109477), a 30 GB
    encrypted gp3 disk deleted with it, a public IPv4 address, **no key pair, no instance profile** (no AWS credentials
    in it), standard CPU credits on the t sizes (it slows down instead of billing extra), and the first-boot data every
@@ -353,7 +357,7 @@ runs: use a VM on your Mac for work you wouldn't put on AWS's machines.
 
 ## Idempotent launches, and what a failed build leaves
 
-The launch carries the build's operation as its ClientToken: a launch whose answer was lost is sent again, and EC2
+The launch carries the build's operation and its zone as its ClientToken: a launch whose answer was lost is sent again, and EC2
 answers with the instance the first sending made, never a second one. The journal names the operation before the
 launch is sent, so a launch that got no answer at all is found by its tag by the next step (the failed build's clean-up,
 `vm delete`, `cloud teardown`). A failed build deletes exactly what its own operation made (its instance, subnet,
