@@ -1201,7 +1201,7 @@ class CaptureState:
             d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq, "more": False}
             if window is None:
                 d.update(index=({}, set(), set()), lengths=set(), clean=set(), listed=None, last_clean=self._seq, why={},
-                         full=False, browsers=set(), reads=False, desk={}, vals={}, tabs=set())
+                         full=False, browsers=set(), reads=False, desk={}, vals={}, tabs={})
             else:
                 d["saw"] = {}
         else:
@@ -1213,27 +1213,30 @@ class CaptureState:
                 else:
                     d["more"] = True
 
-    def _saw_no_more(self, window, dg):
-        """A released value (its digest) goes from what a display saw; the display ends when it saw nothing else. One
+    def _saw_no_more(self, window, dgs):
+        """A released value (the digests of the value and of its forms: the same secret, escaped, may have been seen
+        beside it) goes from what a display saw; the display ends when it saw nothing else. One
         that saw another value stays, whether or not that value has a live handle (expired, pushed out, too long for
         one, read in a stale reply)."""
         d = self.displays.get(window)
         if d is None:
             return
         if window is not None:
-            d["saw"].pop(dg, None)
+            for dg in dgs:
+                d["saw"].pop(dg, None)
             if not d["saw"] and not d["more"]:
                 self.displays.pop(window)
             return
-        if dg in d["vals"]:
-            d["vals"].pop(dg)
+        if any(dg in d["vals"] for dg in dgs):
+            for dg in dgs:
+                d["vals"].pop(dg, None)
+                d["tabs"].pop(dg, None)
             # (built anew, not taken from: readers look the old one up without the lock, and values share forms)
             d.update(index=({}, set(), set()), lengths=set(), full=d["more"])
             for fl in d["vals"].values():
                 self._keep_forms(d, fl)
-            d["tabs"].discard(dg)
-            if not d["tabs"] and not d["more"]:
-                d["browsers"] = set()       # (no value left that a browser's tab showed: none need be quit)
+            if not d["more"]:
+                d["browsers"] &= set().union(*d["tabs"].values())    # (one that showed nothing else needn't be quit)
         if not d["vals"] and not d["more"]:
             self.displays.pop(None)
 
@@ -1421,11 +1424,11 @@ class CaptureState:
             if d is not None and seq is not None and seq > d["seq"]:
                 if d["browsers"] and pids is None:
                     # (a window it doesn't name closed: its browser is the pid its reply named, or can't be told)
-                    d["browsers"] = {(p[2] if len(p) > 2 else None) if isinstance(p, tuple) and p[1] not in ints
-                                     else p for p in d["browsers"]}
+                    self._browsers_now(d, {p: {(p[2] if len(p) > 2 else None) if isinstance(p, tuple)
+                                               and p[1] not in ints else p} for p in d["browsers"]})
                 if d["browsers"] and pids is not None:
                     now_pids = set(pids.values())
-                    still = set()
+                    still = {}
                     for p in d["browsers"]:
                         got = {p}
                         if isinstance(p, tuple):
@@ -1437,10 +1440,9 @@ class CaptureState:
                                 {rp} if rp is not None and rp in now_pids else set())
                             if not got and rp is None:
                                 got = {None}
-                        for q in got:
-                            if q is None or isinstance(q, tuple) or q in now_pids:
-                                still.add(q)            # (a browser gone, quit, drops out)
-                    d["browsers"] = still
+                        # (a browser gone, quit, drops out)
+                        still[p] = {q for q in got if q is None or isinstance(q, tuple) or q in now_pids}
+                    self._browsers_now(d, still)
                 # A window counted as read through the desktop exemption that this list no longer shows as one of the
                 # desktop's windows, with the record it was counted by, is read again.
                 for w in [w for w in d["desk"] if w in ints and w in d["clean"]]:
@@ -1459,6 +1461,14 @@ class CaptureState:
                     if seq > d["last_clean"]:
                         self.displays.pop(None)
             self._sync_shields()
+
+    @staticmethod
+    def _browsers_now(d, now):
+        """What a list says each browser of every window's display is now (now: {browser: the ones it is, none when it's
+        gone}), in its browsers and in which of them showed each value (tabs)."""
+        d["browsers"] = set().union(*now.values())
+        for dg, ps in d["tabs"].items():
+            d["tabs"][dg] = set().union(*(now.get(p, ()) for p in ps))
 
     def stale_reply(self, msg):
         """An answer from a driver connection a reconnect replaced (mcp_hub stale_reply), scanned once with no window,
@@ -1689,12 +1699,11 @@ class CaptureState:
                     d.update(clean=set(), listed=None, last_clean=mark, why={}, desk={})
                     browsers = set(tab_pids or ()) | set(bind_pids or ())
                     if tab_pids is not None or bind_pids is not None:
-                        d["tabs"] |= shown_digs & d["vals"].keys()
-                        for p in browsers or {None}:
-                            if p in d["browsers"]:
-                                continue
-                            ok_ = _browser_ok(p) and len(d["browsers"]) < MAX_BROWSERS
-                            d["browsers"].add(p if ok_ else None)
+                        those = {p if p in d["browsers"] or (_browser_ok(p) and len(d["browsers"]) + i < MAX_BROWSERS)
+                                 else None for i, p in enumerate(browsers or {None})}
+                        d["browsers"] |= those
+                        for dg in shown_digs & d["vals"].keys():
+                            d["tabs"][dg] = d["tabs"].get(dg, set()) | those
                     if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):
                         d["reads"] = True       # (ended by reads too, as any key from no one window)
             if window is not None:
@@ -2100,9 +2109,10 @@ class CaptureState:
                 out.append({"handle": h.hid, "kind": h.kind, "found_by": h.found_by(), "window_id": h.window})
                 if hid is not None:
                     dg = _digest(self._salt, h.value)
+                    dgs = {dg} | {f[2] for f in self._forms_of(h.value) or () if f[2] is not None}
                     named = [w for w, d in self.displays.items() if w is not None and d["saw"].get(dg) is False]
                     for w in {h.window, None} | (set(named) if h.nowin else set()):
-                        self._saw_no_more(w, dg)
+                        self._saw_no_more(w, dgs)
                 h.value = ""
             if hid is None:
                 self.displays.clear()

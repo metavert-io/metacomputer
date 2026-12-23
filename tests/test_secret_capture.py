@@ -1021,6 +1021,10 @@ def release_scope_checks():
     st.mask_message(m, 7, 1, None)
     check("a released value taken again in a later shield gets one handle, of the value itself, never of its escaped form",
           [x.value for x in st.handles.values()] == [pem] and "phrase" not in dumps(m), [x.value for x in st.handles.values()])
+    st.end()
+    _g, ended, _f = st.release(hid_of(st, pem))
+    check("...and releasing that ends the window's display: its escaped form isn't another value", ended == [7]
+          and not st.any_shield(), (ended, st.status()))
     # A release while a message is being searched.
     st = state()
     st.register("correct horse battery", 7, 1, None, "a value from the field")
@@ -1048,6 +1052,26 @@ def release_scope_checks():
     st.windows_listed([7], pids={7: 5})
     check("...a browser whose only value was released no longer keeps every window's display on", not left
           and None not in st.displays, (left, st.status()))
+    two = []
+    for quit_first in (False, True):
+        st = state()
+        st.mask_message(say(AKID), 7, 1, None, bind_pids={5})
+        st.mask_message(say(GHP), 8, 1, None, bind_pids={6})
+        if quit_first:                                 # (the browser that showed the other value has gone)
+            st.windows_listed([8], pids={8: 6})
+            st.release(hid_of(st, GHP))
+        else:
+            st.release(hid_of(st, AKID))
+        two.append(set(st.displays[None]["browsers"]) if None in st.displays else None)
+    check("...of two browsers, only the one whose value is left keeps it on, one already quit counting for nothing",
+          two == [{6}, set()], two)
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None, bind_pids={("w", 7, None)})
+    st.mask_message(say(GHP), 8, 1, None, bind_pids={("w", 8, None)})
+    st.windows_listed([7, 8], pids={7: 5, 8: 6})       # (each known by its window until this list gives its pid)
+    st.release(hid_of(st, AKID))
+    check("...a browser first known only by its window stays the one that showed its value once a list gives its pid",
+          None in st.displays and st.displays[None]["browsers"] == {6}, st.status())
     # A handle past its time isn't live, though nothing has swept it yet.
     st = state()
     st.mask_message(say(AKID), 7, 1, None)
@@ -5528,10 +5552,13 @@ def fix10_shield_state_checks():
     try:
         st3.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
             f"password=Zr{i:03d}Wq8Lm4Kx" for i in range(50))}]}}, 7, 1, None)
+        shown = len(calls)
+        st3.mask_message({"result": {"content": [{"type": "text", "text": "nothing here " * 50}]}}, 8, 1, None)
     finally:
         secretmask._digest = real
-    check("a read of one window hashes nothing for every window's shield while it's off", not calls and st3.handles,
-          len(calls))
+    check("while every window's shield is off, a read of one window hashes each value it shows once (what a release takes "
+          "out of its display), no other form of it, and a read that shows none hashes nothing",
+          shown == 50 == len(calls) and len(st3.handles) == 50, (shown, len(calls), len(st3.handles)))
 
 
 def fix11_shield_state_checks():

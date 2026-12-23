@@ -7384,7 +7384,7 @@ def capture_claims():
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
          and "if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):" in sm
          and "tab_only=tab_call_alone(tool, args)," in hub
-         and "return p > 0" in sm and "if p in d[\"browsers\"]:\n                                continue" in sm
+         and "return p > 0" in sm and "those = {p if p in d[\"browsers\"] or (_browser_ok(p) and len(d[\"browsers\"]) + i < MAX_BROWSERS)" in sm
          and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")
          and "def fix18_checks():" in raw("tests/test_secret_capture.py")
          and "def fix20_browser_checks():" in raw("tests/test_secret_capture.py")),

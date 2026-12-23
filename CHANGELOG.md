@@ -165,7 +165,7 @@ All notable changes to metacomputer are recorded here. The format follows
   digest, never as text, and made only while the shield has room and within 8 Mi characters a message (past either:
   full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
   closed. Values the shield already holds take none of its room, a value that can't be searched for still counts
-  toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
+  toward the budget, and a read of one window makes no forms for the shield while it's off. A value seen with LF line
   breaks is also found with CRLF ones. A browser tab's call (a `tab_id` or `target_id`, a batch's step too) gets no
   picture while any shield is on or the hub holds any value, whatever window id it names: its screenshot is turned off
   before it goes and taken out of its result, and a screenshot file or a zoom it asks for is refused (its note only
