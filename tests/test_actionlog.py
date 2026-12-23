@@ -139,6 +139,15 @@ def followers(word):
     return [int(x.split()[0]) for x in out.splitlines() if " _follow " in x and word in x]
 
 
+def kill_followers(word):
+    """The same ones killed, and over for their relay to see. (A dying process has no command line any more a few ms
+    before its files are closed and its parent can tell that it ended: a relay that looks then still counts on it.)"""
+    for pid in followers(word):
+        os.kill(pid, signal.SIGKILL)
+        until(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                     text=True).stdout.strip()[:1] in ("Z", ""))
+
+
 class Relay:
     """A relay in a session of its own, as the hub starts it, with the stand-in driver and ssh-keygen."""
 
@@ -342,9 +351,7 @@ def endings():
         with Relay() as r:
             pid = int(r.call())
             r.call("never", answer=False)
-            for f in followers(r.td):
-                os.kill(f, signal.SIGKILL)
-            until(lambda: not followers(r.td))
+            kill_followers(r.td)
             for _ in range(more):
                 r.call()
             how(r, pid)

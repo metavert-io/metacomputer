@@ -26,7 +26,6 @@ import os
 import pty
 import re
 import shutil
-import signal
 import socket
 import ssl
 import struct
@@ -964,7 +963,7 @@ def main():
         print("the relay's actions events, actions verify, open-untrusted findings")
         refill()
         import actionlog
-        from test_actionlog import FAKE_SERVER, followers, until
+        from test_actionlog import FAKE_SERVER, followers, kill_followers, until
         fake = os.path.join(TD, "fake_server.py")
         open(fake, "w").write(FAKE_SERVER)
         akey = os.path.join(TD, "keys", "alog")
@@ -1032,9 +1031,7 @@ def main():
             before = 0
             if how == "was killed":
                 before = len(open(f).readlines())
-                for pid in followers(TD):
-                    os.kill(pid, signal.SIGKILL)
-                until(lambda: not followers(TD))
+                kill_followers(TD)
             calls(12)
             k.stdin.close()
             k.wait(60)

@@ -107,8 +107,8 @@ How it resists tampering:
   in between, or that lost more than that, is left as it is, without a final
   signature. With no follower (it couldn't be started, or was killed), the relay
   finishes the log itself when its client or the VM's side closes the connection;
-  if it's killed or told to end then, or the Mac loses power, the log is left
-  without one too.
+  if it's killed or told to end then, if its follower is killed just as the
+  connection ends, or if the Mac loses power, the log is left without one too.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep

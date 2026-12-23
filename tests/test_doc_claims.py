@@ -1670,8 +1670,8 @@ CLAIMS = [
      and "if head not in heads or torn and head == heads[-1]:" in raw("lib/actionlog.py")
      and '**({"unwritten": True} if head != heads[-1] else {})' in raw("lib/actionlog.py")),
     ("SECURITY.md", r"With no follower \(it couldn't be started, or was\s+killed\), the relay finishes the log itself when its client or "
-     r"the VM's side\s+closes the connection; if it's killed or told to end then, or the Mac loses\s+power, the log is left without "
-     r"one too\.",
+     r"the VM's side\s+closes the connection; if it's killed or told to end then, if its follower is killed just as the\s+"
+     r"connection ends, or if the Mac loses power, the log is left without one too\.",
      lambda m: "return self.follower is not None and self.follower.poll() is None" in raw("lib/actionlog.py")
      and "            if not log.has_follower():\n                log.close()\n        finally:\n            os._exit("
      in raw("lib/mcp_relay.py")
