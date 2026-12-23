@@ -43,7 +43,7 @@ SHELL_KEYS = ("dir", "label", "version", "article", "vm_words", "desktop", "disp
               "package_tool", "package_name", "setup_time", "arch_command", "lume_os", "payload", "payload_entry",
               "finalize", "remote", "bootstrap", "firewall", "inspect", "build_checks", "health_watch", "settings",
               "family", "homes", "boot_id", "session_ready", "max_running", "features", "live_view", "recorder",
-              "fill_reader", "input_reset", "not_copied")
+              "fill_reader", "input_reset", "not_copied", "live_view_reset")
 
 sh_quote = gensafe.sh_quote     # one shell word, in single quotes
 
@@ -60,7 +60,7 @@ def shell_value(name, key):
         return rel(parts["provision"])
     if key == "payload_entry":
         return parts["entry"][len(parts["provision"]) + 1:]
-    if key in ("finalize", "remote", "bootstrap", "firewall", "inspect"):
+    if key in ("finalize", "remote", "bootstrap", "firewall", "inspect", "live_view_reset"):
         return rel(parts.get(key))
     if key == "build_checks":
         return " ".join(m["health"]["build"])
@@ -90,7 +90,8 @@ def guests_sh():
            "  # the event watcher reports), settings (its own, in what a VM's guest is built from), family, homes (its",
            "  # accounts' homes folder), boot_id and session_ready (commands run in the guest), max_running (the system's",
            "  # limit of running VMs per Mac; empty: none), features, live_view, recorder, fill_reader and input_reset (what kind each",
-           "  # is), not_copied (settings vm create leaves out for it); status 1: no such guest or key",
+           "  # is), not_copied (settings vm create leaves out for it), live_view_reset (the program that restarts a",
+           "  # live view server fallen behind, from the repository's root; empty: none); status 1: no such guest or key",
            "  case \"$1:$2\" in"]
     for n in registry.GUESTS:
         if not registry.NAME.fullmatch(n):        # a case pattern: checked again where it's written
@@ -138,6 +139,25 @@ def docs_index():
             "| Guest | Part | Kind | In the guest | What it is |",
             "|---|---|---|---|---|"]
     out += ["| " + " | ".join(r) + " |" for r in kinds]
+    out += ["",
+            "## `metacomputer sh --read-only`",
+            "",
+            "A guest whose manifest names a `read_only_confine` part runs every `--read-only` script through it (sent "
+            "with each run, so its computers need no rebuild): it still reads files and reaches web ports, but it "
+            "can't reach the desktop, another TCP port or another process, or write outside its own scratch folder, "
+            "so an agent's run goes ahead while the user has the computer. A run it can't confine is refused, never "
+            "run without it. A guest without one runs "
+            "`--read-only` unconfined: a promise, not a sandbox, and an agent's run waits during a handoff "
+            "([docs/shell.md](shell.md), [SECURITY.md](../SECURITY.md)).",
+            "",
+            "| Guest | `--read-only` | Its confinement |",
+            "|---|---|---|"]
+    for n in registry.GUESTS:
+        m = manifests.manifest(n)
+        rel = m["parts"].get("read_only_confine")
+        out.append("| " + " | ".join((gensafe.md_text(m["label"]), "confined" if rel else "unconfined",
+                                      gensafe.md_link(f"guests/{n}/{rel}", f"../guests/{n}/{rel}") if rel else ""))
+                   + " |")
     out += ["",
             "## Accounts",
             ""]

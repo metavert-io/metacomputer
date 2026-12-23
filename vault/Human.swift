@@ -23,22 +23,66 @@ import Foundation
 /// "username" | "otp" | "card", "origins": [...], "window_id": N or null, "value": "..." (fill only)}. Answer on stdout (one line):
 /// {"ok": true, "mode", "field", "origin", "chars", "route": "keyboard"} or {"ok": false, "denied": bool, "reason"}.
 /// A purchase's total (PaymentServer.swift): {"mode": "total", "origins": [...], "label": "Total", "window_id": N or null} answers
-/// {"ok": true, "mode": "total", "origin", "texts": [...], "befores": [...]}: for every place the label is (at most 10), at
-/// most 120 characters of the page's showing text from there and 40 before it; the vault takes the amount right after the
-/// label where the words before it don't make it a part of the price, and refuses unless exactly one place has one.
+/// {"ok": true, "mode": "total", "origin", "texts": [...], "befores": [...], "cuts": [...], "cut": bool}: for every line
+/// that mentions the total, "total" or "due" (at most 10), at most 120 characters of the page's showing text from its
+/// start and 40 before it, whether that slice stopped short of the page's text (cuts), and whether the page's text
+/// itself was cut where it was read (a node's text at 4,096 characters, the page's at 65,536, the walk at its node or
+/// depth limit: cut). The vault reads each line whole (Payments.swift parsePageTotal): it must be the label or a part of
+/// the price, with its amount, and exactly one may be the label; a cut page is refused outright.
 let humanFillScript = #"""
 # mcomp-human-fill: a human-mode fill, the VM side (vault/Human.swift). Runs as the desktop user.
-import json, os, re, select, signal, subprocess, sys, time, urllib.parse
+import json, os, re, select, signal, subprocess, sys, time, unicodedata, urllib.parse
 
 FIELD_ROLES = {"password": {"password text"}, "username": {"entry"}, "otp": {"entry", "spin button"},
                "card": {"entry", "spin button", "password text"}}
 BROWSERS = {"firefox", "google chrome", "google-chrome", "chrome", "chromium", "chromium-browser"}
 BAR_NAMES = ("search with", "or enter address", "search or enter address", "address and search bar", "address bar")
 DOC_ROLES = {"document web", "document frame"}
+# What a name may stand in for when nothing visible stands there (an icon button, an image, a closed widget); never a
+# container's name (a section, a landmark, a form, a panel), which isn't shown.
+STAND_IN_ROLES = {"push button", "toggle button", "link", "image", "icon", "image map", "canvas", "diagram", "combo box",
+                  "menu item", "check menu item", "radio menu item", "option", "page tab"}
+ITEM_ROLES = {"menu item", "check menu item", "radio menu item", "list item", "option"}     # a select's items
+LIST_ROLES = {"menu", "list box", "list"}     # what holds a select's items (option groups sit inside one: GROUP_ROLES)
+# What Payments.swift counts as blank (its amountSpaces) and the ASCII whitespace: a line of only these is no line.
+BLANK = " \t\n\r\x0b\x0c\u00a0\u202f\u2009"
+# Letters that draw nothing (Hangul fillers, the blank Braille pattern): with whitespace, U+FFFC, controls and format
+# characters (zero-width ones, the soft hyphen, bidi marks) they don't count as something shown.
+BLANK_LETTERS = "\u115f\u1160\u3164\uffa0\u2800"
+# Unicode's Default_Ignorable_Code_Point (Swift's isDefaultIgnorableCodePoint): characters that draw nothing, the
+# combining grapheme joiner and the variation selectors among them.
+IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+             (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+             (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+GROUP_ROLES = {"grouping", "group", "panel"}    # an option group (both browsers report an <optgroup> as a panel)
+TEXT_LEAF_ROLES = {"static", "text"}    # a text leaf: it runs on inline with the text around it
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
+LINE_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"     # every break the vault splits a total's text at
 DRIVER = "/usr/local/bin/cua-driver"
 POLICY = "/etc/metacomputer/driver-policy"
+
+
+MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")
+MAX_LINKS = 2000                 # the links an element may have; more is a cut and refuses the page
+
+
+class TooManyLinks(Exception):
+    """More links than are read: a cut, which refuses the page."""
+
+
+class LinkReadFailed(Exception):
+    """A Hypertext link that couldn't be read after GetNLinks answered: never "no Hypertext"."""
+
+
+def missing_interface(e):
+    """Whether a D-Bus error says the object has no such interface or method (and so no text of that kind), not that
+    reading it failed."""
+    name = getattr(e, "get_dbus_name", None)
+    try:
+        return callable(name) and name() in MISSING_INTERFACE
+    except Exception:
+        return False
 
 
 class Refused(Exception):
@@ -137,6 +181,27 @@ class Tree:
     def children(self, ref):
         return [(str(a), str(b)) for a, b in self._o(ref).GetChildren(dbus_interface="org.a11y.atspi.Accessible")]
 
+    def links(self, ref):
+        """[(child ref, its U+FFFC's offset in the element's text)] for the element's embedded objects (AT-SPI Hypertext:
+        each link's object and its start)."""
+        o = self._o(ref)
+        n = int(o.GetNLinks(dbus_interface="org.a11y.atspi.Hypertext"))    # (only this error can mean "no Hypertext")
+        if n < 0:
+            raise LinkReadFailed("GetNLinks said %d" % n)                   # (AT-SPI's -1: a failure, not none)
+        if n > MAX_LINKS:
+            raise TooManyLinks()                                            # (before anything is read or kept)
+        out = []
+        try:
+            for i in range(n):
+                a, b = o.GetLink(i, dbus_interface="org.a11y.atspi.Hypertext")
+                h = self.bus.get_object(str(a), str(b), introspect=False)
+                start = int(h.Get("org.a11y.atspi.Hyperlink", "StartIndex", dbus_interface="org.freedesktop.DBus.Properties"))
+                c, d = h.GetObject(0, dbus_interface="org.a11y.atspi.Hyperlink")
+                out.append(((str(c), str(d)), start))
+        except Exception as e:
+            raise LinkReadFailed(str(e)[:200]) from None                    # (Hypertext is there, so this is a failure)
+        return out
+
     def text(self, ref):
         # To the end (-1): an end past the text's length gives nothing back in Firefox. Capped here.
         return str(self._o(ref).GetText(0, -1, dbus_interface="org.a11y.atspi.Text"))[:4096]
@@ -175,22 +240,37 @@ def pick_frame(tree, frames, title, geom):
 
 
 def page_text(tree, pid, title, origins, label, geom=None):
-    """(origin, texts, befores): the site from the address bar (as inspect checks it) and, for each place `label` is (at
-    most 10), up to 120 characters of the page's text from there and 40 before it (a purchase's total). Only the top
-    document's showing text, in order; nothing is focused."""
+    """(origin, texts, befores, cuts, cut): the site from the address bar (as inspect checks it) and, for each line that
+    mentions the total (at most 10), up to 120 characters of the page's text from its start, 40 before it and whether the 120 stopped short of
+    the text's end (a purchase's total); and whether the page's text was cut where it was read (a node's text at its 4,096
+    cap, the page's at 65,536, or the walk stopped at its node or depth limit). Only the top document's showing text, in
+    order; nothing is focused."""
     apps = [ref for ref, p in tree.apps() if p == pid]
     if not apps:
         raise Refused("no accessibility tree for that browser (is it a Firefox or a Chrome started normally?)")
     app = apps[0]
     if tree.name(app).lower() not in BROWSERS:
         raise Refused("the window isn't a browser (Firefox, or a Chrome started normally)")
+    firefox = tree.name(app).lower() == "firefox"
     frame = pick_frame(tree, [f for f in tree.children(app) if tree.role(f) == "frame"], title, geom)
     bars, docs, texts = [], [], []
     seen = [0]
+    cut = [False]
+    unclear = [None]
 
-    def walk(ref, depth, in_toolbar, in_doc):
+    def line(t):
+        """One node line: text with only spaces and plain line breaks off its ends (a control character stays)."""
+        if sum(len(x) for x in texts) >= 65536:
+            cut[0] = True
+            return
+        t = t.strip(BLANK)
+        if t:
+            texts.append(t)
+
+    def walk(ref, depth, in_toolbar, in_doc, in_box=False):
         seen[0] += 1
         if seen[0] > MAX_NODES or depth > 60:
+            cut[0] = True
             return
         role, st = tree.role(ref), tree.states(ref)
         if depth > 1 and not (st >> SHOWING) & 1:
@@ -203,16 +283,327 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if in_toolbar and not in_doc and role in ("combo box", "entry") and (st >> EDITABLE) & 1:
             bars.append(ref)
         kids = tree.children(ref)
-        if in_doc and not kids and sum(len(t) for t in texts) < 65536:
+        nxt = in_toolbar or role == "tool bar"
+        # Inside a list box: its children, and theirs through option groups (a plain list never passes it on). Both
+        # browsers report an <optgroup> as a panel (seen live); role=group as a grouping.
+        box = role == "list box" or (in_box and role in GROUP_ROLES)
+        if not in_doc:
+            for c in kids:
+                walk(c, depth + 1, nxt, in_doc, box)
+            return
+        # In the page, a person sees each element's visible text, and that is what's read, once, in document order:
+        # the element's own text, with its embedded children in place of their U+FFFC (AT-SPI's hypertext contract: the
+        # Hypertext links say which child is at which U+FFFC, so "Total " U+FFFC " GBP" with a child "$12.34" reads
+        # "Total", "$12.34", "GBP"), and the children's text. An accessible name is read only as a stand-in where nothing
+        # visible stands: an element (not a container) with no text of its own, outside its U+FFFC, whose whole subtree
+        # says nothing (an icon button, an image, a closed widget). A name that differs from the visible text isn't what
+        # a person sees, so it isn't read. Any error reading the tree but a missing interface refuses the page.
+        def failed(e):
+            if missing_interface(e):
+                return False
+            unclear[0] = unclear[0] or "the page's text couldn't be read"
+            return True
+
+        order = "an element's text doesn't place its children one way only, so its order can't be told"
+
+        def checked(t):
+            """The read's caps and characters: a text at 4,096 (any unit) is a cut; a control character or an unusual
+            break refuses the page."""
+            if len(t) >= 4096 or len(t.encode("utf-16-le")) // 2 >= 4096:
+                cut[0] = True               # (the text read is capped at 4,096: what's past it is unread)
+            if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in t):
+                unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
+
+        def inked(t):
+            """What of the text shows: without U+FFFC, whitespace of any kind, controls and format characters (zero-width
+            ones, the soft hyphen, bidi marks) and the letters that draw nothing. The one test for whether something is
+            shown, wherever a name may stand in or a select is decided. (A line keeps all of them, for the vault to judge
+            near a total; far from one they're still nothing shown, so a name stands in.)"""
+            return "".join(c for c in t if c != "￼" and not c.isspace() and c not in BLANK_LETTERS
+                           and unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp")
+                           and not any(a <= ord(c) <= b for a, b in IGNORABLE))
+
+        def shown_since(n0):
+            """Whether anything that shows was read since line n0."""
+            return any(inked(x) for x in texts[n0:])
+
+        def lines_of(t):
+            """Each line with runs of spaces and tabs as one space, trimmed; empty lines left out."""
+            out = []
+            for x in t.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+                x = re.sub(r"[ \t]+", " ", x).strip(" ")
+                if x:
+                    out.append(x)
+            return out
+
+        def said(c):
+            """What a child says (its walk's lines), kept apart for comparing."""
+            n0 = len(texts)
+            walk(c, depth + 1, nxt, in_doc, box)
+            out = texts[n0:]
+            del texts[n0:]
+            return out
+
+        def stand_in():
+            """The element's name, where nothing visible stands (never a container's or a document's)."""
+            if role not in STAND_IN_ROLES and not (role == "list item" and in_box):
+                return                      # (a list box's option shows its label; a list's item, an <li>, isn't one)
             try:
-                t = tree.text(ref)
-            except Exception:
+                name = tree.name(ref) or ""
+            except Exception as e:
+                failed(e)
+                return
+            if name:
+                checked(name)
+                if "￼" in name:
+                    unclear[0] = unclear[0] or order
+                    return
+                line(name)
+
+        def select_choice(select):
+            """Every combo box: what shows under a hidden part of it (Chrome hides a closed select's menu but marks the
+            chosen item showing) is never left to a walk that would skip it. A select (select: a non-editable combo box
+            with no visible text of its own) holding only menus or lists and their items shows its one chosen item, the
+            item marked showing (Firefox shows the menu): the item's text, else its name; nothing else, not the select's
+            name. Anything else under such a structure (several items showing, an item with text under it, other content
+            beside them, no item at all under a menu) refuses the page, unless nothing shows and the combo box's own name
+            stands in for it. False: walked as any element is (a combo box with text of its own, or a widget, with nothing
+            showing under a hidden part and no list of choices beside other content)."""
+            # (each entry: node, depth, under a hidden part, in a list, its parent's role, its parent has no Text)
+            todo, items = [(c, depth + 1, False, False, role, raw is None) for c in kids], []
+            other = hidden_shows = menus = item_kids = group_text = heading = False
+            while todo:
+                c, d, under_hidden, in_list, up, up_no_text = todo.pop(0)
+                seen[0] += 1
+                if seen[0] > MAX_NODES or d > 60:
+                    cut[0] = True
+                    unclear[0] = unclear[0] or "a list on the page has more items than can be read"
+                    return True
+                r, showing = tree.role(c), (tree.states(c) >> SHOWING) & 1
+                if r in DOC_ROLES:
+                    if showing:                     # (a frame: never looked into; a hidden one is nothing)
+                        other = True
+                        hidden_shows = hidden_shows or under_hidden
+                    continue
+                ck = tree.children(c)
                 t = ""
-            t = (t or tree.name(ref) or "").replace("\ufffc", " ").strip()
-            if t:
-                texts.append(t)
+                if showing:
+                    hidden_shows = hidden_shows or under_hidden
+                    try:
+                        t = tree.text(c)
+                    except Exception as e:
+                        if failed(e):
+                            return True
+                        t = None
+                    if t:
+                        checked(t)
+                    if r in ITEM_ROLES:
+                        items.append(c)
+                        item_kids = item_kids or bool(ck)
+                    elif r in GROUP_ROLES and in_list:
+                        # An option group is part of the list; text of its own is content, except Firefox's heading in a
+                        # native select: neither the select nor its menu has a Text interface, and the panel's text is
+                        # U+200B, its own name (its label, drawn as a heading) and one U+FFFC per child; its items are
+                        # checked below. Panels from page markup (a tab panel, a figure) don't take that shape.
+                        if t and inked(t):
+                            try:
+                                n = tree.name(c) or ""
+                            except Exception as e:
+                                if failed(e):
+                                    return True
+                                n = ""
+                            if n:
+                                checked(n)
+                            if (firefox and raw is None and r == "panel" and up == "menu" and up_no_text and ck and n
+                                    and t == "\u200b" + n + "￼" * len(ck)):
+                                heading = True
+                            else:
+                                other = group_text = True
+                    elif r not in LIST_ROLES or (t and inked(t)):
+                        other = True
+                if r in LIST_ROLES:
+                    menus = True
+                inner = r in LIST_ROLES or (in_list and r in GROUP_ROLES)
+                todo += [(x, d + 1, under_hidden or not showing, inner, r, showing and t is None) for x in ck]
+            if unclear[0]:
+                return True
+            if not select:
+                if hidden_shows:
+                    unclear[0] = "a list on the page doesn't show one choice"     # (a walk would skip what shows)
+                    return True
+                return False
+            if items and item_kids:
+                unclear[0] = "a list on the page doesn't show one choice"     # (an item with more under it)
+                return True
+            if heading and not group_text:
+                # (Firefox's heading stands only beside its native items: menu items with no text of their own)
+                for x in items:
+                    try:
+                        xt = tree.text(x)
+                    except Exception as e:
+                        if failed(e):
+                            return True
+                        xt = None
+                    if tree.role(x) != "menu item" or (xt and inked(xt)):
+                        group_text = True
+            if group_text or (heading and not items):
+                unclear[0] = "a list on the page doesn't show one choice"     # (an option group with text of its own)
+                return True
+            if other:
+                if hidden_shows or items:
+                    # (a list of choices beside other content isn't read, nor what shows under a hidden part)
+                    unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                    return True
+                return False
+            if not items:
+                if not menus:
+                    return False                    # (no list at all: a widget, walked as any element)
+                if hidden_shows:
+                    unclear[0] = "a list on the page doesn't show one choice"     # (something shows under a hidden part)
+                    return True
+                stand_in()
+                if not unclear[0] and not shown_since(n0):
+                    unclear[0] = "a list on the page doesn't show one choice"
+                return True
+            if len(items) != 1:
+                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                return True
+            try:
+                t = tree.text(items[0])
+            except Exception as e:
+                if failed(e):
+                    return True
+                t = None
+            try:
+                n = tree.name(items[0]) or ""
+            except Exception as e:
+                if failed(e):
+                    return True
+                n = ""
+            for x in (t or "", n):
+                if x:
+                    checked(x)
+                    if "￼" in x:
+                        unclear[0] = unclear[0] or order
+                        return True
+            if unclear[0]:
+                return True
+            tv, nv = inked(t or ""), inked(n)
+            if tv and nv and " ".join(t.split()) != " ".join(n.split()):
+                unclear[0] = unclear[0] or "a list's chosen item has a name that differs from its text"
+                return True
+            if not firefox and t is not None and not tv and nv:
+                # (Chrome gives every item its text; one with none but a name has had its name set in place of what it
+                # shows, which isn't in the tree. Firefox gives items no text, so there the name is all there is.)
+                unclear[0] = unclear[0] or "a list's chosen item shows a text that can't be read"
+                return True
+            if not tv and not nv:
+                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                return True
+            line(t if tv else n)
+            return True
+
+        try:
+            raw = tree.text(ref)
+        except Exception as e:
+            if failed(e):
+                return
+            raw = None
+        if raw:
+            checked(raw)
+        own = raw or ""
+        n0 = len(texts)
+        if role == "combo box" and select_choice(not (st >> EDITABLE) & 1 and not inked(own)):
+            return
+        if raw is None or not own.strip(BLANK):
+            # No text of its own: its children in order, then its name if they say nothing.
+            for c in kids:
+                walk(c, depth + 1, nxt, in_doc, box)
+            if not shown_since(n0) and not unclear[0]:
+                stand_in()
+            return
+        if not kids:
+            if "￼" in own:
+                unclear[0] = unclear[0] or order
+                return
+            line(own)
+            if not inked(own) and not unclear[0]:
+                stand_in()                          # (its text shows nothing: whitespace, a zero-width character)
+            return
+        # Which child is at which U+FFFC: the element's Hypertext links; with no Hypertext interface, its children in order
+        # when there are exactly as many U+FFFC as children, or none embedded when there's no U+FFFC.
+        marks = [i for i, ch in enumerate(own) if ch == "￼"]
+        try:
+            links = tree.links(ref)
+        except TooManyLinks:
+            cut[0] = True
+            unclear[0] = unclear[0] or "an element has more links than can be read"
+            return
+        except Exception as e:
+            if failed(e):
+                return
+            links = None
+        if links is None:
+            if not marks:
+                links = []
+            elif len(marks) == len(kids):
+                links = list(zip(kids, marks))
+            else:
+                unclear[0] = unclear[0] or order
+                return
+        if len(links) > MAX_LINKS:
+            cut[0] = True
+            unclear[0] = unclear[0] or "an element has more links than can be read"
+            return
+        placed = {}
+        for child, at in links:
+            if child not in kids or child in placed or at not in marks or at in placed.values():
+                unclear[0] = unclear[0] or order
+                return
+            placed[child] = at
+        if len(placed) != len(marks):
+            unclear[0] = unclear[0] or order
+            return
+        # The embedded children come in the element's child order as their U+FFFC do in its text, so every other child
+        # sits between two of them, in one segment. What those children show must be that segment, line for line: a text
+        # leaf (Chrome's "static") runs on inline, so "To" and "tal $1.00" make "Total $1.00"; any other child is a block
+        # of lines of its own. Runs of spaces and tabs count as one; anything else that differs refuses the page.
+        if [placed[c] for c in kids if c in placed] != sorted(placed.values()):
+            unclear[0] = unclear[0] or order
+            return
+        bounds = sorted(placed.values())
+        segments = [own[a + 1 if a >= 0 else 0:b] for a, b in zip([-1] + bounds, bounds + [len(own)])]
+        between, j = {}, 0
         for c in kids:
-            walk(c, depth + 1, in_toolbar or role == "tool bar", in_doc)
+            if c in placed:
+                j += 1
+            else:
+                between.setdefault(j, []).append(c)
+        at_child = {at: c for c, at in placed.items()}
+        for j, seg in enumerate(segments):
+            shown, says = "", False
+            for c in between.get(j, []):
+                got = said(c)
+                if unclear[0]:
+                    return
+                says = says or bool(got)
+                if tree.role(c) in TEXT_LEAF_ROLES and not tree.children(c):
+                    # (as it is, spaces and all: Chrome's leaf " " between "Total" and "$1.00" is part of what's shown)
+                    try:
+                        shown += (tree.text(c) or "") if (tree.states(c) >> SHOWING) & 1 else ""
+                    except Exception as e:
+                        if failed(e):
+                            return
+                elif got:
+                    shown += "\n" + "\n".join(got) + "\n"     # (a child that shows nothing adds nothing)
+            if says and lines_of(shown) != lines_of(seg):
+                unclear[0] = unclear[0] or order
+                return
+            line(seg)
+            if j < len(bounds):
+                walk(at_child[bounds[j]], depth + 1, nxt, in_doc, box)
+        if not shown_since(n0) and not inked(own) and not unclear[0]:
+            stand_in()
 
     walk(frame, 0, False, False)
     if len(bars) > 1:
@@ -222,13 +613,26 @@ def page_text(tree, pid, title, origins, label, geom=None):
     origin = bar_origin(tree.text(bars[0]), tree.doc_url(docs[0]))
     if origin not in origins:
         raise Refused("the human-mode site is " + origin + ", which isn't allowed here")
+    if unclear[0]:
+        raise Refused(unclear[0])
     whole = " \n ".join(texts)
-    hits = [m.start() for m in re.finditer(r"(?<![A-Za-z])" + re.escape(label) + r"(?![A-Za-z])", whole, re.I)]
+    # Every line that mentions the total ("total" or "due" anywhere, in any case, once anything that isn't ASCII is taken
+    # out: the vault reads each such line whole, Payments.swift parsePageTotal), from its start.
+    hits, i = [], 0
+    while i <= len(whole):
+        j = next((k for k in range(i, len(whole)) if whole[k] in LINE_BREAKS), len(whole))
+        plain = "".join(c for c in whole[i:j] if 0x20 <= ord(c) < 0x7F).lower()
+        if "total" in plain or "due" in plain:
+            if j - i > 120:
+                raise Refused("a line that says \"total\" or \"due\" is longer than can be read")
+            hits.append(i)
+        i = j + 1
     if not hits:
-        raise Refused("the page shows no \"" + label + "\"")
+        raise Refused("the page shows no line with \"" + label + "\"")
     if len(hits) > 10:
-        raise Refused("the page shows \"" + label + "\" more than 10 times")
-    return origin, [whole[h:h + 120] for h in hits], [whole[max(0, h - 40):h] for h in hits]
+        raise Refused("the page shows \"total\" or \"due\" on more than 10 lines")
+    return (origin, [whole[h:h + 120] for h in hits], [whole[max(0, h - 40):h] for h in hits], [len(whole) > h + 120 for h in hits],
+            cut[0])
 
 
 def inspect(tree, pid, title, field, origins, geom=None):
@@ -404,8 +808,8 @@ def run(req, tree=None, env=None, info=None, driver=None):
             except Exception:
                 raise Failed("no accessibility bus in the desktop session")
         window_id, pid, title, geom = info if info is not None else window_info(env, wid)
-        origin, texts, befores = page_text(tree, pid, title, origins, label, geom)
-        return {"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": befores}
+        origin, texts, befores, cuts, cut = page_text(tree, pid, title, origins, label, geom)
+        return {"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": befores, "cuts": cuts, "cut": cut}
     if mode not in ("check", "fill") or field not in FIELD_ROLES or not origins:
         raise Failed("bad request")
     value = req.get("value") if mode == "fill" else None
@@ -538,33 +942,41 @@ extension GuestRunner {
 }
 
 extension GuestRunner {
-    /// A purchase's total in a human-mode browser: (the site from its address bar, the page's text from each place the label
-    /// is, why not). The text is untrusted, kept in memory only for the amount it holds.
-    func humanTotal(_ t: GuestTarget, origins: [String], label: String, windowID: Int?, timeout: TimeInterval) -> (String?, [String]?, [String]?, String?) {
+    /// A purchase's total in a human-mode browser: the site from its address bar, the page's text from each place the label
+    /// is and the words before it, whether each place's text stops at its 120-character slice (the helper says so, or the
+    /// text reaches 120 in characters, UTF-16 units or scalars), whether the page's text was cut where it was read, and why
+    /// not. The text is untrusted, kept in memory only for the amount it holds.
+    func humanTotal(_ t: GuestTarget, origins: [String], label: String, windowID: Int?, timeout: TimeInterval)
+        -> (origin: String?, texts: [String]?, befores: [String]?, cuts: [Bool], cut: Bool, why: String?) {
+        func no(_ o: String?, _ why: String) -> (origin: String?, texts: [String]?, befores: [String]?, cuts: [Bool], cut: Bool, why: String?) {
+            (o, nil, nil, [], true, why)
+        }
         var req: [String: Any] = ["mode": "total", "origins": origins, "label": label]
         if let w = windowID { req["window_id"] = w }
         guard let encoded = try? JSONSerialization.data(withJSONObject: req),
               let r = try? opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10) else {
-            return (nil, nil, nil, "the VM couldn't be reached")
+            return no(nil, "the VM couldn't be reached")
         }
-        if r.cancelled { return (nil, nil, nil, requesterLeftReason) }
-        if r.timedOut || r.interrupted { return (nil, nil, nil, "the VM didn't answer in time") }
+        if r.cancelled { return no(nil, requesterLeftReason) }
+        if r.timedOut || r.interrupted { return no(nil, "the VM didn't answer in time") }
         if r.status == 255 && String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") {
-            return (nil, nil, nil, "the VM refused the desktop account's key, which human-mode browsers need (SSH_AUTH=key)")
+            return no(nil, "the VM refused the desktop account's key, which human-mode browsers need (SSH_AUTH=key)")
         }
         let last = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
         guard let raw = parseJSONObject(Array(last.utf8)), let okN = raw["ok"] as? NSNumber, CFGetTypeID(okN) == CFBooleanGetTypeID() else {
-            return (nil, nil, nil, "the VM side failed (its own output isn't passed on)")
+            return no(nil, "the VM side failed (its own output isn't passed on)")
         }
-        guard okN.boolValue else { return (nil, nil, nil, (raw["reason"] as? String).map(fillReason) ?? "the VM couldn't read the page") }
+        guard okN.boolValue else { return no(nil, (raw["reason"] as? String).map(fillReason) ?? "the VM couldn't read the page") }
         let origin = (raw["origin"] as? String).flatMap { o in origins.first { $0 == o } }
-        guard let arr = raw["texts"] as? [Any], !arr.isEmpty, arr.count <= 10, arr.allSatisfy({ $0 is String }) else {
-            return (origin, nil, nil, "the VM side answered in an unexpected form")
+        func flag(_ v: Any?) -> Bool? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil } }
+        guard let arr = raw["texts"] as? [Any], !arr.isEmpty, arr.count <= 10, arr.allSatisfy({ $0 is String }),
+              let bs = raw["befores"] as? [Any], bs.count == arr.count, bs.allSatisfy({ $0 is String }),
+              let cs = raw["cuts"] as? [Any], cs.count == arr.count, cs.allSatisfy({ flag($0) != nil }), let cut = flag(raw["cut"]) else {
+            return no(origin, "the VM side answered in an unexpected form")
         }
-        guard let bs = raw["befores"] as? [Any], bs.count == arr.count, bs.allSatisfy({ $0 is String }) else {
-            return (origin, nil, nil, "the VM side answered in an unexpected form")
-        }
-        return (origin, arr.compactMap { ($0 as? String).map { String($0.prefix(120)) } }, bs.compactMap { ($0 as? String).map { String($0.suffix(40)) } },
+        let texts = arr.compactMap { $0 as? String }
+        let cuts = zip(texts, cs).map { flag($0.1) == true || reachesCap($0.0, 120) }
+        return (origin, texts.map { String($0.prefix(120)) }, bs.compactMap { ($0 as? String).map { String($0.suffix(40)) } }, cuts, cut,
                 origin == nil ? "the page isn't on the purchase's site" : nil)
     }
 }

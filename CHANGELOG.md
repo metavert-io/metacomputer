@@ -43,38 +43,6 @@ All notable changes to metacomputer are recorded here. The format follows
   words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
   every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
   byte for byte).
-- **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
-  marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads
-  with where the computer runs and what it's for.
-- **The hub's guards are modules in a pipeline, for contributors; nothing they decide changed** (`lib/hubguards/`;
-  CLAUDE.md, TESTING.md). Each guard is a module: `controller.py` (one controller, the user's handoff, the owner's
-  sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `human_checks.py` (the bot-check
-  gate), `chrome_guard.py`, `devices.py` (foreground-only input, the driver after an input reset), `human_pacing.py`,
-  `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py` and `capture_requests.py`, with `targets.py`, the model
-  of where a call's input goes that they share. `lib/mcp_hub.py` keeps the transport, the clients, the driver sessions
-  and the dispatch, and runs the guards at fixed points (every call, acting calls, right before the send, every message
-  from the VM, a call's result and answer, the hub's own text), in the order `lib/hubguards/registry.py` lists: the
-  order they ran in before, fixed and tested (`tests/test_hubguards.py`). Adding a guard is its module and its line at
-  each point it plugs into. `tests/test_hub_parity.py` replays a corpus recorded against v0.8.0's hub (218 steps: every
-  guard allowing and refusing, card numbers, keys a site makes, hidden text, a handoff, bounded mode) and every answer,
-  driver message, event and note is byte for byte the same. The code digest a hub records (`metacomputer update`
-  compares it) covers `lib/hubguards/` too. `lib/mcp_hub.py` went from 5,440 lines to 3,068.
-- **For contributors: each payment rail is a folder of its own**, `payments/<rail>/` (payments/README.md): Shop (with
-  `metacomputer shop`'s program, was lib/shop.py), AP2 mandates, Web Bot Auth and merchants' rules for agents. A
-  folder holds the rail's manifest, its Swift (`vault/*.swift`, which scripts/build-vault.sh compiles into the vault
-  for each registered rail, and whose files its source hash covers, so `metacomputer update` rebuilds the vault when a
-  rail changes), its page and its own checks. The framework is lib/paykit (the registry, an explicit list; the
-  manifests) and vault/PaymentRails.swift (the interface the core calls); the core keeps the generic card fill and
-  every decision a purchase makes (cards, caps and the spending record, approval per purchase, the agent card, typing
-  into a checkout), and a rail calls it. A manifest names the rail's commands and requests, never one of the core's,
-  and its route, never one the core writes; the build refuses a link anywhere on a rail's way, two rails naming one
-  request, and a registry without a rail the core needs (`NEEDED`), each before anything is compiled, and passes over
-  what a Mac or an editor leaves in a rail's folder. A new rail is its folder, one registry line and a CHANGELOG line;
-  `scripts/gen-payments.py` makes docs/payments-rails.md and CODEOWNERS' lines from the manifests.
-  `tests/test_payments.py` (new, no VM) checks the folders, the build, the generated files, the rails' requests as the
-  vault evaluates them and that no shared code names a rail; `tests/test_payments_parity.py` compares the vault's and
-  the CLI's outputs, the audit log and the AP2 mandates with another checkout's, replacing only what differs on every
-  run and verifying every signature first. Nothing a person or an agent sees changes.
 
 ### Fixed
 
@@ -216,30 +184,9 @@ All notable changes to metacomputer are recorded here. The format follows
   changes, a key in it starts every window's shield as for a browser the hub can't tell, a capture waiting on it
   fails, and the action log records it as withheld (no text; a note made during a reconnect's handshake waits for the
   new connection). Every message is judged by the connection it was read from, so a replaced connection can't answer
-  a current call or send requests and notifications; a bounded session's end ends its connection's process; and a
-  reconnect starts the next runtime under the lock a message holds while it's looked at. A connection the hub is done
-  with (a bounded session's end, a reconnect, a renewal) has its input closed and gets up to 25 s to finish and sign
-  its action log by itself before any signal (its input closed under the connection's own write lock); the relay's
-  TERM and HUP handler only notes the signal and wakes its main loop, which finishes once any signature under way is
-  done, and its signer runs in a session of its own; once the relay has noted the signal nothing more reaches the VM
-  (its handler points the relay's end of the connection at a pipe no one reads, every write checks for a stop first,
-  a write to a VM that stopped reading gives up at once, and a call recorded but not yet sent is recorded as not sent,
-  not as a stalled VM); every way into the relay's end (a signal, its input's end, the VM's side ending, a write that
-  fails) goes through one step that tells the log first, records what ended and wakes the main thread, which alone
-  finishes, once (its reader no longer finishes and exits on its own), so the log makes no periodic signature from
-  then on and a VM that sent a line over the limit is reported to the hub as such (exit 1) whatever came first; its
-  writes to the client give up on a stop too; every wait in ending a connection or the hub is in
-  `lib/budgets.py`, where a test holds each one that ends in a kill above the waits it must outlast (the hub's grace
-  before it kills a connection, 3 s before, is 30 s, and covers the relay ending its driver, a signature under way and
-  its last; `hub stop` waits 40 s, was 8 s, before it kills the hub; normal stops are as quick as before), and lists
-  every call on the way from a stop to the exit that can wait, with what bounds it (a test scans the code for one it
-  doesn't list); shutdown doesn't wait out a stuck write (1 s, then it ends that connection's process group); the
-  hub's idle exit and restart for other settings are decided on a thread of their own, so `hub stop` doesn't wait for
-  their checks, and a connection that arrives as the hub stops is closed, not served; the events' last flush of a
-  relay or hub on its way out has a hard limit, shared out so an event the worker had started is still rescued
-  (`events status` counts what it couldn't record); the withheld notes' queue has a lock of its own, and a note whose
-  send failed goes on with the connection that's current now;
-  `browser_prepare` and
+  a current call or send requests and notifications; a connection
+  whose bounded session ended has 15 seconds to finish and sign its log before it's ended; and a
+  reconnect starts the next runtime under the lock a message holds while it's looked at; `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the
@@ -259,6 +206,614 @@ All notable changes to metacomputer are recorded here. The format follows
   icons anyway, and the check let the guest stall the hub (a process and a thread per pid, unbounded output) and could
   leave the shield stuck on (a failed answer kept until a reconnect). `desktop_apps` entries are objects now: app,
   titles, kind.
+
+## [0.10.0] - 2026-12-23
+
+### Added
+
+- **A VM's own storage location: `VM_STORAGE`, `vm move NAME --storage LOC`, `vm create NAME --storage LOC`**
+  (docs/storage.md "Where VMs live", docs/commands.md). A VM, its baseline (and `-prev`) and its checkpoints can be kept
+  in one of the runner's storage locations other than its default (an external drive, say), named in its settings
+  file; empty, the default, changes nothing. With it set, every runner call about that VM's own names (create, clone,
+  run, stop, delete, get, set, ls) names the location, since the runner takes a bare name to the first location in its
+  settings that has it; reset, restore, checkpoints and the baseline stay in it. The location is checked where it's
+  used: in the runner's list, its folder there now (a drive that isn't connected refuses, saying so, before anything
+  is built, copied, started, deleted or its checkpoints listed), not a VM's folder or the checkout, in one or around
+  one, not another of the runner's locations under a second name (a link, one inside the other: refused, naming it),
+  and none of the VM's copies kept in another location; a path in its place is refused when the settings are read.
+  `vm move` copies each into the location under its own name, checks each copy (listed there, the original's disk
+  size, the original's MAC address set back on it, and a macOS VM's machine identifier), writes `VM_STORAGE` and reads
+  it back, and only then deletes the originals through the checked delete, each only when its folder and its copy's
+  are physically apart (device and inode, links followed); a failure, Ctrl-C, TERM or HUP before that deletes its
+  copies (only those it made and pinned; naming, with its path, any it couldn't delete or can't tell is gone, and what
+  a copy that failed left) and leaves the originals and the settings as they were. A move whose process was killed is found by the next one, its copies checked against their
+  originals (MAC address, machine identifier, disk size), and finished (`--finish`) or undone (`--undo`) only when
+  asked. It's refused while any copy of the VM runs (asked where the runner has each, and in the destination) or its
+  state can't be told, a session holds it or a handoff is open, for a VM kept for a controlling Mac, and while the
+  location it's kept in now (the runner's default too) isn't there; it wants the name typed (`--confirm NAME`), and
+  `--dry-run` shows the copies, sizes and free space, refusing without room for everything and a margin. `list` and
+  `vm list` show the location (a STORAGE column, `storage` fields in `--json`) and "drive not connected" for a VM
+  whose location's folder isn't there, and the event stream has `lifecycle.vm_moved`. A macOS VM made `--from` an
+  approved source clones it from the source's own location. `install.sh` measures the space and finds the VM in
+  `VM_STORAGE`'s location when it's set. Folder volumes and reference disks are refused at, inside or around every
+  storage location the runner lists (failing closed when the list can't be read, or a location in it isn't absolute,
+  has `..` or can't be read). Every delete a move makes goes through one check that finds both folders again from
+  the runner's settings just before it. A settings file in a folder under `config/vms/` is refused (it's neither a
+  VM's own nor a file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no
+  `config/local.env`; with `config/vms/` there but impossible to enter, the settings are refused, saying so, whichever
+  file would be chosen. The parsing of the runner's `config get` is one function now (`mc_lume_locations`), used by
+  the identity rule, `vm_dir` and the new check. Tests: `tests/test_vm_storage.py`.
+
+## [0.9.0] - 2026-12-22
+
+### Added
+
+- **`metacomputer sh --read-only` is confined on Ubuntu computers** (SECURITY.md "`--read-only`, confined";
+  docs/shell.md). It was a promise, not a sandbox: the script ran as the desktop user and could reach the desktop. Now
+  the VM runs it only through the guest's confinement program (`guests/ubuntu/read_only_confine.py`, the manifest's new
+  `parts.read_only_confine`), which the Mac sends with every run, so existing computers get it with no rebuild. The
+  script gets Landlock (reads everywhere, writes only in a fresh scratch folder, its `$TMPDIR`, removed after; TCP
+  connects only to ports 80 and 443 on kernels whose Landlock can limit them, and no IPv4 or IPv6 socket at all on older
+  ones) and a seccomp filter (no Unix sockets, so no display, session or accessibility bus; no IPv4 or IPv6 socket but
+  TCP, UDP and ping, so no MPTCP or SCTP, and no `listen`; no `ptrace`, `process_vm_*`, io_uring, BPF or
+  `perf_event_open`; signals only to its own process group; no `chmod`, `chown`, times or attributes). Nothing it starts
+  outlives the run: all of it stays in one session, which the confinement's parent leads (so the kernel can't continue a
+  process the end has stopped), and which the end stops and then kills, and a run whose end ran out of time, or whose
+  scratch folder couldn't all be removed in time, says so; what's left stays confined. It fails closed: a run it can't
+  confine (a kernel without Landlock, or with one older than ABI 3, Linux 6.2) is refused with exit 125 (`kind`
+  `confine`) and nothing runs. `--json` and the action log's result say how a run was confined (`confined`: its Landlock
+  ABI, its network and how its end went: `clean`, `left`, `kept` or `unknown`). `tests/live/read_only_confine_check.sh`
+  checks it on a running computer (`metacomputer sh --read-only --timeout 120 --file
+  tests/live/read_only_confine_check.sh`). macOS computers keep the unconfined `--read-only`, and say so.
+- **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
+  `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
+  `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps
+  the window's state from its own window list at each read a session makes (`get_window_state`; `verify_state` and a
+  `run_steps` observation, with a list asked for as they return; `get_desktop_state`'s windows; a read that ends in an
+  error keeps nothing), with titles only as digests, and before such keys compares it with the live list: the window
+  gone, minimized or off screen; its title changed (not a document's modified marker or a page's leading count of new
+  items, and not after the session's own keys in that window when one of them could change a title, its Return or a
+  save: plain typing never excuses it); a window of the same app now in front of it; for keys with no pid and no
+  window, another window on top (after the session's own press on the desktop with no window named, launch or window
+  switch, compared with the list right after it; not checked where the window list gives no stacking order). Desktop scope with a pid or a window
+  is that window's input, and checked as it. `KEY_GUARD=note` sends the keys and puts what changed in front of the
+  answer; `on` refuses before anything is sent (code `window_changed_since_read`, hint "read the window again", the
+  read to make next with the refused window's own pid, none when it isn't known); `off` records nothing. More than 256
+  windows open: `on` refuses (`too_many_windows`, as the coordinate guard), `note` says it couldn't check. Keys with x,y
+  stay the coordinate guard's; typing aimed at an element isn't checked. In a batch, key steps after a step that can
+  open a window or change a title (a click on a button, link or menu item by role, Return, Space, Ctrl+T/Tab/R,
+  Alt+Left/Right, the coordinate guard's steps) aren't checked. Measured on 274 recorded sessions (4,679 driver calls,
+  1,951 batches): `on` would have refused 7 of 864 checkable key calls, each after the agent's own change and none
+  wrongly aimed, so the default is `note`. Which field has the focus inside a window isn't in the driver's reads, so
+  that stays unchecked (SECURITY.md, "Where it ends"). The window layouts the coordinate guard keeps now carry each
+  window's pid and title digests; the coordinate guard counts press_key's modifiers list with its key (Ctrl+S given as
+  key `s` with modifiers `ctrl`), and its live window list is dated when it was asked for. `bench.py --key-guard`
+  (`BENCH_KEY_GUARD`, default `off` as earlier runs) passes `MCOMP_KEY_GUARD` and records it in the run and its
+  report. Tests: `tests/test_hubguards.py` and `tests/test_hub.py`'s key guard checks; `tests/test_hub_parity.py`'s
+  corpus is recorded again with the key guard at its default (`note`).
+- **Uncertain outcomes are reconciled, never replayed: the hub enforces it** (`REPLAY_GUARD=on`; SECURITY.md,
+  "Uncertain outcomes"). "Never resend to make sure" was only words in the hub's instructions. Now, when an acting
+  call's outcome is uncertain, its result gets the hub's note, and the same call on that window is refused
+  (`uncertain_outcome_replay`, nothing sent) until a read of it. Uncertain: the driver's `effect` is `unverifiable`,
+  `suspected_noop` or `partial` (where it gives nothing structured, a `run_steps` step's or a failed batch's words
+  that it wasn't verified, only in the driver's fixed forms and with quoted names taken out line by line, since the
+  driver doesn't escape them: a line of its own that keeps a quote it can't pair counts as uncertain; a batch's
+  read of a window, which begins only at the driver's own line, is the VM's text, where the driver's words still
+  count; a batch's text whose step lines and read aren't one whole sequence (numbered from 1, each once and in order,
+  up to the last step's, the read after that, no step-shaped line in the read) is unclear, every covered step
+  uncertain; a batch's
+  answer that leaves a step out, repeats one or can't be matched to the steps counts as uncertain, and so do a
+  structured step it reports as not ok and a failing step that failed in its `action` or `expect` phase or names
+  none, but not one that failed at `wait_for` or `find`, before anything was sent); it ended in a JSON-RPC error
+  after it was sent; its answer never came (the driver connection dropped, a write failed, the answer was too complex
+  or withheld); its client cancelled it or went away (counted while it runs, for at most 30 minutes from when it was
+  sent); it ran past the hub's new 120 s deadline (counted while it runs, with no time limit while its client waits;
+  then the driver's answer decides); or the
+  hub stopped with it in flight, which a marker in `RUN_DIR/hub/inflight/` (when and which places, none of its
+  arguments; written under a temporary name and renamed; one that can't be read marks every place) tells the next
+  hub, for every client, for up to 30 minutes. Covered: typing, clicks, keys other than navigation, `invoke_menu`,
+  `set_value`, `browser_click` and `browser_type`, as calls and as `run_steps` steps, across both, with human
+  pacing's added moves and typing runs mapped back to the caller's steps; navigation keys and scroll are exempt.
+  "The same call" is an HMAC with a key each hub draws at random, over the canonical arguments without the session
+  label: nothing is kept in clear. A mark is kept per place (each window a step could have run in, a browser tab, a
+  process), and a read of that place ends it (`get_window_state`, `verify_state`, `get_browser_state` and the tabs it
+  lists, a screenshot, `zoom`, `get_desktop_state`; not `get_accessibility_tree`, `list_windows` or
+  `parse_visual_regions`), as long as its client was still waiting for it; so do a batch's own `observe` and a `zoom`
+  after its last action (the only read step the driver runs: it skips one between actions), and its
+  `expect`/`wait_for` after the step on that step's own window. It runs first of the guards a read of the window
+  satisfies (before the coordinate guard, the key guard and the bot check), so when one of them would refuse the same
+  call too, the replay guard's refusal is the one given. The action log gets
+  `uncertain_outcome` and `replay_refused` records, with no text. `note` notes the repeat instead of refusing; `off`
+  turns it off; the hub's instructions to its clients say which. Measured first on 277 recorded sessions (2,604
+  acting calls, 5,705 acts): the guard would have refused 10 calls (0.38%) in 8 sessions, each costing one read (3
+  of them repeating a step whose batch failed in its `action` phase; 7 with a batch's checks counted only on the
+  step's own window before the phases counted), and 17 if a batch's own checks didn't count as reads; of 325 steps
+  repeated within a batch, 280 were navigation keys or scroll. The idea is the one known as
+  reconciliation instead of replay. `tests/test_hubguards.py` covers each source, the restart markers, the reads,
+  batches, exemptions and modes, and that no hash, mark, marker or record holds the call's text.
+
+### Changed
+
+- **A weaker promise during a handoff: an agent's confined `sh --read-only` goes ahead while the user has the
+  computer.** It was refused, since an unconfined script could reach the desktop. On a computer whose guest confines
+  it (Ubuntu) it can't, so it runs, and it no longer waits for the dispatch lock a handoff takes. A run whose
+  confinement fails in the guest is still refused during a handoff, and on a guest that doesn't confine it (macOS) an
+  agent's `--read-only` is refused as before, re-checked under the dispatch lock.
+- **On Ubuntu, `--read-only` scripts can do less:** `chmod`, `touch`, `cp -p`, `tar x` restoring file times (`tar
+  xmf` doesn't), and writes anywhere but `$TMPDIR` fail (with "Operation not permitted" or "Permission denied"), as do
+  `kill PID` and job control's `kill %N` (signal the script's own group with `kill 0`, or use `timeout`, which does),
+  `listen` and sockets other than TCP, UDP and ping (MPTCP, SCTP, raw), and any signal that stops or continues a
+  process (`kill -STOP`, `kill -CONT`, Ctrl-Z, `fg`, `bg`; `timeout` still ends its command), and joining another
+  process group (a `set -m` pipeline's later processes stay in the shell's group, and bash says so). `clone3` and
+  `timer_create` say ENOSYS (glibc's threads and `timeout` fall back without them). Below Landlock ABI 6, `raise()`
+  and `pthread_kill` work only with SIGURG; from ABI 6 (Linux 6.12), `kill -0` to a process outside the run is
+  refused. A computer whose kernel's Landlock is older than ABI 3 (Linux 6.2) refuses `--read-only`. Run a script
+  that needs them without `--read-only`, which takes the computer.
+
+- **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
+  marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads
+  with where the computer runs and what it's for.
+- **The hub's guards are modules in a pipeline, for contributors; nothing they decide changed** (`lib/hubguards/`;
+  CLAUDE.md, TESTING.md). Each guard is a module: `controller.py` (one controller, the user's handoff, the owner's
+  sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `human_checks.py` (the bot-check
+  gate), `chrome_guard.py`, `devices.py` (foreground-only input, the driver after an input reset), `human_pacing.py`,
+  `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py` and `capture_requests.py`, with `targets.py`, the model
+  of where a call's input goes that they share. `lib/mcp_hub.py` keeps the transport, the clients, the driver sessions
+  and the dispatch, and runs the guards at fixed points (every call, acting calls, right before the send, every message
+  from the VM, a call's result and answer, the hub's own text), in the order `lib/hubguards/registry.py` lists: the
+  order they ran in before, fixed and tested (`tests/test_hubguards.py`). Adding a guard is its module and its line at
+  each point it plugs into. `tests/test_hub_parity.py` replays a corpus recorded against v0.8.0's hub (218 steps: every
+  guard allowing and refusing, card numbers, keys a site makes, hidden text, a handoff, bounded mode) and every answer,
+  driver message, event and note is byte for byte the same. The code digest a hub records (`metacomputer update`
+  compares it) covers `lib/hubguards/` too. `lib/mcp_hub.py` went from 5,440 lines to 3,068.
+- **For contributors: each payment rail is a folder of its own**, `payments/<rail>/` (payments/README.md): Shop (with
+  `metacomputer shop`'s program, was lib/shop.py), AP2 mandates, Web Bot Auth and merchants' rules for agents. A
+  folder holds the rail's manifest, its Swift (`vault/*.swift`, which scripts/build-vault.sh compiles into the vault
+  for each registered rail, and whose files its source hash covers, so `metacomputer update` rebuilds the vault when a
+  rail changes), its page and its own checks. The framework is lib/paykit (the registry, an explicit list; the
+  manifests) and vault/PaymentRails.swift (the interface the core calls); the core keeps the generic card fill and
+  every decision a purchase makes (cards, caps and the spending record, approval per purchase, the agent card, typing
+  into a checkout), and a rail calls it. A manifest names the rail's commands and requests, never one of the core's,
+  and its route, never one the core writes; the build refuses a link anywhere on a rail's way, two rails naming one
+  request, and a registry without a rail the core needs (`NEEDED`), each before anything is compiled, and passes over
+  what a Mac or an editor leaves in a rail's folder. A new rail is its folder, one registry line and a CHANGELOG line;
+  `scripts/gen-payments.py` makes docs/payments-rails.md and CODEOWNERS' lines from the manifests.
+  `tests/test_payments.py` (new, no VM) checks the folders, the build, the generated files, the rails' requests as the
+  vault evaluates them and that no shared code names a rail; `tests/test_payments_parity.py` compares the vault's and
+  the CLI's outputs, the audit log and the AP2 mandates with another checkout's, replacing only what differs on every
+  run and verifying every signature first (lifetimes the vault sets are compared, rounded; every complete JSON
+  document in an output, pretty-printed too, parsed first; absolute times compared as their offset from the start of
+  the run they're in, signed and in text too, or in a record outside a run from its own time, so how they relate
+  survives; every time in a record but a named event time as a signed offset, never erased; a JSON document normalised
+  once, never passed through the text rules again; a signature's parameters read in any order, quoted, JSON-escaped
+  or bare; a terminal's clock time never matched inside a timestamp; and a purchase key as the whole value it is).
+  Nothing a person or an agent sees changes.
+
+### Fixed
+
+- **A form whose human check is built into the page can be filled after you hand the computer back** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/botcheck.py`, `lib/owners.py`; SECURITY.md "Human checks on screen"). A sign-up
+  or contact form's "I'm not a robot" box stays on the page whether it's ticked or not, so every read marked the window
+  again and its form stayed locked, even after `metacomputer handoff --why captcha` and your Hand back. Now, when you end
+  such a handoff with Hand back, `handoff done` at your terminal or Enter where it waits (the handoff's record, which
+  only those routes of yours end as done; a cancel, the time limit or the agent's own cancel clear nothing), each window
+  marked then, whose mark started at most 30 minutes before the handoff opened (at its last read, or at an earlier
+  hand-back that kept it), counts as cleared by you, if a whole read of it (no
+  `query`, no `since`) showed the check: a later read that shows the same check, with the same title and site and only
+  the texts that whole read's marks matched (at most 8, kept in memory), gets a note saying you handled it at that time
+  and to hand the computer back for the check and the submit, instead of a mark. A narrow read never replaces what a
+  whole one showed; a window no whole read showed the check in stays marked after the hand-back, and until a whole read
+  shows the check each note says so and to read the window whole before handing it over again.
+  Only what could reach the check stays refused there: its widget's rows by element token, from the whole read that
+  handed the token out (the rows under the check's own frame inside the page, or under its container when the page
+  draws it, and the rows above it up to the page; a frame row named for the check is the widget with its rows, never
+  the form around it), a token from a read the hub didn't see whole or a row it couldn't
+  place, pixel input aimed at the window (a click with no point and `parallel_mouse_drag`'s drags too), a page tool's
+  input there, `run_script`, and what the hub can't place. Scrolling, keys to the focused element, a page's scroll,
+  navigating it and answering its dialog aren't refused (a stated limit). The rows are read in the role names the
+  driver writes on each guest (`check box`, `heading 2`, `AXCheckBox`); a line it can't read makes only its own rows,
+  and those under it, unknown. The clearance stays through the hub's own reconnect after the handoff's input reset
+  (the widget's rows come from the next whole read). A change of title, site, kind or wording, the window going, a new
+  driver runtime, 30 minutes or a change of `BOT_CHECK` ends it, and the next read that shows a check marks the window
+  again. The skill and the hub's instructions say how to work such a form: read the window whole and hand over first
+  ("look it over and hand back"), fill it through element tokens from a whole read, then hand over again for the check
+  and the submit. `BOT_CHECK=note` and `off` are unchanged. Tests: `tests/test_hub.py` ("a human check the person
+  handled" and its routes, through the real input reset and reconnect), `tests/test_botcheck.py` (what the marks
+  matched, the widget's rows on Linux and macOS role names and on lines it can't read; a fixture with a real widget's
+  rows on an invented form), `tests/test_hubguards.py`, `tests/test_doc_claims.py`; the parity corpus's hub
+  instructions recorded again.
+- **While a window is marked for a human check, the calls that could still reach it are refused too** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/hubguards/targets.py`, `lib/mcp_hub.py`; SECURITY.md "Human checks on
+  screen"). An element token from that window's read is refused whatever `window_id` the call names, directly or in a
+  `run_steps` step; each of `parallel_mouse_drag`'s drags is read for its window; a page tool (`browser_click`,
+  `browser_type`, `browser_navigate` and the others) is matched to the window an exact bind of `get_browser_state`
+  bound its target to (a snapshot call never moves a target to another window), and one whose target the hub didn't
+  see bound is refused while any window is marked; `run_script`, whose calls the hub doesn't read, is refused while any
+  window is marked, and so are pixel input aimed at the desktop (a click with or without a point, a drag, typing at
+  x,y, a batch step), which lands on whatever window is there, and an element token whose read the hub can't place
+  (out of its memory, or a read that named no window). A mark that ends (30 minutes on, its window gone) takes what its
+  reads showed of the check with it; while a `--why captcha` handoff that opened within 30 minutes of a mark is open,
+  the mark's age counts only until the handoff opened, a mark the hand-back couldn't clear counts its 30 minutes from
+  the hand-back (a read without the check after the handoff still lifts it), and a handoff record that can't be read
+  holds every mark. A `--why captcha` handoff you hand back counts as a handoff since every mark older than its
+  opening, so a read without the check then lifts those even when no call met the handoff while it was open. The mark
+  also stays through the hub's own reconnect after an input reset, where
+  it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
+  routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place", "a
+  human check's mark: its 30 minutes and the handoff"),
+  `tests/test_hubguards.py`.
+- **Empty rows a long form has off-screen aren't reported as hidden text** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). The driver gives a row with no name or value of its own (an empty section or list item) its own
+  off-screen note as its label, so on a long form each such row was reported as hidden text quoting that note. That
+  note, word for word with at most 8 characters of whitespace around it, isn't page text any more; text a page puts
+  after "off-screen:" still is, and so is a label or value that only starts like the note, carries an invisible
+  character or runs on past padding of any length. Tests: `tests/test_hidden_text.py` ("the driver's off-screen note
+  on rows without text of their own", the padded and invisible-character copies).
+- **The live view takes your clicks and keys again when its server has fallen behind** (`lib/live_view_reset.py`,
+  `guests/ubuntu/live_view_reset.py`, session-init; SECURITY.md "Handing the computer to you", docs/guide.md "When
+  Claude needs you"). x11vnc read a viewer's input more slowly than a viewer sends it, so a Screen Sharing window left
+  open for days piled megabytes of pointer motion and update requests into its socket: the picture kept updating, but
+  each click or key waited behind hours of old input (and input from earlier handoffs could still land later in whatever
+  window was in front). New builds start x11vnc with `-allinput`. On every VM, built before this too, opening a handoff
+  and `metacomputer view --open` now restart x11vnc with `-allinput` when more than 64 KiB is waiting in a viewer's
+  socket or it runs without it, through a program sent over SSH (the guest manifest's new optional part
+  `parts.live_view_reset`; macOS's live view has none), and say so in one line: the restart drops every viewer and the
+  input queued for it, so reconnect if yours was open; the handoff checks it right after its announcement, before the
+  dialog, the panel and the instructions (nothing to click while it runs; its time limit counts from then, and until
+  then its record has 100 s more, so a short limit can't run out meanwhile; a stop before then shows it all first, and
+  announces it if that hadn't happened). From an agent, `view --open` decides under the dispatch lock: nothing during a
+  handoff, only a read while another session is using the computer. `metacomputer input-reset` in your own terminal
+  does the same (an agent's only reads it and says what you can run; it looks at the handoff again under the lock, and
+  isn't run once the devices' part said not now or that you have the computer), runs each part the computer has, and
+  takes `--json` (always one object; `--check` comes first). Failing to run it is a note, never a reason a handoff
+  doesn't open; an answer that doesn't come in time after a restart was asked for says the server may have restarted.
+  Tests: `tests/test_handoff.py` (the guest's answer, the handoff, `view --open` and `input-reset` with a stand-in
+  guest), `tests/test_guests.py` (the manifest part, session-init's `-allinput` and the restart's flags matching it).
+- **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;
+  SECURITY.md "The audit log, and sending it off this Mac" and "Paying for things", docs/payments.md "The audit trail").
+  With a required audit sink (`secrets audit-sink add NAME ... --required`) every use must reach it before it goes ahead,
+  and card purchases and AP2 signatures did; a Shop checkout (`metacomputer shop complete`) and a spend request's card
+  (`metacomputer shop card`) never asked the sinks, so a checkout could be approved and completed while the required sink
+  was down, with no record reaching it first. Now a Shop checkout is refused unless every required sink has acknowledged
+  its record before it's approved and again right before it's counted and completed, and a spend request's card is read
+  only after they have its record. Tests: `tests/test_vault_payments.py` section 15 (a sink that's down: nothing
+  approved or completed, Shop's CLI not run for a card; one that goes down while the approval waits: nothing counted or
+  completed; back up: completed, its record acknowledged twice).
+- **Nothing of a Shop purchase outlives the unlock** (`payments/shop/vault/ShopServer.swift`, `vault/PaymentServer.swift`
+  lockingProblem and lockDeadline; SECURITY.md and docs/payments.md, "Paying for things"). Each run of Shop's CLI had a
+  fixed time limit (two minutes for a read, three for the completion) and never looked at when the unlock ends, so a
+  checkout approved shortly before then, whose second read was slow, was still counted and completed after the vault's
+  time was up; an agent entry's checkout could cross it during its first read too. Now each run ends with the unlock at
+  the latest (an absolute end, fixed before it starts; work that has expired by then is never started) and as soon as
+  the vault starts locking (a `lock`, or its time up, watched on every turn of the run's wait), nothing is approved,
+  counted or completed once the vault is locking (it was locked, or its time ran out), and the instrument is written to
+  the CLI only while the vault is still unlocked, checked right before it goes; a run the vault stops early (its time
+  up, a refused release) is now ended before its standard input is closed (`vault/Guest.swift` runProcess, for every
+  program the vault runs), so it never reads an empty input it could act on. A completion stopped once any of the
+  instrument was written settles nothing (Shop may have done something): its entry waits for `spend-resolve`, as after
+  a timeout. One the vault refused before the CLI started, or stopped before a byte of the instrument went, sent nothing:
+  it's `failed`, and its entry isn't blocked. Tests: `tests/test_vault_payments.py` section 15 (20-second unlocks with a
+  slow stand-in: a second read and a first read running past the unlock's end, nothing approved, counted or completed; a
+  completion still running, never taken as completed and its entry blocked until settled; a slow step right before the
+  instrument goes, which is then never written, the completion failed) and section 16 (S4: a run that expired before its
+  spawn never starts; `lock` during a completion answered at once and the run stopped; the vault locking right at the
+  instrument's release: nothing written, failed, the entry's next checkout completes).
+- **`lock` is answered while a program runs even when 16 requests already wait** (`vault/Server.swift`
+  lockDuringStep; SECURITY.md "Bringing logins in"). While the vault waited on a program it held at most 16 waiting
+  connections and stopped taking more, so with 16 requests queued behind a slow step a `lock` waited behind the step
+  again (and could time out). Now, past the 16, a connection is taken only to look for a control request (`lock`,
+  `revoke`, `disconnect`, each only restricting), answered at once; anything else there is told the vault is busy.
+  Tests: `tests/test_vault_payments.py` section 16 (T5: 16 requests held behind a Shop completion, then `lock`:
+  answered at once, the run stopped, the 16 answered when the vault locks).
+- **Nothing goes out after a `lock` is answered** (`vault/Guest.swift` runProcess, `vault/Server.swift`,
+  `vault/PaymentServer.swift`, `vault/Codes.swift`, `vault/Capture.swift`, `vault/Mint.swift`; SECURITY.md "Bringing
+  logins in"). A `lock` answered while the vault waited on a program (the page check before a card part, say) set the
+  vault locking, but the checks that came after it looked only at the unlock's time and signals: the step went on and
+  the card part was typed after the lock had said it was done. Only a run of Shop's CLI watched the lock. Now every
+  program the vault runs for a request is held to the vault's locking and its end (none starts, and none is given any
+  more of its input), and every check before a value, a card part or a code goes out, and every reservation (so nothing
+  is signed or completed), refuses once the vault is locking. A mint the locking stops before any of its request
+  reached the adapter is "not created" (its reservation restored), never an unknown key the owner has to resolve.
+  Tests: `tests/test_vault_payments.py` section 17 (T1: `lock` during the page check before a card part: answered at
+  once, and no part of the card written); `tests/test_secret_mint.py` (M3: a create the vault's locking stops before
+  the adapter runs, the test build's MCOMP_VAULT_TEST_LOCK_BEFORE_MINT: not made, no record, the same mint goes ahead
+  after a new unlock).
+- **The vault's runner watches each program until it exits, and `lock` is answered while one runs** (`vault/Guest.swift`
+  runProcess, `vault/Server.swift` lockDuringStep; SECURITY.md "Bringing logins in" and "Paying for things"). For every
+  program the vault runs (ssh for a fill, a code or a relay, a mint adapter, a capture destination, Shop's CLI), the wait
+  ended once the program closed its outputs, and a final wait for it had no time limit: a program that closed them and
+  ran on kept the unlock process waiting past its deadline, with nothing stopping it. And a `poll()` failure other than
+  an interruption ended the wait without killing the program, so its input was closed (it could read a cut-off value as
+  whole) and the vault then waited for it with no limit. Now the program is watched until it exits, bound by its deadline
+  (an absolute end fixed before it starts; work already past it is never started), signals and its requester throughout,
+  a failed wait ends the run like a signal (killed before its input closes), and the last wait for it is bounded. And a
+  `secrets lock` sent while the vault waits on a program is answered at once and takes effect (it waited behind the
+  program, and could time out after 15 seconds); a run of Shop's CLI stops there, other programs end their step within
+  their own time limit. Tests: `tests/test_vault_payments.py` section 16 (S4: a stand-in that closes its outputs and runs
+  on, killed at the deadline; a failed wait before the instrument goes, the CLI never reading it; `lock` during a slow run,
+  answered at once).
+- **A Shop purchase with no shop entry stored is counted and settled like any other** (`vault/PaymentServer.swift`
+  reserveAccountCompletion, settleAccountCompletion; `payments/shop/vault/ShopCommands.swift` spend-resolve;
+  SECURITY.md and docs/payments.md, "Paying for things"). With no `--kind shop` entry, `metacomputer shop complete` holds
+  a checkout to the defaults (every purchase asks you, no caps): the documented setup after `shop-cli set` and `shop
+  login`. Those purchases skipped the spending record entirely, so a successful one never reached it, and a completion
+  that timed out after Shop may have charged left no marker: the next purchase went ahead, after a restart too. Now the
+  defaults are counted, marked and settled exactly like a stored entry, under an id of their own: the reservation and
+  its unresolved marker are sealed in the vault before the CLI completes anything, a definite outcome settles it, and
+  one that isn't known blocks the next Shop purchase until you settle it with `spend-resolve --shop-defaults` (the
+  listing names it `your Shop account (no shop entry)`, with that command), also after you add a shop entry. Of the
+  two ways to close this, requiring a stored shop entry before any Shop purchase would have broken that documented
+  setup, so the defaults keep working and get the same accounting instead; a shop entry stored while a purchase through
+  the defaults waits for its approval refuses that purchase's reservation (it would now be held to another policy).
+  Tests: `tests/test_vault_payments.py` section 15 (a vault with no shop entry: a completed checkout fills a spending
+  record with room for one entry, so the next is refused before anything is asked; a completion still running when the
+  unlock ran out blocks the next purchase after a new unlock until `spend-resolve --shop-defaults`, which the listing
+  names, and then it goes ahead).
+- **Which unsettled Shop completions hold a purchase is decided in the vault's core, and each is settled once**
+  (`vault/PaymentServer.swift` accountMarkers, accountMarkerSelection, pendingSpendProblem, settleCompletion;
+  `payments/shop/vault/ShopCommands.swift` spend-resolve; SECURITY.md and docs/payments.md, "Paying for things"). A
+  purchase was held only by its own entry's unsettled completions, so storing a shop entry let purchases go ahead past
+  an unsettled one through the defaults (with no entry stored), and removing an entry did the same past its own; a
+  stored entry named `shop` (the name the docs suggest) made the defaults' unreachable by `spend-resolve shop`, whose
+  meaning was decided in the rail's folder. Now the core decides: a Shop purchase is held by its entry's own, the
+  defaults' and a removed entry's unsettled completions (each may have charged the same Shop account), while another
+  stored entry's hold only that entry; `spend-resolve` settles a stored entry's by its name, the defaults' with
+  `--shop-defaults` and any one by its reservation's id (`--reservation ID`), and its listing gives each one's exact
+  command. And an outcome that arrived after you settled a completion by hand (`spend-resolve NAME --extra 5` while
+  Shop's CLI was still answering), or the other way round, added its extra amount a second time and could exhaust a cap:
+  a completion is now settled once, by its reservation's id, and an extra amount goes in only in the write that ends its
+  marker. Tests: `tests/test_vault_payments.py` section 16 (a defaults' completion still holding purchases after an
+  entry named `shop` is stored, settled with `--shop-defaults`; a removed entry's holding another entry's purchases,
+  settled by its reservation id; a completion settled by hand while the CLI was still answering, its later report adding
+  nothing).
+- **A Shop checkout whose currencies disagree is refused before it's approved** (`payments/shop/vault/ShopServer.swift`
+  checkoutTerms; SECURITY.md and docs/payments.md, "Paying for things"). The vault read a checkout's own currency and
+  ignored the one its payable total names, so a checkout saying USD with its total in EUR was approved against USD caps
+  and completed; only the check of what Shop says it charged noticed, after the charge. Now, at both reads, every
+  currency the checkout's totals name must be text and the checkout's own (as the completion's answer and an AP2
+  checkout are held to); a total in another currency, or a currency that's a number or null is refused before anything
+  is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
+  section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
+  completed; the same currency in lower case: completed), and section 16 (S6: a payable total that turns EUR only at the
+  second read, after the approval: refused there, nothing counted or completed; T6: only that read's parsed subtotal
+  given another currency, through the test build's MCOMP_VAULT_TEST_SECOND_READ_CURRENCY, so the shared currency rule
+  is what refuses).
+- **A Shop answer's odd currency field is never echoed** (`payments/shop/vault/ShopServer.swift` shopCurrencies;
+  SECURITY.md and docs/payments.md, "Paying for things"). The warning for a completion whose currencies disagree named
+  every currency string in Shop's answer, so a subtotal's `currency` holding anything (a card number or an
+  instrument's token echoed back) went to the response, the unlock terminal and the audit record. Now it names only
+  values shaped like a currency code (three letters), and says "an invalid currency" for anything else. Tests:
+  `tests/test_vault_payments.py` section 16 (T4: a subtotal currency that's a long run of digits, in none of the
+  response, the terminal or the audit log).
+- **What a Shop completion says it charged is held to the checkout's currency rule** (`payments/shop/vault/ShopServer.swift`
+  shopCurrencies; SECURITY.md and docs/payments.md, "Paying for things"). The check after a completion compared only the
+  answer's own currency and its payable total's, so an answer whose subtotal (or another total) named a different
+  currency, or one that's a number or null, still counted as verified and its marker went. Now one function holds every
+  read of a Shop answer to the same rule: its own currency, as text, and every currency it and any of its totals name
+  the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
+  Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
+  null, beside a USD total).
+- **In /agents.md, a spaced ellipsis or a stray mark isn't dropped** (`payments/merchant-rules/vault/MerchantRules.swift`
+  rulesBlocks). "Agents may buy. . .", "Agents may buy; ." or "Agents may buy. !" read as the permission alone: the
+  parts after it were empty once their mark was off, and dropped. Now such a part is kept as it is, which no rule
+  recognises, so the file is "can't tell". Tests: `payments/merchant-rules/tests/cases.json` (three "unclear"; every
+  earlier decision the same) and the selftest.
+- **In /agents.md, an ellipsis or a closing ";" isn't a permission** (`payments/merchant-rules/vault/MerchantRules.swift`
+  rulesBlocks; docs/payments.md "Paying for things"). "Agents may buy..." or "Agents may buy;" before a documentation
+  link read as permission (the marks were taken off). Now only one closing full stop or exclamation mark is taken off,
+  and a ";" only where it split a block; "...", "…" and a ";" that ends a block or a heading stay, so the sentence is
+  never a permission. Tests: `payments/merchant-rules/tests/cases.json` (three "unclear"; every earlier decision the
+  same) and the selftest.
+- **In /agents.md, "check out" a thing is looking, and a sentence that leads on isn't a permission**
+  (`payments/merchant-rules/vault/MerchantRules.swift` permissiveClauses, rulesBlocks, parseAgentsMD; docs/payments.md
+  "Paying for things"). "Agents may check out our catalog and compare prices." read as checkout permission, and so did
+  "Agents may buy:" or a heading "## Checkout is open to agents:" before a link (their closing ":" was taken off). Now
+  "check out" counts only on its own ("Agents may check out." still allows), only a full stop, an exclamation mark or
+  the ";" a sentence was split at is taken off (a ":" or "," stays, so the sentence is never a permission), and a file
+  past 256 KiB (what's read) is "can't tell". Tests: `payments/merchant-rules/tests/cases.json` (five "unclear", two
+  "allowed"; every earlier decision the same) and the selftest.
+- **An /agents.md allows card entry only with an explicit checkout permission** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesBlocks; SECURITY.md and docs/payments.md, "Paying for things"). A file
+  holding only a title, a documentation link or a contact line ("# Checkout Policy for AI Agents" then "Docs:
+  https://..."), or one asking its permission as a question ("Agents may buy?"), read as nothing against card entry.
+  Now a found, non-empty file needs a permission naming buying, ordering, paying or checkout to read as allowed, and a
+  sentence or heading that ends in "?" is never a permission. An empty file reads as before. Tests:
+  `payments/merchant-rules/tests/cases.json` (those four: "unclear"; every earlier decision the same), the selftest
+  ("# Agents" then "Thank you." alone is now "can't tell").
+- **An /agents.md is understood only when the vault can read all of it** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesCheckoutWords; SECURITY.md and docs/payments.md, "Paying for things"). A
+  file with no permission in it was held only to its sentences about checkout or agents, so "Exclusively via our
+  API.", "With written permission.", a ban in French or Japanese, or a ban split by zero-width spaces read as nothing
+  against card entry, and an agent card paid. Now every sentence, fragment and heading must be recognised, whether or
+  not the file grants anything; an invisible or default-ignorable character, or a letter outside ASCII, makes it
+  "can't tell" too; and a permission only to browse, compare, search or fill a cart isn't permission to check out.
+  More stores read "can't tell" (any prose the vault doesn't recognise): the accepted cost. Every earlier corpus
+  decision is the same. Tests: `payments/merchant-rules/tests/cases.json` (those cases, a thank-you line that doesn't
+  hide the next one, browse-only and cart-only permissions: "unclear"; they read "allowed" on the build before), the
+  selftest ("Shipping takes three days." alone is now "can't tell").
+- **A ban or a handoff in /agents.md is found where it's recognised** (`payments/merchant-rules/vault/MerchantRules.swift`
+  parseAgentsMD; SECURITY.md, "Paying for things"). The understood check read the file's blocks (blockquote markers
+  stripped, wrapped lines joined), but the bans and handoffs were looked for in the whole file as one text, markers and
+  all: "> No automated" / "> checkout." and "> Ask the buyer to" / "> complete checkout." beside a permission were
+  recognised as rules but enforced as neither, so an agent card paid. Now one parse decides both: bans and handoffs are
+  found in the same blocks and sentences. Tests: `payments/merchant-rules/tests/cases.json` (those two, a ban and a
+  handoff, and their wrapped list-item variants: forbidden; a numbered item's wrapped card-entry ban: forbidden; a ban
+  split across two headings and a paragraph is now "unclear", where the whole-file text read it as a ban: never
+  allowed either way), the selftest.
+- **A permission in /agents.md counts only in a file the vault can read in full** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesNeutralLines; SECURITY.md and docs/payments.md, "Paying for things"). A
+  condition with none of the restricting words ("Agents may buy." then "After obtaining written authorization.", "With
+  written permission.", "Exclusively via our API.") still read as permission. Now, in a file that grants permission,
+  every other sentence, fragment and heading must be recognised: a ban, a handoff, a permissive form, a title that only
+  names the topic, a thank-you, or a contact line that's only a web or email address; anything else makes it "can't
+  tell". A file without a permission is read as before. More stores read "can't tell" (one with API documentation
+  beside its permission, say): the accepted cost. Tests: `payments/merchant-rules/tests/cases.json` (those three, two
+  files with API documentation beside a permission: "unclear"; the permissive file with a "See https://... for details,
+  e.g. returns." line is now "unclear" too, and a copy with only "Help: https://..." is "allowed"), the selftest.
+- **A permission in /agents.md counts only in a file with nothing restrictive left over** (`payments/merchant-rules/
+  vault/MerchantRules.swift` parseAgentsMD, rulesRestrictiveWords; SECURITY.md and docs/payments.md, "Paying for
+  things"). A qualification in another paragraph, list item or heading still fell away: "Agents may buy." then "Only
+  with prior written consent." as two paragraphs or two list items, and "## Automated checkout" then "### Disabled",
+  read as permission. Fixing such cases one at a time kept leaving the next, so the rule is now conservative by
+  construction: a word that restricts or qualifies (a short fixed list: only, unless, if, but, must, require, prior,
+  consent, approval, confirm, human, buyer, customer, not, no, never, disabled, prohibited, reserved, restricted, limit,
+  up to, suspend, ban, block and their forms) anywhere in the file outside a rule the vault knows or a permissive form
+  makes the whole file "can't tell". More stores read "can't tell" for agent cards (they hand payment to you; an asking
+  card's question says so): that's the accepted cost. Tests: `payments/merchant-rules/tests/cases.json` (those cases
+  and one with a "human" under another heading: "unclear"; every permissive file still "allowed"), the selftest.
+- **A permission in /agents.md counts only with nothing qualifying it in its block** (`payments/merchant-rules/vault/
+  MerchantRules.swift` rulesBlocks, parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for things";
+  payments/merchant-rules/README.md). Every line was read as a sentence of its own, and a sentence with no topic word
+  didn't count, so a condition wrapped onto the next line or after a semicolon fell away: "Agents may complete
+  checkout" then "only if a human confirms." read as plain permission, and so did "Agents may check out; only with
+  prior written consent.". Now a blank line, a heading or a list item starts a block, the lines of a paragraph or a list
+  item are read together, and a permission counts only when every other sentence in its block is a rule the vault
+  knows or permissive too: anything else there makes the rules "can't tell". Tests: `payments/merchant-rules/tests/
+  cases.json` (those three: "unclear"; the permissive file with a help link now has the link in a paragraph of its
+  own, since a sentence beside a permission now makes it "can't tell"), the selftest (the same, a list item's wrapped
+  line, Windows line ends).
+- **An /agents.md rule the vault can't read is "can't tell", never permission**
+  (`payments/merchant-rules/vault/MerchantRules.swift` parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for
+  things"; payments/merchant-rules/README.md). A store's /agents.md that said "Do not automate checkout." matched none
+  of the patterns the vault looks for, so it counted as read and understood with nothing against card entry, and an
+  agent card paid there without asking. Reading the file and understanding it are told apart now: every sentence that
+  speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation must be a ban or a handoff the
+  vault knows, a heading that only names them, or plainly permissive as a whole: one of a few fixed forms ("Agents may
+  browse, compare and buy for a buyer.", "Checkout is open to agents.", "Automated purchasing is welcome.") with nothing
+  after it. A permission word alone doesn't make a sentence permission: "Agents can purchase up to $50.", "Agents may
+  complete checkout if the buyer is present.", "Agents may complete checkout via our API." and "Agents may browse, but
+  checkout is reserved for customers." are "can't tell". Each list item and each heading is read on its own (a list
+  whose items have no full stops was one sentence, so "Agents may browse products" hid the next item's "Automated
+  checkout is disabled"), and sentences end at a full stop, question mark, exclamation mark or semicolon followed by a
+  space (a web address, a domain or "e.g." no longer splits one). Any other such sentence makes the rules "can't tell": an agent card refuses there (hand
+  payment to the user), and an asking card's question and its summary say "can't tell", so your own confirmation still
+  decides. Its record says `agents_md_understood: false` then (only then: a ban's or a handoff's record is as it was).
+  Bans and handoffs are found as before; but rules the vault can't read in full are now "can't tell" for agent cards,
+  so some stores whose rules read as permission before (a sentence with "may" or "can" in it) now hand payment to you.
+  Tests: `payments/merchant-rules/tests/cases.json` (that sentence and close variants, permissions with a condition, a
+  limit, another channel or a "but", and list items without full stops: "unclear"; permissive files, with a web address
+  and "e.g.": still "allowed"), the selftest, and `tests/test_vault_payments.py` section 15 (an agent card refused at
+  six such stores before anything is read from the page; an asking card's question says "can't tell" and its approval
+  goes ahead).
+- **A total is read only when its whole line is an amount, or it's refused** (`vault/Payments.swift` amountLine,
+  parsePageTotal; SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a
+  pattern that could stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and
+  that prefix could pass the caps and appear in the approval. Five rounds of checks on what may follow the number each
+  left a sibling (an exponent, invisible characters, a magnitude word, a currency after the number, a line break), so
+  the amount is now read only by a full match of its whole line, conservative by construction: what follows the label
+  on its line, or, when that holds only separators, the next non-empty line (lines split at every line break first; a
+  vertical tab, a form feed, U+2028, U+2029 or U+0085 near the total refuses it) must be exactly `[CUR] NUMBER [CUR]`
+  with at most one phrase (`incl. VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`,
+  `(N item(s))`) and a full stop; CUR is a currency symbol the vault reads or an upper-case ISO 4217 code it supports,
+  the same one when both are there. Any other word, number, symbol, punctuation, currency, or a character outside
+  printable ASCII, the listed spaces and € £ ¥ ₹ refuses it, and so does such a character on the next line. More
+  totals are refused (the agent hands payment to you): the accepted cost. Changed decisions over the review rounds:
+  "Total $100.00 Total savings $1.00" on one line, "Total $12.34 | 2 items", "Total $12.34 2" and anything with a
+  word after the amount other than those phrases ("$12.34 Pay now") are refused; "Total $12.34 (2 items)" and "Total
+  12.34USD" read. Tests: the selftest's page totals (every shape from the reviews) and `tests/test_vault_payments.py`
+  section 15 (S2, T3, T7-T11: those totals refused, "Total $1.23 2 items", "Total $1, 2 items", "Total $2 2 items" and
+  "Total:" with "$0.50 incl. VAT" on the next line paid as they say); section 7's totals with two places now on lines
+  of their own, as a page lays them out. Its edges (round seven): nothing is read past the 1,024 characters read after
+  the label or the end of a page's text cut at 8,192 (an amount's line, or the next, that goes on past it is refused);
+  the next non-empty line can't carry the amount on (a line starting with anything but a word, or with a single
+  letter, a currency code in any case, or a scale or operator word: "$1.5" then "million", "K", "GBP", "+ $990" are
+  refused; "Pay now" is fine); a line with a digit is an amount or a refusal, so "Total MX$1000.00" or "Total 1000
+  pesos" beside a second "Total $1.00" refuses the total; "Total savings" (a part of the price named after the label)
+  isn't a place; an item count is 1-9999 without a leading zero, and three digits right after a number with no cents
+  refuse it ("$1 500 items"); a thin space counts in the word before the label ("Sub\u2009total"). Test: T12. Round
+  eight: nothing cut is read as whole. The VM's `secret-fill` now says when it cut a text at 8,192 (`cut`; the page's
+  script slices UTF-16 units), and the vault also counts a text that reaches 8,192 in characters, UTF-16 units or
+  scalars as cut (an older helper); a cut total element is refused outright, so a second "Total" past the cut can't
+  hide. Human mode says, per place, whether its 120 characters stopped short of the page's text, and whether the page
+  was cut where it was read (a node at 4,096, the page at 65,536, the walk's limits): a cut page is refused, and a
+  place cut in its amount's line or the next refuses the total. A "Total" whose amount's line is the last one read
+  refuses whatever that line holds; a number with no currency and no cents ("Total 1000") and a currency apart from
+  its amount ("Total $" above "1000.00") refuse rather than pass the place over; more than 50 places or 20 texts refuse
+  rather than truncate; the whole next line is read (a digit, a currency symbol, an operator, a currency code in any
+  case or a scale word anywhere, "CA$", "(USD)", a single word other than a few ordinary page words: "BTC", "pesos");
+  any invisible character or space before the label is skipped ("Sub\u00adtotal"). Changed: "Total $100.00" then
+  "Total savings $1.00" on the next line is refused. Test: T13. Round nine recognises what's around the amount
+  instead of deny-listing it: the line after an amount must hold only ordinary checkout words ("Place order", "Pay
+  now.", "Continue to payment", "Back to cart", "I agree to the terms"), so "British pounds", "Pay BTC", "charged per
+  item", "every month" and any line with a word the vault doesn't know refuse the total ("Shipping calculated at next
+  step" too: the accepted cost); a place is passed over only when its line and the next non-empty one hold no digit,
+  currency symbol or currency code as any word in any case, no unusual line break is near it and neither goes on past
+  what's read ("Total DUE EUR", "Total usd", "Total due" above "$1000.00" refuse); the word before the label is read
+  from all the text before it, an invisible character right before the label refuses the place, and in human mode 40
+  characters of spaces before it do too; human mode matches the label as the vault does ("Order\u00a0Total" is a
+  second place). Test: T14. Round ten: the word before the label never crosses a line break into a part of the price
+  ("Apply discount" or "Free shipping" on the line before "Total" refuses the place), any punctuation or symbol on
+  its line is a separator ("Sub/total" is a subtotal), a part of the price anywhere on the label's line refuses it
+  ("Item(s) total", "Subtotal $10.00 Tax $0.80 Total $10.80" on one line), and an invisible or combining character
+  in that word refuses it ("Ship\u00adping total"); human mode's 40-character slice is measured in any unit;
+  `--total-label` must be words of letters with single spaces and no currency code ("Total: 1", "Total USD",
+  "Total " refused); a place is passed over only when nothing up to the next place could be its amount ("Total due",
+  "including taxes", "$1000.00" refuses); the line after an amount is one of a fixed set of whole checkout lines
+  ("a guest", "now", "add shipping", "Free shipping", "Continue to shipping" refuse). Test: T15. Round eleven is a
+  redesign: ten rounds of narrowing the reasoning around a match (the word before the label, the word after it, the
+  pass-over, the window) each reopened at a new edge, so the total is now read by whole lines. `--total-label` is one
+  of a fixed set (Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total,
+  Total payable). Every line that says "total" or "due" must be exactly the label (a PLACE) or a part of the price
+  (a PART: "Subtotal", "Sub-total", "<part> total", "total <part>"), with at most one ":" and its amount on the line
+  or exactly the next line, or the page is refused; a line that isn't plain ASCII refuses it near such a line;
+  the line before a PLACE can't end in a part of the price, the line after its amount is absent or a known checkout
+  line ("Pay now," and a lone "payment" no longer are); exactly one PLACE. Human mode's helper now sends every line
+  that says "total" or "due", from its start. Gone: labelContext, the pass-over, the next-word skip, the 1,024-character
+  window, amountish. Changed: "Order total 12.34" or "Grand total: 42.00 EUR" with the default label, "Total summary"
+  headings, "Sub/total", a one-line subtotal summary, "Shipping" right above "Total" and lines that mention "due" in
+  any other way are refused; a long line is read whole ("Total", 1,022 spaces, "$1000.00" is USD 1000.00). Test: T16.
+  Round twelve closes the honest-page gaps and leaves the deceptive-page boundary documented: a human-mode line cut
+  before its "Total" refuses instead of dropping out, and the helper refuses a line that says total longer than its
+  slice and an element holding others whose own text has a digit, a currency symbol, "total" or "due" (only leaves are
+  read as lines); the line before the total must end in an amount or be a heading (Order summary, Summary, Your order,
+  Order details, Payment, Checkout; "Cart" from round thirteen), so "VAT", "Item(s)", "Tax (8%)" or "-" there refuses it; a control
+  character other than a tab or a line break anywhere refuses the text (the helper no longer strips them); a part of
+  the price may be zero ("Tax total $0.00"). Look-alike letters, words split across elements or spaced out, and text in
+  images or CSS are a deceptive page's to use: SECURITY.md "Accepted limits" and docs/payments.md say so, and what the
+  controls are. Test: T17. Round thirteen: human mode reads every element's own text in document order, split at the
+  U+FFFC where each child goes with the child's text put in its place ("Shipping", "GBP", "million", "-" around a total
+  are read, not dropped), refusing a page whose element text places its children more than one way; an element's text
+  that reaches 4,096 is a cut; a control character or an unusual line break anywhere on the page refuses it in the
+  helper; the line before the total must end in a bare amount ("Subtotal $10.00 incl. VAT" refuses), and a bare "Cart"
+  is no longer a heading. Test: T18. Round fourteen: an element with no Text interface (a submit button, an image's
+  alt) is read by its name, not dropped; only a missing interface counts as "no text", and any other error reading the
+  page refuses it; children are placed by the element's Hypertext links (U+FFFC marks embedded objects, not every
+  child: Chrome's pages refused before), a child that isn't embedded is read in order when the element has no text of
+  its own, dropped when its text is already the element's, and refuses the page otherwise. Test: T19. Round fifteen:
+  a child that isn't embedded belongs to the segment between the embedded children around it, and what such children
+  say, joined, must be exactly that segment or nothing (no substring test: a second "Total", "GBP" said elsewhere or a
+  stray "k" refuses); an element whose text is missing or blank is its name unless its children say exactly that (a
+  button "Pay $1000.00" with an icon); a select is its name then the one item marked showing under it (Chrome, checked
+  live, hides a closed select's menu, so "GBP" chosen beside a total went unread), none or several refuses the page; with no Hypertext and no U+FFFC every child is outside the
+  text; only a missing GetNLinks means no Hypertext, a link read that fails after it or more than 2,000 links refuses
+  the page. Test: T20. Round sixteen: what a person sees is read, and an accessible name only where nothing visible
+  stands (an icon button, a link, an image or a closed widget with no text of its own outside its U+FFFC and children
+  that show nothing; never a container), so a U+FFFC button "Pay in GBP" with an empty icon reads its name and named
+  sections around a total add no lines; a segment's children must show it line for line (a text leaf inline, any other
+  child a block, spaces kept), so "Total $1 25 items" shown as "Total $125 items" refuses; a closed select reads its
+  chosen item's text, else its name, and refuses a text and a name that differ or, in Chrome, an item with a name and
+  no text (checked live); a combo box with text of its own is read as any element; every name read is checked (a name
+  of U+2028 refuses); GetNLinks below 0 refuses and above 2,000 refuses before any link is read. Test: T21. Round seventeen: a
+  select is only a combo box holding menus, lists and their items, and anything but one chosen item there refuses
+  (several showing, an item with text under it, content beside them, nothing showing and no name) instead of being
+  walked past its hidden menu; an icon combo box or one holding a button is read as any element (its name stands in);
+  a no-break space (and the other blanks Payments.swift skips) no longer stops a name standing in; every text a
+  select's structure shows is checked; a child that shows nothing adds nothing between text leaves; a list item no
+  longer stands in by name. Test: T22. Round eighteen: every combo box, editable or with text of its own too, refuses
+  when something shows under a hidden part of it (a chosen "GBP" in a hidden menu beside "Place order"); a select whose
+  list of choices sits beside other content refuses; a list box's option stands in by its name (Firefox's label); any
+  whitespace (U+3000 too) counts as nothing shown when a name may stand in; a frame in a combo box is never looked
+  into. Test: T23. Round nineteen: options in an option group of a list box stand in by name too
+  (an <optgroup> is a panel in both browsers, checked live); a childless element whose text shows nothing reads its
+  name; zero-width and other format characters, controls and letters that draw nothing (U+3164, U+2800) show nothing
+  wherever a name may stand in or a select is decided; a hidden frame in a combo box is nothing. Test: T24. Round twenty:
+  Unicode's default-ignorable characters (U+034F, variation selectors and the rest) show nothing too; an option group
+  in a select is part of its list, not other content. Test: T25. Round twenty-one: an option group with text of its own in a
+  select's list is content, and the select is refused (Firefox's heading, a panel under a menu whose text is U+200B and
+  its own name, aside); a bare group no longer makes a list. Test: T26. Round twenty-two: that heading is exempt only in
+  Firefox's native select (no Text on the select or its menu, the panel's text exactly U+200B, its name and one U+FFFC
+  per child, blank-text menu items), so page markup shaped like it (a tab panel) is content; with no option showing
+  under a heading the select is refused, never read by its name. Test: T27.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

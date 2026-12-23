@@ -28,8 +28,9 @@
 #                                  with NAME, make NAME it (it must run OS); --clear removes it
 #   vm list [--on PLACE] [--os OS] [--json]
 #                                  the same as list: this checkout's VMs (settings files and the runner)
-#   vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]
-#                                  a VM of its own: writes config/vms/NAME.env (ports, keys, folders, vault) and builds it
+#   vm create NAME [--ssh-port P --vnc-port P] [--storage LOC] [--no-build] [--yes]
+#                                  a VM of its own: writes config/vms/NAME.env (ports, keys, folders, vault) and builds it;
+#                                  --storage: in the runner's storage location LOC (an external drive, say), not its default
 #   vm create NAME --os macos [--setup-help type,paste|type|paste|none] [--after-setup off|keep] [--approve now|later]
 #                                  a macOS VM on this Mac (Apple silicon; at most 2 running): installed from Apple's
 #                                  restore image, then its owner approves Cua Driver once (docs/macos.md)
@@ -77,6 +78,11 @@
 #                                  delete a VM, its baseline and config/vms/NAME.env, after you type its name
 #                                  (--yes doesn't count); volumes and the vault folder stay unless their flag asks;
 #                                  --forget (your own terminal): a VM on a Mac host that doesn't answer, here only
+#   vm move NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo]
+#                                  move a VM on this Mac, its baseline (and -prev) and checkpoints to the runner's storage
+#                                  location LOC: copied and checked, VM_STORAGE=LOC written, then the originals deleted,
+#                                  after you type its name (--yes doesn't count); --dry-run: what, where, sizes, free space;
+#                                  --finish or --undo: a move that stopped before its settings were written
 #   start [--no-volumes] | stop [--force] | restart | status [--json] | reset [--yes] [--discard-unsynced]
 #   who | release                  who is using the virtual computer / hand it over
 #   where                          project, config, skill and results folders
@@ -88,8 +94,10 @@
 #                                  read-only snapshot of the VM (no GUI, changes nothing)
 #   browser [default firefox|chrome|safari | mode human|page|hybrid | pacing human|fast |
 #            profiles [--new NAME | --delete NAME [--firefox]]]
-#   input-reset [--check]          remove the driver's leftover virtual input devices
-#                                  (while one exists, Chrome ignores the keyboard); prints the count
+#   input-reset [--check] [--json] remove the driver's leftover virtual input devices
+#                                  (while one exists, Chrome ignores the keyboard); prints the count.
+#                                  In your own terminal it also restarts the live view's server
+#                                  when it has fallen behind on your clicks and keys
 #   desktop-restart                log the desktop out and in again (closes every app)
 #   rename GUEST_PATH NEW_NAME     rename a file in the VM (a download saved under its id)
 #   web compare|responsive|a11y|open-untrusted URL [...]   browser checks, no model needed
@@ -131,7 +139,9 @@
 #                                  --remember: save it for Screen Sharing now; --forget: remove what it saved
 #   sh -c CMD | --file SCRIPT | -  [--cwd DIR] [--timeout S] [--max-output B] [--read-only] [--json] [--raw] [-- ARGS]
 #                                  run bash in the VM as the desktop user, with the desktop's environment;
-#                                  exit status = the script's (124 timeout, 125 refused, 255 couldn't run)
+#                                  exit status = the script's (124 timeout, 125 refused, 255 couldn't run);
+#                                  --read-only: without it, not taking the computer, and confined where the
+#                                  computer's guest confines it (docs/shell.md)
 #   claude [start] [--token NAME] [--ttl 1h] [--model M] [--skip-permissions] [--session NAME] [--show] [-- ARGS]
 #          | send TEXT [--wait] | read [--lines N] | wait | keys KEY... | show | status | renew [--ttl D]
 #          | stop [--revoke]
@@ -314,7 +324,7 @@ mc_value_options() { # CMD
     checkpoint) echo "--delete" ;;
     vm) echo "\
       --on --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port --vnc-port \
-      --confirm --os --setup-help --after-setup --approve --from" ;;
+      --confirm --os --setup-help --after-setup --approve --from --storage" ;;
     list) echo "--on --os" ;;
     default) echo "--os" ;;
     cloud) echo "$MC_PROVIDER_CLOUD_OPTIONS --forget" ;;
@@ -342,7 +352,7 @@ mc_value_options() { # CMD
       --instrument --into --kind --label --length --lifetime --link-host --max-per --max-purchase --merchant-max --name \
       --names --on-behalf-pid --ops-key --ops-user --origin --outside-rules --pass-env --password-selector \
       --pattern --pay --port --profile --project --proxy-key --proxy-port --proxy-user --purchase --python \
-      --request --request-id --run --runtime --scope --secret --selector --session --setting --shop --site \
+      --request --request-id --reservation --run --runtime --scope --secret --selector --session --setting --shop --site \
       --spend-request --stdin --tail --targets --template --timeout --to --to-profile --total-label --total-selector \
       --ttl --tunnel --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file --url --username --username-selector --vm \
       --wait --why --window-id" ;;
@@ -538,7 +548,10 @@ mc_strict() { # CMD ARGS...
     reset|baseline)  mc_take "$c [--yes] [--discard-unsynced] [--override]" 0 0 "$g" "" "$@" ;;
     restore)         mc_take "restore NAME [--yes] [--discard-unsynced] [--override]" 1 1 "$g" "" "$@" ;;
     desktop-restart) mc_take "desktop-restart [--override]" 0 0 "--override" "" "$@" ;;
-    input-reset)     mc_take "input-reset [--check]" 0 0 "--check" "" "$@" ;;
+    input-reset)     mc_take "input-reset [--check] [--json]" 0 0 "--check --json" "" "$@"
+                     # --check counts only as the first word (lib/sessionvm.py and tests/acting.py read it there)
+                     [ "${1:-}:${2:-}" != "--json:--check" ] \
+                       || mc_usage_error "usage: metacomputer input-reset [--check] [--json] (--check first)" ;;
     logs)            mc_take "logs [LINES]" 0 1 "" "" "$@" ;;
     recordings)      mc_take "recordings [--sync] [N]" 0 1 "--sync" "" "$@"
                      for sub in "$@"; do [ "$sub" = --sync ] || [[ "$sub" =~ ^[0-9]{1,9}$ ]] \
@@ -1192,6 +1205,8 @@ do_start() { # [--no-volumes]
   # not while the user has it (but at their own terminal), held until it's done. Within reset, restore or baseline it
   # holds already.
   handoff_hold_unless_user
+  # Its storage location (VM_STORAGE): a drive that isn't there says so here, not "no VM".
+  mc_storage_need "not starting $VM_NAME"
   vm_exists "$VM_NAME" || die "no VM '$VM_NAME' — run: metacomputer build"
   # A VM whose state can't be told (vm_status "unknown") may be running: not started again, its storage not prepared.
   vm_known_or_die "$VM_NAME" "starting it"
@@ -1543,6 +1558,10 @@ EOF
 do_status() {
   local json=0; [ "${1:-}" = "--json" ] && json=1
   local vm_state lease ssh_ok=false gs="{}" mcp="{}" hs="" layout=current
+  # Its storage location (VM_STORAGE): a drive that isn't there is why the VM looks missing, so it's said first.
+  if [ -n "${VM_STORAGE:-}" ] && [ "${MC_REMOTE:-0}" != 1 ] && ! mc_storage_check "$VM_STORAGE"; then
+    warn "its storage location (VM_STORAGE=$VM_STORAGE in $MC_SETTINGS_LABEL): $MC_REFUSAL"
+  fi
   vm_state="$(vm_exists "$VM_NAME" && vm_status "$VM_NAME" || echo missing)"
   local base_state; base_state="$(vm_exists "$BASELINE_NAME" && echo present || echo missing)"
   local gw=false fwd="" remote="{}"
@@ -1826,9 +1845,12 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
     storage_py checkpoint restore "$RESTORE_VOLUMES" || die "the volumes couldn't be rolled back; the VM wasn't replaced"
   fi
   expect_guard   # again, right before the working VM is deleted and replaced
+  # Its storage location (VM_STORAGE), checked again now, before anything is deleted: the copy stays there.
+  mc_clone_args "$src" "$VM_NAME"
   if vm_exists "$VM_NAME"; then runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"; fi
   say "cloning $src -> $VM_NAME"
-  "$LUME" clone "$src" "$VM_NAME" >/dev/null || die "lume clone failed"
+  mc_clone_args "$src" "$VM_NAME"
+  "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
   ok "restored from $label"
   emit_event lifecycle "$evtype" info "The virtual computer $VM_NAME was replaced by $label" "" "from=$src"
   do_start
@@ -1873,12 +1895,14 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   handoff_hold_unless_override
   vm_known_or_die "$VM_NAME" "taking a checkpoint of it"
   vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run 'metacomputer stop' first"
+  mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"   # its storage location (VM_STORAGE), checked before anything changes
   if vm_exists "$CKPT_PREFIX$name"; then
     [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
     runner_delete "$CKPT_PREFIX$name" >/dev/null || die "checkpoint '$name' wasn't deleted (above); it wasn't replaced"
     storage_py checkpoint delete "$name" || true
   fi
-  "$LUME" clone "$VM_NAME" "$CKPT_PREFIX$name" >/dev/null || die "lume clone failed"
+  mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"
+  "$LUME" clone "$VM_NAME" "$CKPT_PREFIX$name" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
   if [ $withvol = 1 ] && ! storage_py checkpoint save "$name"; then
     runner_delete "$CKPT_PREFIX$name" >/dev/null 2>&1
     die "checkpoint '$name' not saved: its volumes couldn't be snapshotted (above)"
@@ -1888,9 +1912,17 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
 }
 
 do_checkpoints() {
-  local names n vols
-  names="$("$LUME" ls --format json 2>/dev/null | "$PY" -c 'import json, sys
-pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")"
+  local names n vols out
+  # Its storage location (VM_STORAGE): a drive that isn't there says so, never "no checkpoints"; and a list the runner
+  # doesn't give is never an empty one.
+  mc_storage_need "can't list $VM_NAME's checkpoints"
+  # No runner installed yet (before the first install): no VM, so none (as before).
+  command -v "$LUME" >/dev/null 2>&1 || { echo "no checkpoints (the VM runner $LUME isn't installed yet)"; return 0; }
+  mc_sa "$VM_NAME"     # (its storage location's, VM_STORAGE: the checkpoints the runner keeps there)
+  out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || die "couldn't list the VMs with $LUME, so $VM_NAME's checkpoints can't be listed"
+  names="$(printf '%s' "$out" | "$PY" -c 'import json, sys
+pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")" \
+    || die "couldn't read $LUME's list of VMs, so $VM_NAME's checkpoints can't be listed"
   [ -n "$names" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
   while IFS= read -r n; do
     vols="$(storage_py checkpoint list "$n" 2>/dev/null)"
@@ -1924,13 +1956,16 @@ do_baseline() {
   # Again, now that it's stopped (or after the question): a run process still there is no stopped VM.
   vm_known_or_die "$VM_NAME" "copying it to the baseline" "The baseline wasn't replaced"
   local keep="$BASELINE_NAME-prev"
+  mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # its storage location (VM_STORAGE), checked before anything changes
   if vm_exists "$BASELINE_NAME"; then
     if vm_exists "$keep"; then runner_delete "$keep" >/dev/null || die "$keep wasn't deleted (above); the baseline wasn't replaced"; fi
-    "$LUME" clone "$BASELINE_NAME" "$keep" >/dev/null || die "couldn't keep the baseline as $keep; it wasn't replaced"
+    mc_clone_args "$BASELINE_NAME" "$keep"
+    "$LUME" clone "$BASELINE_NAME" "$keep" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "couldn't keep the baseline as $keep; it wasn't replaced"
     runner_delete "$BASELINE_NAME" >/dev/null || die "$BASELINE_NAME wasn't deleted (above); it wasn't replaced (the copy $keep stays)"
     ok "previous baseline kept as $keep"
   fi
-  "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "clone failed"
+  mc_clone_args "$VM_NAME" "$BASELINE_NAME"
+  "$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "clone failed"
   emit_event lifecycle baseline info "The baseline $BASELINE_NAME was replaced by the current state of $VM_NAME" ""
   ok "baseline updated"
   if [ $was_running = 1 ]; then do_start; fi    # (an if, so a baseline of a stopped VM ends with 0)
@@ -2470,15 +2505,17 @@ do_rename() { # GUEST_PATH NEW_NAME: rename a file in the VM (e.g. a download sa
   echo "$dst"
 }
 
-do_input_reset() { # [--check]: remove the driver's leftover virtual input devices (lib/input_reset.py for_cli)
+do_input_reset() { # [--check] [--json]: remove the driver's leftover virtual input devices (lib/input_reset.py cli)
   need_running
-  case "${1:-}" in ""|--check) [ $# -le 1 ] || die "usage: metacomputer input-reset [--check]" ;;
-    *) die "usage: metacomputer input-reset [--check]" ;; esac
+  # --check counts only as the first word (lib/sessionvm.py, tests/acting.py read it there too).
+  case "$*" in ""|--check|--json|"--check --json") ;; *) die "usage: metacomputer input-reset [--check] [--json]" ;; esac
   # Made as every reset is: under the dispatch lock held exclusively, never while an agent call is still running in the
   # driver, recorded first; during a handoff only from the user's own terminal (their mouse and keyboard; exit 4 else).
+  # Then the live view's server (lib/live_view_reset.py): restarted at your own terminal when it has fallen behind on
+  # its viewers' input; an agent's run only reads it.
   ssh_base ops
   export_options
-  exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset ${1:+"$1"} --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"
+  exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"
 }
 
 do_desktop_restart() { # [--override]: log the desktop session out and back in (closes every app)
@@ -3190,15 +3227,17 @@ EOF
   fi
   # The driver's leftover virtual input devices go first, when that can't disturb an agent (lib/input_reset.py
   # for_view: under the dispatch lock held exclusively, nothing in flight, one controller at a time unless you run it
-  # yourself). A guest whose driver input leaves nothing behind needs none.
-  if [ "$(mc_guest input_reset)" = none ]; then
+  # yourself). A guest whose driver input leaves nothing behind needs none. Then the live view's server, restarted when
+  # it has fallen behind on its viewers' input (lib/live_view_reset.py; during a handoff only at your own terminal).
+  # (lib/input_reset.py view_open decides each part for the computer's guest: its input reset, its live_view_reset.)
+  if [ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ]; then
     :
   elif ( ssh_base ops ) >/dev/null 2>&1; then
     ssh_base ops
     ( export_options
       "$PY" "$LAB_ROOT/lib/input_reset.py" view --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}" ) || true
   else
-    warn "couldn't set up SSH to the VM, so the agent's leftover virtual input devices were left as they are (metacomputer input-reset)"
+    warn "couldn't set up SSH to the VM, so the agent's leftover virtual input devices and the live view's server were left as they are (metacomputer input-reset)"
   fi
   view_tunnel                       # a computer elsewhere: its live view through an SSH tunnel (none here)
   open "vnc://127.0.0.1:$VNC_PORT" || die "couldn't open Screen Sharing (vnc://127.0.0.1:$VNC_PORT)"
@@ -3673,8 +3712,13 @@ fi
 # anything (a macOS computer has no desktop recorder of metacomputer's, no fill account, no coding agent's terminal yet).
 # (Functions, not command substitutions in the case below: macOS's bash 3.2 misparses some inside a case.)
 mc_no_feature() { die "metacomputer $1 isn't available for $(mc_guest label) computers yet ($VM_NAME is one; docs/$MC_GUEST.md, What isn't supported yet)${2:+. $2}"; }   # FEATURE [WHAT TO USE]
-mc_no_input_reset() {
-  [ "$(mc_guest input_reset)" = none ] || return 0
+mc_no_input_reset() { # ARGS: input-reset's (--json: one object, as everywhere else)
+  # Only for a guest with neither part: one with a live view's server to restart (parts.live_view_reset) goes on to
+  # lib/input_reset.py, which runs each part the guest has.
+  [ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0
+  case " $* " in *" --json "*)
+    echo '{"devices": null, "live_view": null, "note": "this computer needs no input reset: the driver'"'"'s input leaves nothing behind"}'; exit 0 ;;
+  esac
   echo "metacomputer: $VM_NAME needs no input reset ($(mc_guest label): the driver's input leaves nothing behind)"; exit 0
 }
 # A guest's own command (guests/OS/cli.sh), for a computer that runs that guest (its settings' GUEST).
@@ -3697,7 +3741,7 @@ case "$cmd" in
   browser) case "${1:-}:${2:-}" in profiles:--new|profiles:--delete) mc_guest_has browser_profiles || mc_no_feature "browser profiles $2" ;; esac ;;
   shot)    mc_guest_has desktop_shot || mc_no_feature shot "metacomputer call get_desktop_state saves Cua Driver's screenshot (in screenshots/)" ;;
   secrets) case "${1:-}" in fill|login|token|session|code|relay|pay|shop-card|shop-complete) mc_guest_has secrets || mc_no_feature "secrets ${1}" ;; esac ;;
-  input-reset) mc_no_input_reset ;;
+  input-reset) mc_no_input_reset "$@" ;;
 esac
 case "$cmd" in
   start)      do_start "$@" ;;

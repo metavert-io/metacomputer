@@ -1500,7 +1500,7 @@ def fix5_checks():
     os.makedirs(vd, exist_ok=True)
     with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
         json.dump({"sites": [CONSOLE]}, fh)
-    r = Running(MCOMP_VAULT_DIR=vd)
+    r = Running(MCOMP_VAULT_DIR=vd, MCOMP_REPLAY_GUARD="off")   # (the same stand-in batch is sent again)
     renv = dict(r.env)
     h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
     cap = r.hub.capture
@@ -2588,7 +2588,10 @@ def fix11_checks():
                                  saw_windows=lambda r: None)
     hubx.learn_apps = types.MethodType(targets.Targets.learn_apps, hubx)
     hubx._remember = targets.Targets._remember
-    targets.learn(hubx, types.SimpleNamespace(tool="get_browser_state", sc={"pid": 77, "window_id": 99}, res={}))
+    hubx.browser_targets = collections.OrderedDict()
+    hubx.learn_target = types.MethodType(targets.Targets.learn_target, hubx)
+    targets.learn(hubx, types.SimpleNamespace(tool="get_browser_state", args={},
+                                                sc={"pid": 77, "window_id": 99}, res={}))
     check("a pid or an app with no window id beside it leaves its target unresolved, even when the hub knows windows "
           "of it; a browser read teaches the hub its window's pid", 28 in a and m1 and 28 in b and m2
           and hubx.window_pid.get(99) == 77, (a, m1, b, m2, dict(hubx.window_pid)))
@@ -4493,7 +4496,7 @@ def fix22_checks():
             "rows": [("text", "Output", "make: done")]}
     both = {str(W_CONSOLE): chrome, str(W_TERM): term}
     world(windows=both, steps_text=None)
-    r = Running()
+    r = Running(MCOMP_REPLAY_GUARD="off")   # (the same stand-in batch is sent again)
     h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
     cap = r.hub.capture
     try:
@@ -4661,6 +4664,27 @@ def fix23_checks():
                                    and "bt-23a" not in r.hub.target_win)
         finally:
             r.hub.up_gen = old
+        # with the replay guard (REPLAY_GUARD): the withheld answer's call ran, so its outcome is uncertain, and the key
+        # guard's record of it goes
+        reset()
+        r.hub.up_gen = old + 1
+        try:
+            args = {"pid": 50, "window_id": W_CONSOLE, "text": "hello"}
+            acts, cl, key = r.hub.replay_acts("type_text", args), Cl(), "c999.90"
+            r.hub.replay_marks.clear()
+            r.hub.key_pending[key] = {}
+            r.hub.pending[key] = {"client": cl, "id": 7, "method": "tools/call", "gen": old, "t0": time.time(),
+                                  "seq": cap.next_seq(), "tool": "type_text", "args": args, "replay": acts}
+            r.hub.on_upstream({"jsonrpc": "2.0", "id": key, "result": {"content": [{"type": "text", "text": "ok"}]}})
+            check("an acting call whose answer is withheld (its connection was replaced) counts as an uncertain outcome "
+                  "for the replay guard, and leaves no key-guard record", bool(acts) and got_stale(cl.out)
+                  and len(r.hub.replay_marks) > 0 and key not in r.hub.key_pending,
+                  (acts, cl.out, len(r.hub.replay_marks)))
+        finally:
+            r.hub.up_gen = old
+            r.hub.replay_marks.clear()
+            r.hub.pending.pop("c999.90", None)
+            r.hub.key_pending.pop("c999.90", None)
         # recheck 22 G2: an old element token, its snapshot id the new runtime's for another window
         reset()
         r.hub.up_gen = old + 1
@@ -4954,54 +4978,43 @@ def fix24_checks():
         r.stop()
         world(steps_text=None)
         base_world()
-    # recheck 23 G1: a bounded session's end ends its connection's process too, not only its stdin
-    wrap = "import subprocess, sys, time\np = subprocess.Popen(sys.argv[1:])\np.wait()\ntime.sleep(600)\n"
-    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, "-c", wrap, PY, FAKE, STATE]))
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-    saved_wait = mcp_hub.RELAY_FINISH_S
-    mcp_hub.RELAY_FINISH_S = 1.0                         # (it gets this long to finish by itself first)
-    try:
-        read(h, "list_windows", {})
-        proc = r.hub.up
-        r.hub.bounded_ended()
-        end = time.time() + 15
-        while time.time() < end and proc.poll() is None:
-            time.sleep(0.1)
-        ended = proc.poll() is not None
-        check("recheck 23 G1: when the bounded session ends, its driver connection's process ends too (a driver that "
-              "ignores its closed input can't go on speaking)", ended and r.hub.up is None, (ended, r.hub.up))
-    finally:
-        mcp_hub.RELAY_FINISH_S = saved_wait
+    # recheck 24 G2, recheck 30: a bounded session's end closes its connection's input and lets it finish with no signal
+    # (a TERM while the action log's relay signs could cut its log short); one that ignores that is ended after
+    # BOUNDED_FINISH_S, so it can't go on speaking
+    from hubguards import bounded as bounded_guard
+    wrap = ("import os, signal, subprocess, sys, time\nd = sys.argv[1]\n"
+            "def term(*_):\n    open(os.path.join(d, 'term'), 'w').close()\n    os._exit(143)\n"
+            "signal.signal(signal.SIGTERM, term)\nsubprocess.Popen(sys.argv[3:]).wait()\ntime.sleep(float(sys.argv[2]))\n"
+            "open(os.path.join(d, 'finished'), 'w').close()\n")
+    for lasts, grace, want in (("1.5", 15.0, ["finished"]), ("600", 1.0, ["term"])):
+        d = tempfile.mkdtemp(dir=TD)
+        r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, "-c", wrap, d, lasts, PY, FAKE, STATE]))
+        h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+        saved_finish, bounded_guard.BOUNDED_FINISH_S = bounded_guard.BOUNDED_FINISH_S, grace
         try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-
-
-STANDIN_CONNECTION = r'''
-import os, signal, sys, time
-d = sys.argv[1]
-
-
-def mark(n):
-    open(os.path.join(d, n), "w").close()
-
-
-def term(*_):
-    mark("term")
-    os._exit(143)
-signal.signal(signal.SIGTERM, term)
-while sys.stdin.buffer.readline():
-    pass
-mark("eof")
-time.sleep(1.5)                 # (finishing by itself: its last records, its signature)
-mark("finished")
-'''
+            read(h, "list_windows", {})
+            proc = r.hub.up
+            r.hub.bounded_ended()
+            gone = r.hub.up is None and proc.stdin.closed
+            end = time.time() + 15
+            while time.time() < end and proc.poll() is None:
+                time.sleep(0.1)
+            marks = sorted(os.listdir(d))
+            check("when the bounded session ends, its connection's input closes and " + (
+                  "its process finishes by itself, with no signal" if want == ["finished"] else
+                  "a process that ignores that is ended after its grace"),
+                  gone and proc.poll() is not None and marks == want, (gone, proc.poll(), marks))
+        finally:
+            bounded_guard.BOUNDED_FINISH_S = saved_finish
+            try:
+                h.close()
+            except Exception:      # noqa: BLE001
+                pass
+            r.stop()
 
 
 def fix25_checks():
-    print("# review fixes, round 25 (the withheld notes' queue; a connection the hub is done with finishes first)")
+    print("# review fixes, round 25 and 26 (the withheld notes' queue)")
     r = Running()
     h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
     try:
@@ -5045,151 +5058,9 @@ def fix25_checks():
         check("recheck 24 G1: notes added and flushed from several threads at once: no error, and each note is sent "
               "once, none lost", not errors and len(ids) == 300 and len(set(ids)) == 300,
               (errors[:5], len(ids), len(set(ids))))
-        # recheck 24 G2: a connection the hub is done with gets to finish by itself before any signal
-        saved_wait = mcp_hub.RELAY_FINISH_S
-
-        def standin():
-            d = tempfile.mkdtemp(dir=TD)
-            p = subprocess.Popen([PY, "-c", STANDIN_CONNECTION, d], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 start_new_session=True)
-            p.mcomp_pgid = p.pid
-            time.sleep(0.3)                              # (its handler in place)
-            return p, d
-
-        def ended(p, d):
-            end = time.time() + 20
-            while time.time() < end and not (p.poll() is not None or getattr(p, "mcomp_ended", False)):
-                time.sleep(0.05)
-            time.sleep(0.2)
-            return {n: os.path.exists(os.path.join(d, n)) for n in ("eof", "finished", "term")}
-        want = {"eof": True, "finished": True, "term": False}
-        real_proc = r.hub.up
-        try:
-            p, d = standin()
-            r.hub.up, r.hub.ready = p, True
-            r.hub.bounded_ended()
-            bounded = ended(p, d)
-        finally:
-            r.hub.up, r.hub.ready = real_proc, True
-        check("recheck 24 G2: when a bounded session ends, its connection's input closes and it finishes by itself "
-              "(its relay signs) before any signal", bounded == want, bounded)
-        out = {}
-        try:
-            p, d = standin()
-            r.hub.up, r.hub.ready = p, False             # (a connection that isn't ready: connect() replaces it)
-            err = r.hub.connect()
-            out["a reconnect"] = (err is None, ended(p, d))
-            p, d = standin()
-            r.hub.up, r.hub.ready = p, True
-            err = r.hub.renew_after_reset()
-            out["a renewal after an input reset"] = (err is None, ended(p, d))
-        finally:
-            mcp_hub.RELAY_FINISH_S = saved_wait
-        check("recheck 24 G2: a reconnect, and a renewal after an input reset, let the connection they replace finish "
-              "by itself before any signal", all(v == (True, want) for v in out.values()), out)
-    finally:
-        try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-    # ...and through the real action-log relay, signing slowly: the bounded session's end leaves its log signed
-    wrapdir = tempfile.mkdtemp(dir=TD)
-    mark = os.path.join(wrapdir, "signing")
-    open(os.path.join(wrapdir, "ssh-keygen"), "w").write(
-        '#!/bin/sh\ntouch "%s"\nsleep 2\nexec "%s" "$@"\n' % (mark, shutil.which("ssh-keygen")))
-    os.chmod(os.path.join(wrapdir, "ssh-keygen"), 0o755)
-    keydir = tempfile.mkdtemp(dir=TD)
-    logs = os.path.join(keydir, "actions")
-    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, FAKE, STATE]),
-                MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, MCOMP_ACTION_LOG_KEY=os.path.join(keydir, "key"),
-                PATH=wrapdir + os.pathsep + os.environ.get("PATH", ""))
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-    try:
-        read(h, "list_windows", {})
-        proc = r.hub.up
-        r.hub.bounded_ended()
-        end = time.time() + 30
-        while time.time() < end and proc.poll() is None and not getattr(proc, "mcomp_ended", False):
-            time.sleep(0.1)
-        files = actionlog.files(logs)
-        last = json.loads(open(files[-1]).read().splitlines()[-1]) if files else {}
-        check("recheck 24 G2: through the action log's relay, signing slowly, a bounded session's end leaves its log "
-              "signed (final)", os.path.exists(mark) and last.get("type") == "checkpoint" and last.get("final") is True,
-              (os.path.exists(mark), last.get("type"), last.get("final")))
-    finally:
-        try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-
-
-def fix26_checks():
-    print("# review fixes, round 26 (a connection's input closes under its write lock; a withheld note isn't stranded)")
-    r = Running()
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-    try:
-        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
-        real_proc = r.hub.up
-        # recheck 25 G1: the hub ends a connection while a write to it is under way
-        d = tempfile.mkdtemp(dir=TD)
-        got = os.path.join(d, "got")
-        slow_reader = ("import os, sys, time\ntime.sleep(1.5)\ndata = sys.stdin.buffer.read()\n"
-                       "open(sys.argv[1] + '.tmp', 'w').write(str(len(data)))\n"
-                       "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n")      # (whole, or not there yet)
-        p = subprocess.Popen([PY, "-c", slow_reader, got], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                             start_new_session=True)
-        p.mcomp_pgid, p.mcomp_lock, p.mcomp_wlock = p.pid, threading.Lock(), threading.Lock()
-        os.set_blocking(p.stdin.fileno(), False)
-        big = {"jsonrpc": "2.0", "method": "notifications/x", "params": {"pad": "y" * 400000}}
-        size = len(json.dumps(big, separators=(",", ":"))) + 1
-        res = {}
-        try:
-            r.hub.up = p
-            w = threading.Thread(target=lambda: res.update(sent=r.hub.send_up(big)))
-            w.start()
-            time.sleep(0.3)                              # (the write under way: the pipe full, the reader asleep)
-            r.hub._end_connection(p)                     # (as a bounded session's end, a reconnect or a renewal)
-            time.sleep(0.5)
-            open_meanwhile = not p.stdin.closed
-            w.join(20)
-            later = r.hub.send_up({"jsonrpc": "2.0", "method": "notifications/y"})
-            end = time.time() + 20
-            while time.time() < end and not os.path.exists(got):
-                time.sleep(0.05)
-            received = int(open(got).read()) if os.path.exists(got) else None
-        finally:
-            r.hub.up = real_proc
-        # (and once the hub is done with a connection, a write refuses even before its input is closed)
-        q = subprocess.Popen([PY, "-c", slow_reader, got + "2"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                             start_new_session=True)
-        q.mcomp_pgid, q.mcomp_lock, q.mcomp_wlock = q.pid, threading.Lock(), threading.Lock()
-        os.set_blocking(q.stdin.fileno(), False)
-        saved_close = r.hub._close_input
-        try:
-            r.hub.up = q
-            r.hub._close_input = lambda proc: None       # (its input not closed yet)
-            r.hub._end_connection(q)
-            early = r.hub.send_up({"jsonrpc": "2.0", "method": "notifications/z"})
-        finally:
-            r.hub._close_input = saved_close
-            r.hub.up = real_proc
-            saved_close(q)
-        end = time.time() + 20
-        while time.time() < end and not os.path.exists(got + "2"):
-            time.sleep(0.05)
-        race = {"its input stays open while the write is under way": open_meanwhile,
-                "the write went whole": res.get("sent") is True and received == size,
-                "a write after the end refuses": later is False and p.stdin.closed,
-                "a write once the hub is done with it refuses, before its input closes":
-                    early is False and os.path.exists(got + "2") and open(got + "2").read() == "0"}
-        check("recheck 25 G1: the hub closes a connection's input only under its own write lock: a write under way "
-              "goes whole first, and one that comes later refuses (never a closed or reused fd)", all(race.values()),
-              (race, received, size))
         # recheck 25 G3: a note out of the queue while its send fails, as a reconnect flushes the (empty) queue
         sent, calls = [], [0]
-        saved = (r.hub.action_log, r.hub.send_up, r.hub.connected)
+        saved, real_proc = (r.hub.action_log, r.hub.send_up, r.hub.connected), r.hub.up
         r.hub.action_log, r.hub.connected = True, (lambda: True)
 
         def failing_once(*m):
@@ -5228,382 +5099,6 @@ def fix26_checks():
         except Exception:      # noqa: BLE001
             pass
         r.stop()
-
-
-def fix27_checks():
-    print("# review fixes, round 27 (inner waits within the outer budgets that end them: lib/budgets.py)")
-    import budgets
-    import inspect
-    import mcp_relay
-    # the budgets themselves: each outer wait that ends in a kill above the sum of the waits it covers, plus a margin
-    short = budgets.shortfalls()
-    sums = {name: (outer, round(sum(s_ for _n, s_ in inner) + budgets.BUDGET_MARGIN_S, 3))
-            for name, outer, inner in budgets.RELATIONS}
-    print("MEASURE: budgets (outer, inner sum + margin): " + "; ".join(f"{k} {v[0]:g} >= {v[1]:g}" for k, v in sums.items()))
-    doctored = [(n, 3.0 if n == "TRANSPORT_GRACE_S" else o, i) for n, o, i in budgets.RELATIONS]
-    check("recheck 26: every outer budget that ends in a kill (the hub's grace for a connection, `hub stop`, a "
-          "finished connection's own time) is above the sum of the waits it must outlast plus %g s, and the check "
-          "catches one that isn't (the old 3 s grace)" % budgets.BUDGET_MARGIN_S,
-          short == [] and {n for n, _o, _i in budgets.RELATIONS} == {"TRANSPORT_GRACE_S", "HUB_STOP_S", "RELAY_FINISH_S"}
-          and [x[0] for x in budgets.shortfalls(doctored)] == ["TRANSPORT_GRACE_S"]
-          and all(s_ > 0 for _n, _o, inner in budgets.RELATIONS for _m, s_ in inner), (short, sums))
-    relay_src, hub_src_ = open(mcp_relay.__file__).read(), open(mcp_hub.__file__).read()
-    teardown = relay_src.split("    stop[\"up_open\"] = False")[1].split("\n    if stop[\"why\"] and stop[\"signal\"] is None:")[0]
-    used = {"the hub's grace, reap, write timeout, finish time": (mcp_hub.TRANSPORT_GRACE_S, mcp_hub.TRANSPORT_REAP_S,
-                                                                   mcp_hub.WRITE_TIMEOUT_S, mcp_hub.RELAY_FINISH_S)
-            == (budgets.TRANSPORT_GRACE_S, budgets.TRANSPORT_REAP_S, budgets.WRITE_TIMEOUT_S, budgets.RELAY_FINISH_S),
-            "`hub stop`": inspect.signature(mcp_hub.stop_hub).parameters["wait"].default == budgets.HUB_STOP_S
-            and inspect.signature(mcp_hub._wait_gone).parameters["wait"].default == budgets.HUB_STOP_S,
-            "shutdown": "self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S)" in hub_src_
-            and "events.flush_async(HUB_SHUTDOWN_EVENTS_S, limit=HUB_SHUTDOWN_EVENTS_S)" in hub_src_
-            and "s.settimeout(HUB_ACCEPT_TICK_S)" in hub_src_,
-            "the relay's teardown": all("budgets." + n in teardown for n in (
-                "RELAY_DRIVER_TERM_S", "RELAY_DRIVER_KILL_S", "RELAY_POLL_S", "RELAY_JOIN_S"))
-            and "events.flush_async(budgets.EVENTS_FLUSH_S, limit=budgets.EVENTS_FLUSH_S)" in relay_src
-            and not any(x + str(n) in teardown for x in ("timeout=", "flush_async(", "> ") for n in range(10)),
-            "signing, the dispatch lock, the relay's writes": (
-                "MCOMP_SIGN_TIMEOUT_S" in os.environ or actionlog.SIGN_TIMEOUT_S == budgets.SIGN_TIMEOUT_S)
-            and owners.DISPATCH_WAIT_S == budgets.DISPATCH_WAIT_S
-            and ("MCOMP_RELAY_WRITE_TIMEOUT_S" in os.environ or mcp_relay.WRITE_TIMEOUT_S == budgets.WRITE_TIMEOUT_S)}
-    check("recheck 26: the hub, the relay, the log's signer and the dispatch lock all take those waits from "
-          "lib/budgets.py (no number of their own in the relay's teardown)", all(used.values()), used)
-
-    # recheck 26 G1: the hub ends a connection (SIGTERM to its group, SIGKILL after its grace) whose relay must stop a
-    # stubborn driver (it ignores TERM and stays after its input ends) and sign slowly: the log still ends signed
-    wrapdir = tempfile.mkdtemp(dir=TD)
-    mark = os.path.join(wrapdir, "signing")
-    open(os.path.join(wrapdir, "ssh-keygen"), "w").write(
-        '#!/bin/sh\ntouch "%s"\nsleep 2\nexec "%s" "$@"\n' % (mark, shutil.which("ssh-keygen")))
-    os.chmod(os.path.join(wrapdir, "ssh-keygen"), 0o755)
-    keydir = tempfile.mkdtemp(dir=TD)
-    logs = os.path.join(keydir, "actions")
-    stubborn = ["/bin/sh", "-c", "trap '' TERM; \"$0\" \"$1\" \"$2\"; exec sleep 600", PY, FAKE, STATE]
-    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, os.path.join(LAB, "lib", "mcp_relay.py")] + stubborn),
-                MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, MCOMP_ACTION_LOG_KEY=os.path.join(keydir, "key"),
-                PATH=wrapdir + os.pathsep + os.environ.get("PATH", ""))
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-    try:
-        read(h, "list_windows", {})
-        proc = r.hub.up
-        t0_ = time.time()
-        r.hub._end_transport(proc, True)
-        took = round(time.time() - t0_, 2)
-        files = actionlog.files(logs)
-        recs = [json.loads(x) for x in open(files[-1]).read().splitlines()] if files else []
-        last = recs[-1] if recs else {}
-        print(f"MEASURE: the relay stopped its stubborn driver and signed (slowly) in {took} s; the hub's grace is "
-              f"{mcp_hub.TRANSPORT_GRACE_S:g} s")
-        check("recheck 26 G1: the hub ends a relay's connection (SIGTERM, SIGKILL after its grace) while the relay must "
-              "kill a driver that ignores TERM and sign slowly: it does both within the grace, its log signed final",
-              os.path.exists(mark) and last.get("type") == "checkpoint" and last.get("final") is True
-              and proc.returncode == 128 + signal.SIGTERM and took < mcp_hub.TRANSPORT_GRACE_S,
-              (os.path.exists(mark), last.get("type"), last.get("final"), proc.returncode, took))
-    finally:
-        try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-
-    # recheck 26 G3: shutdown while a write to the driver is stuck (it never reads): marked closed at once, the write
-    # not waited out, its connection's process group ended, within shutdown's budget
-    r = Running()
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-    saved_wt = mcp_hub.WRITE_TIMEOUT_S
-    try:
-        read(h, "list_windows", {})
-        mcp_hub.WRITE_TIMEOUT_S = 8                     # (a stuck write's own end: bounded, should it be waited for)
-        p = subprocess.Popen([PY, "-c", "import time\ntime.sleep(600)\n"], stdin=subprocess.PIPE,
-                             stdout=subprocess.DEVNULL, start_new_session=True)
-        p.mcomp_pgid, p.mcomp_lock, p.mcomp_wlock = p.pid, threading.Lock(), threading.Lock()
-        os.set_blocking(p.stdin.fileno(), False)
-        big = {"jsonrpc": "2.0", "method": "notifications/x", "params": {"pad": "y" * 400000}}
-        res, done = {}, {}
-        r.hub.up = p
-        w = threading.Thread(target=lambda: res.update(sent=r.hub.send_up(big), at=time.time()))
-        w.start()
-        time.sleep(0.5)                                  # (the write stuck: the pipe full, nobody reading)
-
-        def stop_hub_core():
-            done["t0"] = time.time()
-            r.hub.shutdown()
-            done["t1"] = time.time()
-        sd = threading.Thread(target=stop_hub_core)
-        sd.start()
-        time.sleep(0.2)
-        marked = getattr(p, "mcomp_input_closed", False)
-        sd.join(60)
-        w.join(30)
-        took = round(done.get("t1", time.time() + 99) - done.get("t0", time.time()), 2)
-        try:
-            os.killpg(p.pid, 0)
-            group_left = True
-        except OSError:
-            group_left = False
-        try:
-            hub_log = open(r.hub.paths["log"]).read()
-        except OSError:
-            hub_log = ""
-        out = {"marked closed at once": marked,
-               "shutdown within its write wait plus a quick end": took < budgets.SHUTDOWN_WRITE_WAIT_S + 4,
-               "the connection's group ended": p.returncode is not None and not group_left,
-               "the stuck write ended with it": res.get("sent") is False
-               and res.get("at", 1e18) - done.get("t0", 0) < budgets.SHUTDOWN_WRITE_WAIT_S + 4,
-               "the hub's log says so": "a write to the driver was stuck at shutdown" in hub_log}
-        print(f"MEASURE: shutdown with a stuck write took {took} s (its write wait {budgets.SHUTDOWN_WRITE_WAIT_S:g} s, "
-              f"the write's own timeout here {mcp_hub.WRITE_TIMEOUT_S} s)")
-        check("recheck 26 G3: shutdown while a write to the driver is stuck: the connection is marked closed first, the "
-              "write isn't waited out (its lock taken with a short timeout), and its process group is ended, which ends "
-              "the write too", all(out.values()), (out, took))
-    finally:
-        mcp_hub.WRITE_TIMEOUT_S = saved_wt
-        try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-
-
-# What may wait, for fix28_checks: a call whose last name is one of these (or any `with`) on the stop path must be
-# named in budgets.STOP_PATH.
-STOP_WAITS = {"wait", "join", "acquire", "readline", "read", "write", "flush", "select", "run", "sleep", "recv",
-              "accept", "sendall", "take", "exclusive", "acting", "dispatch", "lock", "open_sitting", "open_handoff",
-              "proc_lstart", "ask_up", "send_up", "idle_for", "recording_active", "_gated_stop", "call", "result",
-              "refused", "event", "close", "to_vm", "to_client", "refuse", "finish", "not_sent", "flush_async",
-              "_end_transport", "_close_input", "_wait_exit_unreaped", "shutdown", "_sign", "_add", "_record_item",
-              "emit_built", "global_lock", "sign_now", "flush_notes", "note", "kill", "terminate", "dup2", "killpg",
-              "communicate", "Popen", "wake", "vm_ended", "_signal_group", "drop_claim", "process_start", "getsockopt",
-              "control", "config_guard", "capture", "check_output", "check_call", "urlopen", "connect", "sendto",
-              "flock", "lockf", "waitpid", "waitid", "sigwait", "sigtimedwait", "pause", "input"}
-NOT_WAITS = {"os.path.join", "' '.join"}         # (string and path joins: never a wait)
-# The functions on the stop path, by file (nested ones as outer.inner); every function nested in the relay's main()
-# must be among them.
-STOP_FUNCS = {
-    "lib/mcp_relay.py": ["main", "main.to_vm", "main.to_client", "main.refuse", "main.finish", "main.not_sent",
-                         "main.on_signal", "main.wake", "main.ending", "main.end", "main.downstream", "main.vm_ended",
-                         "LineReader.readline"],
-    "lib/actionlog.py": ["ActionLog._add", "ActionLog._sign", "ActionLog.close", "ActionLog._tick"],
-    "lib/events.py": ["flush_async", "_record_item", "emit_built"],
-    "lib/owners.py": ["acting", "dispatch", "open_sitting", "proc_lstart"],
-    "lib/mcp_hub.py": ["Server.run", "Server.stop", "Server.close", "Server._idle_keeper", "Server._gated_stop",
-                       "Hub.shutdown", "Hub._end_transport", "Hub._close_input", "Hub._end_connection.run",
-                       "_wait_exit_unreaped"],
-}
-
-
-def stop_path_scan(sources=None):
-    """{(file:function, call)} for every call on the stop path that may wait, and {file: [nested defs of the relay's
-    main()]}. sources: {file: text} to scan instead of the files (the check's own negative cases)."""
-    import ast
-    found, nested = set(), {}
-    for rel, names in STOP_FUNCS.items():
-        src = (sources or {}).get(rel) or open(os.path.join(LAB, rel)).read()
-        tree = ast.parse(src)
-        defs = {}
-
-        def walk_defs(node, prefix):
-            for ch in ast.iter_child_nodes(node):
-                if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    defs[prefix + ch.name] = ch
-                    walk_defs(ch, prefix + ch.name + ".")
-                else:
-                    walk_defs(ch, prefix)
-        walk_defs(tree, "")
-        if rel == "lib/mcp_relay.py":
-            nested[rel] = sorted(n for n in defs if n.startswith("main.") and n.count(".") == 1)
-        for n in names:
-            if n not in defs:
-                found.add((rel + ":" + n, "(missing function)"))
-                continue
-
-            def walk(node):
-                for ch in ast.iter_child_nodes(node):
-                    if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                        continue
-                    if isinstance(ch, ast.Call):
-                        name = ast.unparse(ch.func)
-                        if name.rsplit(".", 1)[-1] in STOP_WAITS and name not in NOT_WAITS:
-                            found.add((rel + ":" + n, name))
-                    if isinstance(ch, (ast.With, ast.AsyncWith)):
-                        for it in ch.items:
-                            found.add((rel + ":" + n, "with " + ast.unparse(it.context_expr)))
-                    walk(ch)
-            walk(defs[n])
-    return found, nested
-
-
-def fix28_checks():
-    print("# review fixes, round 28 (the stop path, swept: every wait named and bounded; the hub's accept loop)")
-    import budgets
-    # the sweep: every call that may wait on the stop path is named, with how it's bounded
-    found, nested = stop_path_scan()
-    listed = {(w, c) for w, c, _h, _t in budgets.STOP_PATH}
-    names = {n for n in dir(budgets) if n.isupper()}
-    funcs = {w.split(":", 1)[1] for w, _c, _h, _t in budgets.STOP_PATH} | {"Server.close", "Hub.shutdown"}
-    bad_terms = [(w, c, t) for w, c, h, t in budgets.STOP_PATH if h == "bounded" and not (
-        {x.strip(" :,;.()") for x in t.split()} & (names | funcs | {"to_vm", "to_client"}) or "timeout" in t)]
-    unknown = [(w, c) for w, c, h, t in budgets.STOP_PATH if h not in budgets.STOP_HOW]
-    by_how = collections.Counter(h for _w, _c, h, _t in budgets.STOP_PATH)
-    # (and nothing the exit itself waits for: every thread these start is a daemon)
-    import ast
-    undaemoned = []
-    for rel in ("lib/mcp_relay.py", "lib/mcp_hub.py", "lib/actionlog.py", "lib/events.py"):
-        for node in ast.walk(ast.parse(open(os.path.join(LAB, rel)).read())):
-            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("threading.Thread") and not any(
-                    k.arg == "daemon" and isinstance(k.value, ast.Constant) and k.value.value is True
-                    for k in node.keywords):
-                undaemoned.append((rel, node.lineno))
-    print("MEASURE: the stop path: %d calls that may wait, %s" % (len(found), dict(by_how)))
-    check("recheck 27 sweep: every call that may wait on the way from a stop to the exit (the relay's two threads, the "
-          "action log, the events' flush, the owners' checks, the hub's accept loop, shutdown, a connection's end) is "
-          "named in budgets.STOP_PATH with how it's bounded, no entry is stale, and every thread they start is a "
-          "daemon (the exit waits for none)",
-          found == listed and not bad_terms and not unknown
-          and set(nested["lib/mcp_relay.py"]) <= set(STOP_FUNCS["lib/mcp_relay.py"])
-          and not [x for x in budgets.STOP_PATH if x[2] == "neither"] and not undaemoned,
-          (sorted(found - listed)[:8], sorted(listed - found)[:8], bad_terms[:4], unknown[:4], nested, undaemoned))
-    relay_src = open(os.path.join(LAB, "lib", "mcp_relay.py")).read()
-    grown = relay_src.replace("        if stop[\"finished\"]:\n            return\n",
-                              "        if stop[\"finished\"]:\n            return\n        time.sleep(0.01)\n", 1)
-    f2, _n2 = stop_path_scan({"lib/mcp_relay.py": grown})
-    first = sorted(listed)[0]
-    check("recheck 27 sweep: the check catches a new wait on the stop path that isn't named (a sleep in the relay's "
-          "finish) and an entry taken out of the table", f2 - listed == {("lib/mcp_relay.py:main.finish", "time.sleep")}
-          and found - (listed - {first}) == {first}, (sorted(f2 - listed), first))
-
-    # recheck 27 G4: `hub stop` while the hub's own looks are under way (an idle check waiting on the driver for a
-    # recording's state, a gated stop waiting for the dispatch lock): the accept loop doesn't wait for them
-    out = {}
-    for case in ("an idle check", "a gated stop"):
-        r = Running()
-        entered, calls = threading.Event(), []
-
-        def slow(*_a, **_k):
-            calls.append(time.time())
-            if not entered.is_set():
-                entered.set()
-                time.sleep(8)
-            return 0.0 if case == "an idle check" else False
-        if case == "an idle check":
-            r.hub.idle_for = slow
-        else:
-            r.server._gated_stop = slow
-            r.server.gated_why = "settings changed (test)"
-        on = entered.wait(10)
-        t0 = time.time()
-        r.server.stop("signal")
-        r.t.join(20)
-        took = round(time.time() - t0, 2)
-        n_after = sum(1 for c in calls if c > t0)
-        out[case] = (on, took, n_after, r.t.is_alive())
-    print("MEASURE: `hub stop` with the hub's own look under way: " + "; ".join(
-        f"{k} {v[1]} s" for k, v in out.items()))
-    check("recheck 27 G4: `hub stop` while the hub's own look is under way (an idle check waiting on the driver, a "
-          "gated stop waiting for the dispatch lock): the accept loop doesn't wait for it, the hub is gone within its "
-          "tick and a quick shutdown, and no look starts once it's stopping",
-          all(v[0] and v[1] < budgets.HUB_ACCEPT_TICK_S + 2.5 and v[2] == 0 and not v[3] for v in out.values()), out)
-
-
-# A driver stand-in in front of the fake driver: it passes lines both ways until a call carries STALL-HERE, then reads
-# no more (the relay's write to it fills its input and waits) and, 1.5 s later, sends a line over the relay's limit.
-OVERSIZE_VM = r"""
-import os, subprocess, sys, threading, time
-child = subprocess.Popen([sys.executable] + sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-out, lock = sys.stdout.buffer, threading.Lock()
-
-
-def pump():
-    for line in child.stdout:
-        with lock:
-            out.write(line)
-            out.flush()
-
-
-threading.Thread(target=pump, daemon=True).start()
-buf = b""
-while True:
-    chunk = os.read(0, 4096)
-    if not chunk:
-        break
-    buf += chunk
-    if b"STALL-HERE" in buf:
-        time.sleep(1.5)
-        with lock:
-            out.write(b"x" * ((64 << 20) + 1))
-            out.flush()
-        time.sleep(600)
-    while b"\n" in buf:
-        line, buf = buf.split(b"\n", 1)
-        child.stdin.write(line + b"\n")
-        child.stdin.flush()
-"""
-
-
-def fix29_checks():
-    print("# review fixes, round 29 (one way into the relay's teardown; the hub's late connection)")
-    # recheck 28 G3: the VM sends a line over the relay's limit while the relay's main thread is mid-write to it: the
-    # reason stands (exit 1), the relay tells the hub (CLOSING), and the hub answers the call with its oversize text
-    vm = os.path.join(TD, "oversize_vm.py")
-    open(vm, "w").write(OVERSIZE_VM)
-    keydir = tempfile.mkdtemp(dir=TD)
-    logs = os.path.join(keydir, "actions")
-    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, vm, FAKE, STATE]),
-                MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, MCOMP_ACTION_LOG_KEY=os.path.join(keydir, "key"))
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=90).connect()
-    try:
-        read(h, "list_windows", {})
-        proc = r.hub.up
-        res = h.call("list_windows", {"pad": "STALL-HERE" + "y" * 1000000})
-        end = time.time() + 30
-        while time.time() < end and proc.returncode is None:
-            time.sleep(0.1)
-        files = actionlog.files(logs)
-        recs = [json.loads(x) for x in open(files[-1]).read().splitlines()] if files else []
-        text = dumps(res.raw)
-        out = {"exit 1 (the VM misbehaved)": proc.returncode == 1,
-               "the hub's oversize answer (the relay's CLOSING reached it)": "larger than the hub accepts" in text,
-               "the relay's log: the protocol error, the call not sent, signed final":
-                   any(x.get("type") == "protocol_error" for x in recs)
-                   and any(x.get("type") == "result" and "wasn't sent" in x.get("rpc_error", "") for x in recs)
-                   and recs[-1:] and recs[-1].get("type") == "checkpoint" and recs[-1].get("final") is True}
-        check("recheck 28 G3: a line over the relay's limit from the VM while the relay writes to it: the reason "
-              "stands whichever end is noted first (exit 1), the relay tells the hub why (CLOSING) and the hub answers "
-              "the call with its oversize text", all(out.values()), (out, proc.returncode, text[:300]))
-    finally:
-        try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-
-    # recheck 28 G4: a connection taken just as the hub stops isn't served: closed, never attached
-    r = Running()
-    real_pc, real_attach = mcp_hub.peer_cred, r.hub.attach
-    attached, got = [], {}
-
-    def pc(sock):
-        r.server.stopping = True                         # (the stop comes as this connection is taken)
-        return real_pc(sock)
-    import socket
-    try:
-        mcp_hub.peer_cred = pc
-        r.hub.attach = lambda conn, pid: attached.append(pid) or real_attach(conn, pid)
-        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        c.settimeout(10)
-        c.connect(mcp_hub.paths(r.env)["sock"])
-        c.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "metacomputer/hello",
-                               "params": {"protocol": mcp_hub.PROTOCOL, "kind": "status"}}) + "\n").encode())
-        try:
-            got["data"] = c.recv(65536)
-        except OSError as e:
-            got["data"] = type(e).__name__
-        c.close()
-        r.t.join(15)
-    finally:
-        mcp_hub.peer_cred = real_pc
-    check("recheck 28 G4: a connection taken just as the hub stops is closed, never attached or answered",
-          attached == [] and got.get("data") in (b"", "ConnectionResetError") and not r.t.is_alive(),
-          (attached, got, r.t.is_alive()))
 
 
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
@@ -7400,13 +6895,7 @@ def main():
         safe("review fixes, round 22 (a reply on an older driver connection after a reconnect)", fix22_checks)
         safe("review fixes, round 23 (an answer from a replaced driver connection, withheld whole)", fix23_checks)
         safe("review fixes, round 24 (a message's own connection; a reconnect as one step)", fix24_checks)
-        safe("review fixes, round 25 (the withheld notes' queue; a connection the hub is done with finishes first)",
-             fix25_checks)
-        safe("review fixes, round 26 (a connection's input under its write lock; a withheld note isn't stranded)",
-             fix26_checks)
-        safe("review fixes, round 27 (inner waits within the outer budgets that end them)", fix27_checks)
-        safe("review fixes, round 28 (the stop path, swept; the hub's accept loop)", fix28_checks)
-        safe("review fixes, round 29 (one way into the relay's teardown; the hub's late connection)", fix29_checks)
+        safe("review fixes, rounds 25 and 26 (the withheld notes' queue)", fix25_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

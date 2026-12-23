@@ -577,7 +577,7 @@ metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.e
 metacomputer secrets audit-sink add phone --kind ntfy --url ask     # the topic is typed, not echoed
 ```
 
-- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, tokens and session saves and loads are refused, and proxied API requests get 503.
+- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (a Shop checkout's too, before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
 - The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`.
 - `scripts/verify-audit.py --key KEY FILE...` checks what a sink received: signatures, hashes, chain and gaps (`--require-verified` also fails on records a locked client wrote).
 - Adding or removing a sink needs your terminal and the passphrase. `audit-sink list` works from anywhere, though while the vault is locked it shows only each sink's delivery state, not its settings. `audit-sink test NAME` works from anywhere while the vault is unlocked; while it's locked, it asks for the passphrase in your terminal.
@@ -840,8 +840,10 @@ past them. It hands the computer to you and waits:
 
 While a handoff is open, Claude's actions on the desktop wait: the hub refuses
 every acting call, from every session and script, with "Paused: the user has
-the computer", and so do `metacomputer sh` (`--read-only` too, unless you run it at
-your own terminal: a script can still reach the desktop), `put`, `ssh`, `rename`,
+the computer", and so do `metacomputer sh` (`--read-only` too on a computer whose
+guest doesn't confine it, macOS's, unless you run it at your own terminal: a
+script can still reach the desktop there; on Ubuntu a `--read-only` script is
+confined, can't reach the desktop and goes ahead), `put`, `ssh`, `rename`,
 `task start`, `browser profiles --new|--delete` and `security apply` (they go ahead
 at your own terminal), `metacomputer
 claude`'s `start`, `send`, `keys`, `show` and `stop` (an inner Claude that's
@@ -878,6 +880,18 @@ Claude then waits for that to finish and hands over again. If a fill ended
 without the vault confirming that it stopped, the handoff first runs
 `metacomputer secrets settle`, and refuses until that confirms.
 
+It also unsticks the live view itself. The live view's server can fall behind on
+a viewer's input (a Screen Sharing window left open for days): each click or key
+then waits behind hours of old ones. Opening a handoff, and `metacomputer view
+--open`, restart the server when that has happened (or when it runs without the
+setting that keeps it from happening, on a VM built before this): the message says
+so in one line, and a viewer that was open needs to reconnect (the handoff checks
+it before it shows its instructions, and its time limit starts after that).
+`metacomputer input-reset`
+in your own terminal does the same. Claude's own `input-reset` only looks, and its
+`view --open` only looks while another session is using the computer and does
+nothing during a handoff, since you may be watching.
+
 It ends when you run `handoff done` or `handoff cancel`, or at its time limit
 (15 minutes unless Claude chose another, at most 2 hours); then the computer is
 Claude's again, and it asks you before trying anything else. If you ran
@@ -902,7 +916,8 @@ banner, in Firefox and in page-mode Chrome (`tests/test_input_vm.py` checks it o
 test VM). So if the rest of the page responds and one button doesn't (a "Send code"
 that never sends), it's the site, which may be refusing an automated browser's
 session: do that step in your own browser. If nothing responds, or typing doesn't
-reach Chrome, run `metacomputer input-reset` in your own terminal.
+reach Chrome, run `metacomputer input-reset` in your own terminal (it also restarts the live
+view's server if that has fallen behind on your clicks and keys).
 
 **Sites with bot checks.** Some sites refuse the VM's browser even when you tick
 the box yourself. Page-mode and hybrid Chrome are driven through Chrome's
@@ -1310,7 +1325,7 @@ plain process that `start` and `stop` manage.
 
 **The shell channel** ([docs/shell.md](shell.md)):
 - Output comes back when the script ends, capped per stream; write big outputs to a file and `get` it.
-- `--read-only` is a promise, not a sandbox: it skips the one-controller check and leaves out the desktop's environment, but doesn't stop a script from changing things.
+- `--read-only` skips the one-controller check and leaves out the desktop's environment. On Ubuntu it's confined: the script can't reach the desktop, write outside its scratch folder or connect to a TCP port but 80 and 443 (or listen on any), and `chmod`, `touch`, `cp -p` and `tar x` (without `-m`) fail even in its scratch folder ([docs/shell.md](shell.md#--read-only-confined)). It still reads anything the desktop user can. On macOS it's a promise, not a sandbox: it doesn't stop a script from changing things.
 - The sizes and hashes in a result are the VM's own report; a compromised VM could report anything that fits the schema.
 - One controller at a time is checked and claimed in one step under the owners lock, for tool calls (in the hub, for every client including `web` and the GUI tests) and shell runs alike. It keeps sessions from clashing; it isn't a barrier against a program running as you, which can use the raw driver connection (`MCOMP_DIRECT_BRIDGE=1`) the transport tests use.
 - `VM_SHELL=off` turns off this command, not SSH: `metacomputer ssh ops` still works for the Mac's own plumbing. Deny it in Claude Code's permissions if you want a barrier.
@@ -1359,7 +1374,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | Screen Sharing rejects the password | It wants the live-view password, not your Mac's. `metacomputer view --open` brings the password Screen Sharing remembers up to date; `view --open --no-remember` puts it on the clipboard for 45 s instead (paste with Cmd+V). |
 | `view --open` says it needs the Mac's own screen | You're in over SSH. Run it in Terminal on the Mac's screen (in person, or through Screen Sharing or another remote-desktop app), or use the SSH tunnel `metacomputer view` prints, or `view --tailnet`. |
 | A site's "Verify you are human" check keeps failing or looping | The site is refusing the VM's automated browser (page-mode Chrome is driven through DevTools). Do that step on your own computer; Claude won't try to get around it ([Known limitations](#known-limitations)). |
-| Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open). |
+| Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open, and restarts the live view's server if that has fallen behind; reconnect then). |
 | An app stops answering (`atspi_app_unresponsive`) | It has to be closed (`kill_app`). `metacomputer desktop-restart` logs the desktop out and in, which closes every app. |
 | A call is refused as "outside the capability manifest" | Bounded mode is on. Choose another `DRIVER_PROFILE`, or allow it in your own `DRIVER_MANIFEST`. |
 | "Cua Driver's bounded session has ended" | Reconnect the MCP server with `/mcp` (`DRIVER_EXPIRES`, `DRIVER_IDLE`). |

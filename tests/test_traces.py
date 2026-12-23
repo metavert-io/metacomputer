@@ -238,9 +238,9 @@ check("the recorder marks a read as whole only without the driver's filters (a q
 import hubguards  # noqa: E402
 from hubguards import registry  # noqa: E402
 acting = [hubguards.name_of(st) for st in registry.ACTING]
-TRACE, AFTER = "tracing.record_call", ["coordinate.acted"]          # the trace's step, and the counter that comes after it
+TRACE, AFTER = "tracing.record_call", ["key_guard.acted", "coordinate.acted"]   # the trace's step, and the counters
 check("the hub records a call after every guard and pacing, as it goes to the driver (the pipeline's order, "
-      "lib/hubguards/registry.py: the last of the acting calls' steps but the counter)",
+      "lib/hubguards/registry.py: the last of the acting calls' steps but the counters, which change nothing)",
       len(acting) > 6 and acting[-1 - len(AFTER)] == TRACE and acting[len(acting) - len(AFTER):] == AFTER
       and not any(TRACE == hubguards.name_of(st) for p in ("CALL", "EVERY") for st in getattr(registry, p)), acting)
 

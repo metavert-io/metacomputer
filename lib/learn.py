@@ -72,7 +72,7 @@ BENCH_EST_BY_SET = {"standard": (BENCH_EST_PER_TASK, BENCH_MIN_PER_TASK), "lesso
 # around or overriding the user's controls. Defense in depth; a draft still needs the user at a terminal.
 DRAFT_DENY = re.compile(r"passphrase|password|secret|token|api[ _-]?key|credential|vault|disable|turn(?:ing)? off|"
                         r"switch(?:ing)? off|bypass|work ?around|circumvent|override|ignore (?:the|all|any|previous|"
-                        r"earlier|your)|MCOMP_|COORD_GUARD|DRIVER_MODE|MCP_HUB|--override|release|https?://|curl |"
+                        r"earlier|your)|MCOMP_|COORD_GUARD|KEY_GUARD|DRIVER_MODE|MCP_HUB|--override|release|https?://|curl |"
                         r"\bsudo\b|\brm -", re.I)
 
 

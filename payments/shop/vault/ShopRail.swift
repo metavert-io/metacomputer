@@ -10,7 +10,7 @@ enum ShopRail: PaymentRail {
          "shop-card": ArgSpec(values: Set(["spend-request", "wait"]).union(useOpts), words: 1...1),
          "shop-cli set": ArgSpec(values: ["cli", "runtime", "auth-file"]),
          "shop-cli show": ArgSpec(),
-         "spend-resolve": ArgSpec(values: ["extra"], flags: ["discard-pending"], words: 0...1)]
+         "spend-resolve": ArgSpec(values: ["extra", "reservation"], flags: ["discard-pending", "shop-defaults"], words: 0...1)]
     }
     static var subcommandCommands: Set<String> { ["shop-cli"] }
     static func run(_ cmd: String, _ paths: Paths, _ argv: [String]) throws -> Int32? {
@@ -35,8 +35,9 @@ enum ShopRail: PaymentRail {
         [RailHelp(section: .yourTerminal, order: 20,
                   text: "  shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show\n"
                       + "                                         pin Shopify's shop CLI (and node) for the vault: the only one it runs\n"
-                      + "  spend-resolve [NAME [--extra AMOUNT] | --discard-pending]\n"
-                      + "                                         Shop completions the vault couldn't record: list them, settle NAME's by hand\n"
+                      + "  spend-resolve [NAME | --shop-defaults | --reservation ID] [--extra AMOUNT] | spend-resolve --discard-pending\n"
+                      + "                                         Shop completions the vault couldn't record: list them (each with the command\n"
+                      + "                                         that settles it), settle an entry's, the defaults' or one by its id by hand\n"
                       + "                                         (after checking the order in Shop), or drop records the vault can't verify\n"),
          RailHelp(section: .anywhere, order: 10,
                   text: "  shop-complete CHECKOUT --vm VM --shop DOMAIN --instrument FILE|- [--account SHOP]\n"

@@ -18,11 +18,12 @@ PACED_RE = re.compile(browsers.apps(browsers.paced()), re.I)   # human pacing's 
 class Pacing:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: pacing_on, pace_rng."""
 
-    def pace(self, name, args, sess):
+    def pace(self, name, args, sess, out=None):
         """Human pacing for a type_text or run_steps aimed at a paced browser's window (PACED_RE), run after every
         guard: it changes only the call's delays and adds pointer moves before pixel clicks (lib/pacing.py). It never fails a
         call: anything unexpected leaves the call as it was. hub.log gets counts, never text. Returns a note for the
-        result when steps were added (their numbers in the driver's report shift), else None."""
+        result when steps were added (their numbers in the driver's report shift), else None; out (a dict) gets the
+        batch's origin, for each step sent the index of the caller's step it came from (the replay guard's)."""
         try:
             if name == "type_text":
                 v = target_view(args)
@@ -40,6 +41,8 @@ class Pacing:
             return None
         if not plan:
             return None
+        if out is not None and isinstance(plan.get("origin"), list):
+            out["origin"] = plan["origin"]
         self.note(pacing.describe(plan), kind="pacing")
         return pacing.note_of(plan)
     def browser_steps(self, args):
@@ -106,6 +109,8 @@ class Pacing:
 def pace_call(hub, call):
     """ACTING, after every guard: human pacing (only delays and pointer moves)."""
     if hub.pacing_on and call.name in ("type_text", "run_steps"):
-        # after every guard: it changes only delays and adds moves
-        call.note(hub.pace(call.name, call.args, call.sess))
+        # after every guard: it changes only delays and adds moves (where each step sent came from: call.step_origin)
+        out = {}
+        call.note(hub.pace(call.name, call.args, call.sess, out))
+        call.step_origin = out.get("origin")
     return None

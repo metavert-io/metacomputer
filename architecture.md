@@ -132,28 +132,36 @@ Microsoft's Hybrid Computer Use study: one daemon per desktop that the MCP
 server, the CLI and an SDK share, so references and state carry over.
 
 Its guards are modules in `lib/hubguards/`, one per guard (`controller.py`,
-`runtime_ids.py`, `bounded.py`, `coordinate.py`, `human_checks.py`,
+`runtime_ids.py`, `bounded.py`, `coordinate.py`, `key_guard.py`, `human_checks.py`,
 `chrome_guard.py`, `devices.py`, `human_pacing.py`, `tracing.py`,
-`hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`, with
-`targets.py`, the model of where input goes that they share). The hub keeps the
+`hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`,
+`replay.py`, with `targets.py`, the model of where input goes that they share). The hub keeps the
 transport, the clients, the driver sessions and the dispatch, and runs the
 guards' steps at fixed points, in the order `lib/hubguards/registry.py` lists:
 
 ```
 tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY ─▶ SEND (acting:  ─▶ the driver
-             sitting, normalise,   bounded launch, coordinate,  screens,  dispatch lock,
-             bounded, status,      bot check, Chrome guard,     layout,   one controller,
-             connect, ids, claim,  foreground-only, pacing,     hidden    input reset)
-             session               trace                        text      SEND_READ (reads)
+             sitting, normalise,   bounded launch, replay       screens,  dispatch lock,
+             bounded, status,      guard, coordinate, keys,     layout,   one controller,
+             connect, ids, claim,  bot check, Chrome guard,     hidden    input reset,
+             session               foreground-only, pacing,     text      in-flight marker)
+                                   trace                                  SEND_READ (reads)
 driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (the bot check's look,
           what the hub learns, marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
           TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
 ```
 
 That order is the one the guards had in one file, fixed and tested
-(`tests/test_hubguards.py`, `tests/test_hub_parity.py`), with one step since: at a
+(`tests/test_hubguards.py`, `tests/test_hub_parity.py`), with these steps since: at a
 call's result the bot check first looks at the read as the VM sent it, before any step
-changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on screen").
+changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on screen");
+the key guard (`key_guard.py`; SECURITY.md, "Keys and typing"): at acting calls after
+the coordinate guard, and at every call and a call's result for its records of the
+windows read; and the replay guard (`replay.py`; SECURITY.md, "Uncertain outcomes"):
+at acting calls first of the guards a read of the window satisfies (before the
+coordinate guard, the key guard and the bot check, so its refusal is the one given
+when one of them would refuse too), last at the send (a covered call's in-flight
+marker), and at a call's result after the bot check's marks.
 
 - **Where it listens.** A Unix socket, `RUN_DIR/hub/sock`: the folder is 0700 and
   the socket 0600. When that path is too long for a Unix socket (about 104 bytes
@@ -251,8 +259,7 @@ changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on
   hub learned about that runtime is forgotten, and the next call reconnects.
   Each driver connection runs in a process group of its own (the relay and its
   SSH, or SSH alone); the hub ends a connection by ending the group (SIGTERM,
-  up to 30 s for the relay to sign its log, then SIGKILL; every such wait is in
-  `lib/budgets.py`, which keeps each one within the one that ends it) before it fails that
+  3 s for the relay to sign its log, then SIGKILL) before it fails that
   connection's calls, and keeps each connection's process by generation until its
   reader is done, so a connection it no longer uses for new calls (after a
   bounded session ended) can still be ended. Ending runs once per connection
@@ -322,7 +329,21 @@ against 20.2 turns, no refusals; per-task records in
   the record and once acting calls already in the driver have ended (when one is
   still running after 10 s, or that can't be known, it leaves them and says the
   reset is pending), so the live view's mouse and keyboard work; `view --open` does
-  the same when no agent call is in flight. The hub keeps its driver connection while one is
+  the same when no agent call is in flight. Then, once the announcement is out and the
+  lock let go (held shared while it runs; nothing sent once that handoff has ended), and
+  before the dialog, the panel and the instructions (so nothing can be clicked meanwhile;
+  the time limit counts from when it has ended: until then the record has 100 s more,
+  `CHECKS_S`, within 2 h, and a stop before it's shown shows it, announced then if it
+  hadn't been), it restarts the live
+  view's server when
+  that has fallen behind on its viewers'
+  input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
+  `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so
+  VMs built before it get it too; `view --open` (at the user's own terminal always; from
+  an agent under the dispatch lock held shared to the answer, never during a handoff, only
+  a read while another controller is active) and the user's own `input-reset` do the same,
+  an agent's `input-reset` only reads (it looks at the handoff again under the lock held
+  shared, and isn't run after the devices' part's exit 3 or 4). The hub keeps its driver connection while one is
   open (no idle exit, restart or lease kill). It ends with `handoff done`, `handoff cancel` or
   its time limit; a record that can't be read counts as open, for at most 2 hours.
 - **Chrome** (docs/chrome-investigation.md). When the driver delivers
@@ -492,6 +513,54 @@ button an app draws inside its window, or Return accepting a dialog, can still
 change what later pixels in the same batch hit; the driver's own frame checks
 are what's left for those. The refusal says to send the steps up to
 that one on their own, take a fresh screenshot and aim from it.
+
+Keys and typing that name no point and no element (`type_text`, `press_key`,
+`hotkey` without x,y, `element_token`, role, name or label) go to the keyboard
+focus, and the driver doesn't check where that is. So with `KEY_GUARD=on` or
+`note` (`note` is the default) the key guard (`lib/hubguards/key_guard.py`)
+records, at every read of a window a session makes, the hub's own window list
+and its count of acting calls then: for `get_window_state`, the coordinate
+guard's layout when the read has a screenshot, else a `list_windows` asked for
+just before the read, without waiting; for `verify_state` and a `run_steps`
+observation, a list asked for as they return (they can wait for the window to
+change). A read that ends in an error keeps nothing. Titles are kept only as two
+8-byte digests, of the title and of it without a modified marker or a leading
+count. For `get_desktop_state` it keeps its window list, and after the
+session's own call that can raise a window from the desktop (a press on the
+desktop that names no window: a click, keys or typing at x,y, a drag or a
+button press; `launch_app`, `bring_to_front`, desktop keys that can change a
+window) the list asked for right after it; a press with a pid or a window, even
+in desktop coordinates, goes to that window and isn't one. Before it passes on focus-based keys it
+reads the live list (the coordinate guard's for the same call, never one asked
+for before the call arrived) and compares, for the window the keys are aimed at
+(by `window_id`, an element token's read, or the app or title the driver would
+pick; desktop scope with a pid or a window is that window):
+- (a) the window is gone, or minimized or off screen when it wasn't;
+- (b) both title digests changed, unless every acting call sent since the read
+  was this session's keys or typing in that window and one of them could change
+  a title (its own Return or save; plain typing doesn't count). A call counts
+  when it goes to the driver (`call.pre`), and one whose send failed is taken
+  back;
+- (c) a visible window of the same pid is in front of it that wasn't;
+- (d) for keys with no window at all (no pid, no window named), the top window
+  isn't the one in the session's desktop record; with a visible window whose
+  `z_index` is null the top isn't known, and (d) isn't checked.
+
+`on` refuses before anything is sent (code `window_changed_since_read`, effect
+"refused", hint "read the window again", `change` with what changed and
+`next_call` the read to make, with the window's own pid from the lists or the
+hub's `window_pid`, or none when no pid is known); `note` sends the call and puts
+a note in front of the answer saying what changed; `off` records nothing. A list
+cut at its cap (more than 256 windows) is refused with `on` (`too_many_windows`,
+as the coordinate guard does) and noted with `note`. In a batch, key steps are
+checked up to the first step that can open or close a window or change a title
+(`may_change`: what the coordinate guard counts, plus a click on a button, menu
+item or link named by role, Return or a typed newline, Space, the menu key,
+Ctrl+T/Tab/PageUp/PageDown/R and Alt+Left/Right); the rest of the batch isn't.
+What it costs: one `list_windows` at each read without a screenshot, and one
+live list per call that sends focus-based keys to a window the session read.
+Which field has the focus inside a window isn't in the driver's reads, so that
+isn't checked (SECURITY.md, "Where it ends").
 
 The direct bridge, `bin/metacomputer mcp` with `MCOMP_DIRECT_BRIDGE=1`, is
 `ssh -T` with the `mcp` key to `cua@127.0.0.1:2277`. It's the hub's own

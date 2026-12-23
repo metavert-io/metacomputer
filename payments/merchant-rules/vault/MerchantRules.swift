@@ -24,12 +24,14 @@ struct MerchantRules {
     var ap2 = false                     // the UCP profile mentions AP2
     var note: String?                   // why it wasn't read, in this program's words
     var signed = false                  // the requests carried a Web Bot Auth signature
+    var understood = true               // /agents.md was read whole and every rule in it about checkout or agents understood
 
     /// A ban, or the store asking agents to have the buyer complete checkout (a handoff, not a card fill).
     var forbidden: Bool { !forbids.isEmpty || buyerContinues }
-    /// Whether the rules are known: read whole and understood, or plainly absent. Anything else is "can't tell", which an
-    /// agent card refuses and an approval shows; it's never taken as permission.
-    var known: Bool { agentsMD == "found" || agentsMD == "none" }
+    /// Whether the rules are known: read whole and understood (parseAgentsMD), or plainly absent. Anything else is "can't
+    /// tell", which an agent card refuses and an approval shows; it's never taken as permission. A file that was read is
+    /// told apart from one that was understood: a rule about checkout or agents it can't read makes it "can't tell" too.
+    var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }
 
     /// One line for the approval, the output and the terminal.
     var summary: String {
@@ -39,6 +41,8 @@ struct MerchantRules {
             return "its /agents.md forbids " + parts.joined(separator: " and ")
         }
         switch agentsMD {
+        case "found" where !understood:     // (a ban or a handoff is said above: it decides first)
+            return "can't tell (its /agents.md has a rule about checkout, payment or agents that this can't read)" + (shopify ? " (a Shopify store)" : "")
         case "found": return "/agents.md published, nothing in it against card entry" + (shopify ? " (a Shopify store)" : "")
         case "none": return "no /agents.md published" + (shopify ? " (a Shopify store)" : "")
         case "error", "unclear": return "can't tell (\(note ?? "unreadable"))"
@@ -50,6 +54,8 @@ struct MerchantRules {
         var d: [String: Any] = ["agents_md": agentsMD, "ucp": ucp, "forbids": forbids, "buyer_continues": buyerContinues,
                                 "shopify": shopify, "payment_handlers": handlers, "ap2_advertised": ap2, "summary": summary]
         if signed { d["web_bot_auth"] = true }
+        // Only where it decides (the rules aren't a ban or a handoff already): every other record stays as it was.
+        if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }
         return d
     }
 }
@@ -61,9 +67,116 @@ func normalizeRulesText(_ s: String) -> String {
     return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
+/// The blocks of an /agents.md and their sentences, as the understood check reads them: lower-cased, emphasis and code
+/// marks dropped, a web address as the word "url". A block ends at a blank line, and a heading or a list item is a block
+/// of its own (its marker taken off); the lines of a paragraph or a list item wrapped onto the next line are joined
+/// first, so a sentence carried over a line break stays one sentence ("Agents may complete checkout" then "only if a
+/// human confirms."). Within a block, sentences end at a . ! ? or ; followed by a space or the end (never inside a web
+/// address, a domain or "e.g."); spaces folded, the closing mark taken off.
+func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
+    var t = String(s.prefix(256 << 10)).lowercased().replacingOccurrences(of: "\r\n", with: "\n")
+    t = t.replacingOccurrences(of: "\\bhttps?://[^\\s<>()\\[\\]]+", with: "url", options: .regularExpression)
+    t = t.replacingOccurrences(of: "\\b(e\\.g|i\\.e)\\.", with: "$1", options: .regularExpression)
+    var blocks: [(heading: Bool, text: String)] = []
+    var open = false                    // a paragraph or a list item that the next plain line carries on
+    for raw in t.components(separatedBy: CharacterSet.newlines) {
+        var line = raw.replacingOccurrences(of: "^\\s*(?:>\\s?)*", with: "", options: .regularExpression)
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }
+        let heading = matches(line, "^#{1,6}(?:\\s|$)")
+        let item = !heading && matches(line, "^(?:[-+*\u{2022}]|\\d{1,3}[.)])\\s+")
+        if heading || item { line = line.replacingOccurrences(of: "^(?:#{1,6}|[-+*\u{2022}]|\\d{1,3}[.)])\\s*", with: "", options: .regularExpression) }
+        if heading {
+            blocks.append((true, line))
+            open = false
+        } else if item || !open {
+            blocks.append((false, line))
+            open = true
+        } else {
+            blocks[blocks.count - 1].text += " " + line
+        }
+    }
+    return blocks.map { b in
+        var x = b.text
+        for ch in ["*", "`", "_", "\u{2019}"] { x = x.replacingOccurrences(of: ch, with: ch == "\u{2019}" ? "'" : "") }
+        x = x.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
+        let parts = x.split(separator: "\n").map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+        let sentences = parts.enumerated().compactMap { k, words -> String? in
+            // One closing full stop or exclamation mark goes, and a ";" only where the block went on after it (it split the
+            // block). Everything else stays, so the sentence is never a permission (permissiveClauses are anchored), nor
+            // any other rule this recognises as a whole: a question's "?", a lead-in's ":" or ",", an ellipsis ("..." or
+            // "…"), or a ";" that ends a block or a heading.
+            var bare = words
+            if bare.hasSuffix(";") && k < parts.count - 1 {
+                bare.removeLast()
+            } else if (bare.hasSuffix(".") && !bare.hasSuffix("..")) || bare.hasSuffix("!") {
+                bare.removeLast()
+            }
+            bare = bare.trimmingCharacters(in: .whitespaces)
+            // A part that is empty once its mark is off, or only punctuation ("Agents may buy. . .", "Agents may buy; ."),
+            // is kept as it was: it's no rule this knows, so the file is "can't tell", never read as the sentence before.
+            if bare.isEmpty || !bare.contains(where: { $0.isLetter || $0.isNumber }) { return words }
+            return bare
+        }
+        return (b.heading, sentences)
+    }
+}
+
+/// What agents.md's understood check takes as plainly permissive: a whole sentence (anchored, nothing after it) in one of
+/// a few fixed forms: someone acting for the buyer may, can or is welcome to browse, buy or check out ("You may browse,
+/// compare and buy for a buyer who asked you to."); "check out" only on its own, never "check out" a thing (that's
+/// looking at it: "Agents may check out our catalog."); checkout or purchasing is open to agents, welcome or allowed ("Checkout
+/// is open to agents acting for a buyer.", "Automated purchasing is welcome."); agents are welcome. A condition, a limit, a
+/// channel, a contrast or any other words after it ("Agents may complete checkout if the buyer is present.", "Agents can
+/// purchase up to $50.", "Agents may browse, but checkout is reserved for customers.") isn't one of them.
+let permissiveClauses: [String] = {
+    let actor = "(?:(?:ai |shopping |automated |autonomous |software )?(?:agents?|assistants?|bots?)|llms?)"
+    let who = "(?:you|\(actor))"
+    let verb = "(?:browse|compare|search|shop|buy|purchase|order|pay|complete (?:the |a |your )?(?:checkout|purchases?|orders?)"
+        + "|place (?:an? |your )?orders?|make (?:a )?purchases?|add (?:items|products) to (?:the |a |your )?cart|use (?:the |our )?checkout)"
+    let thing = "(?: (?:(?:the|our|this) )?(?:products?|items?|catalog(?:ue)?|store|shop|site|prices?))?"
+    let one = "(?:\(verb)\(thing)|check ?out|checkout)"          // "check out" takes no thing: "check out our catalog" is looking
+    let verbs = "\(one)(?:(?:,| and|, and| or|, or) \(one))*"
+    let buyer = "(?:a|the|your|their) (?:buyer|user|customer|shopper|person)"
+    let forWhom = "(?: (?:for|on behalf of) \(buyer)(?: who (?:asked|asks) (?:you|them|it)(?: to)?)?)?"
+    let here = "(?: (?:here|on this (?:site|store|shop)|in this (?:store|shop)))?"
+    let act = "(?:(?:automated|agentic|ai|agent|bot|scripted|programmatic) )?(?:check ?out|checkouts|purchasing|purchases|ordering|orders|buying|shopping)"
+    return ["^\(who) (?:may|can|(?:is|are) (?:welcome|allowed|permitted|free|invited|encouraged) to) (?:also )?\(verbs)\(here)\(forWhom)\(here)$",
+            "^\(act) (?:is|are) (?:open to \(actor)(?: acting (?:for|on behalf of) \(buyer))?|welcome|allowed|permitted)\(here)$",
+            "^\(actor) (?:is|are) (?:welcome|allowed|permitted)\(here)$"]
+}()
+
+/// A heading or label made only of these words names a topic, not a rule ("# Agents", "## Checkout for AI agents").
+let rulesTitleWords: Set<String> = ["agents", "agent", "ai", "bots", "bot", "llm", "llms", "robots", "automated", "automation", "agentic",
+                                    "assistants", "checkout", "checkouts", "check-out", "purchasing", "purchases", "payments", "payment",
+                                    "orders", "ordering", "shopping", "commerce", "for", "and", "&", "the", "a", "an", "of", "to", "about",
+                                    "rules", "rule", "policy", "policies", "guidelines", "guide", "instructions", "notes", "information"]
+
+/// The few lines besides rules that a file granting permission may hold (read lower-cased, a web address as "url"): a
+/// title that only names the topic (rulesTitleWords), a thank-you, or a contact line that's only a web address or an
+/// email address, with at most a one-word label ("Contact: support@shop.example", "Help: https://...").
+let rulesNeutralLines = ["^(?:thank you|thanks)(?: for (?:shopping|visiting|reading))?(?: with us)?$",
+                         "^(?:(?:contact|questions|support|help|email|e-mail|docs|documentation)(?: us)?:? )?(?:url|[a-z0-9._%+-]+@[a-z0-9-]+(?:\\.[a-z0-9-]+)+)$"]
+
+func rulesNeutral(_ x: String) -> Bool {
+    x.split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) || rulesNeutralLines.contains(where: { matches(x, $0) })
+}
+
+/// What makes a permissive form permission for checkout itself: buying, ordering, paying or checkout.
+let rulesCheckoutWords = "\\b(?:buy|buying|purchas\\w*|order|orders|ordering|pay|check ?outs?|checkout|place (?:an? |your )?orders?)\\b"
+
+/// Words that restrict or qualify: any of them outside a rule the vault knows or a permissive form makes the rules "can't
+/// tell" (parseAgentsMD), wherever it is in the file. Whole words, case already folded.
+let rulesRestrictiveWords = "\\b(?:only|unless|if|except\\w*|provided|subject|but|however|must|requir\\w*|prior|consent\\w*|"
+    + "approv\\w*|confirm\\w*|humans?|buyers?|customers?|present|not|no|never|cannot|disabled?|disallow\\w*|prohibit\\w*|"
+    + "forbid\\w*|reserved|restrict\\w*|limit\\w*|up to|max|maximum|may lead|closures?|suspen\\w*|bans?|banned|block\\w*)\\b|n't\\b"
+
 /// The rules in a merchant's /agents.md that matter for a card fill. Patterns stay within one sentence; one that reads a
-/// sentence as a ban when it isn't errs toward handing payment to the user.
-func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, shopify: Bool) {
+/// sentence as a ban when it isn't errs toward handing payment to the user. `understood`: every sentence about checkout,
+/// payment, purchases, orders, agents, bots, scripts or automation is one of those rules, or plainly permissive as a whole
+/// (permissiveClauses); any other ("Do not automate checkout.", "Agents may browse, but leave checkout to the buyer") leaves
+/// the rules unknown, never taken as permission.
+func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, shopify: Bool, understood: Bool) {
     let t = normalizeRulesText(text)
     let neg = "(?:do not|don't|never|must not|may not|should not|cannot|can't|are not (?:allowed|permitted) to|is not (?:allowed|permitted))"
     let s = "[^.!?;]"
@@ -80,11 +193,77 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
         "\\bask the (?:buyer|user|customer|shopper|human) to (?:continue|complete|finish|pay)\\b",
         "\\bhand (?:off|over)\\b\(s){0,40}\\b(?:buyer|user|customer|shopper|human)\\b",
     ]
-    func any(_ ps: [String]) -> Bool { ps.contains { matches(t, $0) } }
+    // One parse decides everything: bans and handoffs are found in the same blocks and sentences the understood check
+    // reads (rulesBlocks: blockquote markers stripped, wrapped lines joined), so a rule it recognises is always enforced.
+    let blocks = rulesBlocks(text)
+    func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }
     var forbids: [String] = []
     if any(scripted) { forbids.append("no-scripted-checkout") }
     if any(cardEntry) { forbids.append("no-card-entry") }
-    return (forbids, any(handoff), t.contains("shopify"))
+    // Understood: every sentence that speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation
+    // is one of the rules above (a ban, a handoff: those decide first), a heading or label that only names the topic, or
+    // plainly permissive as a whole (permissiveClauses); and a permissive sentence counts only when nothing in its block
+    // qualifies it: every other sentence there, on the topic or not, is one of those rules or permissive too ("Agents may
+    // check out; only with prior written consent." isn't). Any other sentence about them, a mixed or qualified one, a
+    // mixed block ("Do not automate checkout.", "Agents can purchase up to $50.") leaves the rules "can't tell": an agent
+    // card refuses there, and an asking card's question says so. Blocks and sentences: rulesBlocks (a soft-wrapped line
+    // carries its sentence on); the block right after a heading or label that names the topic speaks of it too
+    // ("## Automated checkout" then "Disabled.").
+    let topic = "\\b(?:check[- ]?outs?|checking out|purchas\\w*|buy\\w*|pay\\w*|cards?|(?<!in )orders?|carts?|transactions?|billing|forms?|"
+        + "agents?|ai|llms?|bots?|robots?|script\\w*|automat\\w*|headless|programmatic\\w*)\\b"
+    func rule(_ x: String) -> Bool { (scripted + cardEntry + handoff).contains(where: { matches(x, $0) }) }
+    func permissive(_ x: String) -> Bool { permissiveClauses.contains(where: { matches(x, $0) }) }
+    var understood = true, titled = false
+    for block in blocks {
+        let onTopic = block.sentences.contains { matches($0, topic) }
+        if block.sentences.count == 1, block.sentences[0].split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) {
+            titled = onTopic                // a heading or label: what comes next speaks of its topic
+            continue
+        }
+        if block.heading && !onTopic && !titled { continue }
+        if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) && !rulesNeutral($0) }) { understood = false }
+        // A permission with anything else beside it in its block (a condition carried on, a fragment after a ";") is mixed.
+        if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {
+            understood = false
+        }
+        titled = false
+    }
+    // Conservative by construction, across the whole file: a word that restricts or qualifies (rulesRestrictiveWords)
+    // anywhere outside a ban, a handoff or a permissive form the vault knows, in any block, heading or list item, with a
+    // topic word or without, leaves the rules "can't tell" ("Agents may buy." then "Only with prior written consent.", or
+    // "## Automated checkout" then "### Disabled"): a permission survives only with nothing restrictive left over.
+    for block in blocks {
+        if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }
+    }
+    // An allow-list, always: every sentence, fragment and heading in the file must be recognised (a ban, a handoff, a
+    // permissive form, a title that only names the topic, or one of a few neutral lines: rulesNeutralLines), whether or
+    // not it grants anything. Anything else ("Exclusively via our API.", "After obtaining written authorization.", pages
+    // of API documentation, a rule in another language) leaves the rules "can't tell": a file is understood only when the
+    // vault can read all of it.
+    for block in blocks {
+        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }
+    }
+    // Only text this reads: an invisible or default-ignorable character, or a letter or mark outside ASCII (a language it
+    // doesn't read, a word split by a zero-width space), leaves it "can't tell".
+    if text.unicodeScalars.contains(where: { c in
+        let cat = c.properties.generalCategory
+        return cat == .format || c.properties.isDefaultIgnorableCodePoint
+            || (!c.isASCII && (c.properties.isAlphabetic || cat == .nonspacingMark || cat == .spacingMark || cat == .enclosingMark))
+    }) {
+        understood = false
+    }
+    // Browsing, comparing, searching or filling a cart isn't checkout: permission for card entry needs a permissive form
+    // that names buying, ordering, paying or checkout ("Agents may browse products and compare prices." alone isn't).
+    let permissions = blocks.flatMap { $0.sentences.filter(permissive) }
+    if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
+    // A found, non-empty file reads as allowing card entry only with an explicit checkout permission: one with only titles,
+    // documentation links or contact lines ("# Checkout Policy for AI Agents" then "Docs: https://...") is "can't tell".
+    // (A ban or a handoff decides first; an empty file reads as before.)
+    let empty = text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
+    // Only what's read: past 256 KiB (what the patterns read) the rest is unread, so the file is "can't tell".
+    if text.utf8.count > 256 << 10 { understood = false }
+    return (forbids, any(handoff), t.contains("shopify"), understood)
 }
 
 /// A UCP profile's payment handler ids (reverse-DNS names, at most 16) and whether it names AP2 anywhere.
@@ -259,6 +438,7 @@ func merchantRules(_ origin: String, wba: WebBotAuthKey? = nil, timeout: TimeInt
             r.forbids = p.forbids
             r.buyerContinues = p.buyerContinues
             r.shopify = p.shopify
+            r.understood = p.understood
         }
     } else {
         r.agentsMD = "unclear"
@@ -293,7 +473,7 @@ func cmdMerchantRules(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         guard a.positional.isEmpty else { throw usageError("usage: merchant-rules https://shop [--json] | merchant-rules --file AGENTS.md [--ucp-file PROFILE.json]") }
         if let f = a.last("file") {
             let p = parseAgentsMD(String(decoding: try readFileBytes(absolutePath(f), max: 1 << 20), as: UTF8.self))
-            (r.agentsMD, r.forbids, r.buyerContinues, r.shopify) = ("found", p.forbids, p.buyerContinues, p.shopify)
+            (r.agentsMD, r.forbids, r.buyerContinues, r.shopify, r.understood) = ("found", p.forbids, p.buyerContinues, p.shopify, p.understood)
         }
         if let f = a.last("ucp-file") {
             guard let u = parseUCPProfile(try readFileBytes(absolutePath(f), max: 1 << 20)) else { throw VaultError("\(f) isn't a JSON profile") }
@@ -349,6 +529,67 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     check("agents.md: a ban on scripted checkout", shopify.forbids == ["no-scripted-checkout"] && shopify.buyerContinues && shopify.shopify)
     check("agents.md: a ban on entering card details", parseAgentsMD("Agents must never enter card details for a buyer.").forbids == ["no-card-entry"])
     check("agents.md: nothing against it", parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").forbids.isEmpty)
+    let unread = parseAgentsMD("# Agents\nDo not automate checkout.\n")
+    check("agents.md: a rule about checkout it can't read is not understood (never taken as permission)", unread.forbids.isEmpty && !unread.understood
+          && parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").understood
+          && parseAgentsMD("Automated purchasing is welcome.\n\nThank you.").understood)
+    let qualified = ["Agents may browse, but checkout is reserved for customers.", "Agents may complete checkout if the buyer is present.",
+                     "Agents can purchase up to $50.", "Agents may complete checkout via our API.", "# Agents\n- Agents may browse products\n- Automated checkout is disabled\n"]
+    check("agents.md: permission only from a whole permissive sentence (a restriction after it, a condition, a limit, another channel, "
+          + "or the next list item's rule is can't tell)", qualified.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("# Agents\n- Agents may browse, compare and buy products for a buyer who asked them to.\n- Checkout is open to agents.\n"
+                           + "\nHelp: https://shop.example.com/checkout/help\n").understood)
+    let carried = ["Agents may complete checkout\nonly if a human confirms.", "Agents may buy\nonly with prior written consent.",
+                   "Agents may check out; only with prior written consent.", "Agents may complete checkout\r\nonly if a human confirms.",
+                   "# Agents\n- Agents may buy products\n  only with prior written consent.\n"]
+    check("agents.md: a permission's block is read whole (a condition on the next line, after a ';', or in the list item's "
+          + "next line is can't tell)", carried.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("Agents may check out.\n\nContact: support@shop.example\n").understood)
+    let apart = ["## Automated checkout\n### Disabled\n", "Agents may buy.\n\nOnly with prior written consent.",
+                 "- Agents may buy.\n- Only with prior written consent.\n", "# Agents\nAgents may browse and buy.\n\n## Payment\nA human confirms every order.\n"]
+    check("agents.md: a restricting word anywhere outside a rule it knows (another paragraph, list item or heading) is can't tell",
+          apart.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("# Agents\nAgents may browse and buy.\n\n## Agents\nThanks for shopping with us.\n").understood)
+    let unrecognised = ["Agents may buy.\n\nAfter obtaining written authorization.", "Agents may buy.\n\nWith written permission.",
+                        "Agents may buy.\n\nExclusively via our API.", "Agents may check out.\n\nShipping takes three days.\n",
+                        "Automated purchasing is welcome.\n\nPowered by Shopify."]
+    check("agents.md: with a permission, every other line must be recognised (a rule, a title, a thank-you, a contact line)",
+          unrecognised.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && !parseAgentsMD("Shipping takes three days.\n").understood && !parseAgentsMD("# Agents\n\nThank you.\n").understood)
+    let quoted = parseAgentsMD("Agents may buy.\n\n> No automated\n> checkout.")
+    let quotedHandoff = parseAgentsMD("Agents may buy.\n\n> Ask the buyer to\n> complete checkout.")
+    check("agents.md: one parse decides what's recognised and what's enforced (a quoted, wrapped ban or handoff is one)",
+          quoted.forbids == ["no-scripted-checkout"] && quotedHandoff.buyerContinues
+          && parseAgentsMD("Agents may buy.\n\n- Ask the buyer to\n  complete checkout.\n").buyerContinues)
+    let unreadAll = ["Exclusively via our API.\n", "# Agents\n\nThank you for visiting.\n\nExclusively via our API.\n",
+                  "Le paiement par carte est interdit.\n", "N\u{200B}o a\u{200B}utomated c\u{200B}heckout.\n",
+                  "# Agents\n\nAgents may browse products and compare prices.\n", "Agents may search the catalog and add items to the cart.\n"]
+    check("agents.md: every line recognised, whether or not it grants anything; only text it reads; browsing isn't checkout",
+          unreadAll.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("# Agents\n\nAgents may browse and buy.\n").understood)
+    let noPermission = ["# Checkout Policy for AI Agents\n\nDocs: https://shop.example/x\n", "# Agents\n\nhttps://shop.example/t\n",
+                        "## Checkout is open to agents?\n\nDocs: https://shop.example/faq\n", "Agents may buy?\n"]
+    check("agents.md: card entry needs an explicit checkout permission (titles, links, contact lines alone, or a permission "
+          + "asked as a question, are can't tell); an empty file reads as before",
+          noPermission.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("").understood && parseAgentsMD("  \n").understood && parseAgentsMD("Agents may buy.\n").understood)
+    let browsingOnly = ["Agents may check out our catalog and compare prices.\n", "Agents are welcome to check out our products.\n",
+                        "AI agents may check out this site.\n", "## Checkout is open to agents:\n\nDocs: https://shop.example/checkout-requirements\n",
+                        "Agents may buy:\n\nhttps://shop.example/agent-rules\n", "Agents may buy,\n",
+                        "Agents may buy.\n\n" + String(repeating: "Thank you.\n", count: (256 << 10) / 11 + 1)]
+    check("agents.md: \"check out\" a thing is looking at it, not checkout; a sentence or heading ending in \":\" or \",\" isn't a "
+          + "permission; a file past 256 KiB is can't tell; \"Agents may check out.\" and \"Agents may complete checkout.\" still allow it",
+          browsingOnly.allSatisfy { !parseAgentsMD($0).understood }
+          && parseAgentsMD("Agents may check out.\n").understood && parseAgentsMD("Agents may complete checkout.\n").understood)
+    check("agents.md: an ellipsis, or a \";\" that ends a block or a heading, is never a permission; one closing full stop or "
+          + "exclamation mark is taken off, and a \";\" that splits a block",
+          ["Agents may buy...\n\nDocs: https://shop.example/r\n", "Agents may buy;\n\nDocs: https://shop.example/r\n", "Agents may buy\u{2026}\n",
+           "## Agents may buy;\n", "Agents may buy..\n"].allSatisfy { !parseAgentsMD($0).understood }
+          && parseAgentsMD("Agents may buy!\n").understood && parseAgentsMD("Agents may buy; agents may check out.\n").understood)
+    check("agents.md: a part that is empty or only punctuation once its mark is off (a spaced ellipsis, \"; .\", \". !\") "
+          + "leaves the file can't tell, never dropped",
+          ["Agents may buy. . .\n", "Agents may buy; .\n", "Agents may buy. !\n"].allSatisfy { !parseAgentsMD($0).understood }
+          && parseAgentsMD("Agents may buy.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

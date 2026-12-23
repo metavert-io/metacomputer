@@ -5,6 +5,7 @@ session has ended, every client attached to it must reconnect (a call from one o
 decides what's inside the manifest; the hub never widens it."""
 import json
 import re
+import threading
 import time
 
 import driver_profiles
@@ -14,6 +15,7 @@ from hubguards.targets import steps_of
 
 BOUNDED_END_RE = re.compile(r"capability manifest (?:expired|idle)|idle lease", re.I)
 BOUNDED_REFUSED_RE = re.compile(r"outside the capability manifest", re.I)
+BOUNDED_FINISH_S = 15.0     # an ended session's connection: this long to finish and sign by itself (signing: at most 10 s)
 REPEAT_S = 300              # a bounded-mode refusal that repeats within 5 min tells the user (once per 5 min)
 REFUSAL_KINDS = (("app", ("app", "launch", "executable", "bundle")), ("path", ("path", "folder", "file", "director")),
                  ("site", ("origin", "url", "site", "domain")), ("tool", ("tool",)))
@@ -47,19 +49,27 @@ class Bounded:
                        debounce=f"bridge{self.pid}:{tool}")
     def bounded_ended(self):
         """The driver's bounded session is over. Everyone attached now needs to reconnect (the user's step);
-        a client that connects later starts a new driver connection, as each connection used to. The connection ends
-        too, as a reconnect ends the one it replaces (_end_connection: its input closes, its relay finishes and signs
-        by itself, and only then what's left is ended), since a driver that kept running could go on speaking once a
-        new connection is the current one. What it already sent is still read (and judged by its connection:
-        on_upstream); a call of its own still waiting fails as at any connection's end. Called from a RESULT step on
-        that connection's reader: nothing here waits."""
+        a client that connects later starts a new driver connection, as each connection used to. This one's input
+        closes, and it gets BOUNDED_FINISH_S to end by itself with no signal (the action log's relay signs its log);
+        only what's still running then is ended, so a driver that ignores its closed input can't go on speaking.
+        Called from a RESULT step on that connection's reader: nothing here waits."""
         for c in self.active_clients():
             c.expired = True
         proc = self.up
         if proc is not None:
             self.up, self.ready = None, False    # not connected from now on: the next client's call reconnects
             self.note("the bounded session ended; its connection closes")
-            self._end_connection(proc)
+            try:
+                proc.stdin.close()               # its reader still passes on what the driver already sent
+            except OSError:
+                pass
+            threading.Thread(target=self._end_bounded, args=(proc,), daemon=True, name="hub-bounded-end").start()
+
+    def _end_bounded(self, proc):
+        end = time.monotonic() + BOUNDED_FINISH_S
+        while not getattr(proc, "mcomp_ended", False) and time.monotonic() < end:
+            time.sleep(0.1)                          # (its reader ends it once its output closes: _upstream_closed)
+        self._end_transport(proc, True)              # (does nothing when that's done)
 
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------

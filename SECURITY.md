@@ -90,36 +90,7 @@ How it resists tampering:
 - **Final signature.** A file whose last signature isn't marked final was cut
   short, or its session crashed. The final signature is the file's last
   record: anything after it was added once the log was closed, and fails
-  verification. When the hub is done with a connection (a reconnect, a
-  renewal after an input reset, a bounded session's end) it closes the
-  relay's input and gives it up to 25 s to finish and sign by itself before
-  any signal (its input closed under the connection's own write lock, so no
-  write of the hub's lands on a closed or reused descriptor); the signer runs
-  in a session of its own, and a TERM or HUP only makes the relay end its
-  connection and finish once any signature under way is done (its handler
-  takes no lock and writes nothing to the log). Once the relay has noted
-  that signal nothing more reaches the VM: its handler points the relay's end
-  of the connection at a pipe no one reads, and every write first checks for a
-  stop, so a write under way gives up, a message cut short is never
-  completed, and a call recorded but not yet sent is recorded as not sent.
-  Every way into the relay's end (the signal, the end of its input, the VM's
-  side closing, a write to it that fails) goes through one step that tells the
-  log first (from then on it makes only the last signature), records what
-  ended and wakes the main thread, which alone ends the connection and
-  finishes, once; a VM that misbehaved (a line over the limit) is reported to
-  the hub as such whatever came first. Every wait in ending a connection
-  or the hub is in `lib/budgets.py`, and a test holds each one that ends in a
-  kill above the waits it must outlast: the hub's 30 s between SIGTERM and
-  SIGKILL to a connection covers the relay ending its driver, one signature
-  under way and its last one, and `hub stop`'s 40 s before it kills the hub
-  covers shutdown ending every connection. A normal stop takes far less: each
-  wait ends as soon as what it waits for is done. Shutdown doesn't wait out a
-  write that's stuck: after 1 s it ends that connection's process group. The
-  hub's own stops (the idle exit, a restart for other settings) are decided on
-  a thread of their own, so `hub stop` never waits for their checks, and a
-  connection that arrives as the hub stops is closed, not served. The same
-  file lists every call on the way from a stop to the exit that can wait, with
-  what bounds it, and a test fails on one it doesn't list.
+  verification.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
@@ -509,6 +480,9 @@ the hub, and the hub applies, to each one:
 - bounded mode's launch rewrite, its refusal events and the end of a bounded
   session (every client attached to it has to reconnect);
 - the coordinate guard (below);
+- the key guard (below);
+- the replay guard: the same call again after an uncertain outcome, with no read of its window since
+  ([below](#uncertain-outcomes-replay_guard));
 - human pacing for browser windows ([below](#human-mode-and-human-pacing-browser_pacing)), after every guard;
 - a handoff ([below](#handing-the-computer-to-you-metacomputer-handoff)): while the user has the
   computer, every acting call waits, from every client, the session that asked included;
@@ -521,14 +495,19 @@ connection.
 
 **Where the guards live, and their order.** Each guard is a module in `lib/hubguards/`: `controller.py` (one
 controller, the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's own snapshot ids), `bounded.py`,
-`coordinate.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the
-driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
-`site_secrets.py` and `capture_requests.py` (keys a site makes), and `targets.py`, the model of where a call's input
-goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call (every call, acting calls, right
-before the send) and of each message from the VM (every message, a call's result, its answer, the hub's own text), in
-the order `lib/hubguards/registry.py` lists. That order is the one this document describes; it's fixed, and tested:
-`tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py` replays a recorded corpus of every
-guard's allowing and refusing calls through the hub. At a call's result each step runs on its own: one that fails is
+`coordinate.py`, `key_guard.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only
+input, the driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
+`site_secrets.py` and `capture_requests.py` (keys a site makes), `replay.py` (uncertain outcomes), and `targets.py`,
+the model of where a call's input goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call
+(every call, acting calls, right before the send) and of each message from the VM (every message, a call's result, its
+answer, the hub's own text), in the order `lib/hubguards/registry.py` lists. That order is the one this document
+describes; it's fixed, and tested: `tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py`
+replays a recorded corpus of every guard's allowing and refusing calls through the hub. Of an acting call's guards, the
+first refusal is the only one given, and the read that the coordinate guard, the key guard or the bot check asks for
+also ends the replay guard's mark; so the replay guard runs before them. When the same call is a repeat after an
+uncertain outcome and one of them would refuse it too, the replay guard's refusal is the one given, with its words
+(check whether the earlier call took effect; if it did, don't send it again), which another guard's refusal and its
+read would skip; what the others check is still checked on the call after the read. At a call's result each step runs on its own: one that fails is
 logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text
 and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said). A check that
 had already put its word on the answer and in the hub's marks when something after it failed (its log line, its event)
@@ -628,6 +607,48 @@ refused the same way when the hub can't read the window list, or not whole. The
 live layout is read again for each call it checks. `COORD_GUARD=off` leaves only the driver's own
 checks.
 
+**Keys and typing: the key guard (`KEY_GUARD=note`, the default).** `type_text`, `press_key` and `hotkey` with no x,y
+and no element (no `element_token`, role, name or label), as calls or `run_steps` steps, go wherever the keyboard focus
+is when they arrive, and the agent sent them from what its last read of the window showed. So the hub keeps the window's
+state from its own window list at each read of it a session makes (`get_window_state`, the list asked for beside the
+read: the coordinate guard's when the read has a screenshot, otherwise one `list_windows` not waited for; `verify_state`
+and a `run_steps` observation, a list asked for as they return, since they can wait for the window to change; a read
+that ends in an error keeps nothing): whether it's open and on screen, the windows in front of it, and digests of its
+title, never the title. Before such keys reach the VM it reads the live list (asked for after the call arrived, shared
+with the coordinate guard's for the same call) and looks for four changes: (a) the window is gone, or minimized or off
+screen when it wasn't; (b) its title changed; (c) a window of the same app is in front of it that wasn't (a dialog); (d)
+for keys with no window at all (no pid and no window named, with or without desktop scope: desktop scope with a pid or a
+window is input to that window, and checked as it), the top window isn't the one the session's last `get_desktop_state`
+showed, or, after the session's own press on the desktop that names no window (a click, keys or typing at x,y, which
+click there first, a drag or a button press; with a pid or a window, even in desktop coordinates, the driver delivers it
+to that window and raises nothing), launch or window switch (`launch_app`, `bring_to_front`, desktop keys that can
+change a window), the one the list asked for right after it showed. Rule (d) needs a stacking order: when a visible
+window's `z_index` is null, the top isn't known (it's never taken from the list's order) and rule (d) isn't checked
+(with `note`, the answer says so). Rule (b) leaves out what the agent's own keys do: a change only in a document's
+modified marker (`*`, `●`, "(modified)", " - modified", in any case) or a page's leading count of new items ("(3) "),
+and any change when every acting call sent since the read was this session's own keys or typing in that window and one
+of them could change a title (its own Return or a typed newline, a save: the keys that end a batch's checks, below).
+Plain typing never excuses a title change: a page that moves on while the agent types is what the guard is for. A call
+counts as sent when it goes to the driver, not when it passes the guards: one refused after them, or whose send failed,
+doesn't count. With `KEY_GUARD=on` the call is refused before anything reaches the VM (code `window_changed_since_read`,
+effect "refused", hint "read the window again", and the `get_window_state` call to make next, with the refused window's
+own pid from the window lists or what the hub learned of it, never the call's; with no pid known, no `next_call`, and
+the words say to read the window); with `note` it's sent, and the answer says the window changed since the read and what
+changed; `off` asks for nothing more. When a window list was cut at its cap (more than 256 windows), the check can't
+run: `on` refuses as the coordinate guard does (code `too_many_windows`), `note` sends the keys with a note that it
+couldn't check. Keys with x,y click that point first, so they're the coordinate guard's; typing aimed at an element goes
+to it. Inside one `run_steps` batch the hub can't look between steps: the key steps up to the first step that can open
+or close a window or change a title are checked against the windows as they are before the batch runs, and the key steps
+after it aren't. Those steps are the coordinate guard's (above) and a click on a button, a menu item or a link named by
+role (the driver's generic names, `menuitem` and the like, and the accessibility toolkit's spellings, `menu item`, `push
+button`: not a platform's own role names), Return or a typed newline, Space, the menu key, Ctrl+T, Ctrl+Tab, Ctrl+PageUp
+or PageDown, Ctrl+R, and Alt+Left or Right (modifiers given as a list count with their key, here and in the coordinate
+guard's steps). The default comes from a measurement of 274 recorded sessions (4,679 driver calls, 1,951 batches; 864
+key calls with a read to check against): rules (a), (c) and (d) never fired, and rule (b) with its two exceptions would
+have refused 7 calls, each after the agent's own change (a Save As that renamed the document, its own double click into
+another folder, its typing into a page's title field), and none where the keys went somewhere they weren't meant to.
+Refusing would have cost a read each and stopped nothing there; the note tells the agent where to look.
+
 **Where it ends:**
 - The socket and the uid checks keep out other users of this Mac. They don't keep
   out programs running as you, which can connect to the hub, or run
@@ -641,7 +662,7 @@ checks.
 - A lease (above) holds the computer for a call the driver hasn't answered; it
   ends when the answer comes or the driver connection closes. Past the activity
   window (10 min, `MCOMP_ACTIVE_S`) the hub ends that connection's process group
-  (SIGTERM, so the action log's relay can sign its end; 30 s later SIGKILL), so
+  (SIGTERM, so the action log's relay can sign its end; 3 s later SIGKILL), so
   nothing on the Mac's side of the call goes on after the computer is let go.
   The group's leader is reaped only after that SIGKILL, so its number (the
   group's id) can't belong to anyone else while the hub signals it, and a group
@@ -673,10 +694,177 @@ checks.
   type, press Return, click the next field). Of the 373 recorded benchmark
   batches, counting single clicks would refuse 10, Return 3 and typed newlines 2.
   For those, the driver's own frame checks are what's left.
+- The key guard sees windows, not fields. Which field has the focus inside a window isn't in the driver's reads (on
+  Linux the focused element isn't in the tree), so keys meant for one field that land in another field of the same
+  window, under the same title, aren't caught; nor is a page that changed without changing its title, or a popup menu
+  (not in `list_windows`). Titles also change on their own (a page loading, a count in a title); that's why the
+  default is `note`. A tooltip of the window's app that shows up between the read and the keys counts as a window in
+  front of it.
+- In a batch, key steps after a step that can open a window or change a title aren't checked (above): 179 of the 1,035
+  recorded batches that send keys have one, and 2,442 of their 2,808 key steps are checked. A plain click isn't counted
+  (counting it would leave 63% of those batches unchecked), and it can still press a button the hub can't name.
+- The key guard passes keys on unchecked (logged in `hub.log`) when the session has no read of the window, when the
+  call names its window only by pid (or by an app or title the hub can't resolve), when the read's window list didn't
+  come within 5 s and when `list_windows` fails. More than 256 windows open refuses with `on` and notes with `note`. On
+  a computer whose window list gives no stacking order, rule (d) isn't checked. The own-keys exception is the
+  session's own: another session's acting call in between makes a title change count. After the session's own press
+  on the desktop that names no window (or a launch or window switch), the top window it compares desktop keys with is
+  the one right after that call: a window another program raised before the call returned counts as the one the press
+  raised.
 - `metacomputer call`'s claim belongs to its Claude Code process. Outside Claude
   Code it's held like `metacomputer sh`'s: in the name of the shell that ran it,
   kept for the activity window after the last call even when that shell exits,
   and the same controller for later calls from the same terminal session.
+
+## Uncertain outcomes (`REPLAY_GUARD`)
+
+An acting call can end without anyone knowing whether it took effect, and sending it again "to make sure" can do it
+twice: a second paste, a second order, Return pressed on the next screen. The hub's instructions have long said to
+check instead: read the window, then decide (reconciliation instead of replay). With `REPLAY_GUARD=on` (the default)
+the hub enforces it (`lib/hubguards/replay.py`).
+
+**What makes an outcome uncertain.**
+- The driver says so: a result's structured `effect` of `unverifiable`, `suspected_noop` or `partial`. Its words
+  ("unverifiable", "not verified", "did not settle", "suspected_noop") are read only where there's nothing
+  structured: a `run_steps` step's message (Cua Driver 0.53.0's steps carry no effect of their own), or the lines of
+  a batch that failed (`N. tool ok: message`). A structured effect wins over words in the text. The words count only
+  in the driver's own fixed forms ("…); not verified — confirm with a screenshot", "dispatched, not verified —",
+  "— the write may not have committed.", and its effect names), once quoted text is taken out, so a button named
+  "Email not verified" doesn't make a confirmed click uncertain (every uncertain step message and failed-batch line
+  in the sessions measured is in one of those forms). Quoted text is taken out line by line, as the driver writes
+  it: it puts a name inside quotes as it is, without escaping it, so a quote pairs only within its line and a
+  backslash is no escape (`C:\`). A line of the driver's own that keeps a quote it can't pair (a name like
+  `15" Laptop`) makes its step uncertain, since its words can't be told from the name's. The lines after a step's
+  line, up to the next step's, are that step's too (a name can run past a line break). A batch's answer ends with
+  the VM's text when it read a window: its read begins at a line of the driver's own in one of its forms
+  (`observation: full read (…`, `observation: get_window_state ok …`, `recovery read: window N …` and the like).
+  A step's name can hold anything, line breaks and lines shaped like the driver's included, so a batch's text is
+  taken only when its whole shape is the driver's: its step lines numbered from 1, each once and in order, the last
+  of them the last step's (the failing one, or the batch's last), the read only after that line (or after the first
+  line when there are no step lines), and no step-shaped line in the read. Anything else makes the batch's answer
+  unclear: every covered step is uncertain. The read's quotes needn't pair, but the driver's words there still
+  count, for the step before it (with the quotes left in, on a line whose quotes don't pair). A step's message and a
+  call's own answer have no read. A batch's answer has to account for each step it was
+  sent, once and with that step's tool: a step it leaves out, reports twice or names with another tool is uncertain,
+  and a later line never clears an earlier one; so is a structured step it reports as not ok, which doesn't say where
+  it failed. A failed batch's first line has to agree with the batch (its step count, the failing step, the steps
+  that ran); a failed batch whose answer can't be matched to its steps makes all of its covered steps uncertain. Its
+  failing step's line says where it failed (`N. tool ERROR (phase): reason`): at `wait_for` or `find` nothing was
+  sent, so it isn't uncertain; at `action` (while its input went out) or `expect` (after it did: an expect that
+  timed out after a click on "Pay"), or with no phase named, it is. A batch the driver refused before running
+  anything isn't. A batch that ran without an error but gave no structured steps is read by its lines
+  (`N. tool ok: message`, one per step, the same rules), or with none, by its words for every step.
+- It ended in a JSON-RPC error after it was sent: the driver's own, or the one the hub puts in place of its answer
+  when a check of the answer (card masking, a site's keys) can't finish. An error the hub made before sending it (a
+  refusal) isn't.
+- Its answer never came: the driver connection closed with the call in flight, or the write to it failed; the
+  answer was too complex for the hub (`answer_too_complex`), or the hub withheld it because its checks couldn't run.
+- Its client gave up on it while it ran (cancelled it, or went away). While it still runs, no read counts (a read
+  can't show what hasn't happened yet), for at most 30 minutes from when it was sent; after that it's an ordinary
+  mark, from then, which a read ends. When its answer comes, its mark starts again from then, and nothing in that
+  answer is a read: nobody saw it (a cancelled read, or a cancelled batch's `observe`, ends nothing).
+- It was still running 120 s after it was sent (the hub's deadline: about three times the slowest batch measured,
+  43 s at the 99.9th percentile, 65 s at most). While such a call still runs, no read counts either, however long it
+  runs: its client is still waiting, so when its answer comes, the driver's word decides, as for any call. It has no
+  30-minute limit, so it never leaves a mark of the hub's own that a confirmed answer would have to undo.
+- The hub stopped with it in flight. While a covered call runs, it has a small marker in the hub's own folder on
+  your Mac (`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder) holding when it was sent and the places it could
+  reach (each window id with its pids, pids with no window named, or "any" for a browser tab or a place the hub
+  can't name), nothing of its arguments. It's written whole under a temporary name and then renamed into place, and
+  it goes when the call ends; once the hub starts to stop, before any client goes, every call in flight keeps its
+  marker. A hub that starts and finds one younger than 30 minutes marks each of those places for every covered call,
+  from every client, until a read of it; older ones are ignored, and all of them are removed (a temporary one too:
+  its call was never sent). A marker that can't be opened, is too large or doesn't parse marks every place, and one
+  dated in the future counts from the start. When the folder can't be read, every window counts as uncertain until
+  a read (fails closed); when a marker can't be written, the call isn't sent (with `REPLAY_GUARD=note` it's sent,
+  with a note).
+
+The uncertain result gets the hub's note, first in its text and under `metacomputer_note`: the call (or which of a
+batch's steps) may or may not have taken effect; read the window and check whether it did; if it did, don't send it
+again; until a read, the hub refuses the same call there.
+
+**What's refused.** After an uncertain outcome on a window, the same acting call aimed at that window is refused
+before anything is sent (`uncertain_outcome_replay`, effect `refused`, the hint "read the window and check whether
+the earlier call took effect; if it did, don't send it again", and the read to make as `next_call`). Covered:
+typing, clicks (by element token, role and name, or pixels; double and right clicks too), keys other than
+navigation (Return, Escape, Delete, shortcuts), `invoke_menu`, `set_value`, and the page tools' `browser_click` and
+`browser_type`. It counts across separate calls and `run_steps` steps, both ways: a later batch that repeats the
+step (`failed_step` names the repeat), or the step sent as a call of its own. Human pacing's changes to a batch
+(pointer moves added before clicks, long typing split into runs) don't hide a step: each of the caller's steps is
+judged by every step it went out as, and is uncertain when any of them is, or when some of them ran and some didn't.
+Navigation keys (arrows, Tab, Page Up/Down, Home, End, alone or with Shift or Ctrl) and scroll are exempt: in the
+sessions measured they were 280 of the 325 steps repeated inside a batch (stepping through a list or a page), and
+doubled they only move a position or the focus. Keys with Alt or Super (Alt+Tab) aren't exempt.
+
+"The same call" is a keyed hash: an HMAC-SHA256 with a key the hub draws at random when it starts, over the tool and
+its arguments in canonical form (key names as the driver reads them, so Return and Enter, or `press_key` and a
+one-key `hotkey`, are the same; 100 and 100.0 too), without where it's aimed (that's the mark's place), the session
+label, the delivery mode, timeouts or a step's own checks. No argument is kept in clear, in memory or on disk, and the
+hashes mean nothing to another process. A mark is kept per place, and each place is ended by its own read: a step
+that could have run in window 7 or 8 marks both, and a read of 7 leaves 8 marked; a browser tab bound to none of the
+windows, a process with no window named, and a place the hub can't name are places of their own. The marks are the
+hub's, for every client, and outlast a driver reconnect (a reconnect doesn't undo an uncertain outcome); at most 256
+are kept, each for at most 30 minutes.
+
+**What ends it.** A read of the window, sent after the uncertain outcome and answered without an error:
+`get_window_state` (any arguments, a `query` or `since` too), `verify_state`, `get_browser_state` of the window or
+of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it for every window. The answer has to
+reach a client still waiting for it: a read that was cancelled, or whose client went away, ends nothing.
+`get_browser_state` also reads every browser tab it names or reports (its target, and those listed in its answer),
+and binds its target to the window it read, so a refusal on a tab whose window the hub knows names that read as
+`next_call`. `get_accessibility_tree` (a list of processes and windows), `list_windows` and `parse_visual_regions`
+(it parses an earlier capture) don't count: none of them shows a window's contents now.
+
+A batch's own reads count as reads from when it was sent: its `observe` of a window (whether or not the batch held a
+covered step) and a `zoom` written after its last action that ran, of the one window it names. Only the reads the
+driver runs count: it skips a read written between actions, and after the last action the latest `get_window_state`
+or screenshot is the observation, a `zoom` runs after it, and any other read is dropped (`get_desktop_state` as a
+step never runs); `lib/batch_steps.py` reads a batch that way for the hub's other guards too. Inside a batch, an
+uncertain step is settled at once only by a check that read that step's own window after the step: its own
+`expect`, a later step's `expect` or `wait_for`, or a later `zoom` that ran, that passed and looked at exactly that
+window, or the batch's `observe` of it. A step's own `wait_for` is checked before its input goes out, so it settles
+nothing. A check of another window, or of windows the hub can't narrow to one, settles nothing. Where the driver
+reports the window a step ran in, that's the window marked. A mark the hub can't place on a window (the desktop, a
+window named only by app or title) ends at any read.
+
+`REPLAY_GUARD=note` keeps the notes and puts one on a repeated call instead of refusing it; `off` does neither and
+writes no markers. The hub's instructions to its clients (the habits line, and the rules note for a client with no
+shell) say which: with `on`, that the hub refuses the same call until a read; with `note`, that it only notes it;
+with `off`, the habit alone. With the action log on (`ACTION_LOG=on`), each uncertain outcome is an
+`uncertain_outcome` record (the tool's name, the window id, the batch's step numbers and why: `driver`, `error`,
+`deadline`, `dropped`, `cancelled`, `client_gone`, `answer_too_complex`, `withheld` or `restart`) and each refusal a
+`replay_refused` record (the tool, window, step, mode and whether it was a `repeat` or a `restart`), never any text;
+a refusal also goes through the hub's refusal path like every other (`refused` in the log, which the action log keeps
+as it keeps every call). A record made while the driver connection is down waits (at most 64) and goes once a
+connection is ready, tried again every 5 seconds while any wait.
+
+**Where it ends:**
+- Only the same call is caught. A different call with the same effect (the same text typed with `set_value`, the
+  same button clicked by pixels after a token click, a menu path instead of its shortcut) isn't: the hub can't tell
+  that two different calls do the same thing.
+- A read ends it whether or not the agent looked at what it showed: the guard makes the agent read, not reconcile.
+- An outcome the driver reports as confirmed isn't uncertain to the hub, and its words count only where it gave
+  nothing structured, and only in the forms above. A step message, or the VM's text in a batch's read, whose own
+  unquoted text copies one of those forms makes a confirmed step uncertain, as does a name holding a quote on the
+  driver's line: that costs a read, never a resend. Where a failing step failed is the driver's word too: a step
+  that failed at `wait_for` or `find` counts as never sent. A page whose text in a batch's read holds a line shaped
+  like a step line (`1. click ok: done`) makes that batch's answer unclear, which costs a read for each covered
+  step (none of the sessions measured had one). A line in the read's form inside the last step's own name can't be
+  told from the read: the rest of that step's text is read like the read (the driver's words still count there, its
+  quotes needn't pair, and a step-shaped line there makes the answer unclear).
+- A call aimed by pid alone (no window id) overlaps every window of that app, and is refused after an uncertain
+  outcome on any of them.
+- The deadline is checked when the next acting call arrives, not on a timer.
+- A cancelled call that's still running 30 minutes after it was sent becomes an ordinary mark, which a read ends,
+  although it could still act later. A call past the deadline whose client still waits has no such limit: while the
+  driver doesn't answer it on a connection that stays open, the same call stays refused on that window, whatever is
+  read, until the client gives up on it or the connection closes (each then as above).
+- A batch's check settles a step only on the step's one window: a step the hub can't place on a single window stays
+  marked until a read made outside the batch, or the batch's own `observe` of it.
+- The markers cover the hub stopping, not the driver: a driver that restarts inside the VM while the hub runs shows
+  as a dropped connection. A marker keeps a browser tab only as "any" (its id isn't written), so after a restart any
+  read ends that mark. With `MCP_HUB=off` each client keeps its own marks and writes no markers (there's no hub to
+  restart).
 
 ## Human mode and human pacing (`BROWSER_PACING`)
 
@@ -723,7 +911,11 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)).
+mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
+keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
+that) is restarted before a person takes over
+([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
+fallen behind").
 
 **The password** is random, 8 characters (VNC's own authentication uses at most
 8), made at each build and kept where `VNC_PASSWORD_STORE` says: the login
@@ -891,10 +1083,13 @@ notice (`--say` cleaned like every event) and writes a record,
   (it waits for the handoff, at most 2 hours longer); with `MCP_HUB=off`, Claude
   Code's bridge keeps its own connection until the handoff ends;
 - `metacomputer sh` refuses every run that isn't `--read-only`, with or without
-  `--override`, and a `--read-only` one too when an agent session runs it: the script runs as the desktop user, and
-  nothing keeps it off the desktop (it can set `DISPLAY` itself). Yours at your own terminal still runs (your terminal
-  on stdin, or on stderr when the script comes on stdin, with no agent session above it either way). Reads that
-  can't act stay: the desktop tools' reads, `inspect`, `get`, `shot`, `input-reset --check`;
+  `--override`. A `--read-only` one from an agent session goes ahead only on a computer whose guest confines it
+  (Ubuntu's: [`--read-only`, confined](#--read-only-confined)), since it can't reach the desktop or change the
+  computer; one whose confinement can't be made in the guest is refused like the rest. On a guest that doesn't
+  confine it (macOS), an agent's `--read-only` is refused too: the script runs as the desktop user, and nothing keeps
+  it off the desktop (it can set `DISPLAY` itself). Yours at your own terminal still runs (your terminal on stdin, or
+  on stderr when the script comes on stdin, with no agent session above it either way). Reads that can't act stay:
+  the desktop tools' reads, `inspect`, `get`, `shot`, `input-reset --check`;
 - `put`, `ssh` (any role), `rename`, `task start`, `browser profiles --new|--delete`, `security apply`, `record
   start|stop`, `build --replace` (and a computer elsewhere's `build`) and `volume sync`, which reach the guest outside
   the hub and the shell channel, refuse the same way (held like the commands below, under the
@@ -1022,6 +1217,38 @@ reaches a wrong element. While an answer's ids are translated, every mapping it 
 make room for a new one without forgetting one of them, the answer is refused whole. Reads never restart the driver and never claim the computer (they
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
+
+**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
+more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
+backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
+waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
+`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
+small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
+image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
+`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
+input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
+holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
+and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
+runs, and the handoff's time limit counts from when it has ended. Until then its record has 100 s more than that
+limit (the slowest the input reset and this check can take, and a margin; never more than 2 h in all), so a short
+limit can't run out during them and let an agent act; a time limit is never given again to a handoff that has ended
+or run out. A stop of the command before you were shown the handoff shows it then (the dialog, the panel, the
+instructions), and announces it then if that hadn't happened yet (recorded, and queued for the sinks rather than
+waited for; an event recorded before the stop, even while it waited for a sink, isn't recorded again), so a handoff
+never stays open with nothing shown or told. With no SSH to the VM, a guest with no input reset of its own still
+says its live view's server couldn't be checked. `view --open` runs it before Screen Sharing opens: at your own
+terminal always; from anything else (an agent, the dialog's button) under the dispatch lock held shared from its
+look until the guest has answered, so a handoff can't open in between, never while a handoff is open, and only a read
+while another controller is active, as view --open's input reset (for any guest that has the program, whether or not
+it has an input reset to do; so does `input-reset`).
+`metacomputer input-reset` at your own terminal does it too; an agent's `input-reset` only reads the queue and says what
+you can run. It looks at the handoff again itself, under the dispatch lock held shared until the guest has answered,
+and isn't run at all once the devices' part has said not now (exit 3) or that you have the computer (exit 4). So an
+agent's command doesn't drop a live view a person may be watching. Its answer is one line read with
+a size limit and a deadline (SSH's connect time for the place, the program's slowest case and a margin: an answer that
+doesn't come in time after it was asked to restart says the server may have restarted), of which only numbers and fixed
+words are taken; failing to run it is a note in the message, never a reason a handoff doesn't open.
 
 **A panel on the Mac (`HANDBACK_PANEL`, `on` by default).** While a handoff is open, a small floating panel at
 the top right of the Mac's screen has **Hand back to Claude** (the same as `handoff done`) and **Call it off**
@@ -1159,7 +1386,22 @@ handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minu
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened. Reads still work. A read the check can't look
+or any read does after a handoff opened (one a call met while it was open, or a
+`--why captcha` handoff you handed back). An element token counts for its own read's window
+whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
+tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
+`get_browser_state` bound its target to. While any window is marked, `run_script`, a page
+tool whose target the hub didn't see bound and an element token whose read it can't place (one
+out of its memory, or a read that named no window) are refused too: the hub can't place them.
+So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
+at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
+mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
+goes with it. While a `--why captcha` handoff that opened within 30 minutes of a mark is open,
+the mark's age counts only until the handoff opened (a read during it ends nothing), and a mark
+the hand-back couldn't clear counts its 30 minutes from the hand-back (a read without the check
+after the handoff still lifts it); a handoff that ended any other way, or one for another
+reason, changes nothing. A handoff record that can't be read, which counts as open until its
+time limit, holds every mark. A read the check can't look
 at in full lifts no mark: a part of it that isn't in a read's shape (content that isn't
 a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
 past those), no text at all, or the check failing. Such a read gets the hub's note that
@@ -1171,12 +1413,67 @@ content wasn't one, can't make a read it couldn't look at seem whole. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
 
+A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
+page whether it's ticked or not, so a whole read never stops showing it. When you end a
+`metacomputer handoff --why captcha` by handing the computer back (**Hand back** in the panel,
+`metacomputer handoff done` at your own terminal, or Enter where `handoff` waits there), each
+window marked at that moment, whose mark started at most 30 minutes before the handoff opened
+(at its last read, or at an earlier hand-back that kept it), counts as cleared by you, if a
+whole read of it showed the check in full. Only a whole read (no `query`,
+no `since`) records what the check is: a narrow read (a `query` or `since`) never replaces what
+a whole one showed, and a window no whole read showed the check in stays marked after the
+hand-back, its note saying so: until a whole read shows the check, each note says to read the
+window whole first, then to hand it over again (a narrow read never settles it). The hub learns how a handoff ended only from its record, which only
+`lib/handoff.py` writes and which ends as done only from those routes of yours (never from an
+agent's session or a process without your terminal), never from a call's arguments or a page's
+text: a cancel, the time limit or the agent's own cancel clears nothing. For a cleared window it
+keeps, in memory, the check's kind, the window's title and site (from the browser's own address
+bar) at that read, and the texts the marks matched (at most 8, each cut to 120 characters). A
+read that shows the same kind with the same title and site and only those texts doesn't mark the
+window again: its note says you handled the check (and when), that its widget is still on the
+page and mustn't be clicked, ticked or typed into, and to hand the computer back to you when the
+site needs it ticked again or for the final submit. The rest of the form can then be filled. What
+stays refused there (`bot_check`, with a `reason`): an element token on the check's widget, as
+the whole read that handed the token out showed it (the hub keeps these rows for the last 64
+reads), `set_value` on those rows, pixel input aimed at the window or at the desktop (clicks,
+drags, `parallel_mouse_drag`, the mouse-button tools, a click with no point, and typing or keys
+with x and y: the hub can't tell where the widget is), `run_script`, page input there by the
+page tools (by ref or at a point: the hub can't tell which of a page's refs is the widget), and
+whatever it can't place (an element token from a read it didn't see whole showing the check, or
+on a row that read couldn't place; an element named by role, name, index or page ref; a step,
+name or page target it can't resolve). The widget's rows are each row a mark matched and every
+row inside it; every row it sits in, up to and including the page's own document; and, unless
+the matched row is itself a frame or document (the widget's own frame, named for the check: then
+nothing around it is added, so the form it sits in stays usable), every row of the widget's own
+frame when it sits in a frame or document inside the page, or else (a check drawn in the page
+itself, such as a press-and-hold button) every row of its nearest container below the page's
+document. The page's own fields outside those stay usable. The hub reads a row
+in the driver's role names on either system (`check box`, `heading 2`, `AXCheckBox`), with a
+name, a value or neither; a line it can't read as a row makes only that line and the rows under
+it unplaceable, and so does a row number on two lines, one no line has, or one past the highest.
+Scrolling and moving the cursor stay allowed, and so do a page's scroll, navigating it and
+answering its dialog. The clearance ends, and the next read that shows a check marks the window
+again, when the window's title or site changes, a text the marks match appears that wasn't
+there (the image challenge's frame, say), the kind changes, the window goes, a new driver
+runtime starts, 30 minutes have passed since the hand-back, or `BOT_CHECK` changes; a whole read
+without the check ends it too. The hub's own reconnect after an input reset (the handoff's own
+reset, say, before the first background input after it) isn't a new runtime: the same windows
+are there, so their marks and clearances stay, tied to the window, its site and its check;
+tokens from before it are refused as stale, and the widget's rows come from the next whole
+read.
+
 This is for the agent's sake (no flailing at a check it mustn't pass), not a boundary:
 a page can hide the marks, or fake them to stop Claude in that window, and the hub sees
 only what the accessibility tree and the title say in that read (a check drawn only in
 pixels isn't seen, nor one past where the driver cut a read short or outside its `query`;
 the hub's own look stops after a read's first 400,000 characters of text and 256 content
-parts, and a read longer than that lifts no mark). Page-mode tools addressed by `target_id` aren't matched to the window.
+parts, and a read longer than that lifts no mark). A page tool's target is matched to its
+window only from `get_browser_state`'s own answer to an exact bind (a call that names a
+`window_id` and no `target_id` or `tab_id`, an answer that isn't a snapshot, binds exactly and
+names no other window): a snapshot never moves a target to another window, and a target bound
+to two windows can't be placed. The hub doesn't look for a check in a page tool's snapshot.
+On a window you cleared, keys sent to the focused element aren't policed: Tab, then Space,
+could reach the check's box. The hub refuses only what it can place on the widget.
 
 ## Browsers of their own (`metacomputer web gpu|debug|read|page`) and traces
 
@@ -1252,7 +1549,13 @@ content"):
 
 Rows inside a marked row are covered by it. Right after a page opens, rows in plain view
 can lack frames for a moment; the driver doesn't call those off-screen, so they aren't
-marked, while the frames that are there are already right. Text hidden with `display:none`,
+marked, while the frames that are there are already right. The driver's own note on a row
+it calls off-screen isn't page text: the row's description when it starts "off-screen:", and
+a label or value that is that note word for word ("off-screen: scroll it into view before a
+pixel action; element actions still reach it", which a row with no text of its own gets as
+its label), with at most 8 characters of whitespace around it and nothing else; a label or
+value that only starts like it, carries an invisible character, or runs on past padding of
+any length still counts. Text hidden with `display:none`,
 `visibility:hidden` or `aria-hidden` never reached either browser's tree in our
 tests, and Chrome's page snapshots leave out CSS-hidden text themselves, so Claude
 doesn't read it and there is nothing to mark.
@@ -1399,7 +1702,8 @@ What it can't do:
   it's refused while another session is using the computer, unless the user
   agrees to `--override`. The check and the claim are one step under a lock,
   and a run whose claim can't be written is refused. `--read-only` skips
-  that for checks, as a promise rather than a sandbox.
+  that for checks: confined where the computer's guest confines it
+  ([below](#--read-only-confined)), a promise rather than a sandbox elsewhere.
 - **Harm the Mac through what comes back.** The VM, and any program in it
   running as the desktop user, is treated as hostile
   ([docs/shell.md](docs/shell.md#a-vm-that-misbehaves)). The Mac reads a
@@ -1452,8 +1756,75 @@ Settings:
 - (Fixed with the hub: tool calls now check and claim under the same owners lock as
   `metacomputer sh`, so a shell run and an acting tool call from two sessions
   starting in the same moment can't both pass the check.)
-- `--read-only` isn't enforced; it only skips the one-controller check and
-  leaves out the desktop's environment.
+- On a guest that doesn't confine `--read-only` (macOS), it isn't enforced: it only skips the one-controller check
+  and leaves out the desktop's environment. Where it's confined, what the confinement leaves open is below.
+
+### `--read-only`, confined
+
+On a computer whose guest names a confinement in its manifest (`parts.read_only_confine`: Ubuntu's,
+[guests/ubuntu/read_only_confine.py](guests/ubuntu/read_only_confine.py)), the VM's half of the shell channel runs a
+`--read-only` script only through it, never without it. The Mac sends the program with every run, so a computer built
+before it existed gets it too, with no rebuild. It runs as the script's parent and confines the script before it
+starts:
+
+- **Files.** Landlock, at the best ABI the kernel has (ABI 3, Linux 6.2, or later: an older one can't keep an open
+  with `O_TRUNC` from emptying a file the script can only read, so the run is refused), handling every filesystem
+  right of that ABI: read and run everywhere but `/dev`; every right in a fresh scratch folder (the script's
+  `$TMPDIR`, removed after the run without following a link); in `/dev`, `/dev/null` (read and write) and
+  `/dev/zero`, `full`, `random` and `urandom` (read), and no other device. Landlock doesn't govern a file's mode,
+  owner, times or extended attributes, so its seccomp filter refuses those calls everywhere (the scratch folder
+  included), and the `ioctl`s that set a file's flags.
+- **The desktop.** No Unix socket but a stream socket pair between its own processes (so no display, session bus or
+  accessibility bus, by path or abstract name); the desktop's variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
+  `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`) left out; no `ptrace`, `process_vm_readv` or
+  `process_vm_writev`, `pidfd_getfd`; `kill` only as a check (signal 0) or to the sender's own process group, and a
+  check to a process outside the run works below Landlock ABI 6 and is refused from ABI 6 (Linux 6.12), where Landlock
+  keeps every signal inside the run; a thread's signal (`tkill`, `tgkill`) or a queued one only as a check or, for a
+  thread, SIGURG, below ABI 6, and any from ABI 6; never a signal that stops or continues a process (SIGCONT, SIGSTOP,
+  SIGTSTP, SIGTTIN, SIGTTOU), by any of those calls or as the signal for a child's end (`clone`), a parent's end
+  (`PR_SET_PDEATHSIG`) or a descriptor's I/O (`F_SETSIG`), and `clone3` and `timer_create`, whose signal is in memory
+  the filter can't read, get ENOSYS (glibc falls back to `clone`); no SysV shared memory, message queues or semaphores
+  (the display's shared memory among them), no POSIX message queues or keyrings; no `io_uring`, `bpf` or
+  `perf_event_open`; no new session, and no joining another process group; no other process's priority, scheduling or
+  limits.
+- **The network.** With Landlock ABI 4 or later (Ubuntu 24.04's kernel), TCP connects only to ports 80 and 443 and
+  binds nowhere, so the live view (5900) and a browser's DevTools port are out of reach. What Landlock's TCP rules
+  don't see is refused: an IPv4 or IPv6 socket other than TCP (a stream socket, protocol 0 or 6), UDP (a datagram
+  socket, protocol 0 or 17) and ping's ICMP, so no MPTCP, SCTP, UDP-Lite, raw or seqpacket socket; `listen` (on a
+  socket with no address it binds a port itself); a TCP Fast Open send, a connect made by a send. Below ABI 4 it gets
+  no IPv4 or IPv6 socket at all, and the run's answer says so.
+- **What it leaves running.** Nothing it can find: every process the script starts stays in one session, which the
+  confinement's parent leads (a new session is refused). The parent is in a group of its own, and a process of the run
+  can make a new group but never join one (`setpgid` only with its pgid 0 or its own pid). Every process of the run
+  descends from the parent (it's their subreaper), so every group of the run has a member whose parent is in the session
+  but not the group, so no group of the run can become orphaned while the parent lives (the kernel continues the stopped
+  processes of a group that does, with SIGHUP and SIGCONT). When the script ends, or the run is stopped (its deadline,
+  the connection gone; the VM's half signals the parent by its pid), the parent stops every process of that session,
+  round by round until two full looks in a row find none running and none new (a stopped process can't fork, and nothing
+  in the run can continue one), then kills and reaps them, whatever their process group, round by round until a full
+  look finds none (one found running again is stopped first), within a deadline; the VM's half waits for it longer than
+  that. While the script runs, it reaps the orphans it inherits, so none stays a zombie. If processes are still there at
+  the deadline, the scratch folder is kept; if its removal runs out of time, what's left of it is kept; either way the
+  answer says so in the Mac's own words ("confined": `end` `left` or `kept`, or `unknown` when the confinement didn't
+  say). A process still there keeps the confinement: Landlock and the filter stay with it and can't be dropped, so what
+  outlives a run is held to what the run could do.
+- **Fail closed.** No Landlock, a Landlock older than ABI 3, an architecture other than aarch64 or x86_64 (another's
+  calls, i386 and x32 among them, are killed), or any step that fails: the script doesn't run, and `sh` refuses it
+  (exit 125, "this computer can't confine a --read-only run: STEP; nothing ran. Run it without --read-only, which
+  takes the computer", STEP in the Mac's own words). Right before the script starts, the program checks that Landlock
+  was applied and that `/proc/self/status` says `Seccomp: 2`.
+
+What it doesn't stop: reading anything the desktop user can read (browser profiles, the display's cookie) and sending
+it out on ports 80 and 443, or over UDP, which isn't limited (DNS needs it: a UDP socket may bind a port and receive
+on it, and send to any port); using CPU, memory and processes; and holding a lock on a file it can read for as long as
+it runs. It's a confinement against acting, not against reading. Inside it, `kill PID` and job control's `kill %N`
+can't stop one child (`timeout` can: it signals its own process group; its SIGCONT after that is refused, and it
+carries on), nothing can stop or continue a process (`kill -STOP`, `kill -CONT`, `fg` and `bg`), a process can't join
+another's group (under `set -m`, a pipeline's processes after the first stay in the shell's group, and bash says "child
+setpgid ... Operation not permitted"), below Landlock ABI 6
+`raise()` and `pthread_kill` work only with SIGURG (Go's runtime uses it to preempt its own threads), and `chmod`,
+`touch` (of a new file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the scratch folder's too.
+`tests/live/read_only_confine_check.sh` checks it on a running computer.
 
 ## Lessons from your own sessions (`metacomputer learn`)
 
@@ -1789,7 +2160,9 @@ Common to every kind:
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
   other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
-  VMs, the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
+  VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
+  too: at one, inside one or holding one; when the runner's list can't be read, or a
+  location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
 - **Mount points** in the VM are limited to `/volume`, `/mnt`, `/data`, `/srv`,
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
@@ -1919,10 +2292,28 @@ another VM:
   if the rule fails, and so is every `config/vms/` VM while the main VM's settings break it.
   Every command that deletes, replaces or rotates a VM, its baseline or a checkpoint checks
   it after taking the VM's lock and before anything is deleted, for whichever VM it is,
-  the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `reset`, `restore`,
-  `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
+  the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `vm move`, `reset`,
+  `restore`, `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
   and the folder at fault. The one sharing allowed is the old one: the main VM and
   `MCOMP_CONFIG` VMs may share the account's own vault folder and spool.
+- **A VM's copy and its original are never one folder.** `vm move` deletes an original only
+  after its copy is checked and the VM's settings name the copy's location, and only when the
+  original's folder and the copy's are apart, compared the same way (links followed, device
+  and inode): never one folder under two names, nor one inside the other. Every delete the
+  move makes (an original, a copy it made, an earlier move's copy) goes through one check,
+  which finds both folders again from the runner's own settings just before the delete,
+  never from a path kept from earlier, and deletes only when both are the very folders meant:
+  each delete names the device and inode it expects for the folder it removes and for the one
+  that must stay, as recorded when the move made the copy, or when its plan saw the earlier copy
+  or the original, never looked up at the delete. Before each copy, and before the setting is
+  written, the destination's folder must still be the one the move began with. Everything the
+  move writes, sets or deletes (a copy, its pin, the runner's `set`, the setting, every delete)
+  goes through that one guard (a copy's source too: one replaced in place is never copied); a
+  copy is pinned only after it succeeded, and what isn't pinned is never deleted. A storage location
+  that is, is inside or holds another of the runner's locations is refused for a VM's copies
+  (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
+  refused while any copy of the VM runs, wherever the runner has it, or its state can't be
+  told, and for a VM this Mac keeps for a controlling Mac.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders
   you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by
   `start`, `stop`, `status` and the other commands that delete nothing, as before there was
@@ -3363,7 +3754,13 @@ stand-in for the Safe Storage password) are required there, and release builds d
 contain them (`tests/test_vault_import.py`).
 
 `metacomputer secrets lock` ends the running unlock from any terminal (anyone may: it only
-restricts). `init --passphrase` and `unlock --passphrase` are accepted as other vaults
+restricts). It's answered at once, also while the unlock process waits on a program it runs for a request (ssh for a
+fill, a mint adapter, a capture destination, Shop's CLI), even with 16 requests already waiting behind it (past those,
+a connection is taken only to look for a control request: `lock`, `revoke`, `disconnect`; anything else is told the vault
+is busy): it takes effect then, and the program stops there. From then on
+nothing more goes out: every program the vault runs for a request is held to its locking and its end (none starts, and
+none is given any more of its input), and every check before a value, a card part or a signed mandate leaves the vault
+refuses (a card part a check was being made for is never typed). `init --passphrase` and `unlock --passphrase` are accepted as other vaults
 spell them; `--passphrase-stdin` is refused, since a passphrase piped in by a script could
 be piped in by any program running as you.
 
@@ -3830,9 +4227,9 @@ window's shield saw, in it starts every window's shield as for a browser the hub
 needed too, since it can't say which window it came from. Every message is judged by the connection it was read
 from: one from a connection a reconnect, or a bounded session's end, has replaced is never the current connection's,
 whatever id it carries (an answer naming a current call is only scanned that way and dropped, and that call's own
-answer can still come; a request or notification from it is dropped), and a bounded session's end ends its
-connection's process too. A reconnect starts the next connection's runtime as one step with a message being looked
-at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
+answer can still come; a request or notification from it is dropped). When a bounded session ends, its connection's
+input closes, and what of it is still running 15 seconds later is ended. A reconnect starts the next connection's
+runtime as one step with a message being looked at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
 while it starts the next generation and empties the runtime. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
@@ -4192,8 +4589,8 @@ before the vendor is asked; the adapter answers with an outcome:
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
   vendor's answer;
-- **not created** (the vendor said no, or nothing was sent): the earlier record is back, and the vault says why in its
-  own words;
+- **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
+  request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
   that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
   rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
@@ -4271,7 +4668,15 @@ route to prefer where it's available. Virtual cards stay a recommendation, never
 **Accepted limits.** Three things the vault can't hold, by how payments work today: (1) the charge itself, once a card's
 details have gone to a site (above). The page's total is the page's own claim: the total check is a consistency check (the
 amount you approve is the one a person sees on that page), not proof against a deceptive page, which can show any total it
-likes; your approval of the amount shown and a single-use or merchant-locked card are the controls there. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
+likes. Such a page can also keep its real total from the vault's reader while a person still sees it: letters that look
+like Latin ones but aren't ("Total" with a Cyrillic letter for its "o"), a word split across elements or spaced out
+letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image or by CSS. In human mode the
+reader reads what a person sees, and an accessible name only where nothing visible stands (an icon button, an image):
+a page that puts its real amount or currency in an accessible name while showing something else (an `aria-label` on a
+button or on a select's option, which Firefox reports in place of the option's text) is such a page too. The reader
+refuses what it can tell is unclear, but it reads text, not pixels. Your approval of the amount shown and a single-use or merchant-locked card are
+the controls there; an agent card's cap checks the total an honest page shows, and is no guarantee against a deceptive
+one. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
 an instrument, with no amount or version the vault could bind it to. On that route the provider-side controls are Shop's
 own approval and your Shop spending limits; the vault reads the whole checkout twice and compares it, and checks what
 Shop reports charging afterwards (below). (3) Masking card details in what the agent reads is a defense against
@@ -4296,7 +4701,40 @@ a purchase sends one.
    anything is asked or read in the VM, and the agent is told to hand payment to you (`metacomputer handoff --why
    payment`). Only a file that's plainly an agents.md counts as rules: served as text or Markdown (or with no type),
    whole, valid text with no control characters, and no web page's markers anywhere in it (`<html`, `<script`, `<meta`
-   and the like, looked for in the whole answer). Only a 404 or 410 counts as none. Anything else (a larger file, a web
+   and the like, looked for in the whole answer). Read is not understood: every sentence of it that speaks of checkout,
+   payment, purchases, orders, agents, bots, scripts or automation must be one of those rules, a heading that only names
+   them, or plainly permissive as a whole: one of a few fixed forms (agents, or you, may, can or are welcome to browse,
+   compare, buy or check out, for the buyer at most; checkout or purchasing is open to agents, welcome or allowed; agents
+   are welcome), with nothing after it. Any other makes the rules "can't tell": "Do not automate checkout.", and a
+   permission with a condition, a limit, another channel or a contrast after it ("Agents can purchase up to $50.",
+   "Agents may complete checkout via our API.", "Agents may browse, but checkout is reserved for customers."). A
+   permission counts only when nothing in its block qualifies it: every other sentence there, about checkout or not,
+   must be one of those rules or permissive too ("Agents may check out; only with prior written consent." is "can't
+   tell"). Blocks end at a blank line, and each heading and each list item is one of its own (the block right after a
+   heading that names the topic speaks of it); the lines of a paragraph or a list item wrapped onto the next line are
+   read as one ("Agents may complete checkout" then "only if a human confirms." is one sentence). Within a block,
+   sentences end at a full stop, question mark, exclamation mark or semicolon followed by a space (a web address, a
+   domain or "e.g." never ends one). And, conservative by construction: a word that restricts or qualifies (only,
+   unless, if, but, must, require, prior, consent, approval, confirm, human, buyer, customer, not, no, never, disabled,
+   prohibited, reserved, restricted, limit, up to, suspend, ban, block and the like) anywhere in the file outside a rule
+   the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "can't tell"
+   ("Agents may buy." then, in another paragraph, "Only with prior written consent."; "## Automated checkout" then "###
+   Disabled"). More stores read "can't tell" this way, and agent cards hand payment to you there: that's the accepted
+   cost of never reading a restriction as permission. And an allow-list, always: every sentence, fragment and heading
+   in the file must be recognised (a ban, a handoff, a permissive form, a title that only names the topic, a thank-you,
+   or a contact line that's only a web or email address), whether or not the file grants anything; anything else
+   ("After obtaining written authorization.", "Exclusively via our API.", pages of API documentation, a rule in another
+   language) makes it "can't tell", and so does an invisible or default-ignorable character or a letter outside ASCII
+   anywhere in it: a file is understood only when the vault can read all of it. Browsing, comparing, searching or
+   filling a cart isn't checkout: permission for card entry needs a permissive form that names buying, ordering, paying
+   or checkout ("Agents may browse products and compare prices." alone is "can't tell"), and a found, non-empty file
+   reads as allowing card entry only with such a permission (one holding only a title, a documentation link or a
+   contact line is "can't tell"; an empty file reads as before). A sentence or heading asked as a question ("Agents may
+   buy?") is never a permission. One parse decides all of it: the bans and the
+   handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
+   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
+   can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
+   Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
    counts only when it's served as JSON. Only fixed rule names, payment-handler ids of a fixed shape and yes/no answers
@@ -4319,15 +4757,79 @@ a purchase sends one.
    scroll put back after), points inside each text that holds its digits and renders (one hidden or invisible isn't in
    the text read either) must land on that text's own element or one of its ancestors within the total; covered by
    anything (a box or frame inside the total too), clipped away by anything, out of view or `pointer-events: none`, and
-   it isn't shown). In human mode, the browser's showing text at each place the label is,
-   with the words before it (the address bar names the site). Either way a place counts when the label stands as whole
-   words (default "Total"; `--total-label` must name the payable total: it says "total" or "due", and nothing like
-   "sub", "savings", "tax" or "shipping"), isn't a part of the price ("Sub-total", "Sub total", "Items total": the word
-   right before it), and is followed directly by the amount ("Total savings $1.00" isn't). Exactly one place may count:
-   none, or several (even showing the same amount), is unclear and refused, and the agent hands payment to you. A zero
-   amount is refused. Only an amount and a currency come out of that text. An explicit currency is kept as written: one
-   this doesn't support is refused, never read as the card's; with no currency at all the amount has none, which a card
-   with caps refuses.
+   it isn't shown). In human mode, the browser's showing text from the start of each line that says "total" or "due"
+   (at most 10 lines), with the 40 characters before it (the address bar names the site). Either way the text is read
+   by whole lines, never around a match (a redesign after ten rounds of narrowing one): the label is one of a fixed set
+   (`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total
+   or Total payable; default Total; nothing else, so `Total: 1`, `Total US` before `$` or `Total VAT` can't take part of
+   an amount or name a part of the price). Every line that says "total" or "due" anywhere, in any case (`Subtotal` too),
+   must be exactly one of two shapes, or the total is refused: the label with at most one `:` and then nothing or an
+   amount (a PLACE), or a part of the price, `Subtotal`, `Sub-total`, `Sub total`, `<part> total` or `total <part>`
+   (`Tax total`, `Total savings`), the same way (a PART, left out with its amount). So `Free shipping. Total $999.00`,
+   `2 items | Total ...`, `Total: tax included`, `Total summary`, `Due today $10.00` and `Subtotal $10.00 Tax $0.80
+   Total $10.80` on one line are refused. A PLACE or PART with no amount on its line takes the next non-empty line,
+   which must be exactly an amount (a PART's may be zero: `Tax total $0.00`). The line before a PLACE must be one the
+   vault recognises: absent, a line ending in a bare amount (`Shipping $2.00`, `-$2.00`, `Subtotal $10.00`; not
+   `Subtotal $10.00 incl. VAT` or `$10.00 (2 items)`), or one of a few headings (Order summary, Summary, Your order,
+   Order details, Payment, Checkout); anything else refuses it (`VAT`, `Item(s)`, `Tax (8%)`, `Shipping (est.)`, `-`,
+   `Cart`: in human mode two nodes can split a label), and the line
+   after its amount must be absent or one of a
+   fixed set of whole checkout lines (`Place order`, `Pay now`, `Continue`, `Continue to payment`, `Review your order`,
+   `Back to cart`, `Apply coupon`, `I agree to the terms`, `Checkout`, `Secure checkout`, ...: none is or holds a part
+   of the price, a lone `now` or a lone `payment`, at most one closing `. : ! ?`), so `million`, `GBP`, `+ $990`,
+   `British pounds`, `Pay BTC`, `Pay now,` or `payment` after the amount refuse it. A line that isn't plain (printable
+   ASCII, the listed spaces and the currency symbols the vault reads; a control character other than a tab or a line
+   break anywhere in the text refuses it outright) refuses the total when it says "total" or "due"
+   once its other characters are taken out, or is within two non-empty lines of one that does: a look-alike letter,
+   a combining mark or an invisible character never sits near a total (`\u0405ub total`, `Sub\u302etotal`,
+   `Ta\u200bx $0.80 Total`). Exactly one PLACE may have an amount: none, or several (even showing the same amount), is
+   unclear and refused, and the agent hands payment to you. A zero amount is refused. A line break other than a line
+   feed or return anywhere in the text refuses it. The amount is read only by a full match against a tiny grammar,
+   and anything else refuses it: it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase (`incl.
+   VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full stop. CUR
+   is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code it
+   supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
+   symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
+   `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`); without a currency only a number with two decimals is an
+   amount (`Total 1000` refuses). An item count is 1 to 9999 with no leading zero, and three digits right after a
+   number with no cents refuse it (`$1 500 items` could be $1,500). Nothing cut off is ever read as whole: a total
+   element whose text the VM's helper cut at 8,192 (it says so; from an older helper that doesn't, a text that reaches
+   8,192 in characters, UTF-16 units or scalars counts as cut) is refused outright, so a second `Total` can't hide past
+   the cut, and so is a human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's
+   65,536, or the walk's node or depth limit); in human mode a line the reading needs that runs into the start or end
+   of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it, as does a line that
+   says total longer than its slice. Human mode reads every element's own text once, in document order: an element's
+   text holds U+FFFC where each embedded object goes, and its Hypertext links say which child is at which U+FFFC
+   (AT-SPI's hypertext contract), so it is split there with each child's text put in its place, each part a line
+   (`Total ` and a child `$12.34` and ` GBP` read as `Total`, `$12.34`, `GBP`). A child that isn't an embedded object
+   (Chrome marks embedded objects only) belongs to the segment of the element's text between the embedded children
+   around it: what such children show must be that segment line for line (a text leaf runs on inline, so Chrome's "To"
+   and "tal $1.00" make "Total $1.00"; any other child is a block of lines; runs of spaces and tabs count as one), or
+   nothing, and the segment is then read once; anything else leaves the order unclear and refuses the page, as do links
+   that don't match the U+FFFC or come in another order than the children. What a person sees is what's read: an
+   accessible name only stands in where nothing visible stands, for an icon button, a link, an image or a closed widget
+   with no text of its own outside its U+FFFC whose children show nothing, with or without children (any whitespace, a
+   no-break space too, zero-width, format and other default-ignorable characters and letters that draw nothing show
+   nothing), a list box's
+   option, in an option group too (Firefox puts its label there), and never for a container (a section, a landmark, a
+   form, a list's item). A select (a combo box
+   with no text of its own holding only menus, lists, their option groups and their items) is its chosen item, the one under it marked
+   showing (also when Chrome hides the menu): the item's text, else its name; several items showing, an item with more
+   under it, an option group with text of its own (Firefox's heading in its native select aside), other content beside them, no item showing and no name of its own, a text and a name that differ, or in
+   Chrome an item with a name and no text refuse the page, and the select's own name isn't read; so does a list of
+   choices beside other content in it. Any other combo box (editable, or with text of its own) is read as any element,
+   and refused when what shows sits under a hidden part of it, which a reading would skip. With no Hypertext and no U+FFFC every child is outside the
+   text. Only a missing interface means "none"; any other error reading the page, a link that can't be read after the
+   element says it has links, a link count below zero, or more than 2,000 links refuses it. An element's text, or a
+   name read or looked at, that reaches 4,096 is a cut, and a control character or a line break other than a line feed or return anywhere on the page refuses it. More than 20 texts or
+   50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
+   `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
+   / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused
+   this way and the agent hands payment to you: the accepted cost of never reading part of a number, or the wrong line,
+   as the total. Only an amount and a currency come out of that text. An explicit currency is kept as written: one
+   this doesn't support is refused, never read as the card's; with no currency at all the amount has none, which a
+   card with caps refuses.
 3. **The caps.** Per purchase, per rolling period and per merchant, checked against what the card spent in each period
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total
    in another currency than the caps' is refused before anything is asked. The spending record keeps everything inside
@@ -4504,14 +5006,36 @@ shop-complete`, which `metacomputer shop complete` uses) is read, approved under
 before it's completed and completed only when the whole checkout is the same, compared as the CLI wrote it, every
 number by its exact text, never converted (only fields about the read itself, like its link and expiry, are left out),
 its terms read the same way again, and the instrument one it offers; the reservation checks the entry's policy and caps
-under the vault's lock. After it completes, what Shop reports charging is checked: one total, every currency the answer
-names the same one and the approved one, at most the approved amount. A higher amount is reported
+under the vault's lock. Its terms, at each read: ready to complete, exactly one payable total in whole minor units, and
+one supported currency of its own, which every currency its totals name must be, as text; a total in another currency,
+or a currency that isn't text, is refused before anything is approved (and at the second read, before it's completed).
+With no shop entry stored, the defaults hold it (every checkout asks, no caps), and it's counted, marked and settled all
+the same, under an id of the defaults' own (`spend-resolve --shop-defaults` settles it by hand). Which unsettled
+completions hold a Shop purchase is the core's: the entry's own, the defaults' and those of an entry that's since been
+removed (each may have charged the same Shop account) hold it whichever entry it goes through; another stored entry's
+hold only that entry. With a required audit sink, every one must have acknowledged the
+checkout's record before it's approved, and again right before it's counted and completed (a spend request's card:
+before Shop's CLI runs); while one can't be reached, nothing is approved, counted or completed. Nothing of a Shop
+purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest (an end fixed before it starts,
+and work that has expired by then is never started), and as soon as the vault starts locking (a `lock` is answered while
+it runs); the vault watches the CLI's process, not only its outputs, so one that closes them and runs on is still ended
+then. Nothing is approved, counted or completed once the vault is locking (it was locked, or its time ran out), and the
+instrument is written to the CLI only while it's still unlocked (checked right before it goes; a run stopped early, or
+whose wait fails, is ended before its input is closed, so it never reads an empty one). A completion stopped once any
+of the instrument was written settles nothing, like any other whose outcome isn't known; one refused before the CLI
+started, or before a byte of the instrument went, sent nothing: it's failed, and its entry isn't blocked.
+After it
+completes, what Shop reports charging is checked: one total, every currency the answer
+names (its own and every total's, of any kind, as text, the rule both reads of the checkout hold) the same one and
+the approved one, at most the approved amount. A higher amount is reported
 (`completed_with_a_higher_total`) and the difference goes in the spending record; another currency is reported
 (`completed_in_another_currency`) and stops that entry's purchases until it ages out of the caps' period; currencies
-that disagree are never verified (`completed_unverified`) and stop it the same way; no clear total is reported as
+that disagree are never verified (`completed_unverified`) and stop it the same way (the warning names only currency
+codes, three letters: anything else in those fields is "an invalid currency", never its value); no clear total is reported as
 unverified. A completion is settled in the vault: its reservation writes a marker, with an id of its own, into the
 vault's sealed state before the CLI completes it, and that marker goes only in the same write that records what Shop
-charged beyond it, and only for a definite outcome (Shop completed it and said plainly what it charged, or Shop's CLI
+charged beyond it, once (a write that finds it gone, settled by hand or by the other side meanwhile, adds nothing), and
+only for a definite outcome (Shop completed it and said plainly what it charged, or Shop's CLI
 said nothing was done: its own refusal of the arguments before sending, `usage` or `invalid_input`, or `auth_required`,
 Shop refusing the request for want of a valid sign-in). A timeout, an answer that can't be read,
 one that doesn't say what was charged, and any other failure (a bare `{"ok": false}`, a transport or upstream error, a
@@ -4521,8 +5045,9 @@ buys nothing until you settle it (`spend-resolve`), across a lock or a restart. 
 records what checks out (the right MAC, naming the very reservation still waiting, the same entry, positive amounts,
 sane times; a record of an earlier attempt can't settle a later one), and
 anything else in that file is never imported: it's reported in the audit log (`payment.pending_rejected`) and stops every
-purchase until you look (`secrets spend-resolve`, your own terminal: settle an entry by hand with `--extra AMOUNT`, or
-drop what can't be verified with `--discard-pending`). Spending is never undercounted and a record can't lower it. The
+purchase until you look (`secrets spend-resolve`, your own terminal, lists each with the command that settles it: by
+the entry's name, `--shop-defaults` or `--reservation ID`, with `--extra AMOUNT`; or drop what can't be verified with
+`--discard-pending`). Spending is never undercounted and a record can't lower it. The
 completion can't carry an amount (the accepted limit above).
 
 **AP2.** After a purchase is approved by you, `secrets ap2 sign` signs AP2 v0.2 Checkout and Payment Mandates (SD-JWTs,
@@ -4733,7 +5258,9 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, tokens and session saves
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
+  signature, a Shop checkout before it's approved and again before it's counted and
+  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
   and loads are refused (exit 2) and each proxied request gets 503. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never

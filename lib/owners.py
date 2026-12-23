@@ -63,7 +63,6 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import budgets  # noqa: E402  (DISPATCH_WAIT_S: in the action log relay's stop budget)
 import flockwait  # noqa: E402
 import procinfo  # noqa: E402  (ps, or the kernel where ps can't start)
 from agentkit import manifests as _manifests  # noqa: E402  (the agents' words)
@@ -610,7 +609,7 @@ def lock(timeout=10.0):
 
 
 DISPATCH_FILE = ".dispatch"
-DISPATCH_WAIT_S = budgets.DISPATCH_WAIT_S     # an acting step waits this long for a handoff that is being opened
+DISPATCH_WAIT_S = 10.0     # an acting step waits this long for a handoff that is being opened
 
 
 def dispatch_path():
@@ -911,6 +910,22 @@ def handoff_record():
             "deadline": t + HANDOFF_MAX_S, "cwd": None, "claude_pid": None}
 
 
+# Where a handoff is ended as done only by the person (lib/handoff.py): `metacomputer handoff done` at their own terminal,
+# Enter where `metacomputer handoff` waits at it, and Hand back in the panel on the Mac's screen. An agent's session or a
+# process without the person's terminal never ends one as done (cmd_end refuses it).
+HANDOFF_PERSON_DONE = ("terminal", "enter", "mac_panel")
+
+
+def handed_back(rec, why=None, now=None):
+    """Whether rec (handoff_record) is a handoff the person ended by handing the computer back: a valid record (never
+    one that can't be read), done, from one of their own routes (HANDOFF_PERSON_DONE), for why when given, and ended
+    after it opened and not after now."""
+    now = time.time() if now is None else now
+    return (isinstance(rec, dict) and not rec.get("unreadable") and handoff_valid(rec) and rec["status"] == "done"
+            and rec.get("ended_from") in HANDOFF_PERSON_DONE and (why is None or rec["why"] == why)
+            and _finite(rec.get("ended")) and rec["opened"] <= rec["ended"] <= now)
+
+
 def open_handoff(now=None):
     """The open handoff (status open, before its deadline), or None."""
     rec = handoff_record()
@@ -941,7 +956,7 @@ def proc_lstart(pid):
     """A process's start as `ps -o lstart=` prints it (its spaces squeezed), or "" when there's no such process."""
     try:
         r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
-                           timeout=budgets.PROC_CHECK_S, stdin=subprocess.DEVNULL)   # (a step the relay may be in)
+                           timeout=5, stdin=subprocess.DEVNULL)
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
     return " ".join(r.stdout.split()) if r.returncode == 0 else ""

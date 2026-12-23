@@ -3507,11 +3507,28 @@ REAP_ALLOWED = {
 }
 
 
+def guest_side_programs():
+    """The programs a guest's manifest says the Mac sends into the computer to run there (its parts.read_only_confine:
+    what the shell channel's VM half runs a --read-only script through), as paths in the checkout."""
+    out = set()
+    for name in sorted(os.listdir(os.path.join(LAB, "guests"))):
+        try:
+            with open(os.path.join(LAB, "guests", name, "manifest.json")) as f:
+                rel = json.load(f).get("parts", {}).get("read_only_confine")
+        except (OSError, ValueError):
+            continue
+        if rel:
+            out.add(f"guests/{name}/{rel}")
+    return out
+
+
 def mac_side_files():
     """What runs on this Mac: install.sh and every file of bin/, scripts/, lib/, the providers' folders
     (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/), the guests'
     (guests/<os>/), the browsers' (browsers/<name>/) and the payment rails' (payments/<rail>/), less what a provider or a
-    guest puts into the computer (a provider's guest/, a guest's payloads provision/ and remote/)."""
+    guest puts into the computer (a provider's guest/, a guest's payloads provision/ and remote/, and the programs its
+    manifest has the Mac send there: guest_side_programs)."""
+    sent = guest_side_programs()
     out = []
     for top in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers", "payments"):
         for d, _, fs in os.walk(os.path.join(LAB, top)):
@@ -3519,7 +3536,7 @@ def mac_side_files():
             if "__pycache__" in d or (top == "providers" and "guest" in rel_d.split(os.sep)[2:3]) \
                     or (top == "guests" and set(rel_d.split(os.sep)[2:3]) & {"provision", "remote"}):
                 continue
-            out += [os.path.relpath(os.path.join(d, f), LAB) for f in fs]
+            out += [r for r in (os.path.relpath(os.path.join(d, f), LAB) for f in fs) if r not in sent]
     return ["install.sh"] + sorted(out)
 
 
@@ -3691,7 +3708,23 @@ def delete_inventory(td):
                     ok = "vm_change_lock" in re.search(r"^%s\(\) \{.*?^\}$" % fn, text, re.S | re.M).group(0)
             elif rel == "scripts/vm-commands.sh":
                 plan = re.search(r"^vm_delete_plan\(\) \{.*?^\}$", text, re.S | re.M).group(0)
-                ok = fn == "vm_delete" and "mc_identity_check --no-ports" in plan and "vm_other_identities" in plan
+                move = re.search(r"^vm_move\(\) \{.*?^\}$", text, re.S | re.M).group(0)
+                if fn == "vm_move_delete":
+                    # vm move's one delete (vm_move_delete), run only from vm move: its lock, then the identity rule,
+                    # before its plan (so before any copy or delete); from vm move itself, its undo (the copies it
+                    # made: from it, or from its interrupt handler, set only by it) and --undo's delete of an earlier
+                    # move's copies, each run only from vm move
+                    def callers(pattern, name):
+                        return {shell_function(text, j) for j, l2 in enumerate(text.splitlines(), 1)
+                                if re.search(pattern, l2) and not l2.lstrip().startswith("#")} - {name}
+                    ok = (0 < move.index('vm_lock_or_die "metacomputer vm move') < move.index("mc_identity_check --no-ports")
+                          < move.index("vm_move_plan")
+                          and callers(r'\bvm_move_delete "', "vm_move_delete") == {"vm_move", "vm_move_undo", "vm_move_undo_earlier"}
+                          and callers(r'\bvm_move_undo "', "vm_move_undo") <= {"vm_move", "vm_move_interrupted"}
+                          and callers(r"\bvm_move_interrupted\b", "vm_move_interrupted") == {"vm_move"}
+                          and callers(r"\bvm_move_undo_earlier\b", "vm_move_undo_earlier") == {"vm_move"})
+                else:
+                    ok = fn == "vm_delete" and "mc_identity_check --no-ports" in plan and "vm_other_identities" in plan
             elif rel == "scripts/build-vm.sh":
                 lines = text.splitlines()
                 last_check = max(j for j, l2 in enumerate(lines, 1) if l2.startswith("build_identity_check"))
