@@ -165,6 +165,8 @@ def _secrets(a):        # do_secrets: the vault's subcommand first, status when 
         return "act"        # the directory's signed headers: a signature with the unlocked vault's private key
     if s in SECRETS_READS or (s, _second(a)) in SECRETS_NESTED_READS:
         return "exempt"
+    if s == "held":
+        return "exempt"     # what holds the computer (its hub's handles, no values): a read
     if s == "capture" and ("--status" in a or "--rules" in a):
         return "exempt"     # the live handles (the hub's) and the capture rules (the vault's): reads
     if s == "mint" and ("--rules" in a or "--kinds" in a):

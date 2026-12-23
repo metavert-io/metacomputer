@@ -4280,7 +4280,7 @@ pid the reply named, gone once a list names no window of it, and without one it 
 window changes no target; at most 256 targets kept, cleared on a driver reconnect, and a reply an older connection's
 reader finishes after that changes none (a tab call's reply among them holds a browser it can't tell); at most 64
 browsers, a pid of 0 or past that counting as one it can't place), and for a browser the hub can't place only on a
-restart of the hub; a key only a tab's call alone (not a batch, not `browser_prepare`, naming no pid, window, app or
+restart of the hub or the owner's `metacomputer secrets release --all`; a key only a tab's call alone (not a batch, not `browser_prepare`, naming no pid, window, app or
 element token) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads
 below. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
@@ -4299,8 +4299,8 @@ counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
-then only that window closing (a list without it) or a restart of the hub ends it. The one exception is the guest's
-own desktop, whose windows the hub trusts by what its own list says of them: their app name (the window's WM_CLASS),
+then only that window closing (a list without it), the owner's `metacomputer secrets release --all` or a restart of
+the hub ends it. The one exception is the guest's own desktop, whose windows the hub trusts by what its own list says of them: their app name (the window's WM_CLASS),
 title, place and stacking. A window counts as read for every window's shield alone only when all of these hold.
 - The hub's own record of it, from a whole list of every window sent after every window's shield (re)started (newer
   than any reply that changed it; a list that showed a key, or a whole list that no longer names it, leaves it
@@ -4419,6 +4419,45 @@ knows of a window's site; a tab's snapshot is held, and changes none, as are the
 `parse_visual_regions`' and the desktop's results), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
+
+**What holds the computer, and ending a hold (yours).** Every refusal a hold causes says what holds it: the hub's
+screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`
+(through `lib/capture_gate.py`), and `sh`'s note when every long random string in its output was masked. It names each
+live handle by its id, what it looked like, the rule that found it (a known format, a label nearby, every long random
+string, a `--from` capture), its window, how long ago, and that it's held while reads show it, the windows still on
+display and a `--begin` shield, never a value. `metacomputer secrets held` lists the same, and `metacomputer secrets release HANDLE|--all` ends a
+hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every
+window's, and from another window's where only a call about several windows showed it (what a read of that window alone
+showed stays). A handle read in the same place that holds the same secret in another form (escaped, or with its line
+breaks as spaces, say) goes with it, said so. A display ends only when nothing else it saw keeps it on: one that also showed another value stays, whether or
+not that value still has a live handle (expired, pushed out, too long for one). `--all` takes every window off display,
+which also ends every window's display that only reads would end otherwise; a `--begin` shield stays until `--end`. The
+value is remembered for the hub's life by its window and
+a salted digest (never the value): read again in that window, at any strength, it's masked but makes no new hold or
+display, even while a handle read in another window holds it; in another
+window it holds as before, and a restarted hub holds it again. Taking it on purpose later holds it again like any key:
+in that window under a `--begin` shield begun after the release, in every window once it's captured (a handle another
+window's read gave, or `--from field|clipboard|selection`), whichever form of it was released. Outside that
+window's reads (`metacomputer sh`'s output) only what the detectors find is masked. Only a release adds to that record (a page can't), and
+it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). This is how a false
+positive that keeps showing ends; otherwise a hold ends as before, when reads stop showing it or a whole read of its
+window shows none. Both are
+yours, at your own terminal: the command refuses without one or under an agent session (`owners.at_user_terminal`, as
+`handoff done`), and the hub refuses a request from a process that has no terminal of its own, whose ancestry can't be
+read whole or that is an agent session or has one above it; neither is an MCP tool, so neither
+is reachable through `metacomputer call`. Asking never starts a hub, nor restarts one that runs with other settings
+(which would drop the values it lists); with `MCP_HUB=off` each client keeps its own values in its own process, and the
+command says it can't reach them. (Like every check against your own account, this stops an agent from
+passing by accident, not a program set on it.) A release is in `hub.log` and, with `ACTION_LOG=on`, in the signed
+action log (`secrets_release`: the handle, its kind, the rule, the window; never the value), with each window it took
+off display, and so is a refusal
+outside the hub (`capture_refused`: what was refused and what held it; not the task watcher's own repeated look). A known format released while it's still on
+screen stays masked when read again in its window, without a hold. **What stays as it was:** while a value is held,
+`get` still refuses for the whole computer: a script in
+the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older
+code than this install (started before an update or a pull) and can't answer, the refusal says so and to run
+`metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:
+no client connected, no call running, no recording, nothing held or shown.
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in

@@ -743,22 +743,31 @@ def hub_record(params):
 # What `event` keeps from its input: the result `mcomp-vault fill|session` prints, which
 # never holds a value. Anything else is dropped.
 EVENT_KEYS = ("ok", "name", "vm", "field", "profile", "origin", "chars", "bytes", "route", "reason", "token_id", "api_host", "expires_in_s",
-              "status", "fingerprint", "looks_like", "site", "dests", "rule", "source", "handle")   # (the last ones: secrets capture)
+              "status", "fingerprint", "looks_like", "site", "dests", "rule", "source", "handle",   # (these: secrets capture)
+              "found_by", "window_id", "what")   # (secrets release; a refusal outside the hub: capture_gate check)
 
 
 def record_event(kind, data, cfg=None):
     """One event in a signed file of its own; returns the file's path (None when the log is off)."""
+    return record_events(kind, [data], cfg)
+
+
+def record_events(kind, items, cfg=None):
+    """What one command did, an event each, in one signed file: a file is one signed chain (named by the second and the
+    process), so a second one started in it would read as tampering. Returns its path (None: the log is off, or
+    nothing to record)."""
     cfg = cfg or settings()
-    if not cfg["on"]:
+    if not cfg["on"] or not items:
         return None
-    fields = {}
-    for k in EVENT_KEYS:
-        v = data.get(k) if isinstance(data, dict) else None
-        if isinstance(v, (bool, int)) or (isinstance(v, str) and len(v) <= 300):
-            fields[k] = v
     log = ActionLog({"bridge_pid": os.getpid(), "cwd": os.getcwd(), "via": kind,
                      "vm": os.environ.get("MCOMP_VM_NAME", "")}, cfg)
-    log.event(kind, **fields)
+    for data in items:
+        fields = {}
+        for k in EVENT_KEYS:
+            v = data.get(k) if isinstance(data, dict) else None
+            if isinstance(v, (bool, int)) or (isinstance(v, str) and len(v) <= 300):
+                fields[k] = v
+        log.event(kind, **fields)
     log.close()
     return log.path
 
