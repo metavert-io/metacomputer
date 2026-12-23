@@ -2337,8 +2337,9 @@ def fill_checks():
 
 
 # --- the live view ----------------------------------------------------------------------------------
-# osascript stands in for the pasteboard (lib/liveview.py's PASTEBOARD_JS): "copy" puts stdin on it and prints the
-# new change count; "clear N" empties it only if the count is still N. Every argument is logged (on one line).
+# osascript stands in for the pasteboard (lib/liveview.py's PASTEBOARD_JS): "copy" puts stdin on it (clip; clip.copied
+# keeps it once it's cleared) and prints the new change count; "clear N" empties it only if the count is still N. Every
+# argument is logged (on one line).
 OSASCRIPT = r"""#!/bin/sh
 printf 'osascript %s\n' "$(printf '%s ' "$@" | tr '\n' ' ')" >> "$STUB/argv.log"
 if [ "$1" = "-e" ]; then
@@ -2365,7 +2366,7 @@ case "$5" in
           printf '{"server": "%s", "port": "0", "label": "%s"}\n' "$(sed -n 1p "$STUB/kc.item")" "$(sed -n 2p "$STUB/kc.item")"
         else echo null; fi ;;
   forget) if [ -f "$STUB/kc.item" ]; then rm -f "$STUB/kc.item"; echo removed; else echo none; fi ;;
-  copy) cat > "$STUB/clip"; n=$((n + 1)); echo "$n" > "$STUB/count"
+  copy) cat > "$STUB/clip.copied"; cp "$STUB/clip.copied" "$STUB/clip"; n=$((n + 1)); echo "$n" > "$STUB/count"
         if [ -f "$STUB/race" ]; then echo raced; else echo "$n"; fi ;;
   clear) echo "clear $6 at $n" >> "$STUB/clears.log"
          if [ "$6" = "$n" ]; then : > "$STUB/clip"; echo $((n + 1)) > "$STUB/count"; echo cleared; else echo kept; fi ;;
@@ -2437,7 +2438,7 @@ def everything_but_clip(vd):
     out = []
     for root, _, files in os.walk(vd):
         for f in files:
-            if f not in ("clip", "keychain", "vnc-pass", "secret.txt", "count", "kc.pw"):
+            if f not in ("clip", "clip.copied", "keychain", "vnc-pass", "secret.txt", "count", "kc.pw"):
                 out.append(read(os.path.join(root, f)))
     return "\n".join(out)
 
@@ -3261,7 +3262,7 @@ def view_checks():
     open(os.path.join(ssh, "vnc-pass"), "w").write(VNC_PW + "\n")
     os.chmod(os.path.join(ssh, "vnc-pass"), 0o600)
     r = view(vd, stub, lume, ssh, "--open", clear=1)
-    check("the file store: the password reaches the clipboard", r.returncode == 0 and read(clip) == VNC_PW,
+    check("the file store: the password reaches the clipboard", r.returncode == 0 and read(clip + ".copied") == VNC_PW,
           (r.returncode, r.stdout, r.stderr))
     check("it says so: on the clipboard, paste with Cmd+V, not the Mac's password, cleared in 1 s",
           "clipboard" in r.stdout and "Cmd+V" in r.stdout and "isn't" in r.stdout and "cleared" in r.stdout, r.stdout)
@@ -3270,7 +3271,7 @@ def view_checks():
           opened == [f"open vnc://127.0.0.1:{VNC}"], opened)
     check("the password is in no argument, no output and no log", VNC_PW not in read(argv)
           and VNC_PW not in r.stdout + r.stderr and VNC_PW not in everything_but_clip(vd), read(argv))
-    check("after the delay the clipboard is cleared (it still held the password)", wait_file(clip, ""), read(clip))
+    check("after the delay the clipboard is cleared (it still held the password)", wait_file(clip, "", 60), read(clip))
     check("the clipboard is set and cleared through the pasteboard's change count (one step each), never "
           "pbcopy or pbpaste", not any(l.split()[0] in ("pbcopy", "pbpaste") for l in read(argv).splitlines())
           and "clear 8 at 8" in read(os.path.join(stub, "clears.log")), (read(argv)[-300:],
@@ -3280,18 +3281,27 @@ def view_checks():
         n = int(read(os.path.join(stub, "count")) or 7)
         open(clip, "w").write(text)
         open(os.path.join(stub, "count"), "w").write(str(n + 1))
-    r = view(vd, stub, lume, ssh, "--open", clear=3)
-    time.sleep(0.5)
-    user_copies("something the user copied")
-    time.sleep(4)
-    check("a clipboard the user changed meanwhile is left alone", r.returncode == 0
-          and read(clip) == "something the user copied", read(clip))
-    r = view(vd, stub, lume, ssh, "--open", clear=3)
-    time.sleep(0.5)
-    user_copies(VNC_PW)
-    time.sleep(4)
+
+    def copied_over(text):
+        """The clipboard after the delayed clear, the user having copied text before it. (A longer delay when that came
+        too late: a busy Mac.)"""
+        for delay in (3, 12, 40):
+            before = len(read(os.path.join(stub, "clears.log")).splitlines())
+            r = view(vd, stub, lume, ssh, "--open", clear=delay)
+            user_copies(text)
+            end, ran = time.time() + delay + 60, []
+            while time.time() < end and not ran:
+                time.sleep(0.1)
+                ran = [l.split() for l in read(os.path.join(stub, "clears.log")).splitlines()[before:]]
+            if ran and ran[0][1] != ran[0][3]:           # (clear N at M: the user's copy made it M)
+                time.sleep(0.5)                          # (what it does with that comes right after)
+                return r.returncode, read(clip)
+        return None, ran
+    got = copied_over("something the user copied")
+    check("a clipboard the user changed meanwhile is left alone", got == (0, "something the user copied"), got)
+    got = copied_over(VNC_PW)
     check("the same text copied again by the user is left alone too (the change count decides, not the text)",
-          r.returncode == 0 and read(clip) == VNC_PW, read(clip))
+          got == (0, VNC_PW), got)
     # The Keychain store: `security ... -w` prints it into the pipe; its arguments name the item, never the password.
     os.remove(os.path.join(ssh, "vnc-pass"))
     open(os.path.join(stub, "keychain"), "w").write("Kc9Pw4Lm\n")
@@ -4332,6 +4342,9 @@ def pid_alive(pid):
 
 
 def main():
+    # (a run in the background starts with SIGINT ignored, and bash can't trap what was ignored when it started: the
+    # interrupt checks need it as a terminal's run has it)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         basic_checks()
         cancel_checks()
