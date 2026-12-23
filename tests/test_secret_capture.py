@@ -5050,7 +5050,7 @@ def fix27_checks():
           and [x[0] for x in budgets.shortfalls(doctored)] == ["TRANSPORT_GRACE_S"]
           and all(s_ > 0 for _n, _o, inner in budgets.RELATIONS for _m, s_ in inner), (short, sums))
     relay_src, hub_src_ = open(mcp_relay.__file__).read(), open(mcp_hub.__file__).read()
-    teardown = relay_src.split("    stop[\"up_open\"] = False")[1].split("\n    finish()\n")[0]
+    teardown = relay_src.split("    stop[\"up_open\"] = False")[1].split("\n    if stop[\"why\"] and stop[\"signal\"] is None:")[0]
     used = {"the hub's grace, reap, write timeout, finish time": (mcp_hub.TRANSPORT_GRACE_S, mcp_hub.TRANSPORT_REAP_S,
                                                                    mcp_hub.WRITE_TIMEOUT_S, mcp_hub.RELAY_FINISH_S)
             == (budgets.TRANSPORT_GRACE_S, budgets.TRANSPORT_REAP_S, budgets.WRITE_TIMEOUT_S, budgets.RELAY_FINISH_S),
@@ -5182,7 +5182,7 @@ NOT_WAITS = {"os.path.join", "' '.join"}         # (string and path joins: never
 # must be among them.
 STOP_FUNCS = {
     "lib/mcp_relay.py": ["main", "main.to_vm", "main.to_client", "main.refuse", "main.finish", "main.not_sent",
-                         "main.on_signal", "main.wake", "main.ending", "main.downstream", "main.vm_ended",
+                         "main.on_signal", "main.wake", "main.ending", "main.end", "main.downstream", "main.vm_ended",
                          "LineReader.readline"],
     "lib/actionlog.py": ["ActionLog._add", "ActionLog._sign", "ActionLog.close", "ActionLog._tick"],
     "lib/events.py": ["flush_async", "_record_item", "emit_built"],
@@ -5304,6 +5304,108 @@ def fix28_checks():
           "gated stop waiting for the dispatch lock): the accept loop doesn't wait for it, the hub is gone within its "
           "tick and a quick shutdown, and no look starts once it's stopping",
           all(v[0] and v[1] < budgets.HUB_ACCEPT_TICK_S + 2.5 and v[2] == 0 and not v[3] for v in out.values()), out)
+
+
+# A driver stand-in in front of the fake driver: it passes lines both ways until a call carries STALL-HERE, then reads
+# no more (the relay's write to it fills its input and waits) and, 1.5 s later, sends a line over the relay's limit.
+OVERSIZE_VM = r"""
+import os, subprocess, sys, threading, time
+child = subprocess.Popen([sys.executable] + sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+out, lock = sys.stdout.buffer, threading.Lock()
+
+
+def pump():
+    for line in child.stdout:
+        with lock:
+            out.write(line)
+            out.flush()
+
+
+threading.Thread(target=pump, daemon=True).start()
+buf = b""
+while True:
+    chunk = os.read(0, 4096)
+    if not chunk:
+        break
+    buf += chunk
+    if b"STALL-HERE" in buf:
+        time.sleep(1.5)
+        with lock:
+            out.write(b"x" * ((64 << 20) + 1))
+            out.flush()
+        time.sleep(600)
+    while b"\n" in buf:
+        line, buf = buf.split(b"\n", 1)
+        child.stdin.write(line + b"\n")
+        child.stdin.flush()
+"""
+
+
+def fix29_checks():
+    print("# review fixes, round 29 (one way into the relay's teardown; the hub's late connection)")
+    # recheck 28 G3: the VM sends a line over the relay's limit while the relay's main thread is mid-write to it: the
+    # reason stands (exit 1), the relay tells the hub (CLOSING), and the hub answers the call with its oversize text
+    vm = os.path.join(TD, "oversize_vm.py")
+    open(vm, "w").write(OVERSIZE_VM)
+    keydir = tempfile.mkdtemp(dir=TD)
+    logs = os.path.join(keydir, "actions")
+    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, vm, FAKE, STATE]),
+                MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, MCOMP_ACTION_LOG_KEY=os.path.join(keydir, "key"))
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=90).connect()
+    try:
+        read(h, "list_windows", {})
+        proc = r.hub.up
+        res = h.call("list_windows", {"pad": "STALL-HERE" + "y" * 1000000})
+        end = time.time() + 30
+        while time.time() < end and proc.returncode is None:
+            time.sleep(0.1)
+        files = actionlog.files(logs)
+        recs = [json.loads(x) for x in open(files[-1]).read().splitlines()] if files else []
+        text = dumps(res.raw)
+        out = {"exit 1 (the VM misbehaved)": proc.returncode == 1,
+               "the hub's oversize answer (the relay's CLOSING reached it)": "larger than the hub accepts" in text,
+               "the relay's log: the protocol error, the call not sent, signed final":
+                   any(x.get("type") == "protocol_error" for x in recs)
+                   and any(x.get("type") == "result" and "wasn't sent" in x.get("rpc_error", "") for x in recs)
+                   and recs[-1:] and recs[-1].get("type") == "checkpoint" and recs[-1].get("final") is True}
+        check("recheck 28 G3: a line over the relay's limit from the VM while the relay writes to it: the reason "
+              "stands whichever end is noted first (exit 1), the relay tells the hub why (CLOSING) and the hub answers "
+              "the call with its oversize text", all(out.values()), (out, proc.returncode, text[:300]))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+
+    # recheck 28 G4: a connection taken just as the hub stops isn't served: closed, never attached
+    r = Running()
+    real_pc, real_attach = mcp_hub.peer_cred, r.hub.attach
+    attached, got = [], {}
+
+    def pc(sock):
+        r.server.stopping = True                         # (the stop comes as this connection is taken)
+        return real_pc(sock)
+    import socket
+    try:
+        mcp_hub.peer_cred = pc
+        r.hub.attach = lambda conn, pid: attached.append(pid) or real_attach(conn, pid)
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c.settimeout(10)
+        c.connect(mcp_hub.paths(r.env)["sock"])
+        c.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "metacomputer/hello",
+                               "params": {"protocol": mcp_hub.PROTOCOL, "kind": "status"}}) + "\n").encode())
+        try:
+            got["data"] = c.recv(65536)
+        except OSError as e:
+            got["data"] = type(e).__name__
+        c.close()
+        r.t.join(15)
+    finally:
+        mcp_hub.peer_cred = real_pc
+    check("recheck 28 G4: a connection taken just as the hub stops is closed, never attached or answered",
+          attached == [] and got.get("data") in (b"", "ConnectionResetError") and not r.t.is_alive(),
+          (attached, got, r.t.is_alive()))
 
 
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
@@ -7105,6 +7207,7 @@ def main():
              fix26_checks)
         safe("review fixes, round 27 (inner waits within the outer budgets that end them)", fix27_checks)
         safe("review fixes, round 28 (the stop path, swept; the hub's accept loop)", fix28_checks)
+        safe("review fixes, round 29 (one way into the relay's teardown; the hub's late connection)", fix29_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

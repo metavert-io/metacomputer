@@ -99,7 +99,6 @@ STOP_PATH = (
     (_R + "main.wake", "os.write", "no wait", "a non-blocking pipe"),
     (_R + "main.to_vm", "select.select", "woken", "the wake pipe; else WRITE_TIMEOUT_S, before any stop"),
     (_R + "main.to_vm", "os.write", "no wait", "non-blocking; after the handler ran, `up` is a dead pipe"),
-    (_R + "main.to_vm", "wake", "no wait", "main.wake"),
     (_R + "main.to_vm", "proc.kill", "no wait", "a signal"),
     (_R + "main.to_client", "olock.acquire", "woken", "a stop looked at every 0.05 s; else WRITE_TIMEOUT_S"),
     (_R + "main.to_client", "select.select", "woken", "the halt pipe; else WRITE_TIMEOUT_S"),
@@ -111,8 +110,8 @@ STOP_PATH = (
     (_R + "main.finish", "events.flush_async", "bounded", "EVENTS_FLUSH_S: its limit"),
     (_R + "main.not_sent", "with plock", "no wait", "as main.finish"),
     (_R + "main.not_sent", "log.result", "bounded", "RELAY_STEP_S: as main.finish"),
-    (_R + "main.on_signal", "os.dup2", "no wait", "points `up` at the dead pipe"),
-    (_R + "main.on_signal", "wake", "no wait", "main.wake"),
+    (_R + "main.end", "os.dup2", "no wait", "a signal: points `up` at the dead pipe"),
+    (_R + "main.end", "wake", "no wait", "main.wake"),
     # the relay's reader thread (the VM's side): the main thread waits for it only RELAY_JOIN_S
     (_R + "main.downstream", "proc.stdout.readline", "bounded", "RELAY_JOIN_S: the driver ended by the teardown"),
     (_R + "main.downstream", "with plock", "no wait", "held only around its updates"),
@@ -121,8 +120,6 @@ STOP_PATH = (
     (_R + "main.downstream", "to_client", "woken", "to_client"),
     (_R + "main.downstream", "vm_ended", "no wait", "main.vm_ended"),
     (_R + "main.vm_ended", "proc.kill", "no wait", "a signal"),
-    (_R + "main.vm_ended", "to_client", "skipped", "after a signal; else woken (to_client)"),
-    (_R + "main.vm_ended", "wake", "no wait", "main.wake"),
     (_R + "LineReader.readline", "select.select", "woken", "the wake pipe"),
     (_R + "LineReader.readline", "os.read", "no wait", "only once select says it's readable"),
     # the action log (lib/actionlog.py)

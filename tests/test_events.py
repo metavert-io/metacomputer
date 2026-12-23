@@ -1366,6 +1366,8 @@ def main():
               and left["taken but not finished"]["id"] == e_taken["id"] and left["left over at exit"]["origin"] == "bridge"
               and time.time() - t0 < 5, left)
 
+        import budgets
+        budgets_flush = budgets.EVENTS_FLUSH_S
         # L11 (the stop budgets, lib/budgets.py): a process on its way out with a limit (the relay, the hub) doesn't
         # wait past it for the event log's lock, held elsewhere; what it couldn't record is said in `events status`
         saved = dict(events._async)
@@ -1384,6 +1386,22 @@ def main():
               "log's lock is held elsewhere, and says what it didn't record",
               took < 1.6 and "left over past the limit" not in [e.get("message") for e in local_log()]
               and ("Busy" in errs or "not recorded" in errs), (took, errs[-300:]))
+
+        # L11b (recheck 28 G1): with the limit the relay and the hub pass (2 s), an event the worker took but didn't
+        # finish is still rescued and recorded within it: the further wait never runs to the end
+        saved = dict(events._async)
+        events._async.update(q=queue_mod.Queue(), thread=object(), items=[])   # a worker that never runs
+        e_taken = events.emit_async("lifecycle", "controller_released", "taken, rescued within the limit")
+        events._async["items"][0]["state"] = "taken"                       # (the worker in the middle of it)
+        t0 = time.time()
+        events.flush_async(budgets_flush, limit=budgets_flush)
+        took = round(time.time() - t0, 2)
+        events._async.clear()
+        events._async.update(saved)
+        got = [e for e in local_log() if e.get("message") == "taken, rescued within the limit"]
+        check("L11b with the relay's and the hub's limit (%g s), an event the worker took but didn't finish is rescued "
+              "and recorded within it, its id kept" % budgets_flush,
+              len(got) == 1 and got[0]["id"] == e_taken["id"] and took <= budgets_flush + 0.3, (took, got))
 
         # L12: a lost counter file doesn't restart numbering
         last = max(e["seq"] for e in local_log() if isinstance(e.get("seq"), int) and e["seq"] < 900000)
