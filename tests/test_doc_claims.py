@@ -7110,11 +7110,13 @@ def capture_claims():
          lambda m: 'if gone and not d["saw"] and not d["more"]:' in sm
          and "for fl, browsers, reads in d[\"vals\"].values():\n            self._keep_forms(d, fl)\n            d[\"browsers\"] |= browsers\n            d[\"reads\"] = d[\"reads\"] or reads\n        if not d[\"browsers\"] and not d[\"reads\"]:" in sm
          and "if hid is None:\n                self.displays.clear()" in sm),
-        ("SECURITY.md", r"read again in that window, at any strength, it's masked but makes no new hold or\s+display, even while a handle read in another window holds it; in another\s+window it holds as before, and a restarted hub holds it again\. Taking it on purpose later holds it again like any key:\s+in that window under a `--begin` shield begun after the release, in every window once it's captured \(a handle another\s+window's read gave, or `--from field\|clipboard\|selection`\), whichever form of it was released\. Outside that\s+window's reads \(`metacomputer sh`'s output, the action log's text with `ACTION_LOG_TEXT=keep`\) only what the detectors\s+find is masked\. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
+        ("SECURITY.md", r"read again in that window, at any strength, it's masked but makes no new hold or\s+display, even while a handle read in another window holds it; in another\s+window it holds as before, and a restarted hub holds it again \(one only a `--from` capture knew, it doesn't know any\s+more\)\. Taking it on purpose later holds it again like any key:\s+in that window under a `--begin` shield begun after the release \(one only a `--from` capture knows, once it shows there as\s+it is\), in every window once it's captured \(a handle another\s+window's read gave, or `--from field\|clipboard\|selection`\), whichever form of it was released\. Outside that\s+window's reads \(`metacomputer sh`'s output, the action log's text with `ACTION_LOG_TEXT=keep`\) only what the detectors\s+find is masked, and in `sh`'s and `inspect`'s output what a `--from` capture took\. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
          lambda m: secretmask.MAX_RELEASED == int(m[1]) and sm.count("self.released = released\n") == 1
          and "self.released.update(" not in sm
          and "if len({dg for _w, dg in [*self.released, *keys]}) > MAX_RELEASED:" in sm
-         and sm.index("                if released_here(v):\n") < sm.index("                seen.add(v)\n                h = live.get(v)")
+         and sm.index("                if released_here(v):\n") < sm.index("                seen.add(v)\n                for dg in of:\n")
+         < sm.index("\n                h = live.get(v)\n") and "any(x == dg for _w, x in self.released)" in sm
+         and "turn is not None and not stale and begun_there and (v in found or v in freed_raw)" in sm
          and "freed_here, freed_raw = find_held(msg, freed[0], self._salt) if freed else (set(), set())" in sm
          and "and self.begun[\"turn\"] > turn):\n" in sm and "self._unrelease(v, [home], self.begun[\"turn\"])" in sm
          and "self._unrelease(value)  " in sm and "h.captured = name\n            self._unrelease(value)" in sm
@@ -7221,8 +7223,27 @@ def capture_claims():
          lambda m: "if old is not None and old[2] > seq:" in sm and sm.count("if old is not None and old[2] > seq:") == 2
          and 'and seq > self.begun.get("seq", 0)):' in sm and "self.capture.saw_site(wid, site, seq)" in hub
          and "self.capture.forget_site(wid, seq)" in hub),
-        ("SECURITY.md", r"every read while reads keep showing it, its window on display, the driver's recording stopped\)",
-         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            self.stop_recordings_for_secret()" in hub),
+        ("SECURITY.md", r"is held as a handle from then on, its\s+window on display, the driver's recording stopped\. It's masked in every read, in what `sh` and `inspect` pass on and in\s+the hub's own answers, in each form it can show in: as it is; JSON-escaped, as the driver writes a tree's row, and that\s+escaped again, as inside JSON text; with its line breaks as spaces",
+         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            if why:\n                return no("
+         "\"denied\", why)\n            self.stop_recordings_for_secret()" in hub
+         and "dg, fl = _digest(self._salt, value), self._forms_of(value, known=True) or ()\n            self.taken.setdefault(dg, " in sm
+         and sm.count("self._shows_taken(") == 5 and "values = dict.fromkeys([*live, *took], None)" in sm
+         and "values = dict.fromkeys([*found, *held, *took, *live], None)" in sm
+         and "held = (value, *secretmask.other_forms(value)) if value else ()" in hub
+         and {json.dumps(x)[1:-1] for x in ('a"b\ncdefgh', json.dumps('a"b\ncdefgh')[1:-1])} | {'a"b cdefgh'}
+         <= set(secretmask.other_forms('a"b\ncdefgh'))),
+        ("SECURITY.md", r"That lasts for as long as a handle holds it, a window\s+that showed it is on display, or you've released it in some window \(below\), by salted digests of those forms, never the\s+value: past its handle \(expired, pushed out by newer captures, or gone with its page\) it shows as `\[secret hidden by\s+metacomputer\]`, or gets a fresh handle where it shows as it is",
+         lambda m: "return (any(h.sticky == dg for h in self.handles.values()) or any(x == dg for _w, x in self.released)\n                or any(d[\"more\"] or any(f in d[\"saw\"] for f in of) if w is not None else\n                       None in d[\"vals\"] or any(f in d[\"vals\"] for f in of) for w, d in self.displays.items()))" in sm
+         and "self.taken = {dg: t for dg, t in self.taken.items() if self._still_taken(dg, t[\"of\"])}" in sm
+         and '{"forms": fl, "of": self._digests_of(dg, fl), "kind": kind})' in sm
+         and "if h is None or stale or capture:\n                        return hidden(v)" in sm
+         and "return new_handle(v, values.get(v) or (records[own][\"kind\"] if own else None), own).text()" in sm),
+        ("SECURITY.md", r"One shorter than (\d+) characters or longer than the vault stores \(([\d,]+)\s+bytes\) is refused, as is one more than the (\d+) such values the hub looks for at once",
+         lambda m: secretmask.MIN_REGISTERED == int(m[1]) and secretmask.MAX_VALUE == int(m[2].replace(",", ""))
+         and f"let maxCaptureBytes = {secretmask.MAX_VALUE}\n" in raw("vault/Capture.swift") and secretmask.MAX_TAKEN == int(m[3])
+         and "            with self.capture.lock:\n                why = self.capture.cant_take(value)     #" in hub
+         and hub.index("why = self.capture.cant_take(value)") < hub.index("hid = self.capture.register(value, window, pid, site, kind).hid")
+         and "if len(self._taken_now()[2]) >= MAX_TAKEN and _digest(self._salt, value) not in self.taken:" in sm),
         ("SECURITY.md", r"only a well-formed reply counts \(the driver's\s+own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site\)",
          lambda m: 'if not (msg.get("method") is None and ("result" in msg or "error" in msg) and answer_ok(msg)):' in hub),
         ("SECURITY.md", r"Replies count in the order their requests were sent: a read or a list sent before a\s+window showed a key never ends its display, whenever it's answered",
@@ -7292,11 +7313,12 @@ def capture_claims():
          and 'if not ints - d["clean"]:' in sm and 'if seq > d["last_clean"]:' in sm and "if not complete or not ints:" in sm
          and "if listed is not None and not n:" in hub and 'elif window not in every["clean"]:' in sm
          and 'return (args.get("app") is None and args.get("pid") is None' in hub and 'd["until"]' not in sm),
-        ("SECURITY.md", r"Meanwhile a value it finds is masked wherever it shows, `sh` and\s+`inspect` included, and the hub's own words \(a closing notice it logs: strongly, runs of words too, while any shield or hold is on\) \(as `\[secret hidden by metacomputer\]` when no handle holds it; inside a `--begin` shield on its window,\s+or in the hub's own read for a capture, with a fresh handle, so it can still be captured\), and a hash, a UUID or a\s+file's name in a window doesn't keep it on",
-         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw))" in sm
+        ("SECURITY.md", r"Meanwhile a value it finds is masked wherever it shows, `sh` and\s+`inspect` included, and the hub's own words \(a closing notice it logs: strongly, runs of words too, while any shield or hold is on\) \(as `\[secret hidden by metacomputer\]` when no handle holds it; inside a `--begin` shield on its window,\s+or in the hub's own read for a capture, with a fresh handle, so it can still be captured; another form of a value a `--from`\s+capture took gets none in that shield: a `--from` capture still takes it\), and a hash, a UUID or a\s+file's name in a window doesn't keep it on",
+         lambda m: "if len(v) > MAX_VALUE or (v not in found and own is None and (\n                        (v in matched and not (fresh_ok and v in matched_raw)) or " in sm
          and 'fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))' in sm
          and "capture=key is not None and key in self.capture_ctx," in hub
-         and "values.update(dict.fromkeys(held, None))" in sm and "mine = ({home} | named) - {None}" in sm
+         and "values = dict.fromkeys([*found, *held, *took, *live], None)" in sm and "mine = ({home} | named) - {None}" in sm
+         and "if of and own is None and h is None and v not in found:" in sm
          and "self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held(), words_ok=False)" in hub),
         ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
@@ -7315,7 +7337,7 @@ def capture_claims():
          and sm.index("checks += 1                 # (every candidate counts") < sm.index("if i + n > slen:")),
         ("SECURITY.md", r"in every form it can stand in, both ways \(as seen; with CRLF line breaks as LF, and LF ones as CRLF; with\s+JSON's escapes read back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and\s+each of those with line breaks, tabs, quotes and backslashes escaped as\s+the driver's markdown rows and JSON write them, non-ASCII as `\\uXXXX` too, with its line breaks as spaces, and\s+both\)",
          lambda m: 'bases.append(value.replace("\\r\\n", "\\n").replace("\\r", "\\n"))' in sm and "u = _unescape(value)" in sm
-         and 'json.dumps(x, ensure_ascii=True)[1:-1] if known or not x.isascii() else x):' in sm
+         and 'json.dumps(x, ensure_ascii=True)[1:-1] if known or not x.isascii() else x)))' in sm
          and "raw.add(fl[0][2])               # (the value as seen" in sm
          and "a\r\nbcdefghij" in (secretmask.forms("a\nbcdefghij") or [])
          and "ab[cdefghij" in (secretmask.forms("ab\\u27e6cdefghij") or [])
@@ -7383,7 +7405,8 @@ def capture_claims():
          and "find_values(msg, strong=True)" not in sm.split("def mask_message")[1].split("def register")[0]),
         ("SECURITY.md", r"It holds at most (\d+) handles that reads found and (\d+)\s+values a `--from` capture took, each kind losing its least recently seen first",
          lambda m: secretmask.MAX_HANDLES == int(m[1]) and secretmask.MAX_STICKY == int(m[2])
-         and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(False)" in sm and "self._make_room(True)" in sm
+         and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(own)" in sm and "self._make_room(True)" in sm
+         and "if bool(x.sticky) == bool(sticky) and hid != keep]" in sm
          and "self.handles.popitem" not in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm

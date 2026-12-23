@@ -414,13 +414,15 @@ class CaptureRequests:
                 # The hub's own read couldn't put a handle back, or the page shows the hub's words: never stored as if
                 # it were the key.
                 return no("denied", PLACEHOLDER)
-            if len(value) < secretmask.MIN_REGISTERED:
-                return no("denied", f"that value is shorter than {secretmask.MIN_REGISTERED} characters: not a key a site "
-                                    "made (store it yourself)")
-            kind = secretmask.kind_of(value) or f"a value from the {action}"
-            # Held as a handle from now on, before any further answer could show it: masked wherever it shows, and its
-            # window on display (no screenshot of it) until a whole read of it shows no secret.
-            hid = self.capture.register(value, window, pid, site, kind).hid
+            with self.capture.lock:
+                why = self.capture.cant_take(value)     # (too short, too long, or one more than it keeps track of)
+                if why is None:
+                    kind = secretmask.kind_of(value) or f"a value from the {action}"
+                    # Held as a handle from now on, before any further answer could show it: masked wherever it shows, and
+                    # its window on display (no screenshot of it) until a whole read of it shows no secret.
+                    hid = self.capture.register(value, window, pid, site, kind).hid
+            if why:
+                return no("denied", why)
             self.stop_recordings_for_secret()   # (a key is on screen: the driver's own recording stops, as for a read)
         req = {"op": "capture", "value": value, "name": name, "dests": dests, "site": site or "", "kind": kind,
                "vm": self.capture.vm, "source": action, "on_behalf_pid": client.peer_pid}
@@ -438,11 +440,12 @@ class CaptureRequests:
         out = {k: res[k] for k in CAPTURE_ANSWER if k in res}
         if "site" in out:
             out["site"] = secretmask.safe_site(out["site"] if isinstance(out["site"], str) else "", [value]) or ""
-        if value and value in json.dumps(out):
+        held = (value, *secretmask.other_forms(value)) if value else ()
+        if any(f in s for s in secretmask._strings(out) for f in held):
             out = {"ok": False, "status": "error", "reason": "the vault's answer was withheld: it held the value"}
         if out.get("ok") and hid:
             self.capture.mark_captured(hid, name, value)
-        value = None
+        value = held = None
         out.update({"source": action, "window_id": window})
         if hid:
             out["handle"] = hid
