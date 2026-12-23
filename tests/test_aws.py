@@ -142,7 +142,7 @@ class StandIn:
         self.host_capacity = True
         self.full_zones = set()         # zones with no Mac host free now (InsufficientHostCapacity)
         self.no_room = set()            # zones with no room for an instance now (InsufficientInstanceCapacity)
-        self.launched_then_no_room = 0  # this many launches make the instance and still answer that
+        self.launched_then_no_room = 0  # this many sendings of a launch that made its instance answer that all the same
         self.on_no_room = None          # called when a launch is refused for capacity (a test's hook)
         self.made_then_full = 0         # this many allocations make the host and still answer InsufficientHostCapacity
         self.hosts_lag = 0              # a listing by tag (no HostId) misses new hosts this many more times
@@ -578,6 +578,12 @@ class StandIn:
                 del r["assoc"][k]
 
     # instances
+    def full(self):
+        """EC2's answer when a zone has no room for an instance: a 500."""
+        if self.on_no_room:
+            self.on_no_room()
+        raise Err("InsufficientInstanceCapacity", "We currently do not have sufficient capacity", 500)
+
     def a_RunInstances(self, p):
         tok = p.get("ClientToken")
         same = {k: v for k, v in p.items() if k != "ClientToken"}
@@ -585,6 +591,9 @@ class StandIn:
             iid, was = self.tokens[tok]
             if was != same:
                 raise Err("IdempotentParameterMismatch", "the parameters differ")
+            if self.launched_then_no_room:
+                self.launched_then_no_room -= 1
+                self.full()
             return {"instancesSet": [{"instanceId": iid}]}
         sub = self.subnets[p["NetworkInterface.1.SubnetId"]]
         host = None
@@ -600,9 +609,7 @@ class StandIn:
         elif p["InstanceType"].startswith("mac"):
             raise Err("InvalidParameterCombination", "a Mac instance goes on a dedicated host")
         elif sub["availabilityZone"] in self.no_room:
-            if self.on_no_room:
-                self.on_no_room()
-            raise Err("InsufficientInstanceCapacity", "We currently do not have sufficient capacity", 500)
+            self.full()
         iid = self.nid("i")
         tags = self.specs(p, "instance")
         self.ins[iid] = {"id": iid, "state": "pending", "type": p["InstanceType"], "zone": sub["availabilityZone"],
@@ -620,7 +627,7 @@ class StandIn:
         self.tokens[tok] = (iid, same)
         if self.launched_then_no_room and not host:
             self.launched_then_no_room -= 1
-            raise Err("InsufficientInstanceCapacity", "We currently do not have sufficient capacity", 500)
+            self.full()
         return {"instancesSet": [{"instanceId": iid}]}
 
     @staticmethod
@@ -1205,9 +1212,10 @@ def zones_with_no_room():
     h.a_CreateSubnet = noting
     a, made, states, journal = make(h)
     runs = h.params("RunInstances")
-    check("the first zone full: asked there, then in the next, each launch with a ClientToken of its own; one instance, in the "
-          "second zone", zones_asked(h, seen) == [ZONES[1], ZONES[2]] and len({p["ClientToken"] for p in runs}) == 2
-          and len(h.ins) == 1 and h.ins[made["instance"]]["zone"] == ZONES[2] and made["ad"] == ZONES[2], (made, seen))
+    check("the first zone full: asked there, once more there (the same request), then in the next with a ClientToken of its own; "
+          "one instance, in the second zone", zones_asked(h, seen) == [ZONES[1], ZONES[1], ZONES[2]] and runs[0] == runs[1]
+          and runs[2]["ClientToken"] != runs[0]["ClientToken"] and len(h.ins) == 1
+          and h.ins[made["instance"]]["zone"] == ZONES[2] and made["ad"] == ZONES[2], (made, seen, runs))
     own = [k for k, x in h.acls.items() if x["tags"].get("metacomputer") == "box"]
     check("...the full zone's subnet and network ACL are gone: what's left is the instance's own, associated with each other",
           list(h.subnets) == [made["subnet"]] and own == [made["nacl"]] and list(h.acls[made["nacl"]]["assoc"].values()) == [made["subnet"]]
@@ -1216,21 +1224,44 @@ def zones_with_no_room():
     h = StandIn()
     h.no_room = set(ZONES)
     a, why, states, journal = make(h, "t3.medium", Capacity)
-    check("every zone that offers it full: refused, naming them and what to try, each asked once, nothing launched, journaled as "
-          "refused", why and all(z in why for z in ZONES) and "try again later" in why and "Nothing was launched" in why
-          and h.actions().count("RunInstances") == 3 and not h.ins and states == ["sent", "refused"] * 3, (why, states))
+    tokens = [p["ClientToken"] for p in h.params("RunInstances")]
+    check("every zone that offers it full: refused, naming them and what to try, each asked twice with a ClientToken of its own, "
+          "nothing launched, journaled as refused", why and all(z in why for z in ZONES) and "try again later" in why
+          and "Nothing was launched" in why and len(tokens) == 6 and tokens[::2] == tokens[1::2] and len(set(tokens)) == 3
+          and not h.ins and states == ["sent", "refused"] * 3, (why, states, tokens))
     h = StandIn()
-    h.launched_then_no_room, h.lag = 1, True
+    h.launched_then_no_room = 1
+    h.on_no_room = lambda: h.fail.__setitem__("DescribeInstances", (500, "InternalError", 1000))
     a, made, states, journal = make(h)
-    check("a capacity refusal where the operation's tag shows an instance (listed late): that one is used, no other zone asked, "
-          "one instance", len(h.ins) == 1 and made["instance"] in h.ins and h.actions().count("RunInstances") == 1
-          and made["ad"] == ZONES[1] and states == ["sent", "made"], (made, states, h.actions()[-6:]))
+    check("a capacity refusal of a launch that did make its instance: the same request again gives that instance, whatever the "
+          "listings say; no other zone asked, one instance", len(h.ins) == 1 and made["instance"] in h.ins
+          and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1] and states == ["sent", "made"],
+          (made, states, h.actions()[-6:]))
+    h = StandIn()
+    h.launched_then_no_room, h.lag = 2, True
+    a, made, states, journal = make(h)
+    check("...refused twice, and the operation's tag shows an instance all the same (listed late): that one is used", len(h.ins) == 1
+          and made["instance"] in h.ins and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1]
+          and states == ["sent", "made"], (made, states, h.actions()[-6:]))
+    h = StandIn()
+    h.no_room = {ZONES[1]}
+    h.on_no_room = h.no_room.clear
+    a, made, states, journal = make(h)
+    check("room made in that zone between the two: the instance goes there", len(h.ins) == 1 and made["ad"] == ZONES[1]
+          and h.ins[made["instance"]]["zone"] == ZONES[1] and states == ["sent", "made"], (made, states))
+    h = StandIn()
+    h.no_room = {ZONES[1]}
+    h.on_no_room = lambda: (h.no_room.clear(), h.lose.__setitem__("RunInstances", 1000))
+    a, why, states, journal = make(h, kind=Capacity)
+    check("a second sending that launches and gets no answer through: no other zone asked, the refusal said, the launch left "
+          "unresolved in the journal ('sent'), so the clean-up finds its instance by the tag", why and len(h.ins) == 1
+          and len({p["ClientToken"] for p in h.params("RunInstances")}) == 1 and states == ["sent"], (why, states, h.ins))
     h = StandIn()
     h.no_room = {ZONES[1]}
     h.on_no_room = lambda: h.fail.__setitem__("DescribeInstances", (500, "InternalError", 1000))
     a, why, states, journal = make(h, kind=Capacity)
-    check("a capacity refusal whose look by the tag fails: no other zone asked, the refusal said, the launch left unresolved in "
-          "the journal ('sent'), never taken for nothing", why and h.actions().count("RunInstances") == 1 and states == ["sent"], (why, states))
+    check("...and so is one whose look by the tag fails, never taken for nothing", why and h.actions().count("RunInstances") == 2
+          and states == ["sent"], (why, states))
     h = StandIn()
     h.fail["RunInstances"] = (400, "VcpuLimitExceeded", 1)
     a, why, states, journal = make(h, kind=ProviderError)

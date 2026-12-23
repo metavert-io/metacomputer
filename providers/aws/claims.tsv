@@ -13,8 +13,9 @@ docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved 
 docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved range	adapter.py	for egress in (True, False):
 docs/aws.md	The launch carries the build's operation and its zone as its ClientToken	adapter.py	"ClientToken": f"{op}-{zone}" if zone else op,
 docs/aws.md	The launch carries the build's operation and its zone as its ClientToken	adapter.py	"ReplaceRoute", "RunInstances", "AllocateHosts")
-docs/aws.md	finds no instance, the full zone's subnet and network ACL are deleted and the next zone that offers the size is\s+tried	adapter.py	iid = api.launched(name, op)
-SECURITY.md	the next zone is tried only once the operation's tag shows no instance: never a second one	adapter.py	if iid is not None:
+docs/aws.md	the same launch is sent once more \(EC2\s+answers with the instance, had the first sending made one\)	adapter.py	iid = ask()          # the same request: the instance the first one made, one made now, or no again
+docs/aws.md	with no instance under the operation's\s+tag, the full zone's subnet and network ACL are deleted and the next zone that offers the size is tried	adapter.py	iid = api.launched(name, op)
+SECURITY.md	the next zone is tried only when that's refused too and the operation's tag shows no instance: never a\s+second one	adapter.py	if iid is not None:
 docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \(owner 099720109477\)	adapter.py	CANONICAL = "099720109477"
 docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \(owner 099720109477\)	adapter.py	{"Owner.1": CANONICAL,
 docs/aws.md	a 30 GB\s+encrypted gp3 disk deleted with it	adapter.py	"BlockDeviceMapping.1.Ebs.Encrypted": "true"

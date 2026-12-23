@@ -330,9 +330,10 @@ computers go into the one with the lowest id (an arbitrary choice, the same on e
    outside the guest: other computers in the VPC (its own included), your other networks, a tailnet's range.
 3. **Its own subnet**, a /28 of the VPC in an availability zone that offers its size, associated with its network ACL
    and the route table, each read back, before anything is launched in it.
-   When EC2 has no room for the size in that zone (`InsufficientInstanceCapacity`), and a look by the operation's tag
-   finds no instance, the full zone's subnet and network ACL are deleted and the next zone that offers the size is
-   tried, each with its own. With every zone full it says so, naming them, and nothing was launched.
+   When EC2 has no room for the size in that zone (`InsufficientInstanceCapacity`), the same launch is sent once more (EC2
+   answers with the instance, had the first sending made one). Refused again, and with no instance under the operation's
+   tag, the full zone's subnet and network ACL are deleted and the next zone that offers the size is tried, each with its
+   own. With every zone full it says so, naming them, and nothing was launched.
 4. **The instance**: Canonical's newest Ubuntu 24.04 image for the size's architecture (owner 099720109477), a 30 GB
    encrypted gp3 disk deleted with it, a public IPv4 address, **no key pair, no instance profile** (no AWS credentials
    in it), standard CPU credits on the t sizes (it slows down instead of billing extra), and the first-boot data every

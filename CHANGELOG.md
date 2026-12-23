@@ -285,8 +285,9 @@ All notable changes to metacomputer are recorded here. The format follows
   in, with the names of folders on this Mac.
 - **An AWS computer is tried in every zone that offers its size** (`providers/aws/adapter.py`; docs/aws.md). EC2 can have
   no room for a size in one availability zone while another has some, and `vm create --on aws` asked only the first one.
-  It now goes on to the next when EC2 says the zone is full and the operation's tag shows no instance (so never a second
-  one), each zone with a subnet and network ACL of its own; with every zone full it names them.
+  It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
+  instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
+  network ACL of its own; with every zone full it names them.
 
 ## [0.10.0] - 2026-12-23
 

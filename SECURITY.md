@@ -2737,8 +2737,9 @@ over SSH only. What's its own:
   XML parser itself (expat's handlers), whatever its encoding and wherever in the answer, so no entity is ever expanded.
 - **Idempotent launches.** The launch carries its build's operation and its zone as its ClientToken, so it's the one
   create sent again after a lost answer: EC2 answers with the instance the first sending made. When EC2 says a zone has
-  no room for the size, the next zone is tried only once the operation's tag shows no instance: never a second one. Every
-  other create is sent once
+  no room for the size, the same launch is sent there once more (so EC2 answers with the instance, had the first sending
+  made one), and the next zone is tried only when that's refused too and the operation's tag shows no instance: never a
+  second one. Every other create is sent once
   (throttling, which does nothing, is waited out), tagged in the call that makes it, and found by its operation's tags
   if its answer was lost. The security group is made first and journaled by its id; the subnet and network ACL are
   made after it and deleted with it, by the computer's and the operation's tags, each read first. A failed build,

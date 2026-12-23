@@ -51,6 +51,7 @@ it's safe to run again."""
 import base64
 import contextlib
 import datetime
+import functools
 import gzip
 import ipaddress
 import os
@@ -114,7 +115,9 @@ GONE = ("InvalidInstanceID.NotFound", "InvalidGroup.NotFound", "InvalidSubnetID.
 THROTTLED = ("RequestLimitExceeded", "Throttling", "ThrottlingException")
 GONE = GONE + ("InvalidHostID.NotFound", "InvalidHostId.NotFound")
 CAPACITY = ("InsufficientInstanceCapacity", "InsufficientCapacity", "InsufficientHostCapacity")
-LAUNCH_LOOKS, LAUNCH_GAP_S = 3, 4      # after a capacity refusal: looks for an instance it made after all, before another zone
+# After a zone has refused a launch for capacity twice (its ClientToken makes the second answer sure: launch_in_zones):
+# looks for an instance by the operation's tag all the same, before another zone is asked.
+LAUNCH_LOOKS, LAUNCH_GAP_S = 3, 4
 # Calls that can be sent again after an answer was lost: reads, and the ones whose second sending changes nothing more
 # (a state asked for again, a delete of what's gone). RunInstances is one too: its ClientToken makes EC2 answer a second
 # sending with the instance the first one made.
@@ -1367,13 +1370,15 @@ class AWS(VPS):
                 "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg}
 
     def launch_in_zones(self, name, size, zones, sub, sg, net, image, user_data, op, made):
-        """The instance, asked for in each of `zones` in turn (`sub`: the first one's subnet, made already): EC2 can have no room for a size in one zone while another
-        has some. Only its capacity refusal moves on, and only once the operation's tag shows no instance (EC2 sends that
-        refusal as a 500, which alone proves nothing): one EC2 did launch is used, never a second. A look that fails
-        stops there, the launch left unresolved in the journal ("sent"), as after a lost answer. Each zone's launch has a
-        subnet and network ACL of its own (the full zone's are deleted first) and its own ClientToken. Every other answer
-        ends it: a refusal is journaled and said, a lost answer left for the tags. Every zone full: Capacity, naming them,
-        with nothing launched. Returns (instance, zone, its subnet's parts)."""
+        """The instance, asked for in each of `zones` in turn (`sub`: the first one's subnet, made already): EC2 can have
+        no room for a size in one zone while another has some. Only its capacity refusal moves on, and EC2 sends that as a
+        500, which alone proves nothing. So the same request is sent once more: its ClientToken makes EC2 answer with the
+        instance if the first sending made one, however late its listings are. Refused again, and with no instance under
+        the operation's tag either, the zone is full: one EC2 did launch is used, never a second. A second sending or a
+        look that fails stops there, the launch left unresolved in the journal ("sent"), as after a lost answer. Each
+        zone's launch has a subnet and network ACL of its own (the full zone's are deleted first) and its own
+        ClientToken. Every other answer ends it: a refusal is journaled and said, a lost answer left for the tags. Every
+        zone full: Capacity, naming them, with nothing launched. Returns (instance, zone, its subnet's parts)."""
         api, full, last = self.api, [], None
         for zone in zones:
             if full:
@@ -1381,11 +1386,15 @@ class AWS(VPS):
                     api.delete_parts(name, op)
                     sub = api.make_subnet(name, op, net, zone)
             made("launch_state", "sent")     # from here an instance may exist: the journal says so before the call
+            ask = functools.partial(api.launch, name, size, sub["subnet"], sg, image, user_data, op, zone=zone)
             try:
-                return api.launch(name, size, sub["subnet"], sg, image, user_data, op, zone=zone), zone, sub
+                return ask(), zone, sub
             except Capacity as e:
                 try:
-                    iid = api.launched(name, op)
+                    try:
+                        iid = ask()          # the same request: the instance the first one made, one made now, or no again
+                    except Capacity:
+                        iid = api.launched(name, op)
                 except AdapterError:
                     raise e from None        # unsure what it made
                 if iid is not None:
