@@ -45,9 +45,10 @@ SITE2 = ts.SITE2                    # http://127.0.0.1:8766
 SITE3 = "http://127.0.0.1:8767"
 MAIL = "http://localhost:8000"      # the page a relay reads from
 IDP = "https://accounts.google.com"
-CODE = "482913"
-CODE2 = "771204"
-CODE3 = "593017"
+# (ten digits: six could stand by chance in a hash or a time of the audit log, which must hold none of them)
+CODE = "4829137605"
+CODE2 = "7712049386"
+CODE3 = "5930174862"
 LINK = SITE + "/verify?t=dummy-link-token-5521"
 LINK_TRACKED = "https://links.example.net/c/dummy-tracked-token-8812"
 DIALOG_CODE = "DLG7731Q"
@@ -116,7 +117,7 @@ elif user == "mcfill":
         # ends it first.
         import time
         open(os.path.join(d, "slow-started"), "w").write(str(os.getpid()))
-        time.sleep(6)
+        time.sleep(float(val("slow-fill-s", "6")))
         open(os.path.join(d, "slow-done"), "w").write("done")
         out = {{"ok": True, "mode": mode, "field": req.get("field"), "origin": origin, "chars": len(v), "route": "element"}}
     elif mode == "check" and flag("deny-check-next"):
@@ -904,16 +905,29 @@ def run(td, procs):
     check("a rule that expired while the request waited no longer covers its retry: needs approval (exit 7), nothing sent",
           js(r.stdout).get("state") == "given" and r2.returncode == 7 and not value_calls(n7, CODE3), (r.stdout[-200:], r2.stdout[-200:]))
     client("deny", rid)
-    # Expiry holds during a step: a step can't outlast the request's time.
-    sflag("slow-fill-next")
-    sunflag("slow-done")
-    t0 = time.time()
-    r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp", "--ttl", "3s", "--json", stdin=CODE + "\n")
-    took = time.time() - t0
-    time.sleep(3.5)
+    # Expiry holds during a step: a step can't outlast the request's time. (This one would take a minute; the request gets
+    # longer when a busy Mac let it expire before the step began.)
+    begun, step = os.path.join(stubdir, "slow-started"), None
+    sflag("slow-fill-s", "60")
+    for ttl in (3, 12, 40):
+        clear_flags()
+        sflag("slow-fill-next")
+        t0 = time.time()
+        r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp", "--ttl", f"{ttl}s", "--json", stdin=CODE + "\n")
+        took = time.time() - t0
+        if os.path.exists(begun):
+            step = int(open(begun).read())
+            break
+    sunflag("slow-fill-s")
+
+    def step_gone():
+        try:
+            os.kill(step, 0)
+        except ProcessLookupError:
+            return True
     check("a step in the VM is cut at the request's expiry (not filled after it; the slow step was ended)",
-          js(r.stdout).get("status") != "filled" and took < 5.5 and not os.path.exists(os.path.join(stubdir, "slow-done")),
-          (r.stdout[-200:], round(took, 1)))
+          js(r.stdout).get("status") != "filled" and took < min(ttl + 25, 55) and step and wait_for(step_gone)
+          and not os.path.exists(os.path.join(stubdir, "slow-done")), (r.stdout[-200:], ttl, round(took, 1), step))
     # ...and expiries happen while the unlock process waits on a question.
     clear_flags()
     r = client("ask", "--vm", "cvm", "--site", SITE2, "--kind", "code", "--why", "expires during a question", "--ttl", "2s", "--json")

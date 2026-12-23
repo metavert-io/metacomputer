@@ -2012,8 +2012,10 @@ def run(td, procs):
     rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--header", "Authorization: Bearer {value}",
                    "--api-path-prefix", "/v1/", "--replace"], [("Vault passphrase", current + "\n"), ("API key for api1", UPSTREAM_VALUE2 + "\n")])
     st, _, data = vm_request("GET", "/api1/v1/echo", {"Authorization": "Bearer " + tok5.get("token", "")})
+    # (which it says until the vault's own clean-up drops the token: then that there's no live one)
     check("a token made before set --replace stops working: it's bound to the secret's generation", st0 == 200 and rc == 0
-          and st == 401 and "changed since this token was made" in data, (st0, rc, st, data))
+          and st == 401 and ("changed since this token was made" in data or "no live token for api1" in data),
+          (st0, rc, st, data))
     tok6 = js(client("token", "api1", "--vm", "opsvm").stdout)
     st, _, _ = vm_request("GET", "/api1/v1/echo", {"Authorization": "Bearer " + tok6.get("token", "")})
     check("...a new token carries the new value", st == 200 and up.got[-1]["headers"].get("authorization") == "Bearer " + UPSTREAM_VALUE2,
