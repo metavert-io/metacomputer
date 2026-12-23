@@ -1661,7 +1661,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (61 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (64 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1676,7 +1676,8 @@ its client isn't reading, with a driver that outlives it, with its follower told
 to end too): each time the log is signed to its end, each call has exactly one
 result, and no process is left. The follower signs nothing it wasn't told of (a
 record changed, added or lost since), and a relay whose follower was killed or
-never started signs the end itself.
+never started signs the end itself when either side closes (ended by a signal, it
+leaves the log open, and `verify` says so).
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the

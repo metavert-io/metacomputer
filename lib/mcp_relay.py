@@ -22,7 +22,8 @@ before it forwards each acting call (under the dispatch lock, owners.acting(), h
 user has the computer (`metacomputer handoff`) it answers the call with the hub's refusal itself.
 
 It closes its log only when its client closes the connection first. Any other end (a signal, the VM's side closing) is
-at once, wherever its other thread is, and the log's follower (actionlog.py follow) finishes the log then.
+at once, wherever its other thread is, and the log's follower (actionlog.py follow) finishes the log then. With no
+follower (it couldn't be started, or was killed), it closes the log when the VM's side closes too; a signal leaves it open.
 """
 import json
 import os
@@ -132,6 +133,13 @@ def main(cmd):
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
 
+    def finish():
+        """A result for each call without one, and the log's end."""
+        with plock:
+            for key, tool in pending.items():
+                log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
+            log.close()
+
     client_done = threading.Event()
 
     def downstream():           # VM -> client
@@ -184,7 +192,7 @@ def main(cmd):
             return               # the client closed first: main() finishes
         # The driver's side ended (or misbehaved): nothing more can happen on this connection. Say why and exit, so the
         # client sees the end now rather than at its next write. The main thread may be in the middle of a record: the
-        # follower finishes the log.
+        # follower finishes the log, and only without one does this thread.
         try:
             proc.kill()
         except OSError:
@@ -195,7 +203,11 @@ def main(cmd):
                                        "params": {"reason": why, "limit_mb": MAX_MSG >> 20}}) + "\n").encode())
         except (BrokenPipeError, OSError, ValueError):
             pass
-        os._exit(0 if not why else 1)
+        try:
+            if not log.has_follower():
+                finish()
+        finally:
+            os._exit(0 if not why else 1)
 
     t = threading.Thread(target=downstream, daemon=True)
     t.start()
@@ -287,11 +299,7 @@ def main(cmd):
         pass
     rc = proc.wait()
     t.join(timeout=5)
-    with plock:
-        for key, tool in list(pending.items()):
-            log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
-        pending.clear()
-    log.close()
+    finish()
     return rc
 
 

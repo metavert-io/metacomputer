@@ -440,7 +440,8 @@ against 20.2 turns, no refusals; per-task records in
   ended at any moment, so it closes the log only when its client closes the
   connection; otherwise the log's follower does (`follow` in
   `lib/actionlog.py`), a process of its own that waits on a pipe the relay
-  announces each record on, and sends the `actions` events.
+  announces each record on, and sends the `actions` events. Only with no
+  follower does the relay close it when the VM's side closes too.
 - **Events** (docs/events.md): `in_use`, `chrome_input_refused`, `refused`
   (bounded) and the controller events, with the client's own folder.
 

@@ -1649,10 +1649,11 @@ CLAIMS = [
     # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
     ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
      r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
-     lambda m: "stdin=r,\n                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
+     lambda m: "stdin=r,\n                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
      in raw("lib/actionlog.py")
      and "            self._announce(rec)\n        self.f.write(json.dumps(rec" in raw("lib/actionlog.py")
-     and "for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n        signal.signal(s, signal.SIG_IGN)" in raw("lib/actionlog.py")),
+     and "was = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))\n    try:\n        p = subproc"
+     in raw("lib/actionlog.py")),
     ("SECURITY.md", r"a result for each call that had none\s+\(\"([^\"]+)\"\), the end\s+\(`(\w+)`\) and the final signature, and "
      r"`actions verify` says so\.",
      lambda m: actionlog.DROPPED == m[1] and '"rpc_error": DROPPED})' in raw("lib/actionlog.py")
@@ -1665,6 +1666,12 @@ CLAIMS = [
      and 'if (last["seq"], last["hash"]) not in heads or last["hash"] != record_hash(last):\n        return False'
      in raw("lib/actionlog.py")
      and '{"unwritten": True} if torn or heads[-1][1] != last["hash"] else {}' in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"With no follower \(it couldn't be started, or was\s+killed\), the relay finishes the log itself when its client or "
+     r"the VM's side\s+closes the connection; if it's killed or told to end then, or the Mac loses\s+power, the log is left without "
+     r"one too\.",
+     lambda m: "return self.follower is not None and self.follower.poll() is None" in raw("lib/actionlog.py")
+     and "            if not log.has_follower():\n                finish()\n        finally:\n            os._exit(" in raw("lib/mcp_relay.py")
+     and "    t.join(timeout=5)\n    finish()\n    return rc\n" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with

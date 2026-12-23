@@ -322,7 +322,7 @@ class ActionLog:
         path = os.path.join(cfg["dir"], name)
         self._begin(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), path, name, cfg["key"])
         if followed:
-            self.tell = _start_follower(self.path, self.key)
+            self.follower, self.tell = _start_follower(self.path, self.key)
         self.started = {}
         self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
         self.call_args = collections.OrderedDict()     # call id -> (its arguments, its number), until its result
@@ -342,7 +342,7 @@ class ActionLog:
         self.head, self.seq, self.unsigned, self.last_sign = head, seq, 0, time.time()
         self.closed, self.sign_error = False, None
         self.listener = listener    # called with (record, path) after each write
-        self.tell = None            # the pipe to the follower
+        self.follower = self.tell = None        # the process that finishes the log after this one, the pipe to it
 
     # --- writing ------------------------------------------------------------
     def _announce(self, rec):
@@ -354,6 +354,11 @@ class ActionLog:
             pass                    # it's far behind; the next record's hash covers this one
         except OSError:
             self._hang_up()         # it's gone: only this process finishes the log now
+
+    def has_follower(self):
+        """Whether another process will finish the log once this one is gone: False when it couldn't be started, was
+        killed, or this log has none."""
+        return self.follower is not None and self.follower.poll() is None
 
     def _hang_up(self):
         fd, self.tell = self.tell, None
@@ -498,18 +503,22 @@ FOLLOWER_FLUSH_S = 10       # its events' time to be recorded, once the log is f
 
 def _start_follower(path, key):
     """The process that finishes the log at path once this one is gone (follow), in a session of its own: what ends this
-    process's group never reaches it. Returns this end of the pipe its records are announced on, which closes with this
-    process however it ends (no other gets it), or None when it couldn't be started."""
+    process's group never reaches it. It starts with the signals that ask a process to end blocked, and so it runs what
+    it runs: a Mac that shuts down sends them to its writer too, and it ends right after that. Returns it and this end of
+    the pipe its records are announced on, which closes with this process however it ends (no other gets it), or (None,
+    None) when it couldn't be started."""
     r, w = os.pipe()
+    was = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
     try:
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_follow", path, key], stdin=r,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "_follow", path, key], stdin=r,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         os.set_blocking(w, False)
-        return w
+        return p, w
     except OSError:
         os.close(w)
-        return None
+        return None, None
     finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, was)
         os.close(r)
 
 
@@ -537,10 +546,7 @@ def _record_events():
 def follow(path, key, source=0):
     """The follower's life. source brings each record's number and hash, right before its writer writes it, and ends when
     the writer is gone. Meanwhile, with a sink for them, it sends an event for each record it finds in the file. Then it
-    finishes the log, unless its writer did. A signal that asks it to end does nothing: a Mac that shuts down sends one
-    to its writer too, and it ends right after that."""
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(s, signal.SIG_IGN)            # (ssh-keygen, run from here, ignores them too)
+    finishes the log, unless its writer did."""
     tell, events = _record_events()
     heads, said, part, got = collections.deque(maxlen=2), b"", b"", -1
     with open(os.open(path, os.O_RDWR | os.O_APPEND), "r+b") as f:     # (its writer's, whatever is at its path later)

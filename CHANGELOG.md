@@ -60,7 +60,8 @@ All notable changes to metacomputer are recorded here. The format follows
   for each logged connection, the follower, now finishes the log once the relay is gone: a result for each call that had
   none, the end and the final signature. `actions verify` says when it did. It signs only what the relay told it, right
   before writing each record, so a log changed in between stays unsigned. The relay itself ends at once when it's told to
-  or when the VM's side closes; the hub closes a connection's input only between two writes to it, and ends the
+  or when the VM's side closes (with no follower, one that couldn't be started or was killed, it still signs the end
+  itself when either side closes); the hub closes a connection's input only between two writes to it, and ends the
   connection when one is stuck; the opt-in `actions` events come from the follower, one for each record, a killed
   connection's too. Only with `ACTION_LOG=on` (off by default).
 - **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With

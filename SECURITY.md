@@ -101,8 +101,10 @@ How it resists tampering:
   only a file that ends with the last record it heard of, or with the one before
   it (then the end says `unwritten`: the last one never reached the file). A file
   that was changed or added to in between, or that lost more than that, is left
-  without a final signature. So is one whose relay and follower were both killed,
-  or one the Mac lost power on.
+  without a final signature. With no follower (it couldn't be started, or was
+  killed), the relay finishes the log itself when its client or the VM's side
+  closes the connection; if it's killed or told to end then, or the Mac loses
+  power, the log is left without one too.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep

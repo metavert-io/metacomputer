@@ -281,28 +281,39 @@ def endings():
                   + (", and it went at once" if most else ""),
                   got["signed"] and got["cut_off"] == cut_off and not got["not one result"] and got["follower gone"]
                   and got["calls"] and (not most or took < most), (took, got))
-    # Without its follower (killed, or never started) a relay closes its log itself; cut off then, the log stays open.
-    for cut in (False, True):
+    # Without its follower (killed; never started: follower_checks) a relay goes on, and finishes its log itself when
+    # either side closes. Ended by a signal then, it leaves the log open.
+    def alone(way):
+        how, signs, more = way[1:]
         with Relay() as r:
-            r.call()
+            pid = int(r.call())
+            r.call("never", answer=False)
             for f in followers(r.td):
                 os.kill(f, signal.SIGKILL)
-            answers = [r.call() for _ in range(3)]
-            if cut:
-                r.send(signal.SIGKILL)
-            else:
-                r.p.stdin.close()
+            until(lambda: not followers(r.td))
+            for _ in range(more):
+                r.call()
+            how(r, pid)
             got = r.ended()
-            check("its follower killed: " + ("a relay cut off then leaves its log without a final signature" if cut else
-                  "a relay goes on, and signs its log's end itself"), len(answers) == 3 and got["signed"] is not cut
-                  and not got["cut_off"] and got["calls"] == 4, got)
+            return (got["signed"] is signs and not got["cut_off"] and got["calls"] == 2 + more
+                    and got["not one result"] == ([] if signs else [2])), got
+    ways = [("its client closes it", lambda r, _pid: r.p.stdin.close(), True, 3),
+            ("the VM's side closes", lambda _r, pid: os.kill(pid, signal.SIGKILL), True, 3),
+            ("the VM's side closes with nothing recorded since", lambda _r, pid: os.kill(pid, signal.SIGKILL), True, 0),
+            # (to it alone: a driver that goes first is the VM's side closing)
+            ("SIGTERM", lambda r, _pid: r.send(signal.SIGTERM, group=False), False, 3),
+            ("SIGKILL", lambda r, _pid: r.send(signal.SIGKILL, group=False), False, 3)]
+    with concurrent.futures.ThreadPoolExecutor(5) as ex:
+        for way, (ok, got) in zip(ways, ex.map(alone, ways)):
+            check(f"its follower killed, then {way[0]}: " + (
+                "it signs its log to its end itself" if way[2] else "its log is left without a final signature"), ok, got)
 
 
 def unfinished(cfg, pid, last=None, records=3):
     """A log whose writer went without closing it: its path, and what it announced."""
     r, w = os.pipe()
     os.set_blocking(w, False)
-    real, actionlog._start_follower = actionlog._start_follower, lambda *_: w
+    real, actionlog._start_follower = actionlog._start_follower, lambda *_: (None, w)
     try:
         log = actionlog.ActionLog({"bridge_pid": pid, "cwd": "/x"}, cfg, followed=True)
     finally:
@@ -402,11 +413,11 @@ def follower_checks(td):
           (heard, wrote, took, p))
     # Its writer's end of the pipe: nobody else's, never waited for, and each record goes there before the file.
     path, _said = unfinished(cfg, 450)
-    w = actionlog._start_follower(path, key)
+    p, w = actionlog._start_follower(path, key)
     alone, started = (os.get_inheritable(w), os.get_blocking(w)), until(lambda: followers(path))
     os.close(w)
     check("the pipe to a follower is its writer's alone, and never makes it wait", alone == (False, False) and started
-          and until(lambda: not followers(path)), (alone, started))
+          and p.wait(60) == 1 and not followers(path), (alone, started))
 
     seen = []
 
@@ -464,7 +475,7 @@ def follower_checks(td):
         actionlog.subprocess.Popen = real
     log.call("c", "click", {})
     log.close()
-    alone = log.tell is None and verify(log.path, base, key + ".pub")
+    alone = log.tell is None and not log.has_follower() and verify(log.path, base, key + ".pub")
     log = actionlog.ActionLog({"bridge_pid": 501, "cwd": "/x"}, cfg)
     check("a follower that couldn't be started: its writer signs the end itself; a log of one run has no follower",
           alone and alone["final"] and log.tell is None and not followers(log.path), alone)
