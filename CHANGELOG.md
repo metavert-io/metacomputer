@@ -246,6 +246,10 @@ All notable changes to metacomputer are recorded here. The format follows
   icons anyway, and the check let the guest stall the hub (a process and a thread per pid, unbounded output) and could
   leave the shield stuck on (a failed answer kept until a reconnect). `desktop_apps` entries are objects now: app,
   titles, kind.
+- **An AWS computer is tried in every zone that offers its size** (`providers/aws/adapter.py`; docs/aws.md). EC2 can have
+  no room for a size in one availability zone while another has some, and `vm create --on aws` asked only the first one.
+  It now goes on to the next when EC2 says the zone is full and the operation's tag shows no instance (so never a second
+  one), each zone with a subnet and network ACL of its own; with every zone full it names them.
 
 ## [0.10.0] - 2026-12-23
 

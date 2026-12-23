@@ -21,7 +21,8 @@ its own (out through the gateway). Each computer gets, in this order, all under 
     tailnet's range. AWS's own services there (its DNS resolver, time service and DHCP, the metadata service) aren't
     filtered by network ACLs: the guest's own firewall limits the first three to their system accounts, and the
     metadata service is turned off;
-  - its own subnet (a /28 of the VPC), in an availability zone that offers its size, associated with its network ACL
+  - its own subnet (a /28 of the VPC), in an availability zone that offers its size (and has room for it: each is
+    tried in turn, launch_in_zones), associated with its network ACL
     and the route table before anything is launched in it;
   - the instance: Canonical's newest Ubuntu 24.04 image for the size's architecture (owner 099720109477), a 30 GB
     encrypted gp3 disk deleted with it, a public IPv4 address, no key pair, no instance profile (no AWS credentials in
@@ -30,8 +31,8 @@ its own (out through the gateway). Each computer gets, in this order, all under 
     there. As soon as the first boot has reported in over SSH, lib/remote.py after-first-boot turns it off from outside
     (HttpEndpoint=disabled) and reads that back; `start` turns it off again should it be on (a stopped instance is sent
     the change before it starts: EC2 applies it then), and reads it back disabled and applied once it runs.
-RunInstances carries the build's operation as its ClientToken, so a launch whose answer was lost is sent again safely
-(EC2 answers with the instance it made the first time); the other creates are sent once and found by their tags (an
+RunInstances carries the build's operation and its zone as its ClientToken, so a launch whose answer was lost is sent
+again safely (EC2 answers with the instance it made the first time); the other creates are sent once and found by their tags (an
 internet gateway of metacomputer's attached to nothing is attached before another is made). A computer can't be called
 `network` here (computer_name): that's the shared network's tag value.
 
@@ -113,6 +114,7 @@ GONE = ("InvalidInstanceID.NotFound", "InvalidGroup.NotFound", "InvalidSubnetID.
 THROTTLED = ("RequestLimitExceeded", "Throttling", "ThrottlingException")
 GONE = GONE + ("InvalidHostID.NotFound", "InvalidHostId.NotFound")
 CAPACITY = ("InsufficientInstanceCapacity", "InsufficientCapacity", "InsufficientHostCapacity")
+LAUNCH_LOOKS, LAUNCH_GAP_S = 3, 4      # after a capacity refusal: looks for an instance it made after all, before another zone
 # Calls that can be sent again after an answer was lost: reads, and the ones whose second sending changes nothing more
 # (a state asked for again, a delete of what's gone). RunInstances is one too: its ClientToken makes EC2 answer a second
 # sending with the instance the first one made.
@@ -957,12 +959,14 @@ class AWSAPI(API):
                 if host_denied(e) else "") + str(e)[:300]}
 
     # --- the instance ---------------------------------------------------------------------------------------------
-    def launch(self, name, size, subnet, sg, image, user_data, op, host=None, disk_gb=DISK_GB):
-        """RunInstances, with the operation as its ClientToken (call() sends it again after a lost answer, and EC2
-        answers with the instance the first sending made). `host`: a dedicated host's id, which the instance is placed
-        on (Tenancy=host: an EC2 Mac's). Returns the instance's id."""
+    def launch(self, name, size, subnet, sg, image, user_data, op, host=None, disk_gb=DISK_GB, zone=None):
+        """RunInstances, with the operation (and `zone`, when it's one of several tried) as its ClientToken (call() sends
+        it again after a lost answer, and EC2 answers with the instance the first sending made; a launch in another zone
+        is a request of its own, never taken as a repeat with other parameters). `host`: a dedicated host's id, which the
+        instance is placed on (Tenancy=host: an EC2 Mac's). Returns the instance's id."""
         tagged = {TAG: name, OP_TAG: op, "Name": f"metacomputer-{name}"}
-        p = {"ImageId": image["id"], "InstanceType": size, "MinCount": "1", "MaxCount": "1", "ClientToken": op,
+        p = {"ImageId": image["id"], "InstanceType": size, "MinCount": "1", "MaxCount": "1",
+             "ClientToken": f"{op}-{zone}" if zone else op,
              "UserData": base64.b64encode(user_data_bytes(user_data)).decode(),
              "NetworkInterface.1.DeviceIndex": "0", "NetworkInterface.1.SubnetId": subnet,
              "NetworkInterface.1.SecurityGroupId.1": sg, "NetworkInterface.1.AssociatePublicIpAddress": "true",
@@ -990,6 +994,17 @@ class AWSAPI(API):
         if len(ins) != 1 or not ins[0].get("instanceId"):
             raise LaunchUnknown("Amazon EC2's answer to the launch named no one instance")
         return ins[0]["instanceId"]
+
+    def launched(self, name, op):
+        """The instance operation `op` launched for `name`, found by its tags, looked for LAUNCH_LOOKS times LAUNCH_GAP_S
+        apart (EC2's listings can lag a launch); its id, or None."""
+        for i in range(LAUNCH_LOOKS):
+            if i:
+                self._sleep(LAUNCH_GAP_S)
+            got = self.instances(name, op)
+            if got:
+                return got[0]["id"]
+        return None
 
     def action(self, iid, what):
         if what == "START":
@@ -1303,8 +1318,8 @@ class AWS(VPS):
     def create(self, name, region=None, size=None, persist="auto", user_data=None, egress="internet", op=None,
                made=None, public_key=None):
         """Make the instance for `name`: the network (once), then the computer's own security group, network ACL and
-        subnet (under the lock, the group journaled to `made` as it's made), then the instance, with the operation as
-        its ClientToken. Returns {instance, ad (its zone), shape, size, image, arch, nsg, subnet, nacl, vpc, region}."""
+        subnet (under the lock, the group journaled to `made` as it's made), then the instance, in the first zone with
+        room for it (launch_in_zones), with the operation and that zone as its ClientToken. Returns {instance, ad (its zone), shape, size, image, arch, nsg, subnet, nacl, vpc, region}."""
         computer_name(name)
         from cloud import capabilities
         try:
@@ -1340,16 +1355,7 @@ class AWS(VPS):
                 made("made_network", net["vpc"])
             sg = api.make_nsg(name, egress, op=op, on_made=lambda gid: made("made_nsg", gid), vpc=net["vpc"])
             sub = api.make_subnet(name, op, net, zones[0])
-        made("launch_state", "sent")         # from here an instance may exist: the journal says so before the call
-        try:
-            iid = api.launch(name, sz, sub["subnet"], sg, img, user_data, op)
-        except Capacity:
-            made("launch_state", "refused")
-            raise
-        except ProviderError as e:
-            if e.definitive:
-                made("launch_state", "refused")
-            raise
+        iid, zone, sub = self.launch_in_zones(name, sz, zones, sub, sg, net, img, user_data, op, made)
         try:
             made("made_instance", iid)       # journaled before anything else is asked of it
             made("launch_state", "made")
@@ -1357,8 +1363,42 @@ class AWS(VPS):
             with contextlib.suppress(Exception):
                 api.terminate(iid)           # one that can't be recorded is terminated at once
             raise
-        return {"instance": iid, "ad": zones[0], "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
+        return {"instance": iid, "ad": zone, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg}
+
+    def launch_in_zones(self, name, size, zones, sub, sg, net, image, user_data, op, made):
+        """The instance, asked for in each of `zones` in turn (`sub`: the first one's subnet, made already): EC2 can have no room for a size in one zone while another
+        has some. Only its capacity refusal moves on, and only once the operation's tag shows no instance (EC2 sends that
+        refusal as a 500, which alone proves nothing): one EC2 did launch is used, never a second. A look that fails
+        stops there, the launch left unresolved in the journal ("sent"), as after a lost answer. Each zone's launch has a
+        subnet and network ACL of its own (the full zone's are deleted first) and its own ClientToken. Every other answer
+        ends it: a refusal is journaled and said, a lost answer left for the tags. Every zone full: Capacity, naming them,
+        with nothing launched. Returns (instance, zone, its subnet's parts)."""
+        api, full, last = self.api, [], None
+        for zone in zones:
+            if full:
+                with self._network_lock():
+                    api.delete_parts(name, op)
+                    sub = api.make_subnet(name, op, net, zone)
+            made("launch_state", "sent")     # from here an instance may exist: the journal says so before the call
+            try:
+                return api.launch(name, size, sub["subnet"], sg, image, user_data, op, zone=zone), zone, sub
+            except Capacity as e:
+                try:
+                    iid = api.launched(name, op)
+                except AdapterError:
+                    raise e from None        # unsure what it made
+                if iid is not None:
+                    return iid, zone, sub
+                made("launch_state", "refused")
+                full.append(zone)
+                last = e
+            except ProviderError as e:
+                if e.definitive:
+                    made("launch_state", "refused")
+                raise
+        raise Capacity(api.label, last.status, last.code, f"no {size} free in {api.region} ({', '.join(full)}) now: try again "
+                       "later, or another size or region (--region). Nothing was launched")
 
     def after_first_boot(self, name):
         """The step once its first boot has reported in (lib/remote.py after-first-boot, run by the build as soon as its

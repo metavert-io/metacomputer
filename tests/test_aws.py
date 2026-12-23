@@ -13,7 +13,8 @@ offers). No VM, no network, no AWS account.
   macos` refused in a copy of the checkout with nothing written; `cloud status` with no provider lists them.
 - The adapter on the stand-in: the region's network once; each computer's security group first (SSH in only; out
   everything or nothing), its network ACL (every private range denied both ways, before the one allow), its subnet
-  associated with both before the launch; RunInstances with the operation as its ClientToken, IMDSv2 required with a
+  associated with both before the launch; RunInstances with the operation and the zone as its ClientToken, in the next
+  zone that offers the size when one has no room (never a second instance), IMDSv2 required with a
   hop limit of 1, no key pair, no instance profile, an encrypted disk; a lost answer sent again with the same token (one
   instance), a mismatch refused, throttling waited out, a failed create never sent twice; the metadata service turned
   off after the first boot, read back, and again at start if it came back; egress set and read back; delete and
@@ -140,6 +141,9 @@ class StandIn:
         self.host_quota = 1
         self.host_capacity = True
         self.full_zones = set()         # zones with no Mac host free now (InsufficientHostCapacity)
+        self.no_room = set()            # zones with no room for an instance now (InsufficientInstanceCapacity)
+        self.launched_then_no_room = 0  # this many launches make the instance and still answer that
+        self.on_no_room = None          # called when a launch is refused for capacity (a test's hook)
         self.made_then_full = 0         # this many allocations make the host and still answer InsufficientHostCapacity
         self.hosts_lag = 0              # a listing by tag (no HostId) misses new hosts this many more times
         self.on_full = None             # called when an allocation is refused for capacity (a test's hook)
@@ -595,6 +599,10 @@ class StandIn:
             assert p["ImageId"].startswith("ami-mac") and p["InstanceType"] == host["type"], p
         elif p["InstanceType"].startswith("mac"):
             raise Err("InvalidParameterCombination", "a Mac instance goes on a dedicated host")
+        elif sub["availabilityZone"] in self.no_room:
+            if self.on_no_room:
+                self.on_no_room()
+            raise Err("InsufficientInstanceCapacity", "We currently do not have sufficient capacity", 500)
         iid = self.nid("i")
         tags = self.specs(p, "instance")
         self.ins[iid] = {"id": iid, "state": "pending", "type": p["InstanceType"], "zone": sub["availabilityZone"],
@@ -610,6 +618,9 @@ class StandIn:
         vid = self.nid("vol")
         self.vols[vid] = {"id": vid, "status": "in-use", "tags": self.specs(p, "volume"), "of": iid}
         self.tokens[tok] = (iid, same)
+        if self.launched_then_no_room and not host:
+            self.launched_then_no_room -= 1
+            raise Err("InsufficientInstanceCapacity", "We currently do not have sufficient capacity", 500)
         return {"instancesSet": [{"instanceId": iid}]}
 
     @staticmethod
@@ -1060,7 +1071,7 @@ def network_and_launch():
           and journal[1][1] == made["nsg"] and journal[3][1] == made["instance"]
           and [r for w, r in journal if w == "launch_state"] == ["sent", "made"], journal)
     p = h.params("RunInstances")[0]
-    check("RunInstances: the operation as its ClientToken", p["ClientToken"] == OP1)
+    check("RunInstances: the operation and the zone as its ClientToken", p["ClientToken"] == f"{OP1}-us-east-2b")
     check("...IMDSv2 tokens required, a hop limit of 1, on for the first boot, no tags or IPv6 endpoint in it",
           p["MetadataOptions.HttpTokens"] == "required" and p["MetadataOptions.HttpPutResponseHopLimit"] == "1"
           and p["MetadataOptions.HttpEndpoint"] == "enabled" and p["MetadataOptions.InstanceMetadataTags"] == "disabled"
@@ -1132,7 +1143,7 @@ def token_retries():
     made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
     runs = h.params("RunInstances")
     check("a launch whose answer was lost is sent again with the same ClientToken: one instance, the one EC2 made",
-          len(runs) == 2 and runs[0] == runs[1] and runs[0]["ClientToken"] == OP1 and len(h.ins) == 1
+          len(runs) == 2 and runs[0] == runs[1] and runs[0]["ClientToken"] == f"{OP1}-us-east-2b" and len(h.ins) == 1
           and made["instance"] in h.ins, (len(runs), list(h.ins)))
     h = StandIn()
     a = adapter_on(h)
@@ -1164,19 +1175,67 @@ def token_retries():
     check("a create that failed with EC2's own error is never sent twice (it may have been made: found by its tags)",
           why and h.actions().count("CreateSecurityGroup") == 1, (why, h.actions()))
     h = StandIn()
-    h.fail["RunInstances"] = (500, "InsufficientInstanceCapacity", 1)
-    journal = []
-    why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1,
-                 made=lambda w, r: journal.append((w, r)), kind=Capacity)
-    check("no room for the size now: Capacity, said with what to try, journaled as refused, not retried",
-          why and "try again later" in why and journal[-1] == ("launch_state", "refused")
-          and h.actions().count("RunInstances") == 1, (why, journal[-1:]))
-    h = StandIn()
     h.lag = True
     a = adapter_on(h)
     made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
     check("an instance EC2's reads don't know yet (eventual consistency) isn't taken for gone",
           a.api.wait_state(made["instance"], "RUNNING") == "RUNNING")
+
+
+def zones_with_no_room():
+    print("\nno room for the size in one zone, so the next zone that offers it (InsufficientInstanceCapacity)")
+
+    def make(h, size="t4g.medium", kind=None):
+        journal = []
+        a = adapter_on(h)
+        args = dict(user_data="#cloud-config\n", op=OP1, made=lambda w, r: journal.append((w, r)))
+        out = raises(a.create, "box", REGION, size, kind=kind, **args) if kind else a.create("box", REGION, size, **args)
+        return a, out, [r for w, r in journal if w == "launch_state"], journal
+
+    def zones_asked(h, subnets):
+        return [subnets[p["NetworkInterface.1.SubnetId"]] for p in h.params("RunInstances")]
+    h = StandIn()
+    h.no_room = {ZONES[1]}
+    seen, real = {}, h.a_CreateSubnet
+
+    def noting(p):                         # each subnet's zone, kept after it's deleted
+        d = real(p)
+        seen[d["subnet"]["subnetId"]] = p["AvailabilityZone"]
+        return d
+    h.a_CreateSubnet = noting
+    a, made, states, journal = make(h)
+    runs = h.params("RunInstances")
+    check("the first zone full: asked there, then in the next, each launch with a ClientToken of its own; one instance, in the "
+          "second zone", zones_asked(h, seen) == [ZONES[1], ZONES[2]] and len({p["ClientToken"] for p in runs}) == 2
+          and len(h.ins) == 1 and h.ins[made["instance"]]["zone"] == ZONES[2] and made["ad"] == ZONES[2], (made, seen))
+    own = [k for k, x in h.acls.items() if x["tags"].get("metacomputer") == "box"]
+    check("...the full zone's subnet and network ACL are gone: what's left is the instance's own, associated with each other",
+          list(h.subnets) == [made["subnet"]] and own == [made["nacl"]] and list(h.acls[made["nacl"]]["assoc"].values()) == [made["subnet"]]
+          and len([g for g in h.sgs.values() if g["tags"].get("metacomputer") == "box"]) == 1, (list(h.subnets), own, made))
+    check("...journaled each time: sent, refused, sent, made", states == ["sent", "refused", "sent", "made"], journal)
+    h = StandIn()
+    h.no_room = set(ZONES)
+    a, why, states, journal = make(h, "t3.medium", Capacity)
+    check("every zone that offers it full: refused, naming them and what to try, each asked once, nothing launched, journaled as "
+          "refused", why and all(z in why for z in ZONES) and "try again later" in why and "Nothing was launched" in why
+          and h.actions().count("RunInstances") == 3 and not h.ins and states == ["sent", "refused"] * 3, (why, states))
+    h = StandIn()
+    h.launched_then_no_room, h.lag = 1, True
+    a, made, states, journal = make(h)
+    check("a capacity refusal where the operation's tag shows an instance (listed late): that one is used, no other zone asked, "
+          "one instance", len(h.ins) == 1 and made["instance"] in h.ins and h.actions().count("RunInstances") == 1
+          and made["ad"] == ZONES[1] and states == ["sent", "made"], (made, states, h.actions()[-6:]))
+    h = StandIn()
+    h.no_room = {ZONES[1]}
+    h.on_no_room = lambda: h.fail.__setitem__("DescribeInstances", (500, "InternalError", 1000))
+    a, why, states, journal = make(h, kind=Capacity)
+    check("a capacity refusal whose look by the tag fails: no other zone asked, the refusal said, the launch left unresolved in "
+          "the journal ('sent'), never taken for nothing", why and h.actions().count("RunInstances") == 1 and states == ["sent"], (why, states))
+    h = StandIn()
+    h.fail["RunInstances"] = (400, "VcpuLimitExceeded", 1)
+    a, why, states, journal = make(h, kind=ProviderError)
+    check("any other refusal (the account's quota) isn't asked again in another zone", why and "VcpuLimitExceeded" in why
+          and h.actions().count("RunInstances") == 1 and states == ["sent", "refused"], (why, states))
 
 
 def metadata_and_egress(td):
@@ -3166,6 +3225,7 @@ def main():
         os_layer(td)
         network_and_launch()
         token_retries()
+        zones_with_no_room()
         metadata_and_egress(td)
         network_repairs()
         egress_strict()
