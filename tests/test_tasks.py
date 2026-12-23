@@ -22,6 +22,8 @@
 - `task show` and `task list`: this project's tasks for an agent (its folder or one inside it; a task started from
   the home folder only there), every task at the person's terminal; check details framed as the guest's words.
 - results/ and every task folder 0700, their files 0600; an existing results/ tightened.
+- `get`, `shot` and `task finish` refused while a window shows a key a site made (SECURITY.md "Keys a site makes
+  (capture)"): each leaves its record in the signed action log and names the computer in what it says to run.
 
 A copy of the checkout with its own HOME and the fake runner (tests/test_multi_vm.py's Box), a stand-in `ssh` first on
 PATH that runs the guest's commands in a folder of the test's own (its home), and small programs named `codex`
@@ -29,6 +31,8 @@ PATH that runs the guest's commands in a folder of the test's own (its home), an
 
     python3 tests/test_tasks.py
 """
+import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -48,6 +52,7 @@ import runports  # noqa: E402
 import userterm  # noqa: E402
 from test_multi_vm import Box, PY, vm, write  # noqa: E402
 import check as checkmod  # noqa: E402
+import secretmask  # noqa: E402
 
 FAILS, PASSES = [], [0]
 TD = tempfile.mkdtemp(prefix="mctasks-", dir="/tmp")       # short: the copies' sockets live under it
@@ -1574,8 +1579,46 @@ def r3_checks():
               isinstance(got, dict) and got.get("changed") == want and got.get("intact") is False, got)
 
 
+def gate_checks():
+    print("\n# refused while a window shows a key a site made: each leaves its record, and names this computer")
+    b = TaskBox("gate")
+    for path, name in (("config/local.env", "tvm"), ("config/vms/other.env", "other")):
+        b.settings(path, f"VM_NAME={name}\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\nACTION_LOG=on\n")
+    b.set_vms([vm(n, "running") for n in ("tvm", "other")] + [vm(n + "-baseline") for n in ("tvm", "other")])
+    _rc, out, err = b.cli("--vm", "other", "task", "start", "notes")
+    name = name_of(out)
+    _rc, s, _err = b.resolve("other")
+    rd = s["RUN_DIR"]
+    write(os.path.join(rd, secretmask.SHIELDS_FILE), json.dumps({"event": "start", "id": "s1", "t": time.time(),
+                                                                 "kind": "read"}) + "\n")
+
+    def refused():
+        recs = [json.loads(x) for p in glob.glob(os.path.join(s["LOG_DIR"], "actions", "**", "*.jsonl"), recursive=True)
+                for x in open(p)]
+        return [r for r in recs if r["type"] == "capture_refused"]
+    said = [b.cli("--vm", "other", *c) for c in (["get", "out"], ["shot"], ["task", "finish", name])]
+    recs = sorted(refused(), key=lambda r: r["what"])
+    check("`get`, `shot` and `task finish` each leave a refusal in the signed action log, with why and for which computer",
+          all(rc and "refused" in e for rc, _o, e in said) and [r["what"].split(" (")[0] for r in recs] == [
+              "metacomputer get", "metacomputer shot", "metacomputer task finish"]
+          and all(r["vm"] == "other" and r["ok"] is False and r["reason"].startswith("shown: What holds it") for r in recs),
+          (said, recs))
+    # A hub started before an update: its lock held, other code in its record, no answer.
+    os.makedirs(os.path.join(rd, "hub"), mode=0o700)
+    with open(os.path.join(rd, "hub", "hub.pid"), "w") as f:
+        f.write(json.dumps({"pid": os.getpid(), "code": "0" * 64}))
+        f.flush()
+        fcntl.flock(f, fcntl.LOCK_EX)
+        rc, _o, e = b.cli("--vm", "other", "get", "out")
+    recs = [r for r in refused() if r["reason"].startswith("can't be told: ")]
+    check("a hub on older code that doesn't answer: refused, the commands to restart it name this computer, and it's recorded",
+          rc and "can't be told" in e and "`metacomputer --vm other hub stop`" in e and "`metacomputer hub stop`" not in e
+          and [(r["what"], r["vm"]) for r in recs] == [("metacomputer get", "other")], (rc, e, recs))
+    b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks]
 
 
 def main(argv):

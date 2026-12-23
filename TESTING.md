@@ -1503,7 +1503,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (179 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (181 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -3836,7 +3836,8 @@ in the test, so no file holds one whole.
   captures against a plain model of it, each display's log of what was shown (`tests/release_model.py`, which says
   how to run more of them); one release and `--all` (`get` goes ahead after; the released
   values read again in their window hold nothing; in another window, or a new hub, they hold; past 256 a release is
-  refused); `hub.log` and the signed action log record a release, the windows it took off display and a refusal outside
+  refused, as is one of a value too long, or of one length too many, to find again; one with a control character stays
+  masked); `hub.log` and the signed action log record a release, the windows it took off display and a refusal outside
   the hub (not the task watcher's repeated check);
   a hub on older code: the refusal and `sh`'s withheld output say to run `hub stop`, then `hub start`; `update` leaves
   a hub that holds or shows a key alone.

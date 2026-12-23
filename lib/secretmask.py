@@ -619,7 +619,7 @@ def _unescape(value):
         return None
 
 
-def forms(value):
+def forms(value, known=False):
     """The forms a value can stand in a message, the value as seen first. Its bases: the value; with its CRLF and CR
     line breaks as LF (when it has a return), and with its LF line breaks as CRLF (when it has no return); its JSON
     escapes read back (when it has a backslash: it may have been
@@ -627,17 +627,18 @@ def forms(value):
     text). Each base as it is, JSON-escaped (\\n, \\", \\\\: as the driver writes text in a markdown row, and as
     JSON does, non-ASCII as is and, when it has any, as \\uXXXX too), with its line breaks and tabs as spaces, and
     that escaped; deduplicated. None when it holds another control character (or reading its escapes back gives one,
-    or a lone surrogate), whose forms aren't known: every window's display can't search for it then (fail-closed)."""
-    if _CTRL.search(value):
+    or a lone surrogate), whose forms aren't all known: every window's display can't search for it then (fail-closed).
+    known: the ones that are, for such a value too (one the owner releases, which they mask from then on)."""
+    if not known and _CTRL.search(value):
         return None
     bases = [value]
     if "\r" in value:
         bases.append(value.replace("\r\n", "\n").replace("\r", "\n"))
     if "\\" in value:
         u = _unescape(value)
-        if u is None or _CTRL.search(u):
+        if not known and (u is None or _CTRL.search(u)):
             return None
-        if u != value:
+        if u not in (None, value):
             bases.append(u)
             if "\r" in u:
                 bases.append(u.replace("\r\n", "\n").replace("\r", "\n"))
@@ -654,7 +655,7 @@ def forms(value):
     for b in bases:
         for x in (b, _BREAKS.sub(" ", b)):
             for f in (x, json.dumps(x, ensure_ascii=False)[1:-1],
-                      json.dumps(x, ensure_ascii=True)[1:-1] if not x.isascii() else x):
+                      json.dumps(x, ensure_ascii=True)[1:-1] if known or not x.isascii() else x):
                 if f not in out:
                     out.append(f)
     return out
@@ -1749,11 +1750,11 @@ class CaptureState:
             self._sync_shields()
         return n, bool(made), newly
 
-    def _forms_of(self, value):
+    def _forms_of(self, value, known=False):
         """[(the keyed hash of its first DIGEST_Q characters, its length, its salted digest)] for each form a value can
-        stand in (forms()), never the form itself; (None, its length, None) for a form outside DIGEST_Q..MAX_DIGEST_VALUE
-        (not hashed: it can't be kept); or None (the value can't be searched for)."""
-        fl = forms(value) if DIGEST_Q <= len(value) <= MAX_DIGEST_VALUE else None
+        stand in (forms(), known as there), never the form itself; (None, its length, None) for a form outside
+        DIGEST_Q..MAX_DIGEST_VALUE (not hashed: it can't be kept); or None (the value can't be searched for)."""
+        fl = forms(value, known) if DIGEST_Q <= len(value) <= MAX_DIGEST_VALUE else None
         if fl is None:
             return None
         return [(hash(f[:DIGEST_Q]), len(f), _digest(self._salt, f)) if DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE
@@ -2055,31 +2056,29 @@ class CaptureState:
         """A value's digest and those of every form it can stand in (fl: _forms_of)."""
         return {dg} | {f[2] for f in fl or () if f[2] is not None}
 
-    def _released_index(self, window):
-        """What finds the values released in window again (find_held), and when each form of one was last released there;
-        made anew (readers use it without the lock)."""
+    def _released_index(self, window, released):
+        """What finds the values released in window (released's) again (find_held), and when each form of one was last
+        released there; None when it wouldn't find them all. Made anew each time (readers use it without the lock)."""
         d, turns = {"index": ({}, set(), set()), "lengths": set(), "full": False}, {}
-        for (w, dg), (fl, turn) in self.released.items():
+        for (w, dg), (fl, turn) in released.items():
             if w == window:
-                if fl:
-                    self._keep_forms(d, fl)
+                self._keep_forms(d, fl)
                 for f in self._digests_of(dg, fl):
                     turns[f] = max(turns.get(f, 0), turn)
-        if turns:
-            self._released_in[window] = (d["index"], turns)
-        else:
-            self._released_in.pop(window, None)
+        return None if d["full"] else (d["index"], turns)
 
     def _unrelease(self, value, windows=None, before=None):
         """A released value taken on purpose later is held like any other again in windows (None: in every one), and so is
         the same secret released there in another form: one that shares a form with it (its lines were released as one,
         say). before: only what was released before that turn."""
-        dgs = self._digests_of(_digest(self._salt, value), self._forms_of(value))
+        dgs = self._digests_of(_digest(self._salt, value), self._forms_of(value, known=True))
         for w in list(self._released_in) if windows is None else windows:
             for key in [k for k, (fl, turn) in self.released.items() if k[0] == w and (before is None or turn < before)
                         and dgs & self._digests_of(k[1], fl)]:
                 del self.released[key]
-                self._released_index(w)
+                self._released_in[w] = self._released_index(w, self.released)
+                if not self._released_in[w][1]:
+                    del self._released_in[w]
 
     def _lend(self, value, window, pid, site, kind, now):
         """A handle's text for a released value in the hub's own read for a capture (never passed to a client), which
@@ -2113,7 +2112,8 @@ class CaptureState:
         from another window's where only a message about several windows showed it (a read of that window alone holds as
         before); each of them ends only when it saw nothing else, a value with no live handle included. --all takes every
         window off display (a --begin shield stays: `--end` ends it). (released list, the displays ended, None), or ([],
-        [], why not) when that would hold more than MAX_RELEASED values (nothing released then: never one evicted)."""
+        [], why not) when that would hold more than MAX_RELEASED values (nothing released then: never one evicted), or
+        when a later read there couldn't be searched for one of them (nothing either: it would show it in full)."""
         self.sweep()                        # (a handle past its time isn't live)
         with self.lock:
             hs = [h for h in (list(self.handles.values()) if hid is None else [self.handles.get(hid)])
@@ -2122,7 +2122,7 @@ class CaptureState:
 
             def known_as(h):                # its value's digest, its forms and all their digests
                 if h.hid not in known:
-                    dg, fl = _digest(self._salt, h.value), self._forms_of(h.value)
+                    dg, fl = _digest(self._salt, h.value), self._forms_of(h.value, known=True)
                     known[h.hid] = dg, fl, self._digests_of(dg, fl)
                 return known[h.hid]
             for h in hs:                    # (it grows: the handles of its other forms, those that share one with it)
@@ -2137,11 +2137,18 @@ class CaptureState:
                     f"the hub already keeps {kept} released values (at most {MAX_RELEASED}, for its life): nothing was "
                     "released. Restart the hub (`metacomputer hub stop`, then `metacomputer hub start`), which drops "
                     "every value it holds and what it released")
-            before = list(self.displays)
             turn = self._next_turn()
-            self.released.update({k: (fl, turn) for k, fl in keys.items()})
-            for w in {w for w, _dg in keys}:
-                self._released_index(w)
+            released = {**self.released, **{k: (fl, turn) for k, fl in keys.items()}}
+            index = {w: self._released_index(w, released) for w in {w for w, _dg in keys}}
+            if None in index.values():
+                return [], [], for_this_computer(
+                    "a released value stays masked in its window, and the hub couldn't find "
+                    f"{'this one' if hid is not None else 'every one of these'} there again (too long, too short, or "
+                    "too many different lengths released there): nothing was released. Restart the hub (`metacomputer "
+                    "hub stop`, then `metacomputer hub start`), which drops every value it holds and what it released")
+            before = list(self.displays)
+            self.released = released
+            self._released_in.update(index)
             out = []
             for h in hs:
                 self.handles.pop(h.hid, None)

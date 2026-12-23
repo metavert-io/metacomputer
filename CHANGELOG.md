@@ -20,7 +20,7 @@ All notable changes to metacomputer are recorded here. The format follows
   masked, at any strength, but makes no
   new hold or display (another window, or a restarted hub, holds it as before; so does that window under a `--begin`
   shield begun later, and every window once the value is captured, whichever form was released); at most 256 values, then
-  a release is refused. This is how a false positive that keeps showing ends.
+  a release is refused, as is one the hub couldn't find again there (too long, say): nothing is released then. This is how a false positive that keeps showing ends.
   Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
   refuses a request from a process with no terminal, whose ancestry can't be read whole or that is an agent session or
   has one above it (`owner_terminal_peer`); neither is an MCP tool. Asking never starts a hub or restarts one on other
@@ -31,7 +31,8 @@ All notable changes to metacomputer are recorded here. The format follows
   process with no terminal, a missing one, a bad pid or an agent's own; other settings, no hub, `MCP_HUB=off`; `held`'s
   fields; what a release ends and what it leaves; one release
   and `--all`, `get` going ahead after; a released value read again in its window, in another window, after a
-  restart, the cap; the records), `tests/test_session_guard.py`, `tests/entrypoints.py`.
+  restart, the caps; the records), `tests/test_tasks.py` (the refusals' records, through the commands themselves),
+  `tests/test_session_guard.py`, `tests/entrypoints.py`.
 
 ### Changed
 
@@ -67,7 +68,7 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
   `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
-  refused and what held it, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
+  refused and what held it, or why that couldn't be told, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
   `metacomputer actions show latest` shows the last file a run with it on wrote.
 - **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
   makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call

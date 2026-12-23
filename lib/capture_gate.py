@@ -160,11 +160,12 @@ def unknown_words(e, env=None):
 
 def record_refusal(what, held, shielded, why):
     """A refusal outside the hub (get, task finish, shot), in the signed action log when ACTION_LOG=on: what was refused
-    and why, never a value (why() has none). Never fails the command."""
+    and why (neither held nor shown: it couldn't be told), never a value (why() has none). Never fails the command."""
     try:
         import actionlog  # noqa: E402
         actionlog.record_event("capture_refused", {"ok": False, "status": "refused", "what": str(what)[:120],
-                                                   "reason": ("held" if held else "shown") + ": " + why[:280],
+                                                   "reason": ("held" if held else "shown" if shielded else
+                                                              "can't be told") + ": " + why[:280],
                                                    "vm": os.environ.get("MCOMP_VM_NAME", "")})
     except Exception:       # noqa: BLE001
         pass
@@ -422,12 +423,14 @@ def main(argv):
                 print(h)
             return REFUSED
     except Unknown as e:
-        print(f"refused: whether a secret a site made is held or shown on this computer can't be told "
-              f"({unknown_words(e)})", file=sys.stderr)
-        return UNKNOWN
+        why = unknown_words(e)
+        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({why})",
+              file=sys.stderr)
     except Exception as e:      # noqa: BLE001  (fail closed)
+        why = f"the check failed ({type(e).__name__})"
         print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
-        return UNKNOWN
+    if a.cmd == "check" and not a.no_record:
+        record_refusal(a.what, False, False, why)
     return UNKNOWN
 
 
