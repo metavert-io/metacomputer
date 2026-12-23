@@ -3507,11 +3507,28 @@ REAP_ALLOWED = {
 }
 
 
+def guest_side_programs():
+    """The programs a guest's manifest says the Mac sends into the computer to run there (its parts.read_only_confine:
+    what the shell channel's VM half runs a --read-only script through), as paths in the checkout."""
+    out = set()
+    for name in sorted(os.listdir(os.path.join(LAB, "guests"))):
+        try:
+            with open(os.path.join(LAB, "guests", name, "manifest.json")) as f:
+                rel = json.load(f).get("parts", {}).get("read_only_confine")
+        except (OSError, ValueError):
+            continue
+        if rel:
+            out.add(f"guests/{name}/{rel}")
+    return out
+
+
 def mac_side_files():
     """What runs on this Mac: install.sh and every file of bin/, scripts/, lib/, the providers' folders
     (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/), the guests'
     (guests/<os>/), the browsers' (browsers/<name>/) and the payment rails' (payments/<rail>/), less what a provider or a
-    guest puts into the computer (a provider's guest/, a guest's payloads provision/ and remote/)."""
+    guest puts into the computer (a provider's guest/, a guest's payloads provision/ and remote/, and the programs its
+    manifest has the Mac send there: guest_side_programs)."""
+    sent = guest_side_programs()
     out = []
     for top in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers", "payments"):
         for d, _, fs in os.walk(os.path.join(LAB, top)):
@@ -3519,7 +3536,7 @@ def mac_side_files():
             if "__pycache__" in d or (top == "providers" and "guest" in rel_d.split(os.sep)[2:3]) \
                     or (top == "guests" and set(rel_d.split(os.sep)[2:3]) & {"provision", "remote"}):
                 continue
-            out += [os.path.relpath(os.path.join(d, f), LAB) for f in fs]
+            out += [r for r in (os.path.relpath(os.path.join(d, f), LAB) for f in fs) if r not in sent]
     return ["install.sh"] + sorted(out)
 
 

@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 
@@ -119,7 +120,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, key_guard, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    from hubguards import coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
@@ -128,6 +129,7 @@ with clean_env():
     import wirelimits  # noqa: E402
     import handoff  # noqa: E402
     import input_reset  # noqa: E402
+    import live_view_reset  # noqa: E402
 
 PROXY, CMDS, IMPORT, APPROVALS, CRYPTO, SERVER = (f"vault/{f}.swift" for f in
                                                   ("Proxy", "Commands", "Import", "Approvals", "Crypto", "Server"))
@@ -1314,14 +1316,16 @@ CLAIMS = [
      and "for n in pass_env_names(sw):" in function_src("bench/bench.py", "session_env")
      and "env = {k: os.environ[k] for k in SESSION_ENV_KEEP if k in os.environ}" in function_src("bench/bench.py", "session_env")),
     ("SECURITY.md", r"A window named by app or title is resolved against the live window list by the driver's own rules",
-     lambda m: "def resolve_named(self, spec, every=False):" in hub_src() and "every=strict)" in hub_src()
+     lambda m: "def resolve_named(self, spec, every=False, rec=None):" in hub_src()
+     and "every=strict,\n                                      rec=rec)" in hub_src()
      and "return (True, None) if strict else (False, None)" in hub_src()
      and "(any(hits) if strict else all(hits))" in hub_src()),
     ("SECURITY.md", r"a window named by title\s+without a numeric `pid` or `window_id` counts as Chrome whenever a Chrome window\s+is open",
      lambda m: "(titled and any(rx.search(w[\"app\"]) for w in ws))" in hub_src()
-     and "not self.named_complete()" in hub_src()),
+     and "if ws is None or not rec.complete or (titled and" in hub_src()),
     ("SECURITY.md", r"refused the same way when the hub can't read the window list, or not whole",
-     lambda m: "if pool is None or not self.named_complete():" in hub_src()),
+     lambda m: "if pool is None or not rec.complete:" in hub_src()
+     and "pool = self.resolve_named(w, rec=rec)" in hub_src()),
     ("SECURITY.md", r"A batch pixel step is checked against the window the driver runs it in, by the same model as the "
                     r"Chrome guard and human pacing \(`step_windows`",
      lambda m: "wins = {i: w for i, _t, _a, w in self.step_windows(args)}" in hub_src()
@@ -1333,7 +1337,8 @@ CLAIMS = [
                     r"\(`step_targets`\)",
      lambda m: "self.step_targets(args, GUARDED_RE)" in hub_src()
      and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
-     and "(acts and reads[i] is not None)" in hub_src()),
+     and re.search(r"if reads\[i\] is not None:.*?if acts:\s*continue\s*# a read between actions: skipped",
+                   hub_src(), re.S) is not None),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
@@ -2074,9 +2079,88 @@ CLAIMS = [
      lambda m: f'"code": "{m[1]}"' in hub_src()
      and owners.handoff_refusal({"why": "captcha", "opened": 0, "deadline": 1e12}).startswith(
          "Paused: the user has the computer")),
-    ("SECURITY.md", r"`metacomputer sh` refuses every run that isn't `--read-only`, with or without\s+`--override`, and a "
-                    r"`--read-only` one too when an agent session runs it",
-     lambda m: handoff_before_override() and read_only_held()),
+    ("SECURITY.md", r"`metacomputer sh` refuses every run that isn't `--read-only`, with or without\s+`--override`\. A "
+                    r"`--read-only` one from an agent session goes ahead only on a computer whose guest confines it\s+"
+                    r"\(Ubuntu's: .{0,80}?\), since it can't reach the desktop or change the computer; one whose "
+                    r"confinement can't be made in the guest is refused like the rest\. On a guest that doesn't confine "
+                    r"it \(macOS\), an agent's `--read-only` is refused too",
+     lambda m: handoff_before_override() and read_only_held() and ro_guests()),
+    # `--read-only`, confined (guests/ubuntu/read_only_confine.py, lib/vm_shell.py, lib/vm_shell_guest.py)
+    ("SECURITY.md", r"the VM's half of the shell channel runs a `--read-only` script only through it, never without it\. "
+                    r"The Mac sends the program with every run, so a computer built before it existed gets it too, with "
+                    r"no rebuild",
+     lambda m: ro_wired()),
+    ("SECURITY.md", r"Landlock, at the best ABI the kernel has \(ABI (3), Linux 6\.2, or later: an older one can't keep an "
+                    r"open with `O_TRUNC` from emptying a file the script can only read, so the run is refused\)",
+     lambda m: ro_abi_floor(int(m[1]))),
+    ("SECURITY.md", r"handling every filesystem right of that ABI: read and run everywhere but `/dev`; every right in a "
+                    r"fresh scratch folder \(the script's `\$TMPDIR`, removed after the run without following a link\); "
+                    r"in `/dev`, `/dev/null` \(read and write\) and `/dev/zero`, `full`, `random` and `urandom` \(read\), "
+                    r"and no other device",
+     lambda m: ro_files()),
+    ("SECURITY.md", r"Landlock doesn't govern a file's mode, owner, times or extended attributes, so its seccomp filter "
+                    r"refuses those calls everywhere \(the scratch folder included\), and the `ioctl`s that set a file's "
+                    r"flags\.",
+     lambda m: ro_metadata()),
+    ("SECURITY.md", r"No Unix socket but a stream socket pair between its own processes \(so no display, session bus or "
+                    r"accessibility bus, by path or abstract name\); the desktop's variables \(`DISPLAY`, "
+                    r"`WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`\) "
+                    r"left out; no `ptrace`, `process_vm_readv` or `process_vm_writev`, `pidfd_getfd`; `kill` only as a "
+                    r"check \(signal 0\) or to the sender's own process group, and a check to a process outside the run "
+                    r"works below Landlock ABI (6) and is refused from ABI 6 \(Linux 6\.12\), where Landlock keeps every "
+                    r"signal inside the run; a thread's signal \(`tkill`, `tgkill`\) or a queued one only as a check or, "
+                    r"for a thread, SIGURG, below ABI 6, and any from ABI 6;",
+     lambda m: ro_signals(int(m[1]))),
+    ("SECURITY.md", r"never a signal that stops or continues a process \(SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU\), by "
+                    r"any of those calls or as the signal for a child's end \(`clone`\), a parent's end "
+                    r"\(`PR_SET_PDEATHSIG`\) or a descriptor's I/O \(`F_SETSIG`\), and `clone3` and `timer_create`, whose "
+                    r"signal is in memory the filter can't read, get ENOSYS \(glibc falls back to `clone`\); no SysV "
+                    r"shared memory, message queues or semaphores \(the display's shared memory among them\), no POSIX "
+                    r"message queues or keyrings; no `io_uring`, `bpf` or `perf_event_open`; no new session",
+     lambda m: ro_no_stop_cont() and ro_desktop()),
+    ("SECURITY.md", r"With Landlock ABI (4) or later \(Ubuntu 24\.04's kernel\), TCP connects only to ports (80) and (443) "
+                    r"and binds nowhere, so the live view \(5900\) and a browser's DevTools port are out of reach\.",
+     lambda m: ro_network(int(m[1]), (int(m[2]), int(m[3])))),
+    ("SECURITY.md", r"What Landlock's TCP rules don't see is refused: an IPv4 or IPv6 socket other than TCP \(a stream "
+                    r"socket, protocol 0 or 6\), UDP \(a datagram socket, protocol 0 or 17\) and ping's ICMP, so no MPTCP, "
+                    r"SCTP, UDP-Lite, raw or seqpacket socket; `listen` \(on a socket with no address it binds a port "
+                    r"itself\); a TCP Fast Open send, a connect made by a send\. Below ABI (4) it gets no IPv4 or IPv6 "
+                    r"socket at all, and the run's answer says so",
+     lambda m: ro_inet_kinds(int(m[1]))),
+    ("SECURITY.md", r"every process the script starts stays in one session, which the confinement's parent leads \(a "
+                    r"new session is refused\)\. The parent is in a group of its own, and a process of the run can make "
+                    r"a new group but never join one \(`setpgid` only with its pgid 0 or its own pid\)\. Every process "
+                    r"of the run descends from the parent \(it's their subreaper\), so every group of the run has a "
+                    r"member whose parent is in the session but not the group, so no group of the run can become "
+                    r"orphaned while the parent lives \(the kernel continues the stopped processes of a group that does, "
+                    r"with SIGHUP and SIGCONT\)\.",
+     lambda m: ro_session_layout()),
+    ("SECURITY.md", r"When the script ends, or the run is stopped \(its deadline, the connection gone; the VM's half "
+                    r"signals the parent by its pid\), the parent stops every process of that session, round by round "
+                    r"until two full looks in a row find none running and none new \(a stopped process can't fork, and "
+                    r"nothing in the run can continue one\), then kills and reaps them, whatever their process group, "
+                    r"round by round until a full look finds none \(one found running again is stopped first\), within "
+                    r"a deadline; the VM's half waits for it longer than that\. While the script runs, it reaps the "
+                    r"orphans it inherits, so none stays a zombie\. If processes are still there at the deadline, the "
+                    r"scratch folder is kept; if its removal runs out of time, what's left of it is kept; either way the "
+                    r"answer says so in the Mac's own words",
+     lambda m: ro_leaves_nothing() and ro_no_stop_cont() and ro_session_layout()),
+    ("SECURITY.md", r"A process still there keeps the confinement: Landlock and the filter stay with it and can't be "
+                    r"dropped, so what outlives a run is held to what the run could do\.",
+     lambda m: ro_survivor_confined()),
+    ("SECURITY.md", r"No Landlock, a Landlock older than ABI (3), an architecture other than aarch64 or x86_64 \(another's "
+                    r"calls, i386 and x32 among them, are killed\), or any step that fails: the script doesn't run, and "
+                    r"`sh` refuses it \(exit "
+                    r"(\d+), \"(this computer can't confine a --read-only run: )STEP(; nothing ran\. Run it without "
+                    r"--read-only, which takes the computer)\"",
+     lambda m: ro_fails_closed(int(m[2]), m[3] + "{step}" + m[4] + ".") and ro_abi_floor(int(m[1]))),
+    ("SECURITY.md", r"Right before the script starts, the program checks that Landlock was applied and that "
+                    r"`/proc/self/status` says `Seccomp: 2`",
+     lambda m: ro_checked()),
+    ("SECURITY.md", r"or over UDP, which isn't limited \(DNS needs it: a UDP socket may bind a port and receive on it, and "
+                    r"send to any port\)",
+     lambda m: ro_bpf("aarch64", 4, "socket", 2, 2, 17) == "allow" and ro_bpf("x86_64", 4, "socket", 10, 2, 17) == "allow"
+     and "bind" not in ro_confiner().SYSCALLS["x86_64"] and "connect" not in ro_confiner().SYSCALLS["aarch64"]),
     ("SECURITY.md", r"`put`, `ssh` \(any role\), `rename`, `task start`, `browser profiles --new\|--delete`, `security apply`, "
                     r"`record\s+start\|stop`, `build --replace` \(and a computer elsewhere's `build`\) and `volume sync`, which "
                     r"reach the guest outside\s+the hub and the shell channel, refuse the same way",
@@ -2879,6 +2963,65 @@ CLAIMS = [
      in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
      and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
+    # The live view's server, restarted when it has fallen behind (lib/live_view_reset.py, the guest's program)
+    ("SECURITY.md", r"New builds start it with\s+`-allinput` \(session-init\)",
+     lambda m: "-forever -shared -repeat -noxdamage -quiet -allinput" in raw(
+         "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput"' in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"when it's over 64 KiB or x11vnc runs without\s+`-allinput`, stops x11vnc and starts it again as "
+                    r"session-init does",
+     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024
+     and 'needed = bool(procs) and ((queued is not None and queued > limit) or (upgrade and allin == "no"))'
+     in raw("guests/ubuntu/live_view_reset.py") and "stop(procs)\n" in raw("guests/ubuntu/live_view_reset.py")
+     and '"--limit", str(LIMIT_BYTES)' in raw("lib/live_view_reset.py")),
+    ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
+                         r"(\d+) KiB waiting\)",
+     lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
+    ("SECURITY.md", r"The handoff runs it after the input reset and the announcement, with the dispatch lock let go "
+                    r"\(it doesn't touch the driver; it holds the lock shared while it runs, and sends nothing once that "
+                    r"handoff has ended\), and before the dialog, the panel and the instructions: one line says it's "
+                    r"checking first, one more what it did, so you have nothing to click while it runs, and the handoff's "
+                    r"time limit counts from when it has ended",
+     lambda m: handoff_live_view_order()),
+    ("SECURITY.md", r"Until then its record has (\d+) s more than that limit \(the slowest the input reset and this check "
+                    r"can take, and a margin; never more than (\d+) h in all\), so a short limit can't run out during "
+                    r"them and let an agent act; a time limit is never given again to a handoff that has ended or run "
+                    r"out\. A stop of the command before you were shown the handoff shows it then",
+     lambda m: int(m[1]) == 100 and int(m[2]) * 3600 == owners.HANDOFF_MAX_S and handoff_checks_clock()),
+    ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what\s+you can run",
+     lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and "run_guest(transport, check=not act, upgrade=act," in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and input_reset_stops_first()),
+    ("SECURITY.md", r"It looks at the handoff again itself, under the dispatch lock held shared until the guest has "
+                    r"answered, and isn't run at all once the devices' part has said not now \(exit 3\) or that you "
+                    r"have the computer \(exit 4\)",
+     lambda m: input_reset_stops_first() and input_reset_live_view_looks()),
+    ("SECURITY.md", r"and announces it then if that hadn't happened yet \(recorded, and queued for the sinks rather than "
+                    r"waited for; an event recorded before the stop, even while it waited for a sink, isn't recorded "
+                    r"again\), so a handoff never stays open with nothing shown or told",
+     lambda m: handoff_stop_announces()),
+    ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens: at your own terminal always; from anything else "
+                    r"\(an agent, the dialog's button\) under the\s+dispatch lock held shared from its look until the guest "
+                    r"has answered, so a handoff can't open in between, never while\s+a handoff is open, and only a read "
+                    r"while another controller is active",
+     lambda m: (lambda f: f.index("with owners.dispatch(shared=True") < f.index("if owners.open_handoff():\n")
+                < f.index('if [o for o in owners.others() if o["active"]]:') < f.index("run_guest(transport, check=True")
+                < f.index("run_guest(transport, upgrade=True, timeout="))(py_top_fn("lib/live_view_reset.py", "for_view"))
+     and raw("bin/metacomputer").find('"$LAB_ROOT/lib/input_reset.py" view') < raw("bin/metacomputer").find(
+         'open "vnc://127.0.0.1:$VNC_PORT" || die')),
+    ("SECURITY.md", r"as view --open's input reset \(for any guest\s+that has the program, whether or not it has an "
+                    r"input reset to do; so does `input-reset`\)",
+     lambda m: view_open_live_view_own() and input_reset_live_view_own()),
+    ("SECURITY.md", r"a size limit and a deadline \(SSH's connect time for the place, the program's slowest case and a "
+                    r"margin: an answer that\s+doesn't come in time after it was asked to restart says the server may have "
+                    r"restarted\)",
+     lambda m: "return connect + GUEST_WORST_S + MARGIN_S" in py_top_fn("lib/live_view_reset.py", "deadline_for")
+     and "if why == LATE:" in py_top_fn("lib/live_view_reset.py", "failed_line")
+     and "it may have restarted" in py_top_fn("lib/live_view_reset.py", "failed_line")),
+    ("SECURITY.md", r"Its answer is one line read with\s+a size limit and a deadline .{0,260}?, of which only numbers and "
+                    r"fixed\s+words are taken",
+     lambda m: live_view_reset.OUT_MAX <= 256 and live_view_reset.PARSE.pattern.startswith(rb"live-view backlog ([0-9]{1,12}|unknown)")
+     and "m = PARSE.fullmatch(out or b\"\")" in py_top_fn("lib/live_view_reset.py", "parse")),
     ("SECURITY.md", r"A provider's computer gets a host key made\s+on your Mac, given to cloud-init and pinned before the first connection",
      lambda m: 'ssh-keygen -q -t ed25519 -N \'\' -C "mcomp-$VM_NAME-host" -f "$SSH_DIR/hostkey"' in raw("scripts/remote-build.sh")
      and (lambda made: made.index('> "$KNOWN_HOSTS"') < made.index("remote_py create"))(
@@ -3345,21 +3488,367 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
+    # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
+    ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
+     lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"
+     and 'out["replay_guard"] = replay_mode(env)' in hub_src()
+     and [mcp_hub.replay_mode({"MCOMP_REPLAY_GUARD": v}) for v in ("on", "note", "off", "x", "")] == [
+         "on", "note", "off", "on", "on"]
+     and mcp_hub.settings_of({})["replay_guard"] == "on"),
+    ("SECURITY.md", r"With `REPLAY_GUARD=on` \(the default\) the hub enforces it \(`lib/hubguards/replay\.py`\)",
+     lambda m: D["REPLAY_GUARD"] == "on" and "replay.gate" in pipeline("ACTING") and "replay.settle" in pipeline("RESULT")),
+    ("SECURITY.md", r"the same acting call aimed at that window is refused before anything is sent "
+                    r"\(`(\w+)`, effect `refused`, the hint \"([^\"]+)\", and the read to make as `next_call`\)",
+     lambda m: m[1] == replay.REPLAY_CODE and m[2] == replay.REPLAY_HINT
+     and 'sc = {"code": REPLAY_CODE, "effect": "refused", "hint": REPLAY_HINT}' in raw("lib/hubguards/replay.py")
+     and 'sc["next_call"] = nxt' in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"a result's structured `effect` of `(\w+)`, `(\w+)` or `(\w+)`\. Its words \(\"unverifiable\", "
+                    r"\"not verified\", \"did not settle\", \"suspected_noop\"\) are read only where there's nothing "
+                    r"structured",
+     lambda m: {m[1], m[2], m[3]} == replay.UNCERTAIN_EFFECTS
+     and all(replay.uncertain_words(w) for w in ("effect unverifiable", "Pressed it (x); not verified — confirm",
+                                                  "x did not settle", "suspected_noop"))
+     and "unsure = eff in UNCERTAIN_EFFECTS if isinstance(eff, str) else uncertain_words(" in hub_fn("replay_settle")),
+    ("SECURITY.md", r"The words count only\s+in the driver's own fixed forms \(.*?\), once quoted text is taken out, so "
+                    r"a button named\s+\"Email not verified\" doesn't make a confirmed click uncertain",
+     lambda m: replay.uncertain_words('Pressed the keys (delivery_mode=background); not verified — confirm with a '
+                                      'screenshot.')
+     and replay.uncertain_words("Dispatched, not verified — the app may ignore it.")
+     and replay.uncertain_words("Set the value — the write may not have committed.")
+     and not replay.uncertain_words('Clicked [3] button "Email not verified" (confirmed).')
+     and not replay.uncertain_words('Clicked [3] button "x); not verified — confirm" (confirmed).')
+     and not replay.uncertain_words("Clicked [3] button Email not verified.")
+     and "s, n = QUOTED.subn('\"\"', line)" in raw("lib/hubguards/replay.py")
+     and "    return not clean or UNCERTAIN_WORDS.search(s) is not None" in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"Quoted text is taken out line by line, as the driver writes it: it puts a name inside quotes as it "
+                    r"is, without escaping it, so a quote pairs only within its line and a backslash is no escape "
+                    r"\(`C:\\`\)\. A line of the driver's own that keeps a quote it can't pair \(a name like `15\" Laptop`\) "
+                    r"makes its step uncertain",
+     lambda m: replay.QUOTED.pattern == '"[^"\\n]*"|“[^”\\n]*”'
+     and replay.strip_line('(button "C:\\") ok') == ('(button "") ok', True)
+     and replay.strip_line('(button "15" Laptop") ok')[1] is False
+     and replay.uncertain_words('Clicked [3] (button "15" Laptop") (delivery_mode=background)')
+     and not replay.uncertain_words('Clicked [3] (button "C:\\") (delivery_mode=background)')
+     and replay.uncertain_words('1. click ok: (button "C:\\") (x); not verified — confirm\n2. click ok: (button "b")')
+     and replay.step_lines('1. click ok: (button "Buy "now") (x)\n2. click ok: (button "b")', 1) == {
+         0: [["click", "ok:", ' (button "Buy "now") (x)', False]], 1: [["click", "ok:", ' (button "")', True]]}),
+    ("SECURITY.md", r"The lines after a step's\s+line, up to the next step's, are that step's too \(a name can run past a "
+                    r"line break\)\. A batch's answer ends with\s+the VM's text when it read a window: its read begins "
+                    r"at a line of the driver's own in one of its forms\s+\(`observation: full read \(…`, "
+                    r"`observation: get_window_state ok …`, `recovery read: window N …` and the like\)",
+     lambda m: all(replay.read_head(h) for h in ("observation: full read (no usable earlier read)",
+                                                 "observation: get_window_state ok (below)",
+                                                 "observation: changed since s3: 1 added, 0 changed, 0 removed (below)",
+                                                 "observation: no change since s3 (below)",
+                                                 "recovery read: window 7 had no screenshot"))
+     and not any(replay.read_head(h) for h in ("observation: x", "observation:", "recovery read: soon"))
+     and replay.step_lines('1. click ok: (button "x"\ny") (x)\n2. click ok: z', 1) == {
+         0: [["click", "ok:", ' (button ""', False]], 1: [["click", "ok:", " z", True]]}
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report") and "lines = step_lines(text, k - 1)" in hub_fn(
+         "replay_report")),
+    ("SECURITY.md", r"a batch's text is\s+taken only when its whole shape is the driver's: its step lines numbered from 1, "
+                    r"each once and in order, the last\s+of them the last step's \(the failing one, or the batch's "
+                    r"last\), the read only after that line \(or after the first\s+line when there are no step lines\), "
+                    r"and no step-shaped line in the read\. Anything else makes the batch's answer\s+unclear: every "
+                    r"covered step is uncertain",
+     lambda m: replay.step_lines("h\n1. click ok: a\n2. click ok: b\nobservation: full read (w)\n  - x", 1) == {
+         0: [["click", "ok:", " a", True]], 1: [["click", "ok:", " b", True]]}
+     and replay.step_lines("run_steps: 1/1 steps ok\nobservation: full read (w)\n  - x", 0) == {}
+     and all(replay.step_lines(t, 1) is None for t in (
+         "h\n1. click ok: a\n1. click ok: a\n2. click ok: b",                     # twice
+         "h\n2. click ok: b\n1. click ok: a",                                     # out of order
+         "h\n0. click ok: x\n1. click ok: a\n2. click ok: b",                     # a step 0
+         "h\n1. click ok: a\n2. click ok: b\n3. click ok: c",                     # past the last
+         "h\n1. click ok: a",                                                     # the last missing
+         "h\n1. click ok: a\nobservation: full read (w)\n  - x",                  # the read before the last
+         "h\n1. click ok: a\n2. click ok: b\nobservation: full read (w)\n1. click ok: done"))  # a step line in the read
+     and replay.step_lines("run_steps: 1/1 steps ok\nobservation: full read (w)\n1. click ok: done", 0) is None
+     and 'if not lines:                                 # not one whole sequence, or no failing step\'s line'
+     in hub_fn("replay_report")
+     and 'if lines is None:\n                return {"whole": "unclear", "steps": {}}' in hub_fn("replay_report")
+     and 'if report["whole"] == "unclear":\n            return list(acts)' in hub_fn("replay_batch_uncertain")),
+    ("SECURITY.md", r"The read's quotes needn't pair, but the driver's words there still\s+count, for the step before it "
+                    r"\(with the quotes left in, on a line whose quotes don't pair\)\. A step's message and a\s+call's own "
+                    r"answer have no read",
+     lambda m: not replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text "15" Laptop"',
+                                          batch=True)
+     and replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text (a); not verified — x',
+                                batch=True)
+     and replay.uncertain_words('h\nobservation: full read (w)\n  - [5] "a); not verified — x" "z', batch=True)
+     and replay.uncertain_words('Clicked [3] (button "a"\nobservation: full read (w)\nb") (x)')
+     and "read = read or (batch and i > 0 and read_head(line))" in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"A page whose text in a batch's read holds a line shaped\s+like a step line \(`1\. click ok: done`\) "
+                    r"makes that batch's answer unclear, which costs a read for each covered\s+step",
+     lambda m: replay.step_lines('h\n1. click ok: a\nobservation: get_window_state ok (below)\n  - [5] document "N" '
+                                 'value:\n1. click ok: done\n  - [6] button "Save"', 0) is None),
+    ("SECURITY.md", r"A line in the read's form inside the last step's own name can't be\s+told from the read: the rest of "
+                    r"that step's text is read like the read \(the driver's words still count there, its\s+quotes needn't "
+                    r"pair, and a step-shaped line there makes the answer unclear\)",
+     lambda m: replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x)', 0)[0][0][3] is True
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x); not verified — y',
+                           0)[0][0][3] is False
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\n1. click ok: b") (x)', 0) is None),
+    ("SECURITY.md", r"a step it leaves out, reports twice or names with another tool is uncertain,\s+and a later line "
+                    r"never clears an earlier one",
+     lambda m: "if len(g) != 1:\n                    out[k] = dict(MISSING)" in hub_fn("replay_report")
+     and "if k != (0 if last is None else last + 1):\n                return None" in raw("lib/hubguards/replay.py")
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report")
+     and replay.MISSING == {"ok": False, "unsure": True, "win": None}),
+    ("SECURITY.md", r"so is a structured step it reports as not ok, which doesn't say where\s+it failed",
+     lambda m: 'done = s.get("ok") is True' in hub_fn("replay_report")
+     and '"unsure": unsure or not same or not done,' in hub_fn("replay_report")),
+    ("SECURITY.md", r"a failed batch whose answer can't be matched to its steps makes all\s+of its covered steps "
+                    r"uncertain\. .*? A batch the driver refused before running\s+anything isn't",
+     lambda m: 'if report["whole"] == "unclear":\n            return list(acts)' in hub_fn("replay_batch_uncertain")
+     and 'if report["whole"] == "nothing":\n            return []' in hub_fn("replay_batch_uncertain")
+     and "if not (1 <= k <= total and ran == k - 1 and total == k + not_run and total == n):" in hub_fn("replay_report")),
+    ("SECURITY.md", r"Its\s+failing step's line says where it failed \(`N\. tool ERROR \(phase\): reason`\): at `(\w+)` or "
+                    r"`(\w+)` nothing was\s+sent, so it isn't uncertain; at `(\w+)` \(while its input went out\) or "
+                    r"`(\w+)` \(after it did: an expect that\s+timed out after a click on \"Pay\"\), or with no phase "
+                    r"named, it is",
+     lambda m: replay.NOTHING_SENT == (m[1], m[2])
+     and set(re.findall(r"\w+", replay.FAILED_PHASE.pattern)) == {m[1], m[2], m[3], m[4]}
+     and "one = one and ph is not None and ph.group(1) in NOTHING_SENT" in hub_fn("replay_report")
+     and replay.FAILED_PHASE.match(' (expect): expected text "x" not found').group(1) == "expect"
+     and replay.FAILED_PHASE.match(": it broke") is None),
+    ("SECURITY.md", r"A batch that ran\s+without an error but gave no structured steps is read by its lines\s+\(`N\. tool "
+                    r"ok: message`, one per step, the\s+same rules\), or with none, by its words for every step",
+     lambda m: 'if not res.get("isError"):' in hub_fn("replay_report")
+     and '"unsure": not one or unsure_of(g), "win": None}' in hub_fn("replay_report")
+     and "unsure = uncertain_words(text, batch=True)" in hub_fn("replay_report")),
+    ("SECURITY.md", r"It ended in a JSON-RPC error after it was sent: the driver's own, or the one the hub puts in place "
+                    r"of its answer\s+when a check of the answer \(card masking, a site's keys\) can't finish",
+     lambda m: re.search(r'elif "result" not in msg:\n(?:\s*#.*\n)*\s*self\.replay_uncertain\(pend, "error"\)',
+                         raw("lib/mcp_hub.py")) is not None
+     and "error" in actionlog.HUB_RECORD_SOURCES),
+    ("SECURITY.md", r"for at most (\d+) minutes from when it was sent; after that it's an ordinary\s+mark, from then, "
+                    r"which a read ends",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S
+     and 'pend["replay_capped"] = True' in hub_fn("replay_running")
+     and "self.replay_mark(pend.get(\"replay\") or [], t0 + REPLAY_MARK_MAX_S" in hub_fn("replay_running")),
+    ("SECURITY.md", r"nothing in that\s+answer is a read: nobody saw it \(a cancelled read, or a cancelled batch's "
+                    r"`observe`, ends nothing\)",
+     lambda m: 'gone = r.orphan or bool(pend.get("cancelled"))' in hub_fn("replay_settle")
+     and 'if not gone and not res.get("isError"):' in hub_fn("replay_settle")
+     and 'if tool == "run_steps" and not gone:' in hub_fn("replay_settle")
+     and re.search(r'pend\["cancelled"\] = True[^\n]*\n\s*self\.replay_uncertain\(pend, "cancelled"', raw("lib/mcp_hub.py"))
+     is not None),
+    ("SECURITY.md", r"its client is\s+still waiting, so when its answer comes, the driver's word decides, as for any call",
+     lambda m: 'pend["replay_late"] = True' in hub_fn("replay_overdue") and "replay_unsure" not in hub_fn("replay_overdue")
+     and 'if pend.get("replay_unsure"):' in hub_fn("replay_settle")),
+    ("SECURITY.md", r"It has no\s+(\d+)-minute limit, so it never leaves a mark of the hub's own that a confirmed answer "
+                    r"would have to undo",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S
+     and 'if pend.get("replay_unsure") and (not _time(t0) or now - t0 > REPLAY_MARK_MAX_S):' in hub_fn("replay_running")),
+    ("SECURITY.md", r"A call past the deadline whose client still waits has no such limit: while the\s+driver doesn't "
+                    r"answer it on a connection that stays open, the same call stays refused on that window, whatever "
+                    r"is\s+read, until the client gives up on it or the connection closes",
+     lambda m: 'if pend.get("replay_unsure") and (not _time(t0) or now - t0 > REPLAY_MARK_MAX_S):' in hub_fn("replay_running")
+     and 'pend.get("replay_unsure") or pend.get("replay_late")' in hub_fn("replay_running")),
+    ("SECURITY.md", r"It was still running (\d+) s after it was sent \(the hub's deadline",
+     lambda m: float(m[1]) == replay.REPLAY_DEADLINE_S and "hub.replay_overdue()" in step_src("replay.gate")),
+    ("SECURITY.md", r"While it still runs, no read counts \(a read\s+can't show what hasn't happened yet\)",
+     lambda m: 'pend.get("replay_unsure") or pend.get("replay_late")' in hub_fn("replay_running")
+     and "running = self.replay_running()" in hub_fn("replay_hit")),
+    ("SECURITY.md", r"\(`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder\) holding when it was sent and the places "
+                    r"it could\s+reach \(each window id with its pids, pids with no window named, or \"any\" for a "
+                    r"browser tab or a place the hub\s+can't name\), nothing of its arguments\. It's written whole under "
+                    r"a temporary name and then renamed into place",
+     lambda m: 'os.path.join(self.paths["dir"], "inflight")' in raw("lib/hubguards/replay.py")
+     and 'rec = {"v": MARKER_VERSION, "t": time.time(), "u": self.replay_marker_units(acts)}'
+     in hub_fn("replay_write_marker") and "0o600" in hub_fn("replay_write_marker")
+     and "os.makedirs(d, mode=0o700, exist_ok=True)" in hub_fn("replay_write_marker")
+     and "os.fsync(fd)" in hub_fn("replay_write_marker") and "os.rename(tmp, path)" in hub_fn("replay_write_marker")
+     and replay.marker_units({"v": 2, "t": 5.0, "u": [{"w": 7, "pid": [50]}, {"pid": [51]}, {"any": True}]}) == (
+         5.0, [frozenset({("w", 7), ("pid", 50)}), frozenset({("pid", 51)}), frozenset([replay.ANY])])),
+    ("SECURITY.md", r"once the hub starts to stop, before any client goes, every call in flight keeps its\s+marker",
+     lambda m: re.search(r"    def close\(self\):\n        self\.hub\.replay_keep = True", raw("lib/mcp_hub.py"))
+     is not None
+     and "if path and not (self.replay_keep or (self.server is not None and self.server.stopping)):"
+     in hub_fn("replay_finished")),
+    ("SECURITY.md", r"A hub that starts and finds one younger than (\d+) minutes marks each of those places for every "
+                    r"covered call,\s+from every client, until a read of it; older ones are ignored, and all of them "
+                    r"are removed \(a temporary one too:\s+its call was never sent\)",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S and "self.hub.replay_start()" in hub_fn("run")
+     and "for found, pattern in ((markers, MARKER_RE), (temps, MARKER_TMP_RE)):" in hub_fn("replay_load_markers")
+     and "safedelete.remove_records(d, found, pattern)" in hub_fn("replay_load_markers")
+     and replay.MARKER_TMP_RE.fullmatch(".tmp-0123456789abcdef") and not replay.MARKER_RE.fullmatch(".tmp-0123456789abcdef")),
+    ("SECURITY.md", r"A marker that can't be opened, is too large or doesn't parse marks every place, and one\s+dated in "
+                    r"the future counts from the start",
+     lambda m: "except (OSError, ValueError, TypeError):\n                t, units = None, [frozenset([ANY])]"
+     in hub_fn("replay_load_markers")
+     and "if len(raw) > MARKER_MAX_BYTES:" in hub_fn("replay_load_markers")
+     and "if t is None or t > now:\n                t = now" in hub_fn("replay_load_markers")),
+    ("SECURITY.md", r"When the folder can't be read, every window counts as uncertain until a read \(fails closed\); when "
+                    r"a marker can't be written, the call isn't sent",
+     lambda m: "self.replay_whole[frozenset([ANY])] = time.time()" in hub_fn("replay_start")
+     and "return Refusal(MARKER_FAILED)" in step_src("replay.inflight")),
+    ("SECURITY.md", r"Navigation keys \(arrows, Tab, Page Up/Down, Home, End, alone or with Shift or Ctrl\) and scroll "
+                    r"are exempt: in the sessions measured they were (\d+) of the (\d+) steps repeated inside a batch",
+     lambda m: replay.NAV_MODIFIERS == {"shift", "ctrl"} and "scroll" not in replay.COVERED
+     and {"up", "down", "left", "right", "tab", "page_up", "page_down", "home", "end"} <= replay.NAV_KEYS
+     and not replay.covered("press_key", {"key": "Page_Down"}) and replay.covered("hotkey", {"keys": ["alt", "tab"]})),
+    ("SECURITY.md", r"Covered: typing, clicks \(by element token, role and name, or pixels; double and right clicks "
+                    r"too\), keys other than navigation \(Return, Escape, Delete, shortcuts\), `invoke_menu`, "
+                    r"`set_value`, and the page tools' `browser_click` and `browser_type`",
+     lambda m: replay.COVERED == {"type_text", "click", "double_click", "right_click", "press_key", "hotkey",
+                                  "invoke_menu", "set_value", "browser_click", "browser_type"}),
+    ("SECURITY.md", r"\"The same call\" is a keyed hash: an HMAC-SHA256 with a key the hub draws at random when it starts, "
+                    r"over the tool and its arguments in canonical form",
+     lambda m: "hmac.new(self.replay_key, act_form(tool, a).encode(), hashlib.sha256)" in hub_fn("replay_digest")
+     and "self.replay_key = secrets.token_bytes(32)" in hub_src()
+     and {"session", "delivery_mode", "timeout_ms", "pid", "window_id", "expect", "wait_for"} <= replay.IGNORED
+     and replay.act_form("press_key", {"key": "Return"}) == replay.act_form("hotkey", {"keys": ["Enter"]})),
+    ("SECURITY.md", r"at most (\d+) are kept, each for at most (\d+) minutes",
+     lambda m: int(m[1]) == replay.MAX_REPLAY_MARKS and int(m[2]) * 60 == replay.REPLAY_MARK_MAX_S),
+    ("SECURITY.md", r"A read of the window, sent after the uncertain outcome and answered without an error: "
+                    r"`get_window_state` \(any arguments, a `query` or `since` too\), `verify_state`, `get_browser_state` "
+                    r"of the window or of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it "
+                    r"for every window",
+     lambda m: replay.READ_TOOLS == {"get_window_state", "verify_state", "get_browser_state", "zoom", "get_desktop_state"}
+     and 'if not gone and not res.get("isError"):' in hub_fn("replay_settle")
+     and 'whole=tool == "get_desktop_state"' in hub_fn("replay_read_answer")),
+    ("SECURITY.md", r"`get_accessibility_tree` \(a list of processes and windows\), `list_windows` and "
+                    r"`parse_visual_regions`\s+\(it parses an earlier capture\) don't count",
+     lambda m: not {"get_accessibility_tree", "list_windows", "parse_visual_regions"} & replay.STEP_READS
+     and replay.STEP_READS == replay.READ_TOOLS | {"screenshot"}),
+    ("SECURITY.md", r"`get_browser_state` also reads every browser tab it names or reports \(its target, and those listed "
+                    r"in its answer\),\s+and binds its target to the window it read, so a refusal on a tab whose window "
+                    r"the hub knows names that read as\s+`next_call`",
+     lambda m: 'if tool == "get_browser_state":' in hub_fn("replay_read_answer")
+     and 'places |= {("tab", t) for t in tabs}' in hub_fn("replay_read_answer")
+     and 'return {"tool": "get_browser_state", "arguments": {"pid": bound[1], "window_id": bound[0]}}'
+     in hub_fn("replay_next_call")),
+    ("SECURITY.md", r"its `observe` of a window \(whether or not the batch held a\s+covered step\) and a `zoom` written "
+                    r"after its last action that ran",
+     lambda m: hub_fn("replay_settle").index("observed = self.replay_batch_reads(report, args, sc, t0)")
+     < hub_fn("replay_settle").index("if not acts:")
+     and 'if kind != "read" or tool not in STEP_READS or not (steps.get(j) or {}).get("ok"):'
+     in hub_fn("replay_batch_reads")
+     and "runs = set(batch_steps.reads_run(steps))" in raw("lib/hubguards/targets.py")
+     and "                if i in runs:" in raw("lib/hubguards/targets.py")),
+    ("SECURITY.md", r"Only the reads the\s+driver runs count: it skips a read written between actions, and after the last "
+                    r"action the latest `get_window_state`\s+or screenshot is the observation, a `zoom` runs after it, "
+                    r"and any other read is dropped \(`get_desktop_state` as a\s+step never runs\); `lib/batch_steps\.py` "
+                    r"reads a batch that way for the hub's other guards too",
+     lambda m: "last_act, after = trailing_reads(steps)" in raw("lib/batch_steps.py")
+     and normaliser().reads_run([{"tool": "get_desktop_state", "args": {}}, {"tool": "scroll", "args": {}}]) == []
+     and normaliser().reads_run([{"tool": "press_key", "args": {"key": "a"}}, {"tool": "get_window_state", "args": {}},
+                                {"tool": "press_key", "args": {"key": "b"}}, {"tool": "zoom", "args": {}},
+                                {"tool": "get_desktop_state", "args": {}}, {"tool": "screenshot", "args": {}}]) == [3]
+     and normaliser().reads_run([{"tool": "zoom", "args": {}}]) == []),
+    ("SECURITY.md", r"an uncertain step is settled at once only by a check that read that step's own\s+window after the "
+                    r"step.*?A check of another window, or of windows the hub\s+can't narrow to one, settles nothing",
+     lambda m: "if len(ws) != 1 or ANY in places:\n            return False" in hub_fn("replay_checked")
+     and '(j < last if kind == "expect" else j <= last)' in hub_fn("replay_checked")
+     and "if self.replay_one_window(wins) == w:" in hub_fn("replay_checked")
+     and "return next(iter(ws)) if len(ws) == 1 else None" in hub_fn("replay_one_window")),
+    ("SECURITY.md", r"Human pacing's changes to a batch\s+\(pointer moves added before clicks, long typing split into "
+                    r"runs\) don't hide a step: each of the caller's steps is\s+judged by every step it went out as, and "
+                    r"is uncertain when any of them is, or when some of them ran and some didn't",
+     lambda m: '"origin": origin' in raw("lib/pacing.py")
+     and 'call.step_origin = out.get("origin")' in raw("lib/hubguards/human_pacing.py")
+     and 'self.replay_batch_uncertain(report, acts, args, pend.get("step_origin"), observed)' in hub_fn("replay_settle")
+     and "parts = [k for k in range(n) if origin[k] == i and tools[k] == tool]" in hub_fn("replay_batch_uncertain")
+     and 'if not (any(x["unsure"] for x in infos) or (any(done) and not all(done))):'
+     in hub_fn("replay_batch_uncertain")),
+    ("SECURITY.md", r"A mark is kept per place, and each place is ended by its own read: a step\s+that could have run in "
+                    r"window 7 or 8 marks both, and a read of 7 leaves 8 marked",
+     lambda m: "for unit in self.replay_units(places):\n                    key = (digest, unit)" in hub_fn("replay_mark")
+     and "for w in ws:\n            u = {w}" in hub_fn("replay_units")),
+    ("SECURITY.md", r"The hub's instructions to its clients \(the habits line, and the rules note for a client with no\s+"
+                    r"shell\) say which: with `on`, that the hub refuses the same call until a read; with `note`, that "
+                    r"it only notes it;\s+with `off`, the habit alone",
+     lambda m: all(mcp_hub.REPLAY_HABITS[k] in mcp_hub.habits_for("shell", k)
+                   and mcp_hub.REPLAY_RULES[k] in mcp_hub.rules_note(replay=k) for k in ("on", "note", "off"))
+     and "refuses" in mcp_hub.REPLAY_HABITS["on"] and "only notes" in mcp_hub.REPLAY_HABITS["note"]
+     and mcp_hub.REPLAY_HABITS["off"] == "Never resend to make sure."
+     and "self.host_of(client), self.replay_mode))" in hub_src()
+     and raw("lib/mcp_lazy.py").count("mcp_hub.replay_mode(self.env)") == 3),
+    ("SECURITY.md", r"A record made while the driver connection is down waits \(at most (\d+)\) and goes once a\s+"
+                    r"connection is ready, tried again every (\d+) seconds while any wait",
+     lambda m: int(m[1]) == replay.MAX_REPLAY_RECORDS and float(m[2]) == replay.REPLAY_RECORD_RETRY_S
+     and "self.replay_connected()" in hub_fn("connect")
+     and "self.replay_wake.wait(REPLAY_RECORD_RETRY_S if self.replay_queue else None)" in hub_fn("_replay_send_run")),
+    ("SECURITY.md", r"each uncertain outcome is an `(\w+)` record \(the tool's name, the window id, the batch's step "
+                    r"numbers and why: `driver`, `error`,\s+`deadline`, `dropped`, `cancelled`, `client_gone`, "
+                    r"`answer_too_complex`, `withheld` or `restart`\) and each refusal a\s+`(\w+)` record \(the tool, "
+                    r"window, step, mode and whether it was a `repeat` or a `restart`\), never any text",
+     lambda m: (m[1], m[2]) == actionlog.HUB_RECORDS and set(actionlog.HUB_RECORD_SOURCES) == {
+         "driver", "error", "deadline", "dropped", "cancelled", "client_gone", "answer_too_complex", "withheld", "restart",
+         "repeat"}
+     and actionlog.hub_record({"kind": "uncertain_outcome", "text": "x", "args": {"text": "x"}}) == ("uncertain_outcome", {})),
+    ("skills/metacomputer/SKILL.md", r"After an uncertain outcome the hub refuses the same call on that window until you "
+                                     r"read it \(`(\w+)`\)",
+     lambda m: m[1] == replay.REPLAY_CODE
+     and "after an uncertain outcome the hub refuses the same call on that window until you read it" in mcp_hub.HABITS
+     and "never resend to make sure (the hub refuses that until a read)" in mcp_hub.rules_note(replay="on")),
+    ("architecture.md", r"the replay guard \(`replay\.py`; SECURITY\.md, \"Uncertain outcomes\"\):\s+at acting calls first "
+                        r"of the guards a read of the window satisfies \(before the\s+coordinate guard, the key guard and "
+                        r"the bot check, so its refusal is the one given\s+when one of them would refuse too\), last at "
+                        r"the send \(a covered call's in-flight\s+marker\), and at a call's result after the bot check's "
+                        r"marks",
+     lambda m: pipeline("ACTING").index("replay.gate") + 1 == pipeline("ACTING").index("coordinate.check")
+     < pipeline("ACTING").index("key_guard.check") < pipeline("ACTING").index("human_checks.gate")
+     and pipeline("SEND")[-1] == "replay.inflight"
+     and pipeline("RESULT").index("replay.settle") == pipeline("RESULT").index("human_checks.mark") + 1),
+    ("SECURITY.md", r"Of an acting call's guards, the\s+first refusal is the only one given, and the read that the "
+                    r"coordinate guard, the key guard or the bot check asks for\s+also ends the replay guard's mark; so "
+                    r"the replay guard runs before them",
+     lambda m: pipeline("ACTING").index("replay.gate") < min(pipeline("ACTING").index(k) for k in (
+         "coordinate.check", "key_guard.check", "human_checks.gate"))
+     and "replay_and_key_guard_checks()" in raw("tests/test_hub.py")),
+    ("CHANGELOG.md", r"It runs first of the guards a read of the window\s+satisfies \(before the coordinate guard, the "
+                     r"key guard and the bot check\), so when one of them would refuse the same\s+call too, the replay "
+                     r"guard's refusal is the one given",
+     lambda m: pipeline("ACTING")[:5] == ["bounded.launch", "replay.gate", "coordinate.check", "key_guard.check",
+                                          "human_checks.gate"]),
     # Human checks on screen (lib/botcheck.py, the hub's BOT_CHECK)
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
      lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
-     lambda m: "hit = hub.bot_target(name, args) if hub.bot_mode == \"on\" and hub.bot_marks else None" in hub_src()
+     lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
+     and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
      and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
-    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check,\s+or any read does after a handoff opened",
-     lambda m: 'whole = (args.get("query") in (None, "") and args.get("since") in (None, "")' in hub_src()
-     and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()),
+    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any read does "
+                    r"after a handoff opened \(one a call met while it was open, or a `--why captcha` handoff you "
+                    r"handed back\)",
+     lambda m: 'return (args.get("query") in (None, "") and args.get("since") in (None, "")' in hc_fn("whole_read")
+     and "whole = whole_read(args, res)" in hub_fn("mark_bot_check")
+     and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()
+     and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
+     and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
+     < hub_fn("bot_handed_back").index('self.handoff_seen = max(self.handoff_seen, rec["opened"])')),
+    ("SECURITY.md", r"An element token counts for its own read's window\s+whatever `window_id` says, each drag of "
+                    r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
+                    r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
+                    r"any window is marked, `run_script`, a page tool whose target the hub didn't see bound and an "
+                    r"element token whose read it can't place \(one out of its memory, or a read that named no window\) "
+                    r"are refused too",
+     lambda m: bot_routes_placed()),
+    ("SECURITY.md", r"So is pixel input aimed at the desktop \(a click with or without a point, a drag, typing or keys at x "
+                    r"and y, directly or in a batch\): it lands on whatever window is there",
+     lambda m: "if any(desktop_pixels(t, a, batch) for t, a, _s, batch in self.call_parts(name, args)):" in hub_fn("bot_target")
+     and "if desktop_pixels(tool, a, batch):" in hub_fn("bot_cleared_target")
+     and "for tool, a, specs, batch in self.call_parts(name, args):" in hub_fn("bot_cleared_target")
+     and all(human_checks_mod().desktop_pixels(t, {"scope": "desktop"}) for t in human_checks_mod().CLICK_TOOLS)
+     and human_checks_mod().desktop_pixels("type_text", {"scope": "desktop", "x": 1, "y": 1})
+     and human_checks_mod().desktop_pixels("click", {"x": 1, "y": 1}, {"scope": "desktop"})),
+    ("SECURITY.md", r"A mark lasts at most (\d+) minutes and ends when its window goes; what its reads showed of the check "
+                    r"goes with it\. While a `--why captcha` handoff that opened within (\d+) minutes of a mark is "
+                    r"open, the mark's age counts only until the handoff opened \(a read during it ends nothing\), and "
+                    r"a mark the hand-back couldn't clear counts its (\d+) minutes from the hand-back \(a read without "
+                    r"the check after the handoff still lifts it\); a handoff that ended any other way, or one for "
+                    r"another reason, changes nothing\. A handoff record that can't be read, which counts as open "
+                    r"until its time limit, holds every mark",
+     lambda m: int(m[1]) * 60 == int(m[2]) * 60 == int(m[3]) * 60 == human_checks_mod().BOT_MARK_MAX_S
+     and marks_end_whole() and mark_life_with_handoff()),
     ("SECURITY.md", r"The check looks at a read as the VM sent it \(masked\), before any other step on the result changes "
                     r"it, so the hidden-text marks and the hub's notes, which put a list where the content wasn't one, "
                     r"can't make a read it couldn't look at seem whole",
      lambda m: pipeline("RESULT")[0] == "human_checks.look" and masks_first()
      and "r.bot_scan = botcheck.scan(r.res)" in step_src("human_checks.look")
-     and "kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)" in hub_fn("mark_bot_check")
+     and "kind, checked, matches = r.bot_scan if r.bot_scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
     ("SECURITY.md", r"A read the check can't look at in full lifts no mark: a part of it that isn't in a read's shape "
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
@@ -3368,6 +3857,83 @@ CLAIMS = [
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
+    # A check the person handled (lib/hubguards/human_checks.py bot_handed_back, cleared_why; owners.handed_back)
+    ("SECURITY.md", r"each window marked at that moment, whose mark started at most (\d+) minutes before the handoff "
+                    r"opened \(at its last read, or at an earlier hand-back that kept it\), counts as cleared by you, "
+                    r"if a whole read of it showed the check in full",
+     lambda m: 'owners.handed_back(rec, why="captcha", now=now)' in hub_fn("bot_handed_back")
+     and 'seen["matches"] is None' in hub_fn("bot_handed_back") and "t > at" in hub_fn("bot_handed_back")
+     and int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
+     and 'rec["opened"] - start > BOT_MARK_MAX_S' in hub_fn("bot_handed_back")
+     and "start = self.mark_start(wid)" in hub_fn("bot_handed_back")
+     and "self.bot_handed_back(now)" in hub_fn("mark_bot_check")
+     and "self.bot_handed_back(now)" in hub_fn("bot_snapshot")),
+    ("SECURITY.md", r"a narrow read \(a `query` or `since`\) never replaces what\s+a whole one showed, and a window no "
+                    r"whole read showed the check in stays marked after the\s+hand-back, its note saying so: until a "
+                    r"whole read shows the check, each note says to read the window whole first, then to hand it over "
+                    r"again \(a narrow read never settles it\)",
+     lambda m: "if whole:            # only a whole read says what the check is" in hub_fn("mark_bot_check")
+     and "self._remember(self.bot_missed, wid, at, MAX_SEEN)" in hub_fn("bot_handed_back")
+     and "didn't clear it" in botcheck_mod().note("recaptcha", 7, True, missed_at=0.0)
+     and "missed = self.bot_missed.get(wid) if unseen else self.bot_missed.pop(wid, None)" in hub_fn("mark_bot_check")
+     and "read window 7 whole, then hand it over again" in botcheck_mod().note("recaptcha", 7, True, unseen=True,
+                                                                                missed_at=0.0)
+     and "It has now" not in botcheck_mod().note("recaptcha", 7, True, unseen=True, missed_at=0.0)
+     and "It has now" in botcheck_mod().note("recaptcha", 7, True, missed_at=0.0)
+     and "read it whole before you hand it over" in botcheck_mod().note("recaptcha", 7, True, unseen=True)
+     and botcheck_mod().note("recaptcha", 7, True) == botcheck_mod().note("recaptcha", 7, True, unseen=False)),
+    ("SECURITY.md", r"The widget's rows are each row a mark matched and every row inside it; every row it sits in, up to "
+                    r"and including the page's own document; and, unless the matched row is itself a frame or document "
+                    r"\(the widget's own frame, named for the check: then nothing around it is added, so the form it "
+                    r"sits in stays usable\), every row of the widget's own frame when it sits in a frame or document "
+                    r"inside the page, or else",
+     lambda m: widget_rule()),
+    ("SECURITY.md", r"A page tool's target is matched to its window only from `get_browser_state`'s own answer to an exact "
+                    r"bind \(a call that names a `window_id` and no `target_id` or `tab_id`, an answer that isn't a "
+                    r"snapshot, binds exactly and names no other window\): a snapshot never moves a target to another "
+                    r"window, and a target bound to two windows can't be placed",
+     lambda m: targets_learned_from_binds()),
+    ("SECURITY.md", r"a line it can't read as a row makes only that line and the rows under\s+it unplaceable, and so does a "
+                    r"row number on two lines, one no line has, or one past the highest",
+     lambda m: row_grammar()),
+    ("SECURITY.md", r"The hub's own reconnect after an input reset \(the handoff's own\s+reset, say, before the first "
+                    r"background input after it\) isn't a new runtime",
+     lambda m: "if not self.renewing:" in hub_fn("_reset_runtime")
+     and hub_fn("_reset_runtime").index("self.bot_rows.clear()") < hub_fn("_reset_runtime").index("if not self.renewing:")
+     and "self.renewing = True" in raw("lib/hubguards/devices.py")
+     and "finally:\n            self.renewing = False" in raw("lib/hubguards/devices.py")),
+    ("SECURITY.md", r"The hub learns how a handoff ended only from its record, which only `lib/handoff.py` writes and which "
+                    r"ends as done only from those routes of yours \(never from an agent's session or a process without "
+                    r"your terminal\), never from a call's arguments or a page's text: a cancel, the time limit or the "
+                    r"agent's own cancel clears nothing",
+     lambda m: handed_back_only_by_the_person()),
+    ("SECURITY.md", r"and the texts the marks matched \(at most (\d+), each cut to (\d+) characters\)",
+     lambda m: int(m[1]) == botcheck_mod().MAX_MATCHES and int(m[2]) == botcheck_mod().MATCH_MAX
+     and "set(matches) <= clear[\"matches\"]" in hub_fn("mark_bot_check")
+     and "title == clear[\"title\"] and site == clear[\"site\"]" in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"the hub keeps these rows for the last (\d+) reads",
+     lambda m: int(m[1]) == human_checks_mod().MAX_ROW_READS
+     and "self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)" in hub_fn("keep_rows")),
+    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed",
+     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")),
+    ("SECURITY.md", r"(\d+) minutes have passed since the hand-back, or `BOT_CHECK` changes",
+     lambda m: int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
+     and 'c["mode"] == self.bot_mode and 0 <= now - c["at"] <= BOT_MARK_MAX_S' in hub_fn("clearance_holds")
+     and "self.page_site(wid) == c[\"site\"]" in hub_fn("clearance_holds")
+     and "self.bot_cleared.clear()" in hub_fn("_reset_runtime")),
+    ("SECURITY.md", r"On a window you cleared, keys sent to the focused element aren't policed",
+     lambda m: "if tool in KEY_TOOLS:\n            return None" in hub_fn("cleared_why")),
+    ("SECURITY.md", r'a label or value that is that note word for word \("([^"]+)"',
+     lambda m: m[1] == hidden_text.DRIVER_OFFSCREEN_NOTE and hidden_text._driver_note(" " + m[1] + "\n")
+     and not hidden_text._driver_note("off-screen: " + "x" * 50)
+     and "not _driver_note(e.get(\"label\"))" in raw("lib/hidden_text.py")),
+    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a label or\s+value that only "
+                    r"starts like it, carries an invisible character, or runs on past padding of\s+any length still counts",
+     lambda m: int(m[1]) == hidden_text.DRIVER_NOTE_SLACK
+     and not hidden_text._driver_note("\u200b" + hidden_text.DRIVER_OFFSCREEN_NOTE)
+     and not any(hidden_text._driver_note(hidden_text.DRIVER_OFFSCREEN_NOTE + pad * hidden_text.MAX_UNIT_CHARS + "x")
+                 for pad in (" ", "\u200b"))
+     and "norm(" not in raw("lib/hidden_text.py").split("def _driver_note", 1)[1].split("\ndef ", 1)[0]),
     ("SECURITY.md", r"with the kind only, never page text",
      lambda m: 'return (f"Claude is stopped at {LABEL.get(kind, \'a human check\')}: it needs you to complete it",' in raw("lib/botcheck.py")
      and '{"kind": kind if kind in KINDS else "generic"})' in raw("lib/botcheck.py")),
@@ -5004,12 +5570,150 @@ def step_src(name):
     return m.group(1) if m else ""
 
 
+def botcheck_mod():
+    import botcheck
+    return botcheck
+
+
+def human_checks_mod():
+    from hubguards import human_checks
+    return human_checks
+
+
+def hc_fn(name):
+    """A module-level function's body in lib/hubguards/human_checks.py."""
+    m = re.search(r"^def %s\(.*?\n(.*?)(?=^\S|\Z)" % re.escape(name), raw("lib/hubguards/human_checks.py"), re.S | re.M)
+    return m.group(1) if m else ""
+
+
+def bot_routes_placed():
+    """The bot check places every route to a window: an element token by its own read's window beside window_id
+    (spec_windows, read by bot_target and cleared_reach), parallel_mouse_drag by its drags, a page tool by the window its
+    target was bound to (learn_target from get_browser_state), and run_script or a page target it can't place reach
+    every marked or cleared window."""
+    hc = human_checks_mod()
+    return (all(t in hc.ACTING for t in ("run_script", "parallel_mouse_drag", "browser_click", "browser_type",
+                                         "browser_navigate", "browser_pointer", "browser_select"))
+            and "out.append(snap[1])" in hub_fn("spec_windows") and "self.spec_windows(spec)" in hub_fn("bot_target")
+            and "self.spec_windows(spec)" in hub_fn("cleared_reach")
+            and "return drag_specs(args)" in hub_fn("call_specs")
+            and 'return [{"window_id": w} if _int(w) else UNPLACED]' in hub_fn("call_specs")
+            and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("bot_target")
+            and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("cleared_reach")
+            and "return snap is None or not _int(snap[1])" in hub_fn("token_unplaced")
+            and 'if name == "run_script":' in hub_fn("bot_target") and 'if name == "run_script":' in hub_fn("bot_cleared_target")
+            and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py")
+            and hc.drag_specs({"drags": [{"window_id": 7}, {}]}) == [{"window_id": 7}, hc.UNPLACED]
+            and all(hc.desktop_pixels(t, {"scope": "desktop"}) for t in hc.CLICK_TOOLS))
+
+
+def widget_rule():
+    """botcheck.widget_rows: the matched row and its rows, the rows it sits in up to the page's document, all of the
+    widget's own frame inside the page, or (a check drawn in the page) its nearest container's rows; the page's own
+    fields outside those aren't the widget."""
+    b = botcheck_mod()
+    framed = ('- [0] frame "w"\n  - [1] document web "p"\n    - [2] entry "Name"\n    - [3] section ""\n'
+              '      - [4] document web "x"\n        - [5] check box "I\'m not a robot"\n        - [6] link "Terms"\n'
+              '    - [7] push button "Send"\n')
+    drawn = ('- [0] document web "p"\n  - [1] form ""\n    - [2] heading "Please verify you are human"\n'
+             '    - [3] push button "Hold"\n  - [4] entry "Email"\n')
+    own = ('- [0] document web "p"\n  - [1] form ""\n    - [2] entry "Email"\n    - [3] internal frame "reCAPTCHA"\n'
+           '      - [4] check box ""\n    - [5] push button "Send"\n')
+    a, d, o = b.widget_rows(framed), b.widget_rows(drawn), b.widget_rows(own)
+    return (a is not None and a.widget == frozenset({1, 3, 4, 5, 6})
+            and d is not None and d.widget == frozenset({0, 1, 2, 3})
+            and o is not None and o.widget == frozenset({0, 1, 3, 4}))
+
+
+def marks_end_whole():
+    """Every path that drops a bot-check mark or clearance drops what its check showed and a missed hand-back with it
+    (drop_mark, drop_clearance): lifted, 30 minutes on (expire_marks, at a call and at a read, after the hand-back is
+    applied and before the read's mark), its window gone, the clearance ended."""
+    hc = raw("lib/hubguards/human_checks.py")
+    body = hub_fn("drop_mark")
+    return (all(f"self.{t}.pop(wid, None)" in body for t in ("bot_marks", "bot_seen", "bot_missed"))
+            and all(f"self.{t}.pop(wid, None)" in hub_fn("drop_clearance") for t in ("bot_cleared", "bot_seen", "bot_missed"))
+            and hc.count("self.bot_marks.pop(") == 1 and hc.count("self.bot_cleared.pop(") == 1
+            and "self.drop_mark(w)" in hub_fn("expire_marks") and "self.expire_marks(now)" in hub_fn("bot_snapshot")
+            and 0 <= hub_fn("mark_bot_check").find("self.bot_handed_back(now)")
+            < hub_fn("mark_bot_check").find("self.expire_marks(now)")
+            < hub_fn("mark_bot_check").find("self._remember(self.bot_marks")
+            and "self.drop_mark(w)                     # the window has gone" in hub_fn("bot_snapshot"))
+
+
+def mark_life_with_handoff():
+    """A mark's life and the handoff (human_checks.expire_marks, mark_ended, open_captcha; bot_handed_back): an open
+    captcha handoff holds a mark it opened within 30 minutes of, and a record that can't be read holds every mark; a
+    mark the hand-back couldn't clear restarts its life at the hand-back (bot_life), its own time, which the lift after
+    a handoff reads, unchanged; an ended handoff or one for another reason holds nothing."""
+    hc = human_checks_mod()
+    n, m = 1766250000.0, 60
+    return (hc.mark_ended(n - 31 * m, n, None) and not hc.mark_ended(n - 31 * m, n, n - 29 * m)
+            and hc.mark_ended(n - 62 * m, n, n - 31 * m) and not hc.mark_ended(n - 31 * m, n, hc.HOLD_ALL)
+            and 'if rec and rec.get("unreadable"):\n        return HOLD_ALL' in hc_fn("open_captcha")
+            and 'if rec and rec.get("why") == "captcha":' in hc_fn("open_captcha")
+            and "rec = owners.open_handoff(now)" in hc_fn("open_captcha")
+            and "if w in self.bot_marks and mark_ended(self.mark_start(w), now, opened):" in hub_fn("expire_marks")
+            and "self.bot_life[wid] = max(start, at)" in hub_fn("bot_handed_back")
+            and "self.bot_marks[wid] =" not in hub_fn("bot_handed_back")
+            and "return max(t, self.bot_life.get(wid, t))" in hub_fn("mark_start")
+            and "self.handoff_seen > self.bot_marks[wid][2]" in hub_fn("mark_bot_check")
+            and "self.bot_life.pop(wid, None)" in hub_fn("mark_bot_check")
+            and "self.bot_life.pop(wid, None)" in hub_fn("drop_mark")
+            and "mark_ended(start, now, open_captcha(now))" in hc_fn("mark_failed"))
+
+
+def targets_learned_from_binds():
+    """A page tool's target is learned only from an exact bind-mode get_browser_state (targets.learn_target)."""
+    src = hub_fn("learn_target")
+    return ('for k in ("target_id", "tab_id")' in src and 'sc.get("mode") == "snapshot"' in src
+            and 'sc.get("binding_quality") != "exact"' in src and "said == wid" in src
+            and "if tid in self.browser_targets and self.browser_targets[tid] != wid:" in src
+            and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py"))
+
+
+def row_grammar():
+    """botcheck.widget_rows reads either system's role names and rows with a value or neither; a line it can't read
+    makes only it and its rows unknown, and so do a row number on two lines, one no line has, or one past the highest."""
+    b = botcheck_mod()
+    tree = ('- [0] AXWebArea "p"\n  - [1] heading 2 "Hi"\n  - [2] entry value="x"\n  - [3] AXCheckBox "I\'m not a robot"\n'
+            '  ?? [4]\n    - [5] link "a"\n  - [7] link "b"\n  - [7] link "c"\n')
+    r = b.widget_rows(tree)
+    v = {n: b.row_verdict(r, n) for n in range(10)} if r is not None else {}
+    return (v.get(1) is None and v.get(2) is None and v.get(3) == "widget" and v.get(4) == "unclear"
+            and v.get(5) == "unclear" and v.get(6) == "unclear" and v.get(7) == "unclear" and v.get(8) == "unclear")
+
+
+def handed_back_only_by_the_person():
+    """owners.handed_back counts a record only when the person ended it as done from their own routes (lib/handoff.py
+    writes "done" only from the user's terminal, Enter where it waits there, and the panel), for the reason asked; the hub
+    asks the record and nothing else (no call's arguments, no page)."""
+    t = 1_000_000.0
+    base = {"v": 1, "id": "h-000000000001", "status": "done", "why": "captcha", "opened": t, "deadline": t + 600,
+            "ended": t + 60, "ended_from": "mac_panel"}
+    yes = [dict(base, ended_from=f) for f in ("terminal", "enter", "mac_panel")]
+    no = [dict(base, status="cancelled", ended_from="terminal"), dict(base, status="cancelled", ended_from="claude_session"),
+          dict(base, status="timed_out", ended_from="time_limit"), dict(base, ended_from="process"),
+          dict(base, ended_from="claude_session"), dict(base, why="login"), dict(base, unreadable=True),
+          dict(base, ended=t + 9999), None]
+    body = hub_fn("bot_handed_back")
+    hand = raw("lib/handoff.py")
+    return (owners.HANDOFF_PERSON_DONE == ("terminal", "enter", "mac_panel")
+            and all(owners.handed_back(r, why="captcha", now=t + 120) for r in yes)
+            and not any(owners.handed_back(r, why="captcha", now=t + 120) for r in no)
+            and "rec = owners.handoff_record()" in body and "args" not in body
+            and 'ended_from = "terminal" if interactive else ("claude_session" if own_session else "process")' in hand
+            and 'if to == "done" and not interactive:' in hand and 'end(hid, to, "mac_panel")' in hand
+            and '"done", "enter")' in hand)
+
+
 def decided_before_logs():
     """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
-    check in each of its three branches, the hidden-text check after apply() and after its failure note."""
+    check in each of its five branches (unchecked, a check the person handled, a check, a mark lifted, a clearance
+    ended), the hidden-text check after apply() and after its failure note."""
     bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
     dec = "r.decided.add(name_of(mark))"
-    ok = bot.count(dec) == 3 and hidden.count(dec) == 2
+    ok = bot.count(dec) == 5 and hidden.count(dec) == 2
     for body in (bot, hidden):
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
@@ -5142,9 +5846,9 @@ def unchecked_reads():
              {"structuredContent": {"window_id": 7}},
              {"content": {"bad": "shape"}, "structuredContent": {"tree_markdown": "- [1] text \"hello\""}})
     body = hub_fn("mark_bot_check")
-    return (all(botcheck.scan(r) == (None, False) for r in reads)
-            and botcheck.scan({"content": [plain]}) == (None, True)
-            and 0 <= body.find("if not checked and not kind:") < body.find("self.bot_marks.pop(wid, None)"))
+    return (all(botcheck.scan(r) == (None, False, None) for r in reads)
+            and botcheck.scan({"content": [plain]}) == (None, True, ())
+            and 0 <= body.find("if not checked and not kind:") < body.find("self.drop_mark(wid)"))
 
 
 def masks_first():
@@ -5174,7 +5878,7 @@ def reset_at_open():
     """Opening a handoff resets the guest's input devices after writing the record, before letting go of the dispatch
     lock it holds exclusively (lib/handoff.py open_and_wait), over the SSH command bin/metacomputer passes."""
     h = raw("lib/handoff.py")
-    i, w, x = h.find("input_reset.at_handoff(TRANSPORT))"), h.find("write_record(rec)\n"), \
+    i, w, x = h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n"), h.find("write_record(rec)\n"), \
         h.find("held.__exit__(None, None, None)")
     return (0 < w < i < x
             and 'exec "$PY" "$LAB_ROOT/lib/handoff.py" --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}" "$@"'
@@ -5206,17 +5910,374 @@ def every_reset_rules():
 
 
 def read_only_held():
-    """An agent's `sh --read-only` (its own script: user_script) waits during a handoff, checked again under the
-    dispatch lock right before it starts (gate); the person at their terminal and metacomputer's own fixed read
-    scripts (vm_claude's) don't."""
+    """An agent's `sh --read-only` (its own script: user_script) waits during a handoff where its guest doesn't confine
+    it (no confinement read), checked again under the dispatch lock right before it starts (gate); a confined one goes
+    ahead, refused after the run when its confinement failed while a handoff is open; the person at their terminal and
+    metacomputer's own fixed read scripts (vm_claude's) don't wait."""
     rg = raw("lib/vm_shell.py")
     i = rg.index('    agent_read = (o["read_only"] and user_script\n'
                  '                  and not (owners.at_user_terminal((0,)) or owners.at_user_terminal((2,))))')
+    c = rg.index('    confine = None\n    if o["read_only"] and user_script:\n        try:\n'
+                 '            confine = read_only_confine()\n')
     return ("res, code = run_guarded(o, transport, script, user_script=True)" in rg
-            and "    if agent_read:\n        handoff = owners.open_handoff()\n        if handoff:" in rg[i:i + 500]
-            and 'gate if (not o["read_only"] or agent_read) else None)' in rg
+            and c < i
+            and "    if agent_read and confine is None:\n        handoff = owners.open_handoff()\n        if handoff:" in rg[i:i + 500]
+            and 'gate if (not o["read_only"] or (agent_read and confine is None)) else None,' in rg
+            and 'if res.get("kind") == "confine" and agent_read:' in rg
             and "            with owners.acting():\n                yield" in rg
             and "user_script=True" not in raw("lib/vm_claude.py"))
+
+
+_ro_mod = []
+
+
+def ro_confiner():
+    """The Ubuntu guest's --read-only confinement program, loaded as a module (it runs nothing on import)."""
+    if not _ro_mod:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ro_confine_claims",
+                                                      os.path.join(LAB, "guests", "ubuntu", "read_only_confine.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ro_mod.append(mod)
+    return _ro_mod[0]
+
+
+def ro_bpf(machine, abi, call, *args, arch=None):
+    """What the confinement's seccomp program answers to one call: allow, eperm, kill or a number (a small classic
+    BPF interpreter: loads from seccomp_data, AND with a constant, TAX, jumps (JEQ against X too), returns)."""
+    m = ro_confiner()
+    prog = m.seccomp_program(machine, abi)
+    ins = [struct.unpack("<HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
+    nr = m.SYSCALLS[machine][call] if isinstance(call, str) else call
+    args = [x & 0xFFFFFFFFFFFFFFFF for x in args] + [0] * (6 - len(args))
+    data = struct.pack("<IIQ6Q", nr & 0xFFFFFFFF, m.ARCHES[machine] if arch is None else arch, 0, *args)
+    a = x = pc = 0
+    while True:
+        code, jt, jf, k = ins[pc]
+        if code == 0x06:
+            return {m.RET_ALLOW: "allow", m.DENIED: "eperm", m.NOT_HERE: "enosys", m.RET_KILL_PROCESS: "kill"}.get(k, k)
+        if code == 0x20:
+            a = struct.unpack_from("<I", data, k)[0]
+            pc += 1
+            continue
+        if code == 0x54:
+            a &= k
+            pc += 1
+            continue
+        if code == 0x07:                            # TAX
+            x = a
+            pc += 1
+            continue
+        hit = (a == k if code == 0x15 else a == x if code == 0x1D else a >= k if code == 0x35 else bool(a & k))
+        pc += 1 + (jt if hit else jf)
+
+
+def ro_both(abi, call, *args):
+    return {ro_bpf(mach, abi, call, *args) for mach in ("aarch64", "x86_64")}
+
+
+def ro_guests():
+    """Ubuntu's manifest names the confinement (its program in its folder); macOS's names none."""
+    from guestkit import manifests as gm
+    path = gm.part("ubuntu", "read_only_confine")
+    return (bool(path) and os.path.realpath(path) == os.path.join(os.path.realpath(LAB), "guests", "ubuntu",
+                                                                  "read_only_confine.py")
+            and gm.part("macos", "read_only_confine") is None)
+
+
+def ro_wired():
+    """The Mac reads the guest's part on every --read-only run of the caller's own and sends it after the header; the
+    VM's half runs the script through it (python3 -I, a status descriptor) and only through it when asked to confine,
+    and a run that didn't say it was confined is a refusal."""
+    rg, g = raw("lib/vm_shell.py"), raw("lib/vm_shell_guest.py")
+    run = g[g.index("        if confine:\n            prog = os.path.join(d, CONFINE_NAME)"):]
+    return ('header = {**header, "confine": True, "confine_bytes": len(confine)}' in rg
+            and 'json.dumps(header).encode() + b"\\n" + (confine or b"")' in rg
+            and 'path = _gm.part(_gr.of_env(), "read_only_confine")' in rg
+            and 'argv = [sys.executable or "python3", "-I", prog, "--status-fd", str(status_w), "--", *argv]' in run[:600]
+            and run.index("argv = [sys.executable") < run.index("proc = subprocess.Popen(argv,")
+            and "if failed or (ok is None and status == \"exited\"):" in g
+            and ro_guests())
+
+
+def ro_abi_floor(abi):
+    """Landlock ABI ABI (3) or later, or the run is refused (its own step, in the Mac's words), and from it TRUNCATE is
+    handled: the scratch folder and /dev/null alone get it."""
+    m = ro_confiner()
+    import vm_shell
+    group = os.getpgrp()                            # (this test process's own: never moved by the stand-in)
+
+    def refused(have):
+        class K(m.Kernel):
+            """A stand-in: nothing here reaches the real calls (setpgid would move this test process to a group of
+            its own, and fails when it leads its session); any call with an effect it doesn't expect fails."""
+
+            def setsid(self):
+                pass
+
+            def setpgid(self):
+                pass
+
+            def getsid(self):
+                return os.getpid()
+
+            def prctl(self, option, *a):
+                return 1
+
+            def went_on(self, *a, **kw):
+                raise AssertionError("went on")
+
+            syscall = landlock_add_rule = landlock_restrict_self = seccomp = open_path = close = went_on
+            top_entries = proc_status = pids = member = send = exec = went_on
+
+            def machine(self):
+                return "aarch64"
+
+            def landlock_abi(self):
+                return have
+
+            def close_from(self, low, keep):
+                pass
+
+            def landlock_create_ruleset(self, attr):
+                raise AssertionError("went on")
+        r, w = os.pipe()
+        try:
+            m.confine(K(), w, "/s", os.getppid(), {})
+        except m.Fail as f:
+            return f.step == "landlock_old"
+        except AssertionError:
+            return False
+        finally:
+            os.close(r)
+            os.close(w)
+        return False
+    plan = m.landlock_plan(abi, "/s", [("etc", True), ("vmlinuz", False)])
+    return (m.MIN_ABI == abi == 3 and refused(1) and refused(2) and os.getpgrp() == group
+            and "landlock_old" in vm_shell.CONFINE_STEPS
+            and "Linux 6.2" in vm_shell.CONFINE_STEPS["landlock_old"]
+            and all(raises_value(lambda a=a: m.landlock_plan(a, "/s", [])) and raises_value(
+                lambda a=a: m.seccomp_program("x86_64", a)) for a in (1, 2))
+            and m.fs_rights(abi) & m.FS_TRUNCATE
+            and sorted(r[1] for r in plan if r[0] == "path" and r[2] & m.FS_TRUNCATE) == ["/dev/null", "/s"])
+
+
+def raises_value(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
+def ro_files():
+    m = ro_confiner()
+    ok = True
+    for abi in range(m.MIN_ABI, m.KNOWN_ABI + 1):
+        plan = m.landlock_plan(abi, "/s", [("usr", True), ("etc", True), ("vmlinuz", False)])
+        paths = {r[1]: r[2] for r in plan if r[0] == "path"}
+        ok = ok and (paths["/"] == m.FS_READ_DIR and paths["/usr"] == m.READ | m.FS_READ_DIR
+                     and paths["/vmlinuz"] == m.READ and paths["/s"] == m.fs_rights(abi)
+                     and paths["/dev/null"] & m.FS_WRITE_FILE and paths["/dev/null"] & m.FS_READ_FILE
+                     and {p for p in paths if p.startswith("/dev")} == {"/dev/null"} | {"/dev/" + n for n in m.DEV_READ}
+                     and all(paths["/dev/" + n] == m.FS_READ_FILE for n in m.DEV_READ)
+                     and not any(v & m.FS_WRITE_FILE for p, v in paths.items() if p not in ("/s", "/dev/null")))
+    return (ok and m.DEV_READ == ("zero", "full", "random", "urandom")
+            and m.scrubbed_env({"HOME": "/h"}, "/s").get("TMPDIR") == "/s"
+            and 'DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)'
+            in raw("guests/ubuntu/read_only_confine.py"))
+
+
+def ro_metadata():
+    m = ro_confiner()
+    calls = ("chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "setxattr",
+             "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime", "utimes", "futimesat",
+             "utimensat")
+    return (all(c in m.ALWAYS_DENIED for c in calls)
+            and all(ro_bpf("x86_64", 4, c) == "eperm" for c in calls)
+            and all(ro_bpf("aarch64", 4, c) == "eperm" for c in calls if c in m.SYSCALLS["aarch64"])
+            and all(ro_both(4, "ioctl", 3, v) == {"eperm"} for v in m.FS_IOCTLS.values())
+            and "FS_IOC_SETFLAGS" in m.FS_IOCTLS)
+
+
+def ro_desktop():
+    m = ro_confiner()
+    return (m.DESKTOP_ENV == ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+                              "AT_SPI_BUS_ADDRESS", "SSH_AUTH_SOCK")
+            and not set(m.DESKTOP_ENV) & set(m.scrubbed_env({v: "x" for v in m.DESKTOP_ENV}, "/s"))
+            and ro_both(4, "socket", 1, 1, 0) == {"eperm"} and ro_both(4, "socket", 1, 2, 0) == {"eperm"}
+            and ro_both(4, "socketpair", 1, 1, 0) == {"allow"} and ro_both(4, "socketpair", 1, 2, 0) == {"eperm"}
+            and all(ro_both(4, c) == {"eperm"} for c in ("ptrace", "process_vm_readv", "process_vm_writev",
+                                                          "pidfd_getfd", "shmget", "shmat", "msgget", "semget",
+                                                          "mq_open", "add_key", "keyctl", "io_uring_setup", "bpf",
+                                                          "perf_event_open", "setsid"))
+            and "setsid" in m.ALWAYS_DENIED)
+
+
+def ro_signals(scoped):
+    """kill: a check or its own group, at every ABI; a check to outside refused by Landlock from ABI SCOPED (6:
+    SCOPE_SIGNAL); tkill/tgkill a check or SIGURG (23) below it, any from it; the queued ones a check below it, any
+    from it; pidfd_send_signal a check only."""
+    m = ro_confiner()
+    below = [a for a in range(m.MIN_ABI, scoped)]
+    at = [a for a in range(scoped, m.KNOWN_ABI + 1)]
+    every = below + at
+    return (scoped == 6 and m.SIGURG == 23
+            and all(len(m.ruleset_attr(a)) == 24 and struct.unpack("<QQQ", m.ruleset_attr(a))[2] & m.SCOPE_SIGNAL
+                    for a in at) and all(len(m.ruleset_attr(a)) < 24 for a in below)
+            and all(ro_both(a, "kill", 1234, 15) == {"eperm"} and ro_both(a, "kill", 1234, 0) == {"allow"}
+                    and ro_both(a, "kill", 0, 9) == {"allow"} and ro_both(a, "kill", -1, 9) == {"eperm"}
+                    and ro_both(a, "pidfd_send_signal", 5, 9, 0, 0) == {"eperm"}
+                    and ro_both(a, "pidfd_send_signal", 5, 0, 0, 0) == {"allow"} for a in every)
+            and all(ro_both(a, "tkill", 1234, 9) == {"eperm"} and ro_both(a, "tkill", 1234, 23) == {"allow"}
+                    and ro_both(a, "tkill", 1234, 0) == {"allow"} and ro_both(a, "tgkill", 1, 2, 9) == {"eperm"}
+                    and ro_both(a, "tgkill", 1, 2, 23) == {"allow"} and ro_both(a, "rt_sigqueueinfo", 1, 23, 0) == {"eperm"}
+                    and ro_both(a, "rt_tgsigqueueinfo", 1, 2, 10, 0) == {"eperm"} for a in below)
+            and all(ro_both(a, "tkill", 1234, 9) == {"allow"} and ro_both(a, "tgkill", 1, 2, 15) == {"allow"}
+                    and ro_both(a, "rt_sigqueueinfo", 1, 10, 0) == {"allow"}
+                    and ro_both(a, "rt_tgsigqueueinfo", 1, 2, 10, 0) == {"allow"} for a in at))
+
+
+def ro_no_stop_cont():
+    """No signal that stops or continues a process (18 to 22) at any ABI: not by kill (its own group's too), tkill,
+    tgkill, the queued calls or pidfd_send_signal, nor as clone's end signal, PR_SET_PDEATHSIG's or F_SETSIG's; other
+    signals there still allowed; clone3 and timer_create ENOSYS."""
+    m = ro_confiner()
+    abis = range(m.MIN_ABI, m.KNOWN_ABI + 1)
+    return ((m.STOP_CONT_FIRST, m.STOP_CONT_LAST) == (18, 22) and set(m.NOT_HERE_CALLS) == {"clone3", "timer_create"}
+            and all(ro_both(a, "kill", 0, s) == {"eperm"} and ro_both(a, "tkill", 5, s) == {"eperm"}
+                    and ro_both(a, "tgkill", 5, 6, s) == {"eperm"} and ro_both(a, "rt_sigqueueinfo", 5, s, 0) == {"eperm"}
+                    and ro_both(a, "rt_tgsigqueueinfo", 5, 6, s, 0) == {"eperm"}
+                    and ro_both(a, "pidfd_send_signal", 3, s, 0, 0) == {"eperm"}
+                    and ro_both(a, "clone", 0x01200000 | s) == {"eperm"} and ro_both(a, "prctl", 1, s) == {"eperm"}
+                    and ro_both(a, "fcntl", 3, 10, s) == {"eperm"} for a in abis for s in range(18, 23))
+            and all(ro_both(a, "kill", 0, 15) == {"allow"} and ro_both(a, "clone", 0x01200011) == {"allow"}
+                    and ro_both(a, "prctl", 1, 9) == {"allow"} and ro_both(a, "fcntl", 3, 10, 29) == {"allow"}
+                    and ro_both(a, "clone3", 0, 88) == {"enosys"} and ro_both(a, "timer_create", 1, 0, 0) == {"enosys"}
+                    for a in abis))
+
+
+def ro_session_layout():
+    """The run's parent leads its session (setsid when it doesn't yet, before it forks); the child makes its own group
+    (setpgid, never setsid); setsid refused and setpgid only to a new group (pgid 0, or pgid == pid) at every ABI; the
+    end never looks at the parent itself and, killing, stops first what it finds running; the VM half signals a
+    confined run's program by its pid."""
+    m = ro_confiner()
+    src = raw("guests/ubuntu/read_only_confine.py")
+    run = src[src.index("def run(status_fd, cmd, k=None):"):src.index("USAGE = ")]
+    conf = src[src.index("def confine("):src.index("def child(")]
+    end = src[src.index("def end_session("):src.index("DIR_FLAGS = ")]
+    kill = end[end.index("        while True:\n            left = "):]
+    abis = range(m.MIN_ABI, m.KNOWN_ABI + 1)
+    return ("setsid" in m.ALWAYS_DENIED and "if k.getsid() != os.getpid():" in run and "k.setsid()" in run
+            and run.index("k.setsid()") < run.index("pid = os.fork()") and "end_session(k, me, keep=pid)" in run
+            and "k.setpgid()" in conf and "k.setsid()" not in conf and "and p != me}" in end
+            and kill.index("k.send(p, sid, signal.SIGSTOP)") < kill.index("k.send(p, sid, signal.SIGKILL)")
+            and all(ro_both(a, "setpgid", 0, 0) == {"allow"} and ro_both(a, "setpgid", 77, 77) == {"allow"}
+                    and ro_both(a, "setpgid", 77, 0) == {"allow"} and ro_both(a, "setpgid", 0, 77) == {"eperm"}
+                    and ro_both(a, "setpgid", 77, 78) == {"eperm"} for a in abis)
+            and "by_pid=confine" in raw("lib/vm_shell_guest.py"))
+
+
+def ro_survivor_confined():
+    """Landlock's restrict_self and the seccomp filter come before the script's exec, after NO_NEW_PRIVS (each is the
+    process's for good: inherited by every child, never lifted), and the run's end leaves the processes it can't end
+    as they are."""
+    src = raw("guests/ubuntu/read_only_confine.py")
+    conf = src[src.index("def confine("):src.index("def child(")]
+    child = src[src.index("def child("):src.index("def run(")]
+    ll = src[src.index("def apply_landlock("):]
+    return (conf.index("k.prctl(PR_SET_NO_NEW_PRIVS, 1)") < conf.index("apply_landlock(k, abi, scratch)")
+            < conf.index("k.seccomp(seccomp_program(machine, abi))")
+            and "k.landlock_restrict_self(" in ll[:ll.index("\ndef ")]
+            and child.index("confine(") < child.index("k.exec(cmd, env)"))
+
+
+def ro_network(abi, ports):
+    m = ro_confiner()
+    at = m.landlock_plan(abi, "/s", [])
+    below = m.landlock_plan(abi - 1, "/s", [])
+    return (m.WEB_PORTS == ports and abi == 4
+            and [r for r in at if r[0] == "port"] == [("port", p, m.NET_CONNECT_TCP) for p in ports]
+            and not [r for r in below if r[0] == "port"]
+            and struct.unpack("<QQ", m.ruleset_attr(abi))[1] == m.NET_BIND_TCP | m.NET_CONNECT_TCP
+            and ro_both(abi, "socket", 2, 1, 0) == {"allow"} and ro_both(abi - 1, "socket", 2, 1, 0) == {"eperm"}
+            and ro_both(abi - 1, "socket", 10, 1, 0) == {"eperm"}
+            and "so the confined run had no network at all" in raw("lib/vm_shell.py"))
+
+
+def ro_inet_kinds(abi):
+    """From ABI ABI (4): IPv4 and IPv6 sockets only TCP (stream, 0 or 6), UDP (datagram, 0 or 17) and ping (datagram,
+    ICMP for IPv4, ICMPv6 for IPv6), the type's NONBLOCK and CLOEXEC flags aside; listen and a Fast Open send refused at
+    every ABI; below ABI 4 no IPv4 or IPv6 socket."""
+    m = ro_confiner()
+    flags = m.SOCK_NONBLOCK | m.SOCK_CLOEXEC
+    allowed = [(2, 1, 0), (2, 1, 6), (10, 1, 0), (10, 1, 6), (2, 2, 0), (2, 2, 17), (10, 2, 17), (2, 2, 1), (10, 2, 58),
+               (2, 1 | flags, 0), (10, 2 | m.SOCK_NONBLOCK, 17), (2, 1 | m.SOCK_CLOEXEC, 6)]
+    refused = [(2, 1, 262), (10, 1, 262), (2, 1 | flags, 262), (2, 1, 132), (10, 5, 132), (2, 5, 0), (2, 3, 1),
+               (10, 3, 58), (2, 2, 136), (10, 2, 136), (2, 6, 0), (2, 10, 0), (2, 2, 58), (10, 2, 1), (2, 1, 17),
+               (2, 2, 6), (2, 1 | 0x100, 0), (2, 1, 1 << 32 | 262)]
+    return (abi == 4 and all(ro_both(abi, "socket", *a) == {"allow"} for a in allowed)
+            and all(ro_both(a, "socket", *r) == {"eperm"} for a in range(abi, m.KNOWN_ABI + 1) for r in refused)
+            and all(ro_both(abi - 1, "socket", *a) == {"eperm"} for a in allowed)
+            and all(ro_both(a, "listen", 3, 1) == {"eperm"} for a in range(m.MIN_ABI, m.KNOWN_ABI + 1))
+            and ro_both(abi, "sendto", 3, 0, 1, m.MSG_FASTOPEN, 0, 0) == {"eperm"}
+            and ro_both(abi, "sendmsg", 3, 0, m.MSG_FASTOPEN) == {"eperm"})
+
+
+def ro_leaves_nothing():
+    """setsid refused, so the session holds the run; the run waits through wait_leader (every other child reaped),
+    ends the session (end_session: SIGSTOP rounds, then SIGKILL and reaping) before the scratch folder goes, only when
+    none is left, and says how it went; the VM half waits longer than that whole end, and the Mac words what isn't
+    clean."""
+    m = ro_confiner()
+    import vm_shell
+    import vm_shell_guest
+    src = raw("guests/ubuntu/read_only_confine.py")
+    run = src[src.index("def run(status_fd, cmd, k=None):"):src.index("USAGE = ")]
+    end = src[src.index("def end_session("):src.index("DIR_FLAGS = ")]
+    return ("setsid" in m.ALWAYS_DENIED and "k.prctl(PR_SET_CHILD_SUBREAPER, 1)" in run
+            and run.index("r = wait_leader(pid)") < run.index("left = end_session(k, me, keep=pid)")
+            < run.index("gone = left == 0 and remove_tree(scratch") < run.index('say(status_fd, "end clean"')
+            and "waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)" in src
+            and end.index("k.send(p, sid, signal.SIGSTOP)") < end.index("k.send(p, sid, signal.SIGKILL)")
+            and "PR_SET_PDEATHSIG, signal.SIGKILL" in src
+            and vm_shell_guest.CONFINED_KILL_AFTER > m.END_S + m.REMOVE_S + 2
+            and vm_shell_guest.CONFINED_KILL_AFTER + vm_shell_guest.KILL_WAIT + vm_shell_guest.DRAIN_S + 3 <= 30
+            and "CONFINED_KILL_AFTER if confine else KILL_AFTER" in raw("lib/vm_shell_guest.py")
+            and set(vm_shell.CONFINE_END_NOTES) == {"left", "kept", "unknown"} and vm_shell.CONFINE_ENDS[0] == "clean"
+            and "SigPnd" not in src and "members <= quiet" in end and "if full" in end
+            and 'if deadline is not None and time.monotonic() > deadline:\n                            return False' in src
+            and '"end kept" if left == 0' in run)
+
+
+GETPID = {"x86_64": 39, "aarch64": 172}
+
+
+def ro_fails_closed(code, words):
+    m = ro_confiner()
+    import vm_shell
+    return (code == vm_shell.EXIT_REFUSED == 125
+            and vm_shell.GUEST_ERRORS["confine_failed"] == words
+            and set(m.STEPS) | {"no_report"} == set(vm_shell.CONFINE_STEPS)
+            and set(m.ARCHES) == {"x86_64", "aarch64"}
+            and all(ro_bpf(mach, 4, nr, arch=other) == "kill" for mach, nr in GETPID.items()
+                    for other in (0x40000003, 0xC00000F3))      # i386, riscv64
+            and ro_bpf("x86_64", 4, GETPID["x86_64"] | m.X32_SYSCALL_BIT) == "kill"
+            and all(ro_bpf(mach, 4, nr) == "allow" for mach, nr in GETPID.items())
+            and 'raise Fail("landlock_abi", "no Landlock in this kernel (or it\'s turned off)")' in raw("guests/ubuntu/read_only_confine.py")
+            and 'raise Fail("landlock_old", ' in raw("guests/ubuntu/read_only_confine.py")
+            and 'return {**err, "status": "refused", "kind": "confine", "step": rep["step"]' in raw("lib/vm_shell.py"))
+
+
+def ro_checked():
+    src = raw("guests/ubuntu/read_only_confine.py")
+    body = src[src.index("def confine(k, status_fd, scratch, parent, environ):"):src.index("def child(")]
+    return (body.index("apply_landlock(k, abi, scratch)") < body.index("k.seccomp(seccomp_program(machine, abi))")
+            < body.index("st = k.proc_status()")
+            < body.index('if st.get("Seccomp", "").strip() != "2" or st.get("NoNewPrivs", "").strip() != "1":')
+            and "k.landlock_restrict_self(" in src)
 
 
 def guest_commands_held():
@@ -5412,6 +6473,106 @@ def view_reset_rules():
             and "lib/input_reset.py\" view --transport" in b and b.index("input_reset.py") < b.index('open "vnc://'))
 
 
+def view_open_live_view_own():
+    """view --open's live view part for any guest that has the program: bin/metacomputer runs lib/input_reset.py view
+    unless the guest has neither part (its SSH warning names both), and view_open runs the devices' part only for a
+    guest that has an input reset, the live view's part whatever it has."""
+    b = fn_src("bin/metacomputer", "view_open")
+    vo = py_top_fn("lib/input_reset.py", "view_open")
+    return ('if [ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ]; then' in b
+            and "virtual input devices and the live view's server were left as they are" in b
+            and ("    if guest_has_devices():\n        for_view(transport, out, user)\n"
+                 "    live_view_reset.for_view(transport, user, out)\n") in vo)
+
+
+def handoff_live_view_order():
+    """Opening a handoff: the input reset under the exclusive lock, the lock let go, the announcement, the live view's
+    check (one line first, its own after), the time limit restarted, and only then the dialog, the panel and the
+    instructions; lib/live_view_reset.py at_handoff holds the lock shared and sends nothing once that handoff ended."""
+    h, a = py_top_fn("lib/handoff.py", "open_and_wait"), py_top_fn("lib/live_view_reset.py", "at_handoff")
+    cl, sh = py_top_fn("lib/handoff.py", "check_live_view"), py_top_fn("lib/handoff.py", "show")
+    return (0 < h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n") < h.find("held.__exit__(None, None, None)")
+            < h.find('told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])')
+            < h.find('check_live_view(rec["id"], skip_reset)')
+            < h.find('rec = start_clock(rec["id"], timeout)') < h.find("show(rec, interactive, reset, steps, older, told)")
+            < h.find('return wait_for(rec["id"], interactive, a.json)')
+            and 0 < cl.find("checking the live view's server first") < cl.find("live_view_reset.at_handoff(TRANSPORT, hid)")
+            and 0 < sh.find("start_dialog(") < sh.find("start_panel(") < sh.find("instructions(rec, interactive, reset, steps)")
+            and '"opened": now, "deadline": min(now + timeout,' in py_top_fn("lib/handoff.py", "start_clock")
+            and a.find("with owners.dispatch(shared=True") < a.find('if hid is not None and (not h or h.get("id") != hid):')
+            < a.find("run_guest(transport, upgrade=True, timeout=handoff_wait(transport))"))
+
+
+def handoff_checks_clock():
+    """The first record's deadline covers the checks (CHECKS_S, 100 s, more; capped at HANDOFF_MAX_S); start_clock
+    counts from when they ended, never for a handoff that has ended or run out; a stop before it was shown shows it."""
+    import handoff
+    sc, ow = py_top_fn("lib/handoff.py", "start_clock"), py_top_fn("lib/handoff.py", "open_and_wait")
+    co = py_top_fn("lib/handoff.py", "cmd_open")
+    return (handoff.CHECKS_S == 100 and "return now + min(timeout + CHECKS_S, owners.HANDOFF_MAX_S)"
+            in py_top_fn("lib/handoff.py", "first_deadline") and '"deadline": first_deadline(now, timeout)' in ow
+            and 'or now >= rec["deadline"]:' in sc and 'min(now + timeout, rec["opened"] + owners.HANDOFF_MAX_S)' in sc
+            and 0 < co.find("show_unshown(opened)") < co.find("return stopped(opened[\"id\"], a.json)")
+            and "if skip_reset:" in py_top_fn("lib/handoff.py", "check_live_view"))
+
+
+def input_reset_stops_first():
+    """lib/input_reset.py cli: exit 3 or 4 from the devices' part (or its handoff rule) stops it before the live view's
+    part, whatever the guest has, with one JSON object saying why; so does the live view's own not now or refusal."""
+    cl = py_top_fn("lib/input_reset.py", "cli")
+    return (0 < cl.find("    if rc in (3, 4):\n        return stop(rc,") < cl.find("live_view_reset.for_cli(")
+            < cl.find("    if ok in (live_view_reset.NOT_NOW, live_view_reset.REFUSED):\n")
+            and 'obj["refused" if rc == 4 else "not_now"] = why' in cl)
+
+
+def input_reset_live_view_looks():
+    """lib/live_view_reset.py for_cli looks at the handoff itself, under the dispatch lock held shared from that look
+    until the guest has answered (LOCK_BUDGET_S at most): refused for anyone but the user's own terminal or a --check,
+    not now when the lock isn't let go in time."""
+    f = py_top_fn("lib/live_view_reset.py", "for_cli")
+    return (0 < f.find("with owners.dispatch(shared=True, timeout=owners.DISPATCH_WAIT_S):")
+            < f.find("h = owners.open_handoff()") < f.find("if h and not (user or check):")
+            < f.find("return REFUSED, None,") < f.find("run_guest(transport,")
+            < f.find("timeout=min(deadline_for(transport), LOCK_BUDGET_S))")
+            < f.find("except (TimeoutError, OSError):\n        return NOT_NOW, None,"))
+
+
+def handoff_stop_announces():
+    """A stop before the handoff was shown: show_unshown announces it when that hadn't happened (deliver_now=False:
+    recorded and queued), each event only if it wasn't recorded already (announce records each, and notes it in done,
+    in one step a stop can't cut, before anything waits for the sinks); what it needs is there from before the record's
+    write."""
+    su, ow = py_top_fn("lib/handoff.py", "show_unshown"), py_top_fn("lib/handoff.py", "open_and_wait")
+    an, st = py_top_fn("lib/handoff.py", "announce"), py_top_fn("lib/handoff.py", "stoppable")
+    flush = an.find("        if deliver_now:\n            events.flush_all(")
+    return ('told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False,'
+            in su and 'done=u["done"])' in su and 0 < su.find("rec = start_clock(") < su.find("told = ")
+            < su.find("show(rec,")
+            and an.count("deliver_now=False)") == 2 and "deliver_now=deliver_now" not in an
+            and 0 < an.find('if not interactive and "needs_you" not in done:') < an.find("with stops_held():")
+            < an.find('done["needs_you"] = events.emit(') < an.find('if "handoff_opened" not in done:')
+            < an.rfind("with stops_held():") < an.find('done["handoff_opened"] = events.emit(') < flush
+            and 'if HELD["depth"]:\n            HELD["signal"] = signum\n            return' in st
+            and 0 < ow.find('opened["id"] = rec["id"]') < ow.find('opened["unshown"] = {') < ow.find("write_record(rec)\n")
+            and '"purpose": a.purpose, "announced": False, "done": {},' in ow
+            and '"reset": reset or ("failed", "stopped before it ended", False)}' in ow
+            and 0 < ow.find('told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])')
+            < ow.find('opened["unshown"].update(announced=True'))
+
+
+def input_reset_live_view_own():
+    """`input-reset` for a guest with only the live view's part: bin/metacomputer stops up front only for a guest with
+    neither part, and lib/input_reset.py cli runs the devices' part only for a guest that has it, the handoff rule
+    either way."""
+    nr, cl = fn_src("bin/metacomputer", "mc_no_input_reset"), py_top_fn("lib/input_reset.py", "cli")
+    return ('[ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0' in nr
+            and "has_devices = {}, [], [], guest_has_devices()" in cl and "    if has_devices:\n        rc = for_cli(" in cl
+            and "rc = 0 if check else handoff_rule(user)" in cl
+            and "with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):" in py_top_fn("lib/input_reset.py",
+                                                                                                "handoff_rule")
+            and "if h and not user:" in py_top_fn("lib/input_reset.py", "handoff_rule"))
+
+
 def hub_reset_rules():
     """The hub's Chrome-guard reset: dispatch lock exclusively, the handoff, its own running calls, reset_now."""
     hb = hub_fn("input_reset")
@@ -5437,7 +6598,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"]] and pipeline_then_dispatch()
+            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
 
@@ -5470,12 +6632,15 @@ def tokens_per_runtime():
 
 
 def input_reset_guarded():
-    """bin/metacomputer's input-reset hands over to lib/input_reset.py for_cli: --check only counts; otherwise, while a
-    handoff is open, only the user's own terminal (owners.at_user_terminal) goes ahead, anyone else exits 4."""
-    fc = ir_fn("for_cli")
-    return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset ${1:+"$1"} --transport' in fn_src("bin/metacomputer", "do_input_reset")
-            and "user = owners.at_user_terminal((0,))" in fc and "if h and not user:" in fc
-            and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
+    """bin/metacomputer's input-reset hands over to lib/input_reset.py cli, then for_cli: --check only counts; otherwise,
+    while a handoff is open, only the user's own terminal (owners.at_user_terminal) goes ahead, anyone else exits 4,
+    and nothing more (the live view's part) is done."""
+    fc, cl = ir_fn("for_cli"), ir_fn("cli")
+    return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport' in fn_src("bin/metacomputer", "do_input_reset")
+            and "user = owners.at_user_terminal((0,)) if user is None else user" in fc
+            and "user = owners.at_user_terminal((0,))\n" in cl and "user=user,\n" in cl
+            and input_reset_stops_first()
+            and "if h and not user:" in fc and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
 
 
 def dispatch_gates():
@@ -6140,7 +7305,8 @@ def kept_title(title):
 
 
 SECURITY_SETTINGS = ("ACTION_LOG", "ACTION_LOG_TEXT", "SSH_AUTH", "DRIVER_MODE", "VM_SHELL", "SHELL_LOG", "COORD_GUARD",
-                     "KEY_GUARD", "HIDDEN_TEXT", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
+                     "KEY_GUARD", "HIDDEN_TEXT", "REPLAY_GUARD", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO",
+                     "SHARE_ROSETTA",
                      "RECORD_TO", "TASK_SYNC_INTERVAL", "VIEW_REMEMBER", "INTERACTIVE_PROMPTS")
 FALLBACKS = (re.compile(r"\$\{(?:MCOMP_)?([A-Z][A-Z0-9_]+):-([^}$]+)\}"),
              re.compile(r"""\.get\(\s*["'](?:MCOMP_)?([A-Z][A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']\s*\)"""),

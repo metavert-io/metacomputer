@@ -155,13 +155,15 @@ ELEMENT_TARGET_KEYS = ("x", "y", "element_token", "role", "name", "label", "nth"
 
 def _plan(steps, browser, targets, r, split, moves_on, limit):
     """One try: (new steps, [(characters, the step that types them)], extra type steps, pointer moves, whether a
-    browser field changes). Steps it changes are copies. From step `limit` on (a step aimed at another window, or
-    a check naming one), nothing is split and no pointer moves are added."""
-    out, typed, extra, moves, fields = [], [], 0, 0, False
+    browser field changes, origin: for each new step the index of the step it came from). Steps it changes are
+    copies. From step `limit` on (a step aimed at another window, or a check naming one), nothing is split and no
+    pointer moves are added."""
+    out, typed, extra, moves, fields, origin = [], [], 0, 0, False, []
     for i, st in enumerate(steps):
         tool, a = step_parts(st)
         if i not in browser or tool is None:
             out.append(st)
+            origin.append(i)
             continue
         fields = fields or tool in FIELD_TOOLS
         more = i < limit
@@ -170,10 +172,12 @@ def _plan(steps, browser, targets, r, split, moves_on, limit):
         if moves_on and more and tool in CLICK_TOOLS and i in targets and "wait_for" not in st:
             for x, y in path(targets[i][0], targets[i][1], r):
                 out.append({"tool": "move_cursor", "args": {"scope": "desktop", "x": x, "y": y}})
+                origin.append(i)
                 moves += 1
         text = a.get("text") if tool == "type_text" else None
         if not isinstance(text, str) or not text or own_delay(a):
             out.append(st)
+            origin.append(i)
             continue
         # A step that names its element (x,y, a token, role and name) or its window by app or title would resolve
         # it, and focus or click it, again for every run: the caret could move or land elsewhere. Those are typed
@@ -183,6 +187,7 @@ def _plan(steps, browser, targets, r, split, moves_on, limit):
         if len(runs) == 1:
             new = copy_step(st)
             out.append(new)
+            origin.append(i)
             typed.append((len(text), new))
             continue
         base = {k: v for k, v in a.items() if k not in ("text", "delay_ms", "tool") + STEP_KEYS}
@@ -193,16 +198,18 @@ def _plan(steps, browser, targets, r, split, moves_on, limit):
             if j == len(runs) - 1 and "expect" in st:
                 new["expect"] = st["expect"]
             out.append(new)
+            origin.append(i)
             typed.append((len(run), new))
         extra += len(runs) - 1
-    return out, typed, extra, moves, fields
+    return out, typed, extra, moves, fields, origin
 
 
 def pace_batch(args, browser, targets, r, cap_s=CAP_S, moves_on=True, limit=None):
     """A run_steps batch: browser is the set of step indexes aimed at a browser window, targets maps a pixel click's
     index to (where the pointer is, the screen point the click lands on), limit is the first step aimed at another
     window (nothing is split or added from there on). Replaces args["steps"] with a paced list and sets
-    args["delay_ms"] unless the caller set it. Returns a plan of counts, or None when nothing changed.
+    args["delay_ms"] unless the caller set it. Returns a plan of counts (and origin: for each step sent, the index of
+    the caller's step it came from, which the replay guard reads), or None when nothing changed.
 
     Every step it adds also waits the batch's pause, the caller's own delay_ms included, so that counts against
     both limits: at most cap_s added, and the batch's own steps and pauses plus everything added kept
@@ -221,7 +228,7 @@ def pace_batch(args, browser, targets, r, cap_s=CAP_S, moves_on=True, limit=None
     if cap <= 0:
         return None
     for split, moves in ((True, moves_on), (False, moves_on), (False, False)):
-        out, typed, extra, nmoves, fields = _plan(steps, browser, targets, r, split, moves, limit)
+        out, typed, extra, nmoves, fields, origin = _plan(steps, browser, targets, r, split, moves, limit)
         # what the added steps cost: their own driver time and the caller's pause before each of them
         fixed = extra * RUN_COST_S + nmoves * MOVE_COST_S + (len(out) - len(steps)) * own_s
         if len(out) <= MAX_STEPS and fixed <= cap / 2:
@@ -244,7 +251,7 @@ def pace_batch(args, browser, targets, r, cap_s=CAP_S, moves_on=True, limit=None
         args["delay_ms"] = step_ms
     return {"tool": "run_steps", "chars": sum(n for n, _ in typed), "runs": len(typed),
             "key_ms": [min(keys), max(keys)] if keys else None, "step_ms": step_ms, "moves": nmoves,
-            "extra_runs": extra, "added_s": round(fixed + timed(), 1)}
+            "extra_runs": extra, "added_s": round(fixed + timed(), 1), "origin": origin}
 
 
 NOTE_PREFIX = "metacomputer hub (human pacing):"

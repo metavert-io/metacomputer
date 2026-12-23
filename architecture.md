@@ -134,26 +134,34 @@ server, the CLI and an SDK share, so references and state carry over.
 Its guards are modules in `lib/hubguards/`, one per guard (`controller.py`,
 `runtime_ids.py`, `bounded.py`, `coordinate.py`, `key_guard.py`, `human_checks.py`,
 `chrome_guard.py`, `devices.py`, `human_pacing.py`, `tracing.py`,
-`hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`, with
-`targets.py`, the model of where input goes that they share). The hub keeps the
+`hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`,
+`replay.py`, with `targets.py`, the model of where input goes that they share). The hub keeps the
 transport, the clients, the driver sessions and the dispatch, and runs the
 guards' steps at fixed points, in the order `lib/hubguards/registry.py` lists:
 
 ```
 tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY ─▶ SEND (acting:  ─▶ the driver
-             sitting, normalise,   bounded launch, coordinate,  screens,  dispatch lock,
-             bounded, status,      keys, bot check, Chrome      layout,   one controller,
-             connect, ids, claim,  guard, foreground-only,      hidden    input reset)
-             session               pacing, trace                text      SEND_READ (reads)
+             sitting, normalise,   bounded launch, replay       screens,  dispatch lock,
+             bounded, status,      guard, coordinate, keys,     layout,   one controller,
+             connect, ids, claim,  bot check, Chrome guard,     hidden    input reset,
+             session               foreground-only, pacing,     text      in-flight marker)
+                                   trace                                  SEND_READ (reads)
 driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (the bot check's look,
           what the hub learns, marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
           TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
 ```
 
 That order is the one the guards had in one file, fixed and tested
-(`tests/test_hubguards.py`, `tests/test_hub_parity.py`), with one step since: at a
+(`tests/test_hubguards.py`, `tests/test_hub_parity.py`), with these steps since: at a
 call's result the bot check first looks at the read as the VM sent it, before any step
-changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on screen").
+changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on screen");
+the key guard (`key_guard.py`; SECURITY.md, "Keys and typing"): at acting calls after
+the coordinate guard, and at every call and a call's result for its records of the
+windows read; and the replay guard (`replay.py`; SECURITY.md, "Uncertain outcomes"):
+at acting calls first of the guards a read of the window satisfies (before the
+coordinate guard, the key guard and the bot check, so its refusal is the one given
+when one of them would refuse too), last at the send (a covered call's in-flight
+marker), and at a call's result after the bot check's marks.
 
 - **Where it listens.** A Unix socket, `RUN_DIR/hub/sock`: the folder is 0700 and
   the socket 0600. When that path is too long for a Unix socket (about 104 bytes
@@ -321,7 +329,21 @@ against 20.2 turns, no refusals; per-task records in
   the record and once acting calls already in the driver have ended (when one is
   still running after 10 s, or that can't be known, it leaves them and says the
   reset is pending), so the live view's mouse and keyboard work; `view --open` does
-  the same when no agent call is in flight. The hub keeps its driver connection while one is
+  the same when no agent call is in flight. Then, once the announcement is out and the
+  lock let go (held shared while it runs; nothing sent once that handoff has ended), and
+  before the dialog, the panel and the instructions (so nothing can be clicked meanwhile;
+  the time limit counts from when it has ended: until then the record has 100 s more,
+  `CHECKS_S`, within 2 h, and a stop before it's shown shows it, announced then if it
+  hadn't been), it restarts the live
+  view's server when
+  that has fallen behind on its viewers'
+  input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
+  `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so
+  VMs built before it get it too; `view --open` (at the user's own terminal always; from
+  an agent under the dispatch lock held shared to the answer, never during a handoff, only
+  a read while another controller is active) and the user's own `input-reset` do the same,
+  an agent's `input-reset` only reads (it looks at the handoff again under the lock held
+  shared, and isn't run after the devices' part's exit 3 or 4). The hub keeps its driver connection while one is
   open (no idle exit, restart or lease kill). It ends with `handoff done`, `handoff cancel` or
   its time limit; a record that can't be read counts as open, for at most 2 hours.
 - **Chrome** (docs/chrome-investigation.md). When the driver delivers

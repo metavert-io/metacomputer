@@ -9,6 +9,7 @@ No VM needed. Two stand-ins for SSH:
 Run:
     python3 tests/test_vm_shell.py
 """
+import base64
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ import actionlog  # noqa: E402
 import owners  # noqa: E402
 import vm_shell  # noqa: E402
 import vm_shell_guest  # noqa: E402
+from guestkit import manifests as guest_manifests, registry as guest_registry  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import runports  # noqa: E402  (this run's own port numbers)
 SSH_PORT, RELAY_PORT = runports.port(), runports.port()
@@ -35,7 +37,15 @@ SSH_PORT, RELAY_PORT = runports.port(), runports.port()
 T = f"{runports.port():05d}"
 
 SH = os.path.join(LAB, "lib", "vm_shell.py")
+GUEST_HALF = os.path.join(LAB, "lib", "vm_shell_guest.py")
 results = []
+# A guest that confines --read-only (its manifest's parts.read_only_confine) and one that doesn't: what a --read-only run
+# sends and does depends on the computer's guest (MCOMP_GUEST; the default guest when unset).
+CONFINED = next(n for n in guest_registry.GUESTS if guest_manifests.part(n, "read_only_confine"))
+UNCONFINED = next(n for n in guest_registry.GUESTS if not guest_manifests.part(n, "read_only_confine"))
+CONFINER = open(guest_manifests.part(CONFINED, "read_only_confine"), "rb").read()
+CONFINER_MOD = guest_registry.module(CONFINED, os.path.splitext(os.path.basename(
+    guest_manifests.part(CONFINED, "read_only_confine")))[0])
 
 # A VM that misbehaves. The transport's last argument (the bootstrap) is ignored.
 FAKE_VM = r'''
@@ -46,7 +56,8 @@ if os.environ.get("FAKE_PIDFILE"):
 def read_request():
     b = sys.stdin.buffer
     n = int(b.readline()); b.read(n)
-    hdr = json.loads(b.readline()); b.read(hdr["script_bytes"])
+    hdr = json.loads(b.readline()); confine = b.read(hdr.get("confine_bytes", 0)); script = b.read(hdr["script_bytes"])
+    return hdr, confine, script
 try:
     if mode == "flood-stdout":
         while True:
@@ -68,7 +79,11 @@ try:
     elif mode == "silent":
         read_request(); time.sleep(3600)
     elif mode == "reply":
-        read_request()
+        hdr, confine, script = read_request()
+        if os.environ.get("FAKE_RECORD"):
+            import hashlib
+            open(os.environ["FAKE_RECORD"], "w").write(json.dumps({"header": hdr, "confine_sha256":
+                hashlib.sha256(confine).hexdigest(), "confine_bytes": len(confine), "script": script.decode()}))
         if os.environ.get("FAKE_STDERR"):
             sys.stderr.buffer.write(os.environ["FAKE_STDERR"].encode()); sys.stderr.flush()
         for p in filter(None, os.environ.get("FAKE_DELETE", "").split(":")):
@@ -229,6 +244,111 @@ def unit_checks():
     check("schema: rejection messages are fixed text, never the VM's", not leaked, leaked)
     check("wire limit: a full answer fits, with room only for the JSON around it",
           len(reply(cap=2048, out=os.urandom(5000), err=os.urandom(5000))) <= vm_shell.wire_limit(2048) < 2 * 2048 * 4 / 3 + 20000)
+    confine_unit_checks()
+
+
+def confined_error(**over):
+    d = {"metacomputer_sh": 1, "status": "error", "code": "confine_failed", "step": "landlock_abi",
+         "message": "no Landlock in this kernel"}
+    d.update(over)
+    return (json.dumps({k: v for k, v in d.items() if v is not None}) + "\n").encode()
+
+
+def confine_unit_checks():
+    """A --read-only run sent through the guest's confinement: its answer's schema, the VM half's reading of the
+    confinement's status line, and where the program comes from."""
+    def err(raw, confine):
+        """Protocol's text when it's rejected as it should be, None when it's accepted, False when it crashed
+        (neither: every check on it fails)."""
+        try:
+            vm_shell.parse_reply(raw, 65536, 120, confine=confine)
+        except vm_shell.Protocol as e:
+            return str(e)
+        except Exception:       # noqa: BLE001
+            return False
+        return None
+
+    web = {"landlock": 4, "network": "web", "end": "clean"}
+    got = vm_shell.parse_reply(reply(confined=web), 65536, 120, confine=True)
+    check("schema, confined: the answer says how it was confined (Landlock's ABI, its network, how its end went), and "
+          "is kept", got.get("confined") == web
+          and all(err(reply(confined={"landlock": 3, "network": "none", "end": e}), True) is None
+                  for e in ("clean", "left", "kept", "unknown")), got)
+    check("schema, confined: an answer that doesn't say so is rejected, and one that says so for a run that wasn't "
+          "sent to be confined", err(reply(), True) and err(reply(confined=web), False))
+    check("schema, confined: null only for a run stopped before it could say (timeout, cancelled)",
+          err(reply(status="timeout", exit_code=None, confined=None), True) is None
+          and err(reply(status="cancelled", exit_code=None, confined=None), True) is None
+          and err(reply(confined=None), True))
+    variants = {"ABI 0": {**web, "landlock": 0}, "ABI as text": {**web, "landlock": "4"},
+                "ABI true": {**web, "landlock": True}, "ABI 1000": {**web, "landlock": 1000},
+                "an unknown network": {**web, "network": "all"}, "an extra key": {**web, "seccomp": 2},
+                "a key missing": {"landlock": 4}, "a list": [4, "web"], "text": "yes",
+                "no end": {"landlock": 4, "network": "web"}, "an unknown end": {**web, "end": "fine"},
+                "an end that isn't text": {**web, "end": 0}, "an end with escapes": {**web, "end": "clean\x1b[2J"}}
+    errs = {k: err(reply(confined=v), True) for k, v in variants.items()}
+    check(f"schema, confined: {len(variants)} malformed confinement reports are all rejected", all(errs.values()),
+          [k for k, v in errs.items() if not v])
+    got = vm_shell.parse_reply(confined_error(), 65536, 120, confine=True)
+    check("schema: a confinement's refusal (confine_failed) passes with its step, for a run sent to be confined",
+          got == {"status": "error", "code": "confine_failed", "message": "no Landlock in this kernel",
+                  "step": "landlock_abi"}, got)
+    variants = {"for a run not sent to be confined": (confined_error(), False),
+                "an unknown step": (confined_error(step="frob"), True),
+                "no step": (confined_error(step=None), True), "a step that isn't text": (confined_error(step=4), True),
+                "escapes in the step": (confined_error(step="arch\x1b[2J"), True),
+                "a step on another error": (confined_error(code="internal"), True),
+                "an extra field": (confined_error(detail="x"), True)}
+    errs = {k: err(raw, c) for k, (raw, c) in variants.items()}
+    check(f"schema: {len(variants)} malformed confinement refusals are all rejected", all(errs.values()),
+          [k for k, v in errs.items() if not v])
+    check("every step the confinement program can name has the Mac's own words (and the VM half's no_report)",
+          set(vm_shell.CONFINE_STEPS) == set(CONFINER_MOD.STEPS) | {"no_report"}
+          and all(isinstance(v, str) and v for v in vm_shell.CONFINE_STEPS.values()),
+          set(vm_shell.CONFINE_STEPS) ^ (set(CONFINER_MOD.STEPS) | {"no_report"}))
+    cs = vm_shell_guest.confine_status
+    w4, u = {"landlock": 4, "network": "web"}, "unknown"
+    cases = {b"ok 4 web\n": (w4, None, u), b"ok 3 none\n": ({"landlock": 3, "network": "none"}, None, u),
+             b"fail seccomp EINVAL: x\n": (None, ("seccomp", "EINVAL: x"), u), b"fail arch\n": (None, ("arch", ""), u),
+             b"": (None, None, u), b"ok 0 web\n": (None, None, u), b"ok 4 all\n": (None, None, u),
+             b"ok 4\n": (None, None, u), b"ok 1000 web\n": (None, None, u), b"ok -4 web\n": (None, None, u),
+             b"fail Bad x\n": (None, None, u), b"\x1b[2J ok 4 web\n": (None, None, u),
+             b"garbage\nfail arch riscv64\n": (None, ("arch", "riscv64"), u), b"fail " + b"s" * 40 + b" x\n": (None, None, u),
+             b"ok 4 web\nend clean\n": (w4, None, "clean"), b"ok 4 web\nend left 3\n": (w4, None, "left"),
+             b"ok 4 web\nend unknown\n": (w4, None, u), b"ok 4 web\nend left 0\n": (w4, None, u),
+             b"ok 4 web\nend left x\n": (w4, None, u), b"ok 4 web\nend clean now\n": (w4, None, u),
+             b"ok 4 web\nend left 99999999\n": (w4, None, u), b"ok 4 web\nend\n": (w4, None, u),
+             b"ok 4 web\nend left 2\nend clean\n": (w4, None, "left"), b"ok 4 web\nend kept\n": (w4, None, "kept"),
+             b"ok 4 web\nend kept 2\n": (w4, None, u),
+             b"fail landlock_old Landlock ABI 2\nend clean\n": (None, ("landlock_old", "Landlock ABI 2"), "clean")}
+    got = {k: cs(k) for k in cases}
+    check(f"the VM half reads the confinement's status lines strictly ({len(cases)} cases: ok ABI NETWORK, fail STEP "
+          "DETAIL, end clean, kept or left N (the first end line; no end line, or one it can't read, is unknown), "
+          "anything else is no line)", got == cases, {k: v for k, v in got.items() if v != cases[k]})
+    saved = os.environ.pop("MCOMP_SH_GRACE_S", None)
+    grace = vm_shell._grace()                   # (its default: the Mac's wait past the timeout)
+    if saved is not None:
+        os.environ["MCOMP_SH_GRACE_S"] = saved
+    check("a confined run's grace (the SIGTERM before SIGKILL) is longer than its confinement's whole end (END_S, then "
+          "REMOVE_S) and still inside the Mac's wait past the timeout", vm_shell_guest.CONFINED_KILL_AFTER >
+          CONFINER_MOD.END_S + CONFINER_MOD.REMOVE_S + 2 > vm_shell_guest.KILL_AFTER
+          and vm_shell_guest.CONFINED_KILL_AFTER + vm_shell_guest.KILL_WAIT + vm_shell_guest.DRAIN_S + 3 <= grace,
+          (vm_shell_guest.CONFINED_KILL_AFTER, CONFINER_MOD.END_S, CONFINER_MOD.REMOVE_S))
+    saved = os.environ.get("MCOMP_GUEST")
+    try:
+        os.environ["MCOMP_GUEST"] = CONFINED
+        a = vm_shell.read_only_confine()
+        os.environ["MCOMP_GUEST"] = UNCONFINED
+        b = vm_shell.read_only_confine()
+        os.environ.pop("MCOMP_GUEST")
+        c = vm_shell.read_only_confine()
+    finally:
+        os.environ.pop("MCOMP_GUEST", None)
+        if saved is not None:
+            os.environ["MCOMP_GUEST"] = saved
+    check("the confinement sent is the computer's guest's own part, byte for byte (the default guest's when none is "
+          "set); a guest without one has none", a == CONFINER and b is None
+          and c == (CONFINER if guest_registry.DEFAULT == CONFINED else None))
 
 
 # --- runs ----------------------------------------------------------------------------
@@ -333,8 +453,10 @@ def run_checks(td):
     r = sh(td, "--json", "-c", 'echo "$DISPLAY $DBUS_SESSION_BUS_ADDRESS"')
     check("the desktop session's environment is loaded", js(r).get("stdout") == ":77 unix:path=/nowhere\n"
           and js(r).get("desktop") is True, r.stdout)
-    r = sh(td, "--json", "--read-only", "-c", 'echo "${DISPLAY:-none} ${DBUS_SESSION_BUS_ADDRESS:-none}"')
-    check("--read-only runs without it", js(r).get("stdout") == "none none\n" and js(r).get("desktop") is False, r.stdout)
+    r = sh(td, "--json", "--read-only", "-c", 'echo "${DISPLAY:-none} ${DBUS_SESSION_BUS_ADDRESS:-none}"',
+           MCOMP_GUEST=UNCONFINED)
+    check("--read-only runs without it (a guest with no confinement: unconfined, and its answer says nothing of one)",
+          js(r).get("stdout") == "none none\n" and js(r).get("desktop") is False and "confined" not in js(r), r.stdout)
     os.remove(os.path.join(xdg, "session.env"))
     r = sh(td, "-c", "true")
     check("without a desktop session it runs and says so", r.returncode == 0 and "desktop session isn't up" in r.stderr, r.stderr)
@@ -536,6 +658,260 @@ def hostile_checks(td):
           and v["ok"] and v["signed_through"] >= 1 and not v["final"], (r.returncode, j.get("kind"), j.get("message"), v))
 
 
+FAKE_CONFINER = r'''
+import json, os, signal, sys, time
+mode = os.environ.get("FAKE_CONFINE", "ok")
+a = sys.argv[1:]
+fd = int(a[1])
+here = os.path.dirname(os.path.abspath(__file__))
+open(os.environ["FAKE_ARGV"], "w").write(json.dumps({"argv": a, "isolated": sys.flags.isolated, "name":
+    os.path.basename(__file__), "folder": sorted(os.listdir(here)), "script": os.path.join(here, "script")}))
+cmd = a[a.index("--") + 1:]
+if mode in ("ok", "left", "kept", "noend", "slow", "group"):
+    os.write(fd, b"ok 4 web\n")
+elif mode == "none":
+    os.write(fd, b"ok 3 none\n")
+elif mode == "fail":
+    os.write(fd, b"fail seccomp EINVAL from the kernel\n")
+    os._exit(97)
+elif mode == "silent":
+    os._exit(0)
+elif mode == "garbage":
+    os.write(fd, b"\x1b[2J ok 4 web\n")
+if mode in ("noend", "silent", "garbage", "fail"):     # (no end line: an end it never reported)
+    os.close(fd)
+    os.execvp(cmd[0], cmd)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)           # (until the script is up)
+by = None
+if mode == "group":                                     # a process in its own group, which the VM half must not signal
+    by = os.fork()
+    if by == 0:
+        def mark(*_):
+            open(os.environ["FAKE_MARK"], "a").write("a process in the program's group got the TERM\n")
+            os._exit(0)
+        signal.signal(signal.SIGTERM, mark)
+        while True:
+            time.sleep(1)
+pid = os.fork()
+if pid == 0:
+    os.close(fd)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.setpgid(0, 0)                                    # (the script's own group, as the real one makes)
+    os.execvp(cmd[0], cmd)
+
+
+def forward(*_):                                        # stopped (by its pid), it stops the script's group, as the
+    try:                                                # real one does
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+signal.signal(signal.SIGTERM, forward)
+_, st = os.waitpid(pid, 0)
+if by:
+    os.kill(by, signal.SIGKILL)
+    os.waitpid(by, 0)
+if mode == "slow":                                      # its end takes 4 s, past KILL_AFTER
+    time.sleep(4)
+os.write(fd, b"end left 2\n" if mode == "left" else b"end kept\n" if mode == "kept" else b"end clean\n")
+os._exit(os.waitstatus_to_exitcode(st) & 0xFF)
+'''
+
+
+def guest_half(td, script, helper=None, timeout=30, short=False, **over):
+    """The VM's half run here directly with one request (the header, the confinement program, the script), the way
+    the bootstrap hands it over: (its exit code, its answer as data, what it printed). SHORT: the request is cut
+    short (its input ends), as when the Mac's side is gone."""
+    hdr = {"cwd": os.path.join(td, "work"), "timeout": timeout, "max_output": 65536, "desktop": False, "args": ["one"],
+           "script_bytes": len(script)}
+    if helper is not None:
+        hdr.update(confine=True, confine_bytes=len(helper))
+    hdr.update({k: v for k, v in over.items() if not k.startswith("FAKE_")})
+    for k in [k for k, v in hdr.items() if v is None]:
+        hdr.pop(k)
+    env = dict(os.environ, TMPDIR=os.path.join(td, "guest-tmp"), **{k: v for k, v in over.items() if k.startswith("FAKE_")})
+    os.makedirs(env["TMPDIR"], exist_ok=True)
+    p = subprocess.Popen([sys.executable, GUEST_HALF], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env)
+    try:
+        p.stdin.write(json.dumps(hdr).encode() + b"\n" + (helper or b"") + script)
+        p.stdin.flush()
+        if short:
+            p.stdin.close()
+        line = p.stdout.readline()          # stdin stays open until the answer: the Mac's side is still there
+    finally:
+        if not p.stdin.closed:
+            p.stdin.close()
+        p.wait(timeout=90)
+        p.stdout.close()
+        err = p.stderr.read()
+        p.stderr.close()
+    try:
+        ans = json.loads(line)
+    except ValueError:
+        ans = {}
+    return p.returncode, ans, err
+
+
+def confine_run_checks(td):
+    """A --read-only run on a guest that confines it: never unconfined there; what the Mac sends; what the VM's half
+    does with the confinement program and its status line; what the Mac makes of each answer."""
+    marker = os.path.join(td, "ro-confined-ran")
+    r = sh(td, "--json", "--read-only", "-c", f"touch {marker}", MCOMP_GUEST=CONFINED)
+    j = js(r)
+    check("--read-only on a guest that confines it never runs unconfined: here (this Mac isn't Linux) the real "
+          "confinement program fails closed, so it's refused (125, kind confine, its step in the Mac's words, the way "
+          "to run it) and nothing ran", r.returncode == 125 and j.get("kind") == "confine" and j.get("step") == "arch"
+          and j.get("message") == vm_shell.GUEST_ERRORS["confine_failed"].format(step=vm_shell.CONFINE_STEPS["arch"])
+          and "without --read-only" in j.get("message", "") and not os.path.exists(marker), (r.returncode, j))
+    rec = os.path.join(td, "request.json")
+    conf = os.path.join(td, "confined-reply.bin")
+    open(conf, "wb").write(reply(out=b"ok\n", confined={"landlock": 4, "network": "web", "end": "clean"}))
+    r = sh(td, "--json", "--read-only", "-c", "echo hi", fake="reply", FAKE_REPLY=conf, FAKE_RECORD=rec,
+           MCOMP_GUEST=CONFINED)
+    sent = json.load(open(rec)) if os.path.exists(rec) else {}
+    check("what the Mac sends for it: the header says confine (and its size), then the guest's own confinement program "
+          "byte for byte, then the script; the answer says it was confined",
+          sent.get("header", {}).get("confine") is True and sent["header"].get("confine_bytes") == len(CONFINER)
+          and sent.get("confine_sha256") == hashlib.sha256(CONFINER).hexdigest() and sent.get("script") == "echo hi"
+          and sent["header"].get("desktop") is False
+          and js(r).get("confined") == {"landlock": 4, "network": "web", "end": "clean"},
+          (sent.get("header"), js(r).get("confined")))
+    os.remove(rec)
+    plain = os.path.join(td, "plain-reply.bin")
+    open(plain, "wb").write(reply(out=b"ok\n"))
+    r = sh(td, "--json", "-c", "echo hi", fake="reply", FAKE_REPLY=plain, FAKE_RECORD=rec, MCOMP_GUEST=CONFINED)
+    sent = json.load(open(rec)) if os.path.exists(rec) else {}
+    check("...and a run that isn't --read-only sends none (no confine in the header, no program)", r.returncode == 0
+          and "confine" not in sent.get("header", {}) and sent.get("confine_bytes") == 0, sent.get("header"))
+    r = sh(td, "--json", "--read-only", "-c", "echo hi", fake="reply", FAKE_REPLY=plain, FAKE_RECORD=rec,
+           MCOMP_GUEST=UNCONFINED)
+    sent = json.load(open(rec)) if os.path.exists(rec) else {}
+    check("...nor a --read-only run on a guest without one", r.returncode == 0 and "confine" not in sent.get("header", {})
+          and sent.get("confine_bytes") == 0, sent.get("header"))
+
+    def answered(raw, **env):
+        open(conf, "wb").write(raw)
+        return sh(td, "--json", "--read-only", "-c", "true", fake="reply", FAKE_REPLY=conf, MCOMP_GUEST=CONFINED, **env)
+
+    r = answered(reply(confined={"landlock": 3, "network": "none", "end": "clean"}))
+    check("a run confined with no network (Landlock below ABI 4) says so in a note",
+          r.returncode == 0 and any("no network at all" in n and "ABI 3" in n for n in js(r).get("notes") or []), js(r))
+    ends = {}
+    for end in ("clean", "left", "kept", "unknown"):
+        r = answered(reply(confined={"landlock": 4, "network": "web", "end": end}))
+        ends[end] = (r.returncode, js(r).get("notes") or [], js(r).get("confined", {}).get("end"), r.stderr)
+    check("a run whose confinement's end didn't finish (processes left, its scratch folder kept, or no end reported) "
+          "says so in the Mac's own words, in --json's notes and on stderr, its exit code its script's; a clean one "
+          "says nothing of it",
+          all(ends[e][0] == 0 and ends[e][2] == e for e in ends) and not ends["clean"][1]
+          and all(ends[e][1] == [vm_shell.CONFINE_END_NOTES[e]] for e in ("left", "kept", "unknown"))
+          and all("still be running" in vm_shell.CONFINE_END_NOTES[e] for e in ("left", "unknown"))
+          and "scratch folder was kept" in vm_shell.CONFINE_END_NOTES["left"]
+          and "scratch folder" in vm_shell.CONFINE_END_NOTES["kept"]
+          and "still be running" not in vm_shell.CONFINE_END_NOTES["kept"],
+          {e: v[:3] for e, v in ends.items()})
+    r = answered(confined_error(step="landlock_old", message="Landlock ABI 2; 3 (Linux 6.2) or later is needed"))
+    check("a kernel whose Landlock is older than ABI 3: refused (125, kind confine) in the Mac's words for that step",
+          r.returncode == 125 and js(r).get("step") == "landlock_old" and js(r).get("message") ==
+          vm_shell.GUEST_ERRORS["confine_failed"].format(step=vm_shell.CONFINE_STEPS["landlock_old"])
+          and "Linux 6.2" in js(r).get("message", ""), (r.returncode, js(r)))
+    r = answered(confined_error(step="seccomp", message="secret-guest-words \x1b[31m"), MCOMP_ACTION_LOG="on")
+    j = js(r)
+    raw = open(log_files(td)[-1]).read()
+    res = next((x for x in map(json.loads, raw.splitlines()) if x["type"] == "result"), {}).get("result") or {}
+    check("the guest refused to run it unconfined: 125, kind confine, the Mac's words for the step (never the VM's); "
+          "logged as refused with its kind", r.returncode == 125 and j.get("kind") == "confine" and j.get("step") ==
+          "seccomp" and j.get("message") == vm_shell.GUEST_ERRORS["confine_failed"].format(
+              step=vm_shell.CONFINE_STEPS["seccomp"]) and res.get("status") == "refused" and res.get("kind") == "confine"
+          and "secret-guest-words" not in raw, (r.returncode, j.get("message"), res))
+    bad = {"no confined field": reply(), "an unknown step": confined_error(step="frob"),
+           "a malformed confined field": reply(confined={"landlock": 4})}
+    fails = {}
+    for name, raw in bad.items():
+        r = answered(raw)
+        if not (r.returncode == 255 and js(r).get("kind") == "protocol"):
+            fails[name] = (r.returncode, js(r).get("kind"))
+    check("a confined run's malformed answers: 255, a protocol error, nothing shown", not fails, fails)
+    code = ("import os, sys; sys.path.insert(0, os.path.join(%r, 'lib')); import vm_shell\n"
+            "def broken():\n    raise OSError(13, 'unreadable')\n"
+            "vm_shell.read_only_confine = broken\nsys.exit(vm_shell.main(sys.argv[1:]))\n") % LAB
+    r = subprocess.run([sys.executable, "-c", code] + cmd(td, ["--read-only", "-c", f"touch {marker}"])[2:],
+                       capture_output=True, text=True, timeout=60, env=env_for(td, MCOMP_GUEST=CONFINED))
+    check("the guest's confinement program can't be read: refused (125), never run unconfined",
+          r.returncode == 125 and "couldn't be read" in r.stderr and not os.path.exists(marker), (r.returncode, r.stderr))
+
+    # The VM's half, with stand-in confinement programs (the real one is tests/test_guests.py's).
+    fake = FAKE_CONFINER.encode()
+    argv_file = os.path.join(td, "confiner-argv.json")
+    os.makedirs(os.path.join(td, "work"), exist_ok=True)
+    rc, ans, raw = guest_half(td, b'printf "%s" "$1"; exit 5\n', fake, FAKE_ARGV=argv_file)
+    seen = json.load(open(argv_file)) if os.path.exists(argv_file) else {}
+    a = seen.get("argv") or []
+    check("the VM half runs the script only through the confinement program: python3 -I, the program as confine.py "
+          "beside the script in the run's private folder, --status-fd N -- bash --noprofile --norc SCRIPT ARGS; the "
+          "answer carries its report and the script's own exit code and output",
+          rc == 0 and ans.get("status") == "exited" and ans.get("exit_code") == 5
+          and ans.get("confined") == {"landlock": 4, "network": "web", "end": "clean"} and seen.get("isolated") == 1
+          and seen.get("name") == "confine.py" and seen.get("folder") == ["confine.py", "script"]
+          and a[:1] == ["--status-fd"] and a[1].isdigit() and int(a[1]) > 2
+          and a[2:] == ["--", "bash", "--noprofile", "--norc", seen.get("script"), "one"]
+          and base64.b64decode(ans["stdout"]["head"]) == b"one", (rc, ans, seen))
+    check("...and its private folder is gone after", not [f for f in os.listdir(os.path.join(td, "guest-tmp"))
+                                                          if f.startswith("mcsh.")], os.listdir(os.path.join(td, "guest-tmp")))
+    rc, ans, _ = guest_half(td, b"true\n", fake, FAKE_ARGV=argv_file, FAKE_CONFINE="none")
+    check("...a run it confined with no network says so (network none)", ans.get("confined") ==
+          {"landlock": 3, "network": "none", "end": "clean"}, ans)
+    got = {mode: guest_half(td, b"exit 4\n", fake, FAKE_ARGV=argv_file, FAKE_CONFINE=mode)[1]
+           for mode in ("left", "kept", "noend")}
+    check("...and how its end went: processes left (end left N) is left, a scratch folder kept (end kept) is kept, no "
+          "end line is unknown; the script's exit code either way", all(got[mm].get("exit_code") == 4 for mm in got)
+          and {mm: got[mm].get("confined", {}).get("end") for mm in got} == {"left": "left", "kept": "kept",
+                                                                             "noend": "unknown"}, got)
+    vm_marker = os.path.join(td, "vm-ran")
+    bad = {}
+    for mode, step, ran_ok in (("fail", "seccomp", False), ("silent", "no_report", False),
+                               ("garbage", "no_report", True)):
+        if os.path.exists(vm_marker):
+            os.remove(vm_marker)
+        rc, ans, _ = guest_half(td, f"touch {vm_marker}\n".encode(), fake, FAKE_ARGV=argv_file, FAKE_CONFINE=mode)
+        if not (rc == 2 and ans.get("status") == "error" and ans.get("code") == "confine_failed"
+                and ans.get("step") == step and os.path.exists(vm_marker) == ran_ok
+                and set(ans) == {"metacomputer_sh", "status", "code", "step", "message"}):
+            bad[mode] = (rc, ans)
+    check("the VM half answers confine_failed with the step when the program refuses (fail STEP), or ends without "
+          "saying it confined the script (no_report: never taken for a confined run)", not bad, bad)
+    rc, ans, _ = guest_half(td, b"sleep 30\n", fake, timeout=1, FAKE_ARGV=argv_file)
+    check("a confined run stopped at its deadline still says how it was confined", ans.get("status") == "timeout"
+          and ans.get("confined") == {"landlock": 4, "network": "web", "end": "clean"}, ans)
+    mark = os.path.join(td, "group-mark")
+    rc, ans, _ = guest_half(td, b"sleep 30\n", fake, timeout=1, FAKE_ARGV=argv_file, FAKE_CONFINE="group", FAKE_MARK=mark)
+    check("...stopped by its pid, the confinement program alone (it leads the run's session and ends the run's "
+          "processes itself): a process in its group doesn't get the VM half's TERM", ans.get("status") == "timeout"
+          and ans.get("confined", {}).get("end") == "clean" and not os.path.exists(mark),
+          (ans.get("status"), ans.get("confined"), os.path.exists(mark) and open(mark).read()))
+    t0 = time.monotonic()
+    rc, ans, _ = guest_half(td, b"sleep 30\n", fake, timeout=1, FAKE_ARGV=argv_file, FAKE_CONFINE="slow")
+    took = time.monotonic() - t0
+    check("...and one whose confinement takes longer than KILL_AFTER to end the run, once stopped, isn't cut off: the "
+          "VM half waits CONFINED_KILL_AFTER, so its end is reported (clean)", ans.get("status") == "timeout"
+          and ans.get("confined") == {"landlock": 4, "network": "web", "end": "clean"} and took >= 4.5, (round(took, 1), ans))
+    bad = {}
+    for what, over, helper in (("confine not true or false", {"confine": "yes"}, fake),
+                               ("no size", {"confine_bytes": None}, fake), ("size 0", {"confine_bytes": 0}, fake),
+                               ("over the cap", {"confine_bytes": vm_shell_guest.MAX_CONFINE + 1}, fake),
+                               ("a size as text", {"confine_bytes": str(len(fake))}, fake),
+                               ("fewer bytes than said", {"confine_bytes": len(fake) + 10, "script_bytes": 0}, fake)):
+        if os.path.exists(vm_marker):
+            os.remove(vm_marker)
+        script = b"" if "fewer" in what else f"touch {vm_marker}\n".encode()
+        rc, ans, _ = guest_half(td, script, helper, short="fewer" in what, FAKE_ARGV=argv_file, **over)
+        if not (rc == 2 and ans.get("code") == "bad_request" and not os.path.exists(vm_marker)):
+            bad[what] = (rc, ans)
+    check("the VM half refuses a request whose confinement part is malformed (nothing runs)", not bad, bad)
+
+
 def owner_checks(td):
     run_dir = os.path.join(td, "run", "owners")
     os.makedirs(run_dir, exist_ok=True)
@@ -550,9 +926,14 @@ def owner_checks(td):
         check("another session acting: refused (125), nothing runs", r.returncode == 125 and not os.path.exists(marker)
               and "/another/project" in r.stderr, r.stderr)
         before = set(os.listdir(run_dir))
-        r = sh(td, "--read-only", "-c", "echo looked")
+        r = sh(td, "--read-only", "-c", "echo looked", MCOMP_GUEST=UNCONFINED)
         check("--read-only runs anyway and doesn't claim the computer", r.returncode == 0
               and set(os.listdir(run_dir)) == before, sorted(os.listdir(run_dir)))
+        conf = os.path.join(td, "confined-reply.bin")
+        open(conf, "wb").write(reply(out=b"looked\n", confined={"landlock": 4, "network": "web", "end": "clean"}))
+        r = sh(td, "--read-only", "-c", "echo looked", fake="reply", FAKE_REPLY=conf)
+        check("...a confined one too (its guest confines it)", r.returncode == 0 and r.stdout == "looked\n"
+              and set(os.listdir(run_dir)) == before, (r.returncode, sorted(os.listdir(run_dir))))
         r = sh(td, "--override", "-c", "echo took over")
         mine = [json.load(open(os.path.join(run_dir, f))) for f in os.listdir(run_dir)
                 if f.endswith(".json") and f != f"{other.pid}.json"]
@@ -866,6 +1247,7 @@ def main():
         unit_checks()
         run_checks(td)
         hostile_checks(td)
+        confine_run_checks(td)     # (the fake VM hostile_checks writes)
         owner_checks(td)
         log_checks(td)
         lifecycle_checks(td)

@@ -38,9 +38,30 @@ All notable changes to metacomputer are recorded here. The format follows
   the runner's settings just before it. A settings file in a folder under `config/vms/` is refused (it's neither a
   VM's own nor a file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no
   `config/local.env`; with `config/vms/` there but impossible to enter, the settings are refused, saying so, whichever
-  file would be chosen. The
-  parsing of the runner's `config get` is one function now (`mc_lume_locations`), used by the identity rule, `vm_dir`
-  and the new check. Tests: `tests/test_vm_storage.py`.
+  file would be chosen. The parsing of the runner's `config get` is one function now (`mc_lume_locations`), used by
+  the identity rule, `vm_dir` and the new check. Tests: `tests/test_vm_storage.py`.
+
+## [0.9.0] - 2026-12-22
+
+### Added
+
+- **`metacomputer sh --read-only` is confined on Ubuntu computers** (SECURITY.md "`--read-only`, confined";
+  docs/shell.md). It was a promise, not a sandbox: the script ran as the desktop user and could reach the desktop. Now
+  the VM runs it only through the guest's confinement program (`guests/ubuntu/read_only_confine.py`, the manifest's new
+  `parts.read_only_confine`), which the Mac sends with every run, so existing computers get it with no rebuild. The
+  script gets Landlock (reads everywhere, writes only in a fresh scratch folder, its `$TMPDIR`, removed after; TCP
+  connects only to ports 80 and 443 on kernels whose Landlock can limit them, and no IPv4 or IPv6 socket at all on older
+  ones) and a seccomp filter (no Unix sockets, so no display, session or accessibility bus; no IPv4 or IPv6 socket but
+  TCP, UDP and ping, so no MPTCP or SCTP, and no `listen`; no `ptrace`, `process_vm_*`, io_uring, BPF or
+  `perf_event_open`; signals only to its own process group; no `chmod`, `chown`, times or attributes). Nothing it starts
+  outlives the run: all of it stays in one session, which the confinement's parent leads (so the kernel can't continue a
+  process the end has stopped), and which the end stops and then kills, and a run whose end ran out of time, or whose
+  scratch folder couldn't all be removed in time, says so; what's left stays confined. It fails closed: a run it can't
+  confine (a kernel without Landlock, or with one older than ABI 3, Linux 6.2) is refused with exit 125 (`kind`
+  `confine`) and nothing runs. `--json` and the action log's result say how a run was confined (`confined`: its Landlock
+  ABI, its network and how its end went: `clean`, `left`, `kept` or `unknown`). `tests/live/read_only_confine_check.sh`
+  checks it on a running computer (`metacomputer sh --read-only --timeout 120 --file
+  tests/live/read_only_confine_check.sh`). macOS computers keep the unconfined `--read-only`, and say so.
 - **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
   `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
   `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps
@@ -67,8 +88,64 @@ All notable changes to metacomputer are recorded here. The format follows
   (`BENCH_KEY_GUARD`, default `off` as earlier runs) passes `MCOMP_KEY_GUARD` and records it in the run and its
   report. Tests: `tests/test_hubguards.py` and `tests/test_hub.py`'s key guard checks; `tests/test_hub_parity.py`'s
   corpus is recorded again with the key guard at its default (`note`).
+- **Uncertain outcomes are reconciled, never replayed: the hub enforces it** (`REPLAY_GUARD=on`; SECURITY.md,
+  "Uncertain outcomes"). "Never resend to make sure" was only words in the hub's instructions. Now, when an acting
+  call's outcome is uncertain, its result gets the hub's note, and the same call on that window is refused
+  (`uncertain_outcome_replay`, nothing sent) until a read of it. Uncertain: the driver's `effect` is `unverifiable`,
+  `suspected_noop` or `partial` (where it gives nothing structured, a `run_steps` step's or a failed batch's words
+  that it wasn't verified, only in the driver's fixed forms and with quoted names taken out line by line, since the
+  driver doesn't escape them: a line of its own that keeps a quote it can't pair counts as uncertain; a batch's
+  read of a window, which begins only at the driver's own line, is the VM's text, where the driver's words still
+  count; a batch's text whose step lines and read aren't one whole sequence (numbered from 1, each once and in order,
+  up to the last step's, the read after that, no step-shaped line in the read) is unclear, every covered step
+  uncertain; a batch's
+  answer that leaves a step out, repeats one or can't be matched to the steps counts as uncertain, and so do a
+  structured step it reports as not ok and a failing step that failed in its `action` or `expect` phase or names
+  none, but not one that failed at `wait_for` or `find`, before anything was sent); it ended in a JSON-RPC error
+  after it was sent; its answer never came (the driver connection dropped, a write failed, the answer was too complex
+  or withheld); its client cancelled it or went away (counted while it runs, for at most 30 minutes from when it was
+  sent); it ran past the hub's new 120 s deadline (counted while it runs, with no time limit while its client waits;
+  then the driver's answer decides); or the
+  hub stopped with it in flight, which a marker in `RUN_DIR/hub/inflight/` (when and which places, none of its
+  arguments; written under a temporary name and renamed; one that can't be read marks every place) tells the next
+  hub, for every client, for up to 30 minutes. Covered: typing, clicks, keys other than navigation, `invoke_menu`,
+  `set_value`, `browser_click` and `browser_type`, as calls and as `run_steps` steps, across both, with human
+  pacing's added moves and typing runs mapped back to the caller's steps; navigation keys and scroll are exempt.
+  "The same call" is an HMAC with a key each hub draws at random, over the canonical arguments without the session
+  label: nothing is kept in clear. A mark is kept per place (each window a step could have run in, a browser tab, a
+  process), and a read of that place ends it (`get_window_state`, `verify_state`, `get_browser_state` and the tabs it
+  lists, a screenshot, `zoom`, `get_desktop_state`; not `get_accessibility_tree`, `list_windows` or
+  `parse_visual_regions`), as long as its client was still waiting for it; so do a batch's own `observe` and a `zoom`
+  after its last action (the only read step the driver runs: it skips one between actions), and its
+  `expect`/`wait_for` after the step on that step's own window. It runs first of the guards a read of the window
+  satisfies (before the coordinate guard, the key guard and the bot check), so when one of them would refuse the same
+  call too, the replay guard's refusal is the one given. The action log gets
+  `uncertain_outcome` and `replay_refused` records, with no text. `note` notes the repeat instead of refusing; `off`
+  turns it off; the hub's instructions to its clients say which. Measured first on 277 recorded sessions (2,604
+  acting calls, 5,705 acts): the guard would have refused 10 calls (0.38%) in 8 sessions, each costing one read (3
+  of them repeating a step whose batch failed in its `action` phase; 7 with a batch's checks counted only on the
+  step's own window before the phases counted), and 17 if a batch's own checks didn't count as reads; of 325 steps
+  repeated within a batch, 280 were navigation keys or scroll. The idea is the one known as
+  reconciliation instead of replay. `tests/test_hubguards.py` covers each source, the restart markers, the reads,
+  batches, exemptions and modes, and that no hash, mark, marker or record holds the call's text.
 
 ### Changed
+
+- **A weaker promise during a handoff: an agent's confined `sh --read-only` goes ahead while the user has the
+  computer.** It was refused, since an unconfined script could reach the desktop. On a computer whose guest confines
+  it (Ubuntu) it can't, so it runs, and it no longer waits for the dispatch lock a handoff takes. A run whose
+  confinement fails in the guest is still refused during a handoff, and on a guest that doesn't confine it (macOS) an
+  agent's `--read-only` is refused as before, re-checked under the dispatch lock.
+- **On Ubuntu, `--read-only` scripts can do less:** `chmod`, `touch`, `cp -p`, `tar x` restoring file times (`tar
+  xmf` doesn't), and writes anywhere but `$TMPDIR` fail (with "Operation not permitted" or "Permission denied"), as do
+  `kill PID` and job control's `kill %N` (signal the script's own group with `kill 0`, or use `timeout`, which does),
+  `listen` and sockets other than TCP, UDP and ping (MPTCP, SCTP, raw), and any signal that stops or continues a
+  process (`kill -STOP`, `kill -CONT`, Ctrl-Z, `fg`, `bg`; `timeout` still ends its command), and joining another
+  process group (a `set -m` pipeline's later processes stay in the shell's group, and bash says so). `clone3` and
+  `timer_create` say ENOSYS (glibc's threads and `timeout` fall back without them). Below Landlock ABI 6, `raise()`
+  and `pthread_kill` work only with SIGURG; from ABI 6 (Linux 6.12), `kill -0` to a process outside the run is
+  refused. A computer whose kernel's Landlock is older than ABI 3 (Linux 6.2) refuses `--read-only`. Run a script
+  that needs them without `--read-only`, which takes the computer.
 
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
   marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads
@@ -111,6 +188,84 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A form whose human check is built into the page can be filled after you hand the computer back** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/botcheck.py`, `lib/owners.py`; SECURITY.md "Human checks on screen"). A sign-up
+  or contact form's "I'm not a robot" box stays on the page whether it's ticked or not, so every read marked the window
+  again and its form stayed locked, even after `metacomputer handoff --why captcha` and your Hand back. Now, when you end
+  such a handoff with Hand back, `handoff done` at your terminal or Enter where it waits (the handoff's record, which
+  only those routes of yours end as done; a cancel, the time limit or the agent's own cancel clear nothing), each window
+  marked then, whose mark started at most 30 minutes before the handoff opened (at its last read, or at an earlier
+  hand-back that kept it), counts as cleared by you, if a whole read of it (no
+  `query`, no `since`) showed the check: a later read that shows the same check, with the same title and site and only
+  the texts that whole read's marks matched (at most 8, kept in memory), gets a note saying you handled it at that time
+  and to hand the computer back for the check and the submit, instead of a mark. A narrow read never replaces what a
+  whole one showed; a window no whole read showed the check in stays marked after the hand-back, and until a whole read
+  shows the check each note says so and to read the window whole before handing it over again.
+  Only what could reach the check stays refused there: its widget's rows by element token, from the whole read that
+  handed the token out (the rows under the check's own frame inside the page, or under its container when the page
+  draws it, and the rows above it up to the page; a frame row named for the check is the widget with its rows, never
+  the form around it), a token from a read the hub didn't see whole or a row it couldn't
+  place, pixel input aimed at the window (a click with no point and `parallel_mouse_drag`'s drags too), a page tool's
+  input there, `run_script`, and what the hub can't place. Scrolling, keys to the focused element, a page's scroll,
+  navigating it and answering its dialog aren't refused (a stated limit). The rows are read in the role names the
+  driver writes on each guest (`check box`, `heading 2`, `AXCheckBox`); a line it can't read makes only its own rows,
+  and those under it, unknown. The clearance stays through the hub's own reconnect after the handoff's input reset
+  (the widget's rows come from the next whole read). A change of title, site, kind or wording, the window going, a new
+  driver runtime, 30 minutes or a change of `BOT_CHECK` ends it, and the next read that shows a check marks the window
+  again. The skill and the hub's instructions say how to work such a form: read the window whole and hand over first
+  ("look it over and hand back"), fill it through element tokens from a whole read, then hand over again for the check
+  and the submit. `BOT_CHECK=note` and `off` are unchanged. Tests: `tests/test_hub.py` ("a human check the person
+  handled" and its routes, through the real input reset and reconnect), `tests/test_botcheck.py` (what the marks
+  matched, the widget's rows on Linux and macOS role names and on lines it can't read; a fixture with a real widget's
+  rows on an invented form), `tests/test_hubguards.py`, `tests/test_doc_claims.py`; the parity corpus's hub
+  instructions recorded again.
+- **While a window is marked for a human check, the calls that could still reach it are refused too** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/hubguards/targets.py`, `lib/mcp_hub.py`; SECURITY.md "Human checks on
+  screen"). An element token from that window's read is refused whatever `window_id` the call names, directly or in a
+  `run_steps` step; each of `parallel_mouse_drag`'s drags is read for its window; a page tool (`browser_click`,
+  `browser_type`, `browser_navigate` and the others) is matched to the window an exact bind of `get_browser_state`
+  bound its target to (a snapshot call never moves a target to another window), and one whose target the hub didn't
+  see bound is refused while any window is marked; `run_script`, whose calls the hub doesn't read, is refused while any
+  window is marked, and so are pixel input aimed at the desktop (a click with or without a point, a drag, typing at
+  x,y, a batch step), which lands on whatever window is there, and an element token whose read the hub can't place
+  (out of its memory, or a read that named no window). A mark that ends (30 minutes on, its window gone) takes what its
+  reads showed of the check with it; while a `--why captcha` handoff that opened within 30 minutes of a mark is open,
+  the mark's age counts only until the handoff opened, a mark the hand-back couldn't clear counts its 30 minutes from
+  the hand-back (a read without the check after the handoff still lifts it), and a handoff record that can't be read
+  holds every mark. A `--why captcha` handoff you hand back counts as a handoff since every mark older than its
+  opening, so a read without the check then lifts those even when no call met the handoff while it was open. The mark
+  also stays through the hub's own reconnect after an input reset, where
+  it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
+  routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place", "a
+  human check's mark: its 30 minutes and the handoff"),
+  `tests/test_hubguards.py`.
+- **Empty rows a long form has off-screen aren't reported as hidden text** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). The driver gives a row with no name or value of its own (an empty section or list item) its own
+  off-screen note as its label, so on a long form each such row was reported as hidden text quoting that note. That
+  note, word for word with at most 8 characters of whitespace around it, isn't page text any more; text a page puts
+  after "off-screen:" still is, and so is a label or value that only starts like the note, carries an invisible
+  character or runs on past padding of any length. Tests: `tests/test_hidden_text.py` ("the driver's off-screen note
+  on rows without text of their own", the padded and invisible-character copies).
+- **The live view takes your clicks and keys again when its server has fallen behind** (`lib/live_view_reset.py`,
+  `guests/ubuntu/live_view_reset.py`, session-init; SECURITY.md "Handing the computer to you", docs/guide.md "When
+  Claude needs you"). x11vnc read a viewer's input more slowly than a viewer sends it, so a Screen Sharing window left
+  open for days piled megabytes of pointer motion and update requests into its socket: the picture kept updating, but
+  each click or key waited behind hours of old input (and input from earlier handoffs could still land later in whatever
+  window was in front). New builds start x11vnc with `-allinput`. On every VM, built before this too, opening a handoff
+  and `metacomputer view --open` now restart x11vnc with `-allinput` when more than 64 KiB is waiting in a viewer's
+  socket or it runs without it, through a program sent over SSH (the guest manifest's new optional part
+  `parts.live_view_reset`; macOS's live view has none), and say so in one line: the restart drops every viewer and the
+  input queued for it, so reconnect if yours was open; the handoff checks it right after its announcement, before the
+  dialog, the panel and the instructions (nothing to click while it runs; its time limit counts from then, and until
+  then its record has 100 s more, so a short limit can't run out meanwhile; a stop before then shows it all first, and
+  announces it if that hadn't happened). From an agent, `view --open` decides under the dispatch lock: nothing during a
+  handoff, only a read while another session is using the computer. `metacomputer input-reset` in your own terminal
+  does the same (an agent's only reads it and says what you can run; it looks at the handoff again under the lock, and
+  isn't run once the devices' part said not now or that you have the computer), runs each part the computer has, and
+  takes `--json` (always one object; `--check` comes first). Failing to run it is a note, never a reason a handoff
+  doesn't open; an answer that doesn't come in time after a restart was asked for says the server may have restarted.
+  Tests: `tests/test_handoff.py` (the guest's answer, the handoff, `view --open` and `input-reset` with a stand-in
+  guest), `tests/test_guests.py` (the manifest part, session-init's `-allinput` and the restart's flags matching it).
 - **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;
   SECURITY.md "The audit log, and sending it off this Mac" and "Paying for things", docs/payments.md "The audit trail").
   With a required audit sink (`secrets audit-sink add NAME ... --required`) every use must reach it before it goes ahead,

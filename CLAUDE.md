@@ -155,7 +155,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   all go through it, and it applies every guard to every client: one controller
   (check and claim under `owners.lock()`, a lease for calls a client left
   running), the Chrome guard, bounded mode, the coordinate guard
-  (`COORD_GUARD`), the key guard (`KEY_GUARD`), human pacing (`BROWSER_PACING`), action-log notes, events. A refusal from any of them is the
+  (`COORD_GUARD`), the key guard (`KEY_GUARD`), the replay guard (`REPLAY_GUARD`), human pacing
+  (`BROWSER_PACING`), action-log notes, events. A refusal from any of them is the
   user's control: report it, never route around it (`call`, a script,
   `MCOMP_DIRECT_BRIDGE=1`, the shell). The raw driver connection is for the hub
   and transport tests only (`MCPClient(transport_test=True)`). New guards go in
@@ -165,7 +166,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `key_guard.py`,
   `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the input reset's fresh
   driver), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`
-  (`secrets capture`'s requests) and `targets.py` (the model of where input goes they share): its part of the hub (a
+  (`secrets capture`'s requests), `replay.py` (uncertain outcomes: the same call refused until a read) and
+  `targets.py` (the model of where input goes they share): its part of the hub (a
   class `Hub` is made of: `registry.PARTS`) and its steps. `lib/mcp_hub.py` keeps the transport, clients, driver
   sessions and dispatch, and runs the steps at fixed points (CALL, ACTING, EVERY, SEND, SEND_READ, MESSAGE, RESULT,
   ANSWER, TEXT) in the order `lib/hubguards/registry.py` lists, an explicit list: a new guard is its module and its
@@ -204,7 +206,10 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   (auto = logged when `ACTION_LOG=on`) must keep those defaults; a run counts
   as an acting call for the one-controller rule. The VM is untrusted: keep the
   Mac side's wire limits, deadline, strict reply schema and terminal escaping
-  (docs/shell.md, "A VM that misbehaves").
+  (docs/shell.md, "A VM that misbehaves"). A `--read-only` script runs only through its guest's confinement where
+  the manifest names one (`parts.read_only_confine`; SECURITY.md "`--read-only`, confined"): it fails closed (a run
+  it can't confine is refused, never run without it), and a new rule in it gets a BPF or Landlock check in
+  tests/test_guests.py and a line in tests/live/read_only_confine_check.sh.
 - Claude inside the VM (`metacomputer claude`, `lib/vm_claude.py` + `lib/vm_claude_guest.sh`;
   SECURITY.md "Claude inside the VM"): every step goes through `vm_shell.run_guarded`, so it keeps
   the shell channel's refusals, claim and action log. The token comes from `secrets token` on a pipe
@@ -225,7 +230,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   user does or a 2FA prompt the vault can't fill, run `metacomputer handoff --why …
   --say "…"` and wait (lib/handoff.py; the record is owners.py's, written under the
   owners lock). While it's open every acting call waits, in the hub for every client
-  and in `sh` (so `metacomputer claude`'s steps; an agent's `sh --read-only` too, checked again by the dispatch gate),
+  and in `sh` (so `metacomputer claude`'s steps; an agent's `sh --read-only` too where its guest doesn't confine it,
+  checked again by the dispatch gate; a confined one goes ahead, refused if its confinement can't be made),
   fills, the lifecycle checks and the commands that reach the guest outside the hub (`put`, `ssh`, `rename`, `task
   start`, `browser profiles`, `security apply`, `record start|stop`, `volume sync`: `handoff_hold_unless_user`, which
   lets the person at their own terminal through; only the hub's own reset is `--hub-child`), and the inner Claude's
@@ -280,7 +286,16 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   never cuts a running call off; element tokens and snapshot ids are the hub's own per driver runtime (`tag_ids` /
   `untag_ids`; another runtime's are refused before any guard); `input-reset` runs during a handoff only at the user's
   own terminal (`for_cli`); a reset opening left pending (an agent call still running) is made by the command that
-  waits for that handoff once nothing runs (`at_open_handoff`), the same way. While a handoff is open the hub keeps a
+  waits for that handoff once nothing runs (`at_open_handoff`), the same way. The live view's server
+  (`lib/live_view_reset.py`, the guest's `parts.live_view_reset` sent over SSH) is restarted when it has fallen behind
+  on its viewers' input only at moments a person takes over: opening a handoff (after the announcement, before the
+  dialog, the panel and the instructions, the lock held shared and only while that handoff is open; its time limit
+  counts from then),
+  `view --open` (at the user's terminal always; anyone else under the dispatch lock held shared from the look to the
+  answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
+  agent's `input-reset` only reads it (never drop a live view a person may be watching; it looks at the handoff again
+  under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
+  fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The Hand back panel
   (`HANDBACK_PANEL`; lib/handoff.py `run_panel`, `lib/handback_panel.js`) answers only to a click in its macOS window:
