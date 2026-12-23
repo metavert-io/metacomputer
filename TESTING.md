@@ -3771,7 +3771,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (576 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (654 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3808,7 +3808,12 @@ in the test, so no file holds one whole.
   and `recording.py blank` with a real ffmpeg (the stretch black, the rest untouched; a file it can't blank removed);
 - **captures:** by handle (fan-out to two destinations, the value only on their standard input, their environment
   free of it and of the agent's variables), `--to` one of the rule's, by field, clipboard (cleared) and selection (the
-  copy key in the foreground), the vault as a destination;
+  copy key in the foreground), the vault as a destination; a field's value with quotes, a backslash and a line break
+  masked in each form a read can show it in (the same handle), its window on display until a whole read shows none of
+  them; still masked once its window shows another site, its handle expired or was pushed out by newer captures, or the
+  owner released it (in that window, and in others), and forgotten once nothing needs it, digests its only trace; a field
+  that holds it escaped stored as that field shows it, however often the page repeats it; too short, longer than the vault
+  stores, or one more than the hub looks for at once: refused;
 - **refusals:** a site no rule covers (a hostile page's key), a name outside the rule, an unknown destination, one the
   rule doesn't name, an overwrite without `--rotate`, a first destination that fails (nothing after it), an expired
   handle, one from another computer (a second hub) or window, a page that moved on, a locked vault;
@@ -3845,7 +3850,7 @@ in the test, so no file holds one whole.
   handles; more values than a display keeps; a handle live in another window; full strength over; a later shield or a
   capture anywhere takes the value again), and 300 random sequences of reads, batches, tab calls, lists, releases and
   captures against a plain model of it, each display's log of what was shown (`tests/release_model.py`, which says
-  how to run more of them); one release and `--all` (`get` goes ahead after; the released
+  how to run more of them; one of its values is one no detector finds, and its windows change sites); one release and `--all` (`get` goes ahead after; the released
   values read again in their window hold nothing; in another window, or a new hub, they hold; past 256 a release is
   refused, as is one of a value too long, or of one length too many, to find again; one with a control character stays
   masked); `hub.log` and the signed action log record a release, the windows it took off display and a refusal outside
