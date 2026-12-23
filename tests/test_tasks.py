@@ -90,6 +90,10 @@ os.execve("/bin/bash", ["/bin/bash", "-c", cmd], env)
 '''
 
 
+# Another client's pid in a file: the number itself, never four digits of a hash, a time or a longer number.
+PID_4242 = re.compile(r"(?<![0-9A-Za-z.])4242(?![0-9A-Za-z])")
+
+
 class TaskBox(Box):
     """A Box with bench's guest helpers, a VM that runs, the stand-in ssh and a project folder."""
 
@@ -102,7 +106,8 @@ class TaskBox(Box):
         os.makedirs(os.path.join(self.ghome, "out"))
         self.ssh_log = os.path.join(self.root, "ssh.log")
         open(self.ssh_log, "w").close()
-        self.settings("config/local.env", f"VM_NAME=tvm\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        self.settings("config/local.env", f"VM_NAME=tvm\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n"
+                      "TASK_SYNC_INTERVAL=0\n")       # (no copy of its own while a check counts SSH commands)
         self.set_vms([vm("tvm", "running"), vm("tvm-baseline")])
         self.proj = os.path.join(self.root, "proj")
         os.makedirs(os.path.join(self.proj, "checks"))
@@ -117,7 +122,6 @@ class TaskBox(Box):
         e.setdefault("FAKE_GUEST_FROM", os.path.join("/home", "cua"))      # the default guest's desktop user's home
         e.setdefault("FAKE_SSH_LOG", self.ssh_log)
         e.setdefault("MCOMP_HANDBACK_PANEL", "off")
-        e.setdefault("TASK_SYNC_INTERVAL", "0")
         return e
 
     def cli(self, *args, cwd=None, env=None, timeout=120):
@@ -781,9 +785,8 @@ def evidence_checks():
         check("...a command to verify those files", al.get("verify", "").startswith("metacomputer actions verify ")
               and all(os.path.join(b.actions, f) in al["verify"] for f in files), al.get("verify"))
         flat = json.dumps(v)
-        check("...nothing of the other clients is in the verdict (their agent, folder, session)",
-              "/elsewhere" not in flat and '"s2"' not in flat and "4242" not in flat, [w for w in ("/elsewhere", "4242")
-                                                                                       if w in flat])
+        theirs = [w for w in ("/elsewhere", '"s2"') if w in flat] + PID_4242.findall(flat)
+        check("...nothing of the other clients is in the verdict (their agent, folder, session)", not theirs, theirs)
         check("task.json by path and sha256", ev["task_json"] == {"path": "task.json", "sha256": hashlib.sha256(
             open(os.path.join(b.results, name, "task.json"), "rb").read()).hexdigest()}, ev["task_json"])
         check("the task's output files by path and sha256 (relative to its folder)",
@@ -802,7 +805,7 @@ def evidence_checks():
         arts = json.load(open(os.path.join(b.results, name, "artifacts.json")))
         check("task finish copies no action log (the old copy took the hub's whole file, other clients' calls too)",
               rc == 0 and not os.path.exists(os.path.join(b.results, name, "actions"))
-              and "4242" not in json.dumps(arts) and "/elsewhere" not in json.dumps(arts), (rc, err[-300:]))
+              and not PID_4242.search(json.dumps(arts)) and "/elsewhere" not in json.dumps(arts), (rc, err[-300:]))
         check("...artifacts.json references this task's records instead, filtered to its controller",
               {f["file"] for f in arts["action_log"]["files"]} == {hub, sh_mine} and arts["action_log"]["filtered"],
               arts.get("action_log"))
@@ -1260,7 +1263,8 @@ def f12_checks():
         rc, out, err = b.cli("task", "verify", "mcomp-20200101-000000-none")
         check("...while task verify, which acts on a computer, still asks which", rc != 0 and "Say which VM" in err,
               (rc, err[-300:]))
-        b.settings("config/local.env", f"VM_NAME=tvm\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        b.settings("config/local.env", f"VM_NAME=tvm\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n"
+                                       "TASK_SYNC_INTERVAL=0\n")
         write(os.path.join(b.co, ".run", "owners", "sitting"), "an owner's sitting\n")
         rc, out, err = as_agent(b, "task", "list")
         check("an agent during the owner's sitting: task list still lists (it reads only this Mac)", rc == 0, (rc, err[-300:]))

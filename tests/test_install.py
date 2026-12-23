@@ -95,6 +95,32 @@ def write(path, text, mode=None):
         os.chmod(path, mode)
 
 
+def until(cond, seconds=60):
+    """Whether cond came true within seconds."""
+    end = time.monotonic() + seconds
+    while not cond():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+class Gate:
+    """Work in a stand-in that lasts as long as its test needs, however busy the Mac is: `script` is bash that says it
+    began, and ends once go() is called (or path's folder is gone, or after five minutes)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.script = (f': > "{path}.began"; for _ in $(seq 3000); do [ -e "{path}.go" ] || [ ! -e "{path}.began" ] '
+                       '&& break; sleep 0.1; done')
+
+    def began(self):
+        return until(lambda: os.path.exists(self.path + ".began"))
+
+    def go(self):
+        write(self.path + ".go", "")
+
+
 # Stubs: each logs its argv as one JSON line to $STUB_LOG, then behaves as the variables below say. The line is
 # written by the logger itself in one write() on an O_APPEND descriptor, so stubs running at once never split each
 # other's lines (bash's printf writes a long line in pieces), and a logger that can't run leaves a marker line
@@ -681,17 +707,20 @@ def test_install_lock():
     try:
         for box in (a, b):
             box.env["MCOMP_LOCK_DIR"] = locks
-        # A's build takes a while (its stand-in bin/metacomputer sleeps), so B starts while A holds the lock.
-        write(os.path.join(root_a, "bin", "metacomputer"), f'#!/bin/bash\nsleep 4\necho "$*" >> "{a.t}/mc.log"\n', 0o755)
+        # A's build lasts until B is done, so B runs while A holds the lock.
+        gate = Gate(os.path.join(a.t, "gate"))
+        write(os.path.join(root_a, "bin", "metacomputer"), f'#!/bin/bash\n{gate.script}\necho "$*" >> "{a.t}/mc.log"\n', 0o755)
         pa = subprocess.Popen([os.path.join(root_a, "install.sh"), "--yes", "--no-claude"], env=a.environ({}),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(2)
+        began = gate.began()
         pb, _ = b.run([os.path.join(root_b, "install.sh"), "--yes", "--no-claude"])
+        gate.go()
         out_a, err_a = pa.communicate(timeout=120)
         log_a = open(os.path.join(a.t, "mc.log")).read().split() if os.path.exists(os.path.join(a.t, "mc.log")) else []
         check("two installs at once: the second waits, then refuses (exit 1) saying another install is running, and builds nothing",
-              pb.returncode == 1 and "another metacomputer install is running" in pb.stderr and not os.path.exists(os.path.join(b.t, "mc.log"))
-              and not os.path.exists(b.env["MCOMP_CONFIG"].replace("local.env", "never")), (pb.returncode, pb.stderr[-400:]))
+              began and pb.returncode == 1 and "another metacomputer install is running" in pb.stderr
+              and not os.path.exists(os.path.join(b.t, "mc.log"))
+              and not os.path.exists(b.env["MCOMP_CONFIG"].replace("local.env", "never")), (began, pb.returncode, pb.stderr[-400:]))
         check("... and the first finishes its build", pa.returncode == 0 and log_a == ["build"], (pa.returncode, err_a[-300:], log_a))
         pb, _ = b.run([os.path.join(root_b, "install.sh"), "--yes", "--no-claude"])
         check("... once the first is done, the second runs", pb.returncode == 0 and open(os.path.join(b.t, "mc.log")).read().split() == ["build"],
@@ -706,17 +735,19 @@ def test_install_lock():
             box.env["MCOMP_LOCK_DIR"] = locks
         slow = os.path.join(a.t, "slowrepo")
         make_repo(slow, tags=["v0.1.0"])
-        write(os.path.join(slow, "install.sh"), "#!/bin/bash\nsleep 4\necho \"INSTALL-RAN $*\"\n", 0o755)
+        gate = Gate(os.path.join(a.t, "gate"))
+        write(os.path.join(slow, "install.sh"), f"#!/bin/bash\n{gate.script}\necho \"INSTALL-RAN $*\"\n", 0o755)
         git("-C", slow, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "slow")
         git("-C", slow, "tag", "-f", "v0.1.0")
         pa = subprocess.Popen(["/bin/bash", GET, "--repo", slow, "--dir", os.path.join(a.t, "inst")], env=a.environ({}),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(2.5)
+        began = gate.began()
         pb, _ = b.get("--repo", b.repo(), "--dir", os.path.join(b.t, "inst"))
+        gate.go()
         out_a, _ = pa.communicate(timeout=120)
         check("two get.sh runs at once: the second refuses before cloning; the first finishes",
-              pb.returncode == 1 and "another metacomputer install is running" in pb.stderr and not os.path.exists(os.path.join(b.t, "inst"))
-              and pa.returncode == 0 and "INSTALL-RAN" in out_a, (pb.returncode, pb.stderr[-300:], pa.returncode, out_a[-300:]))
+              began and pb.returncode == 1 and "another metacomputer install is running" in pb.stderr and not os.path.exists(os.path.join(b.t, "inst"))
+              and pa.returncode == 0 and "INSTALL-RAN" in out_a, (began, pb.returncode, pb.stderr[-300:], pa.returncode, out_a[-300:]))
     finally:
         a.close()
         b.close()
@@ -749,7 +780,7 @@ def build_root(t):
         if f.endswith(".py"):
             shutil.copy2(os.path.join(LAB, "lib", f), os.path.join(root, "lib", f))
     copy_agents(root)               # owners.py's recognition tables: the agents' folders and lib/agentkit
-    write(os.path.join(root, "scripts", "build-tools.sh"), '#!/bin/bash\nsleep "${STUB_TOOLS_SLEEP:-0}"\n', 0o755)
+    write(os.path.join(root, "scripts", "build-tools.sh"), '#!/bin/bash\neval "${STUB_TOOLS_WORK:-}"\n', 0o755)
     write(os.path.join(root, "scripts", "fetch-artifacts.sh"), "#!/bin/bash\nexit 0\n", 0o755)
     runner = os.path.join(t, "runner")
     write(runner, f"""#!{PY}
@@ -804,14 +835,16 @@ def test_build_vm_locks():
             q = os.path.join(t, f"vms{n}.json.log")
             return open(q).read().splitlines() if os.path.exists(q) else []
         build = os.path.join(root, "scripts", "build-vm.sh")
-        pa = subprocess.Popen([build], env=env(1, STUB_TOOLS_SLEEP="4"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        gate = Gate(os.path.join(t, "gate"))
+        pa = subprocess.Popen([build], env=env(1, STUB_TOOLS_WORK=gate.script), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, stdin=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(2)
+        began = gate.began()
         pb = subprocess.run([build, "--replace"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        gate.go()
         out_a, _ = pa.communicate(timeout=120)
         check("two builds of one VM at once: the second (even with --replace) waits, then refuses, listing, deleting and creating nothing",
-              pb.returncode != 0 and "another build or change of the VM mcbuild is running" in pb.stdout + pb.stderr and calls(2) == [],
-              (pb.returncode, (pb.stdout + pb.stderr)[-300:], calls(2)))
+              began and pb.returncode != 0 and "another build or change of the VM mcbuild is running" in pb.stdout + pb.stderr
+              and calls(2) == [], (began, pb.returncode, (pb.stdout + pb.stderr)[-300:], calls(2)))
         check("... while the first goes on to create its VM", "create mcbuild" in calls(1), (calls(1), out_a[-300:]))
         p = subprocess.run([build], env=env(3, STUB_LS_FAIL="1"), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         check("a failed VM listing: the build stops, creating and deleting nothing (it's never taken as 'no VM')",
@@ -839,19 +872,21 @@ def test_lock_lifetime():
     try:
         for box in (a, b):
             box.env["MCOMP_LOCK_DIR"] = locks
-        write(os.path.join(root_a, "bin", "metacomputer"), f'#!/bin/bash\nsleep 6\necho "$*" >> "{a.t}/mc.log"\n', 0o755)
+        gate = Gate(os.path.join(a.t, "gate"))
+        write(os.path.join(root_a, "bin", "metacomputer"), f'#!/bin/bash\n{gate.script}\necho "$*" >> "{a.t}/mc.log"\n', 0o755)
         pa = subprocess.Popen([os.path.join(root_a, "install.sh"), "--yes", "--no-claude"], env=a.environ({}),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        time.sleep(2.5)
+        began = gate.began()
         pa.kill()                     # the install itself, not its child (its build goes on)
         pa.wait()
         pb, _ = b.run([os.path.join(root_b, "install.sh"), "--yes", "--no-claude"])
         check("the install that took the lock is killed while its child works: a second install still refuses",
-              pb.returncode == 1 and "another metacomputer install is running" in pb.stderr and not os.path.exists(os.path.join(b.t, "mc.log")),
-              (pb.returncode, pb.stderr[-300:]))
-        time.sleep(5)
+              began and pb.returncode == 1 and "another metacomputer install is running" in pb.stderr
+              and not os.path.exists(os.path.join(b.t, "mc.log")), (began, pb.returncode, pb.stderr[-300:]))
+        gate.go()
+        done = until(lambda: os.path.exists(os.path.join(a.t, "mc.log")))
         pb, _ = b.run([os.path.join(root_b, "install.sh"), "--yes", "--no-claude"])
-        check("... once the child is done too, the lock is free (nothing stale)", pb.returncode == 0
+        check("... once the child is done too, the lock is free (nothing stale)", done and pb.returncode == 0
               and open(os.path.join(a.t, "mc.log")).read().split() == ["build"], (pb.returncode, pb.stderr[-300:]))
     finally:
         a.close()
@@ -899,19 +934,22 @@ def test_vm_mutation_locks():
             q = state + ".log"
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else []) if c.split()[0] in ("delete", "clone", "create")]
         # Restore racing a build: the build holds the VM's lock from its first look; the restore refuses.
-        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=dict(env, STUB_TOOLS_SLEEP="5"),
+        gate = Gate(os.path.join(t, "gate"))
+        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=dict(env, STUB_TOOLS_WORK=gate.script),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        time.sleep(2)
+        began = gate.began()
         before = mutations()
         p = subprocess.run([mc, "restore", "one", "--yes"], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         check("restore while a build of the same VM runs: refused, nothing deleted or cloned by it",
-              p.returncode != 0 and "another build or change of the VM mcbuild is running" in p.stderr and mutations() == before,
-              (p.returncode, p.stderr[-300:], mutations()))
+              began and p.returncode != 0 and "another build or change of the VM mcbuild is running" in p.stderr
+              and mutations() == before, (began, p.returncode, p.stderr[-300:], mutations()))
+        gate.go()
         pa.wait(timeout=120)
         # A plain holder of the lock; each mutating command refuses.
-        holder = subprocess.Popen(["/bin/bash", "-c", f'. "{root}/scripts/lib.sh"; lock_hold vm-mcbuild 1 "the test holder"; sleep 15'],
-                                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.5)
+        gate = Gate(os.path.join(t, "gate-holder"))
+        holder = subprocess.Popen(["/bin/bash", "-c", f'. "{root}/scripts/lib.sh"; lock_hold vm-mcbuild 1 "the test holder" && '
+                                   f'{{ {gate.script}; }}'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        gate.began()
         if os.path.exists(state + ".log"):
             os.remove(state + ".log")
         for cmd in (["reset", "--yes"], ["restore", "one", "--yes"], ["checkpoint", "two"], ["checkpoint", "--delete", "one", "--yes"],
@@ -922,7 +960,7 @@ def test_vm_mutation_locks():
                 p = subprocess.run([mc, *cmd], env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
             check(f"metacomputer {' '.join(cmd)} while the VM's lock is held: refused, naming the holder, touching nothing",
                   p.returncode != 0 and "the test holder" in p.stdout + p.stderr and not mutations(), (p.returncode, (p.stdout + p.stderr)[-300:], mutations()))
-        holder.kill()
+        gate.go()
         holder.wait()
     finally:
         shutil.rmtree(t, ignore_errors=True)

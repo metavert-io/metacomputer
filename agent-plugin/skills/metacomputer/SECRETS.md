@@ -149,7 +149,7 @@ Detection is a heuristic: a key in a format the hub doesn't know, shown away fro
 - **the clipboard:** only inside a `--begin` shield on that window (which cleared the clipboard as it started): click the site's copy button (by element), then `metacomputer secrets capture --from clipboard --window-id W --as myapp/API_KEY`. The VM's clipboard is cleared afterwards. Outside a shield it's refused: what's on the clipboard could have come from anywhere.
 - **the selection:** select the key, then `metacomputer secrets capture --from selection --window-id W --as myapp/API_KEY` (the hub clears the clipboard, sends the computer's own copy keys to that window, Ctrl+C or on macOS Cmd+C, and takes only what arrived: nothing new is a refusal; then it clears the clipboard again).
 
-A value a `--from` capture took is masked in every later read from then on (no detector would find it), and its window's screenshots are withheld like a handle's.
+A value a `--from` capture took is masked in what you read from then on, escaped or on one line too (no detector would find it), and its window's screenshots are withheld like a handle's, until reads no longer show it. If it comes up again long after that, it can show as plain text: the rule above holds for it too.
 
 The page's site for these is the window's (its address bar), as for a handle.
 
