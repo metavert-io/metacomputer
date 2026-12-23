@@ -480,15 +480,16 @@ def freeze_checks():
                                                          "host_dir"], (out, keys))
         rc, out, err = b.cli("task", "start", "plain", "--author", "person")
         check("no option names the author (an --author is a usage error)", rc == 2 and "unknown option" in err, err)
-        # A name taken within the same second: refused, never written over.
+        # A name taken within the same second: never written over. Exit 8, with nothing said, tells `task start` to take
+        # the next name (same_second_checks).
         t2 = os.path.join(b.results, pname)
         before = open(os.path.join(t2, "task.json")).read()
         env = b.env()
         r = subprocess.run([PY, os.path.join(b.co, "lib", "tasks.py"), "start", pname, "--guest-dir", "g"],
                            env=dict(env, MCOMP_RESULTS_DIR=b.results), capture_output=True, text=True, cwd=b.proj,
                            stdin=subprocess.DEVNULL)
-        check("a task name that exists already: refused, its folder left as it was", r.returncode == 6
-              and "already exists" in r.stderr and open(os.path.join(t2, "task.json")).read() == before, r.stderr)
+        check("a task name that exists already: refused with a code of its own, its folder left as it was", r.returncode == 8
+              and not r.stdout + r.stderr and open(os.path.join(t2, "task.json")).read() == before, (r.returncode, r.stderr))
     finally:
         b.close()
 
@@ -1653,6 +1654,10 @@ def same_second_checks():
         check("a folder of that name in the VM that this start didn't make: the next name, and the folder is left as it was",
               rc == 0 and name_of(out) == base + "kept-2" and listed(os.path.join(runs, base + "kept", "recording")) == ["x.mp4"]
               and not os.path.exists(os.path.join(b.results, base + "kept")), (rc, out, err[-300:], listed(runs)))
+        os.symlink("/no/such/place", os.path.join(runs, base + "linked"))
+        rc, out, err = b.cli("task", "start", "linked", "--no-sync")
+        check("...and a link that leads nowhere has its name too: the next one, and the link stays", rc == 0
+              and name_of(out) == base + "linked-2" and os.path.islink(os.path.join(runs, base + "linked")), (rc, out, err[-300:], listed(runs)))
         shutil.rmtree(runs)
         write(runs, "not a folder\n")
         rc, out, err = b.cli("task", "start", "nowhere", "--no-sync")

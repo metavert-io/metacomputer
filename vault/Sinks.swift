@@ -495,7 +495,7 @@ func tamperEvent(_ seq: Int, _ reason: String, seen: String?) -> OutEvent {
 /// hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be read (over
 /// 1 GiB, say): never taken for a log with nothing left to send.
 func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
-    guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else { return nil }
+    guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
     var prevHash: String?
     var last = after
     var linkOK = true
@@ -578,7 +578,7 @@ func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [U
             let batched = ["otlp", "syslog"].contains(sink.kind)
             guard let events = pendingEvents(paths, after: d.delivered, limit: batched ? sinkBatches[sink.kind] ?? 100 : 100, auditKey: auditKey,
                                              known: known, legacyThrough: legacyThrough) else {
-                d.problem = "audit.jsonl here can't be read, or is over 1 GiB"
+                d.problem = auditUnreadable
                 break
             }
             if events.isEmpty { break }
@@ -666,7 +666,7 @@ func otlpLogsURL(_ s: String) -> String {
     return String(beforeQuery[..<pathStart]) + path + (query.isEmpty ? "" : "?" + query)
 }
 
-/// The events not yet delivered to a sink, from its saved place (for display).
-func sinkBacklog(_ paths: Paths, _ name: String, _ sink: AuditSink, from: Int? = nil) -> Int {
-    max(0, lastAuditEvent(paths.audit).0 - (from ?? loadSinkState(paths, name, sink).0.delivered))
+/// The events not yet delivered to a sink, from the place it got to (for display); nil when the audit log can't be read.
+func sinkBacklog(_ paths: Paths, from: Int) -> Int? {
+    lastAuditSeq(paths.audit).map { max(0, $0 - from) }
 }
