@@ -120,7 +120,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import bounded, coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
+    from hubguards import coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
@@ -1643,8 +1643,28 @@ CLAIMS = [
      and "errtext" not in raw("lib/input_reset.py")),
     ("SECURITY.md", r"Past the activity window \((\d+) min, `MCOMP_ACTIVE_S`\)",
      lambda m: int(m[1]) * 60 == owners.ACTIVE_S == mcp_hub.LEASE_MAX_S),
-    ("SECURITY.md", r"\(SIGTERM, so the action log's relay can sign its end; (\d+) s later SIGKILL\)",
-     lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S),
+    ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
+     lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S
+     and "log = actionlog.ActionLog(session_info(), followed=True)" in raw("lib/mcp_relay.py")),
+    # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
+    ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
+     r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
+     lambda m: "stdin=r,\n                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
+     in raw("lib/actionlog.py")
+     and "            self._announce(rec)\n        self.f.write(json.dumps(rec" in raw("lib/actionlog.py")
+     and "for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n        signal.signal(s, signal.SIG_IGN)" in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"a result for each call that had none\s+\(\"([^\"]+)\"\), the end\s+\(`(\w+)`\) and the final signature, and "
+     r"`actions verify` says so\.",
+     lambda m: actionlog.DROPPED == m[1] and '"rpc_error": DROPPED})' in raw("lib/actionlog.py")
+     and f'log._append({{"type": "end", "{m[2]}": True,' in raw("lib/actionlog.py")
+     and "its connection was cut off" in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"It signs\s+only a file that ends with the last record it heard of, or with the one before\s+it \(then the end says "
+     r"`unwritten`: the last one never reached the file\)\. A file\s+that was changed or added to in between, or that lost more than "
+     r"that, is left\s+without a final signature\.",
+     lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
+     and 'if (last["seq"], last["hash"]) not in heads or last["hash"] != record_hash(last):\n        return False'
+     in raw("lib/actionlog.py")
+     and '{"unwritten": True} if torn or heads[-1][1] != last["hash"] else {}' in raw("lib/actionlog.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -7386,7 +7406,8 @@ def capture_claims():
          and "self.settle_lock = threading.RLock()" in hub
          and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
          and "gen = self._begin_runtime(proc)" in hub_fn("connect")
-         and bounded.BOUNDED_FINISH_S == int(m[1])
+         and mcp_hub.TRANSPORT_GRACE_S == int(m[1])
+         and "self._close_input(proc)\n        self._end_transport(proc, False)" in raw("lib/hubguards/bounded.py")
          and "self.stale_scan(msg)" in hub_fn("from_replaced")
          and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
          and "def fix24_checks():" in raw("tests/test_secret_capture.py")),

@@ -87,10 +87,22 @@ How it resists tampering:
   (`ssh-keygen -Y sign`).
   Each signature covers the record right before it, so a signature copied to
   another place in the file doesn't verify.
-- **Final signature.** A file whose last signature isn't marked final was cut
-  short, or its session crashed. The final signature is the file's last
-  record: anything after it was added once the log was closed, and fails
-  verification.
+- **Final signature.** The final signature is the file's last record: anything
+  after it was added once the log was closed, and fails verification. A file
+  without one is still open, or was cut short.
+- **However the connection ends.** The relay signs the end when its client
+  closes the connection. When it's cut off (killed, told to end, or the VM's
+  side closes), a second process finishes the log: the follower, which the relay
+  started with it and which outlives it. It hears each record's number and hash
+  right before the relay writes that record, on a pipe that closes once the relay
+  is gone, however it went. Then it adds a result for each call that had none
+  ("the connection to the VM closed before this call finished"), the end
+  (`cut_off`) and the final signature, and `actions verify` says so. It signs
+  only a file that ends with the last record it heard of, or with the one before
+  it (then the end says `unwritten`: the last one never reached the file). A file
+  that was changed or added to in between, or that lost more than that, is left
+  without a final signature. So is one whose relay and follower were both killed,
+  or one the Mac lost power on.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
@@ -662,7 +674,7 @@ Refusing would have cost a read each and stopped nothing there; the note tells t
 - A lease (above) holds the computer for a call the driver hasn't answered; it
   ends when the answer comes or the driver connection closes. Past the activity
   window (10 min, `MCOMP_ACTIVE_S`) the hub ends that connection's process group
-  (SIGTERM, so the action log's relay can sign its end; 3 s later SIGKILL), so
+  (SIGTERM, 3 s later SIGKILL; the action log is signed to its end either way), so
   nothing on the Mac's side of the call goes on after the computer is let go.
   The group's leader is reaped only after that SIGKILL, so its number (the
   group's id) can't belong to anyone else while the hub signals it, and a group
@@ -4228,7 +4240,7 @@ needed too, since it can't say which window it came from. Every message is judge
 from: one from a connection a reconnect, or a bounded session's end, has replaced is never the current connection's,
 whatever id it carries (an answer naming a current call is only scanned that way and dropped, and that call's own
 answer can still come; a request or notification from it is dropped). When a bounded session ends, its connection's
-input closes, and what of it is still running 15 seconds later is ended. A reconnect starts the next connection's
+input closes, and what of it is still running 3 seconds later is ended. A reconnect starts the next connection's
 runtime as one step with a message being looked at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
 while it starts the next generation and empties the runtime. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key

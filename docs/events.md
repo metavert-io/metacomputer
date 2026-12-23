@@ -183,7 +183,7 @@ Every sink gets the same event, in its own wrapping:
 | `seq` | A number per user on this Mac, increasing. Each sink receives events in this order. |
 | `time` | UTC, RFC 3339 with microseconds. |
 | `family`, `type`, `severity` | As in the table above; severity is `info`, `warn` or `error`. |
-| `origin` | Which code path made it, set by that code and never by the caller: `cli` (a metacomputer command's own code: task finish, record stop, actions verify, open-untrusted, sink changes), `bridge` (Claude Code's bridge or the action-log relay), `watcher`, `spool` (another program), `claude` (`metacomputer notify`, Claude's own channel), or `script` (`metacomputer events emit`, used by your scripts and metacomputer's own shell hooks; anything that can run a command can call it). This tells apart metacomputer's code paths; it isn't proof against a program running as you. Types that only metacomputer's own code makes are refused from `events emit` and the spool: `suppressed` in any family, the `actions` family, `needs_you.in_use` and `refused`, `security.chrome_input_refused`, `blocked_connections`, `sink_added`, `sink_removed` and `sink_config_changed`, `lesson_approved`, `lesson_edited`, `lesson_removed` and `lessons_resealed`, `lifecycle.controller_connected`, `controller_released`, `health`, `test`, `storage_attached` and the four `handoff_*` types, and the folder watcher's `security.symlink_neutralized`, `special_file_removed`, `quarantine_restored` and `storage_protection_failed`, the hub's `security.hidden_text`, `metacomputer net`'s `security.net_allowlist_started`, `net_allowlist_changed` and `net_allowlist_lifted`, and `task.s3_conflict` and `s3_sync_failed`. |
+| `origin` | Which code path made it, set by that code and never by the caller: `cli` (a metacomputer command's own code: task finish, record stop, actions verify, open-untrusted, sink changes), `bridge` (Claude Code's bridge or the action log), `watcher`, `spool` (another program), `claude` (`metacomputer notify`, Claude's own channel), or `script` (`metacomputer events emit`, used by your scripts and metacomputer's own shell hooks; anything that can run a command can call it). This tells apart metacomputer's code paths; it isn't proof against a program running as you. Types that only metacomputer's own code makes are refused from `events emit` and the spool: `suppressed` in any family, the `actions` family, `needs_you.in_use` and `refused`, `security.chrome_input_refused`, `blocked_connections`, `sink_added`, `sink_removed` and `sink_config_changed`, `lesson_approved`, `lesson_edited`, `lesson_removed` and `lessons_resealed`, `lifecycle.controller_connected`, `controller_released`, `health`, `test`, `storage_attached` and the four `handoff_*` types, and the folder watcher's `security.symlink_neutralized`, `special_file_removed`, `quarantine_restored` and `storage_protection_failed`, the hub's `security.hidden_text`, `metacomputer net`'s `security.net_allowlist_started`, `net_allowlist_changed` and `net_allowlist_lifted`, and `task.s3_conflict` and `s3_sync_failed`. |
 | `vm` | The VM's name (`VM_NAME`). |
 | `project` | The folder of the Claude Code session that caused it, when known (its working folder); else the command's current folder. In real events this is the full path. |
 | `message` | One line for a person. |
@@ -421,8 +421,8 @@ every sink whose filters it passes.
 
 - **At the moment it happens.** The command or bridge that emits the event
   tries each matching sink right away, in parallel, with a 3-second timeout.
-  The hub (and `mcp-lazy` with `MCP_HUB=off`) and the action-log relay do this on a background
-  thread, so a tool call never waits.
+  The hub (and `mcp-lazy` with `MCP_HUB=off`) does this on a background thread, and the `actions` events come from a
+  process beside the connection (SECURITY.md, "Signed action log"), so a tool call never waits.
 - **Then a backlog.** An event that couldn't be delivered stays in that
   sink's backlog on disk (0600), and the next events queue behind it, so each
   sink receives events in order. A failing sink is retried after 15 s, then 30
@@ -438,7 +438,7 @@ every sink whose filters it passes.
   `rate_limited`, and the next event that goes through is preceded by one
   `<family>.suppressed` summary saying how many were held back; the watcher sends
   that summary on its own if nothing else comes. Only metacomputer's own code can
-  put an event outside this limit (`sink test`, the relay's `actions` events, the
+  put an event outside this limit (`sink test`, the action log's `actions` events, the
   summaries); `events emit` and spool files can't.
 - **Phones have their own cap.** Each ntfy sink gets at most 10 messages in any
   10 minutes and 30 in any hour, whatever they are: events, tests, summaries and

@@ -20,6 +20,9 @@ recorded and never passed on to the driver:
 It is the last hop on the Mac, and signing a record can take a while, so it looks for a handoff once more right
 before it forwards each acting call (under the dispatch lock, owners.acting(), held across the write): while the
 user has the computer (`metacomputer handoff`) it answers the call with the hub's refusal itself.
+
+It closes its log only when its client closes the connection first. Any other end (a signal, the VM's side closing) is
+at once, wherever its other thread is, and the log's follower (actionlog.py follow) finishes the log then.
 """
 import json
 import os
@@ -36,10 +39,7 @@ import actionlog  # noqa: E402
 import mcp_hub  # noqa: E402  (READ_ONLY, the handoff refusal)
 import owners  # noqa: E402
 import wirelimits  # noqa: E402
-try:
-    import events  # noqa: E402  (the optional event stream, docs/events.md)
-except Exception:  # never let it stop the relay
-    events = None
+from actionlog import DROPPED  # noqa: E402
 
 REFUSED = "notifications/metacomputer/refused"
 WITHHELD_NOTE = "notifications/metacomputer/withheld"   # an answer the hub withheld: its driver connection was replaced
@@ -48,7 +48,6 @@ MAX_MSG = 64 << 20          # one message either way (the VM is untrusted: a lin
 CLIENT = "notifications/metacomputer/client"
 RECORD = "notifications/metacomputer/record"       # from the hub: a record of its own (actionlog.hub_record), no text
 OURS = "notifications/metacomputer/"
-DROPPED = "the connection to the VM closed before this call finished"
 TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub answered the call with an error"
 # The ids the hub gives its requests (mcp_hub.HUB_ID_RE): an answer too complex to parse is recorded for the request
 # its top-level "id" names (wirelimits.top_level_id), the one the hub answers; nested ids never count.
@@ -74,27 +73,8 @@ def session_info():
             "driver_profile": os.environ.get("MCOMP_DRIVER_PROFILE", ""), "ssh_auth": os.environ.get("MCOMP_SSH_AUTH", "key")}
 
 
-def actions_listener():
-    """With a sink subscribed to the opt-in `actions` family: one event per record written (tool, hashes; never
-    arguments or typed text), sent on a background thread so the relay never waits."""
-    if events is None:
-        return None
-    try:
-        if not events.wants(events.load_config(), "actions"):
-            return None
-    except Exception:
-        return None
-    cwd = os.getcwd()
-
-    def listener(rec, path):
-        e = events.action_record_event(rec, path)
-        events.emit_async(e["family"], e["type"], e["message"], e["severity"], None, e["data"], project=cwd,
-                          origin="bridge", exempt=True)      # every tool call: the family limit doesn't apply
-    return listener
-
-
 def main(cmd):
-    log = actionlog.ActionLog(session_info(), listener=actions_listener())
+    log = actionlog.ActionLog(session_info(), followed=True)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     up = proc.stdin.fileno()
     os.set_blocking(up, False)          # writes go through to_vm(), with a deadline
@@ -141,17 +121,8 @@ def main(cmd):
             "content": [{"type": "text", "text": text}], "isError": True,
             "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
 
-    def finish(*_):
-        with plock:
-            for key, tool in list(pending.items()):
-                log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
-            pending.clear()
-        log.close()
-        if events is not None:
-            events.flush_async(3.0)
-
     def on_signal(signum, _frame):
-        finish()
+        # (this runs in the middle of anything the main thread does: it takes no lock and writes nothing)
         try:
             proc.terminate()
         except OSError:
@@ -199,7 +170,7 @@ def main(cmd):
                     to_client(line)
                 except (BrokenPipeError, OSError, ValueError):
                     break
-        except Exception as e:   # whatever stops this thread, the connection ends below and the log is signed
+        except Exception as e:   # whatever stops this thread, the connection ends below
             why = why or "error"
             try:
                 log.event("protocol_error", reason=f"the relay stopped reading the VM: {type(e).__name__}")
@@ -211,8 +182,9 @@ def main(cmd):
     def closing(why):
         if client_done.is_set():
             return               # the client closed first: main() finishes
-        # The driver's side ended (or misbehaved): nothing more can happen on this connection. Say why, sign
-        # the log's end and exit, so the client sees the end now rather than at its next write.
+        # The driver's side ended (or misbehaved): nothing more can happen on this connection. Say why and exit, so the
+        # client sees the end now rather than at its next write. The main thread may be in the middle of a record: the
+        # follower finishes the log.
         try:
             proc.kill()
         except OSError:
@@ -223,7 +195,6 @@ def main(cmd):
                                        "params": {"reason": why, "limit_mb": MAX_MSG >> 20}}) + "\n").encode())
         except (BrokenPipeError, OSError, ValueError):
             pass
-        finish()
         os._exit(0 if not why else 1)
 
     t = threading.Thread(target=downstream, daemon=True)
@@ -316,7 +287,11 @@ def main(cmd):
         pass
     rc = proc.wait()
     t.join(timeout=5)
-    finish()
+    with plock:
+        for key, tool in list(pending.items()):
+            log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
+        pending.clear()
+    log.close()
     return rc
 
 

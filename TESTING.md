@@ -1604,7 +1604,7 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
 - a receiver that fails, then the backlog arriving in order once it's back; a sink that never answers costs at most about 3 s; the backoff;
 - eight processes emitting at once; debounce; `notify`;
 - the watcher's pieces (the first blocked connection after a quiet spell sent at once, also by a running watcher within seconds, even while its cycle is busy with a 20 s health probe, and at once when the cycle reads it itself, the follow-ups batched a minute at a time, floods and repeated quiet-spell reports still limited; health changes), `events watcher start|stop`, and the bridge's hooks, now in the hub (VM in use, the Chrome guard, repeated bounded-mode refusals, controllers);
-- the relay's `actions` events without arguments or typed text, a failed `actions verify`, and `web open-untrusted` findings by origin only;
+- the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too), a failed `actions verify`, and `web open-untrusted` findings by origin only;
 - the bash helper, including a broken config that must not fail the command, and the exit hooks for `metacomputer secrets` ("vault locked") and builds;
 - the review's fixes, one or more checks each:
   - malformed addresses in `open-untrusted`;
@@ -1661,7 +1661,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (24 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (61 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1670,6 +1670,13 @@ It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
 fields only: no text, no arguments, nothing of another kind.
+Then it ends a relay in every way there is (its client or the VM's side closes,
+SIGTERM, SIGHUP, SIGKILL; idle, during a call, while it signs, while the VM or
+its client isn't reading, with a driver that outlives it, with its follower told
+to end too): each time the log is signed to its end, each call has exactly one
+result, and no process is left. The follower signs nothing it wasn't told of (a
+record changed, added or lost since), and a relay whose follower was killed or
+never started signs the end itself.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the
@@ -2838,7 +2845,7 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
 - the action log through the hub (the real relay in front of the stand-in): one
   file, each call naming its client, refusals logged with the client and without
   the value, none of the hub's notes reaching the driver, a final signature that
-  verifies;
+  verifies, on the log of a connection the hub had to kill too;
 - the coordinate guard: allowed while nothing changed; refused after a resize
   (with the code, the hint and the read to make, and no input sent); allowed after
   a fresh screenshot; refused when a window covers the point and allowed at a point

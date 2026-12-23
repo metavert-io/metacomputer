@@ -22,6 +22,9 @@ result summary and timing, and the calls the hub refused.
   last record; a checkpoint anywhere else (copied or replayed) fails
   verification. Records after the last checkpoint are reported as unsigned;
   a file without a final checkpoint ended abnormally or was cut short.
+- A connection's log is finished however its relay ends (killed, too): a process of its own, the follower, waits for that
+  and then adds what's missing (follow): a result for each call still without one, the end (cut_off) and the final
+  checkpoint.
 - Typed text, values and scripts are replaced by their length unless
   ACTION_LOG_TEXT=keep. Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
@@ -45,6 +48,8 @@ import hmac
 import json
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -69,6 +74,7 @@ try:
     import secretmask  # noqa: E402  (nor keys a site makes: SECURITY.md, "Keys a site makes (capture)")
 except Exception:  # without them, records that could hold a card's details or a key aren't written in full
     cardmask = secretmask = None
+DROPPED = "the connection to the VM closed before this call finished"
 WITHHELD = "metacomputer couldn't check this record for card details and secrets, so its content isn't kept"
 # While the hub holds a key a site made, or a window shows one (its record: secretmask.open_shields), the relay, which
 # sees the connection before the hub and can't know what the hub holds, keeps none of the VM's free text: an error's
@@ -304,23 +310,19 @@ def summarize_result(res, keep_text, mac_key=None):
 class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
-    def __init__(self, session, cfg=None, listener=None):
+    def __init__(self, session, cfg=None, followed=False):
+        """followed: a process of its own finishes the log if this one ends without closing it (_start_follower)."""
         cfg = cfg or settings()
-        self.listener = listener    # called with (record, path) after each write: the optional event stream
         self.keep_text = cfg["keep_text"]
-        self.key = cfg["key"]
-        ensure_key(self.key)
+        ensure_key(cfg["key"])
         day = time.strftime("%Y-%m-%d")
         d = os.path.join(cfg["dir"], day)
         os.makedirs(d, mode=0o700, exist_ok=True)
-        self.name = f"{day}/{time.strftime('%H%M%S')}-{session.get('bridge_pid', os.getpid())}.jsonl"
-        self.path = os.path.join(cfg["dir"], self.name)
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        self.f = os.fdopen(fd, "a", buffering=1)
-        self.lock = threading.Lock()
-        self.head, self.seq, self.unsigned, self.last_sign = ZERO, 0, 0, time.time()
-        self.closed = False
-        self.sign_error = None
+        name = f"{day}/{time.strftime('%H%M%S')}-{session.get('bridge_pid', os.getpid())}.jsonl"
+        path = os.path.join(cfg["dir"], name)
+        self._begin(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), path, name, cfg["key"])
+        if followed:
+            self.tell = _start_follower(self.path, self.key)
         self.started = {}
         self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
         self.call_args = collections.OrderedDict()     # call id -> (its arguments, its number), until its result
@@ -332,17 +334,41 @@ class ActionLog:
         self._timer = threading.Thread(target=self._tick, daemon=True)
         self._timer.start()
 
+    def _begin(self, fd, path, name, key, head=ZERO, seq=0, listener=None):
+        """Write to fd (path's, opened to append) from record seq on (head: the hash of the one before it)."""
+        self.path, self.name, self.key = path, name, key
+        self.f = os.fdopen(fd, "a", buffering=1, encoding="utf-8")
+        self.lock = threading.Lock()
+        self.head, self.seq, self.unsigned, self.last_sign = head, seq, 0, time.time()
+        self.closed, self.sign_error = False, None
+        self.listener = listener    # called with (record, path) after each write
+        self.tell = None            # the pipe to the follower
+
     # --- writing ------------------------------------------------------------
+    def _announce(self, rec):
+        """The follower hears of each record before it's written: it signs a log only when it ends with one of the last
+        two it heard of. Never waits for it."""
+        try:
+            os.write(self.tell, f"{rec['seq']} {rec['hash']}\n".encode())      # (whole or not at all: under PIPE_BUF)
+        except BlockingIOError:
+            pass                    # it's far behind; the next record's hash covers this one
+        except OSError:
+            self._hang_up()         # it's gone: only this process finishes the log now
+
+    def _hang_up(self):
+        fd, self.tell = self.tell, None
+        if fd is not None:
+            os.close(fd)
+
     def _append(self, rec):
         rec = {"seq": self.seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **rec, "prev": self.head}
         rec["hash"] = record_hash(rec)
+        if self.tell is not None:
+            self._announce(rec)
         self.f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.head, self.seq = rec["hash"], self.seq + 1
         if self.listener:
-            try:
-                self.listener(rec, self.path)
-            except Exception:
-                pass
+            self.listener(rec, self.path)
         return rec
 
     def _sign(self, final=False):
@@ -463,6 +489,122 @@ class ActionLog:
             self._sign(final=True)
             self.closed = True
             self.f.close()
+            self._hang_up()
+
+
+# --- the follower: finishes a log whose writer is gone ----------------------------------------------------------------
+FOLLOWER_FLUSH_S = 10       # its events' time to be recorded, once the log is finished (nothing waits for it)
+
+
+def _start_follower(path, key):
+    """The process that finishes the log at path once this one is gone (follow), in a session of its own: what ends this
+    process's group never reaches it. Returns this end of the pipe its records are announced on, which closes with this
+    process however it ends (no other gets it), or None when it couldn't be started."""
+    r, w = os.pipe()
+    try:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_follow", path, key], stdin=r,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        os.set_blocking(w, False)
+        return w
+    except OSError:
+        os.close(w)
+        return None
+    finally:
+        os.close(r)
+
+
+def _record_events():
+    """With a sink subscribed to the opt-in `actions` family: what sends one event for a record (tool, hashes; never
+    arguments or typed text), and the events module; else (None, None)."""
+    try:
+        import events                   # the optional event stream (docs/events.md)
+        if not events.wants(events.load_config(), "actions"):
+            return None, None
+        cwd = os.getcwd()
+    except Exception:                   # never let it stop the log
+        return None, None
+
+    def tell(rec, path):
+        try:
+            e = events.action_record_event(rec, path)
+            events.emit_async(e["family"], e["type"], e["message"], e["severity"], None, e["data"], project=cwd,
+                              origin="bridge", exempt=True)      # every tool call: the family limit doesn't apply
+        except Exception:
+            pass
+    return tell, events
+
+
+def follow(path, key, source=0):
+    """The follower's life. source brings each record's number and hash, right before its writer writes it, and ends when
+    the writer is gone. Meanwhile, with a sink for them, it sends an event for each record it finds in the file. Then it
+    finishes the log, unless its writer did. A signal that asks it to end does nothing: a Mac that shuts down sends one
+    to its writer too, and it ends right after that."""
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_IGN)            # (ssh-keygen, run from here, ignores them too)
+    tell, events = _record_events()
+    heads, said, part, got = collections.deque(maxlen=2), b"", b"", -1
+    with open(os.open(path, os.O_RDWR | os.O_APPEND), "r+b") as f:     # (its writer's, whatever is at its path later)
+        while True:
+            behind = tell is not None and heads and got < heads[-1][0]      # (announced: written in a moment)
+            data = None
+            if select.select([source], [], [], 0.05 if behind else None)[0]:
+                data = os.read(source, 1 << 16)
+                *whole, said = (said + data).split(b"\n")
+                heads.extend((int(n), h.decode()) for n, h in (x.split() for x in whole[-2:]))
+            if tell is not None:                    # an event for each record written since
+                *whole, part = (part + f.read()).split(b"\n")
+                try:
+                    for rec in map(json.loads, whole):
+                        got = rec["seq"]
+                        tell(rec, path)
+                except (ValueError, TypeError, KeyError):   # (not its writer's: someone changed the file)
+                    tell = None
+            if data == b"":
+                break
+        try:
+            return 0 if finish_log(f, path, key, heads, tell) else 1
+        finally:
+            if events is not None:
+                events.flush_async(FOLLOWER_FLUSH_S)
+
+
+def finish_log(f, path, key, heads, listener=None):
+    """End the log at path (f: open to read and append) for its writer, which is gone: a result (DROPPED) for each call
+    without one, the end record (cut_off; unwritten: the last record announced isn't there, or not whole) and the final
+    checkpoint; only that one when the writer was cut off while it signed the end. True once the log has it. heads: the
+    (number, hash) of the last two records its writer announced. Only what the writer said it wrote is signed: a log that
+    ends with neither was changed since (or the last announcements never came), and is left as it is."""
+    first = before = last = None
+    left, size, torn = {}, 0, False                 # the calls without a result; the length of its whole records
+    f.seek(0)
+    for line in f:
+        torn = not line.endswith(b"\n")
+        if torn:
+            break
+        size, r = size + len(line), json.loads(line)
+        first, before, last = first or r, last, r
+        if r["type"] == "call":
+            left[json.dumps(r["id"])] = r
+        elif r["type"] == "result":
+            left.pop(json.dumps(r["id"]), None)
+    if last is None:
+        return False
+    if before and before["type"] == "end":
+        return last["type"] == "checkpoint"         # (its writer closed it: signed, or its signer failed)
+    if (last["seq"], last["hash"]) not in heads or last["hash"] != record_hash(last):
+        return False
+    if torn:
+        f.truncate(size)
+    log = ActionLog.__new__(ActionLog)
+    log._begin(os.dup(f.fileno()), path, first["file"], key, last["hash"], last["seq"] + 1, listener)
+    if last["type"] != "end":
+        for r in left.values():
+            log._append({"type": "result", "id": r["id"], "tool": r["tool"], "ms": None, "rpc_error": DROPPED})
+        log._append({"type": "end", "cut_off": True,
+                     **({"unwritten": True} if torn or heads[-1][1] != last["hash"] else {})})
+    log._sign(final=True)
+    log.f.close()
+    return log.sign_error is None
 
 
 # --- reading ------------------------------------------------------------------
@@ -556,8 +698,10 @@ def verify_file(path, base, pub):
     last_cp = max((i for i, r in enumerate(recs) if r.get("type") == "checkpoint"), default=-1)
     unsigned = len(recs) - 1 - last_cp if recs else 0
     start = recs[0] if recs and recs[0].get("type") == "start" else {}
+    end = next((r for r in recs[-2:] if final and r.get("type") == "end"), {})
     return {"file": name, "ok": not problems, "problems": problems, "records": len(recs), "calls": calls,
             "signed_through": signed_through, "unsigned": unsigned, "final": final,
+            "cut_off": bool(end.get("cut_off")), "unwritten": bool(end.get("unwritten")),
             "project": (start.get("session") or {}).get("cwd"), "signing_key": start.get("signing_key")}
 
 
@@ -629,7 +773,10 @@ def strict_args(cmd, rest):
     value, a word beyond its arguments) is a usage error before anything is read (lib/strictargs.py)."""
     import strictargs
     ap = strictargs.Parser(prog=f"metacomputer actions {cmd}")
-    if cmd == "list":
+    if cmd == "_follow":            # internal: a connection's relay starts it (_start_follower)
+        ap.add_argument("log")
+        ap.add_argument("key")
+    elif cmd == "list":
         ap.add_argument("--days", type=int)
     elif cmd == "show":
         ap.add_argument("target", nargs="?")
@@ -648,8 +795,10 @@ def main(argv):
     base = cfg["dir"]
     cmd = argv[0] if argv else "list"
     rest = argv[1:]
-    if cmd in ("list", "show", "verify"):
+    if cmd in ("list", "show", "verify", "_follow"):
         strict_args(cmd, rest)
+    if cmd == "_follow":
+        return follow(*rest)
     if cmd == "list":
         days = int(rest[rest.index("--days") + 1]) if "--days" in rest else 7
         fs = files(base, days)
@@ -730,7 +879,9 @@ def main(argv):
                 if not v["final"]:
                     notes.append("no final signature (session still open, crashed, or cut short)")
                 print(f"{'OK' if not notes else 'OK*':9} {v['file']}  {v['calls']} calls, signed through record "
-                      f"{v['signed_through']}" + (f"; {'; '.join(notes)}" if notes else ""))
+                      f"{v['signed_through']}" + (f"; {'; '.join(notes)}" if notes else "")
+                      + (f" (its connection was cut off{' during a record, which is not in it' if v['unwritten'] else ''}; "
+                         "finished right after)" if v["cut_off"] else ""))
         if bad:
             try:   # the optional event stream (docs/events.md); never changes the result
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

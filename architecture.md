@@ -258,8 +258,8 @@ marker), and at a call's result after the bot check's marks.
   restarted), every pending request fails with a plain message, everything the
   hub learned about that runtime is forgotten, and the next call reconnects.
   Each driver connection runs in a process group of its own (the relay and its
-  SSH, or SSH alone); the hub ends a connection by ending the group (SIGTERM,
-  3 s for the relay to sign its log, then SIGKILL) before it fails that
+  SSH, or SSH alone); the hub ends a connection by ending the group (its input
+  closed or SIGTERM, 3 s to exit, then SIGKILL) before it fails that
   connection's calls, and keeps each connection's process by generation until its
   reader is done, so a connection it no longer uses for new calls (after a
   bounded session ended) can still be ended. Ending runs once per connection
@@ -436,7 +436,11 @@ against 20.2 turns, no refusals; per-task records in
   the hub's connection is one file; before each `tools/call` the hub sends the
   relay a note naming the client (kind, pid, Claude Code pid, folder, driver
   session), which the relay records in the call's record and never passes on.
-  Calls the hub refuses are recorded with their client too.
+  Calls the hub refuses are recorded with their client too. The relay may be
+  ended at any moment, so it closes the log only when its client closes the
+  connection; otherwise the log's follower does (`follow` in
+  `lib/actionlog.py`), a process of its own that waits on a pipe the relay
+  announces each record on, and sends the `actions` events.
 - **Events** (docs/events.md): `in_use`, `chrome_input_refused`, `refused`
   (bounded) and the controller events, with the client's own folder.
 
@@ -1181,7 +1185,7 @@ bin/metacomputer (start, stop, reset,  ┐   clean → number (seq, under a lock
   record stop, task finish; build-vm)  │   → local log                          │ otlp (Collector)
 lib/mcp_hub.py (in use, Chrome guard,  ├─▶ → each matching sink's backlog ──────┤ syslog+tls
   bounded refusals, controllers)       │   → send now, 3 s per sink;            └ ntfy
-lib/mcp_relay.py (action-log records)  │     else retry with backoff, in order
+lib/actionlog.py (its follower)        │     else retry with backoff, in order
 actionlog verify, web open-untrusted   │
 metacomputer notify (Claude)           ┘
 spool files (the secrets vault, …)  ──▶ taken on every emission and by the watcher
@@ -1189,9 +1193,9 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
 ```
 
 - **Where it runs.** In the process that emits: commands emit before they
-  return (at most about 3 s, sinks in parallel); the hub and the relay emit on a
-  background thread so a tool call never waits. A sink in its backoff isn't
-  tried at all.
+  return (at most about 3 s, sinks in parallel); the hub emits on a background
+  thread, and the action log's follower is a process beside the connection, so a
+  tool call never waits. A sink in its backoff isn't tried at all.
 - **Kinds.** Each kind of sink is a folder, `sinks/<kind>/` (sinks/README.md,
   [docs/sinks.md](docs/sinks.md)): its manifest says what shared code needs (its
   words, settings, batch, whether it's signed or reaches a phone, the format the
@@ -1217,7 +1221,7 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   paths apart; they don't authenticate producers. A strict sliding window per
   family lets at most 10 events in any 10 minutes reach the sinks; the rest are
   logged locally and summed up in one `suppressed` event (only code paths can
-  exempt an event: sink tests, the relay's `actions`). Each phone (ntfy) sink
+  exempt an event: sink tests, the action log's). Each phone (ntfy) sink
   also has its own cap, 10 in any 10 minutes and 30 in any hour, taken right
   before each network attempt (retries and sink-change announcements included);
   a message without a slot waits in order, it isn't dropped.

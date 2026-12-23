@@ -8,6 +8,16 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
+  `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
+  its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell
+  from a log someone cut short; and a relay told to end while it was signing hung until it was killed. A second process
+  for each logged connection, the follower, now finishes the log once the relay is gone: a result for each call that had
+  none, the end and the final signature. `actions verify` says when it did. It signs only what the relay told it, right
+  before writing each record, so a log changed in between stays unsigned. The relay itself ends at once when it's told to
+  or when the VM's side closes; the hub closes a connection's input only between two writes to it, and ends the
+  connection when one is stuck; the opt-in `actions` events come from the follower, one for each record, a killed
+  connection's too. Only with `ACTION_LOG=on` (off by default).
 - **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
   makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
   get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in
@@ -142,7 +152,7 @@ All notable changes to metacomputer are recorded here. The format follows
   fails, and the action log records it as withheld (no text; a note made during a reconnect's handshake waits for the
   new connection). Every message is judged by the connection it was read from, so a replaced connection can't answer
   a current call or send requests and notifications; a connection
-  whose bounded session ended has 15 seconds to finish and sign its log before it's ended; and a
+  whose bounded session ended has 3 seconds to finish by itself before it's ended; and a
   reconnect starts the next runtime under the lock a message holds while it's looked at; `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
