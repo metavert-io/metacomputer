@@ -15,7 +15,8 @@ from hubguards.targets import steps_of
 
 BOUNDED_END_RE = re.compile(r"capability manifest (?:expired|idle)|idle lease", re.I)
 BOUNDED_REFUSED_RE = re.compile(r"outside the capability manifest", re.I)
-BOUNDED_FINISH_S = 15.0     # an ended session's connection: this long to finish and sign by itself (signing: at most 10 s)
+BOUNDED_FINISH_S = 15.0     # an ended session's connection: this long to pass on what the driver already sent (recording
+                            # an answer can take a signature: at most 10 s) and end by itself
 REPEAT_S = 300              # a bounded-mode refusal that repeats within 5 min tells the user (once per 5 min)
 REFUSAL_KINDS = (("app", ("app", "launch", "executable", "bundle")), ("path", ("path", "folder", "file", "director")),
                  ("site", ("origin", "url", "site", "domain")), ("tool", ("tool",)))
@@ -50,8 +51,9 @@ class Bounded:
     def bounded_ended(self):
         """The driver's bounded session is over. Everyone attached now needs to reconnect (the user's step);
         a client that connects later starts a new driver connection, as each connection used to. This one's input
-        closes, and it gets BOUNDED_FINISH_S to end by itself with no signal (the action log's relay signs its log);
-        only what's still running then is ended, so a driver that ignores its closed input can't go on speaking.
+        closes, and it gets BOUNDED_FINISH_S to end by itself with no signal, its reader passing on what the driver
+        already sent; only what's still running then is ended, so a driver that ignores its closed input can't go on
+        speaking.
         Called from a RESULT step on that connection's reader: nothing here waits."""
         for c in self.active_clients():
             c.expired = True
@@ -59,13 +61,10 @@ class Bounded:
         if proc is not None:
             self.up, self.ready = None, False    # not connected from now on: the next client's call reconnects
             self.note("the bounded session ended; its connection closes")
-            try:
-                proc.stdin.close()               # its reader still passes on what the driver already sent
-            except OSError:
-                pass
             threading.Thread(target=self._end_bounded, args=(proc,), daemon=True, name="hub-bounded-end").start()
 
     def _end_bounded(self, proc):
+        self._close_input(proc)
         end = time.monotonic() + BOUNDED_FINISH_S
         while not getattr(proc, "mcomp_ended", False) and time.monotonic() < end:
             time.sleep(0.1)                          # (its reader ends it once its output closes: _upstream_closed)

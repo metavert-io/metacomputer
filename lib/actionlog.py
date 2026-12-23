@@ -22,6 +22,9 @@ result summary and timing, and the calls the hub refused.
   last record; a checkpoint anywhere else (copied or replayed) fails
   verification. Records after the last checkpoint are reported as unsigned;
   a file without a final checkpoint ended abnormally or was cut short.
+- A connection's log is finished however its relay ends (killed, too): a process of its own, the follower, waits for that
+  and then adds what's missing (follow): a result for each call still without one, the end (cut_off) and the final
+  checkpoint.
 - Typed text, values and scripts are replaced by their length unless
   ACTION_LOG_TEXT=keep. Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
@@ -45,6 +48,8 @@ import hmac
 import json
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,11 +69,14 @@ SIGN_TIMEOUT_S = float(os.environ.get("MCOMP_SIGN_TIMEOUT_S") or 10)
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import termsafe  # noqa: E402
+import wirelimits  # noqa: E402
 try:
     import cardmask  # noqa: E402  (card details never reach the log: SECURITY.md, "Paying for things")
     import secretmask  # noqa: E402  (nor keys a site makes: SECURITY.md, "Keys a site makes (capture)")
 except Exception:  # without them, records that could hold a card's details or a key aren't written in full
     cardmask = secretmask = None
+DROPPED = "the connection to the VM closed before this call finished"
 WITHHELD = "metacomputer couldn't check this record for card details and secrets, so its content isn't kept"
 # While the hub holds a key a site made, or a window shows one (its record: secretmask.open_shields), the relay, which
 # sees the connection before the hub and can't know what the hub holds, keeps none of the VM's free text: an error's
@@ -225,12 +233,27 @@ def settings():
     }
 
 
+# JSON text can hold half of a character (a lone surrogate, "\ud83d"), UTF-8 can't: it stays the escape it was, in what's
+# hashed and in the file alike.
+LONE = "backslashreplace"
+
+
 def canonical(obj):
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8", LONE)
 
 
 def record_hash(rec):
     return hashlib.sha256(canonical({k: v for k, v in rec.items() if k != "hash"})).hexdigest()
+
+
+def _record(line):
+    """The record in one line (bytes) of a log; ValueError when it holds none: not UTF-8, not JSON, not an object, or
+    nested deeper than what the relay records (wirelimits.MAX_JSON_DEPTH: what reads a record goes through it level by
+    level)."""
+    rec = wirelimits.loads(line.decode("utf-8"), max_nodes=len(line) + 1)       # (however many values it holds)
+    if not isinstance(rec, dict):
+        raise ValueError("not a record")
+    return rec
 
 
 def pub_path(key):
@@ -252,7 +275,7 @@ def fingerprint(pub):
 
 
 def checkpoint_message(name, seq, head, final):
-    return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode()
+    return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode("utf-8", LONE)
 
 
 def redact(obj, depth=0):
@@ -301,26 +324,32 @@ def summarize_result(res, keep_text, mac_key=None):
     return out
 
 
+def _unanswered(calls, rec, at=None):
+    """Keep calls (id: the call's id, its tool, when it was made) to those without a result, now that rec is in the log."""
+    if rec["type"] == "call":
+        calls[json.dumps(rec["id"])] = (rec["id"], rec.get("tool"), at)
+    elif rec["type"] == "result":
+        calls.pop(json.dumps(rec["id"]), None)
+
+
 class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
-    def __init__(self, session, cfg=None, listener=None):
+    def __init__(self, session, cfg=None, followed=False):
+        """followed: a process of its own finishes the log if this one ends without closing it (_start_follower)."""
         cfg = cfg or settings()
-        self.listener = listener    # called with (record, path) after each write: the optional event stream
         self.keep_text = cfg["keep_text"]
-        self.key = cfg["key"]
-        ensure_key(self.key)
+        ensure_key(cfg["key"])
         day = time.strftime("%Y-%m-%d")
         d = os.path.join(cfg["dir"], day)
         os.makedirs(d, mode=0o700, exist_ok=True)
-        self.name = f"{day}/{time.strftime('%H%M%S')}-{session.get('bridge_pid', os.getpid())}.jsonl"
-        self.path = os.path.join(cfg["dir"], self.name)
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        self.f = os.fdopen(fd, "a", buffering=1)
-        self.lock = threading.Lock()
-        self.head, self.seq, self.unsigned, self.last_sign = ZERO, 0, 0, time.time()
-        self.closed = False
-        self.sign_error = None
+        name = f"{day}/{time.strftime('%H%M%S')}-{session.get('bridge_pid', os.getpid())}.jsonl"
+        path = os.path.join(cfg["dir"], name)
+        self._begin(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), path, name, cfg["key"])
+        if followed:
+            self.follower, self.tell = _start_follower(self.path, self.key)
+            if self.tell is None:
+                self.listener, self.events = _record_events()
         self.started = {}
         self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
         self.call_args = collections.OrderedDict()     # call id -> (its arguments, its number), until its result
@@ -332,17 +361,50 @@ class ActionLog:
         self._timer = threading.Thread(target=self._tick, daemon=True)
         self._timer.start()
 
+    def _begin(self, fd, path, name, key, head=ZERO, seq=0, listener=None):
+        """Write to fd (path's, opened to append) from record seq on (head: the hash of the one before it)."""
+        self.path, self.name, self.key = path, name, key
+        self.f = os.fdopen(fd, "a", buffering=1, encoding="utf-8", errors=LONE)
+        self.lock = threading.Lock()
+        self.head, self.seq, self.unsigned, self.last_sign = head, seq, 0, time.time()
+        self.closed, self.sign_error = False, None
+        self.unanswered = {}        # the calls it holds without a result (_unanswered)
+        self.listener = listener    # called with (record, path) after each write
+        self.events = None          # the events module, when this process sends its records' events (_record_events)
+        self.follower = self.tell = None        # the process that finishes the log after this one, the pipe to it
+
     # --- writing ------------------------------------------------------------
+    def _announce(self, rec):
+        """The follower hears of each record before it's written: it signs a log only when it ends with one of the last
+        two it heard of. Never waits for it."""
+        try:
+            os.write(self.tell, f"{rec['seq']} {rec['hash']}\n".encode())      # (whole or not at all: under PIPE_BUF)
+        except BlockingIOError:
+            pass                    # it's far behind; the next record's hash covers this one
+        except OSError:
+            self._hang_up()         # it's gone: only this process finishes the log now, and sends its events
+            self.listener, self.events = _record_events()
+
+    def has_follower(self):
+        """Whether another process will finish the log once this one is gone: False when it couldn't be started, was
+        killed, or this log has none."""
+        return self.follower is not None and self.follower.poll() is None
+
+    def _hang_up(self):
+        fd, self.tell = self.tell, None
+        if fd is not None:
+            os.close(fd)
+
     def _append(self, rec):
         rec = {"seq": self.seq, "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **rec, "prev": self.head}
         rec["hash"] = record_hash(rec)
+        if self.tell is not None:
+            self._announce(rec)
         self.f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.head, self.seq = rec["hash"], self.seq + 1
+        _unanswered(self.unanswered, rec, time.time())
         if self.listener:
-            try:
-                self.listener(rec, self.path)
-            except Exception:
-                pass
+            self.listener(rec, self.path)
         return rec
 
     def _sign(self, final=False):
@@ -454,15 +516,143 @@ class ActionLog:
                 self._sign()
             return self.sign_error is None
 
+    def _end(self, **how):
+        """A result (DROPPED) for each call without one, the end record and the final signature."""
+        for i, tool, at in list(self.unanswered.values()):
+            self._append({"type": "result", "id": i, "tool": tool, "ms": int((time.time() - at) * 1000) if at else None,
+                          "rpc_error": DROPPED})
+        self._append({"type": "end", **how})
+        self._sign(final=True)
+
     def close(self):
+        """End the log, whatever another thread is about to record: each call in it gets a result here when it has none,
+        and nothing is added after the end."""
         with self.lock:
             if self.closed:
                 return
-            self._append({"type": "end"})
-            self.unsigned += 1
-            self._sign(final=True)
+            self._end()
             self.closed = True
             self.f.close()
+            self._hang_up()
+        if self.events is not None:
+            self.events.flush_async(3.0)
+
+
+# --- the follower: finishes a log whose writer is gone ----------------------------------------------------------------
+FOLLOWER_FLUSH_S = 10       # its events' time to be recorded, once the log is finished (nothing waits for it)
+
+
+def _start_follower(path, key):
+    """The process that finishes the log at path once this one is gone (follow), in a session of its own: what ends this
+    process's group never reaches it. It starts with the signals that ask a process to end blocked, and so it runs what
+    it runs: a Mac that shuts down sends them to its writer too, and it ends right after that. Returns it and this end of
+    the pipe its records are announced on, which closes with this process however it ends (no other gets it), or (None,
+    None) when it couldn't be started."""
+    r, w = os.pipe()
+    was = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
+    try:
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "_follow", path, key], stdin=r,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        os.set_blocking(w, False)
+        return p, w
+    except OSError:
+        os.close(w)
+        return None, None
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, was)
+        os.close(r)
+
+
+def _record_events():
+    """With a sink subscribed to the opt-in `actions` family: what sends one event for a record (tool, hashes; never
+    arguments or typed text), and the events module; else (None, None)."""
+    try:
+        import events                   # the optional event stream (docs/events.md)
+        if not events.wants(events.load_config(), "actions"):
+            return None, None
+        cwd = os.getcwd()
+    except Exception:                   # never let it stop the log
+        return None, None
+
+    def tell(rec, path):
+        try:
+            e = events.action_record_event(rec, path)
+            events.emit_async(e["family"], e["type"], e["message"], e["severity"], None, e["data"], project=cwd,
+                              origin="bridge", exempt=True)      # every tool call: the family limit doesn't apply
+        except Exception:
+            pass
+    return tell, events
+
+
+def follow(path, key, source=0):
+    """The follower's life. source brings each record's number and hash, right before its writer writes it, and ends when
+    the writer is gone. Meanwhile, with a sink for them, it sends an event for each record it finds in the file. Then it
+    finishes the log, unless its writer did."""
+    tell, events = _record_events()
+    heads, said, part, got = collections.deque(maxlen=2), b"", b"", -1
+    with open(os.open(path, os.O_RDWR | os.O_APPEND), "r+b") as f:     # (its writer's, whatever is at its path later)
+        while True:
+            behind = tell is not None and heads and got < heads[-1][0]      # (announced: written in a moment)
+            data = None
+            if select.select([source], [], [], 0.05 if behind else None)[0]:
+                data = os.read(source, 1 << 16)
+                *whole, said = (said + data).split(b"\n")
+                heads.extend((int(n), h.decode()) for n, h in (x.split() for x in whole[-2:]))
+            if tell is not None:                    # an event for each record written since
+                *whole, part = (part + f.read()).split(b"\n")
+                try:
+                    for rec in map(_record, whole):
+                        got += 1                    # (its number: a record a line, from 0)
+                        tell(rec, path)
+                except ValueError:                  # (not its writer's: someone changed the file)
+                    tell = None
+            if data == b"":
+                break
+        try:
+            return 0 if finish_log(f, path, key, heads, tell) else 1
+        finally:
+            if events is not None:
+                events.flush_async(FOLLOWER_FLUSH_S)
+
+
+def finish_log(f, path, key, heads, listener=None):
+    """End the log at path (f: open to read and append) for its writer, which is gone: a result (DROPPED) for each call
+    without one, the end record (cut_off; unwritten: the last record announced isn't there, or not whole) and the final
+    checkpoint; only that one when the writer was cut off while it signed the end. True once the log has it. heads: the
+    (number, hash) of the last two records its writer announced. Only what the writer said it wrote is signed: a log whose
+    chain is broken, that ends with neither, or with bytes after the last one, was changed since (or the last
+    announcements never came), and is left as it is."""
+    first = before = last = None
+    left, size, torn, head = {}, 0, False, (-1, ZERO)       # the calls without a result; the length of its whole records
+    f.seek(0)
+    for line in f:
+        torn = not line.endswith(b"\n")
+        if torn:
+            break
+        try:
+            r = _record(line)
+            if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):
+                return False
+            _unanswered(left, r)
+        except (ValueError, KeyError):              # (not its writer's)
+            return False
+        size, head = size + len(line), (r["seq"], r["hash"])
+        first, before, last = first or r, last, r
+    if head not in heads or torn and head == heads[-1]:     # (half a record is its writer's only if one more was announced)
+        return False
+    if before and before["type"] == "end":
+        return last["type"] == "checkpoint"         # (its writer closed it: signed, or its signer failed)
+    if torn:
+        f.truncate(size)
+    log = ActionLog.__new__(ActionLog)
+    log._begin(os.dup(f.fileno()), path, first["file"], key, head[1], head[0] + 1, listener)
+    log.unanswered = left
+    if last["type"] == "end":
+        log._sign(final=True)
+    else:
+        log._end(cut_off=True, **({"unwritten": True} if head != heads[-1] else {}))
+    log.f.close()
+    return log.sign_error is None
 
 
 # --- reading ------------------------------------------------------------------
@@ -488,17 +678,31 @@ def _order(name):
     return (t, 0, int(pid), name) if pid.isdigit() else (t, 1, 0, name)
 
 
-def load(path):
+def load(path, strict=False):
+    """Its records, and the numbers of its lines that aren't one (strict: a line that isn't text is an error instead,
+    UnicodeDecodeError)."""
     recs, bad = [], []
-    for i, line in enumerate(open(path, encoding="utf-8"), 1):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            recs.append(json.loads(line))
-        except ValueError:
-            bad.append(i)
+    with open(path, "rb") as f:
+        for i, line in enumerate(f, 1):
+            try:
+                recs.append(_record(line))
+            except ValueError as e:
+                if strict and isinstance(e, UnicodeDecodeError):
+                    raise
+                bad.append(i)
     return recs, bad
+
+
+def _part(rec, key):
+    """An object in a record, by its key ({} when it isn't one: someone changed it)."""
+    v = rec.get(key)
+    return v if isinstance(v, dict) else {}
+
+
+def _say(line):
+    """Print one line about a log. What's in a log can be the VM's own words (an error's text): escaped, and never a
+    line of their own."""
+    print(termsafe.escape_for_terminal(line).replace("\n", "\\n"))
 
 
 def verify_sig(pub, message, sig):
@@ -507,8 +711,8 @@ def verify_sig(pub, message, sig):
         with open(allowed, "w") as f:
             f.write(f'{SIGNER} namespaces="{NAMESPACE}" {open(pub).read().strip()}\n')
         sigf = os.path.join(td, "sig")
-        with open(sigf, "w") as f:
-            f.write(sig)
+        with open(sigf, "w", encoding="utf-8", errors=LONE) as f:
+            f.write(str(sig))
         r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", SIGNER, "-n", NAMESPACE, "-s", sigf],
                            input=message, capture_output=True)
         return r.returncode == 0
@@ -519,8 +723,9 @@ def verify_file(path, base, pub):
     recs, bad = load(path)
     # Signatures name the file as it was written (DAY/TIME-PID.jsonl), so a copy
     # (e.g. in a task folder) still verifies; the chain ties the name to the rest.
-    name = (recs[0].get("file") if recs and recs[0].get("type") == "start" else None) or os.path.relpath(path, base)
-    problems = [f"line {n}: not JSON" for n in bad]
+    start = recs[0] if recs and recs[0].get("type") == "start" else {}
+    name = start.get("file") or os.path.relpath(path, base)
+    problems = [f"line {n}: not a record" for n in bad]
     prev, signed_through, final, calls = ZERO, -1, False, 0
     for i, r in enumerate(recs):
         seq = r.get("seq")
@@ -555,10 +760,11 @@ def verify_file(path, base, pub):
         prev = r.get("hash")
     last_cp = max((i for i, r in enumerate(recs) if r.get("type") == "checkpoint"), default=-1)
     unsigned = len(recs) - 1 - last_cp if recs else 0
-    start = recs[0] if recs and recs[0].get("type") == "start" else {}
+    end = next((r for r in recs[-2:] if final and r.get("type") == "end"), {})
     return {"file": name, "ok": not problems, "problems": problems, "records": len(recs), "calls": calls,
             "signed_through": signed_through, "unsigned": unsigned, "final": final,
-            "project": (start.get("session") or {}).get("cwd"), "signing_key": start.get("signing_key")}
+            "cut_off": bool(end.get("cut_off")), "unwritten": bool(end.get("unwritten")),
+            "project": _part(start, "session").get("cwd"), "signing_key": start.get("signing_key")}
 
 
 # The hub's own records (lib/hubguards/replay.py, through the relay: notifications/metacomputer/record): an uncertain
@@ -638,7 +844,10 @@ def strict_args(cmd, rest):
     value, a word beyond its arguments) is a usage error before anything is read (lib/strictargs.py)."""
     import strictargs
     ap = strictargs.Parser(prog=f"metacomputer actions {cmd}")
-    if cmd == "list":
+    if cmd == "_follow":            # internal: a connection's relay starts it (_start_follower)
+        ap.add_argument("log")
+        ap.add_argument("key")
+    elif cmd == "list":
         ap.add_argument("--days", type=int)
     elif cmd == "show":
         ap.add_argument("target", nargs="?")
@@ -657,8 +866,12 @@ def main(argv):
     base = cfg["dir"]
     cmd = argv[0] if argv else "list"
     rest = argv[1:]
-    if cmd in ("list", "show", "verify"):
+    if cmd in ("list", "show", "verify", "_follow"):
         strict_args(cmd, rest)
+        if sys.stdout:
+            sys.stdout.reconfigure(errors=LONE)
+    if cmd == "_follow":
+        return follow(*rest)
     if cmd == "list":
         days = int(rest[rest.index("--days") + 1]) if "--days" in rest else 7
         fs = files(base, days)
@@ -670,11 +883,11 @@ def main(argv):
             recs, _ = load(p)
             start = recs[0] if recs else {}
             calls = sum(1 for r in recs if r.get("type") == "call")
-            errs = sum(1 for r in recs if r.get("type") == "result" and (r.get("rpc_error") or (r.get("result") or {}).get("error")))
+            errs = sum(1 for r in recs if r.get("type") == "result" and (r.get("rpc_error") or _part(r, "result").get("error")))
             refused = sum(1 for r in recs if r.get("type") == "refused")
             ended = any(r.get("type") == "end" for r in recs)
-            print(f"{os.path.relpath(p, base):32} {calls:4} calls {errs:3} errors {refused:2} refused  "
-                  f"{'ended ' if ended else 'open  '} {(start.get('session') or {}).get('cwd', '')}")
+            _say(f"{os.path.relpath(p, base):32} {calls:4} calls {errs:3} errors {refused:2} refused  "
+                 f"{'ended ' if ended else 'open  '} {_part(start, 'session').get('cwd', '')}")
         return 0
     if cmd == "show":
         js = "--json" in rest
@@ -690,25 +903,23 @@ def main(argv):
             print(json.dumps(recs, indent=1, ensure_ascii=False))
             return 0
         for r in recs:
-            t, ts = r.get("type"), (r.get("ts") or "")[11:19]
+            t, at, res = r.get("type"), f"{str(r.get('seq')):>5} {str(r.get('ts'))[11:19]}", _part(r, "result")
             if t == "call":
-                print(f"{r['seq']:5} {ts} -> {r.get('tool')} {_fmt_args(r.get('args'))}")
+                _say(f"{at} -> {r.get('tool')} {_fmt_args(r.get('args'))}")
             elif t == "result" and r.get("tool") == "vm_shell":   # metacomputer sh (lib/vm_shell.py)
-                res = r.get("result") or {}
                 state = f"exit {res.get('exit_code')}" if res.get("status") == "exited" else str(res.get("status"))
-                sizes = ", ".join(f"{k} {(res.get(k) or {}).get('bytes', 0)} B" for k in ("stdout", "stderr") if k in res)
-                print(f"{r['seq']:5} {ts} <- vm_shell {state} ({r.get('ms')} ms" + (f"; {sizes})" if sizes else ")"))
+                sizes = ", ".join(f"{k} {_part(res, k).get('bytes', 0)} B" for k in ("stdout", "stderr") if k in res)
+                _say(f"{at} <- vm_shell {state} ({r.get('ms')} ms" + (f"; {sizes})" if sizes else ")"))
             elif t == "result":
-                res = r.get("result") or {}
                 state = f"rpc error: {r['rpc_error']}" if r.get("rpc_error") else ("ERROR" if res.get("error") else "ok")
-                print(f"{r['seq']:5} {ts} <- {r.get('tool')} {state} ({r.get('ms')} ms, {res.get('images', 0)} img)")
+                _say(f"{at} <- {r.get('tool')} {state} ({r.get('ms')} ms, {res.get('images', 0)} img)")
             elif t == "refused":
-                print(f"{r['seq']:5} {ts} xx {r.get('tool')} refused: {r.get('reason', '')[:90]}")
+                _say(f"{at} xx {r.get('tool')} refused: {str(r.get('reason', ''))[:90]}")
             elif t == "checkpoint":
-                print(f"{r['seq']:5} {ts} == signed through record {r.get('covers_seq')}" + (" (final)" if r.get("final") else ""))
+                _say(f"{at} == signed through record {r.get('covers_seq')}" + (" (final)" if r.get("final") else ""))
             else:
                 extra = {k: v for k, v in r.items() if k not in ("seq", "ts", "type", "prev", "hash")}
-                print(f"{r['seq']:5} {ts} {t} {_fmt_args(extra) if extra else ''}")
+                _say(f"{at} {t} {_fmt_args(extra) if extra else ''}")
         return 0
     if cmd == "verify":
         pub = pub_path(rest[rest.index("--key") + 1]) if "--key" in rest else pub_path(cfg["key"])
@@ -729,17 +940,19 @@ def main(argv):
             if not v["ok"]:
                 bad += 1
                 failed.append(v["file"])
-                print(f"TAMPERED  {v['file']}")
+                _say(f"TAMPERED  {v['file']}")
                 for pr in v["problems"][:10]:
-                    print(f"          {pr}")
+                    _say(f"          {pr}")
             else:
                 notes = []
                 if v["unsigned"]:
                     notes.append(f"{v['unsigned']} record(s) after the last signature")
                 if not v["final"]:
                     notes.append("no final signature (session still open, crashed, or cut short)")
-                print(f"{'OK' if not notes else 'OK*':9} {v['file']}  {v['calls']} calls, signed through record "
-                      f"{v['signed_through']}" + (f"; {'; '.join(notes)}" if notes else ""))
+                _say(f"{'OK' if not notes else 'OK*':9} {v['file']}  {v['calls']} calls, signed through record "
+                     f"{v['signed_through']}" + (f"; {'; '.join(notes)}" if notes else "")
+                     + (f" (its connection was cut off{' during a record, which is not in it' if v['unwritten'] else ''}; "
+                        "finished right after)" if v["cut_off"] else ""))
         if bad:
             try:   # the optional event stream (docs/events.md); never changes the result
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

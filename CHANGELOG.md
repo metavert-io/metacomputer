@@ -54,6 +54,38 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
+  `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
+  its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell
+  from a log someone cut short; and a relay told to end while it was signing hung until it was killed. A second process
+  for each logged connection, the follower, now finishes the log once the relay is gone: a result for each call that had
+  none, the end and the final signature. `actions verify` says when it did. It checks the whole chain first and signs
+  only what the relay told it, right before writing each record, so a log changed in between stays as it is, unsigned.
+  The relay itself ends at once when it's told to or when the VM's side closes (with no follower, one that couldn't be
+  started or was killed, it still signs the end itself when either side closes); the hub closes a connection's input only
+  between two writes to it, and ends the connection when one is stuck; the opt-in `actions` events come from the
+  follower (with none, from the relay), one for each record, a killed connection's too. Only with `ACTION_LOG=on` (off by
+  default).
+- **Half a character no longer ends the connection when the action log is on** (`lib/actionlog.py`). JSON can hold half
+  of one (an emoji cut in two, `"\ud83d"`), UTF-8 can't: a call or an answer with one in it couldn't be recorded, and the
+  driver's connection ended for every client. It's recorded as the escape it was; `actions list`, `show` and `verify`
+  read such a log.
+- **`actions list`, `show` and `verify` read a log whatever was done to it, and print nothing in it raw**
+  (`lib/actionlog.py`). A byte that isn't text, or a record of another shape, ended them with an error (`verify --all`
+  before the files after it, and before its event); now `verify` says the file was changed and goes on. An error's text
+  in a log comes from the VM, and `show` printed its control characters as they were, which could rewrite what's on the
+  screen or set the clipboard: they're escaped, and each record stays on one line.
+- **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
+  call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
+  the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection
+  (`protocol_error`). An answer the hub passes on to no one (it isn't one result or one error, as an object) is in the log
+  as a malformed one. More answers count as that now (`lib/hubguards/__init__.py` answer_ok): one with no result or error,
+  with an error that isn't an object, or with `params`. Their call ends at once with the hub's words, where it could wait
+  until its client gave up.
+- **A call is in the action log, or it isn't sent** (`lib/mcp_relay.py`). A call with just under a million values passed
+  the hub's limit, went over it with the session the hub adds, and reached the VM with no record: the relay passed on what
+  it couldn't read. Such a message (or one nested more than 100 levels deep, a batch, a call with no id) now goes nowhere:
+  its client gets an error, and the log notes it with whose it was (`protocol_error`).
 - **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
   `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
