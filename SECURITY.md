@@ -4414,15 +4414,18 @@ screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording
 live handle by its id, what it looked like, the rule that found it (a known format, a label nearby, every long random
 string, a `--from` capture), its window, how long ago, and that it's held while reads show it, the windows still on
 display and a `--begin` shield, never a value. `metacomputer secrets held` lists the same, and `metacomputer secrets release HANDLE|--all` ends a
-hold now: the value dropped and taken from what its window's display saw, and every window's. A display ends only when
-it saw nothing else: one that also showed another value stays, whether or not that value still has a live handle
-(expired, pushed out, too long for one). `--all` takes every window off display,
+hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every
+window's, and from another window's where only a call about several windows showed it (what a read of that window alone
+showed stays). A handle read in the same place that holds the same secret in another form (escaped, say) goes with it,
+said so. A display ends only when nothing else it saw keeps it on: one that also showed another value stays, whether or
+not that value still has a live handle (expired, pushed out, too long for one). `--all` takes every window off display,
 which also ends every window's display that only reads would end otherwise; a `--begin` shield stays until `--end`. The
 value is remembered for the hub's life by its window and
 a salted digest (never the value): read again in that window, at any strength, it's masked but makes no new hold or
 display, even while a handle read in another window holds it; in another
-window it holds as before, and a restarted hub holds it again. Taking it on purpose in that window later (a `--begin`
-shield begun after the release, or `--from field|clipboard|selection`) holds it again like any key. Outside that
+window it holds as before, and a restarted hub holds it again. Taking it on purpose later holds it again like any key:
+in that window under a `--begin` shield begun after the release, in every window once it's captured (a handle another
+window's read gave, or `--from field|clipboard|selection`). Outside that
 window's reads (`metacomputer sh`'s output) only what the detectors find is masked. Only a release adds to that record (a page can't), and
 it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). This is how a false
 positive that keeps showing ends; otherwise a hold ends as before, when reads stop showing it or a whole read of its

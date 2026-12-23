@@ -1091,12 +1091,11 @@ class CaptureState:
         # What the owner released (`metacomputer secrets release`), by the window it was read in and a salted digest of
         # its value (never the value), with what finds it again (_forms_of), for the hub's life: read again in that
         # window, it's masked but makes no new hold or display. Only release() adds to it (a page can't); full, further
-        # releases are refused. A key taken on purpose in that window later (a --begin shield begun after, a --from
-        # capture) is held again (_unrelease).
-        self.released = {}                           # (window, digest) -> its forms, or None
-        self._released_in = {}                       # window -> (index for find_held, {a form's digest: the value's})
+        # releases are refused. A key taken on purpose later is held again (_unrelease): in a window by a --begin shield
+        # begun there after, everywhere by a capture.
+        self.released = {}                           # (window, digest) -> (its forms or None, its turn)
+        self._released_in = {}                       # window -> (index for find_held, {a form's digest: its last turn})
         self._turn = 0                               # releases and --begin shields, in order
-        self._released_turn = {}                     # (window, digest) -> its turn
         self._lenders = 0                            # capture requests running (lending)
         self.loans = {}                              # a capture's own read: handle id -> a released value (unmask)
         self._seq = 0                                # the last request's number (next_seq)
@@ -1193,17 +1192,19 @@ class CaptureState:
 
     def _display_on(self, window, since, strong, saw=(), own=True):
         """window goes on display, or stays on. saw: the salted digests of the values it showed (a window's; every
-        window's display keeps its own: _keep_values), kept until a release takes one out (_saw_no_more) or the display
-        ends; own: a message about this window alone showed them (False: one about several, or about none)."""
+        window's display keeps a record of each: _keep_values), kept until a release takes one out (_saw_no_more) or the
+        display ends; own: a message about this window alone showed them (False: one about several, or about none)."""
         d = self.displays.get(window)
         if d is None:
-            # more: it saw values it couldn't keep a digest of, so no release can say it saw nothing else
-            d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq, "more": False}
+            d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq}
             if window is None:
+                # vals: what it saw, each value's record (_keep_values); index, lengths, full, browsers and reads are
+                # what those say together (made again from them when one goes: _saw_no_more, _browsers_now)
                 d.update(index=({}, set(), set()), lengths=set(), clean=set(), listed=None, last_clean=self._seq, why={},
-                         full=False, browsers=set(), reads=False, desk={}, vals={}, tabs={})
+                         full=False, vals={}, browsers=set(), reads=False, desk={})
             else:
-                d["saw"] = {}
+                # more: it saw values it couldn't keep a digest of, so no release can say it saw nothing else
+                d.update(saw={}, more=False)
         else:
             d["strong"] = d["strong"] or bool(strong)
         if window is not None:
@@ -1213,32 +1214,34 @@ class CaptureState:
                 else:
                     d["more"] = True
 
-    def _saw_no_more(self, window, dgs):
-        """A released value (the digests of the value and of its forms: the same secret, escaped, may have been seen
-        beside it) goes from what a display saw; the display ends when it saw nothing else. One
-        that saw another value stays, whether or not that value has a live handle (expired, pushed out, too long for
-        one, read in a stale reply)."""
+    def _saw_no_more(self, window, dgs, own=True):
+        """A released value (dgs: its digest and its forms', since the same secret, escaped, may have been seen beside
+        it) goes from what a display saw; the display ends when nothing it saw keeps it on. One that saw another value
+        stays, whether or not that value has a live handle (expired, pushed out, too long for one, read in a stale
+        reply). own False: the display of a window it wasn't released in, which loses only what a message about several
+        windows showed, never what a read of that window did."""
         d = self.displays.get(window)
         if d is None:
             return
         if window is not None:
-            for dg in dgs:
-                d["saw"].pop(dg, None)
-            if not d["saw"] and not d["more"]:
+            gone = [dg for dg in dgs if dg in d["saw"] and (own or not d["saw"][dg])]
+            for dg in gone:
+                del d["saw"][dg]
+            if gone and not d["saw"] and not d["more"]:
                 self.displays.pop(window)
             return
-        if any(dg in d["vals"] for dg in dgs):
-            for dg in dgs:
-                d["vals"].pop(dg, None)
-                d["tabs"].pop(dg, None)
-            # (built anew, not taken from: readers look the old one up without the lock, and values share forms)
-            d.update(index=({}, set(), set()), lengths=set(), full=d["more"])
-            for fl in d["vals"].values():
-                self._keep_forms(d, fl)
-            if not d["more"]:
-                d["browsers"] &= set().union(*d["tabs"].values())    # (one that showed nothing else needn't be quit)
-        if not d["vals"] and not d["more"]:
-            self.displays.pop(None)
+        gone = [d["vals"].pop(dg, None) for dg in dgs]
+        if not any(gone):
+            return
+        # (all of it made anew from the values left: they share forms and browsers, and readers look the old index up
+        # without the lock)
+        d.update(index=({}, set(), set()), lengths=set(), full=False, browsers=set(), reads=False)
+        for fl, browsers, reads in d["vals"].values():
+            self._keep_forms(d, fl)
+            d["browsers"] |= browsers
+            d["reads"] = d["reads"] or reads
+        if not d["browsers"] and not d["reads"]:
+            self.displays.pop(None)     # (nothing left, or only what browsers gone since showed: as windows_listed)
 
     def _make_room(self, sticky, keep=None):
         """Room for one more handle in its pool: the values a --from capture took (sticky: MAX_STICKY) or those reads
@@ -1465,10 +1468,13 @@ class CaptureState:
     @staticmethod
     def _browsers_now(d, now):
         """What a list says each browser of every window's display is now (now: {browser: the ones it is, none when it's
-        gone}), in its browsers and in which of them showed each value (tabs)."""
-        d["browsers"] = set().union(*now.values())
-        for dg, ps in d["tabs"].items():
-            d["tabs"][dg] = set().union(*(now.get(p, ()) for p in ps))
+        gone}), in each value's record and so in the display's own (one the list says nothing of stays)."""
+        are = {}                        # (once for each set of browsers: values share them)
+        for rec in d["vals"].values():
+            if rec[1] not in are:
+                are[rec[1]] = frozenset().union(*(now.get(p, (p,)) for p in rec[1]))
+            rec[1] = are[rec[1]]
+        d["browsers"] = set().union(*are.values())
 
     def stale_reply(self, msg):
         """An answer from a driver connection a reconnect replaced (mcp_hub stale_reply), scanned once with no window,
@@ -1619,17 +1625,16 @@ class CaptureState:
                 return digs[v]
 
             def released_here(v):
-                if not freed:
+                here = self._released_in.get(home)      # (as it is now: another form of v may have just ended it)
+                if not here:
                     return False
                 if v not in decided:        # (once per distinct value in a message)
-                    whose = freed[1].get(dig(v))
-                    if (home, whose) not in self.released:
-                        whose = None        # (held again by another form of it, in this same message)
-                    if (whose is not None and not stale and begun_there and (v in found or v in freed_raw)
-                            and self.begun["turn"] > self._released_turn[(home, whose)]):
-                        self._unrelease(home, whose)    # a --begin shield begun there since: a key to be captured
-                        whose = None
-                    decided[v] = whose is not None
+                    turn = here[1].get(dig(v))
+                    if (turn is not None and not stale and begun_there and (v in found or v in freed_raw)
+                            and self.begun["turn"] > turn):
+                        self._unrelease(dig(v), [home])     # a --begin shield begun there since: a key to be captured
+                        turn = None
+                    decided[v] = turn is not None
                 return decided[v]
             begun_there = self.begun is not None and self.begun["window_id"] in (None, home)
             for v in matched | freed_here:
@@ -1695,17 +1700,19 @@ class CaptureState:
                     # characters, their length and a salted digest: never the value), with those it had; every window
                     # to be read again after a list sent from now on.
                     d = self.displays[None]
-                    self._keep_values(d, seen, kept, digs)
-                    d.update(clean=set(), listed=None, last_clean=mark, why={}, desk={})
-                    browsers = set(tab_pids or ()) | set(bind_pids or ())
+                    those = set()               # (the browsers whose tabs showed them)
                     if tab_pids is not None or bind_pids is not None:
-                        those = {p if p in d["browsers"] or (_browser_ok(p) and len(d["browsers"]) + i < MAX_BROWSERS)
-                                 else None for i, p in enumerate(browsers or {None})}
-                        d["browsers"] |= those
-                        for dg in shown_digs & d["vals"].keys():
-                            d["tabs"][dg] = d["tabs"].get(dg, set()) | those
-                    if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):
-                        d["reads"] = True       # (ended by reads too, as any key from no one window)
+                        for p in (set(tab_pids or ()) | set(bind_pids or ())) or {None}:
+                            if p not in d["browsers"]:
+                                if not (_browser_ok(p) and len(d["browsers"]) < MAX_BROWSERS):
+                                    p = None
+                                d["browsers"].add(p)
+                            those.add(p)
+                    # (reads must show them gone too, as any key from no one window, unless a tab's call alone or one
+                    # window's bind read showed them)
+                    reads = not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None))
+                    self._keep_values(d, seen, kept, digs, frozenset(those), reads)
+                    d.update(clean=set(), listed=None, last_clean=mark, why={}, desk={})
             if window is not None:
                 dw = self.displays.get(window)
                 fresh = dw is not None and seq > dw.get("seq", 0)
@@ -1770,24 +1777,34 @@ class CaptureState:
                 left[1] -= len(v)
         return kept
 
-    def _keep_values(self, d, values, kept, digs=None):
+    def _keep_values(self, d, values, kept, digs=None, browsers=frozenset(), reads=True):
         """Every window's display keeps what it needs to find each value again, in every form it can stand in: the keyed
         hash of the form's first DIGEST_Q characters with its length (pre), its salted digest (digests), and the
         digests of the values as seen (raw). Added to in place, each value in time independent of how many are kept
         (the lengths kept as a set of their own); readers only look things up. A value it can't search for (shorter
         than DIGEST_Q, longer than MAX_DIGEST_VALUE, a control character, a form outside those lengths, past MAX_LENGTHS
         lengths or MAX_DIGESTS digests, or one whose forms weren't made: _forms_for) makes it full: no read ends it then
-        (fail-closed); past MAX_DIGESTS it stops. kept: each value's forms (_forms_of), never the forms themselves. digs: digests already
-        made. Each value is kept by its digest with its forms (vals), so a release can take it out (_saw_no_more)."""
+        (fail-closed). kept: each value's forms (_forms_of), never the forms themselves. digs: digests already made.
+        Each value has one record (vals), by its digest: [its forms, the browsers whose tabs showed it, whether reads
+        must show it gone too], all that keeps the display on for it, so a release takes it out whole (_saw_no_more).
+        Past MAX_DIGESTS the rest share one record (None), which no release takes out."""
         vals = d["vals"]
         for v in values:
-            if len(d["index"][1]) >= MAX_DIGESTS or len(vals) >= MAX_DIGESTS:
-                d["full"] = d["more"] = True
-                break
             fl = kept.get(v)
             dg = fl[0][2] if fl else (digs or {}).get(v) or _digest(self._salt, v)
-            vals[dg] = fl or vals.get(dg)
-            self._keep_forms(d, fl)
+            rec = vals.get(dg)
+            if rec is None:
+                room = len(d["index"][1]) < MAX_DIGESTS and len(vals) < MAX_DIGESTS
+                rec = vals.setdefault(dg if room else None, [fl if room else None, frozenset(), False])
+                self._keep_forms(d, rec[0])
+            elif fl and not rec[0]:     # (its forms weren't made before)
+                rec[0] = fl
+                self._keep_forms(d, fl)
+            if not browsers <= rec[1]:
+                rec[1] |= browsers
+            rec[2] = rec[2] or reads
+        d["browsers"] |= browsers
+        d["reads"] = d["reads"] or reads
 
     @staticmethod
     def _keep_forms(d, fl):
@@ -1830,12 +1847,11 @@ class CaptureState:
                 self._make_room(True)
                 self.handles[h.hid] = h
             dg = _digest(self._salt, value)
-            whose = (self._released_in.get(window) or (None, {}))[1].get(dg)
-            if whose is not None:
-                self._unrelease(window, whose)      # (captured on purpose: held as any captured value)
+            self._unrelease(dg)                 # (captured on purpose: held as any captured value)
             self._display_on(window, now - PREROLL_S, True, [dg])
-            if window is None:
+            if window is None:                  # (a direct call: every --from names its window)
                 self._keep_values(self.displays[None], [value], {value: self._forms_of(value)})
+                self.displays[None].update(clean=set(), listed=None, last_clean=self._seq, why={}, desk={})
             self.displays[window]["seq"] = self._seq
             self._sync_shields()
             return h
@@ -1866,11 +1882,14 @@ class CaptureState:
                 return None, NO_SITE_READ.format(hid=hid, site=safe_site(now_site) or "a site not shown")
             return copy.copy(h), None
 
-    def mark_captured(self, hid, name):
+    def mark_captured(self, hid, name, value):
+        """The vault stored value, which handle hid held (it may have expired meanwhile), under name: a key taken on
+        purpose, so one released in a window before is held there like any other again."""
         with self.lock:
             h = self.handles.get(hid)
             if h is not None:
                 h.captured = name
+            self._unrelease(_digest(self._salt, value))
 
     def unmask(self, text, strict=False):
         """Text the hub itself masked, with its live handles' values put back (the hub's own reads only: a field or the
@@ -2030,25 +2049,33 @@ class CaptureState:
         self._turn += 1
         return self._turn
 
+    @staticmethod
+    def _digests_of(dg, fl):
+        """A value's digest and those of every form it can stand in (fl: _forms_of)."""
+        return {dg} | {f[2] for f in fl or () if f[2] is not None}
+
     def _released_index(self, window):
-        """What finds the values released in window again (find_held), made anew (readers use it without the lock)."""
-        d, whose = {"index": ({}, set(), set()), "lengths": set(), "full": False}, {}
-        for (w, dg), fl in self.released.items():
+        """What finds the values released in window again (find_held), and when each form of one was last released there;
+        made anew (readers use it without the lock)."""
+        d, turns = {"index": ({}, set(), set()), "lengths": set(), "full": False}, {}
+        for (w, dg), (fl, turn) in self.released.items():
             if w == window:
-                whose[dg] = dg
                 if fl:
                     self._keep_forms(d, fl)
-                    whose.update({f[2]: dg for f in fl if f[2] is not None})
-        if whose:
-            self._released_in[window] = (d["index"], whose)
+                for f in self._digests_of(dg, fl):
+                    turns[f] = max(turns.get(f, 0), turn)
+        if turns:
+            self._released_in[window] = (d["index"], turns)
         else:
             self._released_in.pop(window, None)
 
-    def _unrelease(self, window, dg):
-        """A released value taken on purpose in its window later is held like any other again."""
-        self.released.pop((window, dg), None)
-        self._released_turn.pop((window, dg), None)
-        self._released_index(window)
+    def _unrelease(self, dg, windows=None):
+        """A released value taken on purpose later (dg: its digest, in any form) is held like any other again in windows
+        (None: in every one)."""
+        for w in list(self._released_in) if windows is None else windows:
+            for key in [k for k, (fl, _t) in self.released.items() if k[0] == w and dg in self._digests_of(k[1], fl)]:
+                del self.released[key]
+                self._released_index(w)
 
     def _lend(self, value, window, pid, site, kind, now):
         """A handle's text for a released value in the hub's own read for a capture (never passed to a client), which
@@ -2075,22 +2102,26 @@ class CaptureState:
 
     def release(self, hid=None):
         """The owner ends a hold now (`metacomputer secrets release`, at their own terminal: the hub checks): one handle,
-        or every one (hid None). Its value is dropped and remembered by (its window, a salted digest) for the hub's life
-        (released: read again in that window, it's masked but makes no new hold or display; in another window it holds
-        as before). The value goes from what its window's display saw, from every window's (whichever read showed it) and,
-        for one read from no one window, from those of the windows that message named; each of them ends only when it saw
-        nothing else, a value with no live handle included. --all takes every window off display (a --begin shield
-        stays: `--end` ends it). (released list, the displays ended, None), or ([], [], why not) when that would hold
-        more than MAX_RELEASED values (nothing released then: never one evicted)."""
+        with any other read where it was that holds the same secret in another form (escaped, say), or every one (hid
+        None). Its value is dropped and remembered by (its window, a salted digest) for the hub's life (released: read
+        again in that window, it's masked but makes no new hold or display; in another window it holds as before). The
+        value, in every form, goes from what its window's display saw, from every window's (whichever read showed it) and
+        from another window's where only a message about several windows showed it (a read of that window alone holds as
+        before); each of them ends only when it saw nothing else, a value with no live handle included. --all takes every
+        window off display (a --begin shield stays: `--end` ends it). (released list, the displays ended, None), or ([],
+        [], why not) when that would hold more than MAX_RELEASED values (nothing released then: never one evicted)."""
         self.sweep()                        # (a handle past its time isn't live)
         with self.lock:
             hs = [h for h in (list(self.handles.values()) if hid is None else [self.handles.get(hid)])
                   if h is not None and h.value]
-            keys = {}
-            for h in hs:
-                dg = _digest(self._salt, h.value)
-                for w in {h.window} | ({None} if h.nowin else set()):
-                    keys[(w, dg)] = self._forms_of(h.value)
+            keys, dgs = {}, {}
+            for h in hs:                    # (it grows: the handles of its other forms)
+                dg, fl = _digest(self._salt, h.value), self._forms_of(h.value)
+                places = {h.window} | ({None} if h.nowin else set())
+                keys.update({(w, dg): fl for w in places})
+                dgs[h.hid] = self._digests_of(dg, fl)
+                hs += [x for x in self.handles.values() if x not in hs and x.value and x.window in places
+                       and _digest(self._salt, x.value) in dgs[h.hid]]
             if len({dg for _w, dg in [*self.released, *keys]}) > MAX_RELEASED:
                 kept = len({dg for _w, dg in self.released})
                 return [], [], for_this_computer(
@@ -2098,21 +2129,18 @@ class CaptureState:
                     "released. Restart the hub (`metacomputer hub stop`, then `metacomputer hub start`), which drops "
                     "every value it holds and what it released")
             before = list(self.displays)
-            self.released.update(keys)
             turn = self._next_turn()
-            self._released_turn.update(dict.fromkeys(keys, turn))
+            self.released.update({k: (fl, turn) for k, fl in keys.items()})
             for w in {w for w, _dg in keys}:
                 self._released_index(w)
             out = []
             for h in hs:
                 self.handles.pop(h.hid, None)
-                out.append({"handle": h.hid, "kind": h.kind, "found_by": h.found_by(), "window_id": h.window})
+                out.append({"handle": h.hid, "kind": h.kind, "found_by": h.found_by(), "window_id": h.window,
+                            **({"same_as": hid} if hid not in (None, h.hid) else {})})
                 if hid is not None:
-                    dg = _digest(self._salt, h.value)
-                    dgs = {dg} | {f[2] for f in self._forms_of(h.value) or () if f[2] is not None}
-                    named = [w for w, d in self.displays.items() if w is not None and d["saw"].get(dg) is False]
-                    for w in {h.window, None} | (set(named) if h.nowin else set()):
-                        self._saw_no_more(w, dgs)
+                    for w in list(self.displays):
+                        self._saw_no_more(w, dgs[h.hid], own=w == h.window)
                 h.value = ""
             if hid is None:
                 self.displays.clear()

@@ -3822,8 +3822,11 @@ in the test, so no file holds one whole.
   refused outside the owner's terminal by the command and by the hub (a process with no terminal, none, a bad pid, an
   agent's own); asked without a restart of a hub on other settings, with no hub and with `MCP_HUB=off`; `held`'s fields; a
   release's scope (another value the display saw, live or not, keeps it; every window's display, a browser's bind read,
-  a batch's windows; a handle live in another window; full strength over; a later shield or capture takes the value
-  again); one release and `--all` (`get` goes ahead after; the released
+  one of two browsers gone before; a batch's windows, not one its own read put on; the value's other forms and their
+  handles; more values than a display keeps; a handle live in another window; full strength over; a later shield or a
+  capture anywhere takes the value again), and 300 random sequences of reads, batches, tab calls, lists, releases and
+  captures against a plain model of it, each display's log of what was shown (`tests/release_model.py`; run alone, it
+  takes a first seed, how many sequences and their length); one release and `--all` (`get` goes ahead after; the released
   values read again in their window hold nothing; in another window, or a new hub, they hold; past 256 a release is
   refused); `hub.log` and the signed action log record a release, the windows it took off display and a refusal outside
   the hub (not the task watcher's repeated check);

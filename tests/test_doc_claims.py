@@ -7044,17 +7044,24 @@ def capture_claims():
          and '"found_by", "window_id", "what")' in alog),
         ("SECURITY.md", r"\*\*What stays as it was:\*\* while a value is held,\s+`get` still refuses for the whole computer",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli and "if held or shielded:" in gate),
-        ("SECURITY.md", r"A display ends only when\s+it saw nothing else: one that also showed another value stays, whether or not that value still has a live handle\s+\(expired, pushed out, too long for one\)\. `--all` takes every window off display,\s+which also ends every window's display that only reads would end otherwise",
-         lambda m: 'if not d["saw"] and not d["more"]:' in sm and 'if not d["vals"] and not d["more"]:' in sm
-         and "for w in {h.window, None} | (set(named) if h.nowin else set()):" in sm
+        ("SECURITY.md", r"hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every\s+window's, and from another window's where only a call about several windows showed it \(what a read of that window alone\s+showed stays\)\. A handle read in the same place that holds the same secret in another form \(escaped, say\) goes with it,\s+said so",
+         lambda m: "gone = [dg for dg in dgs if dg in d[\"saw\"] and (own or not d[\"saw\"][dg])]" in sm
+         and "for w in list(self.displays):\n                        self._saw_no_more(w, dgs[h.hid], own=w == h.window)" in sm
+         and "dgs[h.hid] = self._digests_of(dg, fl)" in sm and "x.window in places\n                       and _digest(self._salt, x.value) in dgs[h.hid]]" in sm
+         and 'own=window is not None)' in sm and "the same secret as {g['same_as']} in another form" in raw("lib/capture.py")),
+        ("SECURITY.md", r"A display ends only when nothing else it saw keeps it on: one that also showed another value stays, whether or\s+not that value still has a live handle \(expired, pushed out, too long for one\)\. `--all` takes every window off display,\s+which also ends every window's display that only reads would end otherwise",
+         lambda m: 'if gone and not d["saw"] and not d["more"]:' in sm
+         and "for fl, browsers, reads in d[\"vals\"].values():\n            self._keep_forms(d, fl)\n            d[\"browsers\"] |= browsers\n            d[\"reads\"] = d[\"reads\"] or reads\n        if not d[\"browsers\"] and not d[\"reads\"]:" in sm
          and "if hid is None:\n                self.displays.clear()" in sm),
-        ("SECURITY.md", r"read again in that window, at any strength, it's masked but makes no new hold or\s+display, even while a handle read in another window holds it; in another\s+window it holds as before, and a restarted hub holds it again\. Taking it on purpose in that window later \(a `--begin`\s+shield begun after the release, or `--from field\|clipboard\|selection`\) holds it again like any key\. Outside that\s+window's reads \(`metacomputer sh`'s output\) only what the detectors find is masked\. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
+        ("SECURITY.md", r"read again in that window, at any strength, it's masked but makes no new hold or\s+display, even while a handle read in another window holds it; in another\s+window it holds as before, and a restarted hub holds it again\. Taking it on purpose later holds it again like any key:\s+in that window under a `--begin` shield begun after the release, in every window once it's captured \(a handle another\s+window's read gave, or `--from field\|clipboard\|selection`\)\. Outside that\s+window's reads \(`metacomputer sh`'s output\) only what the detectors find is masked\. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
          lambda m: secretmask.MAX_RELEASED == int(m[1]) and sm.count("self.released.update(") == 1
          and "if len({dg for _w, dg in [*self.released, *keys]}) > MAX_RELEASED:" in sm
          and sm.index("                if released_here(v):\n") < sm.index("                seen.add(v)\n                h = live.get(v)")
          and "freed_here, freed_raw = find_held(msg, freed[0], self._salt) if freed else (set(), set())" in sm
-         and "and self.begun[\"turn\"] > self._released_turn[(home, whose)]" in sm
-         and "self._unrelease(window, whose)" in sm),
+         and "and self.begun[\"turn\"] > turn):\n                        self._unrelease(dig(v), [home])" in sm
+         and "self._unrelease(dg)  " in sm and "self._unrelease(_digest(self._salt, value))" in sm
+         and "self.capture.mark_captured(hid, name, value)" in raw("lib/hubguards/capture_requests.py")
+         and "for w in list(self._released_in) if windows is None else windows:" in sm),
         ("SECURITY.md", r"the refusal says so and to run\s+`metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:\s+no client connected, no call running, no recording, nothing held or shown",
          lambda m: "run `metacomputer hub stop`, then `metacomputer hub start`" in gate and "if mcp_hub.runs_other_code(env) else" in gate
          and 'if st.get("secrets_held") or st.get("secrets_shown"):' in hub_src()
@@ -7382,9 +7389,9 @@ def capture_claims():
          and "if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)" in hub
          and "self.target_pid.clear()" in raw("lib/mcp_hub.py") and "self.target_win.clear()" in raw("lib/mcp_hub.py")
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
-         and "if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):" in sm
+         and "reads = not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None))" in sm
          and "tab_only=tab_call_alone(tool, args)," in hub
-         and "return p > 0" in sm and "those = {p if p in d[\"browsers\"] or (_browser_ok(p) and len(d[\"browsers\"]) + i < MAX_BROWSERS)" in sm
+         and "return p > 0" in sm and "if not (_browser_ok(p) and len(d[\"browsers\"]) < MAX_BROWSERS):\n                                    p = None" in sm
          and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")
          and "def fix18_checks():" in raw("tests/test_secret_capture.py")
          and "def fix20_browser_checks():" in raw("tests/test_secret_capture.py")),

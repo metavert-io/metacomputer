@@ -12,12 +12,14 @@ All notable changes to metacomputer are recorded here. The format follows
   hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
   makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
   its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
-  drops a handle's value and takes it from what its window's display saw, and every window's: each ends only when it saw
-  nothing else, a value whose handle is gone included (`--all`: every handle and every window, every window's display
+  drops a handle's value (and a handle read there that holds the same secret in another form, escaped, say) and takes it,
+  in every form, from what its window's display saw, from every window's, and from another window's where only a call
+  about several windows showed it: each ends only when nothing else it saw keeps it on, a value whose handle is gone
+  included (`--all`: every handle and every window, every window's display
   included). It remembers the value for the hub's life by its window and a salted digest: read again in that window it's
   masked, at any strength, but makes no
-  new hold or display (another window, or a restarted hub, holds it as before; a `--begin` shield begun later or a
-  `--from` capture there holds it again); at most 256 values, then a release is
+  new hold or display (another window, or a restarted hub, holds it as before; so does that window under a `--begin`
+  shield begun later, and every window once the value is captured); at most 256 values, then a release is
   refused. This is how a false positive that keeps showing ends.
   Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
   refuses a request from a process with no terminal, whose ancestry can't be read whole or that is an agent session or

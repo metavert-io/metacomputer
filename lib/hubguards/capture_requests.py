@@ -440,9 +440,9 @@ class CaptureRequests:
             out["site"] = secretmask.safe_site(out["site"] if isinstance(out["site"], str) else "", [value]) or ""
         if value and value in json.dumps(out):
             out = {"ok": False, "status": "error", "reason": "the vault's answer was withheld: it held the value"}
-        value = None
         if out.get("ok") and hid:
-            self.capture.mark_captured(hid, name)
+            self.capture.mark_captured(hid, name, value)
+        value = None
         out.update({"source": action, "window_id": window})
         if hid:
             out["handle"] = hid

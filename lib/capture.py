@@ -162,7 +162,8 @@ def words(res, req):
     if act == "release":
         gone = res.get("released") or []
         lines = [f"released {g.get('handle')} ({g.get('kind')}, found by {g.get('found_by')}, window "
-                 f"{g.get('window_id')})" for g in gone]
+                 f"{g.get('window_id')})" + (f", the same secret as {g['same_as']} in another form" if g.get("same_as") else "")
+                 for g in gone]
         ended = res.get("ended") or []
         if ended:
             lines.append("off display: " + ", ".join(f"window {w}" if isinstance(w, int) else str(w) for w in ended))

@@ -1063,8 +1063,34 @@ def release_scope_checks():
         else:
             st.release(hid_of(st, AKID))
         two.append(set(st.displays[None]["browsers"]) if None in st.displays else None)
-    check("...of two browsers, only the one whose value is left keeps it on, one already quit counting for nothing",
-          two == [{6}, set()], two)
+    check("...of two browsers, only the one whose value is left keeps it on; none does when that one had quit before (it "
+          "ends then, as it would had the browser quit after)", two == [{6}, None], two)
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None, bind_pids={5})
+    st.mask_message(say(AKID, GHP), 8, 1, None, bind_pids={6})
+    st.release(hid_of(st, GHP))
+    both = None in st.displays and st.displays[None]["browsers"] == {5, 6}
+    st = state()
+    st.mask_message(say(AKID), None, 1, None)
+    st.mask_message(say(GHP), None, 1, None, tab_pids={5}, tab_only=True)
+    st.release(hid_of(st, AKID))
+    on = st.shielded(9)
+    st.windows_listed([7], pids={7: 9})                # (browser 5 has no window left)
+    check("...a value both browsers showed keeps both; one only a tab's call showed needs no reads once the batch's is "
+          "released, only its browser gone", both and on and None not in st.displays, (both, on, st.status()))
+    most = secretmask.MAX_BROWSERS
+    st = state()
+    st.mask_message(say(AKID), None, 1, None, tab_pids=set(range(1, most)), tab_only=True)
+    st.mask_message(say(AKID), None, 1, None, tab_pids=set(range(1, most + 1)), tab_only=True)
+    full = set(st.displays[None]["browsers"])
+    st.mask_message(say(AKID), None, 1, None, tab_pids={1, most + 1}, tab_only=True)
+    past = set(st.displays[None]["browsers"])
+    st = state()
+    st.mask_message(say(AKID), None, 1, None, tab_pids=set(range(1, most + 9)), tab_only=True)
+    once = set(st.displays[None]["browsers"])
+    check(f"a call's browsers known already take none of the {most} every window's display waits on; one past them is one "
+          "it can't tell, in one call too", full == set(range(1, most + 1)) and past == full | {None}
+          and None in once and len(once) == most + 1, (len(full), None in full, len(past), len(once)))
     st = state()
     st.mask_message(say(AKID), 7, 1, None, bind_pids={("w", 7, None)})
     st.mask_message(say(GHP), 8, 1, None, bind_pids={("w", 8, None)})
@@ -1072,6 +1098,86 @@ def release_scope_checks():
     st.release(hid_of(st, AKID))
     check("...a browser first known only by its window stays the one that showed its value once a list gives its pid",
           None in st.displays and st.displays[None]["browsers"] == {6}, st.status())
+    # Another window: its own read of the secret holds it, whatever form it showed; what only a batch said of it goes.
+    esc = json.dumps(pem)[1:-1]
+    st = state()
+    st.register(pem, 7, 1, None, "a value from the field")
+    st.mask_message(say(pem), None, 1, None, shows=(5, 6))
+    st.mask_message(say(esc), 5, 1, None)              # (window 5's own read, in another form than the batch's)
+    st.mask_message(say(esc), None, 1, None, shows=(4,))
+    on = {w for w in st.displays}
+    _g, ended, _f = st.release(hid_of(st, pem))
+    check("a release leaves another window's display its own read put on, in whatever form that read showed the value; "
+          "one only a batch named goes, in whatever form the batch did", on == {None, 4, 5, 6, 7} and set(st.displays) == {5}
+          and set(ended) == {4, 6, 7, "every window"}, (on, ended, st.status()))
+    st = state()
+    st.mask_message(say(GHP), None, 1, None, shows=(5, 6))
+    clk[0] = 301.0                                     # (that handle's time is up; a read of window 7 makes another)
+    st.mask_message(say(GHP), 7, 1, None)
+    st.release(hid_of(st, GHP))
+    check("...a batch whose handle is gone included, as for every window's display", not st.any_shield(), st.status())
+    # The same secret under two handles.
+    st = state()
+    st.register(pem, 7, 1, None, "a value from the field")
+    st.register(esc, 7, 1, None, "a value from the field")
+    asked = hid_of(st, esc)
+    gone, ended, _f = st.release(asked)
+    here = [x["handle"] for x in gone][0] == asked and [x.get("same_as") for x in gone] == [None, asked] and ended == [7] \
+        and not st.held()
+    st = state()
+    st.register(pem, 7, 1, None, "a value from the field")
+    st.register(esc, 8, 1, None, "a value from the field")
+    gone, ended, _f = st.release(hid_of(st, pem))
+    check("a handle of the same secret in another form goes with the one released (said so), when it was read in the same "
+          "window; another window's stays", here and len(gone) == 1 and ended == [7] and st.held() and st.shielded(8),
+          (here, gone, ended, st.status()))
+    # More values than every window's display keeps: no release of one says it saw nothing else.
+    most = secretmask.MAX_DIGESTS
+    keys = [AKID, GHP, long_key]
+    try:
+        secretmask.MAX_DIGESTS = 2
+        out = []
+        for tab in (False, True):
+            st = state()
+            st.mask_message(say(*keys), None, 1, None, **({"tab_pids": {5}, "tab_only": True} if tab else {}))
+            for v in keys:
+                st.release(hid_of(st, v))
+            on = st.shielded(9) and not st.held()
+            st.windows_listed([7], pids={7: 9})        # (browser 5 gone)
+            st.mask_message(say("nothing"), 7, 1, None, whole=True)
+            st.windows_listed([7], pids={7: 9})
+            out.append((on, st.shielded(9)))
+            st.release(None)
+            out[-1] += (st.any_shield(),)
+    finally:
+        secretmask.MAX_DIGESTS = most
+    check("a value past what every window's display keeps stays on it when each handle is released: until its browser is "
+          "gone, for a tab's, else until --all (reads can't look for it)", out == [(True, True, False), (True, False, False)],
+          out)
+    # Taken on purpose somewhere else.
+    out = []
+    for how in ("handle", "field"):
+        st = state()
+        st.mask_message(say(AKID), 7, 1, None)
+        st.release(None)
+        if how == "handle":
+            st.mask_message(say(AKID), 8, 1, None)
+            quiet = st.mask_message(say(AKID), 7, 1, None)[0] == 0
+            st.mark_captured(hid_of(st, AKID), "app/KEY", AKID)
+        else:
+            quiet = True
+            st.register(AKID, 8, 1, None, "a value from the field")
+        n, _made, _new = st.mask_message(say(AKID), 7, 1, None)
+        out.append((how, quiet, n, st.shielded(7)))
+    check("a released value captured from another window is held in the first one again too",
+          out == [("handle", True, 1, True), ("field", True, 1, True)], out)
+    st = state()
+    st.mask_message(say(AKID), None, 1, None)
+    st.windows_listed([7])
+    st.mask_message(say("nothing"), 7, 1, None, whole=True)
+    st.register("correct horse battery", None, 1, None, "a value from the clipboard")
+    st.windows_listed([7])
+    check("a value taken from no one window needs every window read again", None in st.displays, st.status())
     # A handle past its time isn't live, though nothing has swept it yet.
     st = state()
     st.mask_message(say(AKID), 7, 1, None)
@@ -1090,6 +1196,28 @@ def release_scope_checks():
     check("the owner's commands in a refusal name the computer when a bare one would reach another",
           "`metacomputer --vm second secrets held`" in why and "`metacomputer --vm second secrets release --all`" in why
           and "`metacomputer secrets release" not in why, why)
+    import owners
+    lab, kept = os.path.join(TD, "lab-names"), (owners.LAB, {k: os.environ.get(k) for k in ("MCOMP_VM_NAME", "MCOMP_CONFIG")})
+    os.makedirs(os.path.join(lab, "config", "vms"), exist_ok=True)
+    says = []
+    try:
+        owners.LAB = lab
+        os.environ.update(MCOMP_VM_NAME="second", MCOMP_CONFIG=os.path.join(lab, "config", "vms", "second.env"))
+        for default in (None, "second", "third"):
+            if default:
+                with open(os.path.join(lab, "config", "default-vm"), "w") as f:
+                    f.write(default + "\n")
+            says.append(secretmask.for_this_computer("`metacomputer secrets held`"))
+    finally:
+        owners.LAB = kept[0]
+        for k, x in kept[1].items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+    check("...as the default computer is when it's said, though it changed since the hub started", says == [
+        "`metacomputer --vm second secrets held`", "`metacomputer secrets held`", "`metacomputer --vm second secrets held`"], says)
+    import release_model
+    bad = release_model.differences()
+    check("300 random sequences of reads, batches, tab calls, lists, releases and captures leave on display, held and "
+          "waited for just what a plain model of them says (tests/release_model.py)", not bad, bad[:2])
 
 
 def owner_hold_checks():
