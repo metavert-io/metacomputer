@@ -1604,7 +1604,7 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
 - a receiver that fails, then the backlog arriving in order once it's back; a sink that never answers costs at most about 3 s; the backoff;
 - eight processes emitting at once; debounce; `notify`;
 - the watcher's pieces (the first blocked connection after a quiet spell sent at once, also by a running watcher within seconds, even while its cycle is busy with a 20 s health probe, and at once when the cycle reads it itself, the follow-ups batched a minute at a time, floods and repeated quiet-spell reports still limited; health changes), `events watcher start|stop`, and the bridge's hooks, now in the hub (VM in use, the Chrome guard, repeated bounded-mode refusals, controllers);
-- the relay's `actions` events without arguments or typed text, a failed `actions verify`, and `web open-untrusted` findings by origin only;
+- the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too), a failed `actions verify`, and `web open-untrusted` findings by origin only;
 - the bash helper, including a broken config that must not fail the command, and the exit hooks for `metacomputer secrets` ("vault locked") and builds;
 - the review's fixes, one or more checks each:
   - malformed addresses in `open-untrusted`;
@@ -1661,15 +1661,34 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (24 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (94 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
-replayed copy of its final checkpoint (or an earlier one).
+replayed copy of its final checkpoint (or an earlier one). It changes or takes
+out every part of every record, breaks bytes throughout the file and adds lines
+that aren't records: `verify` says so each time, and sends its event; `list`,
+`show` and `verify` never stop at such a file, nor print control characters.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
 fields only: no text, no arguments, nothing of another kind.
+Then it ends a relay in every way there is (its client or the VM's side closes,
+SIGTERM, SIGHUP, SIGKILL; idle, during a call, while it signs, while the VM or
+its client isn't reading, with a driver that outlives it, with its follower told
+to end too): each time the log is signed to its end, each call has exactly one
+result, and no process is left. The follower signs nothing it wasn't told of (any
+record changed, added, moved or lost since, or text added after the last one), and
+a relay whose follower was killed or never started signs the end itself when either
+side closes (ended by a signal, it leaves the log open, and `verify` says so), also
+while its other thread is about to record a call or a result. Half a character in a
+call or an answer is recorded like any other text. A driver that answers a call
+before it's sent, again while it's being recorded, twice once it was sent (each with
+its id written in other ways a client may read as that one), or from its first bytes
+without reading the rest: the client and the log get one answer, the same one. An
+answer the hub passes on to no one is in the log as malformed. A call the log can't
+record (over a million values, nested over 100 levels deep, in a batch, with no id)
+never reaches the driver.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the
@@ -2838,7 +2857,7 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
 - the action log through the hub (the real relay in front of the stand-in): one
   file, each call naming its client, refusals logged with the client and without
   the value, none of the hub's notes reaching the driver, a final signature that
-  verifies;
+  verifies, on the log of a connection the hub had to kill too;
 - the coordinate guard: allowed while nothing changed; refused after a resize
   (with the code, the hint and the read to make, and no input sent); allowed after
   a fresh screenshot; refused when a window covers the point and allowed at a point
@@ -2967,7 +2986,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (389 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (390 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
