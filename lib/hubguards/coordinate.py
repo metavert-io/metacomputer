@@ -15,7 +15,7 @@ import threading
 import time
 
 import pacing
-from hubguards import Refusal, clean
+from hubguards import Refusal, clean, title_digests
 from hubguards.targets import TOKEN_RE, _num
 
 LAYOUT_WAIT_S = 5                   # the coordinate guard waits this long for a screenshot's window layout
@@ -71,8 +71,9 @@ class WindowList(list):
 
 def compact_windows(ws):
     """The part of a window list the coordinate guard compares (id, stacking, frame, visibility, a short app name),
-    for at most MAX_LAYOUT_WINDOWS windows with a valid frame (more: complete is False). Anything else a result
-    carried isn't kept. None when there's no list."""
+    and the key guard (key_guard.py) too (its pid, its title as digests: title_digests, never the text), for at most
+    MAX_LAYOUT_WINDOWS windows with a valid frame (more: complete is False). Anything else a result carried isn't
+    kept. None when there's no list."""
     if not isinstance(ws, list):
         return None
     out = WindowList()
@@ -88,10 +89,12 @@ def compact_windows(ws):
         if len(out) >= MAX_LAYOUT_WINDOWS:
             out.complete = False                 # one more than a layout keeps: comparisons against it would miss it
             break
-        z = w.get("z_index")
+        z, pid = w.get("z_index"), w.get("pid")
         out.append({"window_id": wid, "z_index": z if _num(z) else None, "bounds": g,
                     "is_on_screen": w.get("is_on_screen") is not False, "minimized": bool(w.get("minimized")),
-                    "app_name": clean(w.get("app_name"), 40)})
+                    "app_name": clean(w.get("app_name"), 40),
+                    "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
+                    "title": title_digests(w.get("title"))})
     return out
 
 
@@ -136,6 +139,18 @@ def key_names(a):
     return out
 
 
+def held_keys(a):
+    """The modifiers a step holds ("modifier" or "modifiers", a list or one name), lowercased."""
+    out = []
+    for k in ("modifier", "modifiers"):
+        v = a.get(k)
+        if isinstance(v, str):
+            v = [v]
+        if isinstance(v, list):
+            out += [str(m).strip().lower() for m in v if str(m).strip()]
+    return out
+
+
 def geometry_step(tool, a, default_wid=None, batch=None):
     """Why a run_steps step can move, resize, open, close or raise a window, or open or close a dialog over it (a
     few words), or None. Pixels in a later step of the same batch were aimed from a screenshot taken before it, so
@@ -154,8 +169,7 @@ def geometry_step(tool, a, default_wid=None, batch=None):
         return "a double click (click with count 2) can maximize a window"
     if tool in DRAG_TOOLS:
         return "a drag can move or resize a window"
-    mods = next((a[k] for k in ("modifier", "modifiers") if isinstance(a.get(k), list)), [])
-    held = [str(m).strip().lower() for m in mods]
+    held = held_keys(a)
     if tool in ("click", "right_click", "double_click") and any(m.startswith(WM_MODIFIERS) for m in held):
         return f"a click with {'+'.join(held)[:30]} held can move or resize a window"
     if tool in ("click", "right_click") and str(a.get("button") or "").lower() == "middle":
@@ -172,7 +186,7 @@ def geometry_step(tool, a, default_wid=None, batch=None):
             and WINDOW_BUTTON_RE.match(str(a.get("name") or "").strip()):
         return f"a click on \"{clean(a.get('name'), 30)}\" can maximize, minimize or restore a window"
     if tool in ("press_key", "hotkey"):
-        keys = key_names(a)
+        keys = key_names(a) + held                # press_key's modifiers list too (ctrl+s as key "s", ["ctrl"])
         combo = "+".join(keys)[:40]
         if any(k.startswith(WM_MODIFIERS) for k in keys):
             return f"{combo} can move, resize or switch windows"
@@ -388,8 +402,9 @@ class Coordinate:
                 snap = self.snapshots.get(m.group(1)) if m else None
                 wid = snap[1] if snap and isinstance(snap[1], int) else None
             if wid is None and (w.get("app") or w.get("window")):
-                pool = self.resolve_named(w)              # a pixel step runs in the best match (locate.rs window)
-                if pool is None or not self.named_complete():
+                rec = self.named_record()                 # one record: the list and whether it's whole
+                pool = self.resolve_named(w, rec=rec)     # a pixel step runs in the best match (locate.rs window)
+                if pool is None or not rec.complete:
                     return None                           # the driver may pick a window the hub couldn't see (whole)
                 wid = pool[0]["window_id"] if pool else None
             if wid is None:
@@ -409,6 +424,7 @@ class Coordinate:
             rec["windows"] = compact_windows((((m or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
             rec["ready"].set()
             self._trim_layouts()
+            self._trim_key_records()
         self.ask_up_async("tools/call", {"name": "list_windows", "arguments": {}}, got)
     def capture_after(self, rec):
         """A screenshot that came back inside a batch: its layout, asked for right away."""
@@ -417,6 +433,7 @@ class Coordinate:
             rec["windows"] = compact_windows((((m or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
             rec["ready"].set()
             self._trim_layouts()
+            self._trim_key_records()
         self.ask_up_async("tools/call", {"name": "list_windows", "arguments": {}}, got)
     def _trim_layouts(self):
         """Layouts keep only checked geometry (compact_windows), at most MAX_LAYOUT_WINDOWS_TOTAL windows in all:
@@ -429,16 +446,20 @@ class Coordinate:
                 self.layouts.popitem(last=False)
             except KeyError:
                 return
-    def live_windows(self):
+    def live_windows(self, since=0.0):
+        """The live window list: the one read last when it's under LIVE_WINDOWS_TTL_S old, no acting call has passed
+        since and it was read after `since` (the key guard's call arrived: a list from before it may predate the read
+        it compares with), else a fresh one."""
         t, seq, ws = self._live
-        if ws is not None and seq == self.act_seq and time.time() - t < LIVE_WINDOWS_TTL_S:
+        if ws is not None and seq == self.act_seq and time.time() - t < LIVE_WINDOWS_TTL_S and t >= since:
             return ws
+        t, seq = time.time(), self.act_seq        # as of the request: the answer may show the windows as they were then
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10)
         self.saw_windows(r)
         ws = compact_windows((((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
         if ws is None:
             return None
-        self._live = (time.time(), self.act_seq, ws)
+        self._live = (t, seq, ws)
         return ws
     def coord_guard(self, client, name, args, sess):
         """(text, structured) to refuse pixel input aimed from a screenshot whose window layout has changed,
@@ -504,20 +525,22 @@ class Coordinate:
                 return coord_refusal(change, wid, i, t, args, sess)
         return None
     def note_layout(self, tool, res, sc, sess, args, rec):
-        """A screenshot's layout (and a zoom's region), kept for the guard. Every part of the answer is read only in
-        the shape it should have (content a list, observation and its state objects): any other shape is no layout."""
+        """A screenshot's layout (and a zoom's region), kept for the guard; returns the layout it kept for a window (the
+        key guard reuses its window list), else None. Every part of the answer is read only in the shape it should have
+        (content a list, observation and its state objects): any other shape is no layout."""
         content = res.get("content") if isinstance(res.get("content"), list) else []
         has_image = any(isinstance(c, dict) and c.get("type") == "image" for c in content)
         if tool == "get_window_state" and rec is not None:
             wid = sc.get("window_id")
             if (res.get("isError") or not (has_image or sc.get("screenshot_file_path")) or not isinstance(wid, int)
                     or sc.get("screenshot_frame_valid") is False):
-                return
+                return None
             rec.update(bounds=geometry(sc.get("window_bounds")),
                        shot=shot_size(sc.get("screenshot_width"), sc.get("screenshot_height")))
             self._remember(self.layouts, (sess, "w", wid), rec, MAX_LAYOUTS)
             self.zooms.pop((sess, wid), None)
             self._trim_layouts()
+            return rec
         elif tool == "get_desktop_state" and not res.get("isError") and isinstance(sc.get("windows"), list):
             r = {"ready": threading.Event(), "windows": compact_windows(sc["windows"]), "t": time.time(),
                  "bounds": geometry({"x": 0, "y": 0, "width": sc.get("screen_width"), "height": sc.get("screen_height")}),
@@ -536,10 +559,12 @@ class Coordinate:
                 self._remember(self.layouts, (sess, "w", wid), r, MAX_LAYOUTS)
                 self.zooms.pop((sess, wid), None)
                 self.capture_after(r)
+                return r
         elif tool == "zoom" and not res.get("isError") and isinstance(args.get("window_id"), int):
             region = zoom_region(args)
             if region:
                 self._remember(self.zooms, (sess, args["window_id"]), region, MAX_LAYOUTS)
+        return None
 
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
@@ -568,7 +593,8 @@ def ask_layout(hub, call):
 
 
 def keep_layout(hub, r):
-    """RESULT: a screenshot's layout (and a zoom's region) is kept for the guard."""
+    """RESULT: a screenshot's layout (and a zoom's region) is kept for the guard (r.layout: a window's, for the key
+    guard)."""
     if hub.coord_on:
-        hub.note_layout(r.tool, r.res, r.sc, r.sess, r.args, r.rec)
+        r.layout = hub.note_layout(r.tool, r.res, r.sc, r.sess, r.args, r.rec)
     return None

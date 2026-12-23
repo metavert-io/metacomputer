@@ -1,19 +1,26 @@
 # metacomputer
 
-**Give your agents a computer with a web browser.**
+**Give your agents a computer of their own.**
 
-metacomputer gives your coding agent a disposable computer of its own, with a web browser and desktop apps it uses the
-way a person would: it reads the screen through the accessibility tree, clicks and types in Firefox and Chrome (Safari
-on macOS), and records video of what it did. It also works there the way a programmer would, with a shell, Python,
-LibreOffice, ImageMagick and ffmpeg. The computer is kept away from your files, your accounts, your Mac and your
-network, and what the agent does there can be logged, limited and approved.
+metacomputer gives your AI agents a computer of their own: an Ubuntu or macOS desktop in a virtual machine on your Mac
+or another Mac you own, with no cloud needed, or Ubuntu on your own server or in your own cloud account. Your agent
+uses it the way a person would: it reads the screen through the accessibility tree, clicks and types in Firefox and
+Chrome (Safari on macOS) and in desktop apps, and records video of what it did. It also works there the way a
+programmer would, with a shell, Python, LibreOffice, ImageMagick and ffmpeg. The computer is kept away from your files,
+your accounts, your Mac and your network, and what the agent does there can be logged, limited and approved.
 
-Any agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor. Your own Mac, or a
-cloud: the computer can be Ubuntu or macOS on your Mac or another Mac you own, with no cloud needed, or Ubuntu on your
-own server or in your account at Amazon EC2, Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel
-Sandbox or Cloudflare Containers. It's open source, with no account or subscription of ours, so nothing locks you in.
+It's for the multi-step chores that otherwise make you the courier between your agent and a dozen browser tabs:
+signing up for services and getting their keys into your app, portals with no API, testing your site in more than one
+browser. A CAPTCHA, a 2FA prompt or a checkout that's yours is handed to you in a live view, and it learns from its
+own sessions, with you deciding which lessons it keeps. On Ubuntu computers, sign-ins come from a vault on your Mac
+without the agent seeing the values.
 
-https://github.com/user-attachments/assets/9465c66c-88fd-4e58-845e-a430c61ddf1a
+Any agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor. Anywhere you run it:
+Ubuntu or macOS on your Macs, or Ubuntu on your own server or in your account at Amazon EC2, Oracle Cloud, Hetzner
+Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare Containers. It's open source, with no account or
+subscription of ours, so nothing locks you in.
+
+https://github.com/user-attachments/assets/074f9149-2774-44c3-99a9-3d701cf1ecde
 
 ## The 5-minute install
 
@@ -946,7 +953,7 @@ metacomputer vm create work --on mini                      # once the host's own
 | Screen Sharing rejects your password | It wants the live-view password, not your Mac's: `metacomputer view --open` brings the one Screen Sharing remembers up to date; `view --open --no-remember` puts it on the clipboard instead (paste with Cmd+V). |
 | A site's "Verify you are human" check keeps failing | Sites with bot checks may refuse the VM's automated browser, even when you tick the box yourself: page-mode Chrome is driven through DevTools, which they detect. metacomputer doesn't disguise it, and the agent hands such checks to you rather than trying to get past them. If one keeps failing, do that step on your own computer. |
 | A sign-in looks different from usual (no code box, "check your email" but nothing arrives) | The site has likely flagged an automated browser: page-mode Chrome is driven through DevTools. Account pages start in human mode (the VM's Firefox, real clicks and keys); when a flow looks degraded anyway, the agent switches to human mode and tries once more. |
-| Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open). |
+| Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open, and restarts the live view's server if that has fallen behind; reconnect then). |
 | The vault says it's locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | The install stops | Fix what it names and run it again; finished steps are skipped and it never deletes a VM. |
 

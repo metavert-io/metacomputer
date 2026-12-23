@@ -14,6 +14,8 @@ recorded and never passed on to the driver:
 - `notifications/metacomputer/refused` is a call the hub refused;
 - `notifications/metacomputer/withheld` is a call whose answer the hub withheld because the driver connection it went
   out on was replaced (its id, tool and why; never any of the answer).
+- `notifications/metacomputer/record` is a record of the hub's own (the replay guard's `uncertain_outcome` and
+  `replay_refused`), kept with its known fields only (actionlog.hub_record): no text.
 
 It is the last hop on the Mac, and signing a record can take a while, so it looks for a handoff once more right
 before it forwards each acting call (under the dispatch lock, owners.acting(), held across the write): while the
@@ -44,6 +46,7 @@ WITHHELD_NOTE = "notifications/metacomputer/withheld"   # an answer the hub with
 CLOSING = "notifications/metacomputer/closing"     # to the client: why the relay is closing the connection
 MAX_MSG = 64 << 20          # one message either way (the VM is untrusted: a line must end within this)
 CLIENT = "notifications/metacomputer/client"
+RECORD = "notifications/metacomputer/record"       # from the hub: a record of its own (actionlog.hub_record), no text
 OURS = "notifications/metacomputer/"
 DROPPED = "the connection to the VM closed before this call finished"
 TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub answered the call with an error"
@@ -249,6 +252,11 @@ def main(cmd):
                 if isinstance(p.get("id"), (str, int)) and not isinstance(p.get("id"), bool):
                     log.event("withheld", id=p["id"], tool=str(p.get("tool", ""))[:100],
                               reason=str(p.get("reason", ""))[:300])
+                continue
+            if method == RECORD:
+                rec = actionlog.hub_record(msg.get("params"))
+                if rec is not None:
+                    log.event(rec[0], **rec[1])
                 continue
             if method == CLIENT:
                 p = msg.get("params") or {}

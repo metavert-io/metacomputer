@@ -42,11 +42,25 @@ How what differs on every run is compared (Norm). The old build has no hook for 
   - the kinds: temporary folders (/tmp/mcvp-*, macOS's /var/folders), the Shop CLI's run folders (shop-run-*; the
     vault folder's listing is sorted again once they're replaced), the Shop rail's program (lib/shop.py, now
     payments/shop/shop.py: what this move changed), the build's source hash (`version`), loopback ports and the
-    stand-in VM's ssh port, ISO times and clock times, minutes and seconds left (read from the clock), process ids,
-    UUIDs, purchase ids (and their 8-digit display), request ids, a card's id, reservation and checkout tags made from
-    a port, the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and
-    their fingerprints, JWK coordinates, nonces and the durations the vault measures (expires_in_s, age_s). Nothing
-    else.
+    stand-in VM's ssh port, clock times (the moment a terminal line was written; never the time inside a timestamp,
+    ISO 8601 or a date and a space), minutes and seconds left (read from the clock), process ids,
+    UUIDs, purchase keys (each whole key, named with the 8-digit public id it gives: one with any digit changed is
+    another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
+    the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and their
+    fingerprints, an audit sink's signing key (shown once), JWK coordinates, nonces and the durations the vault measures (age_s, elapsed_ms). Lifetimes the vault
+    sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s, and a terminal's "N s
+    left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
+    and 86,400 s, or 600 s and 590 s, compare different). Absolute times (ISO 8601) are compared as their offset from
+    the start of the run they're in, signed (the sign of the offset itself, so one 4 s before and one 4 s after differ)
+    and rounded to 10 s; in text too ("unlocked until ..."), and kept as they are where there's no run (or no zone). In a
+    record, only named event times (EVENT_FIELDS: ts, created, bound, ...) are erased; every other time is a signed
+    offset from the record's own start (START_FIELDS: ts, since, created, issued, started, reserved, bound), or else
+    from its run's start, or else kept as it is. A JSON document is normalised once, as a value: the text rules never
+    run over it again. A signature's created and expires are read from its parameters in any order; a lifetime keeps
+    its sign (-9 s is never 0 s). The terminal's echo of a Ctrl-C the scenario sends (it races an unlock's own end) is
+    left out of the terminals compared. So how they relate survives, and one already
+    past compares different from one ahead. Each complete JSON document in an output (a command's answer, a record shown in
+    a terminal, pretty-printed or on one line) is parsed first and compared as the value it is. Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
     dictionary's order, which differs run to run; each lock or expiry in this scenario ends one, and were there two,
     --twice would show their order as a difference.)
@@ -54,9 +68,11 @@ How what differs on every run is compared (Norm). The old build has no hook for 
 import argparse
 import base64
 import binascii
+import datetime
 import difflib
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -64,6 +80,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -210,9 +227,49 @@ JS_DATA = re.compile(r"(data:text/javascript;base64,)([A-Za-z0-9+/]+={0,2})")
 # The kinds of number a JSON field holds that differ on every run: process ids, ports, durations the vault measures.
 PID_KEYS = {"pid", "peer_pid", "client_pid", "claude_pid", "host_pid", "on_behalf_pid", "ppid"}
 PORT_KEYS = {"port", "ssh_port"}
-MEASURED_KEYS = {"expires_in_s", "age_s", "elapsed_ms"}
+MEASURED_KEYS = {"age_s", "elapsed_ms"}
+# Lifetimes: what's left of one the vault set, a moment after it set it (expires_in_s), and an expiry beside the record's
+# own time (an audit record's "ts": its until, expires). Compared as the lifetime rounded up to the next LIFETIME_STEP
+# seconds (lifetime()): the moment between (always under LIFETIME_STEP s, always making it shorter) compares the same,
+# and any other lifetime doesn't (600 s against 86,400 s, or against 590 s).
+LIFETIME_KEYS = {"expires_in_s"}
+EXPIRY_FIELDS = {"until", "expires", "expires_at", "longest_until", "expiry", "valid_until", "not_after"}
+# Times of events, named: erased (<time>) wherever they are. An expiry is never one of them.
+EVENT_FIELDS = {"ts", "since", "created", "bound", "updated", "started", "issued", "at", "time", "last_used", "renewed",
+                "revoked", "settled", "reserved"}
+# What an expiry in the same record is compared from, the first there: the record's own time, or when what it ends began.
+START_FIELDS = ("ts", "since", "created", "issued", "started", "reserved", "bound")
+LIFETIME_STEP = 10
+
+
+# A signature's parameters (RFC 9421), one run of ;key=value: a value quoted (also JSON-escaped, \"...\"), or a bare token
+# (a number, a boolean, a word); keys of letters, digits, dashes and underscores.
+SIG_PARAM = r';([A-Za-z_][A-Za-z0-9_-]*)=(\\"(?:[^"\\]|\\[^"])*?\\"|"[^"]*"|[^;\s,"\\()]+)'
+SIG_PARAMS = r'(?:' + SIG_PARAM.replace("([A-Za-z_]", "(?:[A-Za-z_]").replace(")=(", ")=(?:", 1) + r')+'
+
+
+def signed(seconds):
+    """A signed offset in seconds, rounded to LIFETIME_STEP: "+ ~600 s", "- ~86400 s"."""
+    r = round(abs(float(seconds)) / LIFETIME_STEP) * LIFETIME_STEP
+    return f"{'+' if float(seconds) >= 0 else '-'} ~{r} s"         # the sign of the offset itself: expired or not
+
+
+def lifetime(seconds):
+    """What's left of a lifetime, rounded up to LIFETIME_STEP, its sign kept first (-9 s is never 0 s)."""
+    x = float(seconds)
+    return f"<lifetime {'-' if x < 0 else ''}~{math.ceil(abs(x) / LIFETIME_STEP) * LIFETIME_STEP} s>"
+
+
+def iso_time(s):
+    """An ISO 8601 time with its zone (as the vault and the audit log write them) in Unix seconds, or None."""
+    if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)", s):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 # The fields whose text the rules know by the field's name (Norm's `"name":"..."` rules).
-NAMED_FIELDS = {"purchase_id", "purchase", "request_id", "id", "hash", "prev", "mac", "tree", "x", "y"}
+NAMED_FIELDS = {"purchase_id", "purchase", "request_id", "id", "hash", "prev", "mac", "tree", "x", "y", "source"}
 
 
 class Norm:
@@ -220,6 +277,7 @@ class Norm:
     kind's values (`<port#2>`) are this run's; build one for each run (each build's) and compare their results."""
 
     def __init__(self, tree=None, binpath=None, work=None):
+        self.anchor = None          # the start of the run being normalised (Unix seconds): times are compared from it
         self.n = {}
         self.exact = {}             # a value verified or decoded already -> what it's compared as
         self.mandates = []          # each AP2 mandate, decoded and verified (mandate())
@@ -245,23 +303,27 @@ class Norm:
         rule(r"<LAB>/(?:lib/shop\.py|payments/shop/shop\.py)", lambda m: "<SHOP_PY>")
         rule(r"\bshop-run-([0-9a-f]{16})\b", lambda m: "shop-run-" + self.id("shop-run", m[1]))
         # the build's source hash (`version`): the two checkouts' sources differ, as they're meant to
-        rule(r'(build, source |"source":")[0-9a-f]{16}\b', lambda m: m[1] + "<source hash>")
+        rule(r'(build, source |"source":\s*")[0-9a-f]{16}\b', lambda m: m[1] + "<source hash>")
         # ports: what the scenario's listeners got (the stand-in merchant, the stand-in VM's ssh)
         rule(r"\b(127\.0\.0\.1|localhost):(\d{2,5})\b", lambda m: m[1] + ":" + self.id("port", m[2]))
         rule(r'("(?:port|ssh_port)"\s*:\s*)(\d{2,5})\b', lambda m: m[1] + self.id("port", m[2]))
         # times read from the clock, and what's left of a period
-        rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", lambda m: "<time>")
-        rule(r"(?<![\d:])\d\d:\d\d:\d\d(?![\d:])", lambda m: "<clock>")
-        rule(r"\(\d+ min left\)", lambda m: "(<measured> min left)")
-        rule(r"\b\d+ s left\b", lambda m: "<measured> s left")
-        rule(r'("(?:expires_in_s|age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
-        rule(r"\b(created|expires)=(\d{9,11})\b", self._wba_time)
+        rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", self._iso)
+        # a clock time on its own (a terminal's), never the time inside a timestamp (after its T or t, or a date and a
+        # space; before its Z or z, fraction or zone)
+        rule(r"(?<![\dTt:])(?<!\d{4}-\d\d-\d\d )\d\d:\d\d:\d\d(?![\d:]|[Zz]|\.\d|[+-]\d\d:?\d\d)", lambda m: "<clock>")
+        # minutes and seconds left of a lifetime, a moment after it was set: compared rounded up (5 min, 10 s), not erased
+        rule(r"\((\d+) min left\)", lambda m: f"(~{math.ceil(int(m[1]) / 5) * 5} min left)")
+        rule(r"\b(\d+) s left\b", lambda m: f"~{math.ceil(int(m[1]) / LIFETIME_STEP) * LIFETIME_STEP} s left")
+        rule(r'("(?:age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
+        rule(r'("expires_in_s"\s*:\s*)(\d+(?:\.\d+)?)', lambda m: m[1] + lifetime(m[2]))
+        rule(SIG_PARAMS, self._sig_params)
         # process ids
         rule(r"\b(pid|PID|process) (\d+)\b", lambda m: m[1] + " " + self.id("pid", m[2]))
         rule(r'("(?:' + "|".join(sorted(PID_KEYS)) + r')"\s*:\s*)(\d+)\b', lambda m: m[1] + self.id("pid", m[2]))
         # ids the vault makes at random
         rule(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", lambda m: self.id("uuid", m[0]))
-        rule(r'("purchase_id"\s*:\s*")([0-9a-f]{32})"', lambda m: m[1] + self.id("purchase", m[2][:8]) + ' (in full)"')
+        rule(r'("purchase_id"\s*:\s*")([0-9a-f]{32})"', lambda m: m[1] + self.key(m[2]) + '"')
         rule(r'("purchase"\s*:\s*")([0-9a-f]{8})"', lambda m: m[1] + self.id("purchase", m[2]) + '"')
         rule(r"\b([Pp]urchase) ([0-9a-f]{8})\b", lambda m: m[1] + " " + self.id("purchase", m[2]))
         rule(r"\bres:([0-9a-f]{32})\b", lambda m: "res:" + self.id("reservation", m[1]))
@@ -278,8 +340,10 @@ class Norm:
         rule(r"\b(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) (AAAA[A-Za-z0-9+/]+={0,2})", lambda m: m[1] + " " + self.id("ssh-key", m[2]))
         rule(r'("(x|y)"\s*:\s*")(' + B64U + r'{43})"', lambda m: m[1] + self.id("key-" + m[2], m[3]) + '"')
         rule(r'(nonce=\\?")(' + B64U + r'{43})(\\?")', lambda m: m[1] + self.id("nonce", m[2]) + m[3])
+        # an audit sink's signing key, printed once when it's added (32 random bytes, base64): only one of that length
+        rule(r"(Its signing key \(shown once;[^\n]*\n[ \t]*)([A-Za-z0-9+/]{43}=)",
+             lambda m: m[1] + (self.id("sink-key", m[2]) if len(base64.b64decode(m[2])) == 32 else m[2]))
         self.rules = r
-        self._wba_created = None
 
     def id(self, kind, value):
         d = self.n.setdefault(kind, {})
@@ -287,21 +351,51 @@ class Norm:
             d[value] = len(d) + 1
         return f"<{kind}#{d[value]}>"
 
-    def _wba_time(self, m):
-        """A signature's created time, and its expiry as created plus the seconds it lasts (compared as they are)."""
-        if m[1] == "created":
-            self._wba_created = int(m[2])
-            return "created=<time>"
-        if self._wba_created is None:
-            return "expires=<time>"
-        return f"expires=<created+{int(m[2]) - self._wba_created}s>"
+    def key(self, k):
+        """A purchase's key (32 hex digits) as the whole value it is, with the public id it gives (the first 8 hex digits
+        of its SHA-256, what the vault's records and terminal show): a key with any digit changed is another key, with
+        another id, never the same placeholder."""
+        return self.id("purchase-key", k)[:-1] + " of " + self.id("purchase", hashlib.sha256(k.encode()).hexdigest()[:8]) + ">"
+
+    def _iso(self, m):
+        """An absolute time: its offset from the start of the run it's in (rounded to 10 s), so how times relate survives
+        (an expiry 10 minutes or a day on); "<time>" only where there's no run (a time with no zone, a file)."""
+        t = iso_time(m[0])
+        if t is None or self.anchor is None:
+            return m[0]                 # no run to measure it from (or no zone): kept as it is, never erased
+        return f"<run start {signed(t - self.anchor)}>"     # never erased: how far ahead, or behind
+
+    def at(self, anchor, v):
+        """v, normalised as part of a run that started at `anchor` (Unix seconds; None: no run)."""
+        before, self.anchor = self.anchor, anchor
+        try:
+            return self(v)
+        finally:
+            self.anchor = before
+
+    def _sig_params(self, m):
+        """A signature's parameters (RFC 9421: ;created=...;keyid=...;expires=..., in any order): its created time, and its
+        expiry as created plus the seconds it lasts; an expiry with no created kept as it is."""
+        params = re.findall(SIG_PARAM, m[0])
+        created = next((int(v) for k, v in params if k == "created" and re.fullmatch(r"\d{9,11}", v)), None)
+        out = []
+        for k, v in params:
+            if k == "created" and created is not None:
+                v = "<time>"
+            elif k == "expires" and created is not None and re.fullmatch(r"\d{9,11}", v):
+                v = f"<created+{int(v) - created}s>"
+            out.append(f";{k}={v}")
+        return "".join(out)
 
     def verified(self, value, as_):
         self.exact[value] = as_
         self._exact_rx = None
 
     # -- text --------------------------------------------------------------------------------------------------------
-    def text(self, s):
+    def text(self, s, parse_json=True):
+        if parse_json and ("{" in s or "[" in s):
+            # Each JSON document is normalised as the value it is, and only the text between them goes through the rules.
+            return "".join(x if is_json else self.text(x, parse_json=False) for is_json, x in self.json_docs(s))
         if self.exact:
             if self._exact_rx is None:
                 self._exact_rx = re.compile("|".join(re.escape(k) for k in sorted(self.exact, key=len, reverse=True)))
@@ -310,10 +404,36 @@ class Norm:
         s = JS_DATA.sub(lambda m: m[1][:-len("base64,")] + "<decoded: " + self.text(self._b64text(m[2])) + ">", s)
         if self.lit_rx:
             s = self.lit_rx.sub(lambda m: self.lit_map[m[0]], s)
-        self._wba_created = None
         for rx, fn in self.rules:
             s = rx.sub(fn, s)
         return s
+
+    def json_docs(self, s):
+        """Each complete JSON document in a text (a command's answer, a record shown in a terminal, pretty-printed or on
+        one line), starting a line and ending one, is parsed and normalised as the value it is (so its times are compared
+        as they relate), then written back compactly: [(is_json, text)]; everything else is left for the text rules."""
+        dec = json.JSONDecoder()
+        out, pos, n = [], 0, len(s)
+        while pos < n:
+            nl = s.find("\n", pos)
+            line_end = n if nl < 0 else nl
+            first = pos + (len(s[pos:line_end]) - len(s[pos:line_end].lstrip(" \t")))
+            if first < line_end and s[first] in "{[":
+                try:
+                    obj, end = dec.raw_decode(s, first)
+                except ValueError:
+                    obj, end = None, -1
+                if isinstance(obj, (dict, list)):
+                    tail_end = s.find("\n", end)
+                    tail_end = n if tail_end < 0 else tail_end
+                    if not s[end:tail_end].strip():
+                        out.append((False, s[pos:first]))
+                        out.append((True, "<json " + json.dumps(self(obj), ensure_ascii=False, separators=(",", ":")) + ">"))
+                        pos = end
+                        continue
+            out.append((False, s[pos:line_end + 1]))
+            pos = line_end + 1
+        return out
 
     @staticmethod
     def _b64text(s):
@@ -346,6 +466,8 @@ class Norm:
                 return self.id("port", str(v))
             if key in MEASURED_KEYS:
                 return "<measured>"
+            if key in LIFETIME_KEYS:
+                return lifetime(v)
             return v
         if isinstance(v, list):
             out = []
@@ -354,12 +476,28 @@ class Norm:
                 if prev == "--port" and isinstance(x, str) and x.isdigit():
                     out.append(self.id("port", x))
                 elif prev == "--purchase" and isinstance(x, str) and re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f]{24})?", x):
-                    out.append(self.id("purchase", x[:8]) + (" (in full)" if len(x) == 32 else ""))
+                    out.append(self.key(x) if len(x) == 32 else self.id("purchase", x))
                 else:
                     out.append(self(x))
             return out
         if isinstance(v, dict):
-            return {k: self._field(k, x) if isinstance(x, str) else self(x, key=k) for k, x in v.items()}
+            # Only named event times are erased (EVENT_FIELDS). Every other time is a signed offset from the record's own
+            # start (START_FIELDS: its ts, since, created, ...), or else from its run's start, or else kept as it is.
+            ref = next(((f, iso_time(v.get(f))) for f in START_FIELDS if iso_time(v.get(f)) is not None), (None, None))
+            out = {}
+            for k, x in v.items():
+                t = iso_time(x)
+                if t is not None and k in EVENT_FIELDS:
+                    out[k] = "<time>"
+                elif t is not None and ref[0] is not None:
+                    out[k] = f"<{ref[0]} {signed(t - ref[1])}>"
+                elif t is not None and self.anchor is not None:
+                    out[k] = f"<run start {signed(t - self.anchor)}>"
+                elif t is not None:
+                    out[k] = x              # no reference at all: kept as it is, so it still compares
+                else:
+                    out[k] = self._field(k, x) if isinstance(x, str) else self(x, key=k)
+            return out
         return v
 
     def _field(self, k, x):
@@ -368,7 +506,7 @@ class Norm:
         if k not in NAMED_FIELDS or '"' in x or "\\" in x:
             return self.text(x)
         try:
-            got = json.loads(self.text(json.dumps({k: x}, ensure_ascii=False)))
+            got = json.loads(self.text(json.dumps({k: x}, ensure_ascii=False), parse_json=False))
             return got[k] if isinstance(got, dict) and list(got) == [k] else self.text(x)
         except ValueError:
             return self.text(x)
@@ -550,6 +688,9 @@ AGENTS_CASES = [
     "No automated checkouts.", "Bot purchases are prohibited here.", "Don't type payment details into our forms.",
     "Hand off to the customer at payment.", "Automated purchasing is welcome.", "", "x" * 300,
     "You must not submit credit card information. Thanks!", "Agents: do NOT fallback to scripts.",
+    "# Agents\nDo not automate checkout.\n", "Agents may browse, but checkout is reserved for customers.",
+    "# Agents\n- Agents may browse products\n- Automated checkout is disabled\n",
+    "## Checkout for AI agents\nAgents may check out on behalf of the customer. See https://shop.example.com/checkout/help, e.g. returns.\n",
 ]
 UCP_CASES = [
     '{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}',
@@ -651,10 +792,11 @@ def run_static(tree, binpath, work):
     out = {}
     os.makedirs(work, exist_ok=True)
     for label, argv, extra, stdin in static_runs(tree, binpath, work):
+        t0 = time.time()
         r = subprocess.run([binpath] + argv, capture_output=True, text=True, input=stdin, timeout=60,
                            env=dict(os.environ, HOME=os.path.join(work, "home"), **extra))
         rec = {"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
-        out[label] = Norm(tree, binpath, work)(rec)
+        out[label] = Norm(tree, binpath, work).at(t0, rec)
     return out
 
 
@@ -722,20 +864,22 @@ def run_cli(tree, binpath, work):
     for label, argv, extra in cases:
         if os.path.exists(log):
             os.remove(log)
+        t0 = time.time()
         r = subprocess.run([sys.executable, prog] + argv, capture_output=True, text=True, timeout=60,
                            input='{"id": "instrument-b"}', env=dict(env, **extra))
         rec = {"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr,
                "standin": open(log).read() if os.path.exists(log) else ""}
-        out[label] = Norm(tree, binpath, work)(rec)
+        out[label] = Norm(tree, binpath, work).at(t0, rec)
     # `metacomputer help shop` and its subcommands (bin/metacomputer runs the rail's program for them).
     for label, argv in (("mc help shop", ["help", "shop"]), ("mc help shop complete", ["help", "shop", "complete"]),
                         ("mc shop --help", ["shop", "--help"]), ("mc shop complete --help", ["shop", "complete", "--help"]),
                         ("mc shop card --help", ["shop", "card", "--help"]), ("mc shop status --help", ["shop", "status", "--help"]),
                         ("mc help secrets", ["help", "secrets"])):
+        t0 = time.time()
         r = subprocess.run([os.path.join(tree, "bin", "metacomputer")] + argv, capture_output=True, text=True, timeout=60,
                            env=dict(os.environ, HOME=home, MCOMP_SESSIONS_DIR=os.path.join(work, "sessions")),
                            stdin=subprocess.DEVNULL)
-        out[label] = Norm(tree, binpath, work)({"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr})
+        out[label] = Norm(tree, binpath, work).at(t0, {"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr})
     return out
 
 
@@ -760,6 +904,7 @@ def record(tree, binpath, outfile):
 
     def run(*a, **k):
         local.inner = True
+        t0 = time.time()
         try:
             r = real_run(*a, **k)
         finally:
@@ -768,7 +913,7 @@ def record(tree, binpath, outfile):
         if ours(argv):
             with lock:
                 rec["runs"].append({"argv": [str(x) for x in argv], "input": text(k.get("input")), "rc": r.returncode,
-                                    "out": text(r.stdout), "err": text(r.stderr)})
+                                    "out": text(r.stdout), "err": text(r.stderr), "t0": t0})
         return r
 
     class Popen(real_popen):
@@ -776,7 +921,7 @@ def record(tree, binpath, outfile):
             super().__init__(args, *a, **k)
             self._rec = None
             if ours(args) and not getattr(local, "inner", False):
-                self._rec = {"argv": [str(x) for x in args], "bg": True}
+                self._rec = {"argv": [str(x) for x in args], "bg": True, "t0": time.time()}
                 with lock:
                     rec["runs"].append(self._rec)
 
@@ -789,9 +934,10 @@ def record(tree, binpath, outfile):
     real_init = ts.Pty.__init__
 
     def pty_init(self, argv, env):
+        t0 = time.time()
         real_init(self, argv, env)
         with lock:
-            rec["ptys"].append((list(argv), self))
+            rec["ptys"].append((list(argv), self, t0))
 
     def rmtree(path, *a, **k):
         p = str(path)
@@ -817,7 +963,7 @@ def record(tree, binpath, outfile):
     finally:
         subprocess.run, subprocess.Popen, shutil.rmtree = real_run, real_popen, real_rmtree
     rec["rc"] = rc
-    rec["ptys"] = [{"argv": a, "out": p.buf.decode(errors="replace")} for a, p in rec["ptys"]]
+    rec["ptys"] = [{"argv": a, "out": p.buf.decode(errors="replace"), "t0": t0} for a, p, t0 in rec["ptys"]]
     with open(outfile, "w") as f:
         json.dump(rec, f)
     return 0
@@ -845,7 +991,12 @@ def digest(tree, binpath, raw):
     outs = [(x.get("argv") or [], x.get(k) or "") for x in raw["runs"] for k in ("out", "err")]
     outs += [(p.get("argv") or [], p.get("out") or "") for p in raw["ptys"]]
     norm.learn(outs)
-    d = {"rc": raw["rc"], "checks": norm(raw["checks"]), "runs": norm(raw["runs"]), "ptys": norm(raw["ptys"]),
+    def each(xs):           # each run or terminal from its own start (a recording without starts: no run)
+        return [norm.at(x.get("t0"), {k: y for k, y in x.items() if k != "t0"}) for x in xs]
+
+    def no_echo(ptys):      # the terminal's echo of a Ctrl-C the scenario sends races an unlock's own end: not compared
+        return [dict(p, out=p.get("out", "").replace("^C", "")) for p in ptys]
+    d = {"rc": raw["rc"], "checks": norm(raw["checks"]), "runs": each(raw["runs"]), "ptys": each(no_echo(raw["ptys"])),
          "files": norm(raw["files"]),
          "audit": [norm(json.loads(ln)) for ln in raw["files"].get("v/audit.jsonl", "").splitlines() if ln.strip()]}
     if isinstance(d["files"].get("v/ (names)"), list):    # the vault folder's names, sorted: by the random ones, too
@@ -985,16 +1136,134 @@ def self_test():
             ("one purchase id where the other run has two", "purchase aaaaaaaa then purchase bbbbbbbb",
              "purchase cccccccc then purchase cccccccc"),
             ("two ports where the other run has one", "http://127.0.0.1:50001 and 127.0.0.1:50002",
-             "http://127.0.0.1:60001 and 127.0.0.1:60001")]
+             "http://127.0.0.1:60001 and 127.0.0.1:60001"),
+            ("a lifetime of 600 s and one of 86,400 s (expires_in_s)", {"expires_in_s": 600}, {"expires_in_s": 86400}),
+            ("...in a command's JSON output", '{"expires_in_s":599,"ok":true}', '{"expires_in_s":86399,"ok":true}'),
+            ("...and 600 s against 590 s", {"expires_in_s": 600}, {"expires_in_s": 590}),
+            ("an audit record's expiry 600 s and 86,400 s after its own time",
+             {"ts": "2026-12-01T22:00:00.250000Z", "until": "2026-12-01T17:10:00-05:00"},
+             {"ts": "2026-12-01T22:00:00.250000Z", "until": "2026-12-02T17:00:00-05:00"}),
+            ("an expiry 10 minutes and one a day after a record's own time, in a command's JSON output",
+             '{"ts":"2026-12-01T22:00:00Z","until":"2026-12-01T22:10:00Z","ok":true}\n',
+             '{"ts":"2026-12-01T22:00:00Z","until":"2026-12-02T22:00:00Z","ok":true}\n'),
+            ("...in a JSON line in a terminal's text",
+             'unlocked\r\n  {"ts":"2026-12-01T22:00:00Z","expires":"2026-12-01T22:10:00Z"}\r\nlocked\r\n',
+             'unlocked\r\n  {"ts":"2026-12-01T22:00:00Z","expires":"2026-12-02T22:00:00Z"}\r\nlocked\r\n'),
+            ("a terminal's minutes left: 5 against 25", "request 1d0d3bc8 (5 min left)", "request 1d0d3bc8 (25 min left)"),
+            ("a terminal's seconds left: 30 against 590", "code 30 s left", "code 590 s left"),
+            ("a purchase key given back with its last 24 characters changed, against the one the vault gave",
+             ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "a" * 24, "--done"]],
+             ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "b" * 24, "--done"]])]
     for name, a, b in diff:
         t(f"{name} compares DIFFERENT", m(a) != m(b))
-    same = [("times, a clock, a pid, a purchase, a request, a port, a temporary folder",
-             "2026-12-01T22:02:38-05:00 21:02:40  purchase 5e288959 (pid 7056) request 1d0d3bc8 http://127.0.0.1:50298 /tmp/mcvp-s6r17eps/v",
-             "2026-12-01T22:00:24-05:00 21:00:26  purchase 9cb9bac9 (pid 95733) request fab6fe85 http://127.0.0.1:65096 /tmp/mcvp-zvccwhq0/v"),
-            ("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
-             {"requester": {"client_pid": 98707}, "expires_in_s": 598})]
+    same = [("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
+             {"requester": {"client_pid": 98707}, "expires_in_s": 598}),
+            ("a lifetime measured a moment later (599 s, 591 s)", {"expires_in_s": 599}, {"expires_in_s": 591}),
+            ("a command's JSON output: its record's time and expiry both a moment later",
+             '{"ts":"2026-12-01T22:00:00.100Z","until":"2026-12-01T22:10:00Z"}\n', '{"ts":"2026-12-01T22:03:00.900Z","until":"2026-12-01T22:13:00Z"}\n'),
+            ("a terminal's minutes and seconds left, a moment later (30 and 29 min, 600 and 595 s)",
+             "(30 min left) 600 s left", "(29 min left) 595 s left"),
+            ("an audit sink's signing key, made at random when it's added",
+             "Its signing key (shown once; `audit-sink show s --key` shows it again):\r\n    AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\r\n",
+             "Its signing key (shown once; `audit-sink show s --key` shows it again):\r\n    AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\r\n"),
+            ("an audit record's expiry, its own time a moment later",
+             {"ts": "2026-12-01T22:00:00.100000Z", "until": "2026-12-01T17:30:00-05:00"},
+             {"ts": "2026-12-01T22:00:00.900000Z", "until": "2026-12-01T17:30:00-05:00"}),
+            ("a purchase key (a new one every run), given back as it was given",
+             ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "a" * 24, "--done"]],
+             ['{"purchase_id":"' + "9cb9bac9" + "c" * 24 + '"}', ["pay", "--purchase", "9cb9bac9" + "c" * 24, "--done"]])]
     for name, a, b in same:
         t(f"{name}, different on every run: the same", m(a) == m(b))
+    # times: complete JSON documents (pretty-printed too) parsed first; every absolute time compared from its run's start
+    # (rounded to 10 s), and in a record with no time of its own outside a run, from its earliest time
+    def ma(anchor, v):
+        return Norm().at(datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00")).timestamp(), v)
+    pretty = lambda until: json.dumps({"ts": "2026-12-01T22:00:00Z", "until": until, "ok": True}, indent=2) + "\n"
+    timed_diff = [
+        ("a pretty-printed record's expiry 10 minutes and one a day after its time",
+         lambda: m(pretty("2026-12-01T22:10:00Z")), lambda: m(pretty("2026-12-02T22:00:00Z"))),
+        ("a file's record (no time of its own): since and expires 10 minutes and a day apart",
+         lambda: m({"since": "2026-12-01T22:00:00Z", "expires": "2026-12-01T22:10:00Z"}),
+         lambda: m({"since": "2026-12-01T22:00:00Z", "expires": "2026-12-02T22:00:00Z"})),
+        ("a run's longest_until 10 minutes against a day on, its expires_in_s the same",
+         lambda: ma("2026-12-01T22:00:00Z", '{"longest_until":"2026-12-01T22:10:00Z","expires_in_s":600}\n'),
+         lambda: ma("2026-12-01T22:00:00Z", '{"longest_until":"2026-12-02T22:00:00Z","expires_in_s":600}\n')),
+        ("a run's text naming an end 10 minutes against a day after the run started",
+         lambda: ma("2026-12-01T22:00:00Z", "unlocked until 2026-12-01T22:10:00Z"),
+         lambda: ma("2026-12-01T22:00:00Z", "unlocked until 2026-12-02T22:00:00Z"))]
+    timed_diff += [
+        ("a run's longest_until 10 s against 60 s ahead, its expires_in_s the same (inside the event window)",
+         lambda: ma("2026-12-02T12:00:00Z", '{"longest_until":"2026-12-02T12:00:10Z","expires_in_s":10}\n'),
+         lambda: ma("2026-12-02T12:00:00Z", '{"longest_until":"2026-12-02T12:01:00Z","expires_in_s":10}\n')),
+        ("a run's expiry a day ago against 30 s ahead (expired against still valid)",
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-01T12:00:00Z"}\n'),
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T12:00:30Z"}\n'))]
+    timed_diff += [
+        ("a run's text naming an end a day before against 30 s after the run started",
+         lambda: ma("2026-12-02T12:00:00Z", "unlocked until 2026-12-01T12:00:00Z"),
+         lambda: ma("2026-12-02T12:00:00Z", "unlocked until 2026-12-02T12:00:30Z")),
+        ("a standalone expiry (no run, no record time) days apart",
+         lambda: m({"expires": "2026-12-01T12:00:00Z"}), lambda: m({"expires": "2026-12-05T12:00:00Z"})),
+        ("a run's expiry 4 s before against 4 s after its start (expired against still valid)",
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T11:59:56Z"}\n'),
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T12:00:04Z"}\n'))]
+    timed_diff += [
+        ("a file's JSON text: an expiry days apart (no run, no record time)",
+         lambda: m('{"expires":"2026-12-01T12:00:00Z"}\n'), lambda: m('{"expires":"2026-12-05T12:00:00Z"}\n')),
+        ("a record's deadline 10 minutes and a day after its time (a field that isn't a named expiry)",
+         lambda: m({"ts": "2026-12-01T22:00:00Z", "deadline": "2026-12-01T22:10:00Z"}),
+         lambda: m({"ts": "2026-12-01T22:00:00Z", "deadline": "2026-12-02T22:00:00Z"})),
+        ("a record's expiry 10 minutes against a day before its created time",
+         lambda: m({"created": "2026-12-01T22:10:00Z", "expires": "2026-12-01T22:00:00Z"}),
+         lambda: m({"created": "2026-12-02T22:00:00Z", "expires": "2026-12-01T22:00:00Z"})),
+        ("...and against one at its created time",
+         lambda: m({"created": "2026-12-01T22:10:00Z", "expires": "2026-12-01T22:00:00Z"}),
+         lambda: m({"created": "2026-12-01T22:00:00Z", "expires": "2026-12-01T22:00:00Z"})),
+        ("a run's zone-less expiry days apart",
+         lambda: ma("2026-12-01T22:00:00Z", {"expires": "2026-12-01T22:10:00"}), lambda: ma("2026-12-01T22:00:00Z", {"expires": "2026-12-05T22:10:00"})),
+        ("a text time with no run, days apart", lambda: m("unlocked until 2026-12-01T12:00:00Z"), lambda: m("unlocked until 2026-12-05T12:00:00Z")),
+        ("a signature's expires before its created, the expiry 60 s against 100,000,060 s on",
+         lambda: m('sig1=("@authority");expires=1796177146;created=1796177086;keyid="k"'),
+         lambda: m('sig1=("@authority");expires=1896177146;created=1796177086;keyid="k"')),
+        ("a lifetime 9 s past against none left", lambda: m({"expires_in_s": -9}), lambda: m({"expires_in_s": 0}))]
+    timed_diff += [
+        ("a run's zone-less time the same day, 12:10:00 against 23:59:59",
+         lambda: ma("2026-12-01T12:00:00Z", "until 2026-12-01T12:10:00"), lambda: ma("2026-12-01T12:00:00Z", "until 2026-12-01T23:59:59")),
+        ("a time with its zone outside a run, the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01T12:10:00Z"), lambda: m("until 2026-12-01T23:59:59Z")),
+        ("a zone-less time outside a run, the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01T12:10:00"), lambda: m("until 2026-12-01T23:59:59")),
+        ("a lower-case timestamp (t, z), the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01t12:10:00z"), lambda: m("until 2026-12-01t23:59:59z")),
+        ("a date and a time with a space between, the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01 12:10:00"), lambda: m("until 2026-12-01 23:59:59"))]
+    for name, a, b in timed_diff:
+        t(f"{name} compares DIFFERENT", a() != b())
+    timed_same = [
+        ("a signature's lifetime (60 s) from two runs, its parameters JSON-escaped with a bare word, a boolean and a key "
+         "with an underscore between created and expires",
+         lambda: m('{"Signature-Input":"sig1=(\\"@authority\\");created=1796177086;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796177146"}\n'),
+         lambda: m('{"Signature-Input":"sig1=(\\"@authority\\");created=1796180000;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796180060"}\n')),
+        ("the same signature lifetime in plain text with JSON-escaped quotes (not a JSON document)",
+         lambda: m('log: sig1=(\\"@authority\\");created=1796177086;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796177146 sent'),
+         lambda: m('log: sig1=(\\"@authority\\");created=1796180000;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796180060 sent')),
+        ("the same signature lifetime in plain text",
+         lambda: m('sig1=("@authority");created=1796177086;keyid="k";tag=web_bot;is_ok=true;expires=1796177146'),
+         lambda: m('sig1=("@authority");created=1796180000;keyid="k";tag=web_bot;is_ok=true;expires=1796180060')),
+        ("times (each its run's start), a clock, a pid, a purchase, a request, a port, a temporary folder",
+         lambda: ma("2026-12-02T03:02:38Z", "2026-12-01T22:02:38-05:00 21:02:40  purchase 5e288959 (pid 7056) request 1d0d3bc8 http://127.0.0.1:50298 /tmp/mcvp-s6r17eps/v"),
+         lambda: ma("2026-12-02T03:00:24Z", "2026-12-01T22:00:24-05:00 21:00:26  purchase 9cb9bac9 (pid 95733) request fab6fe85 http://127.0.0.1:65096 /tmp/mcvp-zvccwhq0/v")),
+        ("two runs an hour apart, each naming an end 10 minutes after it started",
+         lambda: ma("2026-12-01T22:00:00.300Z", '{"since":"2026-12-01T22:00:00Z","expires":"2026-12-01T22:10:00Z"}\n'),
+         lambda: ma("2026-12-01T23:00:00.700Z", '{"since":"2026-12-01T23:00:01Z","expires":"2026-12-01T23:10:01Z"}\n')),
+        ("a pretty-printed record and the same on one line",
+         lambda: m(pretty("2026-12-01T22:10:00Z")), lambda: m(json.dumps({"ts": "2026-12-01T22:00:00Z", "until": "2026-12-01T22:10:00Z", "ok": True}) + "\n"))]
+    timed_same += [
+        ("a signature made at another time, the same 60 s lifetime, expires first",
+         lambda: m('sig1=("@authority");expires=1796177146;created=1796177086;keyid="k"'),
+         lambda: m('sig1=("@authority");expires=1796177999;created=1796177939;keyid="k"'))]
+    for name, a, b in timed_same:
+        t(f"{name}: the same", a() == b())
     # mandates: verified, then compared decoded (two signings of one checkout are the same; anything else isn't)
     d, d2 = 0x51A7E1D5C0FFEE, 0xBADC0DE
     salt1, salt2 = bytes(range(32)), bytes(range(100, 132))

@@ -532,9 +532,9 @@ LINT_ALLOW = [
                 "spend-pending.jsonl (the spending record's, which every purchase's caps read); its comment"),
     ("vault/PaymentServer.swift", 'say("          WARNING: what Shop charged couldn\'t be recorded in the vault yet"',
      "settleCompletion's warning on the unlock terminal, word for word"),
-    ("vault/PaymentServer.swift", 'return "a Shop completion with \\(s.card_label ?? name) (reserved \\(formatMoney(m.amount, m.currency))) isn\'t settled yet (what Shop charged isn\'t recorded)',
-     DECISION + "pendingSpendProblem refuses a purchase with an entry whose completion isn't settled; its refusal, word "
-                "for word"),
+    ("vault/PaymentServer.swift", 'return "a Shop completion with \\(whose) (reserved \\(formatMoney(m.amount, m.currency))) isn\'t settled yet (what Shop charged isn\'t recorded)',
+     DECISION + "pendingSpendProblem refuses a purchase with an entry whose completion isn't settled (for a purchase through "
+                "the user's own account, also the defaults' and a removed entry's: accountMarkers); its refusal, word for word"),
     # what a rail's purchase is held to (mandateCardProblem, accountEntry, settleAccountCompletion): decisions of the
     # core's that rails call, word for word as they were when the rails' code lived in the core
     ("vault/PaymentServer.swift", 'return "\\(name) is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified, which this vault can\'t do yet. Use a card that asks"',
@@ -547,7 +547,10 @@ LINT_ALLOW = [
                 "defaults (every purchase asks, no caps)"),
     ("vault/PaymentServer.swift", 's.card_label = "your Shop account"', "as above: the defaults' label, word for word"),
     ("vault/PaymentServer.swift", 'return (("shop", s), nil)', "as above: the defaults' name, word for word"),
-    ("vault/PaymentServer.swift", 'warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn\'t known, so \\(s.card_label ?? name) buys nothing until you settle it (`metacomputer secrets spend-resolve \\(name)`, your own terminal, after checking the order in Shop)"',
+    ("vault/PaymentServer.swift", 'static let accountDefaultsOwner = "your Shop account (no shop entry)"',
+     DECISION + "the defaults' completions are listed and settled under their own id (accountMarkerOwner, "
+                "accountMarkerSelection: `spend-resolve --shop-defaults`); what they're called there, word for word"),
+    ("vault/PaymentServer.swift", 'warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn\'t known, so \\(s.card_label ?? name) buys nothing until you settle it (`\\(UnlockServer.accountResolveCommand(entryID: s.id ?? name, name: name))`, your own terminal, after checking the order in Shop)"',
      DECISION + "settleAccountCompletion: an outcome that isn't definite settles nothing and keeps the entry blocked; "
                 "its warning, word for word"),
     # vault/Payments.swift: the core's types and texts for the spending record and the cards

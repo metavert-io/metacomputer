@@ -286,6 +286,121 @@ runner's does.
   and name, what it starts as `$MCOMP_SELF` (the keeper's probes, its `secrets` calls) acts on demo too,
   and an acting subcommand prints the VM and vault first (`status` doesn't).
 
+## Where VMs live: `tests/test_vm_storage.py`
+
+`python3 tests/test_vm_storage.py` (231 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
+two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
+to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
+call with its arguments, and fails where a check asks it to.
+- With `VM_STORAGE=ext` and without, for a VM of `config/vms/` and the main VM: `checkpoint`, `checkpoints`,
+  `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
+  ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
+  before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
+  stood in for); the build's create (its tools and downloads stood in for), and its baseline's clone line.
+- Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
+  drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
+  features, a build marker), `start` saying so rather than "no VM", `status` saying why),
+  the runner's list that can't be had, one of the VM's copies kept in another location (with the `vm move` that fixes
+  it), a location in the checkout, holding a VM's folder or being the checkout (`vm create --storage` before it writes
+  anything, and a command that uses it); a path, `ephemeral`, `-x` or a space as `VM_STORAGE`, and `VM_STORAGE` for a
+  computer elsewhere, refused when the settings are read (`where`, which reads nothing else, refuses them).
+- `vm move`, for a VM of `config/vms/` and the main VM: each of the VM, its baseline, `-prev` and a checkpoint copied
+  under its own name from its location to `ext`, each copy's MAC address set back to the original's (none to set when
+  the copy kept it), a macOS VM's machine identifier too, `VM_STORAGE=ext` written with every other line kept, the
+  originals deleted only after every copy was checked, each named by its location; again: nothing to do; back to
+  `home`; a VM not built yet (only the setting).
+- `--dry-run`: every copy with where it's from, its sizes, what it writes and the free space; nothing copied, written
+  or deleted; without room for everything and its margin, exit 1, and the move refuses before copying.
+- Each failure before the setting (the second copy failing, half-made, the last one, the MAC address not set or not
+  taking, a copy whose size differs, the settings file that can't be written): refused, the originals and the
+  settings file as they were, the copies deleted (a half-made folder, from a copy that failed and so was never
+  pinned, kept and named with its path). The setting written but not read back as
+  it should be: the file put back byte for byte, its mode too, no copy left beside it. An original whose delete fails after the
+  setting: exit 1 naming it; run again, it's deleted.
+- Refused, nothing copied: the VM running (also when it runs in the location already and only its baseline would be
+  copied), an original an earlier move left behind running, where it's kept now not connected (nothing written), a
+  session holding its owners lock, its lock held (a build), an open handoff (exit 4), no terminal without `--confirm` (and `--yes` not counting), `--confirm` naming another VM, a
+  location the runner doesn't have, a path, its drive unplugged (and the dry run too), a name already in two
+  locations, a folder of that name in the location, an original whose folder is a link (its delete would refuse
+  afterwards), a computer elsewhere, a VM with no settings here.
+- `vm create --storage ext --no-build` writes `VM_STORAGE=ext`; an unknown location or one with `--on` elsewhere is
+  refused with nothing written; without it, no line. `list` shows a STORAGE column (`-` for the default location, a VM
+  the runner keeps there without settings too), `vm list --json` gives `storage`, `storage_setting` and
+  `storage_default`, a VM whose settings name another location than the runner's is a problem with the move that
+  fixes it, and with every VM in the default location there's no column (as before).
+- Anything of the VM running, in either location: `VM_STORAGE` naming the destination already while the VM runs in
+  the old location; the runner saying stopped while its run process is still there; an original left behind whose
+  copy in the destination runs; a copy with another machine identifier (they differ). Each refused, nothing copied.
+- Aliased locations (another of the runner's locations that is a link to the destination, the same folder spelled the
+  same, a folder inside it, a folder holding it): `vm move`, `vm create --storage` and a command using
+  `VM_STORAGE` refuse, naming the other location; one copy the runner lists under two names is never deleted as an
+  original left behind, nor by `--undo` as an earlier move's copy; a VM kept under the second name of the
+  destination's folder is refused and never deleted; `vms.py apart` on a link, a folder inside one and two folders
+  apart.
+- Folder volumes: a storage location's own folder, a folder inside one and a folder holding one refused, naming it; a
+  folder elsewhere made; and every folder refused when the runner's `config get` fails.
+- Interrupts, from the stand-in runner to the command's own process group: TERM during the first copy, INT during a
+  later one, HUP while a MAC address is set back (exit 143, 130, 129; the copies deleted, the originals and settings
+  as they were); TERM while the originals are deleted (the setting and copies kept, saying how to finish; run again,
+  finished). A move killed outright (copies in `ext` that check out, the setting not written): refused with both
+  offers, `--finish` (the copies checked again, the rest copied, the originals deleted) and `--undo` (the copies
+  deleted); a copy with another MAC address refused; a copy whose folder lost its disk refused by `--finish`'s second
+  check; `--finish` with an original whose folder can't be told once the setting is written: kept, with its own
+  reason; `--undo` with the destination repointed, just before its delete, to a third folder holding another VM of
+  that name (that VM is never deleted); the destination repointed (to an empty folder) while a move is confirmed
+  (refused: it changed); an earlier copy replaced in place before `--undo`'s delete (the folder now there is never
+  deleted: only the identity the plan pinned is); the destination's folder, or an earlier copy, replaced in place
+  while a move is confirmed (refused: it changed); `--undo` with nothing to undo refused.
+- Undo's real answers and the rest: a VM kept for a controlling Mac refused; a partial copy that can't be deleted, a
+  copy whose delete fails and one whose delete says done but leaves it listed, each named with its path and never
+  reported deleted; the destination drive gone mid-move, and the runner's list gone mid-move, every copy made named as
+  maybe left there; the destination location repointed to the original's folder between a copy and the undo (the
+  folder the delete would take is resolved again: the original is never deleted), and half a copy after which the
+  location names another folder (kept and named); a copy replaced in place before the undo (only the identity pinned
+  right after its clone is deleted, so the folder now there stays); the destination's folder replaced in place
+  (another drive at that path) as a copy begins, between two copies and after the last one (the move stops before
+  the next copy or the setting, nothing written, no original deleted, the copy on the drive that went away named);
+  a copy replaced in place before step 3 (its original kept, the others deleted); the destination repointed mid-move to a third folder holding
+  another VM of that name, and the originals' location so repointed once the setting is written (nothing deleted
+  there: each delete takes only the very folder meant); no `VM_STORAGE` with the runner's default location on a drive that isn't connected refused (not
+  "nothing to move"); `checkpoints` with the drive not connected, or the runner's list not to be had, refused (not "no
+  checkpoints"); `list` and `vm list --json` saying "drive not connected" (its `state` and `storage_problem`).
+- A macOS copy made `--from` an approved source (`gs_macos_clone_from`, in a harness): cloned from the source's
+  `VM_STORAGE`; refused when that location's drive isn't there, and when the baseline is only elsewhere under the same
+  name; as before with neither location; only the copy's: from where the runner has it, to the copy's.
+- `install.sh` (its `vm_storage_dir` and `vm_lookup`): with `VM_STORAGE=ext`, the disk-space check measures ext's
+  folder and the VM is looked up there; without it, the default location and every location, as before; with ext's
+  drive not connected, where can't be told and the VM's state is unknown (never "none", which would build it again);
+  with no runner yet, Lume's config.yaml without `defaultLocationName` still gives `VM_STORAGE`'s folder.
+- `vm move`'s one guard (`vm_move_guard`), one case for each thing it writes, sets or deletes, each with the
+  stand-in runner changing what it's about to act on just before (another drive put in place at the destination's
+  path, or a copy replaced in place by an unrelated VM's folder): the clone (not made), the pin (a copy made on the
+  new drive isn't pinned, so it's named, never deleted), a clone that fails on an unrelated folder (nothing pinned,
+  that folder kept), the runner's `set` of a MAC address (nothing set on the replacement), the setting (not
+  written), step 3's delete of an original (kept while its copy isn't the one pinned) and the undo's delete of a
+  folder the runner doesn't list (an unrelated one where the copy was made, kept); also the clone's source replaced in
+  place just before it's copied (not copied), and a copy made while the location was repointed (not pinned, and named
+  where the runner keeps it as well, and so with the drive it was meant for gone too). Each guard was undone in turn
+  on a copy of the checkout, and its case failed. The cases that interrupt a move start it with INT, TERM and HUP at
+  their defaults, so they hold when the suite runs as a background job (INT ignored).
+- The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
+  it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
+  bash in the same temporary checkout) over a matrix of 659 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  (there or not), `/nonexistent/none`, a link to `config/vms/work.env`, in it (`work.env`, `metacomputer.env`,
+  `-bad.env`, `.env`, a missing one), in a folder under it (`archive/work.env`), with a `..` after a missing folder
+  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`;
+  `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
+  `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
+  `config/default-vm` there or not; and every choice again with `config/vms/` there but impossible to enter (every
+  one of those 84 refused on both sides, in the same words, whichever file would have been chosen: never the
+  defaults, nor every file taken for one in a folder under it). Both give the same file, the defaults,
+  or a refusal in every case (an
+  `MCOMP_CONFIG` that isn't there counts as a refusal: scripts/lib.sh then loads the defaults but acts on no VM).
+  Also: scripts/lib.sh's `mc_realpath` and lib/labconfig.py's mirror of it give the same answer for links, `..`
+  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; and `computers()` (what the handoff gates read) refuses a file in a folder
+  under `config/vms/`, and a link to a `config/vms/` file as `MCOMP_CONFIG` beside `MCOMP_VM`, as scripts/lib.sh does.
+
 ## Vercel Sandbox: `tests/test_vercel.py`
 
 `python3 tests/test_vercel.py` needs no VM, no network and no Vercel account: a stand-in answers for Vercel's REST API in
@@ -715,7 +830,7 @@ or Keychain is read or touched.
   live view, and no input reset tried in the guest; for `macos approve` from an agent its own steps (run it in Terminal
   on the Mac's screen; it ends the handoff itself), never `handoff done`, and `--for approval` where the guest has none
   is refused; the default guest keeps its words and its reset. What the guest needs is worked out before anything is
-  recorded.
+  recorded. `input-reset --json` on a macOS computer (none needed) still prints one JSON object.
 - A handoff's commands name the computer (lib/handoff.py `cli_words`) when a command that names none wouldn't reach it:
   a macOS VM's and a non-default Ubuntu VM's (`view --open`, `handoff done` and `cancel`, the input-reset note, the
   needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with
@@ -832,7 +947,7 @@ copy's VMs (off) and are stopped at the end.
 
 ## `--help` and `-h` everywhere: `tests/test_help.py`
 
-`python3 tests/test_help.py` (about 12,000 checks, a few minutes) needs no VM. Each worker has its own copy of the checkout
+`python3 tests/test_help.py` (about 17,000 checks, a few minutes) needs no VM. Each worker has its own copy of the checkout
 (tests/test_multi_vm.py's Box) with a throwaway HOME and four computers' settings: the main VM, another VM on this
 Mac, your own server and a Fly Sprite. Stand-ins on PATH record every call of the programs that reach a VM, the VM
 runner, SSH, a provider, the vault, the network or this Mac's settings (ssh, the runner, sprite, oci, curl, git,
@@ -894,7 +1009,7 @@ scanned there too.
 
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
-`python3 tests/test_acting.py` (about 465 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
+`python3 tests/test_acting.py` (688 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
 tests/entrypoints.py finds, each of its subcommands (its callers' lines and one for each subcommand or form its parser
 declares) and every command of bin/metacomputer's dispatch by what it does to a computer: it changes one itself (and
 must wait; the folder watcher and the recorder's stream among them), it changes what several computers use (a volume,
@@ -1546,13 +1661,15 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (22 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (24 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
 replayed copy of its final checkpoint (or an earlier one).
 It also runs the relay against a fake driver and checks that
-messages pass through unchanged.
+messages pass through unchanged, and that the hub's own records (the replay
+guard's `uncertain_outcome` and `replay_refused`) are logged with their known
+fields only: no text, no arguments, nothing of another kind.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the
@@ -1586,7 +1703,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (98 checks). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (128 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1614,6 +1731,19 @@ the rest. It checks:
 - control characters reach a terminal only escaped (checked on a
   pseudo-terminal), `--raw` passes them, a pipe gets exact bytes, and the
   VM's diagnostics are escaped in messages;
+- the `--read-only` confinement's Mac side: the confined answer's schema (`confined` with its `end`, 13 malformed
+  reports and 7 malformed refusals rejected), the Mac's words for every step the program can name, the VM half's strict
+  reading of its status lines (26 cases: `ok`, `fail` and the first `end` line), a confined run's grace longer than the
+  confinement's whole end and inside the Mac's wait, and the program sent being the computer's guest's own part, byte
+  for byte (none for a guest without one); end to end, the real program on the Mac fails closed (125, `kind` `confine`,
+  nothing ran), a confined run's request carries the program after the header (its size and SHA-256 checked), runs that
+  aren't `--read-only` send none, a run without a network gets a note, an end that left processes, kept its scratch
+  folder or wasn't reported gets one in the Mac's words (the script's exit code kept), a Landlock older than ABI 3 is
+  refused in the Mac's words, `confine_failed` maps to a refusal and is logged, malformed answers exit 255, and a part
+  that can't be read refuses; the VM half with stand-in programs (`ok`, `none`, `fail`, silent, garbage, an end that
+  left processes, a kept scratch folder, no end line, a slow end): the program run as `python3 -I` with the script
+  beside it, nothing left behind, every failure a refusal, a timeout still confined and the program alone signalled (by
+  its pid, not its group), an end slower than `KILL_AFTER` still reported, and six bad requests refused;
 - another session's claim refuses a run, `--read-only` and `--override` still
   run, and a run claims the computer; the check and claim wait for the owners
   lock; concurrent claim writes don't collide; a claim that can't be written
@@ -1774,8 +1904,22 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   the event carries the kind only; a read it can't look at in full (content that isn't a list, a tree or title that
   isn't text and other shapes; text past `MAX_SCAN` characters or content past `MAX_BLOCKS` parts, the challenge just
   past the limit; no text at all) is told apart from one with nothing in it, a read right at the limits is checked, a
-  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays. The hub's note and refusal are in `test_hub.py`
-  ("human checks on screen").
+  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays;
+  the texts the marks matched (each once, in the order found; at most `MAX_MATCHES`, each cut to `MATCH_MAX`
+  characters; none given past the cap or for a read it didn't look at in full); which rows of a whole tree are the
+  check's widget, on `tests/fixtures/bot_check/form-with-check.md` (a real reCAPTCHA widget's rows on an invented
+  form): the rows the marks match, the rows inside them and those they sit in up to the page's document, the whole of
+  the check's own frame inside the page, never the form's other fields, the box beside the check or the submit button;
+  a press-and-hold check the page draws (its button and box beside the matched headings: their container, not the
+  page); a matched row that is itself the check's frame (a numbered frame named for reCAPTCHA, hCaptcha or Cloudflare,
+  or an unnumbered one whose document is matched too) as the widget with its rows and the rows it sits in, never the
+  form around it (its entry and submit button stay usable); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`)
+  read row by row; a role with a digit and a row with
+  a value and no name read as rows; a line it can't read making only its own rows and those under it unknown
+  ("unclear"), as are a row number on two lines, a number no line has and one past the highest; none told apart for
+  more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES`
+  matched rows; and the words for a check the person handled (the note, each refusal, a host without a shell). The
+  hub's note and refusal are in `test_hub.py` ("human checks on screen", "a human check the person handled").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
   and narrowing a list without a terminal, widening it and lifting it early refused without one and accepted at a
@@ -1796,8 +1940,37 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   paths, what a VM's guest is built from, a provider's VM's first-boot data, refused for a guest without any); and no
   shared code (bin/, scripts/, lib/ but lib/guestkit, install.sh, get.sh, sinks/, bench/ but its tasks, results and
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
-  allowance still needed and saying why. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
-  lists them), on the moved files.
+  allowance still needed and saying why. The live view's restart program (parts.live_view_reset): declared by the
+  default guest and not by macOS, a hostile path refused, bash's lookup of it; session-init starts x11vnc with
+  `-allinput`, and the program starts it with exactly session-init's flags on either listen address; its backlog read
+  from `ss` (the live view's port only, with or without the State column; none, junk, `ss` failing) and its command line
+  refused before anything is read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
+  them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 45 checks): its seccomp program
+  decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 3 to 7 (227 cases: another
+  architecture and x32 killed, every refused call EPERM, sockets by family, type (its flags masked) and protocol (no
+  MPTCP, SCTP, UDP-Lite, raw or seqpacket), `listen`, signals only 0 or to its own group, a thread's by ABI (0 or SIGURG
+  below 6, any from 6), never a stop or continue (SIGCONT to SIGTTOU) by `kill`, `tkill`, `tgkill`, the queued calls,
+  `pidfd_send_signal`, `clone`'s end signal, `PR_SET_PDEATHSIG` or `F_SETSIG`, `clone3` and `timer_create` ENOSYS,
+  `setpgid` only to a new group, the `fcntl` and `ioctl` commands it refuses, `MSG_FASTOPEN`, the plain calls allowed;
+  loads inside `seccomp_data`, forward jumps only, a return last), no program or Landlock plan below ABI 3, its system
+  call tables per architecture, its Landlock structures and rights at each ABI, every step before exec in order and each
+  of 23 failures ending at its own step without running the command, and the program's parent in real processes on the
+  Mac with a stand-in kernel (the exit code relayed, the run's processes in a session its parent leads, each group the
+  run's own, what the script left in its group ended, a stop signal ending the run at once; by session: a chain that
+  forks as fast as it can (`f(){ f & wait; }; f`, each in its own group) stopped while it grows, and a 300-generation
+  `setpgid` chain left by a script that ended, every process ended and `end clean`, each stopped before any is killed;
+  with a stand-in session, a stopped process continued by another (the re-check's SIGCONT loop) found running and
+  stopped again, and a fork that lands between two looks stopped before it's killed (two full looks in a row decide),
+  and one still running when the killing starts stopped before it's killed; 50 orphans reaped while the script runs,
+  none a zombie; a process it can't end reported as `end left N` with the scratch folder kept; a folder of 5000 files
+  removed until its deadline, inside the folder too, and a run whose removal ran out of time reported as `end kept`; the
+  scratch folder removed without following a link, a folder it can't read swapped for a link never changed through it;
+  each refusal exit 97 with its status line), a link where a folder was listed refused when it opens one, its real
+  descriptor closer keeping only the status descriptor, a process of the session read from a stand-in `/proc` (every
+  thread's state; one still running with a stop or kill pending counted as running); the program itself on the Mac fails
+  closed. Its live check on a running computer is `metacomputer sh --read-only --timeout 120 --file
+  tests/live/read_only_confine_check.sh` (77 checks): one line per check, `ALL PASSED` or the number that failed; it
+  leaves two processes for the run's end to stop, which `pgrep -af mcomp-outlive` must not find afterwards.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile
@@ -1848,7 +2021,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing.
-- `python3 tests/test_handoff.py` (347 checks, about two minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (433 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -1879,7 +2052,41 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   saying so, a failed reset still opening it with what to run, waiting for acting calls in flight and, when one is
   still running or that can't be known, removing nothing and saying the reset is pending, and `view --open`'s rules
   (the lock held exclusively; never with an agent call in flight or `MCP_HUB=off`; no other active controller or open
-  handoff unless at the user's own terminal; before Screen Sharing opens), `secrets approve` of a waiting one-time code request stopped too
+  handoff unless at the user's own terminal; before Screen Sharing opens), the live view's server
+  (lib/live_view_reset.py, a stand-in guest that reads the program it's sent): its one line parsed strictly (a backlog
+  or unknown, how the server ran, what was done; garbage, another word, a second line, too long a number and escapes
+  refused), the program sent to `python3 -I -` with the limit and `--upgrade` or `--check`, its answer read with
+  limits (SSH failing, not its line, too long, too slow: after a restart was asked for, "may have restarted"), the
+  deadline from SSH's connect time for the place, the person's line for each outcome (fallen behind: how many KB were
+  waiting and to reconnect; failed with none running; couldn't restart for the setting alone), opening a handoff
+  running it once after the input reset and the announcement, with the handoff open and the dispatch lock held shared
+  (not exclusively), one line saying it checks and its own line before the instructions, and the time limit counted
+  from when it ended (nothing said when there's nothing to do; a note for SSH failing or an answer with escapes, the
+  handoff open anyway; not tried with `--transport 0`, where a guest with only the live view's part gets its note; no
+  "checking" line without a transport; nothing sent once that handoff has ended or another is open; its wait for the
+  guest HANDOFF_S at most), its first record covering the checks (CHECKS_S more, capped at 2 h, valid at the longest
+  limit), so a 30 s limit with a slower check stays open through it (an acting call refused, a `status` not ending it)
+  and then gives the whole 30 s, start_clock never past 2 h from the first record nor for one that has run out, and a
+  stop (mid-check, during the input reset, or just after the record is written) showing the handoff before exit 5
+  (announced then too when it hadn't been: needs_you and handoff_opened recorded; the input reset's line as it would
+  have been where that's known: none for a guest without one, the SSH problem without SSH; a stop while the
+  announcement waits for a sink that never answers recording each event once, not again when it's shown, nor waiting
+  then for the announcement of an `events.json` changed by hand; a second stop as a held-back one is let go standing
+  for both, nothing stale raised later), `view --open` running it before Screen Sharing opens (each outcome said
+  before it opens, none of the VM's text in the output; from an agent under the dispatch lock held to the answer, only
+  a read while another controller is active, nothing during a handoff or when one opens while it looks; at the user's
+  own terminal always; for a guest without an input reset too, and only that part), `input-reset` (an agent's only
+  reads it and says on stderr what the person can run, the count alone on stdout; the user's own restarts with
+  `--upgrade`, during their handoff too; `--check` only reads; `--json` one object, at exit 4 too; `--json --check` a
+  usage error; exit 1 when it couldn't be checked; nothing at all past exit 3 or 4 (a guest with devices whose
+  dispatch lock isn't let go or whose agent call runs: the live view's part never asked for, `--json` one object
+  saying not now and why); the live view's part looking at the handoff again under the dispatch lock held shared (a
+  lock not let go: not now, nothing sent; during a handoff an agent's refused, a `--check` reading, the user's own
+  restarting); for a guest whose manifest has only the live view's part: that part alone, a note instead of a count,
+  the handoff rule the same and under the dispatch lock (a handoff being opened seen; exit 3 when the lock isn't let
+  go), and bin/metacomputer stopping up front only for a guest with neither part), and an interrupted wait ending its
+  SSH command's process group (the live view's and the input reset's),
+  `secrets approve` of a waiting one-time code request stopped too
   (`--json` before or after the id, `--scope`, a list that can't be read, an id it doesn't show) while an approval
   the list shows as another kind goes on, `give`, `fill --request` and a code `approve` passing this VM to the vault
   (and `approve` naming another VM refused), a fill naming another VM refused, a handoff that can't open
@@ -1932,10 +2139,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `put` at the user's own terminal go ahead and say why; `HANDOFF_HELD=1` in the environment and an `MCOMP_HUB_PID`
   that isn't this VM's hub skip nothing; with a stand-in hub holding the hub's record and the dispatch lock
   exclusively, its own child gets through at once when no handoff is open (and is refused when one is), while a
-  grandchild with the same `MCOMP_HUB_PID` waits for the lock and is refused; `sh --read-only` from an agent session
-  (no terminal, or a terminal of its own) is refused (125, nothing run), also when the handoff opens after its first
-  look (the dispatch gate), the user's own at a pseudo-terminal runs (also with the script on stdin and their terminal
-  on stderr, while an agent session's that way is refused), and with no handoff open it runs as before.
+  grandchild with the same `MCOMP_HUB_PID` waits for the lock and is refused; on a guest that confines `--read-only`
+  (a stand-in VM that answers as a confined run), an agent session's `sh --read-only` goes ahead during a handoff,
+  sent with its confinement, without waiting for the dispatch lock a handoff holds, and is refused (125, with the
+  handoff's words) when its confinement fails in the guest; on a guest that doesn't, `sh --read-only` from an agent
+  session (no terminal, or a terminal of its own) is refused (125, nothing run), also when the handoff opens after
+  its first look (the dispatch gate), the user's own at a pseudo-terminal runs (also with the script on stdin and
+  their terminal on stderr, while an agent session's that way is refused), and with no handoff open it runs as
+  before.
   `guest_command_checks` (a stand-in VM runner and ssh that notes every run): `record start` with a frame rate that
   carries a command, 0, 999 or a name with a quote refused before anything reaches the VM (with `RECORD_TO=guest`
   too); a forged `_record-pipe` (no such command now) refused with nothing sent, while `record start` streams with
@@ -2139,7 +2350,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
-- `python3 tests/test_bench_workdir.py` (12 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (70 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
@@ -2152,7 +2363,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   a .env in Hermes's installation or the managed /etc/hermes (.env, config.yaml) is there or `hermes --version` names
   no install directory (the file named), and their events read as
   Claude's (names, Bash for their shells, errors, tokens with no cost). The session's `metacomputer` and `mcomp`
-  launchers run this checkout's command with your HOME, and the skill names them.
+  launchers run this checkout's command with your HOME, and the skill names them. `--key-guard`: `off` by default,
+  passed to the session's bridge as `MCOMP_KEY_GUARD` (`off` for a switches record without it), and shown in the
+  report's header (a run from before the switch as `off (not recorded)`) and its public summary.
 - `python3 tests/test_bench_checks.py` (96 checks, a few seconds): the benchmark's check
   readers on made-up ODF and OOXML files (what shows in bold, sheets by name, a chart
   frame's size from LibreOffice's inches, a chart object that doesn't parse, `.xlsx`
@@ -2251,7 +2464,17 @@ registry and data folder and checks: `VOLUMES` / `REFDISKS` parsing (default and
 mount points; system folders, dot-folders and the home folder refused) and that the VM's
 helper agrees on every mount point; the folders that may never go into the VM (personal
 folders and their parents, Library and iCloud Drive, dot-folders, `SSH_DIR`, the checkout,
-system folders, the gateway's socket folders), with links resolved; locks (a live holder
+system folders, the gateway's socket folders, the runner's storage locations: a stand-in runner
+lists one), with links resolved; the runner's storage folders read strictly (one that is relative, has `..` or
+can't be read refuses every folder, as does the runner listing a relative one; one not made yet, under a linked
+parent, refuses its real parent) and, run on its own, the settings' `LUME`, read strictly (each form bash expands:
+an absolute path, `~/`, `$HOME`, `${HOME}`, `$LAB_ROOT`, `${LAB_ROOT}`; `${VAR:-x}`, `$(...)`, a backquote, `$1`,
+another variable, a quoted `~` or `$HOME` and a `..` step refused, and an `MCOMP_LUME` that isn't a plain absolute
+path; a `LUME` in the environment never used for an empty one in the settings; the settings file chosen as
+scripts/lib.sh chooses it, in a checkout of its own: `MCOMP_CONFIG` naming a file that isn't there, `MCOMP_VM`
+naming a computer with no settings here, or the two disagreeing, refused; `MCOMP_CONFIG` alone with
+`config/local.env` unreadable, its own `LUME` (config/local.env not read); `config/local.env` and `config/vms/NAME.env`
+both claiming the VM, by its name, by the default name, or through `MCOMP_CONFIG`, refused); locks (a live holder
 refuses and is named, a dead or reused pid doesn't count, the same VM may take its own
 again, a lock file from another computer refuses, release); holder records read strictly (a
 running VM's record unreadable, not JSON, not a record or with a `vm` that isn't text: a
@@ -2385,7 +2608,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (360 checks, about 3 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (548 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2425,6 +2648,50 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   SIGKILL (a start that ignores SIGTERM is gone). A bot check, for each host: the read's note points a shell client to a
   handoff and a no-shell one to the live view, and the acting call is refused alike (code `bot_check`, nothing sent, the
   same fields; only the words differ);
+- a human check the person handled, on a form whose reCAPTCHA is built into the page (the fixture above): before the
+  hand-back the window is marked and even a field beside the check is refused; once a `handoff --why captcha` ends with
+  Hand back (the panel), `handoff done` at the person's terminal or Enter there, a read that still shows the check gets
+  the note, not a mark, and the form's own fields act by element token (click, type_text, set_value, a batch), while
+  the widget's rows (the box the marks matched, the row inside it, the rows it sits in up to the page's document),
+  set_value and keys on them, pixel input (click, double_click, type_text at x,y, drag, a click on the desktop) and
+  what the hub can't place (a token from a query read, an element by role and name, a step named by app) are refused
+  with their reason, and scrolling and keys to the focused element aren't; a new title, site (at a read, or at an
+  acting call), wording or kind, 30 minutes, a change of `BOT_CHECK`, the window going, a new driver runtime and a
+  whole read without the check each end it; a cancel (the person's or the agent's), the time limit, a "done" from a
+  process or an agent's session, a login handoff and a claim in a call's arguments or the page's text clear nothing;
+  with `BOT_CHECK=note` and `off` a hand-back changes nothing;
+- a human check the person handled, by route: through the real input reset and the hub's reconnect after it (the
+  call that reconnects refused as stale, the clearance kept, a token refused as unclear until a whole read, then the
+  note, the fields acting and the widget refused; a mark kept through the same reconnect); a narrow read first (marked,
+  its note saying to read it whole; a hand-back then clears nothing and the next note says why and to hand it over
+  again; a second hand-back after a whole read clears it) and one between the whole read and the hand-back (cleared);
+  a 35-minute handoff; a token of a cleared or marked window with another `window_id`, directly and in a `run_steps`
+  step; `run_script` and page tools while a window is marked (refused there, by the window `get_browser_state` bound
+  their target to) and on a cleared one (input by ref, at a point or on a target the hub can't place refused; a page
+  scroll, navigating, a dialog and keys with no ref allowed); `parallel_mouse_drag` and a desktop click with no point
+  on a cleared window, and the drags of a marked one; and the note kinds (the cleared note's own, a failed read's
+  "bot check failed");
+- a human check, the re-check's cases: a hand-back that couldn't clear the window stays on record through a narrow
+  (query or since) read, whose note says to read the window whole first, and only a whole read settles it (then a
+  hand-back clears it); while a window is marked, pixel input on the desktop (a click with or without a point, a drag,
+  typing at x,y, a batch step) is refused; a snapshot `get_browser_state` call never teaches where a target is (the
+  marked window's evicted target stays unplaceable; another window's target isn't made unplaceable by a stale
+  window_id); a mark that ends after 30 minutes or with its window takes what its check showed and a missed hand-back
+  with it, and a read 31 minutes on, with no call between, ends it first (its narrow read's note says to read it whole,
+  a hand-back then clears nothing, and a read it can't check doesn't say the mark stays); and a token whose read the
+  hub no longer holds, or whose read named no window, is refused whatever window_id the call names, directly and in a
+  step;
+- a human check's mark, its 30 minutes and the handoff: while a captcha handoff that opened within 30 minutes of the
+  mark is open, a read 31 minutes after the mark (of another window) doesn't end it, and the hand-back then clears the
+  window; after a 35-minute handoff that followed a narrow read, the mark the hand-back couldn't clear counts from the
+  hand-back (the next read keeps it and says why; an acting call first is refused); a cancelled captcha handoff, an
+  open one for a sign-in and one that opened more than 30 minutes after the mark hold nothing; a handoff record that
+  can't be read holds every mark until it's gone; and on a Cloudflare page the person got past, the mark the hand-back
+  kept (no whole read) still lifts on a narrow read without the check, and acting calls go through; two captcha
+  handoffs, where a mark the first hand-back kept is measured from there at the second (which keeps it again: an
+  acting call after it is refused); and the ordinary flow, no call during the handoff: the hand-back counts as a
+  handoff since the mark, so a narrow read without the check lifts it, while a mark made after that handoff isn't
+  lifted so;
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2561,6 +2828,13 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   (Without the hub's pacing call these checks fail.)
 - bounded mode: `launch_app` by path; when the session ends its clients stay
   ended and a later client gets a new driver connection;
+- uncertain outcomes (`REPLAY_GUARD`): a marker an earlier hub left in its state
+  folder refuses a covered call on its window from the start
+  (`uncertain_outcome_replay`, nothing sent) and is removed; after a read the call
+  goes, a driver `effect: unverifiable` puts the hub's note first, the same call
+  again is refused, and a read with a query lets it go again; with the action
+  log on, the marker's record, made before any driver connection, reaches the
+  log once one is ready;
 - the action log through the hub (the real relay in front of the stand-in): one
   file, each call naming its client, refusals logged with the client and without
   the value, none of the hub's notes reaching the driver, a final signature that
@@ -2646,7 +2920,23 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   clicks (a shift-click, a Bold button), typing (newlines too), Return and Ctrl+A
   between pixel steps, pixels before such a step and role/name targets after it
   pass; with more windows open than a layout keeps, pixels are refused
-  (`too_many_windows`) and role/name targets pass.
+  (`too_many_windows`) and role/name targets pass;
+- the key guard (`KEY_GUARD`): the setting (on, note, off; note by default and for an unknown value; in the hub's
+  status); a tree read asks for one window list right before it goes; with `on`, keys and typing with no element or
+  point to a window whose title changed since the session's read are refused (`window_changed_since_read`, effect,
+  hint, the read as `next_call` in that session, no title in its words, no key reaching the driver), with `type_text`,
+  `press_key` and `hotkey` alike, and allowed again after a fresh read; a change only in the document's modified marker
+  passes, and so does a change after this session's own Return in that window, but not after a click, another
+  session's keys or only its own plain typing since; the window closed or minimized since the read, or a window of the same app in front of it,
+  refused, and passed after a read that shows the dialog; another app's window coming or going passes; typing aimed at
+  an element and a window the session never read aren't checked; keys with x,y are the coordinate guard's (one
+  `list_windows`); in a batch a key step whose window changed is refused before any step runs, and one after a click
+  isn't; a `run_steps` observation and `verify_state` are reads of their window; desktop keys against
+  `get_desktop_state`'s top window, both ways; `note` sends the keys with the note on the answer; `off` asks for no
+  window list at all;
+- the replay guard and the key guard (`on`) on one call, each with its own reason to refuse it (the same uncertain
+  typing again, to a window whose title changed since its read): the replay guard's refusal is the one given, the
+  key guard refuses other keys there, and after the read both let the call go.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py G` (19 checks) runs
 against a running test VM. It opens Mousepad, the calculator and a throwaway
@@ -2677,21 +2967,71 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (145 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (389 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
   the hub; every module in the folder plugged in; and the order as it shows: a point stops at its first refusal, the
-  coordinate guard refuses before the bot check and the bot check before the Chrome guard, a call's notes go bounded
+  replay guard refuses before the coordinate guard, the coordinate guard before the key guard, the key guard before
+  the bot check and the bot check before the Chrome guard (each found by the order checks), one call both the replay
+  guard and the key guard (`on`) would refuse gets the replay guard's refusal, a call's notes go bounded
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
-  capped), one controller and the owner's sitting (a sitting check that fails refuses; a claim that can't be written
-  refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check, the
+  capped; the window list as one record, its call and time taken before the request; app_verdict resolving a name
+  against the record it checked while another client's list replaces it), one controller and the
+  owner's sitting (a sitting check that fails refuses; a claim that can't be written
+  refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
+  a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click
+  with no point counted as pixel input; each of `parallel_mouse_drag`'s drags placed by its window, one with none
+  unplaced; while a window is marked, pixel input on the desktop refused, keys and pointer moves not; a mark's life
+  (mark_ended: 30 minutes, held by an open captcha handoff that opened within 30 minutes of it, and by a handoff
+  record that can't be read or asked; open_captcha: an open captcha handoff's opening, HOLD_ALL for a record that can't
+  be read or asked, never one for another reason or one that ended); expire_marks while another thread drops a mark
+  during its read of the handoff record (the drop waits for bot_lock, nothing raises); the failure step's note never
+  says a mark past its life stays, and says a mark an open captcha handoff holds does; the gate decides on one
+  snapshot (a window moving from cleared to marked between its decisions is refused, with or without another window
+  marked); bot_snapshot's prune after the window list ends only a mark or clearance that was there before the list
+  was asked for, unchanged and older than it, never one made while the list was in flight or after a cached list,
+  and by the one window-list record it got, whatever another call puts in the cache meanwhile),
+  a page tool's
+  target learned only from an exact bind (a snapshot, a call naming a target or tab, a bind that isn't exact or an
+  answer naming another window teach nothing; a target bound to two windows can't be placed), the
   Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's
   renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
   capture requests' names;
+- the key guard's module: titles kept as digests (no text; none for no title; a huge title cut before it's read), the
+  markers `unmarked` drops (`*`, `●`, "(modified)", "[modified]", " - modified", a leading count; in any case, matched
+  on the title itself so a title whose lowered copy is longer isn't cut wrong; a count of ASCII digits only) and what
+  still counts (a page's new title, a renamed document, a number that isn't a leading count); which key calls are
+  focus-based (x,y and element-addressed ones aren't; desktop scope, and desktop scope with a pid or window is that
+  window's); which batch steps can open a window or change a title (`may_change`: a button's or link's click, a menu
+  item's by the generic role names and the toolkit's in any spelling, Return, a typed newline, Space, Escape, F5,
+  Ctrl+R/T/Tab, Ctrl+S as `press_key`'s modifiers too, Alt+Left, a double click, a drag, another tool) and which can't
+  (a plain click by token, at x,y or on a field, typing, Tab, Shift+Tab, Ctrl+A/L/V, arrows, scroll, `set_value`);
+  the coordinate guard's `geometry_step` counting `press_key`'s modifiers list with its key; each rule both ways (gone,
+  minimized, off screen, a title change and a marker-only one, the own-keys exception, a same-app window in front and
+  one already there, another app's; rule (c) with no own-keys exception); the refusal's shape and words (no title; its
+  `next_call` with the window's own pid from the live list, the read's list or `window_pid`, never the call's, and none
+  when no pid is known); the read's record (the coordinate guard's list reused for a screenshot, its own asked
+  otherwise, none for a display-only picture; `verify_state`'s and a batch observation's list and count taken as they
+  return, after calls pipelined behind the batch; none for an answer that is an error, whatever the read); `on`,
+  `note` and `off`; another session's read; desktop scope with a window checked as that window, and a batch's
+  inherited window with a desktop-scope step too; the own-keys count over sessions, other windows, clicks and a memory
+  too short, a call counted only as it's sent (not when refused after the guards, taken back when its send failed),
+  plain typing never excusing a title change while a Return or a batch's save does; a batch's key steps up to its
+  first changing step (a plain click still checked, a button's click and Return ending the check, Tab not; `note` in a
+  batch); which window a call sends only keys to, and whether one of its keys can change a title; desktop keys against
+  `get_desktop_state`'s top window, both ways; the desktop record after the session's own desktop press with no
+  window named (a click, typing or keys at x,y, a drag, a button press, a batch's desktop click), launch or window
+  switch, and the re-check's typing at a desktop point then Return (and not after another session's, a failed click,
+  keys to a window, or a click with desktop coordinates aimed at a window, as a call or in a batch), with a
+  change after it still caught; no stacking order (`z_index` null): rule (d) unchecked, noted with `note`; a list cut
+  at its cap, live, recorded or the desktop's: `too_many_windows` with `on`, a note with `note`; the records' lists
+  within their total with a list still being asked for counted as full, and the capture callbacks trimming them; the
+  hub dropping a read's own list wherever it drops its layout; the live list dated when it was asked for; and
+  `list_windows` failing: the keys pass unchecked, logged;
 - the dispatch on the real Hub: a step that raises at CALL, ACTING, EVERY or SEND takes the call with it (nothing is
   sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`; a
   note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points);
@@ -2719,14 +3059,73 @@ bullet; architecture.md, "The hub").
   callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log;
   nor does one from the dispatch lock or a step at SEND (an `OSError`: the call is refused in the hub's words), an
   event, the tools refresh, or a thread of the hub's that ends with it (serve's hooks log its type);
+- the replay guard (`replay.py`, `REPLAY_GUARD`), on the real Hub with the driver's side replaced: which calls are
+  covered (typing, clicks of every kind, Return and other keys, menus, `set_value`, the page tools) and which exempt
+  (navigation keys alone or with Shift or Ctrl, scroll; not Alt+Tab); what makes two calls the same (Return and
+  Enter, `press_key` and `hotkey`, 100 and 100.0, session labels and delivery options aside) and what doesn't; the
+  hash (32 hex digits, the same within a hub, different in another); each source of an uncertain outcome (the
+  driver's `effect` unverifiable, suspected_noop or partial but not confirmed or refused; its words only without an
+  effect; a dropped connection, a failed write, an answer too complex, a withheld answer, a cancel, the deadline, a
+  client gone), each refusing the same call with its code, hint, window and `next_call`, and another text or window
+  going; a running call (cancelled) refused whatever was read meanwhile and again after its late answer; each read
+  ending it (`get_window_state` with and without a query, `verify_state`, `zoom`, `get_browser_state`, and
+  `get_desktop_state` for every window), not a read of another window, a failed read or one sent before the
+  uncertain answer; the page tools' tabs bound to a window; batches (a step's words, the repeat in a later batch with
+  its `failed_step`, a single call repeating a step and the other way round, a failed batch's lines, a check the
+  batch held and its `observe` of the step's window settling it, another window's observe not, the driver's own
+  window for a step); `note` and `off`; the restart markers (written while a covered call runs, 0600 and holding no
+  text, removed on its answer, kept when the hub stops, read by the next hub for any covered call there, from every
+  client, older than 30 minutes ignored, removed with `off`, a folder that can't be read failing closed, a marker
+  that can't be written refusing the call or, with `note`, noting it, none in a client's own core); the action log's
+  records (every source named, no text) and its refusals through the refusal path; and settle failing (the call
+  counts as uncertain, its note says it wasn't checked, no exception text). Also: a paced batch (pointer moves added,
+  typing in runs) mapped back to the caller's steps, a step uncertain when any of its runs is or when only some ran;
+  a check on another window not settling a step, one on its own window settling it; a mark per place (a read of
+  window 7 leaves 8 marked; a marker's window and a place the hub can't name each ended by its own read; of two
+  markers of one window, the later counts); JSON-RPC errors (the driver's own, an answer the card check couldn't
+  finish, a cancelled call that ends in one, marked from its end); records made with no driver connection going once
+  one is ready, and tried again; a cancelled call never answered refused for at most 30 minutes from when it was
+  sent; a call past the deadline decided by the driver's answer, and one still running 30 minutes after it was sent
+  with its client waiting refused whatever was read until its answer; a cancelled batch's `observe` and a cancelled
+  read's late answer not counting as reads; the browser tabs a `get_browser_state` answer lists, and its `next_call`
+  for a tab; a batch's `observe` with no covered step, and a `zoom` after its last action, counting as reads
+  (settling a step of its own batch on that window), and a read written between its actions not (the driver skips
+  it: `get_desktop_state` then a scroll, `get_window_state` between an uncertain hotkey and a key); a step's own
+  `wait_for` and an earlier step's not settling it; the driver's words only in its fixed forms outside quotes (a
+  button named "Email not verified"), a later line or entry never clearing an earlier uncertain one, a step with no
+  line, a failed batch's answer that can't be read step by step, and a batch refused before running anything;
+  quotes read line by line (`15" Laptop`, `C:\`, `Buy "now` hiding none of the driver's words, in a failed batch and
+  in one that ran; a confirmed step whose line keeps a quote it can't pair uncertain, `C:\` not; a name that runs
+  past a line break; the VM's text after `observation:` read for the words only); a batch's read begun only at
+  the driver's own line (`observation: x` not a read), and a batch's text taken only as one whole sequence: a correct
+  one sent again; a line twice, out of order, a step 0, a step past the batch's, the last step's line missing, the
+  read before it, a step line in the read (`1. click ok: done` with no step lines, `ERROR` lines in a failed batch's
+  recovery read, a page's step-like line in a real-looking read) and a failed batch with no failing step's line all
+  unclear, every covered step refused; lines forged in an earlier step's name (the failing step's line and a read,
+  a line past the last step's, a step 0, a step 2 of 1) leaving the step refused; a three-line name holding a
+  read's line uncertain in a call's own answer, a structured message and an earlier step's lines, and in the last
+  step's name read like the read (its words counted, with quotes left in where they don't pair); a line naming
+  another tool uncertain;
+  where a failing step failed
+  (`expect` after a click on "Pay", `action`, or no phase: uncertain; `wait_for` and `find`: not) and a structured
+  step reported as not ok; a batch
+  that ran with no structured steps (nothing uncertain without the driver's words; by its lines, one per step, where
+  it has them; by its words for every step where it hasn't); the instructions' words for `on`, `note` and `off`,
+  from the hub and from the bridge; markers that are truncated, too large, not JSON, of another version, without a
+  time or dated in the future failing closed, a temporary one removed and marking nothing, a failed write leaving no
+  file; and the stop keeping every marker before a client goes, and an answer that comes while the hub stops leaving
+  its call's marker;
 - a lint: no `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/` uses `e` other than as `type(e)`,
   `isinstance(e, ...)`, `e.rec` (a handoff's record), `raise e` or `x = e`; `EXC_TEXT_ALLOW` names the two exceptions
   whose text is the hub's own words (`batch_steps.Refused`, `HubError`) and why; it finds one planted in each form.
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
-hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
-hub and a stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the
+hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it, and the
+instructions' habits line says the hub refuses a replay after an uncertain outcome), through the hub and a stand-in
+driver (with the key guard at its default, `note`, and the replay guard at its own, `on`: the corpus was recorded again
+when the key guard came, so the window lists it asks for at reads and before keys are in the driver's messages), in
+8 scenarios (standard; bounded mode; a computer without background input; the
 coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
 with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
@@ -2760,6 +3159,10 @@ the other usual ways of hiding text, beside visible text), kept in `tests/fixtur
   right after the page opened, Chrome's page snapshot and `page get_text`: the hidden and instruction-like
   rows are marked with the right signals, visible text, text below the fold, short screen-reader labels and
   rows in view without a frame yet aren't, and colour and opacity (not in the driver's data) aren't claimed;
+- the driver's own off-screen note as the label or value of a row with no text of its own (an empty section or list
+  item on a long form) isn't reported, while real hidden text beside the note, page text that only starts like it,
+  the note followed by padding past the length the text rules read (spaces or zero-width spaces) and the note with
+  an invisible character in it, still are;
 - markdown and element reads of the same page, taken both ways on a test VM: with the marks taken out, the
   hub's answer is the driver's own markdown answer (the element list removed, the token line rebuilt), for a
   full, a query, a cut-short, a since-fallback and a one-row read;
@@ -2860,6 +3263,17 @@ update the row with the doc's new wording. What it pins:
   shape), exception text by its type only (no `{e}`, `{e!r}`, `str(e)` in the hub's code but the two whose text is the
   hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
   files it lists on this checkout, the same in both copies;
+- the replay guard (SECURITY.md, "Uncertain outcomes"): its setting, code, hint and `next_call`; what makes an outcome
+  uncertain (the driver's effects, its words only in their fixed forms outside quotes, quotes read line by line, a
+  batch's text taken only as one whole sequence of step lines and read, a batch's answer accounted for step by
+  step, a failing step's phase, a structured step not ok, JSON-RPC errors, a
+  cancelled call's 30-minute cap and its late answer read by nobody, the deadline left to the driver's answer with no
+  cap while the client waits); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
+  read and the read-only tools that don't, a batch's own reads (only those the driver runs), and its checks only on
+  the step's own window; the
+  markers (their places, written under a temporary name and renamed, unreadable ones failing closed, kept from the
+  start of a stop); the instructions' words for each setting; the records' sources and their wait for a driver
+  connection; and where in the pipeline it runs;
 - the hub's limits (frame, write deadline, JSON depth and size, unusable messages,
   client message and backlog, tools refresh, windows per layout, stderr tail, the
   activity window and the kill grace, the socket's modes), the coordinate guard's codes and
@@ -3335,7 +3749,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (544 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (545 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3424,7 +3838,9 @@ run time.
   key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as interrupted,
   cleared by `mint revoke`); revoke naming the destinations; asking once outside the rules, never for a rotation;
 - **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
-  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3;
+  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3; a create the vault's
+  locking stops before the adapter runs (MCOMP_VAULT_TEST_LOCK_BEFORE_MINT) is not made, leaves no record, and the same
+  mint goes ahead after a new unlock;
 - no minted value and no admin credential in any output, the unlock terminal, the audit log, the events or any file the
   run made outside the owner's stores.
 
@@ -3437,7 +3853,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (201 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (208 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -3463,7 +3879,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
   - no known desktop user (nothing filled), and a hung browser (the deadline);
   - a purchase's `top_origins`: the tab held to the shop while a card field is in a payment form's frame (the fill says
     `top_checked`), a tab on the payment form's own site refused, `top_origins` outside `origins` refused; and
-    `what: total`, the shown element's text, with a hidden one reported as not shown;
+    `what: total`, the shown element's text, with a hidden one reported as not shown, and whether it was cut: a text
+    past 8,192 cut here, the page script's own `cut`, a short one not cut;
   - open mode (a one-time sign-in link), with the fake's `Fetch` interception: a link that lands on the site; a server
     redirect to another site, a hop through another site and back, and the page's own move soon after it loads and two
     seconds later, each stopped before the tab visits it (unnamed); a protocol error while it watches with a move to
@@ -3484,6 +3901,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     a total below an `overflow-x:clip` box or in a sticky order summary hanging below one is shown, as is one in a
     sideways-scrolling table and a summary further down a page whose body has `overflow-x:hidden`, while one scrolled out
     of that table or below an `overflow-y:clip` box is hidden;
+  - says when a read cut an element's text at 8,192 UTF-16 units (an emoji-filled text, 4,096 characters after the cut,
+    and one of many short lines: `cut: true`; a short one `cut: false`), for a total and a relay's text alike;
   - finds the profile from the browser's own command line, with no `/proc`;
   - checks a page that redefines `type`, `activeElement` and `self.origin` in its own
     world.
@@ -3504,7 +3923,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (194 checks, 195 with the AP2 SDK, 196 with `MCOMP_TEST_PUBLIC_NET=1` too; about 4 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (252 checks, 253 with the AP2 SDK, 254 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3535,7 +3954,136 @@ refused, an agent card refusing an unverified checkout, one signature per checko
 merchant gets the signature headers; the directory's signed headers); locking ending purchases; the hub's masks (card
 numbers with any separators, split across strings, as JSON numbers and in every message type; an open purchase's expiry,
 code, postal code and name; a message too large to check withheld; the mask before the hub's own tracing); and no card
-part in any output, the unlock terminal or the audit log. Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
+part in any output, the unlock terminal or the audit log. P1-P4, P8 and P9 (section 15, a vault of its own with a fresh
+copy of the stand-in Shop CLI and its Node, then the first vault again) are the payment rails' audit's findings, each
+failing on the build before its fix: P1, a required audit sink that's down, or goes down while an approval waits, stops a
+Shop checkout before it's approved and again before it's counted and completed, and a spend request's card before the CLI
+runs; P2, 20-second unlocks with a slow stand-in (`slow-get`, `hold-complete`, MCOMP_VAULT_TEST_SLOW_HOOK): nothing
+approved, counted or completed after the unlock's end, and a completion still running then blocks its entry until it's
+settled; P3, with no shop entry stored, a completed checkout fills a spending record with room for one
+(MCOMP_VAULT_TEST_LEDGER_MAX=1) and one that timed out blocks the next, after a new unlock too, until `spend-resolve shop`;
+P4, a checkout whose currencies disagree (or with a currency that isn't text) refused before approval; P8, an agent card refused at
+stores whose /agents.md has a rule it can't read ("Do not automate checkout.") while an asking card's question says
+"can't tell"; P9, totals whose number goes on past an amount (`$1.2345`, `$12.34.56`) refused, and the selftest's shapes.
+S1-S6 are the review of those fixes, each failing on the build before its own: S1, an agent card refused at stores whose
+/agents.md gives permission with a limit or a "but" after it, or whose list's next item restricts the one before
+(and the selftest's line); S2, totals whose number doesn't end at a token boundary refused (a space and more digits, a
+separator twice or with a space, an exponent, a modifier letter or another script's decimal mark as a separator) while
+one with its cents, a non-breaking space and an item count reads, and one with a comma or a semicolon and a space
+after its cents (and the selftest's shapes, `$12.34,56` refused); S3 (section 16, a vault
+of its own, the defaults at first), a completion through the defaults whose outcome isn't known still holding purchases
+once an entry named `shop` is stored, until `spend-resolve --shop-defaults`, one of a removed entry holding another
+entry's purchases until `spend-resolve --reservation ID` (the listing names both), and a completion settled by hand
+while the stand-in CLI still held it (`hold-complete`), whose later report adds nothing to the spending; S4, the runner
+(vault/Guest.swift runProcess): a stand-in that closes its outputs and runs on (`close-and-sleep`) killed at the
+unlock's end, work that expired before its spawn never started (MCOMP_VAULT_TEST_SLOW_SPAWN, MCOMP_VAULT_TEST_SPAWN_LOG),
+`secrets lock` during a held completion answered at once and the run stopped (not_confirmed: the instrument had gone), a
+failed wait before the instrument goes (MCOMP_VAULT_TEST_POLL_FAIL) leaving the CLI unread and uncompleted, and the vault
+locking right at the instrument's release (MCOMP_VAULT_TEST_LOCK_AT_RELEASE): nothing written, failed, the entry's next
+checkout completes; S5, a completion whose answer names a subtotal in EUR, or a subtotal currency that's a number or
+null, beside its USD total: completed_unverified, its marker kept until `spend-resolve`; S6, a checkout whose payable
+total turns EUR only at its second read, after the entry's policy allowed it: refused there, nothing counted or
+completed (it fails with the second read's checks undone; S4's last check is the release guard's own, and fails with the
+release check replaced by one that never refuses).
+T1 and on are the second review's: T1 (section 17, the main vault again), `secrets lock` during the page check before a
+card part (`hold-check`), answered at once, and no part of the card written after it; T3 (section 15, after S2), totals
+with a signed exponent or an invisible character inside the number refused, "Total $2 2 items" paid as USD 2.00, and the
+selftest's shapes; T7 (section 15, after T3), three and five zero-width spaces inside a number, "$1 2345" and
+"$1 23.45" refused, "Total $1, 2 items" paid as USD 1.00, and the selftest's shapes; T8 (section 15, after T7), two
+U+034F, two U+FE0F or a zero-width space inside an exponent refused, and the selftest's shapes; T9 (section 15, after
+T8), an invisible character after a space or a thin space, "$1 , 2345.00", "USD 12.34  EUR" and "$12.34  GBP" refused,
+and the selftest's shapes; T10 (section 15, before T9), a word after the amount that scales it ("$1.2 K", "$1.5
+million", "$1 lakh", "$1 grand") refused, "$12.34 incl. VAT" still read; T11 (section 15, before T9), the whole line
+must be [currency] number [currency] [one phrase]: "1 USD million", "$5 hundred", "$10 x 100", "$12.34, GBP", "$10 plus
+"$990" and a split word on the next line refused, "Total:" then "$0.50 incl. VAT" paid; T12 (section 15, before T9), the
+grammar's edges: the next line carrying the amount on, a digit-bearing first "Total" beside a second, a three-digit item
+count after a whole number, a line going on past the window read: refused; "Total:" then "$0.40" then "Place order" paid;
+T13 (section 15, before T9, and the offline human-mode checks), nothing cut read as whole: a total element the helper
+cut at 8,192 (said or not, after ASCII, CRLFs or emoji) and a second "Total" past the cut, an amount's line that is the
+last one read, "Total 1000" or "Total $" above "1000.00" beside a second, a next line holding "MX$", "CA$", "excl.
+$990.00 tax", "billed in GBP", "kilo" or "BTC", 51 places, "Sub\u00adtotal", and in human mode a place cut in its amount's
+line or a cut page: refused; "Total summary" then a Total, "Continue to payment" and a human-mode place cut after "Place
+order" paid; the human-mode script's per-place and page cuts (a node at 4,096, the page at 65,536, the depth limit);
+each case keyed on its own; T14 (section 15, before T9), recognised, not deny-listed: a "Total" passed over with
+"NET USD", "DUE EUR" or "usd" on its line, or "due", "(incl. VAT)", "to pay" or "amount" above "$1000.00", or an
+unusual line break near it, beside a second; a line after the amount that isn't ordinary checkout words ("British
+pounds", "Pay BTC", "Swedish kr", "charged per item", "every month", ...); "Sub" hidden by 38 or 40 invisible
+characters; in human mode 40 spaces before the label and a second "Order Total" spaced by a no-break space or two
+spaces: refused; "Total summary" then a Total, "Back to cart", "I agree to the terms" and "Order total" above its
+amount paid; the human-mode script finding "Order Total" however it's spaced; T15 (section 15, before T9), the word
+before the label: "Free shipping" or "Apply discount" on the line before (and "Sub" in the node before, in human mode),
+a soft hyphen, zero-width space or combining mark in it, "Sub" behind / . U+2212 U+2015, "Item(s)" on the label's line;
+a passed-over "Total" with "$1000.00" two or three lines below; a line after the amount outside the set of whole
+checkout lines ("a guest", "now", "discount", "add shipping", ...); --total-label "Total: 1", "Total USD", "Total 10";
+in human mode 40 scalars of line breaks and spaces before the label: refused; "Place  order", "Secure checkout!" and
+"Sub/total $0.01" then "Total $0.17" paid (refused from round 11); T16 (section 15, before T9), the whole-line
+redesign: a line that says total or due in a shape the vault doesn't know ("Free shipping. Total", "Total: tax
+included", "2 items | Total", "No fees! Total", "Due today", "Total VAT"), a look-alike, combining mark or invisible
+character on such a line, "Pay now," or "payment" after the amount, "Shipping" right above "Total", a negative amount
+below it, --total-label "Total US", "Due today" or "Total VAT", and human mode's "Free shipping. Total": refused;
+one-line and split subtotal pages, "Sub-total" then "Total", "Order total:" with its label, "Discount" lines and a
+human-mode page with "Subtotal" and "Total" in separate nodes paid; the human-mode script sending every line that says
+total or due;
+T17 (section 15, before T9), the honest-page gaps: the line before "Total" not an amount or a heading ("VAT",
+"Item(s)", "Tax (8%)", "Shipping (est.)", "-"), a control character anywhere, a human-mode line cut before its "Total
+$1000.00": refused; "Shipping $0.02" or "Order summary" above "Total" and a zero "Tax total" paid; the human-mode script
+refusing a container with total text of its own and a line longer than its slice, and keeping control characters
+(round 13: the script reads container text and refuses control characters itself); T18 (section 15, before T9), human
+mode read through the script then the vault: a total in an element with text of its own around it ("Shipping", "VAT",
+"Sub-", "CA", "MX", "-", "GBP", "million", "per month"), a container's text at 4,096, a control character anywhere, an
+element whose U+FFFC count isn't its children's: refused; "Total" with its amount in a span, and a page with an
+ordinary paragraph and link elsewhere: paid; and "incl. VAT" or "(2 items)" ending the line before, or a bare "Cart":
+refused;
+T19 (section 15, before T9), human mode through the script then the vault: a button or image with no Text interface
+beside the total ("Pay in GBP", "Subscribe ($10/month)", "Pay $1000.00", an image "Shipping" or "GBP"), a button
+"Total $1000.00" elsewhere, a read that fails with NoReply, and in Chrome's shape a child that isn't embedded and isn't
+in its element's text: refused; a Chrome page whose document has no text of its own, a Chrome child repeating its
+element's text (read once), and a Firefox button read by its name: paid;
+T20 (section 15, before T9), human mode through the script then the vault: a non-embedded child adding text its
+segment doesn't hold (a second "Total", "GBP" or "Total" / "$1000.00" said elsewhere in a summary, a stray "k"), a
+button, image or select with blank text named "Pay $1000.00", "Pay in GBP" or "GBP", a child saying "$1000.00" under an
+element with no Hypertext and no U+FFFC, a link read failing after GetNLinks, more than 2,000 links, a select as Chrome
+shows it with "GBP" chosen beside the total or a Firefox open list showing "GBP" first: refused; text leaves making up
+their paragraph (split mid-word), spin buttons saying nothing and a select elsewhere: paid; Tree.links on a stand-in
+D-Bus;
+T21 (section 15, before T9), human mode, what a person sees: a segment shown differently ("Total $1 25 items" by
+"Total $125 items", "Subtotal $1000.00" as blocks "Sub" / "total $1000.00", five lines as one), a combobox with text of
+its own ("GBP" and a "Place order" span), a select's chosen item named "Place order" or " " showing "GBP" or (Chrome)
+showing no text, an icon button named U+2028 or 4,096 spaces, a U+FFFC button named "Pay in GBP" (its name read), named
+sections around "Total" and "Billed in GBP" (no name lines), a select labelled "Place order" with "GBP" chosen (read
+alone): refused, with the lines checked; named sections around "Place order" and text leaves with a space of their
+own: paid; Tree.links on GetNLinks -1 and 2^31-1;
+T22 (section 15, before T9), human mode, selects and stand-ins: a Chrome select with two items showing, an item with a
+text leaf under it, its hidden menu showing "GBP" beside a "Place order" span, or nothing showing and no name; a button
+"Pay in GBP" whose text or icon's alt is U+00A0; a button "Total $1000.00" with U+00A0 lines away; an icon combo box
+"Pay in GBP"; a combobox holding a button "Pay in GBP" and a "Place order" span; a select whose showing menu's text is
+U+2028 or 4,096 spaces: refused, with the lines checked; "Total ", a hidden section and "$0.31" under "Total $0.31", and
+a Firefox select elsewhere: paid;
+T23 (section 15, before T9), human mode, every combo box: a combo box whose hidden menu shows "GBP" beside its own
+"Place order" (editable or not) or shows "Total $1000.00" lines away, a select whose list of choices sits beside other
+content (Firefox's option named "GBP", Chrome's item named "Place order"), a list box showing "GBP" by name only, a button
+"Total $1000.00" with U+3000 lines away: refused, with the lines checked; a frame of 5,000 characters in a combo box:
+paid;
+T24 (section 15, before T9), human mode: a list box whose option group shows "GBP" by name after the total or "Total
+$1000.00" lines away; a button "Total $1000.00" lines away whose text is U+200B, U+00AD or (with no children) U+3164; a
+Chrome select with nothing showing, no name and a hidden frame: refused, with the lines checked; a Chrome select with a
+hidden frame elsewhere: paid;
+T25 (section 15, before T9), human mode: a button "Total $1000.00" lines away whose text is U+034F (no children) or
+U+FE0F with an empty icon, a select lines away whose chosen item's text is U+FE0F with a blank name: refused, with the
+lines checked; selects whose option group shows (Firefox) or shows under the hidden menu (Chrome): paid;
+T26 (section 15, before T9), human mode: a select holding an option group with text of its own ("GBP" beside a "Place
+order" option, "Total $1000.00" lines away with a "USD" option, "GBP" with no options under a combo box named "Currency",
+a Firefox panel whose text isn't its name) or nested groupings with no list: refused;
+T27 (section 15, before T9), human mode: an option-group heading outside Firefox's native select (an ARIA tab panel
+"GBP" with a "Place order" item, "Total $1000.00" lines away, the same in Chrome, a heading whose item has text) or a
+native-shaped heading with no option showing (the select named "Place order", or "Currency" lines away): refused;
+T4 (section 16, after S5), a subtotal currency that's a long run of digits,
+never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
+running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
+shared currency rule alone at the second read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY gives only that read's parsed
+subtotal another currency: not its own currency, its total or the bytes compared with the first): refused, nothing
+counted or completed; it fails with `shopCurrencies(co).agree` removed from checkoutTerms.
+Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a
 total with a hidden or invisible numeric span still shown (only digits that render are hit-tested) while one covered by
@@ -3635,7 +4183,13 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
   none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
   `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
-  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
+  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
+  rules it can't read, "unclear": a permission with a condition or a "but" after it, a list's restricting item, a
+  condition wrapped onto the next line or after a ";", a restricting word in another paragraph, list item or
+  heading, any unrecognised line beside a permission; a quoted or listed ban or handoff wrapped over two lines, found
+  as a ban or a handoff; unrecognised prose in a file with no permission, another language, a word split by a
+  zero-width space, browse-only and cart-only permissions, a file of only a title and a link, a permission asked as a
+  question), Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
 `python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;
@@ -3644,17 +4198,28 @@ about fifteen minutes) builds REF's and this checkout's test vaults and drives t
 `merchant-rules --file` on a set of rules; `metacomputer shop`'s program with stand-ins and its help; and
 tests/test_vault_payments.py's whole scenario against each, recording every vault command line and answer, the unlock
 terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte).
-Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times,
-process ids, the vault's random ids, the audit chain's hashes, keys), by its kind and a number in order of first
-appearance, so one value is one placeholder and two never share one; amounts, texts, field names, durations the vault
-sets, deterministic hashes and order are compared as they are. What's signed is verified before it's replaced: each
+Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times on
+their own, never inside a timestamp, process ids, the vault's random ids, the audit chain's hashes, keys), by its kind
+and a number in order of first appearance, so one value is one placeholder and two never share one (a purchase key is
+replaced whole, named with the
+public id it gives, so one given back with any digit changed is another); amounts, texts, field names, durations the
+vault sets, deterministic hashes and order are compared as they are, and a lifetime the vault sets as it's left a moment
+later (`expires_in_s`, a terminal's seconds and minutes left, an expiry beside its record's own time) rounded up (10
+seconds, 5 minutes); absolute times are compared as their offset from the start of the run they're in (each command,
+each terminal; signed, rounded to 10 s; in text too; kept as they are where there's no run), and every time in a
+record but a named event time as a signed offset from the record's own start (its ts, since, created, ...) or its
+run's start, or else kept as it is, never erased; each complete JSON
+document in an output, pretty-printed or not, is parsed and compared as one. What's signed is verified before it's
+replaced: each
 mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
 checkout hash as the SHA-256 of the checkout JWT it carries; each Web Bot Auth signature (Ed25519) over the signature
 base rebuilt from its headers; one that doesn't verify stays as it is and compares different. `--twice` runs REF's
 scenario twice to show what's left is the same run to run, and `--self-test` (run first every time, and by
 tests/test_payments.py) checks the harness itself: the verifiers on RFC 6979's and RFC 8032's vectors, and pairs that
 must compare different (amounts, long field names, `valid_s`, a mandate's checkout hash, a bad signature, records in
-another order) or the same. It exits 0 when everything compared is the same.
+another order, a 600-second lifetime against an 86,400-second one, the same as JSON text, pretty-printed and in a
+terminal's line, a file's since and expires, a run's longest_until, 5 against 25 minutes left, a purchase key with its
+last 24 characters changed) or the same. It exits 0 when everything compared is the same.
 
 ### In the VM (manual)
 

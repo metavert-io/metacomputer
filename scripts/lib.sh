@@ -186,6 +186,19 @@ mc_shared_records() { # OWNER VAULT_DIR EVENTS_SPOOL
   [ -z "$2" ] || [ "$2" = "$MC_SHARED_VAULT" ] || printf '%s\0' "$1" VAULT_DIR "$2"
   [ -z "$3" ] || [ "$3" = "$MC_SHARED_VAULT/events/spool" ] || printf '%s\0' "$1" EVENTS_SPOOL "$3"
 }
+# The runner's storage locations, from its `config get` on stdin: one line each, its NAME, a tab, "default" for Lume's
+# default location (else nothing), a tab, and its PATH as Lume shows it (~ not expanded; last, so a tab in it stays).
+# The one reading of that list (mc_place_records, vm_dir, mc_storage_check). A line it can't split is kept with no name
+# (its whole text as the path), so a check of every path refuses it rather than leave it out.
+mc_lume_locations() {
+  awk '/^Configured VM storage locations:/ { inlist = 1; next }
+    inlist && /^[[:space:]]*- / {
+      line = $0; sub(/^[[:space:]]*- /, "", line); i = index(line, ": ")
+      if (i == 0) { print "\t\t" line; next }
+      p = substr(line, i + 2); d = ""; if (sub(/ \(default\)$/, "", p)) d = "default"
+      print substr(line, 1, i - 1) "\t" d "\t" p; next }
+    inlist && NF == 0 { inlist = 0 }'
+}
 # The runner's VM storage, where no VM's folder may be or be held (the runner's own delete of a VM, baseline or
 # checkpoint takes its whole folder there; every other recursive delete checks its own target: lib/safedelete.py), as
 # NUL-separated "@runner PATH value" records: Lume's own default ~/.lume (~ being the account's home as Lume has it),
@@ -201,8 +214,7 @@ mc_place_records() {
   elif ! out="$("$lb" config get </dev/null 2>/dev/null)"; then
     err="'$lb config get' failed"; out=""
   else
-    out="$(printf '%s\n' "$out" | awk '/^Configured VM storage locations:/ { f = 1; next } f && NF == 0 { f = 0 }
-      f && /^[[:space:]]*- / { l = $0; sub(/^[[:space:]]*- [^:]*: /, "", l); sub(/ \(default\)$/, "", l); print l }')"
+    out="$(printf '%s\n' "$out" | mc_lume_locations | cut -f3-)"
     [ -n "$out" ] || err="'$lb config get' listed no VM storage location"
   fi
   for h in "$MC_SYS_HOME" "$HOME"; do
@@ -331,6 +343,13 @@ mc_load_settings() {
   # shellcheck source=../config/defaults.env
   . "$LAB_ROOT/config/defaults.env"
   MC_DEFAULT_VM="$VM_NAME"
+  # config/vms/ there but impossible to enter: refused before anything is looked for in it, whichever file would be
+  # chosen (a probe there finds nothing, and would fall back to another VM's settings). lib/labconfig.py
+  # strict_choice refuses it the same way, in the same words.
+  if [ -d "$MC_VMS_DIR" ] && ! (cd "$MC_VMS_DIR" 2>/dev/null); then
+    MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"
+    return 1
+  fi
   if [ -n "$name" ]; then
     mc_valid_vm_name "$name" || { MC_REFUSAL="'$name' isn't a VM name (letters, digits, '.', '-' and '_')"; return 1; }
     [ -f "$MC_MAIN_CONFIG" ] && main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
@@ -345,7 +364,8 @@ mc_load_settings() {
       MC_REFUSAL="this checkout has no settings for a VM named $name (no config/vms/$name.env). metacomputer vm list shows its VMs; metacomputer vm create $name makes one"
       return 1
     fi
-    if [ -n "$cfg" ] && [ "$(mc_realpath "$cfg")" != "$(mc_realpath "${file:-/nonexistent/none}")" ]; then
+    # (No file chosen, the defaults alone: no MCOMP_CONFIG is that, so any refuses; never a stand-in path to compare.)
+    if [ -n "$cfg" ] && { [ -z "$file" ] || [ "$(mc_realpath "$cfg")" != "$(mc_realpath "$file")" ]; }; then
       MC_REFUSAL="MCOMP_CONFIG ($cfg) and the VM name $name choose different settings; use one of them"
       return 1
     fi
@@ -360,11 +380,19 @@ mc_load_settings() {
   fi
   # A settings file that can't be read (or read cleanly) is refused, never replaced by the defaults (another VM).
   if [ -n "$file" ] && [ ! -r "$file" ]; then MC_REFUSAL="can't read the settings file $(mc_tilde "$file"); nothing was done"; return 1; fi
-  # A file in config/vms/ (however it was chosen) is one VM's own settings.
+  # A file in config/vms/ (however it was chosen) is one VM's own settings; one in a folder under it is neither that nor
+  # a file of its own, and is refused (lib/labconfig.py strict_choice refuses it the same way).
   kind=defaults; [ -n "$file" ] && kind=config
   [ "$file" = "$MC_MAIN_CONFIG" ] && kind=local
   if [ -n "$file" ] && [ -d "$MC_VMS_DIR" ]; then
-    case "$(mc_realpath "$file")" in "$(cd "$MC_VMS_DIR" && pwd -P)"/*.env) kind=vm; name="$(basename "$file" .env)" ;; esac
+    # config/vms/ as it physically is; one that can't be entered refuses in words of its own (never an empty prefix,
+    # which would make every file look like one in a folder under it).
+    v="$(cd "$MC_VMS_DIR" 2>/dev/null && pwd -P)" || v=""
+    [ -n "$v" ] || { MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"; return 1; }
+    case "$(mc_realpath "$file")" in
+      "$v"/*/*) MC_REFUSAL="$(mc_tilde "$file") is in a folder under config/vms/, which holds VMs' own settings files only; move it out"; return 1 ;;
+      "$v"/*.env) kind=vm; name="$(basename "$file" .env)" ;;
+    esac
   fi
   if [ "$kind" = vm ]; then
     mc_valid_vm_name "$name" || { MC_REFUSAL="config/vms/$name.env: '$name' isn't a VM name"; return 1; }
@@ -439,6 +467,16 @@ mc_load_settings() {
   if [ "$kind" != vm ] && [ "$PLACE" != local ]; then
     MC_REFUSAL="PLACE=$PLACE in $( [ -n "$file" ] && mc_tilde "$file" || echo the defaults): only a computer of its own (config/vms/NAME.env, made by metacomputer vm create NAME --on PLACE) can be elsewhere; this checkout's main VM is on this Mac"
     return 1
+  fi
+  # VM_STORAGE (docs/storage.md, "Where VMs live"): the runner's storage location this VM's copies are kept in, by its
+  # name; empty is Lume's default. Only its form here (a location's name, never a path: the runner takes a path as a
+  # folder of VMs, and makes it when it's missing); that the location exists and its drive is there is checked where
+  # it's used (mc_storage_check). A computer elsewhere has none.
+  if [ -n "${VM_STORAGE:-}" ]; then
+    case "$VM_STORAGE" in -*|ephemeral|*[!A-Za-z0-9_-]*)
+      MC_REFUSAL="VM_STORAGE=$VM_STORAGE in $( [ -n "$file" ] && mc_tilde "$file" || echo the defaults): it names one of the runner's storage locations (letters, digits, - and _; lume config get lists them), not a folder"
+      return 1 ;; esac
+    [ "$PLACE" = local ] || { MC_REFUSAL="VM_STORAGE in $(mc_tilde "$file"): it's for a VM on this Mac; $VM_NAME is a computer elsewhere (PLACE=$PLACE)"; return 1; }
   fi
   # The vault folder and the event spool (handed to mcomp-vault as MCOMP_VAULT_DIR and MCOMP_EVENTS_SPOOL), as the
   # folders they really are. Empty for the main VM and MCOMP_CONFIG files unless set: the vault's and the event
@@ -748,20 +786,33 @@ vm_notice() { # [vault]
 }
 
 # --- Lume -------------------------------------------------------------------
-lume_json() { "$LUME" get "$1" --format json 2>/dev/null; }
+# Where this VM's copies live (VM_STORAGE; docs/storage.md, "Where VMs live"): one of the runner's storage locations,
+# by its name, or empty for Lume's default (as before). With one set, every runner call about one of this VM's own
+# names (itself, its baseline, the baseline's -prev, its checkpoints) names that location (MC_SA), so a name the runner
+# also has elsewhere is never the one acted on: Lume itself takes a bare name to the first location, in its settings'
+# order, that has it. Nothing changes for a VM without one.
+mc_own_name() { case "$1" in "$VM_NAME"|"$BASELINE_NAME"|"$BASELINE_NAME-prev"|"$VM_NAME-ckpt-"*) return 0 ;; esac; return 1; }
+mc_sa() { # NAME -> MC_SA: the runner's --storage for it (MC_LOC, a caller's own for one call, first), else nothing
+  MC_SA=()
+  if [ -n "${MC_LOC:-}" ]; then MC_SA=(--storage "$MC_LOC"); return 0; fi
+  if [ -n "${VM_STORAGE:-}" ] && [ "${MC_REMOTE:-0}" != 1 ] && mc_own_name "$1"; then MC_SA=(--storage "$VM_STORAGE"); fi
+  return 0
+}
+lume_json() { mc_sa "$1"; "$LUME" get "$1" --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null; }
 lume_field() { # NAME FIELD
   lume_json "$1" | "$PY" -c 'import json,sys
 d=json.load(sys.stdin); d=d[0] if isinstance(d,list) else d
 v=d.get(sys.argv[1]); print("" if v is None else v)' "$2" 2>/dev/null
 }
-vm_exists() { "$LUME" ls --format json 2>/dev/null | "$PY" -c 'import json,sys
+vm_exists() { mc_sa "$1"; "$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null | "$PY" -c 'import json,sys
 names=[v.get("name") for v in json.load(sys.stdin)]
 sys.exit(0 if sys.argv[1] in names else 1)' "$1"; }
 # NAME -> "present" or "absent"; status 1 (nothing printed) when Lume's list can't be had or read. Unlike
 # vm_exists, an error never looks like "absent": the build relies on this before it deletes or creates.
 vm_lookup() {
   local out
-  out="$("$LUME" ls --format json 2>/dev/null)" || return 1
+  mc_sa "$1"
+  out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || return 1
   printf '%s' "$out" | "$PY" -c 'import json, sys
 try:
     names = {v["name"] for v in json.load(sys.stdin)}
@@ -772,7 +823,8 @@ print("present" if sys.argv[1] in names else "absent")' "$1"
 # NAME FIELD -> FIELD of `lume get NAME`, which must succeed and describe exactly NAME; status 1 otherwise.
 vm_info() {
   local out
-  out="$("$LUME" get "$1" --format json 2>/dev/null)" || return 1
+  mc_sa "$1"
+  out="$("$LUME" get "$1" --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || return 1
   printf '%s' "$out" | "$PY" -c 'import json, sys
 try:
     d = json.load(sys.stdin)
@@ -958,13 +1010,8 @@ vm_dir() {
   local name="$1" loc cfg path home n
   loc="$(vm_info "$name" locationName)" || { echo "Lume didn't say which storage location holds $name" >&2; return 1; }
   cfg="$("$LUME" config get 2>/dev/null)" || { echo "'$LUME config get' failed" >&2; return 1; }
-  path="$(printf '%s\n' "$cfg" | MCOMP_LOC="$loc" awk '
-    /^Configured VM storage locations:/ { inlist = 1; next }
-    inlist && /^[[:space:]]*- / {
-      line = $0; sub(/^[[:space:]]*- /, "", line); i = index(line, ": ")
-      if (i > 0 && substr(line, 1, i - 1) == ENVIRON["MCOMP_LOC"]) { p = substr(line, i + 2); sub(/ \(default\)$/, "", p); print p }
-      next }
-    inlist && NF == 0 { inlist = 0 }')"
+  path="$(printf '%s\n' "$cfg" | mc_lume_locations | MCOMP_LOC="$loc" awk -F '\t' '
+    $1 == ENVIRON["MCOMP_LOC"] { sub(/^[^\t]*\t[^\t]*\t/, ""); print }')"
   n="$(printf '%s' "$path" | grep -c '')"
   [ "$n" = 1 ] || { echo "Lume's settings list the storage location '$loc' $n times (expected once)" >&2; return 1; }
   # Lume expands ~ to the account's home folder, whatever $HOME says.
@@ -985,7 +1032,8 @@ runner_delete() {
   local d
   d="$(vm_dir "$1")" || { echo "metacomputer: couldn't tell which folder holds $1, so it wasn't deleted" >&2; return 1; }
   "$PY" -B "$LAB_ROOT/lib/safedelete.py" check-runner -- "$d" || return 1
-  "$LUME" delete "$1" --force
+  mc_sa "$1"   # the location vm_dir found it in (VM_STORAGE's, or MC_LOC's for one call: vm move's originals)
+  "$LUME" delete "$1" --force ${MC_SA[@]+"${MC_SA[@]}"}
 }
 # DIR NAME: DIR is NAME's own folder: a real folder of yours (not a link) holding a disk.img and a config.json
 # of yours (not links), whose MAC address is the one Lume reports for NAME (random for each VM).
@@ -996,6 +1044,92 @@ vm_dir_is() {
   mac="$(vm_info "$name" macAddress)" || return 1
   "$PY" -c 'import json, sys
 sys.exit(0 if str(json.load(open(sys.argv[1])).get("macAddress", "")).lower() == sys.argv[2].lower() else 1)' "$dir/config.json" "$mac" 2>/dev/null
+}
+# LOC: one of the runner's storage locations, checked now as a place for this VM's copies: listed once in the runner's
+# own list (`config get`, read by mc_lume_locations); its folder absolute, a folder, and there now (a drive that isn't
+# connected refuses, saying so); and, as the folder it physically is, neither any VM's folder (this one's too), nor
+# inside one or holding one, nor this checkout, inside it or holding it, nor another of the runner's locations, inside
+# one or holding one (lib/vms.py storage-check, with the identity rule's own records). MC_STORAGE_PATH: its folder,
+# canonical; status 1 with the reason in MC_REFUSAL.
+mc_storage_check() {
+  local loc="$1" cfg path n names main_vm label out
+  MC_STORAGE_PATH=""
+  case "$loc" in
+    ''|-*|ephemeral|*[!A-Za-z0-9_-]*)
+      MC_REFUSAL="'$loc' isn't the name of one of the runner's storage locations (letters, digits, - and _: $LUME config get lists them)"; return 1 ;;
+  esac
+  command -v "$LUME" >/dev/null 2>&1 || { MC_REFUSAL="the VM runner $LUME isn't installed, so the storage location $loc can't be checked"; return 1; }
+  cfg="$("$LUME" config get </dev/null 2>/dev/null)" || { MC_REFUSAL="'$LUME config get' failed, so the storage location $loc can't be checked"; return 1; }
+  path="$(printf '%s\n' "$cfg" | mc_lume_locations | MCOMP_LOC="$loc" awk -F '\t' '$1 == ENVIRON["MCOMP_LOC"] { sub(/^[^\t]*\t[^\t]*\t/, ""); print }')"
+  n="$(printf '%s' "$path" | grep -c '')"
+  if [ "$n" = 0 ]; then
+    names="$(printf '%s\n' "$cfg" | mc_lume_locations | cut -f1 | tr '\n' ' ')"; names="$(printf '%s' "$names" | sed 's/  */ /g; s/^ //; s/ $//; s/ /, /g')"
+    MC_REFUSAL="the runner has no storage location named $loc (it has: ${names:-none}); add one first: $LUME config storage add $loc /path/to/folder"
+    return 1
+  fi
+  [ "$n" = 1 ] || { MC_REFUSAL="the runner's settings list the storage location $loc $n times (expected once)"; return 1; }
+  case "$path" in "~") path="$MC_SYS_HOME" ;; "~/"*) path="$MC_SYS_HOME/${path#\~/}" ;; esac
+  main_vm="$MC_DEFAULT_VM"; [ ! -f "$MC_MAIN_CONFIG" ] || main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
+  label="the main VM (the defaults)"; [ ! -f "$MC_MAIN_CONFIG" ] || label="the main VM (config/local.env)"
+  # (with every location the runner lists, "@loc NAME FOLDER", so one that's another's folder, or in it, is refused;
+  # the fields split by hand, as one may be empty; no case statement or comment inside the substitution, which macOS's
+  # bash 3.2 misreads there)
+  out="$( { mc_identity_input "$main_vm" "$label"
+            printf '%s\n' "$cfg" | mc_lume_locations | while IFS= read -r l; do
+              ln="${l%%$'\t'*}"; lp="${l#*$'\t'}"; lp="${lp#*$'\t'}"
+              if [ "$lp" = "~" ]; then lp="$MC_SYS_HOME"; elif [ "${lp#\~/}" != "$lp" ]; then lp="$MC_SYS_HOME/${lp#\~/}"; fi
+              printf '%s\0' @loc "$ln" "$lp"
+            done; } | "$MC_PY" "$LAB_ROOT/lib/vms.py" storage-check --home "$MC_SYS_HOME" \
+           --lab "$LAB_ROOT" --name "$loc" --path "$path" 2>&1 || printf '\n@mc-refused')"
+  case "$out" in
+    *@mc-refused) out="$(printf '%s' "${out%@mc-refused}")"; MC_REFUSAL="${out:-the storage location $loc could not be checked}"; return 1 ;;
+  esac
+  MC_STORAGE_PATH="$out"
+}
+# [WHAT]: before the runner makes, copies, runs or deletes one of this VM's copies, with VM_STORAGE set: its location
+# checked again now (mc_storage_check), and none of this VM's names in another of the runner's locations (one left
+# behind there would be what a bare name means to the runner). Dies saying why, before anything changes. Nothing for a
+# VM without one (Lume's default, as before).
+mc_storage_need() {
+  [ -n "${VM_STORAGE:-}" ] && [ "${MC_REMOTE:-0}" != 1 ] || return 0
+  local out x
+  mc_storage_check "$VM_STORAGE" || die "${1:+$1: }its storage location (VM_STORAGE=$VM_STORAGE in $MC_SETTINGS_LABEL): $MC_REFUSAL. Nothing was changed"
+  out="$("$LUME" ls --format json 2>/dev/null)" || die "${1:+$1: }couldn't list the VMs with $LUME, so it can't tell where $VM_NAME's copies are; nothing was changed"
+  x="$(printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/vms.py" elsewhere --vm "$VM_NAME" --baseline "$BASELINE_NAME" --storage "$VM_STORAGE")" \
+    || die "${1:+$1: }couldn't read $LUME's list of VMs; nothing was changed"
+  [ -z "$x" ] || die "${1:+$1: }the runner has $x, but VM_STORAGE in $MC_SETTINGS_LABEL is $VM_STORAGE: metacomputer vm move $VM_NAME --storage $VM_STORAGE moves them there (or set VM_STORAGE to where they are). Nothing was changed"
+}
+# SRC DEST -> MC_CA: the runner's clone options for a copy of one of this VM's into another (a baseline, a checkpoint, a
+# restore): both in its storage location, checked again now; nothing for a VM without one (VM_STORAGE empty).
+mc_clone_args() {
+  MC_CA=()
+  [ -n "${VM_STORAGE:-}" ] && [ "${MC_REMOTE:-0}" != 1 ] || return 0
+  mc_storage_need "not copying $1 to $2"
+  MC_CA=(--source-storage "$VM_STORAGE" --dest-storage "$VM_STORAGE")
+}
+# -> MC_CR: the runner's create options for this VM (its storage location, checked again now), or nothing.
+mc_create_args() {
+  MC_CR=()
+  [ -n "${VM_STORAGE:-}" ] && [ "${MC_REMOTE:-0}" != 1 ] || return 0
+  mc_storage_need "not creating $VM_NAME"
+  MC_CR=(--storage "$VM_STORAGE")
+}
+# -> the name of the runner's default storage location (where a VM without VM_STORAGE is kept), from its `config get`;
+# status 1, with the reason in MC_REFUSAL, when that can't be told (one marked default, exactly).
+mc_default_location() {
+  local cfg out
+  cfg="$("$LUME" config get </dev/null 2>/dev/null)" || { MC_REFUSAL="'$LUME config get' failed"; return 1; }
+  out="$(printf '%s\n' "$cfg" | mc_lume_locations | awk -F '\t' '$2 == "default" { print $1 }')"
+  case "$out" in ''|*[!A-Za-z0-9_-]*) MC_REFUSAL="the runner's settings don't name one default storage location"; return 1 ;; esac
+  printf '%s\n' "$out"
+}
+# NAME -> the storage location the runner keeps NAME in, from its own list (never guessed): status 1, with the reason
+# in MC_REFUSAL, when it has none of that name, or that name in more than one location.
+mc_loc_of() {
+  local out
+  out="$("$LUME" ls --format json 2>/dev/null)" || { MC_REFUSAL="couldn't list the VMs with $LUME"; return 1; }
+  out="$(printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/vms.py" where --name "$1" 2>&1)" || { MC_REFUSAL="$out"; return 1; }
+  printf '%s\n' "$out"
 }
 
 # ROLE OPTIONS: the root-owned key list lines for one of this VM's roles (a guest's build writes them): its own key's
@@ -1083,6 +1217,7 @@ vm_lock_or_die() { # WHAT
 vm_change_lock() { # WHAT
   vm_lock_or_die "$1"
   mc_identity_check --no-ports || die "$1: refused, $MC_REFUSAL. Nothing was changed"
+  mc_storage_need "$1"     # its storage location (VM_STORAGE), there now, and nothing of its kept in another
 }
 
 # --- detached processes (own session, so they outlive the calling shell) ----
@@ -1425,6 +1560,8 @@ STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/me
 MC_RUN_DISPLAY=none; MC_RUN_ARGS=()   # never from the environment
 vm_start() { # NAME [seed.iso]
   local name="$1" seed="${2:-}" mac st
+  # Its storage location (VM_STORAGE), checked again now: a drive that isn't there refuses, saying so.
+  mc_own_name "$name" && mc_storage_need "not starting $name"
   st="$(vm_settled_status "$name")"     # a run process that is finishing (a stop just now) gets 10 s to go
   [ "$st" = running ] && { ok "$name already running"; return 0; }
   [ "$st" != unknown ] || die "$(vm_unknown_says "$name"); not starting it again"
@@ -1436,8 +1573,9 @@ vm_start() { # NAME [seed.iso]
   local args="run $name --display $MC_RUN_DISPLAY --network gateway:$SOCK_DIR/net.sock"
   [ -n "$seed" ] && args="$args --mount $seed"
   args="$args$(host_sharing_args)"
+  mc_sa "$name"
   # shellcheck disable=SC2086
-  daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
+  daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_SA[@]+"${MC_SA[@]}"} "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
   local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
@@ -1467,7 +1605,8 @@ vm_stop() { # NAME [--force]
 }
 vm_force_stop() { # NAME: Lume's immediate power-off, itself bounded (30 s)
   local name="$1" i=0 sp
-  "$LUME" stop "$name" --force >/dev/null 2>&1 &
+  mc_sa "$name"
+  "$LUME" stop "$name" --force ${MC_SA[@]+"${MC_SA[@]}"} >/dev/null 2>&1 &
   sp=$!
   while kill -0 "$sp" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
   kill "$sp" 2>/dev/null || true; wait "$sp" 2>/dev/null || true
@@ -1493,6 +1632,7 @@ export_options() {
          MCOMP_DRIVER_IDLE="$DRIVER_IDLE" MCOMP_BROWSERS="$BROWSERS" MCOMP_GUEST_USER="$GUEST_USER" \
          MCOMP_VM_SHELL="${VM_SHELL:-auto}" MCOMP_SHELL_LOG="${SHELL_LOG:-auto}" \
          MCOMP_STORAGE_DIR="${STORAGE_DIR:-}" MCOMP_VOLUMES="${VOLUMES:-}" MCOMP_REFDISKS="${REFDISKS:-}" \
+         MCOMP_VM_STORAGE="${VM_STORAGE:-}" MCOMP_LUME="$LUME" \
          MCOMP_VM_EVENTS_SPOOL="${EVENTS_SPOOL:-}" \
          MCOMP_VM_VAULT_DIR="${VAULT_DIR:-}" \
          MCOMP_HOSTKEY_NAME="$(mc_hostkey_name)"     # this VM's spool and vault folder (empty: the defaults); its pinned host key's name
@@ -1502,12 +1642,15 @@ export_options() {
   # (MCOMP_HANDBACK_PANEL=off in the environment wins: the tests' switch, which only ever turns it off).
   [ "${MCOMP_HANDBACK_PANEL:-}" = off ] || export MCOMP_HANDBACK_PANEL="${HANDBACK_PANEL:-on}"
   export MCOMP_PLACE="${PLACE:-local}"   # where this VM is, in the panel's words (lib/placement.py on_place)
-  # The hub (lib/mcp_hub.py), its coordinate guard, its hidden-text marks and its human pacing (lib/pacing.py).
-  # MCOMP_MCP_HUB / MCOMP_COORD_GUARD / MCOMP_HIDDEN_TEXT / MCOMP_BROWSER_PACING already in the environment win
-  # over the config (the benchmark's switches).
+  # The hub (lib/mcp_hub.py), its coordinate and key guards, its hidden-text marks, its human checks, its replay
+  # guard and its human pacing (lib/pacing.py). MCOMP_MCP_HUB / MCOMP_COORD_GUARD / MCOMP_KEY_GUARD /
+  # MCOMP_HIDDEN_TEXT / MCOMP_BOT_CHECK / MCOMP_REPLAY_GUARD / MCOMP_BROWSER_PACING already in the environment win over
+  # the config (the benchmark's switches).
   export MCOMP_MCP_HUB="${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" MCOMP_COORD_GUARD="${MCOMP_COORD_GUARD:-${COORD_GUARD:-on}}" \
+         MCOMP_KEY_GUARD="${MCOMP_KEY_GUARD:-${KEY_GUARD:-note}}" \
          MCOMP_HIDDEN_TEXT="${MCOMP_HIDDEN_TEXT:-${HIDDEN_TEXT:-on}}" MCOMP_HUB_IDLE="${HUB_IDLE:-10m}" \
          MCOMP_BOT_CHECK="${MCOMP_BOT_CHECK:-${BOT_CHECK:-on}}" MCOMP_UPDATE_CHECK="${UPDATE_CHECK:-on}" \
+         MCOMP_REPLAY_GUARD="${MCOMP_REPLAY_GUARD:-${REPLAY_GUARD:-on}}" \
          MCOMP_BROWSER_PACING="${MCOMP_BROWSER_PACING:-${BROWSER_PACING:-human}}"
   # Approved lessons (metacomputer learn, lib/learn_store.py): the environment wins here too (the benchmark's
   # lessons switch, an isolated store for tests).

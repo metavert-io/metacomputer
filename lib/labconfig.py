@@ -517,9 +517,174 @@ def _selected_file(env, main, vms):
         mine = os.path.join(vms, name + ".env") if _NAME.fullmatch(name) else ""
         if mine and not os.path.isfile(mine):
             mine = main["file"] if os.path.isfile(main["file"]) and main["name"] == name else ""
-        if not mine or os.path.realpath(mine) != os.path.realpath(cfg):
+        if not mine or _mc_realpath(mine) is None or _mc_realpath(mine) != _mc_realpath(cfg):
             raise Unclear(f"MCOMP_CONFIG ({cfg}) and MCOMP_VM ({name}) choose different settings")
     return cfg
+
+
+def _mc_realpath(path):
+    """scripts/lib.sh's mc_realpath, step for step: `dirname` and `basename` (trailing slashes ignored, as the tools
+    ignore them), then bash's `cd` into the folder (logical: `..` takes off the component before it, against the
+    current folder, once the path so far is a folder) and `pwd -P` (every link resolved), and the name put back as given (a link there isn't followed;
+    a last component of .. stays ..). None when the folder can't be entered (mc_realpath then gives nothing)."""
+    p = path.rstrip("/") or "/"
+    if p == "/":
+        d, b = "/", "/"
+    elif "/" in p:
+        d, b = p.rsplit("/", 1)
+        d = d.rstrip("/") or "/"
+    else:
+        d, b = ".", p
+    # bash's logical cd, part by part: a `..` takes off the part before it only when the path so far is a folder (a
+    # missing part, a file or a dangling link there makes cd fail, as its own check of each part does).
+    parts = []
+    for c in (d if d.startswith("/") else os.path.join(os.getcwd(), d)).split("/"):
+        if c in ("", "."):
+            continue
+        if c == "..":
+            if not os.path.isdir("/" + "/".join(parts)):
+                return None
+            parts = parts[:-1]
+            continue
+        parts.append(c)
+    logical = "/" + "/".join(parts)
+    if not os.path.isdir(logical) or not os.access(logical, os.X_OK):
+        return None
+    return os.path.realpath(logical) + "/" + b          # printf '%s/%s' "$d" "$b", as it is ("//x" for "/x" too)
+
+
+def _under_vms_folder(path):
+    """Whether path is in a folder under config/vms/ (scripts/lib.sh refuses such a file: "$vms"/*/*)."""
+    p, v = _mc_realpath(path), os.path.realpath(VMS_DIR)
+    return bool(p) and os.path.dirname(p).startswith(v + os.sep)
+
+
+# scripts/lib.sh mc_load_settings's words for a config/vms/ that can't be entered (the same on both sides).
+VMS_LOCKED = "config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"
+
+
+def _vms_stem(path):
+    """The VM name a settings file in config/vms/ is for (its name less .env, as scripts/lib.sh's `basename FILE .env`
+    takes it: .env alone stays .env), or None for a file anywhere else."""
+    if not path.endswith(".env"):
+        return None
+    try:
+        if os.path.realpath(os.path.dirname(os.path.abspath(path))) != os.path.realpath(VMS_DIR):
+            return None
+    except (OSError, ValueError):
+        return None
+    b = os.path.basename(path)
+    return b[:-4] if b != ".env" else b
+
+
+def strict_choice(env=None, home=None):
+    """(the settings file scripts/lib.sh's mc_load_settings chooses, or None for the defaults alone; the settings
+    scripts/lib.sh resolved for it, or None), chosen the same way and refused where it refuses (Unclear, OSError, or
+    Refused from the default computer's resolution). tests/test_vm_storage.py settings_choice_checks holds the two to
+    the same answer, refusals included, over a matrix of cases:
+      MCOMP_VM=NAME: NAME a VM name; config/vms/NAME.env, else config/local.env when that names NAME, else (no
+        config/local.env) the defaults when NAME is the default name; none of those, config/local.env and
+        config/vms/NAME.env both claiming NAME, or MCOMP_CONFIG naming another file (the defaults: any file), refuses;
+      MCOMP_CONFIG alone: that file, which must be there (scripts/lib.sh then loads the defaults but acts on no VM);
+      neither: the default computer's settings, which scripts/lib.sh resolves itself (resolve_default), else
+        config/local.env (none: the defaults);
+    then the file chosen must be readable, and one in config/vms/ must be for a VM name (its name less .env), name no
+    other VM (VM_NAME), not be shaped like a VM's copy (-baseline, -baseline-prev, -ckpt-), and not be claimed by
+    config/local.env too. config/local.env is read only where scripts/lib.sh reads it: chosen, named by MCOMP_VM, or
+    checked against a config/vms/ file."""
+    env = os.environ if env is None else env
+    home = home or env.get("HOME") or os.path.expanduser("~")
+    base = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
+    # config/vms/ there but impossible to enter: refused before anything is looked for in it (a probe there finds
+    # nothing, and would fall back to another VM's settings), as scripts/lib.sh refuses it, in the same words.
+    if os.path.isdir(VMS_DIR) and not os.access(VMS_DIR, os.X_OK):
+        raise Unclear(VMS_LOCKED)
+
+    def main_name():
+        vals = dict(base)
+        vals.update(_parse_strict(MAIN_CONFIG))
+        return _name(vals, LAB, home, _label(MAIN_CONFIG), DEFAULT_VM_NAME)
+
+    def both(name):
+        return Unclear(f"config/local.env and config/vms/{name}.env are both settings for the VM {name} "
+                       "(scripts/lib.sh refuses it: keep one)")
+    cfg, name = env.get("MCOMP_CONFIG") or "", env.get("MCOMP_VM") or ""
+    if name:
+        if not _NAME.fullmatch(name):
+            raise Unclear(f"MCOMP_VM ({name}) isn't a VM name")
+        main_vm = main_name() if os.path.isfile(MAIN_CONFIG) else None
+        mine = os.path.join(VMS_DIR, name + ".env")
+        if os.path.isfile(mine):
+            if main_vm == name:
+                raise both(name)
+            path = mine
+        elif main_vm == name:
+            path = MAIN_CONFIG
+        elif main_vm is None and name == DEFAULT_VM_NAME:
+            path = None                         # the defaults alone (the main VM, with no config/local.env)
+        else:
+            raise Unclear(f"MCOMP_VM names {name}, which this checkout has no settings for (scripts/lib.sh refuses it)")
+        # No file chosen (the defaults alone): no MCOMP_CONFIG is that. Otherwise the two compared as scripts/lib.sh
+        # compares them (mc_realpath: a link to the file isn't the file).
+        if cfg and (path is None or _mc_realpath(cfg) is None or _mc_realpath(cfg) != _mc_realpath(path)):
+            raise Unclear(f"MCOMP_CONFIG ({cfg}) and MCOMP_VM ({name}) choose different settings")
+    elif cfg:
+        if not os.path.isfile(cfg):
+            raise Unclear(f"MCOMP_CONFIG names {cfg}, which isn't a settings file (scripts/lib.sh then acts on none)")
+        path = cfg
+    else:
+        pointer = None if env.get("MCOMP_NO_DEFAULT_VM") else read_default_vm()
+        if pointer:
+            return resolve_default(pointer, env)
+        path = MAIN_CONFIG if os.path.isfile(MAIN_CONFIG) else None
+    if path is not None and not os.access(path, os.R_OK):
+        raise Unclear(f"can't read the settings file {_label(path)} (scripts/lib.sh refuses it)")
+    if path is not None and os.path.isdir(VMS_DIR) and not os.access(VMS_DIR, os.X_OK):
+        raise Unclear(VMS_LOCKED)
+    if path is not None and os.path.isdir(VMS_DIR) and _under_vms_folder(path):
+        raise Unclear(f"{_label(path)} is in a folder under config/vms/, which holds VMs' own settings files only")
+    vm = _vms_stem(path) if path is not None else None
+    if vm is not None:
+        if not _NAME.fullmatch(vm):
+            raise Unclear(f"config/vms/{vm}.env: '{vm}' isn't a VM name")
+        vals = {k: v for k, v in base.items() if k not in IDENTITY}
+        vals.update(_parse_strict(path))
+        named = _value(vals["VM_NAME"], LAB, home) if vals.get("VM_NAME") else ""
+        if named is None:
+            raise Unclear(f"config/vms/{vm}.env: VM_NAME uses a variable this doesn't read")
+        if named and named != vm:
+            raise Unclear(f"config/vms/{vm}.env names the VM '{named}'; a file in config/vms/ is for the VM of its own name")
+        if vm.endswith(("-baseline", "-baseline-prev")) or "-ckpt-" in vm:
+            raise Unclear(f"config/vms/{vm}.env: a VM's name can't end in -baseline or -baseline-prev or have -ckpt- in it")
+        if os.path.isfile(MAIN_CONFIG) and main_name() == vm:
+            raise both(vm)
+    return path, None
+
+
+def strict_setting(key, env=None, home=None):
+    """KEY's value in the settings this process acts on, read strictly: config/defaults.env, then the settings file
+    strict_choice chooses (as scripts/lib.sh's mc_load_settings does; a config/vms/ file never takes IDENTITY from the
+    defaults), each _parse_strict (a file that isn't plain assignments only raises Unclear, one that is there but can't
+    be read OSError), and the value as bash gives it (_value: quotes as bash takes them, $HOME, $LAB_ROOT and ~ where
+    bash expands it); the default computer's, from the settings scripts/lib.sh resolved. "" when no file sets KEY, or
+    sets it empty. Unclear when it uses any other variable, and wherever strict_choice refuses."""
+    env = os.environ if env is None else env
+    home = home or env.get("HOME") or os.path.expanduser("~")
+    path, resolved = strict_choice(env, home)
+    if resolved is not None:
+        return resolved.get(key) or ""
+    base = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
+    if path is None:                            # the defaults alone
+        vals, path = dict(base), os.path.join(LAB, "config", "defaults.env")
+    else:
+        vals = {k: v for k, v in base.items() if k not in IDENTITY} if _vms_stem(path) is not None else dict(base)
+        vals.update(_parse_strict(path))
+    if key not in vals:
+        return ""
+    v = _value(vals[key], LAB, home)
+    if v is None:
+        raise Unclear(f"{_label(path)}: {key} uses a variable this doesn't read ({vals[key]})")
+    return v
 
 
 def computers(root=None, home=None, env=None):
@@ -568,6 +733,10 @@ def computers(root=None, home=None, env=None):
     if cfg:
         real = os.path.realpath(cfg)
         vms_real = os.path.realpath(vms)
+        named = _mc_realpath(cfg)
+        if named and os.path.isdir(vms) and os.path.dirname(named).startswith(vms_real + os.sep):
+            raise Unclear(f"MCOMP_CONFIG ({cfg}) is in a folder under config/vms/, which holds VMs' own settings files "
+                          "only (scripts/lib.sh refuses it)")
         if real == os.path.realpath(main_file):
             return out
         if os.path.dirname(real) == vms_real and real.endswith(".env"):

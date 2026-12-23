@@ -4463,6 +4463,27 @@ def fix23_checks():
                                    and "bt-23a" not in r.hub.target_win)
         finally:
             r.hub.up_gen = old
+        # with the replay guard (REPLAY_GUARD): the withheld answer's call ran, so its outcome is uncertain, and the key
+        # guard's record of it goes
+        reset()
+        r.hub.up_gen = old + 1
+        try:
+            args = {"pid": 50, "window_id": W_CONSOLE, "text": "hello"}
+            acts, cl, key = r.hub.replay_acts("type_text", args), Cl(), "c999.90"
+            r.hub.replay_marks.clear()
+            r.hub.key_pending[key] = {}
+            r.hub.pending[key] = {"client": cl, "id": 7, "method": "tools/call", "gen": old, "t0": time.time(),
+                                  "seq": cap.next_seq(), "tool": "type_text", "args": args, "replay": acts}
+            r.hub.on_upstream({"jsonrpc": "2.0", "id": key, "result": {"content": [{"type": "text", "text": "ok"}]}})
+            check("an acting call whose answer is withheld (its connection was replaced) counts as an uncertain outcome "
+                  "for the replay guard, and leaves no key-guard record", bool(acts) and got_stale(cl.out)
+                  and len(r.hub.replay_marks) > 0 and key not in r.hub.key_pending,
+                  (acts, cl.out, len(r.hub.replay_marks)))
+        finally:
+            r.hub.up_gen = old
+            r.hub.replay_marks.clear()
+            r.hub.pending.pop("c999.90", None)
+            r.hub.key_pending.pop("c999.90", None)
         # recheck 22 G2: an old element token, its snapshot id the new runtime's for another window
         reset()
         r.hub.up_gen = old + 1

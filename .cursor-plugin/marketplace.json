@@ -4,7 +4,7 @@
     "name": "Metavert"
   },
   "metadata": {
-    "description": "Give your agents a computer with a web browser: Ubuntu or macOS on your Macs, or Ubuntu in a cloud."
+    "description": "Give your agents a computer of their own: Ubuntu or macOS on your Macs, or Ubuntu in a cloud."
   },
   "plugins": [
     {

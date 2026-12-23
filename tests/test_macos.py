@@ -587,6 +587,7 @@ vm_lookup() { case "$1" in src-baseline) echo present ;; *) echo absent ;; esac;
 vm_status() { echo stopped; }
 vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC_REFUSAL="macOS allows at most 2 (a and b)"; return 1; }
 lume_field() { echo none; }
+mc_sa() { MC_SA=(); }; mc_clone_args() { MC_CA=(); }; mc_create_args() { MC_CR=(); }   # no VM_STORAGE: as before
 vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
 wait_ssh() { return 0; }; wait_session() { return 0; }
 sleep() { step "sleep $1"; SECONDS=$(( SECONDS + ${1%.*} )); }      # the harness's clock moves with its sleeps
@@ -691,6 +692,14 @@ def misc_checks():
         check("view --open from an agent, the VM running without its window: refused (it would restart it, closing its "
               "apps), naming the command for the user", r.returncode == 1 and "ask the user to run metacomputer --vm "
               "mac1 view --open in Terminal on the Mac's screen" in r.stderr and not b.acted(), r.stderr[-300:])
+        r = b.run("--vm", "mac1", "input-reset", "--json")
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = None
+        check("input-reset --json on a macOS computer (no input reset needed): still one JSON object, exit 0",
+              r.returncode == 0 and isinstance(j, dict) and j.get("devices") is None and j.get("live_view") is None
+              and "needs no input reset" in j.get("note", ""), (r.returncode, r.stdout[-300:]))
         if ARM:
             for args, words in (
                     # where a macOS computer can be is each place's manifest's word now (lib/placement.py os-ok)
@@ -982,9 +991,11 @@ def handoff_words_checks():
     src = open(os.path.join(LAB, "lib", "handoff.py")).read()
     body = src[src.index("\ndef open_and_wait("):src.index("\n\n\n", src.index("\ndef open_and_wait("))]
     check("opening one works out what the computer's guest needs (no_input_reset) before anything is recorded, outside "
-          "the record's try: the reset reads only its answer", body.count("no_input_reset()") == 1
+          "the record's try: the reset reads only its answer (known before the record when there's none to make, run "
+          "after it otherwise)", body.count("no_input_reset()") == 1
           and body.index("skip_reset = no_input_reset()") < body.index("held = owners.dispatch(")
-          < body.index("write_record(rec)") < body.index("if skip_reset else"), body[:600])
+          < body.index("if skip_reset else") < body.index("write_record(rec)")
+          < body.index("reset = reset or input_reset.at_handoff(TRANSPORT)"), body[:600])
 
 
 def main():

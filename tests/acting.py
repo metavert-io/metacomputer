@@ -124,7 +124,9 @@ PROGRAMS = {
     "lib/events.py": NONE,
     "lib/guest_import.py": THROUGH,                         # the caller's command after `--` (a read of the guest)
     "guests/ubuntu/guest_inspect.py": GUEST,                # (--render only formats the guest's answer on the Mac)
+    "guests/ubuntu/live_view_reset.py": GUEST,              # sent by lib/input_reset.py's view and reset, and handoff.py
     "guests/macos/guest_inspect.py": GUEST,                 # (as Ubuntu's)
+    "guests/ubuntu/read_only_confine.py": GUEST,            # (--read-only's confinement: lib/vm_shell_guest.py runs it)
     "lib/guest_profiles.py": GUEST,
     "lib/guest_put.py": ACTS,
     # the handoff's own commands (open, done, cancel, wait, status, the guard, the dialog, the panel): the pause itself
@@ -275,7 +277,9 @@ BIN = {
     "refdisk": NONE,
     "net": lambda a, remote=False: ((LIFECYCLE if remote else ACTS) if _first(a) in ("allow", "remove", "clear", "egress")
                                     else NONE),
-    "vm": lambda a: ACTS if _first(a) == "delete" else THROUGH if _first(a) == "create" else NONE,
+    # vm move NAME --storage LOC copies, writes and deletes (held as vm delete is); with --dry-run it only reads
+    "vm": lambda a: (ACTS if _first(a) == "delete" or (_first(a) == "move" and "--dry-run" not in a)
+                     else THROUGH if _first(a) == "create" else NONE),
     "cloud": lambda a: (USER if ("teardown" in a or any(w.startswith("--forget") for w in a)) and "sprites" not in a
                         else SHARED if _first(a) == "setup" else NONE),
     "secrets": _secrets,

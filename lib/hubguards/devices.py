@@ -138,13 +138,19 @@ class Devices:
             if self.recordings or self.driver_browsers:
                 return RESET_RECORDING, {"code": "input_reset_recording", "effect": "refused",
                                          "hint": "delivery_mode foreground, or stop_recording"}
-        with self.connect_lock:
-            if self.up is proc and proc is not None:
-                self.up, self.ready = None, False
-                self._kill_leader(proc)          # its reader ends the rest of it (_upstream_closed)
-        self.note("the driver's virtual input devices were removed after this connection used them; reconnecting "
-                  "so its next pointer or keyboard input makes new ones")
-        err = self.connect()
+        # The same computer and windows on the new connection: the runtime's reset keeps the bot check's marks and the
+        # person's clearances (lib/mcp_hub.py _reset_runtime; their widget rows come from the next whole read).
+        self.renewing = True
+        try:
+            with self.connect_lock:
+                if self.up is proc and proc is not None:
+                    self.up, self.ready = None, False
+                    self._kill_leader(proc)          # its reader ends the rest of it (_upstream_closed)
+            self.note("the driver's virtual input devices were removed after this connection used them; reconnecting "
+                      "so its next pointer or keyboard input makes new ones")
+            err = self.connect()
+        finally:
+            self.renewing = False
         return (err, None) if err else None
 
 

@@ -27,6 +27,11 @@ build.sh               its build steps (bash hooks, gs_ubuntu_*): the cloud imag
                        image server's check at install
 guest.py               the #cloud-config a provider's VM is given (user_data)
 guest_inspect.py       `metacomputer inspect`'s snapshot (/proc, wmctrl, xprop, ss) and its rendering
+live_view_reset.py     the live view's restart (parts.live_view_reset, sent by lib/live_view_reset.py as
+                       `python3 -I -`): x11vnc restarted with session-init's flags when its viewers' input has piled
+                       up in its socket (ss) or it runs without -allinput; one line back
+read_only_confine.py   `metacomputer sh --read-only`'s confinement (Landlock, a seccomp filter, the run's end), sent
+                       with every run: no rebuild (SECURITY.md, "`--read-only`, confined")
 ```
 
 Firefox's and Chrome's files in the guest (rootfs/etc/firefox/policies/, rootfs/usr/lib/firefox/defaults/pref/,
@@ -35,7 +40,13 @@ and the APT keys build.sh fetches) are this guest's today; a browser package may
 
 ## Its tests
 
-- `python3 tests/test_guests.py`: the package (manifest, parts, hooks, generated files, the lint).
+- `python3 tests/test_guests.py`: the package (manifest, parts, hooks, generated files, the lint), the `--read-only`
+  confinement (its seccomp program in a BPF interpreter, its Landlock rules, every step failing closed, its run), and
+  the live view restart's flags against session-init's.
+- `metacomputer sh --read-only --timeout 120 --file tests/live/read_only_confine_check.sh`: the confinement on a
+  running computer, one line per check.
+- `python3 tests/test_handoff.py`: the live view's restart as the handoff, `view --open` and `input-reset` run it
+  (a stand-in guest).
 - `python3 tests/test_remote.py`, `tests/test_sprites.py`, `tests/test_vercel.py`, `tests/test_cloudflare.py`: the
   setup over SSH, the bootstrap, the guest firewall and the providers' targets in provision.sh.
 - `python3 tests/test_ssh_options.py`: the guest's sshd settings and key lists.

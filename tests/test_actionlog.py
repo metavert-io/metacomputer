@@ -171,6 +171,15 @@ def main():
                 {"jsonrpc": "2.0", "method": "notifications/metacomputer/withheld",
                  "params": {"id": "c1.9", "tool": "get_window_state",
                             "reason": "its driver connection was replaced while the call ran"}},
+                # the hub's own records (the replay guard's): only their known fields, never text
+                {"jsonrpc": "2.0", "method": "notifications/metacomputer/record",
+                 "params": {"kind": "uncertain_outcome", "tool": "type_text", "window_id": 7, "steps": [0, 2, "x"],
+                            "source": "dropped", "text": "typed-secret-words", "args": {"text": "typed-secret-words"}}},
+                {"jsonrpc": "2.0", "method": "notifications/metacomputer/record",
+                 "params": {"kind": "replay_refused", "tool": "typed secret words", "step": 1, "mode": "on",
+                            "source": "repeat"}},
+                {"jsonrpc": "2.0", "method": "notifications/metacomputer/record",
+                 "params": {"kind": "call", "tool": "click"}},
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "boom", "arguments": {}}}]
         env = dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key)
         p = subprocess.run([sys.executable, os.path.join(LAB, "lib", "mcp_relay.py"), sys.executable, fake],
@@ -190,7 +199,20 @@ def main():
               "nothing of the answer", len(held) == 1 and held[0].get("id") == "c1.9"
               and held[0].get("tool") == "get_window_state" and "replaced" in held[0].get("reason", "")
               and not {"result", "text", "args"} & set(held[0]), str(held)[:300])
+        hub_recs = [{k: v for k, v in r.items() if k not in ("seq", "ts", "prev", "hash", "t")} for r in recs
+                    if r["type"] in actionlog.HUB_RECORDS]
+        check("relay logs the hub's own records with their known fields only (no text, no arguments, a tool's name only "
+              "when it is one); a record of another kind isn't logged",
+              hub_recs == [{"type": "uncertain_outcome", "tool": "type_text", "window_id": 7, "steps": [0, 2],
+                            "source": "dropped"},
+                           {"type": "replay_refused", "step": 1, "mode": "on", "source": "repeat"}]
+              and kinds.count("call") == 2 and "typed-secret-words" not in open(newest).read(), hub_recs)
         check("relay's log verifies", verify(newest, base, key + ".pub")["ok"])
+
+        check("hub_record: an unknown kind, or no object, is nothing; bools and huge numbers aren't numbers",
+              actionlog.hub_record({"kind": "result"}) is None and actionlog.hub_record("uncertain_outcome") is None
+              and actionlog.hub_record({"kind": "uncertain_outcome", "window_id": True, "step": 1 << 60,
+                                        "source": "elsewhere", "mode": "off"}) == ("uncertain_outcome", {}))
 
         # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last.
         order = os.path.join(td, "order", "2026-01-02")

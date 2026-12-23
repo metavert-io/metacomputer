@@ -195,19 +195,53 @@ def human_module():
     return mod
 
 
+class FakeDBusError(Exception):
+    """A D-Bus error as python3-dbus raises it: get_dbus_name() says which."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.name = name
+
+    def get_dbus_name(self):
+        return self.name
+
+
+NO_TEXT = FakeDBusError("org.freedesktop.DBus.Error.UnknownInterface")      # an element with no Text interface
+NO_REPLY = FakeDBusError("org.freedesktop.DBus.Error.NoReply")               # a read that failed
+
+
 class FakeTree:
-    """Nodes: (role, name, states, text, docurl, children)."""
+    """Nodes: (role, name, states, text, docurl, children[, embedded]). text may be an exception (raised by text()); the
+    element's Hypertext links put its children (or the indexes in `embedded`, or none for "no hypertext") at its U+FFFC
+    in order, as AT-SPI's hypertext contract does."""
 
     def __init__(self, app_name, frames, pid=4242):
-        self.pid, self.nodes, self.counts, self.geo = pid, {}, {}, {}
+        self.pid, self.nodes, self.counts, self.geo, self.embedded = pid, {}, {}, {}, {}
         self.app = self._add(("application", app_name, 0, "", None, frames))
 
     def _add(self, n):
         ref = ("fake", "/n%d" % len(self.nodes))
-        role, name, st, text, url, kids = n
+        role, name, st, text, url, kids = n[:6]
         self.nodes[ref] = None                    # its place first, so its children get refs of their own
         self.nodes[ref] = (role, name, st, text, url, [self._add(k) for k in kids])
+        if len(n) > 6:
+            self.embedded[ref] = n[6]
         return ref
+
+    def links(self, r):
+        emb = self.embedded.get(r, "all")
+        if emb is None:
+            raise NO_TEXT
+        if isinstance(emb, Exception):
+            raise emb                                       # (a link that couldn't be read after GetNLinks)
+        if emb == "toomany":
+            return [None] * 2001
+        text, kids = self.nodes[r][3], self.nodes[r][5]
+        if isinstance(text, Exception):
+            raise text
+        marks = [i for i, ch in enumerate(text) if ch == "\ufffc"]
+        emb = list(range(len(kids))) if emb == "all" else emb
+        return [(kids[e], marks[n]) for n, e in enumerate(emb) if n < len(marks)]
 
     def apps(self):
         return [(self.app, self.pid)]
@@ -225,10 +259,12 @@ class FakeTree:
         return self.nodes[r][5]
 
     def text(self, r):
+        if isinstance(self.nodes[r][3], Exception):
+            raise self.nodes[r][3]
         return self.nodes[r][3]
 
     def char_count(self, r):
-        return self.counts.get(r, len(self.nodes[r][3]))
+        return self.counts.get(r, len(self.nodes[r][3]) if isinstance(self.nodes[r][3], str) else 0)
 
     def doc_url(self, r):
         return self.nodes[r][4]
@@ -253,7 +289,7 @@ def firefox(bar_text, doc_url, title, fields, bar_states=()):
     show = H.SHOWING
     bar = ("combo box", "Search with Google or enter address", S(show, H.EDITABLE, *bar_states), bar_text, None, [])
     nav = ("tool bar", "Navigation", S(show), "", None, [("panel", "", S(show), "", None, [bar])])
-    doc = ("document web", title, S(show), "", doc_url, fields)
+    doc = ("document web", title, S(show), "\ufffc" * len(fields), doc_url, fields)     # (AT-SPI: U+FFFC where each child is)
     content = ("internal frame", "", S(show), "", None, [doc])
     return ("frame", title + " — Mozilla Firefox", S(show, H.ACTIVE), "", None, [nav, ("scroll pane", "", S(show), "", None, [content])])
 

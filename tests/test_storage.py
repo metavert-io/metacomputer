@@ -58,8 +58,15 @@ os.environ.update(MCOMP_STORAGE_HOME=os.path.join(TMP, "state"), MCOMP_STORAGE_D
                   MCOMP_SSH_DIR=os.path.join(TMP, "ssh"), MCOMP_VOLUMES="", MCOMP_REFDISKS="",
                   MCOMP_DRIVER_MODE="standard", MCOMP_DRIVER_MANIFEST="", MCOMP_EVENTS_DIR=os.path.join(TMP, "events"),
                   MCOMP_LOG_DIR=os.path.join(TMP, "logs"))
-for d in ("run", "ssh", "logs"):
+for d in ("run", "ssh", "logs", "runner-vms"):
     os.makedirs(os.path.join(TMP, d), exist_ok=True)
+# The VM runner, stood in for: where it keeps VMs (its `config get`), which no folder volume may reach
+# (lib/storage.py runner_storage). Never this Mac's runner or its settings.
+with open(os.path.join(TMP, "runner"), "w") as _f:
+    _f.write("#!/bin/sh\n[ \"$1 $2\" = \"config get\" ] || exit 1\n"
+             f"printf 'Configured VM storage locations:\\n  - home: {os.path.join(TMP, 'runner-vms')} (default)\\n'\n")
+os.chmod(os.path.join(TMP, "runner"), 0o755)
+os.environ["MCOMP_LUME"] = os.path.join(TMP, "runner")
 import storage  # noqa: E402
 H = storage.guest_home()   # the desktop user's home in the VM
 import guest_put  # noqa: E402
@@ -151,7 +158,10 @@ def test_refusals():
         "a link (inside an allowed folder) to .ssh": os.path.join(home, "project", "sneaky"),
         "/": "/", "/Volumes": "/Volumes", "/tmp itself": "/tmp", "/System": "/System", "/usr": "/usr",
         "/Applications": "/Applications", "STORAGE_DIR itself": where["data"],
+        "a storage location of the VM runner's (its config get)": os.path.join(TMP, "runner-vms"),
+        "inside one": os.path.join(TMP, "runner-vms", "sub"),
     }
+    os.makedirs(os.path.join(TMP, "runner-vms", "sub"), exist_ok=True)
     for what, p in refused.items():
         if os.path.isdir(p):
             check(f"refused: {what}", raises(storage.check_shareable, p, **where) is not None)
@@ -170,6 +180,165 @@ def test_refusals():
     finally:
         os.rmdir(sock)
     check("refused: a folder that doesn't exist", raises(storage.check_shareable, os.path.join(home, "nope"), **where))
+
+
+def test_runner_storage():
+    """The runner's storage folders are read strictly (lib/storage.py runner_dir): one that isn't absolute, has .. in
+    it or can't be read refuses every folder; one not made yet, under a linked parent, is judged where it really is;
+    and the runner is the settings' LUME when lib/storage.py runs on its own."""
+    print("\nthe VM runner's storage folders, read strictly")
+    base = os.path.join(TMP, "rs")
+    real, link, allowed = os.path.join(base, "real-parent"), os.path.join(base, "link-parent"), os.path.join(base, "own")
+    for d in (real, allowed, os.path.join(base, "noperm")):
+        os.makedirs(d, exist_ok=True)
+    if not os.path.islink(link):
+        os.symlink(real, link)
+    for what, runner in (("a relative path", ["relative/vms"]), ("a path with ..", [os.path.join(base, "own", "..", "x")]),
+                         ("a folder under one it can't read", [os.path.join(base, "noperm", "vms")])):
+        os.chmod(os.path.join(base, "noperm"), 0o000)
+        try:
+            e = raises(storage.check_shareable, allowed, runner=runner)
+        finally:
+            os.chmod(os.path.join(base, "noperm"), 0o755)
+        check(f"a storage location of the runner's that is {what}: every folder refused (never a guessed spelling)",
+              e is not None and "where the VM runner keeps VMs can't be told" in e, e)
+    runner = [os.path.join(link, "vms")]          # not made yet, under a linked parent
+    e = raises(storage.check_shareable, real, runner=runner)
+    check("a storage location not made yet, under a linked parent: its real parent refused (it would hold it)",
+          e is not None and "is or holds" in e and os.path.join(os.path.realpath(real), "vms") in e, e)
+    check("...a folder of its own beside it still allowed", raises(storage.check_shareable, allowed, runner=runner) is None)
+    # From the runner itself: a location it lists that isn't absolute refuses every folder.
+    rel_runner = os.path.join(base, "rel-runner")
+    with open(rel_runner, "w") as f:
+        f.write("#!/bin/sh\n[ \"$1 $2\" = \"config get\" ] || exit 1\n"
+                "printf 'Configured VM storage locations:\\n  - rel: vms-here (default)\\n'\n")
+    os.chmod(rel_runner, 0o755)
+    saved = os.environ["MCOMP_LUME"]
+    os.environ["MCOMP_LUME"] = rel_runner
+    try:
+        e = raises(storage.check_shareable, allowed)
+    finally:
+        os.environ["MCOMP_LUME"] = saved
+    check("the runner listing a location that isn't absolute: every folder refused", e is not None
+          and "must be an absolute folder" in e, e)
+    # lib/storage.py on its own (no MCOMP_LUME): the settings' LUME, read strictly (labconfig.strict_setting), each
+    # form bash would expand, and nothing else.
+    fake_home = os.path.join(base, "home")
+    os.makedirs(os.path.join(fake_home, "bin"), exist_ok=True)
+    shutil.copy(saved, os.path.join(fake_home, "bin", "runner"))
+    settings = os.path.join(base, "settings.env")
+    saved_env = {k: os.environ.get(k) for k in ("MCOMP_LUME", "HOME", "MCOMP_CONFIG", "LUME", "MCOMP_VM")}
+
+    def with_lume(line, extra=None):
+        with open(settings, "w") as f:
+            f.write(line + "\n")
+        os.environ.pop("MCOMP_LUME", None)
+        os.environ.pop("LUME", None)
+        os.environ.pop("MCOMP_VM", None)
+        os.environ.update(dict({"HOME": fake_home, "MCOMP_CONFIG": settings}, **(extra or {})))
+    try:
+        lab = os.path.realpath(LAB)
+        for line, want in ((f"LUME={os.path.join(fake_home, 'bin', 'runner')}", os.path.join(fake_home, "bin", "runner")),
+                           ("LUME=~/bin/runner", os.path.join(fake_home, "bin", "runner")),
+                           ("LUME=$HOME/bin/runner", os.path.join(fake_home, "bin", "runner")),
+                           ('LUME="${HOME}/bin/runner"', os.path.join(fake_home, "bin", "runner")),
+                           ("LUME=$LAB_ROOT/bin/runner", os.path.join(storage.labconfig.LAB, "bin", "runner")),
+                           ('LUME="${LAB_ROOT}/bin/runner"', os.path.join(storage.labconfig.LAB, "bin", "runner"))):
+            with_lume(line)
+            got = None
+            try:
+                got = storage.runner_bin()
+            except storage.StorageError as x:
+                got = str(x)
+            check(f"run on its own, {line}: the runner is {want.replace(fake_home, '~').replace(lab, 'LAB')}",
+                  got == want, got)
+        with_lume("LUME=$HOME/bin/runner")
+        got, err = None, None
+        try:
+            got = storage.runner_storage()
+        except storage.StorageError as x:
+            err = str(x)
+        check("...and its storage is that runner's, not lib.sh's default", got is not None
+              and os.path.join(TMP, "runner-vms") in got, err or got)
+        for line in ('LUME="$HOME/${RUNNER_DIR:-.local}/bin/mcomp-vm"', 'LUME="/usr/local/bin/$(which lume)"',
+                     "LUME='$HOME/bin/runner'", 'LUME="~/bin/runner"', "LUME=$ELSEWHERE/runner", "LUME=/opt/../bin/runner",
+                     "LUME=`which lume`", "LUME=$1/runner"):
+            with_lume(line)
+            e = raises(storage.runner_bin)
+            check(f"run on its own, {line}: refused (never taken as a path)", e is not None and "LUME" in e, e)
+        with_lume("LUME=", {"MCOMP_LUME": "/usr/local/bin/$(id)"})
+        e = raises(storage.runner_bin)
+        check("MCOMP_LUME that isn't a plain absolute path: refused", e is not None and "plain absolute path" in e, e)
+        # The settings file chosen as scripts/lib.sh's mc_load_settings chooses it (a checkout of its own: its config/
+        # folder), never a fallback to the defaults' or config/local.env's LUME, and config/local.env read only where
+        # scripts/lib.sh reads it.
+        lc = storage.labconfig
+        fake_lab = os.path.join(base, "lab")
+        os.makedirs(os.path.join(fake_lab, "config", "vms"), exist_ok=True)
+        shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(fake_lab, "config", "defaults.env"))
+        local, work = os.path.join(fake_lab, "config", "local.env"), os.path.join(fake_lab, "config", "vms", "work.env")
+        saved_lc = {k: getattr(lc, k) for k in ("LAB", "VMS_DIR", "MAIN_CONFIG", "DEFAULT_VM_FILE")}
+        lc.LAB, lc.VMS_DIR = fake_lab, os.path.join(fake_lab, "config", "vms")
+        lc.MAIN_CONFIG, lc.DEFAULT_VM_FILE = local, os.path.join(fake_lab, "config", "default-vm")
+        runner = os.path.join(fake_home, "bin", "runner")
+
+        def pick(files, extra, drop_cfg=False):
+            for f in (local, work, os.path.join(fake_lab, "config", "vms", "metacomputer.env")):
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+                    os.remove(f)
+            for f, text in files.items():
+                with open(f, "w") as fh:
+                    fh.write(text)
+            with_lume(f"LUME={runner}", extra)
+            if drop_cfg:
+                os.environ.pop("MCOMP_CONFIG")
+        try:
+            pick({}, {"MCOMP_CONFIG": settings + ".missing"})
+            e = raises(storage.runner_bin)
+            check("MCOMP_CONFIG naming a settings file that isn't there: refused (never the defaults' LUME)",
+                  e is not None and "isn't a settings file" in e, e)
+            pick({}, {"MCOMP_VM": "no-such-vm"}, drop_cfg=True)
+            e = raises(storage.runner_bin)
+            check("MCOMP_VM naming a computer with no settings here: refused (never config/local.env's)",
+                  e is not None and "no settings for" in e, e)
+            pick({work: "SSH_PORT=2401\nVNC_PORT=6101\n"}, {"MCOMP_VM": "work"})
+            e = raises(storage.runner_bin)
+            check("MCOMP_CONFIG and MCOMP_VM choosing different settings: refused", e is not None
+                  and "choose different settings" in e, e)
+            pick({local: "LUME=/opt/other/runner\n"}, {})
+            os.chmod(local, 0o000)
+            got = raises(storage.runner_bin) or storage.runner_bin()
+            check("MCOMP_CONFIG alone with config/local.env unreadable: its own LUME (config/local.env not read)",
+                  got == runner, got)
+            for what, files, extra, drop in (
+                    ("config/local.env naming it", {local: "VM_NAME=work\n", work: "SSH_PORT=2401\nVNC_PORT=6101\n"},
+                     {"MCOMP_VM": "work"}, True),
+                    ("config/local.env with the default name",
+                     {local: "SSH_PORT=2400\n", os.path.join(fake_lab, "config", "vms", "metacomputer.env"):
+                      "SSH_PORT=2401\nVNC_PORT=6101\n"}, {"MCOMP_VM": "metacomputer"}, True),
+                    ("MCOMP_CONFIG naming config/vms/work.env, config/local.env naming work",
+                     {local: "VM_NAME=work\n", work: "SSH_PORT=2401\nVNC_PORT=6101\n"}, {"MCOMP_CONFIG": work}, False)):
+                pick(files, extra, drop_cfg=drop)
+                e = raises(storage.runner_bin)
+                check(f"both config/local.env and config/vms/ claiming the VM ({what}): refused, as scripts/lib.sh does",
+                      e is not None and "are both settings for the VM" in e, e)
+        finally:
+            for f in (local, work):
+                if os.path.exists(f):
+                    os.chmod(f, 0o600)
+            for k, v in saved_lc.items():
+                setattr(lc, k, v)
+        with_lume('LUME=""', {"LUME": saved})
+        e = raises(storage.runner_storage)
+        check("LUME empty in the settings and another in the environment: lib.sh's default, never the environment's",
+              e is not None and "isn't installed" in e, e)
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def dead_pid():
@@ -2687,6 +2856,7 @@ def main():
     try:
         test_parsing()
         test_refusals()
+        test_runner_storage()
         test_locks()
         test_held_strictly()
         test_network()
