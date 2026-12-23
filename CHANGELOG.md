@@ -273,6 +273,9 @@ All notable changes to metacomputer are recorded here. The format follows
   back to a copy from before `presence on`. Now each sink says it can't deliver and why, in the unlock terminal,
   `audit-sink list` and `audit-sink test` (a required sink already refused uses then), and the unlock keeps presence mode
   on and says why; `--no-require-presence` still turns it off for one unlock.
+- **An audit sink removed while it failed leaves nothing behind** (`vault/Server.swift`). One added again under its name
+  waited out the old one's backoff (up to a minute) with the old error shown, and the unlock process looked at the vault
+  twice a second until it ended.
 - **Two tasks started with one name in the same second each get their own** (`bin/metacomputer`, `lib/tasks.py`). The
   second was refused, and its cleanup removed the first one's still empty folders in the VM. Now it takes the next name
   (`mcomp-…-SLUG-2`), as when anything else in the VM has the name, and a start removes only folders it made.

@@ -5272,7 +5272,7 @@ CLAIMS = [
                     r"unlock terminal\), never taken for one with nothing left to send",
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
      and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
-     and "if let last, cursor(name, sink) >= last, sinkNext[name] == nil { continue }" in raw("vault/Server.swift")
+     and "if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
      and "let last = lastAuditSeq(paths.audit)" in raw("vault/Server.swift")
      and "if size != auditSize || readable != auditWasReadable || " in raw("vault/Server.swift")
      and "start_seq: try sinkStart(paths))" in raw("vault/SinkCommands.swift")),
