@@ -224,6 +224,9 @@ FORMS = [
     ("secrets", ["capture", "hk7q2mf", "--as", "a/B"], "act"), ("secrets", ["capture", "--begin", "--window-id", "5"], "act"),
     ("secrets", ["capture", "--rules"], "exempt"), ("secrets", ["capture", "--status", "--json"], "exempt"),
     ("secrets", ["capture-info", "--json"], "exempt"), ("secrets", ["dest", "list"], "exempt"),
+    # what holds the computer (a read of its hub) and ending a hold (the owner's, at their terminal: it changes the hub)
+    ("secrets", ["held"], "exempt"), ("secrets", ["held", "--json"], "exempt"), ("secrets", ["release", "hk7q2mf"], "act"),
+    ("secrets", ["release", "--all"], "act"),
     ("secrets", ["dest", "add", "d", "--run", "/bin/x"], "act"), ("secrets", ["capture-policy", "--outside-rules", "ask"], "act"),
     ("secrets", ["capture-rollback", "a/B"], "act"), ("secrets", ["capture", "rollback", "a/B"], "act"),
     # keys made on the Mac: a mint uses this computer's vault (as a capture's); the kinds and the rules only read

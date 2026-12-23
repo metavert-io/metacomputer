@@ -188,6 +188,7 @@
 #           | capture --begin [--window-id W --site S] | --end | --status | --rules   keys a site makes (SECURITY.md)
 #           | rule add capture --site S --names NS/PATTERN --to DEST [--rotate] | dest add|remove|list
 #           | capture-policy --outside-rules refuse|ask | capture rollback NS/NAME   (capture: your own terminal)
+#           | held [--json] | release HANDLE|--all [--json]   what holds the computer, and ending a hold (your own terminal)
 #           | mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST] [--rotate] [--json] | mint retry NS/NAME
 #           | mint --kinds | --rules   keys made on the Mac through a vendor's API (SECURITY.md); `mint setup KIND`,
 #           | `mint revoke|resolve NS/NAME`, `mint remove KIND` and `rule add mint ...` are yours (your own terminal)
@@ -2065,7 +2066,7 @@ record_blank() { # FILE STARTED|auto ENDED [UNCERTAIN]: the stretches a capture 
     --uncertain "${4:-0}"
 }
 capture_gate() { # ARGS...: lib/capture_gate.py (keys a site made: what the hub holds and shows, the quarantine)
-  "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@"
+  ( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )      # (its log's settings, this computer's name)
 }
 capture_excludes() { # BASE: sets CAPTURE_EXCLUDES (quoted tar --exclude= words for a guest command) for a copy of
   # BASE in the computer, leaving out the driver recordings a secret a site made stopped (lib/capture_gate.py); 1 when
@@ -2733,7 +2734,7 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
     [ ${#want[@]} -gt 0 ] && [ -f "$pidf" ] || continue
     # Keys a site made: nothing is copied while the hub holds one or a window shows one, a recording one stopped is
     # quarantined (it stays in the computer), and a turn copied just before the hub saw it is taken out of the copy.
-    capture_gate check --what "a task's copy" 2>/dev/null || continue
+    capture_gate check --no-record --what "a task's copy" 2>/dev/null || continue
     if ! capture_gate in-quarantine "$guest" --home "$(dirname "$GUEST_RUN_DIR")"; then capture_sweep "$host" --all-if-unknown; break; fi
     # Only the folders asked for are taken from the VM's answer (--only-top), a file the Mac already has is
     # never replaced, by a file or a folder (--keep-existing), and the copy has a deadline.
@@ -3391,6 +3392,18 @@ secrets_log() { # KIND: put the result JSON (stdin, metadata only) in the signed
   fi
 }
 do_secrets() { # the vault's commands, with this VM's name, port, keys, host key and gateway filled in
+  # What holds this computer (keys a site made, in its hub) and ending a hold: the owner's own, at their own terminal
+  # (lib/capture.py checks it, and the hub checks the process that asks); no vault involved.
+  case "${1:-}" in
+    held) shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --held "$@" ;;
+    release)
+      shift
+      case "${1:-}" in
+        --all) shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --release-all "$@" ;;
+        ""|-*) die "usage: metacomputer secrets release HANDLE|--all [--json]   (your own terminal; \`metacomputer secrets held\` lists them)" ;;
+        *) local h="$1"; shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --release "$h" "$@" ;;
+      esac ;;
+  esac
   [ -x "$VAULT_BIN" ] || die "the secrets vault isn't installed: run scripts/build-vault.sh (or ./install.sh)"
   case "$("$VAULT_BIN" version --json 2>/dev/null)" in
     *'"build":"release"'*) ;;

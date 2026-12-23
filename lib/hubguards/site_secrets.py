@@ -608,9 +608,9 @@ class SiteSecrets:
         """Whether a get_window_state answer is a whole read of its window (secretmask.read_problem says why not)."""
         return secretmask.read_problem(args, res) is None
     def shield_words(self, text):
-        """A screenshot note or a refusal, with how every window's shield ends and what's left when it's on."""
-        more = self.capture.every_window_words()
-        return text + (" " + more if more else "")
+        """A screenshot note or a refusal as it is: here they already say what holds the computer (why(), with how
+        every window's shield ends and what's left when it's on)."""
+        return text
     def mask_own_text(self, text):
         """Text of the hub's own (a reason, a note, the closing notice it logs) with every value it holds, what every
         window's shield saw and every key the detectors find masked (every long random string while any shield or
@@ -660,6 +660,15 @@ class SiteSecrets:
         if known:
             self.note("stopped the driver's recording: a secret is on screen", kind="secrets")
         return known
+    def shield_refusal(self, what, where, extra=""):
+        """A refusal while a window shows a secret: what isn't done, and what holds it now (secretmask why(): each
+        handle's kind, the rule that found it, its age and when it ends, and the owner's commands)."""
+        return secretmask.SHIELD_REFUSAL.format(what=what, where=where) + extra + " " + self.capture.why()
+
+    def shield_note(self):
+        """The note on a read whose screenshot was withheld, with what holds it now."""
+        return secretmask.SHIELD_NOTE + " " + self.capture.why()
+
     def capture_screens(self, name, args):
         """While a window shows a secret (or a --begin shield is on): (refusal, None) for a screenshot of a shielded
         window or of the desktop, a screenshot file, a driver recording or a script (which can take any of them), in
@@ -674,17 +683,16 @@ class SiteSecrets:
             tabbed = [(name, args)] + (list(steps_of(args)) if name == "run_steps" else [])
             for tool, a in tabbed:
                 if isinstance(a, dict) and tab_snapshot(tool, a) and tool == "zoom":
-                    return secretmask.SHIELD_REFUSAL.format(what="a zoom isn't taken", where="a browser tab"), None
+                    return self.shield_refusal("a zoom isn't taken", "a browser tab"), None
                 if isinstance(a, dict) and tab_snapshot(tool, a) and files(a) and tool != "run_steps":
-                    return secretmask.SHIELD_REFUSAL.format(what="a screenshot file isn't written",
-                                                            where="a browser tab"), None
+                    return self.shield_refusal("a screenshot file isn't written", "a browser tab"), None
             for tool, a in tabbed:
                 if isinstance(a, dict) and tab_snapshot(tool, a) and a.get("include_screenshot") is not False:
                     asked = bool(a.get("include_screenshot"))   # (get_browser_state's default is no picture)
                     if tool == "get_browser_state" or asked:
                         a["include_screenshot"] = False
                         if asked:
-                            note = secretmask.SHIELD_NOTE
+                            note = self.shield_note()
         if not self.capture.any_shield():
             return None, note
 
@@ -702,21 +710,21 @@ class SiteSecrets:
             if tab_snapshot(tool, a):
                 w = None                # (a tab's call: its window_id says nothing of what it pictures)
             if tool == "run_script":
-                return secretmask.SHIELD_REFUSAL.format(what="a script (which can take a screenshot or start a "
-                                                             "recording) doesn't run", where="this computer"), None
+                return self.shield_refusal(what="a script (which can take a screenshot or start a recording) doesn't "
+                                                "run", where="this computer"), None
             if tool in ("start_recording", "replay_trajectory"):
-                return secretmask.SHIELD_REFUSAL.format(what="a driver recording doesn't start", where="this computer"), None
+                return self.shield_refusal(what="a driver recording doesn't start", where="this computer"), None
             if tool in ("get_desktop_state", "parse_visual_regions"):
-                return secretmask.SHIELD_REFUSAL.format(what=f"{tool} (a screenshot of the desktop) isn't taken",
-                                                        where="a window") + " list_windows lists the windows.", None
+                return self.shield_refusal(what=f"{tool} (a screenshot of the desktop) isn't taken", where="a window",
+                                           extra=" list_windows lists the windows."), None
             if tool == "zoom" and (shielded(w) or tool != name):
-                return secretmask.SHIELD_REFUSAL.format(what="a zoom isn't taken", where="that window"), None
+                return self.shield_refusal(what="a zoom isn't taken", where="that window"), None
             if files(a) and tool != "run_steps" and (shielded(w) or tool != name):
-                return secretmask.SHIELD_REFUSAL.format(what="a screenshot file isn't written", where="that window"), None
+                return self.shield_refusal(what="a screenshot file isn't written", where="that window"), None
             if tool in ("get_window_state", "verify_state", "get_browser_state") and (shielded(w) or tool != name):
                 if a.get("include_screenshot", tool == "get_window_state") is not False:
                     a["include_screenshot"] = False
-                    note = secretmask.SHIELD_NOTE
+                    note = self.shield_note()
         return None, note
 
 
@@ -759,7 +767,7 @@ def notes(hub, a):
     msg, m = a.msg, a.m
     if isinstance(msg.get("result"), dict):
         if m.shots:
-            hub_notes.add(msg["result"], hub.shield_words(secretmask.SHIELD_NOTE), front=True)
+            hub_notes.add(msg["result"], hub.shield_note(), front=True)
         if m.rec_stopped:
             hub_notes.add(msg["result"], secretmask.RECORDING_NOTE, front=True)
         if m.sec_n:

@@ -6,8 +6,59 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
+  hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
+  makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
+  its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
+  drops a handle's value (and a handle read there that holds the same secret in another form, escaped, say) and takes it,
+  in every form, from what its window's display saw, from every window's, and from another window's where only a call
+  about several windows showed it: each ends only when nothing else it saw keeps it on, a value whose handle is gone
+  included (`--all`: every handle and every window, every window's display
+  included). It remembers the value for the hub's life by its window and a salted digest: read again in that window it's
+  masked, at any strength, but makes no
+  new hold or display (another window, or a restarted hub, holds it as before; so does that window under a `--begin`
+  shield begun later, and every window once the value is captured, whichever form was released); at most 256 values, then
+  a release is refused, as is one the hub couldn't find again there (too long, say): nothing is released then. This is how a false positive that keeps showing ends.
+  Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
+  refuses a request from a process with no terminal, whose ancestry can't be read whole or that is an agent session or
+  has one above it (`owner_terminal_peer`); neither is an MCP tool. Asking never starts a hub or restarts one on other
+  settings, and says so where it can't tell (`MCP_HUB=off`). A release is recorded in
+  `hub.log` and, with `ACTION_LOG=on`, in the signed action log (`secrets_release`: handle, kind, rule, window, and each
+  window taken off display). Tests:
+  `tests/test_secret_capture.py` (refused outside the owner's terminal at the command and at the hub, fails closed on a
+  process with no terminal, a missing one, a bad pid or an agent's own; other settings, no hub, `MCP_HUB=off`; `held`'s
+  fields; what a release ends and what it leaves; one release
+  and `--all`, `get` going ahead after; a released value read again in its window, in another window, after a
+  restart, the caps; the records), `tests/test_tasks.py` (the refusals' records, through the commands themselves),
+  `tests/test_session_guard.py`, `tests/entrypoints.py`.
+
+### Changed
+
+- **A refusal caused by a key a site made says what holds the computer and what to do** (`lib/secretmask.py` why(),
+  `lib/hubguards/site_secrets.py`, `lib/capture_gate.py`, `lib/vm_shell.py`). The hub's screenshot note and its
+  refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`, and `sh`'s note when
+  every long random string in its output was masked now name each live handle, what it looked like, the rule that
+  found it, its window and how long ago ("hk7q2mf, a labelled secret (a label nearby) found 4 min ago in window 7, held
+  while reads show it"), the windows still on display and a `--begin` shield, and say the owner can run `metacomputer
+  secrets held` / `secrets release` in their own terminal, naming the computer when a bare command would reach another (or wait for the hold's end, as before). When the hub runs older code than this
+  install and can't answer, the refusal (and `sh`'s withheld output) says so and to run `metacomputer hub stop`, then
+  `metacomputer hub start`, instead of only "no answer from the hub". `metacomputer update` no longer stops a hub on
+  older code while it holds a key a site made or a window shows one (the hub's status now says `secrets_held` and
+  `secrets_shown`): it says so instead, as for a hub in use. `get` still refuses for the whole computer while a value is
+  held (a script in the VM could write it to a file in another form). The hub parity corpus changes only in these
+  words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
+  every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
+  byte for byte).
+
 ### Fixed
 
+- **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
+  `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
+  finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
+  refused and what held it, or why that couldn't be told, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
+  `metacomputer actions show latest` shows the last file a run with it on wrote.
 - **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
   makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
   get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in
@@ -117,7 +168,7 @@ All notable changes to metacomputer are recorded here. The format follows
   digest, never as text, and made only while the shield has room and within 8 Mi characters a message (past either:
   full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
   closed. Values the shield already holds take none of its room, a value that can't be searched for still counts
-  toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
+  toward the budget, and a read of one window makes no forms for the shield while it's off. A value seen with LF line
   breaks is also found with CRLF ones. A browser tab's call (a `tab_id` or `target_id`, a batch's step too) gets no
   picture while any shield is on or the hub holds any value, whatever window id it names: its screenshot is turned off
   before it goes and taken out of its result, and a screenshot file or a zoom it asks for is refused (its note only

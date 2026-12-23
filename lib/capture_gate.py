@@ -9,8 +9,11 @@ windows show one. A command asks it over its socket, as a status connection, and
 no value is held (they live only in its memory) and the shields' record (RUN_DIR/capture-shields.jsonl) says the rest.
 A hub that runs but can't answer, or a record that can't be read, refuses (fails closed), never passes as "nothing".
 
-  capture_gate.py check [--what WORDS]   exit 0 nothing held or shown; 3 refused (a value held or a window showing
-                                         one: says why on stderr); 4 refused (it can't be told)
+  capture_gate.py check [--what WORDS] [--no-record]
+                                         exit 0 nothing held or shown; 3 refused (a value held or a window showing
+                                         one: says why on stderr); 4 refused (it can't be told). --no-record: a
+                                         check that repeats by itself (the task watcher's), not a refusal of a
+                                         command: kept out of the action log
   capture_gate.py mask [--max-bytes N]   standard input to standard output with every value the hub holds and every
                                          key the detectors find masked; 4 (nothing printed) when it can't be checked
   capture_gate.py spans --since EPOCH    the hub's own record of shielded stretches (JSON), for recording.py blank;
@@ -49,9 +52,10 @@ class Unknown(Exception):
     """The hub runs and couldn't answer, or its record can't be read: the caller refuses."""
 
 
-def ask(params, env=None, timeout=20.0):
+def ask(params, env=None, timeout=20.0, refusals=False):
     """The hub's answer to metacomputer/capture params (a dict), or None when no hub runs for this computer (nothing is
-    held then). Unknown when it runs and doesn't answer. Never starts a hub."""
+    held then). Unknown when it runs and doesn't answer, or refuses (refusals: its refusal is returned instead). Never
+    starts a hub, nor restarts one that runs with other settings."""
     env = dict(os.environ if env is None else env)
     if not os.path.lexists(os.path.join(run_dir(env), "hub", "hub.pid")):
         return None                      # no hub has run for this computer (lib/mcp_hub.py paths: its lock file)
@@ -92,7 +96,7 @@ def ask(params, env=None, timeout=20.0):
                 raise Unknown("the metacomputer hub closed the connection")
             if isinstance(m, dict) and m.get("id") == "gate-1":
                 res = m.get("result")
-                if not isinstance(res, dict) or not res.get("ok"):
+                if not isinstance(res, dict) or not (res.get("ok") or refusals):
                     raise Unknown((res or {}).get("reason") if isinstance(res, dict) else "no answer from the hub")
                 return res
         raise Unknown("no answer from the metacomputer hub")
@@ -113,27 +117,79 @@ def run_dir(env=None):
 def live(env=None):
     """(held, shielded): whether the hub holds a value, and whether a window shows one (or a --begin shield is on).
     With no hub, the shields' record decides the second (an open shield there: True). Unknown when it can't be told."""
+    held, shielded, _why = live_why(env)
+    return held, shielded
+
+
+def live_why(env=None):
+    """(held, shielded, why): live()'s answer, and the hub's words for what holds it (each handle's kind, the rule that
+    found it, its age and when it ends, and the owner's commands: secretmask why()); with no hub, the record's."""
     st = ask({"action": "state"}, env)
     if st is not None:
-        return bool(st.get("held")), bool(st.get("shielded"))
+        why = st.get("why") if isinstance(st.get("why"), str) else ""
+        return bool(st.get("held")), bool(st.get("shielded")), why[:2000]
     path = os.path.join(run_dir(env), secretmask.SHIELDS_FILE)
     if os.path.exists(path) and not os.access(path, os.R_OK):
         raise Unknown("the shields' record can't be read")
-    return False, secretmask.open_shields(run_dir(env))
+    shown = secretmask.open_shields(run_dir(env))
+    return False, shown, ("What holds it: the shields' record says a window showed a secret, and no hub runs to say "
+                          "more; it ends at most " f"{secretmask.BEAT_GRACE_S + secretmask.PREROLL_S} s after the hub "
+                          "last said it was open." if shown else "")
 
 
-def mask_text(texts, env=None):
+STALE_HUB = ("the metacomputer hub for this computer runs older code than this install (it was started before an update "
+             "or a pull): run `metacomputer hub stop`, then `metacomputer hub start` (a hub holding a key a site made "
+             "drops it), or `metacomputer update`, which restarts an idle one")
+
+
+def stale_hint(env=None):
+    """STALE_HUB when this computer's hub runs older code than this checkout (mcp_hub.runs_other_code), else ""."""
+    try:
+        import mcp_hub  # noqa: E402
+        return secretmask.for_this_computer(STALE_HUB) if mcp_hub.runs_other_code(env) else ""
+    except Exception:       # noqa: BLE001  (the hint is extra)
+        return ""
+
+
+def unknown_words(e, env=None):
+    """Why it can't be told, with what to do when the hub runs older code than this checkout (mcp_hub.runs_other_code):
+    it may not know what this version asks."""
+    hint = stale_hint(env)
+    return f"{e}; {hint}" if hint else str(e)
+
+
+def record_refusal(what, held, shielded, why):
+    """A refusal outside the hub (get, task finish, shot), in the signed action log when ACTION_LOG=on: what was refused
+    and why (neither held nor shown: it couldn't be told), never a value (why() has none). Never fails the command."""
+    try:
+        import actionlog  # noqa: E402
+        actionlog.record_event("capture_refused", {"ok": False, "status": "refused", "what": str(what)[:120],
+                                                   "reason": ("held" if held else "shown" if shielded else
+                                                              "can't be told") + ": " + why[:280],
+                                                   "vm": os.environ.get("MCOMP_VM_NAME", "")})
+    except Exception:       # noqa: BLE001
+        pass
+
+
+def mask_text(texts, env=None, info=None):
     """texts (a list of str) masked: the hub's own (every value it holds, every key found, every long random string
     while one is held or shown); with no hub, the detectors alone (every long random string while the record shows a
-    shield). (texts, how many). Unknown when the hub runs and can't do it."""
+    shield). (texts, how many). info (a dict): gets "strong" (whether every long random string was masked) and "why"
+    (what holds the computer, in words). Unknown when the hub runs and can't do it."""
     res = ask({"action": "mask", "texts": list(texts)}, env, timeout=60)
     if res is not None:
         out = res.get("texts")
         if not (isinstance(out, list) and len(out) == len(texts) and all(isinstance(t, str) for t in out)):
             raise Unknown("the metacomputer hub's answer wasn't the texts it was given")
+        if isinstance(info, dict):
+            info["strong"] = bool(res.get("strong"))
+            info["why"] = res["why"][:2000] if isinstance(res.get("why"), str) else ""
         return out, int(res.get("hidden") or 0)
     box = list(texts)
-    _v, n = secretmask.mask_value(box, strong=secretmask.open_shields(run_dir(env)), words_ok=True)
+    strong = secretmask.open_shields(run_dir(env))
+    _v, n = secretmask.mask_value(box, strong=strong, words_ok=True)
+    if isinstance(info, dict):
+        info["strong"], info["why"] = bool(strong), ("the shields' record says a window showed a secret" if strong else "")
     return box, n
 
 
@@ -265,6 +321,7 @@ def main(argv):
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--what", default="this")
+    c.add_argument("--no-record", action="store_true")
     m = sub.add_parser("mask")
     m.add_argument("--max-bytes", type=int, default=64 << 20)
     s = sub.add_parser("spans")
@@ -286,13 +343,16 @@ def main(argv):
     a = p.parse_args(argv)
     try:
         if a.cmd == "check":
-            held, shielded = live()
+            held, shielded, words = live_why()
             if held or shielded:
                 why = ("a window shows a secret a site made (or a `secrets capture --begin` shield is on)" if shielded
                        else "the hub holds a secret a site made (a live handle)")
                 print(f"{a.what} is refused while {why} on this computer: pixels and files can't be masked. Capture "
                       "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
-                      "once no window shows one and no handle is live, it works again", file=sys.stderr)
+                      "once no window shows one and no handle is live, it works again." + (" " + words if words else ""),
+                      file=sys.stderr)
+                if not a.no_record:
+                    record_refusal(a.what, held, shielded, words)
                 return REFUSED
             return 0
         if a.cmd == "mask":
@@ -363,12 +423,14 @@ def main(argv):
                 print(h)
             return REFUSED
     except Unknown as e:
-        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({e})",
+        why = unknown_words(e)
+        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({why})",
               file=sys.stderr)
-        return UNKNOWN
     except Exception as e:      # noqa: BLE001  (fail closed)
+        why = f"the check failed ({type(e).__name__})"
         print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
-        return UNKNOWN
+    if a.cmd == "check" and not a.no_record:
+        record_refusal(a.what, False, False, why)
     return UNKNOWN
 
 

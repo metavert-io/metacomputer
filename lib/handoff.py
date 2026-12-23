@@ -115,13 +115,9 @@ ACTION = ("Run `metacomputer view --open` (Screen Sharing; paste the live-view p
 # How the user's commands for this computer start, in every line a handoff prints: `metacomputer --vm NAME` unless a
 # command that names no computer reaches it (it's the default computer: config/default-vm's, else the main VM), and
 # `MCOMP_CONFIG=FILE metacomputer` for a settings file outside this checkout (as scripts/lib.sh mc_cmd names a config/vms/
-# VM in its hints). A bare `metacomputer handoff done` would act on the default computer, never this one.
-_CLI = []
-
-
+# VM in its hints). A bare `metacomputer handoff done` would act on the default computer, never this one. Worked out each
+# time: the hub gives these too (lib/secretmask.py for_this_computer), and the default can change while it runs.
 def cli_words():
-    if _CLI:
-        return _CLI[0]
     name = os.environ.get("MCOMP_VM_NAME") or ""
     words = "metacomputer"
     if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", name):
@@ -137,13 +133,12 @@ def cli_words():
             words = f"MCOMP_CONFIG={shlex.quote(cfg)} metacomputer"
         elif default not in (None, name):          # the main VM, while config/default-vm names another computer
             words = f"metacomputer --vm {name}"
-    _CLI.append(words)
     return words
 
 
 def named(text):
     """text with each command it gives (`metacomputer ...` in backticks) naming this computer (cli_words)."""
-    return text.replace("`metacomputer ", "`" + cli_words() + " ") if cli_words() != "metacomputer" else text
+    return text.replace("`metacomputer ", "`" + cli_words() + " ")
 
 
 # These are the words of a guest whose live view is a VNC server in the guest. A guest whose live view is another (its
