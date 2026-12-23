@@ -1285,6 +1285,25 @@ def run(td, procs):
     rx.down.discard("/hook")
     r = client("audit-sink", "test", "hook")
     check("audit-sink test: the optional sink catches up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
+    # A log past what's read (1 GiB: a hole in the middle, so it takes no room), its last record as it was.
+    lines = open(alog, "rb").read().splitlines(keepends=True)
+    with open(alog, "r+b") as f:
+        f.truncate(sum(map(len, lines[:-1])) + (1 << 30))
+        f.seek(0, 2)
+        f.write(b"\n" + lines[-1])
+    r = client("audit-sink", "test", "hook")
+    listed = client("audit-sink", "list").stdout
+    with open(alog, "r+b") as f:
+        f.seek(sum(map(len, lines[:-1])) + (1 << 30) + 1)
+        since = f.read()                                  # the last record, and what was written meanwhile
+        f.seek(sum(map(len, lines[:-1])))
+        f.write(since)
+        f.truncate()
+    check("a log too large to read (over 1 GiB): the sinks say they can't deliver and why, never that everything was sent",
+          r.returncode == 4 and "over 1 GiB" in r.stderr and "Sent" not in r.stdout and "last error: audit.jsonl here can't be read" in listed,
+          (r.returncode, r.stdout, r.stderr, listed))
+    r = client("audit-sink", "test", "hook")
+    check("...and once it can be read again they catch up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
     rc, out = tty([BIN, "audit-sink", "remove", "phone"], [("Vault passphrase", current + "\n")])
     check("audit-sink remove phone", rc == 0 and "Removed" in out, out)
     removed_at = max(x["seq"] for x in audit_recs() if x.get("op") == "audit_sink_remove")

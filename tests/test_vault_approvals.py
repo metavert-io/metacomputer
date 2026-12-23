@@ -378,7 +378,8 @@ def run(td, procs):
     check("deny ID: anyone may refuse (it only restricts); the use is refused, exit 2", r.returncode == 0 and rc == 2
           and "deny" in js(out).get("reason", ""), (r.stdout, out))
     d = [x for x in audit_recs() if x.get("op") == "fill" and x.get("request_id") == rid]
-    check("...recorded as login.denied", d and d[0].get("event") == "login.denied" and d[0].get("result") == "denied", d)
+    check("...recorded as login.denied, and as a no (each:no)", d and d[0].get("event") == "login.denied" and d[0].get("result") == "denied"
+          and d[0].get("approval") == "each:no", d)
 
     proc = background(*fill)
     rid = next_request(u)
@@ -453,10 +454,13 @@ def run(td, procs):
           [x[0] for x in res] == [0, 0] and rec.get("approval") == "grant:session" and kinds == ["fill:check", "fill:fill", "fill:check", "fill:fill"]
           and last_fill.get("origins") == [SITE], (res, kinds, last_fill.get("origins")))
     proc = background(*fill)
-    next_request(u)
+    rid = next_request(u)
     rc, out, _ = finish(proc)
-    check("no answer: refused after the timeout", rc == 2, out)
+    check("no answer: refused after the timeout, saying so", rc == 2 and js(out).get("reason") == "nobody answered in 8 s", out)
     u.expect("(no answer in 8 s")
+    d = [x for x in audit_recs() if x.get("op") == "fill" and x.get("request_id") == rid]
+    check("...recorded as nobody's decision (each:none), never as a no", d and d[0].get("result") == "denied"
+          and d[0].get("approval") == "each:none" and d[0].get("reason") == "nobody answered in 8 s", d)
 
     # While a question waits, other requests are served (list, status, requests at once; fills after it).
     proc = background(*fill)
@@ -851,10 +855,12 @@ def run(td, procs):
           rc == 2 and not widened and len(dialogs) == 2 and "for this one use" in dialogs[0]
           and "for every use of web-each until the vault locks" in dialogs[1], (out, widened, dialogs))
     proc = background(*fill)
-    next_request(u)
+    rid = next_request(u)
     u.send("nope\n")
     rc, out, _ = finish(proc)
-    check("...and anything else typed refuses, as before", rc == 2, out)
+    d = [x for x in audit_recs() if x.get("op") == "fill" and x.get("request_id") == rid]
+    check("...and anything else typed refuses, as before, recorded as a no (each:no)", rc == 2 and d
+          and d[0].get("approval") == "each:no", (out, d))
     lock(u)
     u = start_unlock(["--for", "10m", *allow], dict(P, MCOMP_VAULT_TEST_LOCAL_AUTH="allow"))
     r = client(*fill)

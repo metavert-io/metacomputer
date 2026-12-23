@@ -806,7 +806,8 @@ def hub_record(params):
 # never holds a value. Anything else is dropped.
 EVENT_KEYS = ("ok", "name", "vm", "field", "profile", "origin", "chars", "bytes", "route", "reason", "token_id", "api_host", "expires_in_s",
               "status", "fingerprint", "looks_like", "site", "dests", "rule", "source", "handle",   # (these: secrets capture)
-              "found_by", "window_id", "what")   # (secrets release; a refusal outside the hub: capture_gate check)
+              "found_by", "window_id", "what",   # (secrets release; a refusal outside the hub: capture_gate check)
+              "request_id")                      # (the approval it went by: the vault's audit record has the same one)
 
 
 def record_event(kind, data, cfg=None):

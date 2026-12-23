@@ -406,7 +406,9 @@ def offline_checks(td):
     loader = importlib.machinery.SourceFileLoader("secret_fill_mod", os.path.join(LAB, "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill"))
     spec = importlib.util.spec_from_loader("secret_fill_mod", loader)
     sfm = importlib.util.module_from_spec(spec)
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True        # nothing of the tests' in the guest's files
     loader.exec_module(sfm)
+    sys.dont_write_bytecode = was
     js = sfm.read_js('#code"); alert(1); ("', "text")
     check("secret-fill read: the selector goes into its script as a JSON string (no way out of it), the text is bounded",
           json.dumps('#code"); alert(1); ("') in js and str(sfm.READ_MAX) in js and "querySelectorAll(sel)" in js)

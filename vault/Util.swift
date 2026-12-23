@@ -144,6 +144,8 @@ func readFileBytes(_ path: String, max: Int = 1 << 31) throws -> [UInt8] {
     let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
     guard fd >= 0 else { throw VaultError("cannot read \(path): \(String(cString: strerror(errno)))") }
     defer { close(fd) }
+    var st = stat()
+    if fstat(fd, &st) == 0, st.st_size > max { throw VaultError("\(path) is too large") }      // before reading any of it
     var out = [UInt8]()
     var chunk = [UInt8](repeating: 0, count: 1 << 16)
     while true {

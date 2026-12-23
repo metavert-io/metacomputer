@@ -379,7 +379,7 @@ remote_py key-lists --vm "$VM_NAME" --dir "$P/payload" || die "couldn't write th
   echo "MCOMP_VIRTUAL_AUDIO=${VIRTUAL_AUDIO:-off}"
   echo "SECRETS_PROXY_PORT=${SECRETS_PROXY_PORT:-18765}"
 } > "$P/payload/versions.env"
-(cd "$P/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf ../payload.tgz .)
+(cd "$P/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ --uid 0 --gid 0 -czf ../payload.tgz .)
 ok "payload: $(du -h "$P/payload.tgz" | cut -f1) ($CUA_DRIVER_TARBALL, sha256 checked)"
 gssh admin 'sudo rm -rf /opt/metacomputer-payload && sudo install -d -m 0700 /opt/metacomputer-payload && sudo tar -xzf - -C /opt/metacomputer-payload --no-same-owner' \
   < "$P/payload.tgz" || die "couldn't upload the payload"

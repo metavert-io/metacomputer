@@ -5268,6 +5268,25 @@ CLAIMS = [
     ("docs/commands.md", r"\(exit 0 passed, 1 failed, 3 inconclusive, 5 not-run\); (\d) is an error that recorded nothing",
      lambda m: int(m[1]) == 7 and "EXIT_ERROR = 7" in raw("lib/tasks.py") and "return EXIT_ERROR" in raw("lib/tasks.py")
      and "exit 7; }" in fn_src("bin/metacomputer", "do_task")),
+    ("SECURITY.md", r"An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error \(`audit-sink list`,\s+`test`, the "
+                    r"unlock terminal\), never taken for one with nothing left to send",
+     lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else { return nil }" in raw("vault/Sinks.swift")
+     and 'd.problem = "audit.jsonl here can\'t be read, or is over 1 GiB"' in raw("vault/Sinks.swift")),
+    ("docs/commands.md", r"named `mcomp-YYYYMMDD-HHMMSS-SLUG` \(with `-2`, `-3` … when that name was just taken\)",
+     lambda m: '[ $n = 1 ] || name="$base-$n"' in fn_src("bin/metacomputer", "do_task")
+     and "EXIT_TAKEN = 8" in raw("lib/tasks.py") and "[ $rc = 8 ] || exit $rc" in fn_src("bin/metacomputer", "do_task")),
+    ("docs/commands.md", r"filtered to the task's controller, the agent session \(its process and start time\) that ran `task start`",
+     lambda m: 'if same_session((cl.get("claude_pid"), cl.get("claude_start")), controller):' in function_src("lib/tasks.py", "action_log_refs")
+     and "if same_session(file_session, controller):" in function_src("lib/tasks.py", "action_log_refs")
+     and '"claude_start": owners._session_start(agent) if agent else None' in function_src("lib/mcp_relay.py", "session_info")
+     and '"claude_start": owners._session_start(agent) if agent else None' in function_src("lib/vm_shell.py", "session_info")),
+    ("SECURITY.md", r"`each:yes` / `each:no` \(asked, and allowed or refused\), `each:none` \(nobody decided: no answer in time, "
+                    r"the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked;",
+     lambda m: len(re.findall(r'how: "each:no"', raw("vault/Server.swift"))) == 2
+     and all(re.search(rf'case \.{w}:\n\s+return ApprovalOutcome\(yes: false, how: "{how}"', raw("vault/Server.swift"))
+             for w, how in (("terminalNo", "each:no"), (r"denied\(let why\)", "each:no"), (r"noAnswer\(let why\)", "each:none")))
+     and all(f'.noAnswer("{w}' in raw("vault/Server.swift") for w in ("nobody answered in", "the vault's terminal closed",
+                                                                     "the vault was locked", "withdrawn: the program that asked"))),
     ("docs/commands.md", r"\*\*Independently specified\*\* verdicts are those whose contract a person froze at their own "
                          r"terminal",
      lambda m: '"independently_specified": a_kind == "person"' in function_src("lib/tasks.py", "build_verdict")),
@@ -6348,7 +6367,7 @@ def guest_commands_held():
             and '"$PY" "$LAB_ROOT/lib/handoff.py" guard --hold-fd 6 "$@" || exit 4' in b
             and put.index("handoff_hold_unless_user") < put.index('"$LAB_ROOT/lib/guest_put.py"')
             and ren.index("handoff_hold_unless_user") < ren.index("mv --")
-            and task.index("handoff_hold_unless_user") < task.index("mkdir -p '$guest/recording'")
+            and task.index("handoff_hold_unless_user") < task.index("mkdir -p '$GUEST_RUN_DIR'")
             and sec.index("handoff_hold_unless_user") < sec.index("sync_guest_options all")
             and brow.index("handoff_hold_unless_user") < brow.index("new firefox")
             and ssh.index("handoff_hold_unless_user --hub-child") < ssh.index("hold_fd_until_exit 6")
@@ -7098,7 +7117,7 @@ def capture_claims():
          and 'if a.cmd == "check" and not a.no_record:\n        record_refusal(a.what, False, False, why)' in gate
          and '( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )' in cli
          and cli.count("capture_gate check --no-record") == 1 and 'for w in res.get("ended") or []:' in raw("lib/capture.py")
-         and '"found_by", "window_id", "what")' in alog),
+         and '"found_by", "window_id", "what",' in alog),
         ("SECURITY.md", r"\*\*What stays as it was:\*\* while a value is held,\s+`get` still refuses for the whole computer",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli and "if held or shielded:" in gate),
         ("SECURITY.md", r"hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every\s+window's, and from another window's where only a call about several windows showed it \(what a read of that window alone\s+showed stays\)\. A handle read in the same place that holds the same secret in another form \(escaped, or with its line\s+breaks as spaces, say\) goes with it, said so",

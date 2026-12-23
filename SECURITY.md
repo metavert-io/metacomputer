@@ -5174,7 +5174,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `op` | `unlock`, `lock`, `fill`, `login`, `session_save`, `session_load`, `token`, `renew`, `api`, `revoke`, `begin`, `request`, `authorize`, `approve`, `set`, `rotate`, `delete`, `policy`, `rule_add`, `rule_remove`, `import_passwords`, `import_session`, `bind`, `init`, `rekey`, `recover`, `rotate_session_key`, `session_policy`, `session_delete`, `audit_sink_add`, `audit_sink_remove`, `audit_sink_test`, `audit_tamper`, `code_request`, `code_give`, `code_fill`, `code_relay`, `code_refuse`, `code_expire`, `pay`, `pay_fill`, `pay_end`, `shop_card`, `shop_cli`, `ap2`, `ap2_sign`, `wba`, `wba_sign` |
 | `result` | `ok`, `denied`, `locked`, `error`; `pending` for `begin` and `request` |
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
-| `approval` | `session` (no question), `each:yes` / `each:no` (asked), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
+| `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
@@ -5279,6 +5279,8 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
 - **Delivery.** The unlock process sends each sink its events in order, at least once
   (after a failed attempt, a batch may arrive twice: drop duplicates by `id`), retrying with
   backoff up to a minute. Events made while the vault is locked go at the next unlock.
+  An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
+  `test`, the unlock terminal), never taken for one with nothing left to send.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
   audit key, and one that fails it is ignored: delivery starts again from the sink's

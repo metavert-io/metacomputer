@@ -71,12 +71,14 @@ STALLED = ("The virtual computer didn't take this call within {} s, so the actio
 def session_info():
     pid = os.getpid()
     table = owners.ps_table()
+    agent = owners.claude_of(pid, table)
     parent = owners.full_command(os.getppid())
     via = ("hub" if "mcp_hub" in parent else "claude-code" if "mcp_lazy" in parent
            else "call" if "mcp_client" in parent or "mcomp_sdk" in parent
            else "web" if "browser_tools" in parent else "tests" if "run_tests" in parent or "test_" in parent
            else "direct")
-    return {"bridge_pid": pid, "claude_pid": owners.claude_of(pid, table), "cwd": os.getcwd(), "via": via,
+    return {"bridge_pid": pid, "claude_pid": agent, "claude_start": owners._session_start(agent) if agent else None,
+            "cwd": os.getcwd(), "via": via,
             "vm": os.environ.get("MCOMP_VM_NAME", ""), "driver_mode": os.environ.get("MCOMP_DRIVER_MODE", "standard"),
             "driver_profile": os.environ.get("MCOMP_DRIVER_PROFILE", ""), "ssh_auth": os.environ.get("MCOMP_SSH_AUTH", "key")}
 

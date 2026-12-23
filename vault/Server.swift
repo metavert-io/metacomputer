@@ -370,12 +370,12 @@ final class UnlockServer {
         // In presence mode a typed answer only chooses a scope, so a terminal others can type into may still be used.
         let terminalOK = multiplexer == nil || allowMultiplexer || requirePresence
         if let m = multiplexer, !terminalOK, !touchID {
-            return ApprovalOutcome(yes: false, how: "each:no", why: "the unlock terminal runs inside \(m), where any program can type into it, so confirmations there are refused: run unlock outside \(m) (or with --allow-multiplexer, or --touch-id to confirm with Touch ID instead)")
+            return ApprovalOutcome(yes: false, how: "each:none", why: "the unlock terminal runs inside \(m), where any program can type into it, so confirmations there are refused: run unlock outside \(m) (or with --allow-multiplexer, or --touch-id to confirm with Touch ID instead)")
         }
         let t = min(promptTimeout, remaining())
-        guard t > 0 else { return ApprovalOutcome(yes: false, how: "each:no", why: "the vault's time is up") }
+        guard t > 0 else { return ApprovalOutcome(yes: false, how: "each:none", why: "the vault's time is up") }
         guard let id = fixedID ?? newRequestID(proposedID) else {
-            return ApprovalOutcome(yes: false, how: "each:no", why: "the request id \(clean(proposedID ?? "", max: 12)) isn't 8 hex digits, or was used already in this unlock")
+            return ApprovalOutcome(yes: false, how: "each:none", why: "the request id \(clean(proposedID ?? "", max: 12)) isn't 8 hex digits, or was used already in this unlock")
         }
         let fullSummary = clean(summary + " on VM \(vm), asked by \(who.describe)", max: 400)
         let p = PendingRequest(id: id, use: use, name: name, vm: vm, site: site, usernameHint: usernameHint, who: who,
@@ -454,6 +454,8 @@ final class UnlockServer {
             return ApprovalOutcome(yes: false, how: "each:no", why: "not allowed at the vault's terminal", requestID: id)
         case .denied(let why):
             return ApprovalOutcome(yes: false, how: "each:no", why: why, requestID: id)
+        case .noAnswer(let why):
+            return ApprovalOutcome(yes: false, how: "each:none", why: why, requestID: id)
         }
         var auth: [String: Any] = ["op": "authorize", "result": "ok", "request_id": id, "use": use, "name": name, "vm": vm,
                                    "approval": how, "confirmed": confirmed, "presence": requirePresence, "requester": who.record]
@@ -468,7 +470,8 @@ final class UnlockServer {
     /// Wait for a decision on `p`: a line on the unlock terminal (when `prompt` is given), the Touch ID dialog
     /// (`--touch-id`, or one `approve ID` asked for), a passphrase proof or `deny ID`. Meanwhile other
     /// connections are served: status, list, tokens, requests, rule lists, approve and deny at once, the rest
-    /// once this one is decided. Returns .terminalNo for no answer in time, Ctrl-C or the terminal closing.
+    /// once this one is decided. Returns .noAnswer for no answer in time, Ctrl-C, the terminal closing, the vault
+    /// locking or the asker gone: only an answer that says no is a no.
     /// How far an approval of `p` can reach: an identity provider's use, and a use from outside Claude Code, never
     /// further than this use (so no dialog claims more than it can grant).
     func reachable(_ p: PendingRequest, _ scope: ApprovalScope) -> ApprovalScope {
@@ -496,7 +499,7 @@ final class UnlockServer {
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         var line = [UInt8]()
         var stdinOpen = prompt != nil
-        var result: Decision = .terminalNo
+        var result: Decision = .noAnswer("the vault is closing")
         defer {
             if promptOpen { eprint(""); promptOpen = false }
             p.localAuth?.cancel()
@@ -508,20 +511,21 @@ final class UnlockServer {
         while true {
             if receivedSignal != 0 { return result }
             checkVault()                    // a rekey or a damaged vault while the question waits locks it now
-            if stopReason != nil { result = .denied("the vault was locked"); return result }
+            if stopReason != nil { result = .noAnswer("the vault was locked"); return result }
             if let d = p.decision { result = d; return d }
             codeExpirySweep()               // one-time code requests expire on time, even while this question waits
             purchaseSweep()                 // and purchases
             if requesterGone() {
                 // The program that asked went away (or withdrew it): nobody is left to act for, so no approval is taken.
                 say("  (request \(p.id) withdrawn: the program that asked went away)")
-                result = .denied("withdrawn: the program that asked went away before it was decided")
+                result = .noAnswer("withdrawn: the program that asked went away before it was decided")
                 return result
             }
             if Date() >= deadline {
                 if promptOpen { eprint("\n  (no answer in \(timeout) s: not allowed)"); promptOpen = false } else {
                     say("  (no answer in \(timeout) s: not allowed)")
                 }
+                result = .noAnswer("nobody answered in \(timeout) s")
                 return result
             }
             if let la = p.localAuth, la.done {
@@ -553,7 +557,7 @@ final class UnlockServer {
             var fds = [pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)]
             if stdinOpen { fds.append(pollfd(fd: 0, events: Int16(POLLIN), revents: 0)) }
             let r = poll(&fds, nfds_t(fds.count), 200)
-            if r < 0 { if errno == EINTR { continue }; return result }
+            if r < 0 { if errno == EINTR { continue }; result = .noAnswer("the vault couldn't wait for an answer"); return result }
             if r == 0 { continue }
             if listenFD >= 0, fds[0].revents & Int16(POLLIN) != 0 {
                 let c = accept(listenFD, nil, nil)
@@ -567,7 +571,12 @@ final class UnlockServer {
                 if rv & Int16(POLLIN) != 0 {
                     var ch: UInt8 = 0
                     let n = read(0, &ch, 1)
-                    if n <= 0 { stdinOpen = false; if !(touchID || requirePresence) { return result } else { continue } }
+                    if n <= 0 {
+                        stdinOpen = false
+                        if touchID || requirePresence { continue }
+                        result = .noAnswer("the vault's terminal closed")
+                        return result
+                    }
                     if ch == 0x0A {
                         promptOpen = false
                         let answer = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespaces)
@@ -600,7 +609,7 @@ final class UnlockServer {
                     if line.count < 120 { line.append(ch) }
                 } else if rv & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 {
                     stdinOpen = false
-                    if !(touchID || requirePresence) { return result }
+                    if !(touchID || requirePresence) { result = .noAnswer("the vault's terminal closed"); return result }
                 }
             }
         }
