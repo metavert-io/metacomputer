@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Added
 
 - **A VM's own storage location: `VM_STORAGE`, `vm move NAME --storage LOC`, `vm create NAME --storage LOC`**
