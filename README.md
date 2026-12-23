@@ -675,7 +675,8 @@ asks the vault to pay (`metacomputer secrets pay agentvisa --origin https://shop
 - reads the store's own rules for agents (its `/agents.md` and UCP profile) and refuses where
   they forbid scripted checkout; the agent then hands payment to you (`metacomputer handoff
   --why payment`);
-- reads the total from the page, in the one tab on that site;
+- reads the total from the page, in the one tab on that site, and refuses when it can't find
+  exactly one clear total (the agent then hands payment to you);
 - checks the card's caps, if you set any (per purchase, per period, per store);
 - **asks you**, for this one purchase, by default: the question shows every site that will get
   the card (the site the browser is really on, and any payment form's), the total (as the page's

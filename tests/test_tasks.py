@@ -22,6 +22,9 @@
 - `task show` and `task list`: this project's tasks for an agent (its folder or one inside it; a task started from
   the home folder only there), every task at the person's terminal; check details framed as the guest's words.
 - results/ and every task folder 0700, their files 0600; an existing results/ tightened.
+- Starts of one name in one second (four at once): four tasks, each its own name and folders; a verdict whose writer is
+  ended halfway leaves none; the controller's records by its process and start time, never a later session's that got
+  its process number.
 - `get`, `shot` and `task finish` refused while a window shows a key a site made (SECURITY.md "Keys a site makes
   (capture)"): each leaves its record in the signed action log and names the computer in what it says to run.
 
@@ -477,15 +480,16 @@ def freeze_checks():
                                                          "host_dir"], (out, keys))
         rc, out, err = b.cli("task", "start", "plain", "--author", "person")
         check("no option names the author (an --author is a usage error)", rc == 2 and "unknown option" in err, err)
-        # A name taken within the same second: refused, never written over.
+        # A name taken within the same second: never written over. Exit 8, with nothing said, tells `task start` to take
+        # the next name (same_second_checks).
         t2 = os.path.join(b.results, pname)
         before = open(os.path.join(t2, "task.json")).read()
         env = b.env()
         r = subprocess.run([PY, os.path.join(b.co, "lib", "tasks.py"), "start", pname, "--guest-dir", "g"],
                            env=dict(env, MCOMP_RESULTS_DIR=b.results), capture_output=True, text=True, cwd=b.proj,
                            stdin=subprocess.DEVNULL)
-        check("a task name that exists already: refused, its folder left as it was", r.returncode == 6
-              and "already exists" in r.stderr and open(os.path.join(t2, "task.json")).read() == before, r.stderr)
+        check("a task name that exists already: refused with a code of its own, its folder left as it was", r.returncode == 8
+              and not r.stdout + r.stderr and open(os.path.join(t2, "task.json")).read() == before, (r.returncode, r.stderr))
     finally:
         b.close()
 
@@ -1621,8 +1625,149 @@ def gate_checks():
     b.close()
 
 
+def same_second_checks():
+    print("\nstarts of one name in one second: each its own task, with its own folders")
+    b = TaskBox("twin")
+    try:
+        # The clock the names are made from stands still, so every start here falls in the same second.
+        write(os.path.join(b.fakebin, "date"), '#!/bin/sh\n[ "$1" = "+%Y%m%d-%H%M%S" ] && { echo 20260101-000001; exit 0; }\n'
+              'exec /bin/date "$@"\n', 0o755)
+        runs, base = os.path.join(b.ghome, "metacomputer-runs"), "mcomp-20260101-000001-"
+        ps = [subprocess.Popen([b.mc_path, "task", "start", "twin", "--no-sync"], env=b.env(), cwd=b.proj, text=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(4)]
+        said = [p.communicate(timeout=120) for p in ps]
+        names = sorted(str(name_of(out)) for out, _err in said)
+        want = [base + "twin", base + "twin-2", base + "twin-3", base + "twin-4"]
+        check("four starts of one name in the same second: four tasks, each with a name of its own",
+              [p.returncode for p in ps] == [0] * 4 and names == want, (names, [(p.returncode, err[-200:]) for p, (_o, err) in zip(ps, said)]))
+        check("...each with its folders in the VM and its task.json here",
+              all(listed(os.path.join(runs, n)) == ["files", "recording"] for n in want)
+              and all(os.path.isfile(os.path.join(b.results, n, "task.json")) and b.task(n)["name"] == n
+                      and b.task(n)["guest_dir"].endswith("/" + n) for n in want), (listed(runs), listed(b.results)))
+        os.makedirs(os.path.join(b.results, base + "other"))        # a task of another computer's, that same second
+        rc, out, err = b.cli("task", "start", "other", "--no-sync")
+        check("a name taken on the Mac only (another computer's task): the next name, and the folders this start made in "
+              "its own VM for the first one are gone again", rc == 0 and name_of(out) == base + "other-2"
+              and [n for n in listed(runs) if "other" in n] == [base + "other-2"], (rc, out, err[-300:], listed(runs)))
+        write(os.path.join(runs, base + "kept", "recording", "x.mp4"), "video")
+        rc, out, err = b.cli("task", "start", "kept", "--no-sync")
+        check("a folder of that name in the VM that this start didn't make: the next name, and the folder is left as it was",
+              rc == 0 and name_of(out) == base + "kept-2" and listed(os.path.join(runs, base + "kept", "recording")) == ["x.mp4"]
+              and not os.path.exists(os.path.join(b.results, base + "kept")), (rc, out, err[-300:], listed(runs)))
+        os.symlink("/no/such/place", os.path.join(runs, base + "linked"))
+        rc, out, err = b.cli("task", "start", "linked", "--no-sync")
+        check("...and a link that leads nowhere has its name too: the next one, and the link stays", rc == 0
+              and name_of(out) == base + "linked-2" and os.path.islink(os.path.join(runs, base + "linked")), (rc, out, err[-300:], listed(runs)))
+        shutil.rmtree(runs)
+        write(runs, "not a folder\n")
+        rc, out, err = b.cli("task", "start", "nowhere", "--no-sync")
+        check("a VM where the folder can't be made: it says so and makes no task", rc not in (0, 8) and "cannot create" in err
+              and not [n for n in listed(b.results) if "nowhere" in n], (rc, out, err[-300:]))
+    finally:
+        b.close()
+
+
+HALF_WRITTEN = r"""
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import tasks
+
+
+class Half:            # a file whose writer is ended (SIGKILL) when half of it is written
+    def __init__(self, f):
+        self.f = f
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        self.f.close()
+
+    def write(self, data):
+        self.f.write(data[:len(data) // 2])
+        self.f.flush()
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+real = os.fdopen
+os.fdopen = lambda *a, **k: Half(real(*a, **k))
+tasks.write_verdict(sys.argv[2], {"schema": "t", "result": "passed", "checks": ["c" * 400]})
+"""
+
+
+def whole_verdict_checks():
+    print("\na verdict is there whole, or not at all")
+    import tasks as tasksmod
+    tdir = os.path.join(TD, "whole", "mcomp-20260101-000001-whole")
+    os.makedirs(tdir)
+    r = subprocess.run([PY, "-c", HALF_WRITTEN, os.path.join(LAB, "lib"), tdir], capture_output=True, text=True, timeout=60)
+    check("a run ended (SIGKILL) while it writes its verdict leaves none: never half of one under a number",
+          r.returncode == -9 and tasksmod.verdicts_of(tdir) == [], (r.returncode, r.stderr[-300:], listed(os.path.join(tdir, "verdicts"))))
+    stale = os.path.join(tdir, "verdicts", f".001.json.{os.getpid()}")
+    write(stale, "{")                  # an ended run's, whose process number this one has now
+    path = tasksmod.write_verdict(tdir, {"schema": "t", "result": "passed"})
+    again = tasksmod.write_verdict(tdir, {"schema": "t", "result": "failed"})
+    check("...and the next run's verdict takes that number (001, then 002), whole, with nothing of its own left beside it",
+          [os.path.basename(p) for p in (path, again)] == ["001.json", "002.json"] and not os.path.exists(stale)
+          and [(v["run"], v["result"]) for v in tasksmod.verdicts_of(tdir)] == [(1, "passed"), (2, "failed")]
+          and oct(os.stat(path).st_mode & 0o777) == "0o600", listed(os.path.join(tdir, "verdicts")))
+    real = os.link
+
+    def unsupported(*_a, **_k):
+        raise OSError(45, "Operation not supported")
+    try:
+        os.link = unsupported
+        path = tasksmod.write_verdict(tdir, {"schema": "t", "result": "passed"})
+    finally:
+        os.link = real
+    check("...on a disk without hard links it's still written, under the next number",
+          os.path.basename(path) == "003.json" and tasksmod.verdicts_of(tdir)[-1].get("result") == "passed"
+          and [f for f in listed(os.path.join(tdir, "verdicts")) if not f.startswith(".") or f.endswith(f".{os.getpid()}")]
+          == ["001.json", "002.json", "003.json"], listed(os.path.join(tdir, "verdicts")))
+
+
+def reused_pid_checks():
+    print("\nthe controller's records: its process number used by another session since isn't the controller")
+    import types
+    import mcp_hub
+    import tasks as tasksmod
+    base, day = os.path.join(TD, "reused", "actions"), time.strftime("%Y-%m-%d")
+    mine, later = {"claude_pid": 777, "claude_start": "100.000001"}, {"claude_pid": 777, "claude_start": "200.000002"}
+    old = {"claude_pid": 777}                         # written before start times were: the number is all it says
+    log_file(base, f"{day}/000001-1.jsonl", [
+        {"type": "start", "session": {"via": "hub"}},
+        *[x for n, who in enumerate((mine, later, old), 1) for x in (
+            {"type": "call", "id": f"c{n}.1", "tool": "click", "args": {}, "client": dict(who, client=n)},
+            {"type": "result", "id": f"c{n}.1", "tool": "click", "ms": 1})]])
+    for n, who in enumerate((mine, later, old), 2):
+        log_file(base, f"{day}/00000{n}-{n}.jsonl", [{"type": "start", "session": dict(who, via="shell")},
+                                                     {"type": "call", "id": 1, "tool": "vm_shell", "args": {}}])
+    task = {"name": "mcomp-20260101-000000-r", "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - 60)),
+            "controller": {"agent": "Codex", "pid": 777, "start": "100.000001", "from": "task start"}}
+    files = {f["file"].split("/")[1]: f["records"] for f in tasksmod.action_log_refs(task, {"dir": base, "on": True})["files"]}
+    check("a call or a shell run of a later session with the controller's process number isn't the task's; one whose record "
+          "has no start time still goes by its number", files == {"000001-1.jsonl": 4, "000002-2.jsonl": 1, "000004-4.jsonl": 1}, files)
+    client = types.SimpleNamespace(cid=1, kind="codex", peer_pid=5, claude=777, claude_start="100.000001", agent="Codex", cwd="/p",
+                                   session=None, auto_session="s")
+    info = mcp_hub.Hub.client_info(None, client)
+    client.claude_start = None
+    check("the hub's records name a client's session by its process and start time (left out when it couldn't be read)",
+          info.get("claude_pid") == 777 and info.get("claude_start") == "100.000001"
+          and "claude_start" not in mcp_hub.Hub.client_info(None, client), info)
+    src = ("import json, sys\nsys.path.insert(0, sys.argv[1])\nimport mcp_relay, sessionvm, vm_shell\n"
+           "out = [mcp_relay.session_info(), vm_shell.session_info({'driver_mode': 'standard', 'vm_shell': 'on'})]\n"
+           "print(json.dumps([[x['claude_pid'], x['claude_start'], sessionvm.proc_start(x['claude_pid'])] for x in out]))")
+    p = userterm.spawn([userterm.fake_agent("codex"), PY, "-c", src, os.path.join(LAB, "lib")], env=dict(os.environ), cwd=TD,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = p.communicate(timeout=60)
+    rows = json.loads(out or b"[]")
+    check("...and so do the start records of a connection of its own and of a shell run",
+          len(rows) == 2 and all(pid and start and start == real for pid, start, real in rows), (rows, err[-300:]))
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks, same_second_checks, whole_verdict_checks,
+            reused_pid_checks]
 
 
 def main(argv):

@@ -2333,7 +2333,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         return f"{self.pid}.{client.cid}"
 
     def client_info(self, client):
+        """Whose call it is, for the action log: the agent session by its process and that process's start time (when it
+        could be read), since a pid alone can be another process's later."""
         return {"client": client.cid, "kind": client.kind, "pid": client.peer_pid, "claude_pid": client.claude,
+                **({"claude_start": client.claude_start} if client.claude_start else {}),
                 "agent": client.agent, "cwd": client.cwd, "session": client.session or client.auto_session}
 
     def refuse(self, client, msg, text, structured=None):

@@ -120,7 +120,7 @@ case " $BROWSERS " in *" chrome "*) cp "$CACHE_DIR/google/pinned-key.asc" "$SEED
   echo "MCOMP_VIRTUAL_AUDIO=${VIRTUAL_AUDIO:-off}"
   echo "SECRETS_PROXY_PORT=${SECRETS_PROXY_PORT:-18765}"
 } > "$SEED/payload/versions.env"
-(cd "$SEED/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf ../payload.tgz .)
+(cd "$SEED/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ --uid 0 --gid 0 -czf ../payload.tgz .)
 "$LAB_ROOT/scripts/safe-rmtree.sh" "$SEED/payload" || die "not deleting the seed's payload (above)"
 TZ_NAME="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
 "$PY" - "$SEED" "$SSH_DIR" "$TS" "$TZ_NAME" "$VM_HOSTNAME" "$GUEST_USER" "$ADMIN_USER" <<'EOF'

@@ -23,9 +23,10 @@ positions, recordings and output files by path and sha256, task.json), and what 
 
 Exit status of verify and not-run: 0 passed, 1 failed, 3 inconclusive, 5 not-run (a verdict was written for each);
 2 usage, 4 the user has the computer (nothing ran), 6 refused (no verdict: no such task here, no contract, another
-computer selected), 7 an error (no verdict).
+computer selected), 7 an error (no verdict). start: 8 when a task has that name already (metacomputer takes the next).
 """
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -57,6 +58,7 @@ LOG_FILES_MAX = 2000
 EXIT = {"passed": 0, "failed": 1, "inconclusive": 3, "not-run": 5}
 EXIT_REFUSED = 6
 EXIT_ERROR = 7                     # an error: nothing was recorded (never 1, which is a verdict that failed)
+EXIT_TAKEN = 8                     # start: a task has this name (nothing is said: metacomputer takes the next one)
 CONTRACT_KEYS = {"goal", "check"}
 CHECK_KEYS = {"id", "snippet", "script", "timeout_s", "where"}
 # What a contract would write to ask for a check on this Mac: refused, saying why (never an unknown key's words).
@@ -87,6 +89,10 @@ SECRET_SHAPES = re.compile(
 
 class Refused(Exception):
     pass
+
+
+class Taken(Exception):
+    """A task has this name already."""
 
 
 def err(text):
@@ -563,7 +569,8 @@ def action_log_refs(task, cfg=None):
     """The task's records in the action log, by reference (file, first and last seq, the last one's hash), never
     copied: what was written after task start's positions (a file that began since, whole; one written to but not
     seen at start, its records from the task's start time on), filtered to the task's controller where the log says
-    who made a call (its client's agent pid; for a connection's file of its own, its start record's, never the hub's).
+    who made a call (its client's agent pid and start time; for a connection's file of its own, its start record's, never
+    the hub's).
     Records the log doesn't attribute are counted, not referenced; other clients' records are neither."""
     import actionlog
     cfg = cfg or log_settings()
@@ -573,6 +580,7 @@ def action_log_refs(task, cfg=None):
     snap = {s.get("file"): s for s in (snap_rec.get("at_start") or []) if isinstance(s, dict)}
     ctrl = task.get("controller") if isinstance(task.get("controller"), dict) else None
     cpid = ctrl.get("pid") if ctrl and isinstance(ctrl.get("pid"), int) else None
+    controller = (cpid, ctrl.get("start") if cpid is not None else None)
     out = {"dir": base, "on": bool(cfg.get("on")),
            "controller": ({k: ctrl.get(k) for k in ("agent", "pid", "start", "from")} if cpid else None),
            "filtered": cpid is not None, "files": [], "unattributed_records": 0, "unreadable": []}
@@ -625,6 +633,7 @@ def action_log_refs(task, cfg=None):
         # connection carries every client's calls, and its start record names whoever started the hub, so there only
         # each call's client says whose it is.
         file_pid = sess.get("claude_pid") if sess.get("via") != "hub" else None
+        file_session = (file_pid, sess.get("claude_start"))
         if cpid is None:
             mine = acts
         else:
@@ -633,7 +642,7 @@ def action_log_refs(task, cfg=None):
                 cl = r.get("client") if isinstance(r.get("client"), dict) else None
                 rid = json.dumps(r.get("id"))
                 if cl is not None:
-                    if cl.get("claude_pid") == cpid:
+                    if same_session((cl.get("claude_pid"), cl.get("claude_start")), controller):
                         mine.append(r)
                         ids.add(rid)
                     else:
@@ -643,7 +652,7 @@ def action_log_refs(task, cfg=None):
                 elif r.get("type") == "result" and rid in theirs:
                     continue                    # another client's answer: neither referenced nor counted
                 elif isinstance(file_pid, int):
-                    if file_pid == cpid:
+                    if same_session(file_session, controller):
                         mine.append(r)
                 else:
                     unattributed += 1
@@ -790,8 +799,28 @@ def verdict_numbers(vdir):
         return []
 
 
+def write_whole(path, data):
+    """A new file, there whole or not at all, never over one that's there: written under a name of its own first
+    (.NAME.PID), then linked to its name, so a program ended while it writes never leaves part of it there."""
+    part = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.getpid()}")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(part)                 # an ended program's, whose process number this one has now
+    try:
+        create_private(part, data)
+        try:
+            os.link(part, path)
+        except FileExistsError:
+            raise
+        except OSError:                 # a disk without hard links (exFAT, some shares): written in place
+            create_private(path, data)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(part)
+
+
 def write_verdict(tdir, verdict):
-    """verdicts/NNN.json, the next number, made new (never over one: two runs at once get two numbers)."""
+    """verdicts/NNN.json, the next number, made new (never over one: two runs at once get two numbers) and whole
+    (write_whole: a run ended while it writes leaves no verdict, never part of one)."""
     vdir = os.path.join(tdir, "verdicts")
     private_dir(vdir)
     n = (verdict_numbers(vdir) or [0])[-1] + 1
@@ -801,7 +830,7 @@ def write_verdict(tdir, verdict):
         verdict["run"] = n
         path = os.path.join(vdir, f"{n:03d}.json")
         try:
-            create_private(path, (json.dumps(verdict, indent=2, ensure_ascii=False) + "\n").encode())
+            write_whole(path, (json.dumps(verdict, indent=2, ensure_ascii=False) + "\n").encode())
             return path
         except FileExistsError:
             n += 1
@@ -982,7 +1011,7 @@ def cmd_start(a):
     try:
         os.mkdir(tdir, 0o700)
     except FileExistsError:
-        raise Refused(f"a task named {a.name} already exists (two starts in the same second?): start it again")
+        raise Taken(a.name)
     os.chmod(tdir, 0o700)
     task = {"schema": SCHEMA_TASK, "name": a.name, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "requested_from": os.getcwd(), "guest_dir": a.guest_dir, "host_dir": tdir,
@@ -1131,6 +1160,8 @@ def main(argv):
     except Refused as e:
         err(str(e))
         return EXIT_REFUSED
+    except Taken:
+        return EXIT_TAKEN
     except Exception as e:     # noqa: BLE001  (an error is exit 7 and says so: never taken for a verdict that failed)
         import traceback
         where = traceback.extract_tb(e.__traceback__)[-1] if e.__traceback__ else None

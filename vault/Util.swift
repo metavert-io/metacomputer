@@ -144,6 +144,8 @@ func readFileBytes(_ path: String, max: Int = 1 << 31) throws -> [UInt8] {
     let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
     guard fd >= 0 else { throw VaultError("cannot read \(path): \(String(cString: strerror(errno)))") }
     defer { close(fd) }
+    var st = stat()
+    if fstat(fd, &st) == 0, st.st_size > max { throw VaultError("\(path) is too large") }      // before reading any of it
     var out = [UInt8]()
     var chunk = [UInt8](repeating: 0, count: 1 << 16)
     while true {
@@ -576,6 +578,22 @@ func lastAuditEvent(_ path: String) -> (Int, String) {
         if let e = parseJSONObject(Array(l)), let s = (e["seq"] as? NSNumber)?.intValue { seq = s; break }
     }
     return (seq, sha256Hex(Array(last)))
+}
+
+/// The audit log is read whole (its chain checked) only up to this size.
+let auditReadMax = 1 << 30
+/// What everything that reads it says when it can't.
+let auditUnreadable = "audit.jsonl here can't be read, or is over 1 GiB"
+
+/// Whether the audit log is there and can be read (one over auditReadMax isn't).
+func auditReadable(_ path: String) -> Bool {
+    var st = stat()
+    return lstat(path, &st) == 0 && st.st_size <= auditReadMax && readTail(path, 1) != nil
+}
+
+/// The audit log's last seq; nil when the log can't be read or isn't there: never taken for one with nothing in it.
+func lastAuditSeq(_ path: String) -> Int? {
+    auditReadable(path) ? lastAuditEvent(path).0 : nil
 }
 
 /// Append one event (metadata only, never a value) to audit.jsonl (0600) and the unified log.

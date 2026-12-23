@@ -840,6 +840,14 @@ func cmdUnlock(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if let r = rollback {
         presence.2 = r + "; presence mode keeps the stricter setting" + (presence.2.map { ". " + $0 } ?? "")
     }
+    if history.unreadable {
+        // Then nobody can tell whether the file was put back: the strict answer, unless this unlock's flag says otherwise.
+        let stays = flag == nil && !presence.0
+        if stays { presence = (true, "the audit log can't be read, so presence mode stays on", nil) }
+        presence.2 = "\(auditUnreadable), so this unlock can't tell whether the vault file was put back to an older copy"
+            + (stays ? ": presence mode stays on (`--no-require-presence` turns it off for one unlock)" : "")
+            + (presence.2.map { ". " + $0 } ?? "")
+    }
     let server = UnlockServer(paths: paths, key: key, seconds: seconds, confirmEach: confirm == "each",
                               multiplexer: mux, allowMultiplexer: a.has("allow-multiplexer"), touchID: a.has("touch-id"),
                               presence: presence)
@@ -1377,6 +1385,7 @@ func cmdAudit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard fileExists(paths.audit) else { oprint("No audit records yet (\(paths.audit))."); return Exit.ok }
     if a.has("head") {
         // The last record as SEQ:HASH, for verify-audit.py --expect-head (note it at a moment you trust).
+        guard readTail(paths.audit, 1) != nil else { throw VaultError("cannot read \(paths.audit)", code: Exit.error) }
         let (seq, h) = lastAuditEvent(paths.audit)
         oprint("\(seq):\(h)")
         return Exit.ok

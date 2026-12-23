@@ -34,7 +34,7 @@ pv_vercel_build_first_step() {
   cp -R "$LAB_ROOT/providers/vercel/guest/rootfs" "$BS/"
   remote_py key-lists --vm "$VM_NAME" --dir "$BS" || die "couldn't write the key lists"
   say "bootstrap through Vercel's API: accounts, the agent port blocked for all but root, sshd on the sandbox's loopback"
-  out="$( (cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin rootfs) \
+  out="$( (cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ -cf - bootstrap.sh keys-guest keys-admin rootfs) \
     | remote_py exec --vm "$VM_NAME" --timeout 900 --stdin -- bash -c 'd="$(mktemp -d)"; tar -xf - -C "$d" --no-same-owner; bash "$d/bootstrap.sh" "$d"; rc=$?; rm -rf "$d"; exit $rc')" \
     || { printf '%s\n' "$out" | grep -v '^HOSTKEY ' || true; die "the bootstrap failed (above)"; }
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$BS"

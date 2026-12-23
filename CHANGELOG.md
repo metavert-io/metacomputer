@@ -262,6 +262,33 @@ All notable changes to metacomputer are recorded here. The format follows
   icons anyway, and the check let the guest stall the hub (a process and a thread per pid, unbounded output) and could
   leave the shield stuck on (a failed answer kept until a reconnect). `desktop_apps` entries are objects now: app,
   titles, kind.
+- **The vault's audit log no longer records a question nobody answered as a no** (`vault/Approvals.swift`,
+  `vault/Server.swift`; SECURITY.md "The audit log"). A use that waited for your approval and got no answer in time, or
+  whose vault locked, whose terminal closed or whose program went away while it waited, was recorded `each:no`, as if you
+  had refused it. It's `each:none` now, and the reason says what happened ("nobody answered in 120 s"), in the command's
+  answer too; `each:no` is an answer that said no. The skill's SECRETS.md tells agents the two apart.
+- **An audit log that can't be read is never taken for an empty one** (`vault/Sinks.swift`, `vault/Server.swift`,
+  `vault/Commands.swift`; SECURITY.md "The audit log", "A vault file put back to an older copy"). Past 1 GiB the log isn't
+  read, and then `audit-sink test` said "Sent: … has every event", and an unlock skipped its check for a vault file put
+  back to a copy from before `presence on`. Now each sink says it can't deliver and why, in the unlock terminal,
+  `audit-sink list` and `audit-sink test` (a required sink already refused uses then), and the unlock keeps presence mode
+  on and says why; `--no-require-presence` still turns it off for one unlock.
+- **An audit sink removed while it failed leaves nothing behind** (`vault/Server.swift`). One added again under its name
+  waited out the old one's backoff (up to a minute) with the old error shown, and the unlock process looked at the vault
+  twice a second until it ended.
+- **Two tasks started with one name in the same second each get their own** (`bin/metacomputer`, `lib/tasks.py`). The
+  second was refused, and its cleanup removed the first one's still empty folders in the VM. Now it takes the next name
+  (`mcomp-…-SLUG-2`), as when anything else in the VM has the name, and a start removes only folders it made.
+- **A verdict is there whole or not at all** (`lib/tasks.py`). `task verify` ended while it wrote one left part of it
+  under its number, which read as an unreadable verdict from then on.
+- **A task's action-log records are its controller's by process and start time** (`lib/tasks.py`, `lib/mcp_hub.py`,
+  `lib/mcp_relay.py`, `lib/vm_shell.py`). They went by the process number alone, so a later session that got the same
+  number would have had its calls referenced as the task's. The log now records both (`claude_start`).
+- **The action log keeps a vault use's `request_id`** (`lib/actionlog.py`), so its record can be matched to the approval
+  in the vault's audit log.
+- **A new computer never gets compiled Python from this checkout** (`guests/*/build.sh`, `providers/*/build.sh`,
+  `scripts/remote-build.sh`). A test run could leave a `__pycache__` beside the guest's programs, and the build copied it
+  in, with the names of folders on this Mac.
 
 ## [0.10.0] - 2026-12-23
 

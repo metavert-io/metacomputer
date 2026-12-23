@@ -2761,21 +2761,31 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
     start)
       need_running
       handoff_hold_unless_user        # it makes the task's folders in the guest
-      local slug="" name guest host sync=1 a expect="" said rc
+      local slug="" name base n=1 guest host sync=1 a expect="" said rc
       while [ $# -gt 0 ]; do   # --no-sync: nothing will be recorded (web checks without --record), so no copier
         case "$1" in --no-sync) sync=0 ;; --expect) expect="${2:-}"; shift ;; *) [ -n "$slug" ] || slug="$1" ;; esac
         shift
       done
       slug="$(printf '%s' "${slug:-task}" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40)"
-      name="mcomp-$(date +%Y%m%d-%H%M%S)-${slug:-task}"
-      guest="$GUEST_RUN_DIR/$name"; host="$LAB_ROOT/results/$name"
+      base="mcomp-$(date +%Y%m%d-%H%M%S)-${slug:-task}"
       # A contract is read and checked whole before anything is made (lib/tasks.py: no host checks, no credentials).
       [ -z "$expect" ] || tasks_py check-contract "$expect" || exit $?
-      gssh ops "mkdir -p '$guest/recording' '$guest/files'" >/dev/null || die "cannot create $guest in the guest"
-      said="$(tasks_py start "$name" --guest-dir "$guest" ${expect:+--expect "$expect"})" || {
-        rc=$?   # no task: the guest's folders made a moment ago go again (rmdir: only while they're empty)
-        gssh ops "rmdir '$guest/recording' '$guest/files' '$guest'" >/dev/null 2>&1 || true
-        exit $rc; }
+      # Two sessions can start one slug in one second. The folder made in the guest, then the one on the Mac, says whose
+      # a name is: each start takes the first name it makes both for (NAME, NAME-2, ...), and removes only its own.
+      while :; do
+        name="$base"; [ $n = 1 ] || name="$base-$n"
+        guest="$GUEST_RUN_DIR/$name"; host="$LAB_ROOT/results/$name"
+        rc=0; gssh ops "mkdir -p '$GUEST_RUN_DIR' && { mkdir '$guest' 2>/dev/null || { [ ! -e '$guest' ] && [ ! -L '$guest' ] || exit 17; mkdir '$guest'; }; } && mkdir '$guest/recording' '$guest/files'" >/dev/null || rc=$?
+        if [ $rc = 0 ]; then
+          said="$(tasks_py start "$name" --guest-dir "$guest" ${expect:+--expect "$expect"})" && break
+          rc=$?   # no task: the guest's folders made a moment ago go again (rmdir: only while they're empty)
+          gssh ops "rmdir '$guest/recording' '$guest/files' '$guest'" >/dev/null 2>&1 || true
+          [ $rc = 8 ] || exit $rc     # 8: a task has this name on the Mac (another computer's, this same second)
+        elif [ $rc != 17 ]; then
+          die "cannot create $guest in the guest"
+        fi
+        n=$((n + 1)); [ $n -le 50 ] || die "50 tasks named $base already: start it again"
+      done
       [ $sync = 0 ] || task_sync_start "$name"
       echo "NAME=$name"
       echo "GUEST_DIR=$guest"

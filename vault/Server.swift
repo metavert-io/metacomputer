@@ -267,6 +267,7 @@ final class UnlockServer {
     var ackedBegins: [String: Set<String>] = [:]   // per sink, the begins it accepted
     var tamperSeen: Set<String> = []
     var auditSize: off_t = -1
+    var auditWasReadable = true
 
     // Presence mode (Approvals.swift, resolvePresence): every approval and grant needs the dialog or the
     // passphrase; a typed answer only chooses how far it reaches.
@@ -370,12 +371,12 @@ final class UnlockServer {
         // In presence mode a typed answer only chooses a scope, so a terminal others can type into may still be used.
         let terminalOK = multiplexer == nil || allowMultiplexer || requirePresence
         if let m = multiplexer, !terminalOK, !touchID {
-            return ApprovalOutcome(yes: false, how: "each:no", why: "the unlock terminal runs inside \(m), where any program can type into it, so confirmations there are refused: run unlock outside \(m) (or with --allow-multiplexer, or --touch-id to confirm with Touch ID instead)")
+            return ApprovalOutcome(yes: false, how: "each:none", why: "the unlock terminal runs inside \(m), where any program can type into it, so confirmations there are refused: run unlock outside \(m) (or with --allow-multiplexer, or --touch-id to confirm with Touch ID instead)")
         }
         let t = min(promptTimeout, remaining())
-        guard t > 0 else { return ApprovalOutcome(yes: false, how: "each:no", why: "the vault's time is up") }
+        guard t > 0 else { return ApprovalOutcome(yes: false, how: "each:none", why: "the vault's time is up") }
         guard let id = fixedID ?? newRequestID(proposedID) else {
-            return ApprovalOutcome(yes: false, how: "each:no", why: "the request id \(clean(proposedID ?? "", max: 12)) isn't 8 hex digits, or was used already in this unlock")
+            return ApprovalOutcome(yes: false, how: "each:none", why: "the request id \(clean(proposedID ?? "", max: 12)) isn't 8 hex digits, or was used already in this unlock")
         }
         let fullSummary = clean(summary + " on VM \(vm), asked by \(who.describe)", max: 400)
         let p = PendingRequest(id: id, use: use, name: name, vm: vm, site: site, usernameHint: usernameHint, who: who,
@@ -454,6 +455,8 @@ final class UnlockServer {
             return ApprovalOutcome(yes: false, how: "each:no", why: "not allowed at the vault's terminal", requestID: id)
         case .denied(let why):
             return ApprovalOutcome(yes: false, how: "each:no", why: why, requestID: id)
+        case .noAnswer(let why):
+            return ApprovalOutcome(yes: false, how: "each:none", why: why, requestID: id)
         }
         var auth: [String: Any] = ["op": "authorize", "result": "ok", "request_id": id, "use": use, "name": name, "vm": vm,
                                    "approval": how, "confirmed": confirmed, "presence": requirePresence, "requester": who.record]
@@ -468,7 +471,8 @@ final class UnlockServer {
     /// Wait for a decision on `p`: a line on the unlock terminal (when `prompt` is given), the Touch ID dialog
     /// (`--touch-id`, or one `approve ID` asked for), a passphrase proof or `deny ID`. Meanwhile other
     /// connections are served: status, list, tokens, requests, rule lists, approve and deny at once, the rest
-    /// once this one is decided. Returns .terminalNo for no answer in time, Ctrl-C or the terminal closing.
+    /// once this one is decided. Returns .noAnswer for no answer in time, Ctrl-C, the terminal closing, the vault
+    /// locking or the asker gone: only an answer that says no is a no.
     /// How far an approval of `p` can reach: an identity provider's use, and a use from outside Claude Code, never
     /// further than this use (so no dialog claims more than it can grant).
     func reachable(_ p: PendingRequest, _ scope: ApprovalScope) -> ApprovalScope {
@@ -496,7 +500,7 @@ final class UnlockServer {
         let deadline = Date().addingTimeInterval(TimeInterval(timeout))
         var line = [UInt8]()
         var stdinOpen = prompt != nil
-        var result: Decision = .terminalNo
+        var result: Decision = .noAnswer("the vault is closing")
         defer {
             if promptOpen { eprint(""); promptOpen = false }
             p.localAuth?.cancel()
@@ -508,20 +512,21 @@ final class UnlockServer {
         while true {
             if receivedSignal != 0 { return result }
             checkVault()                    // a rekey or a damaged vault while the question waits locks it now
-            if stopReason != nil { result = .denied("the vault was locked"); return result }
+            if stopReason != nil { result = .noAnswer("the vault was locked"); return result }
             if let d = p.decision { result = d; return d }
             codeExpirySweep()               // one-time code requests expire on time, even while this question waits
             purchaseSweep()                 // and purchases
             if requesterGone() {
                 // The program that asked went away (or withdrew it): nobody is left to act for, so no approval is taken.
                 say("  (request \(p.id) withdrawn: the program that asked went away)")
-                result = .denied("withdrawn: the program that asked went away before it was decided")
+                result = .noAnswer("withdrawn: the program that asked went away before it was decided")
                 return result
             }
             if Date() >= deadline {
                 if promptOpen { eprint("\n  (no answer in \(timeout) s: not allowed)"); promptOpen = false } else {
                     say("  (no answer in \(timeout) s: not allowed)")
                 }
+                result = .noAnswer("nobody answered in \(timeout) s")
                 return result
             }
             if let la = p.localAuth, la.done {
@@ -553,7 +558,7 @@ final class UnlockServer {
             var fds = [pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)]
             if stdinOpen { fds.append(pollfd(fd: 0, events: Int16(POLLIN), revents: 0)) }
             let r = poll(&fds, nfds_t(fds.count), 200)
-            if r < 0 { if errno == EINTR { continue }; return result }
+            if r < 0 { if errno == EINTR { continue }; result = .noAnswer("the vault couldn't wait for an answer"); return result }
             if r == 0 { continue }
             if listenFD >= 0, fds[0].revents & Int16(POLLIN) != 0 {
                 let c = accept(listenFD, nil, nil)
@@ -567,7 +572,12 @@ final class UnlockServer {
                 if rv & Int16(POLLIN) != 0 {
                     var ch: UInt8 = 0
                     let n = read(0, &ch, 1)
-                    if n <= 0 { stdinOpen = false; if !(touchID || requirePresence) { return result } else { continue } }
+                    if n <= 0 {
+                        stdinOpen = false
+                        if touchID || requirePresence { continue }
+                        result = .noAnswer("the vault's terminal closed")
+                        return result
+                    }
                     if ch == 0x0A {
                         promptOpen = false
                         let answer = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespaces)
@@ -600,7 +610,7 @@ final class UnlockServer {
                     if line.count < 120 { line.append(ch) }
                 } else if rv & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 {
                     stdinOpen = false
-                    if !(touchID || requirePresence) { return result }
+                    if !(touchID || requirePresence) { result = .noAnswer("the vault's terminal closed"); return result }
                 }
             }
         }
@@ -986,10 +996,14 @@ final class UnlockServer {
         return known
     }
 
+    /// A sink's key in this process's tables: its name and stamp, so one removed and added again under its name starts
+    /// afresh.
+    func sinkKey(_ name: String, _ sink: AuditSink) -> String { name + "|" + sinkStamp(sink) }
+
     /// This process's own place for a sink (sinkLock held). Starts from the saved state, whose
     /// MAC must check out; otherwise from the sink's first event.
     func cursor(_ name: String, _ sink: AuditSink) -> Int {
-        let k = name + "|" + sinkStamp(sink)
+        let k = sinkKey(name, sink)
         if let c = cursors[k] { return c }
         let (st, trusted) = loadSinkState(paths, name, sink, key: auditKey)
         if !trusted {
@@ -1003,7 +1017,7 @@ final class UnlockServer {
     /// their id and hash, never just a seq). Returns the problem, if any, and whether it stopped
     /// at its deadline with more to send.
     func deliver(_ name: String, _ sink: AuditSink, _ p: Payload, deadline: Date) -> (String?, Bool) {
-        let k = name + "|" + sinkStamp(sink)
+        let k = sinkKey(name, sink)
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
         cursors[k] = d.delivered
@@ -1031,15 +1045,26 @@ final class UnlockServer {
     }
 
     func flushLocked(force: Bool, onlyRequired: Bool, deadline: Date) -> [(String, String, Bool)] {
-        guard let p = try? load(), let sinks = p.audit_sinks, !sinks.isEmpty else { return [] }
+        guard let p = try? load() else { return [] }
+        let sinks = p.audit_sinks ?? [:]
+        let live = Set(sinks.map { sinkKey($0.key, $0.value) })
+        for k in sinkNext.keys where !live.contains(k) {     // a removed sink has nothing to try again
+            sinkNext[k] = nil
+            sinkShown[k] = nil
+            sinkFailures[k] = nil
+        }
+        if sinks.isEmpty { return [] }
         var behind: [(String, String, Bool)] = []
-        let last = lastAuditEvent(paths.audit).0
+        let last = lastAuditSeq(paths.audit)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
         for name in sinks.keys.sorted() {
             let sink = sinks[name]!
+            let k = sinkKey(name, sink)
             if onlyRequired && !sink.required { continue }
-            if cursor(name, sink) >= last { sinkShown[name] = nil; continue }
-            if !force, let next = sinkNext[name], next > Date() {
-                behind.append((name, sinkShown[name] ?? "retrying", sink.required))
+            // Nothing new, and no attempt to repeat. After one that failed it's tried again even so, which clears its error
+            // (a log that couldn't be read, and can be now).
+            if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }
+            if !force, let next = sinkNext[k], next > Date() {
+                behind.append((name, sinkShown[k] ?? "retrying", sink.required))
                 continue
             }
             if receivedSignal != 0 || Date() >= deadline {
@@ -1048,18 +1073,18 @@ final class UnlockServer {
             }
             let (problem, incomplete) = deliver(name, sink, p, deadline: deadline)
             if let problem {
-                sinkFailures[name, default: 0] += 1
-                sinkNext[name] = Date().addingTimeInterval(min(60, pow(2, Double(min(sinkFailures[name]!, 6)))))
-                if sinkShown[name] != problem {
+                sinkFailures[k, default: 0] += 1
+                sinkNext[k] = Date().addingTimeInterval(min(60, pow(2, Double(min(sinkFailures[k]!, 6)))))
+                if sinkShown[k] != problem {
                     say("\(clockTime())  audit sink \(name): can't deliver (\(problem)); retrying" + (sink.required ? "; uses are refused until it can" : ""))
-                    sinkShown[name] = problem
+                    sinkShown[k] = problem
                 }
                 behind.append((name, problem, sink.required))
             } else {
-                if sinkShown[name] != nil { say("\(clockTime())  audit sink \(name): delivering again") }
-                sinkShown[name] = nil
-                sinkFailures[name] = 0
-                sinkNext[name] = incomplete ? Date() : nil   // more to send: the next tick goes on
+                if sinkShown[k] != nil { say("\(clockTime())  audit sink \(name): delivering again") }
+                sinkShown[k] = nil
+                sinkFailures[k] = 0
+                sinkNext[k] = incomplete ? Date() : nil   // more to send: the next tick goes on
                 if incomplete { behind.append((name, "more to send", sink.required)) }
             }
         }
@@ -1101,7 +1126,7 @@ final class UnlockServer {
         }
         let behind = flushLocked(force: true, onlyRequired: true, deadline: Date().addingTimeInterval(20))
         for name in required.keys.sorted() {
-            let k = name + "|" + sinkStamp(required[name]!)
+            let k = sinkKey(name, required[name]!)
             if ackedBegins[k]?.contains(key) == true { continue }
             let why = behind.first(where: { $0.0 == name })?.1 ?? "it didn't acknowledge the record of this use"
             return "the required audit sink \(name) can't be reached (\(why)); uses are refused until it can"
@@ -1113,16 +1138,19 @@ final class UnlockServer {
         requiredSinkProblem(op, fields, requester: who.record)
     }
 
-    /// Only when the audit log grew, or a sink is behind and its retry time has come; at most a
-    /// few seconds, so Ctrl-C and the clock are honoured.
+    /// Only when the audit log grew, can't be read any more or can be again (then no sink waits out its backoff), or a
+    /// sink's retry time has come; at most a few seconds, so Ctrl-C and the clock are honoured.
     func sinkTick() {
         var st = stat()
         let size = stat(paths.audit, &st) == 0 ? st.st_size : 0
+        let readable = auditReadable(paths.audit)
         guard sinkLock.lock(before: Date().addingTimeInterval(1)) else { return }
         defer { sinkLock.unlock() }
-        if size != auditSize || sinkNext.values.contains(where: { $0 <= Date() }) {
+        let back = readable && !auditWasReadable
+        if size != auditSize || readable != auditWasReadable || sinkNext.values.contains(where: { $0 <= Date() }) {
             auditSize = size
-            _ = flushLocked(force: false, onlyRequired: false, deadline: Date().addingTimeInterval(5))
+            auditWasReadable = readable
+            _ = flushLocked(force: back, onlyRequired: false, deadline: Date().addingTimeInterval(5))
         }
     }
 
@@ -2164,8 +2192,10 @@ final class UnlockServer {
             let st = loadSinkState(paths, n, s).0
             let place = cursor(n, s)
             var d: [String: Any] = ["name": n, "kind": s.kind, "url": maskedURL(s.url), "required": s.required, "created": s.created,
-                                    "headers": s.headers.compactMap { $0.first }, "delivered": place, "backlog": sinkBacklog(paths, n, s, from: place)]
-            if let e = sinkShown[n] ?? st.error { d["error"] = e }
+                                    "headers": s.headers.compactMap { $0.first }, "delivered": place]
+            let waiting = sinkBacklog(paths, from: place)
+            if let w = waiting { d["backlog"] = w }
+            if let e = waiting == nil ? auditUnreadable : (sinkShown[sinkKey(n, s)] ?? st.error) { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
             if s.ca_pem != nil { d["ca"] = true }
             return d
@@ -2182,14 +2212,16 @@ final class UnlockServer {
             return ["ok": false, "status": "error", "reason": "the audit sinks are busy delivering; try again"]
         }
         defer { sinkLock.unlock() }
+        let k = sinkKey(name, s)
         let (why, incomplete) = deliver(name, s, p, deadline: Date().addingTimeInterval(30))
         if let why {
-            sinkShown[name] = why
+            sinkShown[k] = why
+            if sinkNext[k] == nil { sinkNext[k] = Date() }     // the next tick goes on trying
             return ["ok": false, "status": "error", "reason": why]
         }
-        sinkShown[name] = nil
-        sinkNext[name] = incomplete ? Date() : nil
-        sinkFailures[name] = 0
+        sinkShown[k] = nil
+        sinkNext[k] = incomplete ? Date() : nil
+        sinkFailures[k] = 0
         if incomplete { return ["ok": false, "status": "error", "reason": "more to send than fits one go; it goes on in the background"] }
         return ["ok": true, "status": "ok", "delivered": cursor(name, s)]
     }
@@ -2200,8 +2232,8 @@ final class UnlockServer {
     /// Records up to the vault's migration boundary predate the audit key: counted as legacy.
     func opAuditVerify() -> [String: Any] {
         guard let p = try? load() else { return ["ok": false, "status": "error", "reason": "cannot read the vault"] }
-        guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else {
-            return ["ok": false, "status": "error", "reason": "cannot read audit.jsonl"]
+        guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else {
+            return ["ok": false, "status": "error", "reason": auditUnreadable]
         }
         var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, line = 0
         var prev: String?

@@ -3351,11 +3351,13 @@ Unattended rules are made the same way, with the rule and its expiry in the dial
   key, which only a command that opened the vault with the passphrase has, and it sits
   where the chain says (a genuine old record copied to the end doesn't count). A record any
   program adds without that can only make presence mode stricter (a Touch ID record), never
-  looser. What this doesn't stop: putting back both the vault file and the audit log
-  (cutting the log off before those records) to matching older copies. An audit sink, which
-  received the records as they happened, still shows them. Keeping this state somewhere a
-  program of yours can't rewrite (the Secure Enclave or a Keychain item with its own access
-  list) would close that; it isn't done here.
+  looser. A log that's there but can't be read, or is over 1 GiB (it isn't read then), can't
+  answer, so presence mode stays on for that unlock, which says why (`--no-require-presence`
+  still turns it off for one unlock). What this doesn't stop: putting back both the vault
+  file and the audit log (cutting the log off before those records) to matching older
+  copies. An audit sink, which received the records as they happened, still shows them.
+  Keeping this state somewhere a program of yours can't rewrite (the Secure Enclave or a
+  Keychain item with its own access list) would close that; it isn't done here.
 - **Either way can be switched:** `unlock --require-presence` or
   `--no-require-presence` for one unlock, and `metacomputer secrets presence on|off|auto`
   (with the passphrase) for the vault's own default, kept inside the vault.
@@ -5184,7 +5186,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `op` | `unlock`, `lock`, `fill`, `login`, `session_save`, `session_load`, `token`, `renew`, `api`, `revoke`, `begin`, `request`, `authorize`, `approve`, `set`, `rotate`, `delete`, `policy`, `rule_add`, `rule_remove`, `import_passwords`, `import_session`, `bind`, `init`, `rekey`, `recover`, `rotate_session_key`, `session_policy`, `session_delete`, `audit_sink_add`, `audit_sink_remove`, `audit_sink_test`, `audit_tamper`, `code_request`, `code_give`, `code_fill`, `code_relay`, `code_refuse`, `code_expire`, `pay`, `pay_fill`, `pay_end`, `shop_card`, `shop_cli`, `ap2`, `ap2_sign`, `wba`, `wba_sign` |
 | `result` | `ok`, `denied`, `locked`, `error`; `pending` for `begin` and `request` |
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
-| `approval` | `session` (no question), `each:yes` / `each:no` (asked), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
+| `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
@@ -5289,6 +5291,9 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
 - **Delivery.** The unlock process sends each sink its events in order, at least once
   (after a failed attempt, a batch may arrive twice: drop duplicates by `id`), retrying with
   backoff up to a minute. Events made while the vault is locked go at the next unlock.
+  An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
+  `test`, the unlock terminal), never taken for one with nothing left to send, and no sink is added
+  meanwhile (it would start at the first event ever recorded).
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
   audit key, and one that fails it is ignored: delivery starts again from the sink's

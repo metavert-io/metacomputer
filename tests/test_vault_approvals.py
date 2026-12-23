@@ -378,7 +378,8 @@ def run(td, procs):
     check("deny ID: anyone may refuse (it only restricts); the use is refused, exit 2", r.returncode == 0 and rc == 2
           and "deny" in js(out).get("reason", ""), (r.stdout, out))
     d = [x for x in audit_recs() if x.get("op") == "fill" and x.get("request_id") == rid]
-    check("...recorded as login.denied", d and d[0].get("event") == "login.denied" and d[0].get("result") == "denied", d)
+    check("...recorded as login.denied, and as a no (each:no)", d and d[0].get("event") == "login.denied" and d[0].get("result") == "denied"
+          and d[0].get("approval") == "each:no", d)
 
     proc = background(*fill)
     rid = next_request(u)
@@ -453,10 +454,13 @@ def run(td, procs):
           [x[0] for x in res] == [0, 0] and rec.get("approval") == "grant:session" and kinds == ["fill:check", "fill:fill", "fill:check", "fill:fill"]
           and last_fill.get("origins") == [SITE], (res, kinds, last_fill.get("origins")))
     proc = background(*fill)
-    next_request(u)
+    rid = next_request(u)
     rc, out, _ = finish(proc)
-    check("no answer: refused after the timeout", rc == 2, out)
+    check("no answer: refused after the timeout, saying so", rc == 2 and js(out).get("reason") == "nobody answered in 8 s", out)
     u.expect("(no answer in 8 s")
+    d = [x for x in audit_recs() if x.get("op") == "fill" and x.get("request_id") == rid]
+    check("...recorded as nobody's decision (each:none), never as a no", d and d[0].get("result") == "denied"
+          and d[0].get("approval") == "each:none" and d[0].get("reason") == "nobody answered in 8 s", d)
 
     # While a question waits, other requests are served (list, status, requests at once; fills after it).
     proc = background(*fill)
@@ -851,10 +855,12 @@ def run(td, procs):
           rc == 2 and not widened and len(dialogs) == 2 and "for this one use" in dialogs[0]
           and "for every use of web-each until the vault locks" in dialogs[1], (out, widened, dialogs))
     proc = background(*fill)
-    next_request(u)
+    rid = next_request(u)
     u.send("nope\n")
     rc, out, _ = finish(proc)
-    check("...and anything else typed refuses, as before", rc == 2, out)
+    d = [x for x in audit_recs() if x.get("op") == "fill" and x.get("request_id") == rid]
+    check("...and anything else typed refuses, as before, recorded as a no (each:no)", rc == 2 and d
+          and d[0].get("approval") == "each:no", (out, d))
     lock(u)
     u = start_unlock(["--for", "10m", *allow], dict(P, MCOMP_VAULT_TEST_LOCAL_AUTH="allow"))
     r = client(*fill)
@@ -941,8 +947,8 @@ def run(td, procs):
     X = {"MCOMP_VAULT_DIR": v2}
     tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")], extra=X)
 
-    def v2_unlocked_presence():
-        uu = start_unlock(["--for", "5m", *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
+    def v2_unlocked_presence(*flags):
+        uu = start_unlock(["--for", "5m", *flags, *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
         st = json.loads(client("status", "--json", extra=X).stdout or "{}")
         text = uu.text()
         lock(uu)
@@ -977,6 +983,29 @@ def run(td, procs):
     tty([BIN, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=X)
     on_c, _ = v2_unlocked_presence()
     check("...while a real `presence off` (with the passphrase) still turns it off", on_c is False, on_c)
+    # An audit log over 1 GiB isn't read (here a hole before its last record, so it takes no room), so nobody can tell
+    # whether this file, which says off, is the copy from before `presence on`.
+    log2 = os.path.join(v2, "audit.jsonl")
+    lines = open(log2, "rb").read().splitlines(keepends=True)
+    at = sum(map(len, lines[:-1]))
+    with open(log2, "r+b") as f:
+        f.truncate(at + (1 << 30))
+        f.seek(0, 2)
+        f.write(b"\n" + lines[-1])
+    on_d, text_d = v2_unlocked_presence()
+    on_e, text_e = v2_unlocked_presence("--no-require-presence")
+    with open(log2, "r+b") as f:
+        f.seek(at + (1 << 30) + 1)
+        rest = f.read()
+        f.seek(at)
+        f.write(rest)
+        f.truncate()
+    on_f, text_f = v2_unlocked_presence()
+    check("an audit log that can't be read (over 1 GiB) is never one that says nothing: presence mode stays on, and the unlock "
+          "says it can't tell whether the vault file was put back", on_d is True and "over 1 GiB, so this unlock can't tell whether" in text_d
+          and "older copy: presence mode stays on" in text_d, (on_d, text_d[-500:]))
+    check("...`--no-require-presence` still turns it off for that unlock, and once the log can be read again the setting holds",
+          on_e is False and "can't tell whether" in text_e and on_f is False and "can't tell whether" not in text_f, (on_e, text_e[-400:], on_f))
 
     # --- 7. a release build goes to the real framework: the stand-in doesn't approve it --------------------------
     # `selftest --local-auth` asks LocalAuthentication once, through the same function every approval uses, and
