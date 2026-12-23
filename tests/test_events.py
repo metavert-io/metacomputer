@@ -139,7 +139,11 @@ class HTTPRx:
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                size = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(size)
+                if len(body) < size:            # (its sender ended in the middle of it: never received, and sent again)
+                    self.close_connection = True
+                    return
                 time.sleep(rx.delay)
                 code = rx.mode(body) if callable(rx.mode) else {"ok": 200, "503": 503, "400": 400}[rx.mode]
                 if code == 200:
@@ -163,6 +167,11 @@ class HTTPRx:
 
     def bodies(self):
         return [json.loads(b) for _, _, b in self.reqs]
+
+    def events(self, since=0):
+        """The events in the requests from number `since` on, each once: one sent just as its sender ends may come again,
+        with the same id (delivery is at least once: docs/events.md)."""
+        return list({b["id"]: b["data"] for b in self.bodies()[since:]}.values())
 
     def close(self):
         self.srv.shutdown()
@@ -978,7 +987,7 @@ def main():
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, env=aenv, timeout=60)
         until(lambda: not followers(TD))        # (the log's follower sends them: it outlives the relay by a moment)
         cli("drain", "--now")
-        adata = [b["data"] for b in act.bodies()[base:]]
+        adata = act.events(base)
         kinds = [d["type"] for d in adata]
         check("with a sink for actions, each signed record becomes an event, in order",
               p.returncode == 0 and kinds[:1] == ["start"] and "call" in kinds and "refused" in kinds and "result" in kinds
@@ -1003,8 +1012,7 @@ def main():
             k.wait(60)
             until(lambda: not followers(TD))
             cli("drain", "--now")
-            sent = [(d["data"].get("file"), d["data"].get("record_seq"), d["type"]) for d in
-                    (b["data"] for b in act.bodies()[base:])]
+            sent = [(d["data"].get("file"), d["data"].get("record_seq"), d["type"]) for d in act.events(base)]
             f = next(p for p in actionlog.files(os.path.join(TD, "actions")) if p.endswith(f"-{k.pid}.jsonl"))
             wrote = [(os.path.basename(f), r["seq"], r["type"]) for r in map(json.loads, open(f))]
             check(f"...each record's event once, whether the relay closed its log or was killed ({how}), and from while "
@@ -1036,7 +1044,7 @@ def main():
             k.stdin.close()
             k.wait(60)
             cli("drain", "--now")
-            sent = [(d["data"].get("record_seq"), d["type"]) for d in (b["data"] for b in act.bodies()[base:])]
+            sent = [(d["data"].get("record_seq"), d["type"]) for d in act.events(base)]
             wrote = [(r["seq"], r["type"]) for r in map(json.loads, open(f))]
             check(f"...a relay whose follower {how} sends its records' events itself, each once",
                   [x for x in sent if x[0] >= before] == wrote[before:] and len(wrote) > before + 24
