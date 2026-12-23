@@ -1632,7 +1632,8 @@ class CaptureState:
                     turn = here[1].get(dig(v))
                     if (turn is not None and not stale and begun_there and (v in found or v in freed_raw)
                             and self.begun["turn"] > turn):
-                        self._unrelease(dig(v), [home])     # a --begin shield begun there since: a key to be captured
+                        # a --begin shield begun there since: a key to be captured
+                        self._unrelease(v, [home], self.begun["turn"])
                         turn = None
                     decided[v] = turn is not None
                 return decided[v]
@@ -1847,7 +1848,7 @@ class CaptureState:
                 self._make_room(True)
                 self.handles[h.hid] = h
             dg = _digest(self._salt, value)
-            self._unrelease(dg)                 # (captured on purpose: held as any captured value)
+            self._unrelease(value)              # (captured on purpose: held as any captured value)
             self._display_on(window, now - PREROLL_S, True, [dg])
             if window is None:                  # (a direct call: every --from names its window)
                 self._keep_values(self.displays[None], [value], {value: self._forms_of(value)})
@@ -1889,7 +1890,7 @@ class CaptureState:
             h = self.handles.get(hid)
             if h is not None:
                 h.captured = name
-            self._unrelease(_digest(self._salt, value))
+            self._unrelease(value)
 
     def unmask(self, text, strict=False):
         """Text the hub itself masked, with its live handles' values put back (the hub's own reads only: a field or the
@@ -2069,11 +2070,14 @@ class CaptureState:
         else:
             self._released_in.pop(window, None)
 
-    def _unrelease(self, dg, windows=None):
-        """A released value taken on purpose later (dg: its digest, in any form) is held like any other again in windows
-        (None: in every one)."""
+    def _unrelease(self, value, windows=None, before=None):
+        """A released value taken on purpose later is held like any other again in windows (None: in every one), and so is
+        the same secret released there in another form: one that shares a form with it (its lines were released as one,
+        say). before: only what was released before that turn."""
+        dgs = self._digests_of(_digest(self._salt, value), self._forms_of(value))
         for w in list(self._released_in) if windows is None else windows:
-            for key in [k for k, (fl, _t) in self.released.items() if k[0] == w and dg in self._digests_of(k[1], fl)]:
+            for key in [k for k, (fl, turn) in self.released.items() if k[0] == w and (before is None or turn < before)
+                        and dgs & self._digests_of(k[1], fl)]:
                 del self.released[key]
                 self._released_index(w)
 
@@ -2114,14 +2118,19 @@ class CaptureState:
         with self.lock:
             hs = [h for h in (list(self.handles.values()) if hid is None else [self.handles.get(hid)])
                   if h is not None and h.value]
-            keys, dgs = {}, {}
-            for h in hs:                    # (it grows: the handles of its other forms)
-                dg, fl = _digest(self._salt, h.value), self._forms_of(h.value)
+            keys, known = {}, {}
+
+            def known_as(h):                # its value's digest, its forms and all their digests
+                if h.hid not in known:
+                    dg, fl = _digest(self._salt, h.value), self._forms_of(h.value)
+                    known[h.hid] = dg, fl, self._digests_of(dg, fl)
+                return known[h.hid]
+            for h in hs:                    # (it grows: the handles of its other forms, those that share one with it)
+                dg, fl, dgs = known_as(h)
                 places = {h.window} | ({None} if h.nowin else set())
                 keys.update({(w, dg): fl for w in places})
-                dgs[h.hid] = self._digests_of(dg, fl)
                 hs += [x for x in self.handles.values() if x not in hs and x.value and x.window in places
-                       and _digest(self._salt, x.value) in dgs[h.hid]]
+                       and dgs & known_as(x)[2]]
             if len({dg for _w, dg in [*self.released, *keys]}) > MAX_RELEASED:
                 kept = len({dg for _w, dg in self.released})
                 return [], [], for_this_computer(
@@ -2140,7 +2149,7 @@ class CaptureState:
                             **({"same_as": hid} if hid not in (None, h.hid) else {})})
                 if hid is not None:
                     for w in list(self.displays):
-                        self._saw_no_more(w, dgs[h.hid], own=w == h.window)
+                        self._saw_no_more(w, known_as(h)[2], own=w == h.window)
                 h.value = ""
             if hid is None:
                 self.displays.clear()

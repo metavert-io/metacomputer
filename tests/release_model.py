@@ -18,11 +18,14 @@ import secretmask  # noqa: E402
 TTL = 300
 PIDS = {5: 50, 6: 60, 7: 70}            # each window, with its browser's pid
 KEY = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\nAbCdEf0123456789\n-----END PRIVATE KEY-----"
-# Four values the detectors find: two with one form each, and one secret in two forms (as it is, and JSON-escaped).
+# Values the detectors find: two with one form each, and one secret as it is, JSON-escaped, on one line and with tabs.
 VALUES = {"A": "AK" + "IA" + "TESTDUMMYKEY0001", "G": "gh" + "p_" + "DummyTokenForTests0123456789abcdefABCD",
-          "K": KEY, "K escaped": json.dumps(KEY)[1:-1]}
+          "K": KEY, "K escaped": json.dumps(KEY)[1:-1], "K on one line": KEY.replace("\n", " "),
+          "K with tabs": KEY.replace("\n", "\t")}
 FORMS = {n: frozenset(secretmask.forms(v)) for n, v in VALUES.items()}
-ALIKE = {n: {m for m, v in VALUES.items() if v in FORMS[n]} for n in VALUES}      # (the same secret, whatever its form)
+# The ones each can show as (K on one line, but never that one as K), and the same secret (they share a form).
+SHOWN_AS = {n: {m for m, v in VALUES.items() if v in FORMS[n]} for n in VALUES}
+SAME = {n: {m for m in VALUES if FORMS[n] & FORMS[m]} for n in VALUES}
 
 
 class Model:
@@ -45,9 +48,9 @@ class Model:
             self.shield = None
 
     def is_released(self, window, n):
-        when = [t for w, x, t in self.released if w == window and n in ALIKE[x]]
+        when = [t for w, x, t in self.released if w == window and n in SHOWN_AS[x]]
         if when and self.shield and self.shield[0] in (None, window) and self.shield[1] > max(when):
-            self.released = [r for r in self.released if not (r[0] == window and n in ALIKE[r[1]])]
+            self.released = [r for r in self.released if not (r[0] == window and n in SAME[r[1]] and r[2] < self.shield[1])]
             return False
         return bool(when)
 
@@ -80,7 +83,7 @@ class Model:
         if whole and not counted:
             self.windows.pop(window, None)
         if self.every:
-            if any(n in ALIKE[x] for n in counted for x, _b, _r in self.every["log"]):
+            if any(n in SHOWN_AS[x] for n in counted for x, _b, _r in self.every["log"]):
                 self.every["clean"].discard(window)
             elif whole:
                 self.every["clean"].add(window)
@@ -113,23 +116,23 @@ class Model:
         def places(x):
             return {self.handles[x]["window"]} | ({None} if self.handles[x]["none"] else set())
         for x in going:                 # (the same secret's other handle, read in the same place, goes too)
-            going += [y for y in self.handles if y not in going and y in ALIKE[x] and self.handles[y]["window"] in places(x)]
+            going += [y for y in self.handles if y not in going and y in SAME[x] and self.handles[y]["window"] in places(x)]
         self.released += [(w, x, self.turn) for x in going for w in places(x)]
         for x in going:
             home = self.handles.pop(x)["window"]
             for w, log in list(self.windows.items()):
-                self.windows[w] = [(y, own) for y, own in log if y not in ALIKE[x] or (own and w != home)]
+                self.windows[w] = [(y, own) for y, own in log if y not in SHOWN_AS[x] or (own and w != home)]
                 if not self.windows[w]:
                     del self.windows[w]
             if self.every:
-                self.every["log"] = [e for e in self.every["log"] if e[0] not in ALIKE[x]]
+                self.every["log"] = [e for e in self.every["log"] if e[0] not in SHOWN_AS[x]]
                 if not any(bs or r for _n, bs, r in self.every["log"]):
                     self.every = None
         if n is None:
             self.windows, self.every = {}, None
 
     def captured(self, n):
-        self.released = [r for r in self.released if n not in ALIKE[r[1]]]
+        self.released = [r for r in self.released if n not in SAME[r[1]]]
 
     def register(self, n, window):
         self.captured(n)
@@ -159,7 +162,7 @@ def sequence(seed, steps=40):
     m = Model(secretmask.MAX_HANDLES)
     for _ in range(steps):
         op = r.choices(list(OPS), list(OPS.values()))[0]
-        names, w = [n for n in VALUES if r.random() < .35], r.choice(list(PIDS))
+        names, w = [n for n in VALUES if r.random() < .3], r.choice(list(PIDS))
         msg = {"result": {"content": [{"type": "text", "text": " ; ".join(f"key {VALUES[n]}" for n in names) or "nothing"}]}}
         before, ended, site = set(st.displays), None, f"https://w{w}.example.com"
         if op in ("read", "whole"):

@@ -4416,8 +4416,8 @@ string, a `--from` capture), its window, how long ago, and that it's held while 
 display and a `--begin` shield, never a value. `metacomputer secrets held` lists the same, and `metacomputer secrets release HANDLE|--all` ends a
 hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every
 window's, and from another window's where only a call about several windows showed it (what a read of that window alone
-showed stays). A handle read in the same place that holds the same secret in another form (escaped, say) goes with it,
-said so. A display ends only when nothing else it saw keeps it on: one that also showed another value stays, whether or
+showed stays). A handle read in the same place that holds the same secret in another form (escaped, or with its line
+breaks as spaces, say) goes with it, said so. A display ends only when nothing else it saw keeps it on: one that also showed another value stays, whether or
 not that value still has a live handle (expired, pushed out, too long for one). `--all` takes every window off display,
 which also ends every window's display that only reads would end otherwise; a `--begin` shield stays until `--end`. The
 value is remembered for the hub's life by its window and
@@ -4425,7 +4425,7 @@ a salted digest (never the value): read again in that window, at any strength, i
 display, even while a handle read in another window holds it; in another
 window it holds as before, and a restarted hub holds it again. Taking it on purpose later holds it again like any key:
 in that window under a `--begin` shield begun after the release, in every window once it's captured (a handle another
-window's read gave, or `--from field|clipboard|selection`). Outside that
+window's read gave, or `--from field|clipboard|selection`), whichever form of it was released. Outside that
 window's reads (`metacomputer sh`'s output) only what the detectors find is masked. Only a release adds to that record (a page can't), and
 it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). This is how a false
 positive that keeps showing ends; otherwise a hold ends as before, when reads stop showing it or a whole read of its

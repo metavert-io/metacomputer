@@ -19,8 +19,8 @@ All notable changes to metacomputer are recorded here. The format follows
   included). It remembers the value for the hub's life by its window and a salted digest: read again in that window it's
   masked, at any strength, but makes no
   new hold or display (another window, or a restarted hub, holds it as before; so does that window under a `--begin`
-  shield begun later, and every window once the value is captured); at most 256 values, then a release is
-  refused. This is how a false positive that keeps showing ends.
+  shield begun later, and every window once the value is captured, whichever form was released); at most 256 values, then
+  a release is refused. This is how a false positive that keeps showing ends.
   Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
   refuses a request from a process with no terminal, whose ancestry can't be read whole or that is an agent session or
   has one above it (`owner_terminal_peer`); neither is an MCP tool. Asking never starts a hub or restarts one on other

@@ -1025,6 +1025,43 @@ def release_scope_checks():
     _g, ended, _f = st.release(hid_of(st, pem))
     check("...and releasing that ends the window's display: its escaped form isn't another value", ended == [7]
           and not st.any_shield(), (ended, st.status()))
+    # A key with its lines as one: a form of the key, which isn't one of its own.
+    block = ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\nAbCdEf0123456789\n"
+             "-----END PRIVATE KEY-----")
+    line, out = block.replace("\n", " "), []
+    for how in ("handle", "field"):
+        st = state()
+        st.mask_message(say(line), 7, 1, None)
+        st.release(None)
+        quiet = st.mask_message(say(line), 7, 1, None)[0] == 0
+        if how == "handle":
+            st.mask_message(say(block), 8, 1, None)
+            st.mark_captured(hid_of(st, block), "app/KEY", block)
+        else:
+            st.register(block, 8, 1, None, "a value from the field")
+        n, _made, _new = st.mask_message(say(line), 7, 1, None)
+        out.append((how, quiet, n, st.shielded(7)))
+    check("a key released with its lines as one is held there again once the key itself is captured from another window",
+          out == [("handle", True, 1, True), ("field", True, 1, True)], out)
+    out = []
+    for first in (block, line):
+        st = state()
+        st.mask_message(say(block, line), 7, 1, None)
+        hid, both = hid_of(st, first), sorted(st.handles)
+        gone, ended, _f = st.release(hid)
+        out.append((both == sorted(g["handle"] for g in gone) and len(both) == 2, [g.get("same_as") == hid for g in gone],
+                    ended, st.any_shield()))
+    check("...and releasing either of the two takes the other's handle read there with it, and says so",
+          out == [(True, [False, True], [7], False)] * 2, out)
+    st, tabs = state(), block.replace("\n", "\t")         # (neither is a form of the other: both can show as one line)
+    st.mask_message(say(tabs), 7, 1, None)
+    st.release(None)
+    st.mask_message(say(block), 7, 1, None)
+    st.begin(7, None, 600)
+    st.release(hid_of(st, block))
+    out = [st.mask_message(say(v), 7, 1, None)[0] for v in (block, tabs, block)]
+    check("...and a --begin shield brings back only what was released before it: another form released during it stays so",
+          out == [0, 1, 0], out)
     # A release while a message is being searched.
     st = state()
     st.register("correct horse battery", 7, 1, None, "a value from the field")
