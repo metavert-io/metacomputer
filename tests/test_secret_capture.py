@@ -29,6 +29,7 @@ Run: python3 tests/test_secret_capture.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_capture.py   (skip building)
 """
 import collections
+import concurrent.futures
 import copy
 import glob
 import http.server
@@ -1542,9 +1543,51 @@ def taken_form_checks():
           "show, another is refused with what to do, and reads that show none make room", known is None and not leaks
           and f"already looks for {secretmask.MAX_TAKEN} captured values" in (full or "") and PHRASE[:4] not in full
           and "hub stop" in full and st.cant_take(PHRASE) is None, (full, known, leaks[:3]))
+    st = state()
+    for i in range(secretmask.MAX_TAKEN):
+        took(st, f"{PHRASE}{i}", window=8 if i else 7)
+    took(st, f"{PHRASE}0")                  # (seen last: its handle is one of those kept)
+    st.mask_message(row("nothing"), 7, 1, None, whole=True)     # (7 shows it no more: only that handle holds it)
+    full, clk[0] = st.cant_take(PHRASE), clk[0] + st.ttl
+    check("...one that only an expired handle held takes no place", "already looks for" in (full or "")
+          and st.cant_take(PHRASE) is None and len(st.taken) == secretmask.MAX_TAKEN - 1, (full, len(st.taken)))
     st.close()
     check("the hub ends: nothing is looked for any more", not st.taken and not st.handles and not st._taken_now()[2])
     check("a value the hub never took is shown as it is", shown(state(), PHRASE_ESC) == PHRASE_ESC)
+
+
+def last_place_checks():
+    print("# two --from captures at the same moment, with room for one more value")
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws["29"] = {"pid": 65, "app": "editor", "title": "Codes", "url": CONSOLE + "/codes", "selection": None,
+                "rows": [("text", "One", "plainvalue-" + "one-1234"), ("text", "Other", "plainvalue-" + "other-567")]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none"))
+    st, both, cant_take = r.hub.capture, threading.Barrier(2), r.hub.capture.cant_take
+    for i in range(secretmask.MAX_TAKEN - 1):
+        st.register(f"{PHRASE}{i}", 7, 1, CONSOLE, "a value from the field")
+
+    def looks(value):
+        why = cant_take(value)
+        try:
+            both.wait(3)                    # (for the other one's look, when it can come before this one's place is taken)
+        except threading.BrokenBarrierError:
+            pass
+        return why
+    st.cant_take = looks
+
+    def capture(field):
+        return jres(cli(dict(r.env), "--from", "field", "--role", "text", "--name", field, "--window-id", "29", "--pid", "65",
+                        "--as", "proj/" + field.upper(), "--json")).get("reason") or ""
+    try:
+        with concurrent.futures.ThreadPoolExecutor(2) as ex:
+            said = list(ex.map(capture, ("One", "Other")))
+        check("one is taken, the other refused: the hub never looks for more than it says", len(st.taken) == secretmask.MAX_TAKEN
+              and sum("already looks for" in x for x in said) == 1, (len(st.taken), said))
+    finally:
+        r.stop()
+        base_world()
 
 
 def owner_hold_checks():
@@ -7605,6 +7648,7 @@ def main():
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
         safe("a --from capture's value in every form", taken_form_checks)
+        safe("two --from captures at once, one place left", last_place_checks)
         safe("what holds the computer, and the owner's commands", owner_hold_checks)
         safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
         safe("review fixes, round 3 (an empty field, a bracket key's screenshot, what a message newly shows)",

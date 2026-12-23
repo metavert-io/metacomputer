@@ -7169,7 +7169,8 @@ def capture_claims():
          and 'and seq > self.begun.get("seq", 0)):' in sm and "self.capture.saw_site(wid, site, seq)" in hub
          and "self.capture.forget_site(wid, seq)" in hub),
         ("SECURITY.md", r"is held as a handle from then on, its\s+window on display, the driver's recording stopped\. It's masked in every read, in what `sh` and `inspect` pass on and in\s+the hub's own answers, in each form it can show in: as it is; JSON-escaped, as the driver writes a tree's row, and that\s+escaped again, as inside JSON text; with its line breaks as spaces",
-         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            self.stop_recordings_for_secret()" in hub
+         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            if why:\n                return no("
+         "\"denied\", why)\n            self.stop_recordings_for_secret()" in hub
          and "dg, fl = _digest(self._salt, value), self._forms_of(value, known=True) or ()\n            self.taken.setdefault(dg, " in sm
          and sm.count("self._shows_taken(") == 5 and "values = dict.fromkeys([*live, *took], None)" in sm
          and "values = dict.fromkeys([*found, *held, *took, *live], None)" in sm
@@ -7185,7 +7186,7 @@ def capture_claims():
         ("SECURITY.md", r"One shorter than (\d+) characters or longer than the vault stores \(([\d,]+)\s+bytes\) is refused, as is one more than the (\d+) such values the hub looks for at once",
          lambda m: secretmask.MIN_REGISTERED == int(m[1]) and secretmask.MAX_VALUE == int(m[2].replace(",", ""))
          and f"let maxCaptureBytes = {secretmask.MAX_VALUE}\n" in raw("vault/Capture.swift") and secretmask.MAX_TAKEN == int(m[3])
-         and "why = self.capture.cant_take(value)     #" in hub
+         and "            with self.capture.lock:\n                why = self.capture.cant_take(value)     #" in hub
          and hub.index("why = self.capture.cant_take(value)") < hub.index("hid = self.capture.register(value, window, pid, site, kind).hid")
          and "if len(self._taken_now()[2]) >= MAX_TAKEN and _digest(self._salt, value) not in self.taken:" in sm),
         ("SECURITY.md", r"only a well-formed reply counts \(the driver's\s+own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site\)",

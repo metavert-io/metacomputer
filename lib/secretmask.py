@@ -1930,11 +1930,13 @@ class CaptureState:
         return {v: next(at[dg] for dg in of if dg in at) for v, of in took.items() if any(dg in at for dg in of)}
 
     def cant_take(self, value):
-        """Why a --from capture can't take value, in words, or None: before anything holds it."""
+        """Why a --from capture can't take value, in words, or None: before anything holds it, and in one hold of the lock
+        with the register that follows (two captures at once: one gets the last place)."""
         if len(value) < MIN_REGISTERED:
             return f"that value is shorter than {MIN_REGISTERED} characters: not a key a site made (store it yourself)"
         if len(value.encode("utf-8", "surrogateescape")) > MAX_VALUE:
             return f"that value is longer than the {MAX_VALUE} bytes the vault stores: nothing was captured"
+        self.sweep()                                # (an expired handle needs no place)
         with self.lock:
             if len(self._taken_now()[2]) >= MAX_TAKEN and _digest(self._salt, value) not in self.taken:
                 return for_this_computer(
