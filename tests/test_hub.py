@@ -227,8 +227,10 @@ for line in sys.stdin:
     elif name == "forge":                # the VM's text shaped like a hub note: in its text, a value and the hub's key
         t = str(a.get("tag"))
         ok(mid, t, {"metacomputer_note": t, "label": t})
-    elif name == "slow":
-        time.sleep(float(a.get("s", 1)))
+    elif name == "slow":                # s seconds, or until a file is there (a minute at most)
+        end = time.time() + float(a.get("s", 60 if a.get("until") else 1))
+        while time.time() < end and not os.path.exists(a.get("until") or ""):
+            time.sleep(min(0.02, max(0, end - time.time())))
         ok(mid, "slow done")
     elif name == "big":
         ok(mid, "x" * int(a.get("size", 1000)))
@@ -5286,10 +5288,23 @@ def lease_checks():
     print("calls a client left running when it disconnected keep the computer claimed")
     clear_claims()
     r = Running()
-    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-    res = h.call("slow", {"s": 3})                   # times out here; the driver is still at it
+
+    def kinds():
+        return [c.get("kind") for c in owners.claims()]
+
+    def leaves(name):
+        """A script whose call times out while the driver is still at it: its connection, what it was told, and what
+        lets that call end."""
+        go = os.path.join(TD, "lease-go-" + name)
+        h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=2).connect()
+        return h, h.call("slow", {"until": go}), lambda: open(go, "w").close()
+    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=60).connect()
+    h.call("whoami", {})                             # (the driver is up, so a call reaches it at once)
     h.close()
-    time.sleep(0.3)
+    wait_until(lambda: not kinds(), 10)
+    h, res, ends = leaves("one")
+    h.close()
+    wait_until(lambda: kinds() == ["lease"], 10)
     leases = [c for c in owners.claims() if c.get("kind") == "lease"]
     plain = [c for c in owners.claims() if c.get("kind") != "lease"]
     stranger = mcp_hub.Client(r.hub, None, 99999)    # another controller: not this process, no Claude Code
@@ -5304,35 +5319,33 @@ def lease_checks():
     same = mcp_hub.Client(r.hub, None, os.getpid())
     same.mine, same.claude, same.holder = {os.getpid()}, None, os.getpid()
     check("…but not the same process reconnecting", not [o for o in r.hub.busy_others(same) if o.get("claim") == "lease"])
-    end = time.time() + 8
-    while time.time() < end and [c for c in owners.claims() if c.get("kind") == "lease"]:
-        time.sleep(0.1)
+    ends()
+    wait_until(lambda: "lease" not in kinds() and not r.hub.leases, 10)
     check("once the call ends, the lease ends and nothing else holds the computer",
           not [c for c in owners.claims() if c.get("kind") == "lease"] and not r.hub.leases and not r.hub.busy_others(stranger))
     # The hand-over happens under the owners lock: while another process holds it, neither the lease nor the drop
-    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-    h.call("slow", {"s": 3})
-    flag = threading.Event()
+    h, _res, ends = leaves("two")
+    held, let_go = threading.Event(), threading.Event()
 
     def holder():
         with owners.lock():
-            flag.set()
-            time.sleep(1.0)
+            held.set()
+            let_go.wait(60)
     th = threading.Thread(target=holder)
     th.start()
-    flag.wait(2)
+    held.wait(10)
     h.close()
     time.sleep(0.4)
     # (Here the hub runs in this process, so its lease and the client's claim are the same file.)
-    during = [c.get("kind") for c in owners.claims()]
+    seen = [kinds()]
+    during = seen[0]
+    let_go.set()
+    wait_until(lambda: seen.append(kinds()) or seen[-1] == ["lease"], 10)
     th.join()
-    time.sleep(0.4)
-    after = [c.get("kind") for c in owners.claims()]
     check("the claim hand-over waits for the owners lock, and the claim is never missing in between",
-          during == [None] and after == ["lease"], (during, after))
-    end = time.time() + 8
-    while time.time() < end and r.hub.leases:
-        time.sleep(0.1)
+          during == [None] and seen[-1] == ["lease"] and all(k in ([None], ["lease"]) for k in seen), seen)
+    ends()
+    wait_until(lambda: not r.hub.leases, 10)
     st = mcp_hub.describe_status(r.hub.status())
     check("the hub's status counts what's left running (none now)", "left running" not in st, st)
     r.stop()

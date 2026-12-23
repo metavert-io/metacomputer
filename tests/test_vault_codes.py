@@ -926,7 +926,7 @@ def run(td, procs):
         except ProcessLookupError:
             return True
     check("a step in the VM is cut at the request's expiry (not filled after it; the slow step was ended)",
-          js(r.stdout).get("status") != "filled" and took < 55 and step and wait_for(step_gone)
+          js(r.stdout).get("status") != "filled" and took < min(ttl + 25, 55) and step and wait_for(step_gone)
           and not os.path.exists(os.path.join(stubdir, "slow-done")), (r.stdout[-200:], ttl, round(took, 1), step))
     # ...and expiries happen while the unlock process waits on a question.
     clear_flags()
