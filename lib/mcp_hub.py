@@ -3325,7 +3325,8 @@ def idle_reason(st):
         return "a recording is running"
     if st.get("secrets_held") or st.get("secrets_shown"):
         # (stopping it would drop a key a site made before it's captured; a hub from before this field says nothing)
-        return "it holds a key a site made, or a window shows one (`metacomputer secrets held` lists them)"
+        return secretmask.for_this_computer("it holds a key a site made, or a window shows one (`metacomputer secrets "
+                                            "held` lists them)")
     idle = st.get("idle_s")
     if not isinstance(idle, (int, float)) or idle < IDLE_STOP_MIN_S:
         return "it was used moments ago"

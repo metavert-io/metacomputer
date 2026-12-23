@@ -155,12 +155,21 @@ def words(res, req):
             lines.append(f"shield: on window {sh.get('window_id') or 'every window'}, {sh.get('ends_in_s')} s left "
                          "(`metacomputer secrets capture --end` ends it)")
         if hs or shown:
-            lines.append("End a hold: metacomputer secrets release HANDLE (or --all)")
+            lines.append(for_this_computer("End a hold: `metacomputer secrets release HANDLE` (or `--all`)"))
+        if res.get("note"):                 # (no hub: what the shields' record says is all there is)
+            lines.append(res["note"] + (". " + res["why"] if res.get("why") else ""))
         return "\n".join(lines)
     if act == "release":
         gone = res.get("released") or []
         lines = [f"released {g.get('handle')} ({g.get('kind')}, found by {g.get('found_by')}, window "
-                 f"{g.get('window_id')})" for g in gone] or ["nothing was held"]
+                 f"{g.get('window_id')})" for g in gone]
+        ended = res.get("ended") or []
+        if ended:
+            lines.append("off display: " + ", ".join(f"window {w}" if isinstance(w, int) else str(w) for w in ended))
+        if not lines:
+            lines.append("nothing was held")
+        if res.get("note"):
+            lines.append(res["note"])
         lines.append("still held or shown: " + (res.get("why") or "nothing") if res.get("held") or res.get("shielded")
                      else "nothing is held or shown on this computer now")
         return "\n".join(lines)
@@ -220,7 +229,8 @@ def log_capture(req, res):
 
 def log_release(res):
     """The signed action log (ACTION_LOG=on): each hold the owner ended, by its handle, what it looked like and the rule
-    that found it (never a value: there is none here). Never fails the command."""
+    that found it (never a value: there is none here), and each window it took off display (its window, or 0 with what
+    "every window"). Never fails the command."""
     try:
         import actionlog  # noqa: E402
         for g in res.get("released") or []:
@@ -229,8 +239,48 @@ def log_release(res):
                 "looks_like": str(g.get("kind") or ""), "found_by": str(g.get("found_by") or ""),
                 "window_id": g["window_id"] if isinstance(g.get("window_id"), int) else 0,
                 "vm": os.environ.get("MCOMP_VM_NAME", "")})
+        for w in res.get("ended") or []:
+            one = isinstance(w, int) and not isinstance(w, bool)
+            actionlog.record_event("secrets_release", {
+                "ok": True, "status": "off display", "what": f"window {w}" if one else "every window",
+                "window_id": w if one else 0, "vm": os.environ.get("MCOMP_VM_NAME", "")})
     except Exception:       # noqa: BLE001  (the log is optional: never let it stop the command)
         pass
+
+
+def for_this_computer(text):
+    import secretmask  # noqa: E402
+    return secretmask.for_this_computer(text)
+
+
+def owner_request(req):
+    """`secrets held` and `secrets release`: the hub's answer, asked as the other commands outside it ask
+    (lib/capture_gate.py): a connection that never starts a hub, nor restarts one on other settings (its values would go
+    with it). No hub: nothing is held, said so. MCP_HUB=off: each client keeps its own in its own process, which this
+    command can't reach."""
+    import capture_gate  # noqa: E402
+    import mcp_hub  # noqa: E402
+    import mcomp_sdk  # noqa: E402
+    vm = os.environ.get("MCOMP_VM_NAME", "")
+    try:
+        env = mcomp_sdk.resolve_env()
+        if mcp_hub.mode(env) == "off":
+            return {"ok": False, "status": "error", "reason": "MCP_HUB=off on this computer: each client keeps what it "
+                    "read in its own process, which this command can't reach. A hold there ends with that client's "
+                    "session (or as its reads stop showing it)"}
+        res = capture_gate.ask(req, env, refusals=True)
+        if res is None:
+            _held, shown, why = capture_gate.live_why(env)
+            return {"ok": True, "status": "ok", "vm": vm, "handles": [], "on_display": [], "released": [], "ended": [],
+                    "held": False, "shielded": shown, "why": why,
+                    "note": "no hub runs for this computer, so no value is held"}
+        if not res.get("ok"):
+            hint = capture_gate.stale_hint(env)
+            if hint:
+                res["reason"] = f"{res.get('reason') or 'no answer'}; {hint}"
+        return res
+    except (capture_gate.Unknown, mcp_hub.HubError) as e:
+        return {"ok": False, "status": "error", "reason": f"the metacomputer hub: {capture_gate.unknown_words(e)}"}
 
 
 OWNER_ONLY = ("only the owner lists or ends holds, at their own terminal (`metacomputer secrets held`, `metacomputer "
@@ -248,16 +298,19 @@ def main(argv):
         # done`); the hub checks this process again (lib/hubguards/capture_requests.py owner_terminal_peer).
         import owners  # noqa: E402
         if not owners.at_user_terminal((0,)):
-            print(f"metacomputer secrets {req['action']}: refused: {OWNER_ONLY}", file=sys.stderr)
+            print(f"metacomputer secrets {req['action']}: refused: {for_this_computer(OWNER_ONLY)}", file=sys.stderr)
             return 2
-    import mcomp_sdk  # noqa: E402  (only once the command line is checked)
-    try:
-        # Longer than the hub's own wait for the vault (lib/hubguards/capture_requests.py CAPTURE_VAULT_S: an approval,
-        # then the destinations).
-        with mcomp_sdk.Hub(kind="call", timeout=420, env=mcomp_sdk.resolve_env()) as h:
-            res = h.request("metacomputer/capture", req, timeout=420) or {}
-    except mcomp_sdk.HubError as e:
-        res = {"ok": False, "status": "error", "reason": f"the metacomputer hub: {e}"}
+    if req["action"] in ("held", "release"):
+        res = owner_request(req)
+    else:
+        import mcomp_sdk  # noqa: E402  (only once the command line is checked)
+        try:
+            # Longer than the hub's own wait for the vault (lib/hubguards/capture_requests.py CAPTURE_VAULT_S: an approval,
+            # then the destinations).
+            with mcomp_sdk.Hub(kind="call", timeout=420, env=mcomp_sdk.resolve_env()) as h:
+                res = h.request("metacomputer/capture", req, timeout=420) or {}
+        except mcomp_sdk.HubError as e:
+            res = {"ok": False, "status": "error", "reason": f"the metacomputer hub: {e}"}
     if not isinstance(res, dict):
         res = {"ok": False, "status": "error", "reason": "no answer from the metacomputer hub"}
     status = res.get("status") if res.get("status") in EXIT else ("ok" if res.get("ok") else "error")

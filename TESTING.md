@@ -3819,10 +3819,14 @@ in the test, so no file holds one whole.
 - **what holds the computer, and the owner's commands:** a read whose screenshot is withheld, a zoom's and a script's
   refusal, `get`'s refusal through `capture_gate check` and `sh`'s masking each say what holds it (each handle, its
   kind and rule, its age, that it holds while reads show it, the owner's commands); `secrets held` and `secrets release HANDLE|--all`
-  refused outside the owner's terminal by the command and by the hub (a process with no terminal, none, a bad pid;
-  never over a status connection); `held`'s fields; one release and `--all` (`get` goes ahead after; the released
+  refused outside the owner's terminal by the command and by the hub (a process with no terminal, none, a bad pid, an
+  agent's own); asked without a restart of a hub on other settings, with no hub and with `MCP_HUB=off`; `held`'s fields; a
+  release's scope (another value the display saw, live or not, keeps it; every window's display, a browser's bind read,
+  a batch's windows; a handle live in another window; full strength over; a later shield or capture takes the value
+  again); one release and `--all` (`get` goes ahead after; the released
   values read again in their window hold nothing; in another window, or a new hub, they hold; past 256 a release is
-  refused); `hub.log` and the signed action log record a release and a refusal outside the hub;
+  refused); `hub.log` and the signed action log record a release, the windows it took off display and a refusal outside
+  the hub (not the task watcher's repeated check);
   a hub on older code: the refusal and `sh`'s withheld output say to run `hub stop`, then `hub start`; `update` leaves
   a hub that holds or shows a key alone.
 

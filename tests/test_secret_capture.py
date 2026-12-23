@@ -884,6 +884,151 @@ def misc_checks():
 
 
 # --- what holds the computer, and the owner's commands (`secrets held`, `secrets release`) -------------------------------
+def release_scope_checks():
+    """What a release ends and what it leaves (CaptureState.release, mask_message), on the state alone."""
+    print("# a release's scope: only its own value; what else a display saw stays hidden")
+    clk = [0.0]
+
+    def state(ttl=300, vault=None):
+        clk[0] = 0.0
+        return secretmask.CaptureState("t", None, vault, ttl=ttl, clock=lambda: clk[0])
+
+    def say(*vals):
+        return {"result": {"content": [{"type": "text", "text": " ; ".join(f"key {v}" for v in vals)}]}}
+
+    def hid_of(st, v):
+        return next(x.hid for x in st.handles.values() if x.value == v)
+    # Another value the window showed, with no live handle any more (expired), and one bound to another window.
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None)
+    clk[0] = 301.0
+    st.mask_message(say(GHP), 7, 1, None)
+    st.release(hid_of(st, GHP))
+    check("releasing one value leaves its window on display while it showed another whose handle is gone (expired)",
+          st.shielded(7) and not st.held(), st.status())
+    st.mask_message(say(GHP), 7, 1, None, whole=True)
+    check("...until a whole read of it shows none but the released one", not st.shielded(7), st.status())
+    st = state()
+    st.mask_message(say(AKID), 8, 1, None)
+    st.mask_message(say(AKID, GHP), 7, 1, None)       # (AKID's one handle is window 8's)
+    _g, ended, _f = st.release(hid_of(st, GHP))
+    check("...or whose live handle is another window's", st.shielded(7) and ended == [] and st.shielded(8), st.status())
+    st = state()
+    long_key = "ghp" + "_" + "Ab3" * 40
+    st.mask_message(say(GHP, long_key), None, 1, None)
+    clk[0] = 200.0
+    st.mask_message(say(GHP), None, 1, None)
+    clk[0] = 301.0
+    st.release(hid_of(st, GHP))
+    check("every window's display stays after a release while it saw another value, live handle or not",
+          st.shielded(9), st.status())
+    st = state()
+    st.mask_message(say(AKID, GHP), None, 1, None)
+    st.release(hid_of(st, GHP))
+    st.handles.clear()                                 # (AKID's handle gone too: only the display knows it)
+    st.windows_listed([7])
+    m = {"result": {"content": [{"type": "text", "text": f"path/{AKID}/x"}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    st.windows_listed([7])
+    check("...and still finds the values it keeps: a window showing one isn't counted as read", None in st.displays
+          and 7 not in st.displays[None]["clean"] and AKID not in dumps(m)
+          and secretmask._digest(st._salt, AKID) in st.displays[None]["index"][1], st.status())
+    # Every window's display: a released value goes from what it looks for, and isn't added again.
+    st = state()
+    st.mask_message(say(AKID, GHP), None, 1, None)
+    st.release(hid_of(st, GHP))
+    d = st.displays[None]
+    st.mask_message(say(GHP, SECRET), None, 1, None)
+    in_index = secretmask._digest(st._salt, GHP) in d["index"][1]
+    st.windows_listed([7])
+    st.mask_message(say(GHP), 7, 1, None, whole=True)
+    st.windows_listed([7])
+    check("a released value doesn't keep every window's display on, when it's read again in a batch or in a window",
+          not in_index and (None not in st.displays or 7 not in st.displays[None]["clean"]), (in_index, st.displays.keys()))
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None)
+    st.mask_message(say(AKID, GHP), 7, 1, None, bind_pids={5})
+    _g, ended, _f = st.release(hid_of(st, AKID))
+    still = None in st.displays and 7 in st.displays
+    _g, ended, _f = st.release(hid_of(st, GHP))
+    check("releasing the values a browser's bind read showed ends every window's display with the window's (after the last "
+          "of them, not before)", still and set(ended) == {7, "every window"} and not st.any_shield(), (still, ended))
+    st = state()
+    st.mask_message(say(GHP), None, 1, None, shows=(5, 6))
+    st.mask_message(say(GHP), 6, 1, None)
+    st.release(hid_of(st, GHP))
+    check("...and a batch's, the windows it named (not one whose own read showed it)", 5 not in st.displays, st.status())
+    # A handle live in another window doesn't undo a release here, and isn't kept alive by it.
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None)
+    st.release(hid_of(st, AKID))
+    st.mask_message(say(AKID), 8, 1, None)
+    clk[0] = 100.0
+    m = say(AKID)
+    n, made, _new = st.mask_message(m, 7, 1, None)
+    h = next(iter(st.handles.values()))
+    check("a value released in one window makes no display there while another window's handle holds it (nor renews it)",
+          n == 0 and not made and 7 not in st.displays and h.seen == 0.0 and h.window == 8 and AKID not in dumps(m),
+          (n, st.status()))
+    # A random string only full strength finds.
+    vd = os.path.join(TD, "v-scope")
+    os.makedirs(vd, exist_ok=True)
+    st = state(vault=vd)
+    st.begin(7, None, 60)
+    m = {"result": {"content": [{"type": "text", "text": f"here {UNLABELLED} it is"}]}}
+    st.mask_message(m, 7, 1, None)
+    st.release(None)
+    st.end()
+    m = {"result": {"content": [{"type": "text", "text": f"here {UNLABELLED} it is"}]}}
+    n, _made, _new = st.mask_message(m, 7, 1, None)
+    check("a released random string stays masked in its window once full strength ends", UNLABELLED not in dumps(m) and n == 0
+          and not st.any_shield(), dumps(m))
+    # Taken on purpose later.
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None)
+    st.begin(7, None, 600)
+    st.release(None)
+    n0, made0, _new = st.mask_message(say(AKID), 7, 1, None)
+    st.end()
+    st.begin(7, None, 600)
+    n1, made1, _new = st.mask_message(say(AKID), 7, 1, None)
+    check("a --begin shield begun after a release gives the value a handle again (one already on when it was released "
+          "doesn't)", n0 == 0 and not made0 and n1 == 1 and made1 and st.held(), (n0, n1))
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None)
+    st.release(None)
+    m = say(AKID)
+    n, _made, _new = st.mask_message(m, 7, 1, None, capture=True)
+    text = m["result"]["content"][0]["text"]
+    back = st.unmask(text, strict=True)
+    quiet = n == 0 and not st.held() and not st.any_shield()
+    st.end_loans()
+    check("a capture's own read can take a released value (put back for the hub alone, no hold until it's captured, gone "
+          "when that capture ends)", AKID not in text and back == f"key {AKID}" and quiet
+          and st.unmask(text, strict=True) is None, (text, quiet))
+    h = st.register(AKID, 7, 1, None, "a value from the field")
+    n, _made, _new = st.mask_message(say(AKID), 7, 1, None)
+    check("...and once captured it's held like any other", n == 1 and st.shielded(7) and h.hid in st.handles, st.status())
+    # A handle past its time isn't live, though nothing has swept it yet.
+    st = state()
+    st.mask_message(say(AKID), 7, 1, None)
+    hid = hid_of(st, AKID)
+    clk[0] = 301.0
+    gone, _e, _f = st.release(hid)
+    check("a handle past its time can't be released (it isn't live)", gone == [] and not st.released, gone)
+    named = secretmask.for_this_computer
+    try:
+        secretmask.for_this_computer = lambda t: t.replace("`metacomputer ", "`metacomputer --vm second ")
+        st = state()
+        st.mask_message(say(AKID), None, 1, None)
+        why = st.why()
+    finally:
+        secretmask.for_this_computer = named
+    check("the owner's commands in a refusal name the computer when a bare one would reach another",
+          "`metacomputer --vm second secrets held`" in why and "`metacomputer --vm second secrets release --all`" in why
+          and "`metacomputer secrets release" not in why, why)
+
+
 def owner_hold_checks():
     print("# what holds the computer, in every refusal; the owner's held and release")
     import capture as capture_cli
@@ -914,6 +1059,11 @@ def owner_hold_checks():
         rg = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "check", "--what", "metacomputer get"],
                             capture_output=True, text=True, env=genv, timeout=60, stdin=subprocess.DEVNULL)
         outputs.append(rg.stderr)
+        qenv = dict(genv, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-quiet"))
+        rq = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "check", "--no-record", "--what", "a task's copy"],
+                            capture_output=True, text=True, env=qenv, timeout=60, stdin=subprocess.DEVNULL)
+        check("a check the task watcher repeats is refused alike and leaves nothing in the action log", rq.returncode == 3
+              and not glob.glob(os.path.join(TD, "actions-quiet", "**", "*.jsonl"), recursive=True), (rq.returncode, rq.stderr))
         glog = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "actions-gate", "**", "*.jsonl"), recursive=True))
         check("...and with ACTION_LOG=on it's in the signed action log (capture_refused: what, and what held it)",
               "capture_refused" in glog and "metacomputer get" in glog and not any(v in glog for v in VALUES), glog[-300:])
@@ -944,6 +1094,8 @@ def owner_hold_checks():
               and not peer(500, {500: (400, "python3"), 400: (350, "-zsh"), 350: (300, "claude"), 300: (1, "login")},
                             lambda p: "ttys001")
               and not peer(500, {500: (400, "python3"), 400: (300, "-zsh")}, lambda p: "ttys001"))
+        check("...nor an agent session itself, run straight from a terminal",
+              not peer(500, {500: (400, "claude"), 400: (300, "-zsh"), 300: (1, "login")}, lambda p: "ttys001"))
         nottty = subprocess.Popen(["sleep", "30"], start_new_session=True, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -955,9 +1107,35 @@ def owner_hold_checks():
             nottty.kill()
             nottty.wait()
         capture_requests.owner_terminal_peer = lambda pid: True        # (as at the owner's own terminal)
-        with mcomp_sdk.Hub(env=renv, kind="status", timeout=30) as hs:
+        with mcomp_sdk.Hub(env=dict(renv, MCOMP_KEY_GUARD="off"), kind="status", timeout=30) as hs:
             res = hs.request("metacomputer/capture", {"action": "held"}, timeout=30) or {}
-        check("...never over a status connection", res.get("ok") is False, res)
+            ended = hs.request("metacomputer/capture", {"action": "end"}, timeout=30) or {}
+        check("...asked over a status connection, which a hub on other settings answers without a restart (its values "
+              "stay); nothing else that changes anything is", len(res.get("handles") or []) >= 2 and r.hub.capture.held()
+              and ended.get("ok") is False and "can only read" in ended.get("reason", ""), (res, ended))
+        saved_env = {k: os.environ.get(k) for k in renv}
+        os.environ.update({k: v for k, v in renv.items() if isinstance(v, str)})
+        try:
+            mine = capture_cli.owner_request({"action": "held"})
+            os.environ["MCOMP_KEY_GUARD"] = "off" if renv.get("MCOMP_KEY_GUARD") != "off" else "on"
+            other = capture_cli.owner_request({"action": "held"})
+            os.environ["MCOMP_MCP_HUB"] = "off"
+            off = capture_cli.owner_request({"action": "release", "handle": "--all"})
+            os.environ["MCOMP_MCP_HUB"] = "on"
+            os.environ["MCOMP_RUN_DIR"] = os.path.join(TD, "run-none")
+            none = capture_cli.owner_request({"action": "held"})
+        finally:
+            os.environ.pop("MCOMP_KEY_GUARD", None)
+            os.environ.pop("MCOMP_MCP_HUB", None)
+            for k, x in saved_env.items():
+                os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+        check("the command asks so too: other settings than the hub's list the same handles, and drop none",
+              mine.get("ok") and {x["handle"] for x in mine["handles"]} == {x["handle"] for x in other.get("handles") or []}
+              and r.hub.capture.held(), (mine, other))
+        check("...with MCP_HUB=off it says it can't reach what the clients hold, never that nothing is held; with no hub "
+              "running it says so and starts none", off.get("ok") is False and "MCP_HUB=off" in off.get("reason", "")
+              and none.get("ok") and "no hub runs" in none.get("note", "") and not os.path.exists(os.path.join(TD, "run-none", "hub")),
+              (off, none))
         with mcomp_sdk.Hub(env=renv, kind="call", timeout=30) as hc:
             held = hc.request("metacomputer/capture", {"action": "held"}, timeout=30) or {}
             hs_ = {x.get("handle"): x for x in held.get("handles") or []}
@@ -998,7 +1176,7 @@ def owner_hold_checks():
     st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
     st.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET} and {AKID}"}]}}, 7, 1,
                     None)
-    gone, full = st.release(None)
+    gone, _ended, full = st.release(None)
     m = {"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET} and {AKID}"}]}}
     n, made, _newly = st.mask_message(m, 7, 1, None, whole=True)
     check("a released value read again in its window: masked, no new hold, no display", len(gone) == 2 and not full
@@ -1035,16 +1213,18 @@ def owner_hold_checks():
             "AK" + "IA" + format(i * 32 + k, "016d") for k in range(32))}]}}, 7, 1, None)
         st3.release(None)
     st3.mask_message({"result": {"content": [{"type": "text", "text": "key AK" + "IA" + "X" * 16}]}}, 7, 1, None)
-    gone, full = st3.release(None)
+    gone, _ended, full = st3.release(None)
     check("...the releases are capped: past MAX_RELEASED a release is refused, nothing evicted or released",
           len(st3.released) == secretmask.MAX_RELEASED and not gone and full and "nothing was released" in full
           and st3.held(), (len(st3.released), full))
+    release_scope_checks()
     saved = {k: os.environ.get(k) for k in ("MCOMP_ACTION_LOG", "MCOMP_ACTION_LOG_DIR", "MCOMP_ACTION_LOG_KEY")}
     os.environ.update(MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-hold"),
                       MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey2", "action-log"))
     try:
         capture_cli.log_release({"released": [{"handle": "hk7q2mf", "kind": "a labelled secret",
                                                "found_by": "a label nearby", "window_id": 7}]})
+        capture_cli.log_release({"released": [], "ended": ["every window", 9]})
         capture_gate.record_refusal("metacomputer get", True, False, "What holds it: hk7q2mf, a labelled secret")
     finally:
         for k, x in saved.items():
@@ -1053,6 +1233,10 @@ def owner_hold_checks():
     check("the signed action log records a release (handle, kind, rule, window) and a refusal outside the hub (what, why)",
           "secrets_release" in logged and "a label nearby" in logged and '"window_id":7' in logged.replace(': ', ':')
           and "capture_refused" in logged and "metacomputer get" in logged, logged[-600:])
+    check("...and a release that only took windows off display is recorded and said, never \"nothing was held\"",
+          "off display" in logged and "every window" in logged and "window 9" in logged
+          and "nothing was held" not in capture_cli.words({"ok": True, "released": [], "ended": ["every window"]},
+                                                          {"action": "release"}), logged[-600:])
     import vm_shell as _vs
     saved_mt, saved_runs = capture_gate.mask_text, mcp_hub.runs_other_code
 

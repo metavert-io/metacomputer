@@ -2734,7 +2734,7 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
     [ ${#want[@]} -gt 0 ] && [ -f "$pidf" ] || continue
     # Keys a site made: nothing is copied while the hub holds one or a window shows one, a recording one stopped is
     # quarantined (it stays in the computer), and a turn copied just before the hub saw it is taken out of the copy.
-    capture_gate check --what "a task's copy" 2>/dev/null || continue
+    capture_gate check --no-record --what "a task's copy" 2>/dev/null || continue
     if ! capture_gate in-quarantine "$guest" --home "$(dirname "$GUEST_RUN_DIR")"; then capture_sweep "$host" --all-if-unknown; break; fi
     # Only the folders asked for are taken from the VM's answer (--only-top), a file the Mac already has is
     # never replaced, by a file or a folder (--keep-existing), and the copy has a deadline.

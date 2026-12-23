@@ -4414,21 +4414,29 @@ screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording
 live handle by its id, what it looked like, the rule that found it (a known format, a label nearby, every long random
 string, a `--from` capture), its window, how long ago, and that it's held while reads show it, the windows still on
 display and a `--begin` shield, never a value. `metacomputer secrets held` lists the same, and `metacomputer secrets release HANDLE|--all` ends a
-hold now: the value dropped, the window it was read in off display unless another live handle was read there (for
-a key read from no one window, every window's display too, unless another such handle is live; `--all`: every window,
-which also ends every window's display that only reads would end otherwise; a `--begin` shield stays until `--end`), and the value remembered for the hub's life by its window and
-a keyed digest (never the value): read again in that window, it's masked but makes no new hold or display; in another
-window it holds as before, and a restarted hub holds it again. Only a release adds to that record (a page can't), and
+hold now: the value dropped and taken from what its window's display saw, and every window's. A display ends only when
+it saw nothing else: one that also showed another value stays, whether or not that value still has a live handle
+(expired, pushed out, too long for one). `--all` takes every window off display,
+which also ends every window's display that only reads would end otherwise; a `--begin` shield stays until `--end`. The
+value is remembered for the hub's life by its window and
+a salted digest (never the value): read again in that window, at any strength, it's masked but makes no new hold or
+display, even while a handle read in another window holds it; in another
+window it holds as before, and a restarted hub holds it again. Taking it on purpose in that window later (a `--begin`
+shield begun after the release, or `--from field|clipboard|selection`) holds it again like any key. Outside that
+window's reads (`metacomputer sh`'s output) only what the detectors find is masked. Only a release adds to that record (a page can't), and
 it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). This is how a false
 positive that keeps showing ends; otherwise a hold ends as before, when reads stop showing it or a whole read of its
 window shows none. Both are
 yours, at your own terminal: the command refuses without one or under an agent session (`owners.at_user_terminal`, as
 `handoff done`), and the hub refuses a request from a process that has no terminal of its own, whose ancestry can't be
-read whole or that has an agent session above it, and any over a status connection; neither is an MCP tool, so neither
-is reachable through `metacomputer call`. (Like every check against your own account, this stops an agent from
+read whole or that is an agent session or has one above it; neither is an MCP tool, so neither
+is reachable through `metacomputer call`. Asking never starts a hub, nor restarts one that runs with other settings
+(which would drop the values it lists); with `MCP_HUB=off` each client keeps its own values in its own process, and the
+command says it can't reach them. (Like every check against your own account, this stops an agent from
 passing by accident, not a program set on it.) A release is in `hub.log` and, with `ACTION_LOG=on`, in the signed
-action log (`secrets_release`: the handle, its kind, the rule, the window; never the value), and so is a refusal
-outside the hub (`capture_refused`: what was refused and what held it). A known format released while it's still on
+action log (`secrets_release`: the handle, its kind, the rule, the window; never the value), with each window it took
+off display, and so is a refusal
+outside the hub (`capture_refused`: what was refused and what held it; not the task watcher's own repeated look). A known format released while it's still on
 screen stays masked when read again in its window, without a hold. **What stays as it was:** while a value is held,
 `get` still refuses for the whole computer: a script in
 the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older

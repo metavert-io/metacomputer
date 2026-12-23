@@ -9,8 +9,11 @@ windows show one. A command asks it over its socket, as a status connection, and
 no value is held (they live only in its memory) and the shields' record (RUN_DIR/capture-shields.jsonl) says the rest.
 A hub that runs but can't answer, or a record that can't be read, refuses (fails closed), never passes as "nothing".
 
-  capture_gate.py check [--what WORDS]   exit 0 nothing held or shown; 3 refused (a value held or a window showing
-                                         one: says why on stderr); 4 refused (it can't be told)
+  capture_gate.py check [--what WORDS] [--no-record]
+                                         exit 0 nothing held or shown; 3 refused (a value held or a window showing
+                                         one: says why on stderr); 4 refused (it can't be told). --no-record: a
+                                         check that repeats by itself (the task watcher's), not a refusal of a
+                                         command: kept out of the action log
   capture_gate.py mask [--max-bytes N]   standard input to standard output with every value the hub holds and every
                                          key the detectors find masked; 4 (nothing printed) when it can't be checked
   capture_gate.py spans --since EPOCH    the hub's own record of shielded stretches (JSON), for recording.py blank;
@@ -49,9 +52,10 @@ class Unknown(Exception):
     """The hub runs and couldn't answer, or its record can't be read: the caller refuses."""
 
 
-def ask(params, env=None, timeout=20.0):
+def ask(params, env=None, timeout=20.0, refusals=False):
     """The hub's answer to metacomputer/capture params (a dict), or None when no hub runs for this computer (nothing is
-    held then). Unknown when it runs and doesn't answer. Never starts a hub."""
+    held then). Unknown when it runs and doesn't answer, or refuses (refusals: its refusal is returned instead). Never
+    starts a hub, nor restarts one that runs with other settings."""
     env = dict(os.environ if env is None else env)
     if not os.path.lexists(os.path.join(run_dir(env), "hub", "hub.pid")):
         return None                      # no hub has run for this computer (lib/mcp_hub.py paths: its lock file)
@@ -92,7 +96,7 @@ def ask(params, env=None, timeout=20.0):
                 raise Unknown("the metacomputer hub closed the connection")
             if isinstance(m, dict) and m.get("id") == "gate-1":
                 res = m.get("result")
-                if not isinstance(res, dict) or not res.get("ok"):
+                if not isinstance(res, dict) or not (res.get("ok") or refusals):
                     raise Unknown((res or {}).get("reason") if isinstance(res, dict) else "no answer from the hub")
                 return res
         raise Unknown("no answer from the metacomputer hub")
@@ -142,7 +146,7 @@ def stale_hint(env=None):
     """STALE_HUB when this computer's hub runs older code than this checkout (mcp_hub.runs_other_code), else ""."""
     try:
         import mcp_hub  # noqa: E402
-        return STALE_HUB if mcp_hub.runs_other_code(env) else ""
+        return secretmask.for_this_computer(STALE_HUB) if mcp_hub.runs_other_code(env) else ""
     except Exception:       # noqa: BLE001  (the hint is extra)
         return ""
 
@@ -316,6 +320,7 @@ def main(argv):
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--what", default="this")
+    c.add_argument("--no-record", action="store_true")
     m = sub.add_parser("mask")
     m.add_argument("--max-bytes", type=int, default=64 << 20)
     s = sub.add_parser("spans")
@@ -345,7 +350,8 @@ def main(argv):
                       "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
                       "once no window shows one and no handle is live, it works again." + (" " + words if words else ""),
                       file=sys.stderr)
-                record_refusal(a.what, held, shielded, words)
+                if not a.no_record:
+                    record_refusal(a.what, held, shielded, words)
                 return REFUSED
             return 0
         if a.cmd == "mask":

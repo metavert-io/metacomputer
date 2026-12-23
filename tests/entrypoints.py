@@ -145,7 +145,7 @@ PROGRAMS = {
     "providers/aws/mint.py": P("py", [["run"]]),
     "providers/cloudflare/mint.py": P("py", [["run"]]),
     "providers/sprites/mint.py": P("py", [["run"]]),
-    "lib/capture_gate.py": P("py", [["check", "--what", "metacomputer get"], ["mask"], ["spans", "--since", "0"],
+    "lib/capture_gate.py": P("py", [["check", "--what", "metacomputer get"], ["check", "--no-record"], ["mask"], ["spans", "--since", "0"],
                                     ["quarantined", "--json"], ["quarantine", "/home/u/metacomputer-runs/t/recording"],
                                     ["in-quarantine", "/home/u/x", "--home", "/home/u"],
                                     ["excludes", "/home/u/metacomputer-runs", "--home", "/home/u"],

@@ -55,15 +55,16 @@ def _tty_of(pid):
 
 def owner_terminal_peer(pid, table=None, tty_of=_tty_of):
     """Whether the process at the other end of a connection runs at the owner's own terminal as far as the hub can tell:
-    it has a terminal of its own, its whole ancestry up to launchd can be read, and no agent session (any registered
-    agent's, or one that can't be identified) is above it. Fails closed. (The command checks its own standard input is
+    it has a terminal of its own, its whole ancestry up to launchd can be read, and neither it nor anything above it is
+    an agent session (any registered agent's, or one that can't be identified). Fails closed. (The command checks its own standard input is
     a terminal too: owners.at_user_terminal. Like every check against your own account, it stops an agent from passing
     by accident, not a program that sets out to: SECURITY.md.)"""
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         return False
     try:
         table = owners.ps_table(strict=True) if table is None else table
-        if not owners.ancestry_complete(pid, table) or owners.claude_of(pid, table) is not None:
+        if (not owners.ancestry_complete(pid, table) or owners.agent_of(pid, table) is not None
+                or owners.claude_of(pid, table) is not None):
             return False
         tty = tty_of(pid)
         return bool(tty) and tty not in ("??", "?", "-")
@@ -220,6 +221,14 @@ class CaptureRequests:
         and destinations (vault/Capture.swift); a --begin shield on or off; the live handles; what the commands outside
         the hub ask (state: whether a value is held or a shield is on, and its record; mask: text with what the hub
         holds masked). No answer ever holds a value."""
+        try:
+            self._on_capture(client, msg)
+        finally:
+            p = msg.get("params")
+            if isinstance(p, dict) and p.get("action") in ("handle", "field", "clipboard", "selection"):
+                self.capture.end_loans()        # (released values its own reads put back: secretmask _lend)
+
+    def _on_capture(self, client, msg):
         p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         action = p.get("action")
 
@@ -248,26 +257,25 @@ class CaptureRequests:
             if strong:
                 out["why"] = self.capture.why()     # what holds it, in words (never a value)
             return self.reply(client, msg, out)
-        if client.kind == "status":
-            return no("error", "a status connection to the metacomputer hub can only read")
         if action in ("held", "release"):
             # The owner's own (`metacomputer secrets held|release`): never the controller's or an agent's, so before
-            # capture_owner_problem; at the owner's terminal only (the peer process, checked here, fails closed).
+            # capture_owner_problem; at the owner's terminal only (the peer process, checked here, fails closed). Asked
+            # over a status connection, which never restarts a hub on other settings (that would drop what it lists).
             if not owner_terminal_peer(client.peer_pid):
                 self.note(f"secrets {action} refused: not at the owner's own terminal", kind="secrets")
-                return no("denied", OWNER_ONLY)
+                return no("denied", secretmask.for_this_computer(OWNER_ONLY))
             if action == "held":
                 return answer({"ok": True, "status": "ok", "vm": self.capture.vm, **self.capture.status()})
             which = p.get("handle")
             if which == "--all":
-                gone, full = self.capture.release(None)
+                gone, ended, full = self.capture.release(None)
             elif isinstance(which, str) and secretmask.HANDLE_ID_RE.match(which):
-                gone, full = self.capture.release(which)
+                gone, ended, full = self.capture.release(which)
                 if full:
                     return no("denied", full)
                 if not gone:
-                    return no("denied", f"no live handle {which} on computer {self.capture.vm} (`metacomputer secrets "
-                                        "held` lists them)")
+                    return no("denied", secretmask.for_this_computer(
+                        f"no live handle {which} on computer {self.capture.vm} (`metacomputer secrets held` lists them)"))
             else:
                 return no("error", "release takes a handle (like h7kq2mf) or --all")
             if full:
@@ -275,8 +283,13 @@ class CaptureRequests:
             for g in gone:
                 self.note(f"released {g['handle']} at the owner's terminal: {g['kind']}, found by {g['found_by']}, "
                           f"window {g['window_id']}", kind="secrets")
-            return answer({"ok": True, "status": "ok", "vm": self.capture.vm, "released": gone,
+            if ended:
+                self.note("off display at the owner's terminal: " + ", ".join(
+                    f"window {w}" if isinstance(w, int) else w for w in ended), kind="secrets")
+            return answer({"ok": True, "status": "ok", "vm": self.capture.vm, "released": gone, "ended": ended,
                            **self.capture.state()})
+        if client.kind == "status":
+            return no("error", "a status connection to the metacomputer hub can only read")
         if action not in ("begin", "end", "handle", "field", "clipboard", "selection"):
             return no("error", "unknown capture action")
         why = self.capture_owner_problem(client)

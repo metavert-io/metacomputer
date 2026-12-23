@@ -12,17 +12,22 @@ All notable changes to metacomputer are recorded here. The format follows
   hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
   makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
   its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
-  drops a handle's value and takes the window it was read in off display (and every window, for one read from no one
-  window, unless another such is live; `--all`: every handle and every window, every window's display included), and
-  remembers it for the hub's life by its window and a keyed digest: read again in that window it's masked but makes no
-  new hold or display (another window, or a restarted hub, holds it as before); at most 256 values, then a release is
+  drops a handle's value and takes it from what its window's display saw, and every window's: each ends only when it saw
+  nothing else, a value whose handle is gone included (`--all`: every handle and every window, every window's display
+  included). It remembers the value for the hub's life by its window and a salted digest: read again in that window it's
+  masked, at any strength, but makes no
+  new hold or display (another window, or a restarted hub, holds it as before; a `--begin` shield begun later or a
+  `--from` capture there holds it again); at most 256 values, then a release is
   refused. This is how a false positive that keeps showing ends.
   Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
-  refuses a request from a process with no terminal, whose ancestry can't be read whole or that has an agent session
-  above it (`owner_terminal_peer`), and any over a status connection; neither is an MCP tool. A release is recorded in
-  `hub.log` and, with `ACTION_LOG=on`, in the signed action log (`secrets_release`: handle, kind, rule, window). Tests:
+  refuses a request from a process with no terminal, whose ancestry can't be read whole or that is an agent session or
+  has one above it (`owner_terminal_peer`); neither is an MCP tool. Asking never starts a hub or restarts one on other
+  settings, and says so where it can't tell (`MCP_HUB=off`). A release is recorded in
+  `hub.log` and, with `ACTION_LOG=on`, in the signed action log (`secrets_release`: handle, kind, rule, window, and each
+  window taken off display). Tests:
   `tests/test_secret_capture.py` (refused outside the owner's terminal at the command and at the hub, fails closed on a
-  process with no terminal, a missing one or a bad pid; never over a status connection; `held`'s fields; one release
+  process with no terminal, a missing one, a bad pid or an agent's own; other settings, no hub, `MCP_HUB=off`; `held`'s
+  fields; what a release ends and what it leaves; one release
   and `--all`, `get` going ahead after; a released value read again in its window, in another window, after a
   restart, the cap; the records), `tests/test_session_guard.py`, `tests/entrypoints.py`.
 
@@ -34,7 +39,7 @@ All notable changes to metacomputer are recorded here. The format follows
   every long random string in its output was masked now name each live handle, what it looked like, the rule that
   found it, its window and how long ago ("hk7q2mf, a labelled secret (a label nearby) found 4 min ago in window 7, held
   while reads show it"), the windows still on display and a `--begin` shield, and say the owner can run `metacomputer
-  secrets held` / `secrets release` in their own terminal (or wait for the hold's end, as before). When the hub runs older code than this
+  secrets held` / `secrets release` in their own terminal, naming the computer when a bare command would reach another (or wait for the hold's end, as before). When the hub runs older code than this
   install and can't answer, the refusal (and `sh`'s withheld output) says so and to run `metacomputer hub stop`, then
   `metacomputer hub start`, instead of only "no answer from the hub". `metacomputer update` no longer stops a hub on
   older code while it holds a key a site made or a window shows one (the hub's status now says `secrets_held` and

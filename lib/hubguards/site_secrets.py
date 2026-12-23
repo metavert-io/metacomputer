@@ -683,10 +683,9 @@ class SiteSecrets:
             tabbed = [(name, args)] + (list(steps_of(args)) if name == "run_steps" else [])
             for tool, a in tabbed:
                 if isinstance(a, dict) and tab_snapshot(tool, a) and tool == "zoom":
-                    return secretmask.SHIELD_REFUSAL.format(what="a zoom isn't taken", where="a browser tab"), None
+                    return self.shield_refusal("a zoom isn't taken", "a browser tab"), None
                 if isinstance(a, dict) and tab_snapshot(tool, a) and files(a) and tool != "run_steps":
-                    return secretmask.SHIELD_REFUSAL.format(what="a screenshot file isn't written",
-                                                            where="a browser tab"), None
+                    return self.shield_refusal("a screenshot file isn't written", "a browser tab"), None
             for tool, a in tabbed:
                 if isinstance(a, dict) and tab_snapshot(tool, a) and a.get("include_screenshot") is not False:
                     asked = bool(a.get("include_screenshot"))   # (get_browser_state's default is no picture)
