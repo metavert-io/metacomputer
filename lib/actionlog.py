@@ -605,17 +605,25 @@ EVENT_KEYS = ("ok", "name", "vm", "field", "profile", "origin", "chars", "bytes"
 
 def record_event(kind, data, cfg=None):
     """One event in a signed file of its own; returns the file's path (None when the log is off)."""
+    return record_events(kind, [data], cfg)
+
+
+def record_events(kind, items, cfg=None):
+    """What one command did, an event each, in one signed file: a file is one signed chain (named by the second and the
+    process), so a second one started in it would read as tampering. Returns its path (None: the log is off, or
+    nothing to record)."""
     cfg = cfg or settings()
-    if not cfg["on"]:
+    if not cfg["on"] or not items:
         return None
-    fields = {}
-    for k in EVENT_KEYS:
-        v = data.get(k) if isinstance(data, dict) else None
-        if isinstance(v, (bool, int)) or (isinstance(v, str) and len(v) <= 300):
-            fields[k] = v
     log = ActionLog({"bridge_pid": os.getpid(), "cwd": os.getcwd(), "via": kind,
                      "vm": os.environ.get("MCOMP_VM_NAME", "")}, cfg)
-    log.event(kind, **fields)
+    for data in items:
+        fields = {}
+        for k in EVENT_KEYS:
+            v = data.get(k) if isinstance(data, dict) else None
+            if isinstance(v, (bool, int)) or (isinstance(v, str) and len(v) <= 300):
+                fields[k] = v
+        log.event(kind, **fields)
     log.close()
     return log.path
 

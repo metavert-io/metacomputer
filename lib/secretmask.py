@@ -41,6 +41,7 @@ import base64
 import binascii
 import bisect
 import collections
+import contextlib
 import copy
 import hashlib
 import json
@@ -1096,6 +1097,7 @@ class CaptureState:
         self._released_in = {}                       # window -> (index for find_held, {a form's digest: the value's})
         self._turn = 0                               # releases and --begin shields, in order
         self._released_turn = {}                     # (window, digest) -> its turn
+        self._lenders = 0                            # capture requests running (lending)
         self.loans = {}                              # a capture's own read: handle id -> a released value (unmask)
         self._seq = 0                                # the last request's number (next_seq)
         self._salt = secrets.token_bytes(32)         # every window's display keeps salted digests of what it saw
@@ -1199,7 +1201,7 @@ class CaptureState:
             d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq, "more": False}
             if window is None:
                 d.update(index=({}, set(), set()), lengths=set(), clean=set(), listed=None, last_clean=self._seq, why={},
-                         full=False, browsers=set(), reads=False, desk={}, vals={})
+                         full=False, browsers=set(), reads=False, desk={}, vals={}, tabs=set())
             else:
                 d["saw"] = {}
         else:
@@ -1229,6 +1231,9 @@ class CaptureState:
             d.update(index=({}, set(), set()), lengths=set(), full=d["more"])
             for fl in d["vals"].values():
                 self._keep_forms(d, fl)
+            d["tabs"].discard(dg)
+            if not d["tabs"] and not d["more"]:
+                d["browsers"] = set()       # (no value left that a browser's tab showed: none need be quit)
         if not d["vals"] and not d["more"]:
             self.displays.pop(None)
 
@@ -1593,7 +1598,10 @@ class CaptureState:
             values = dict.fromkeys(live, None)
             values.update(found)
             quiet, decided = [0], {}
-            freed = self._released_in.get(home)
+            if self._released_in.get(home) is not freed:
+                # (a release while this message was searched: what it dropped is no live value any more, so look again)
+                freed = self._released_in.get(home)
+                freed_here, freed_raw = find_held(msg, freed[0], self._salt) if freed else (set(), set())
 
             def dig(v):
                 if v not in digs:           # (a live handle's value this message showed)
@@ -1649,7 +1657,8 @@ class CaptureState:
                     elif window is not None and h.window is None:
                         h.window, h.pid = window, pid       # (one read from no window: now this window's, no site)
                     return h.text()
-                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
+                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)) \
+                        or (v in freed_here and v not in found and v not in freed_raw):     # (its escaped form, say)
                     return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
@@ -1680,6 +1689,7 @@ class CaptureState:
                     d.update(clean=set(), listed=None, last_clean=mark, why={}, desk={})
                     browsers = set(tab_pids or ()) | set(bind_pids or ())
                     if tab_pids is not None or bind_pids is not None:
+                        d["tabs"] |= shown_digs & d["vals"].keys()
                         for p in browsers or {None}:
                             if p in d["browsers"]:
                                 continue
@@ -2033,16 +2043,26 @@ class CaptureState:
 
     def _lend(self, value, window, pid, site, kind, now):
         """A handle's text for a released value in the hub's own read for a capture (never passed to a client), which
-        only unmask() puts back: no hold and no display, gone when that capture ends (end_loans)."""
-        if len(self.loans) >= MAX_HANDLES:
+        only unmask() puts back: no hold and no display, gone when that capture ends (lending)."""
+        if not self._lenders or len(self.loans) >= MAX_HANDLES:
             return MASK
         h = Handle(_new_hid({**self.handles, **self.loans}), value, window, pid, site, kind or "a secret", now)
         self.loans[h.hid] = value
         return h.text()
 
-    def end_loans(self):
+    @contextlib.contextmanager
+    def lending(self):
+        """While a capture request runs: what its reads were lent goes when it ends, and when others run too, with the
+        last of them (one ending never takes another's)."""
         with self.lock:
-            self.loans.clear()
+            self._lenders += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._lenders -= 1
+                if not self._lenders:
+                    self.loans.clear()
 
     def release(self, hid=None):
         """The owner ends a hold now (`metacomputer secrets release`, at their own terminal: the hub checks): one handle,

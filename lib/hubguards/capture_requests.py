@@ -221,12 +221,8 @@ class CaptureRequests:
         and destinations (vault/Capture.swift); a --begin shield on or off; the live handles; what the commands outside
         the hub ask (state: whether a value is held or a shield is on, and its record; mask: text with what the hub
         holds masked). No answer ever holds a value."""
-        try:
+        with self.capture.lending():            # (released values its own reads put back: secretmask _lend)
             self._on_capture(client, msg)
-        finally:
-            p = msg.get("params")
-            if isinstance(p, dict) and p.get("action") in ("handle", "field", "clipboard", "selection"):
-                self.capture.end_loans()        # (released values its own reads put back: secretmask _lend)
 
     def _on_capture(self, client, msg):
         p = msg.get("params") if isinstance(msg.get("params"), dict) else {}

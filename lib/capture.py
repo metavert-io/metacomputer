@@ -233,17 +233,19 @@ def log_release(res):
     "every window"). Never fails the command."""
     try:
         import actionlog  # noqa: E402
+        events = []
         for g in res.get("released") or []:
-            actionlog.record_event("secrets_release", {
+            events.append({
                 "ok": True, "status": "released", "handle": str(g.get("handle") or ""),
                 "looks_like": str(g.get("kind") or ""), "found_by": str(g.get("found_by") or ""),
                 "window_id": g["window_id"] if isinstance(g.get("window_id"), int) else 0,
                 "vm": os.environ.get("MCOMP_VM_NAME", "")})
         for w in res.get("ended") or []:
             one = isinstance(w, int) and not isinstance(w, bool)
-            actionlog.record_event("secrets_release", {
+            events.append({
                 "ok": True, "status": "off display", "what": f"window {w}" if one else "every window",
                 "window_id": w if one else 0, "vm": os.environ.get("MCOMP_VM_NAME", "")})
+        actionlog.record_events("secrets_release", events)      # (one command, one signed file)
     except Exception:       # noqa: BLE001  (the log is optional: never let it stop the command)
         pass
 

@@ -7038,7 +7038,7 @@ def capture_claims():
          and '"kind": "status"' in gate and "timeout=5, start=False)" in gate
          and "if kind != \"status\" and isinstance(p.get(\"settings\"), dict):" in raw("lib/mcp_hub.py")),
         ("SECURITY.md", r"\(`secrets_release`: the handle, its kind, the rule, the window; never the value\), with each window it took\s+off display, and so is a refusal\s+outside the hub \(`capture_refused`: what was refused and what held it; not the task watcher's own repeated look\)",
-         lambda m: 'actionlog.record_event("secrets_release", {' in raw("lib/capture.py")
+         lambda m: 'actionlog.record_events("secrets_release", events)' in raw("lib/capture.py")
          and 'actionlog.record_event("capture_refused", {' in gate and "if not a.no_record:\n                    record_refusal(a.what, held, shielded, words)" in gate
          and cli.count("capture_gate check --no-record") == 1 and 'for w in res.get("ended") or []:' in raw("lib/capture.py")
          and '"found_by", "window_id", "what")' in alog),
@@ -7222,7 +7222,7 @@ def capture_claims():
          and "if listed is not None and not n:" in hub and 'elif window not in every["clean"]:' in sm
          and 'return (args.get("app") is None and args.get("pid") is None' in hub and 'd["until"]' not in sm),
         ("SECURITY.md", r"Meanwhile a value it finds is masked wherever it shows, `sh` and\s+`inspect` included, and the hub's own words \(a closing notice it logs: strongly, runs of words too, while any shield or hold is on\) \(as `\[secret hidden by metacomputer\]` when no handle holds it; inside a `--begin` shield on its window,\s+or in the hub's own read for a capture, with a fresh handle, so it can still be captured\), and a hash, a UUID or a\s+file's name in a window doesn't keep it on",
-         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):" in sm
+         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw))" in sm
          and 'fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))' in sm
          and "capture=key is not None and key in self.capture_ctx," in hub
          and "values.update(dict.fromkeys(held, None))" in sm and "mine = ({home} | named) - {None}" in sm

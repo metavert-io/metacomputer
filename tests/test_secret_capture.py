@@ -998,17 +998,56 @@ def release_scope_checks():
     st.mask_message(say(AKID), 7, 1, None)
     st.release(None)
     m = say(AKID)
-    n, _made, _new = st.mask_message(m, 7, 1, None, capture=True)
-    text = m["result"]["content"][0]["text"]
-    back = st.unmask(text, strict=True)
-    quiet = n == 0 and not st.held() and not st.any_shield()
-    st.end_loans()
+    with st.lending():
+        with st.lending():
+            n, _made, _new = st.mask_message(m, 7, 1, None, capture=True)
+        text = m["result"]["content"][0]["text"]
+        back = st.unmask(text, strict=True)         # (another capture that ended meanwhile takes nothing of this one's)
+        quiet = n == 0 and not st.held() and not st.any_shield()
     check("a capture's own read can take a released value (put back for the hub alone, no hold until it's captured, gone "
           "when that capture ends)", AKID not in text and back == f"key {AKID}" and quiet
           and st.unmask(text, strict=True) is None, (text, quiet))
     h = st.register(AKID, 7, 1, None, "a value from the field")
     n, _made, _new = st.mask_message(say(AKID), 7, 1, None)
     check("...and once captured it's held like any other", n == 1 and st.shielded(7) and h.hid in st.handles, st.status())
+    # Another form of a released value, in a shield begun later: never a key of its own.
+    st = state()
+    pem = 'pass "phrase"\nwith a second line'
+    st.register(pem, 7, 1, None, "a value from the field")
+    st.release(None)
+    st.begin(7, None, 600)
+    m = {"result": {"structuredContent": {"tree_markdown": f'- [1] text "{json.dumps(pem)[1:-1]}"',
+                                          "elements": [{"role": "text", "value": pem}]}}}
+    st.mask_message(m, 7, 1, None)
+    check("a released value taken again in a later shield gets one handle, of the value itself, never of its escaped form",
+          [x.value for x in st.handles.values()] == [pem] and "phrase" not in dumps(m), [x.value for x in st.handles.values()])
+    # A release while a message is being searched.
+    st = state()
+    st.register("correct horse battery", 7, 1, None, "a value from the field")
+    real = secretmask.find_values
+
+    def meanwhile(*a, **k):
+        st.release(None)
+        return real(*a, **k)
+    m = {"result": {"content": [{"type": "text", "text": "it says correct horse battery here"}]}}
+    try:
+        secretmask.find_values = meanwhile
+        st.mask_message(m, 7, 1, None)
+    finally:
+        secretmask.find_values = real
+    check("a value released while a message showing it is being searched is masked in it all the same",
+          "horse" not in dumps(m) and not st.held(), dumps(m))
+    # A browser whose only value was released needn't be quit.
+    st = state()
+    st.mask_message(say(AKID), None, 1, None)
+    st.mask_message(say(GHP), 7, 1, None, bind_pids={5})
+    st.release(hid_of(st, GHP))
+    left = set(st.displays[None]["browsers"])
+    st.windows_listed([7], pids={7: 5})
+    st.mask_message(say("nothing"), 7, 1, None, whole=True)
+    st.windows_listed([7], pids={7: 5})
+    check("...a browser whose only value was released no longer keeps every window's display on", not left
+          and None not in st.displays, (left, st.status()))
     # A handle past its time isn't live, though nothing has swept it yet.
     st = state()
     st.mask_message(say(AKID), 7, 1, None)
@@ -1230,6 +1269,20 @@ def owner_hold_checks():
         for k, x in saved.items():
             os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
     logged = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "actions-hold", "**", "*.jsonl"), recursive=True))
+    # (on its own: the calls above ran in one process, in one second)
+    os.environ.update(MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-one"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey2", "action-log"))
+    try:
+        capture_cli.log_release({"released": [{"handle": "hk7q2mg", "kind": "k", "found_by": "x", "window_id": 7}] * 2,
+                                 "ended": ["every window", 9]})
+        one = glob.glob(os.path.join(TD, "actions-one", "**", "*.jsonl"), recursive=True)
+        ver = subprocess.run([PY, os.path.join(LAB, "lib", "actionlog.py"), "verify", *one], capture_output=True, text=True,
+                             timeout=60, stdin=subprocess.DEVNULL)
+    finally:
+        for k, x in saved.items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+    check("a release of several holds and windows is one signed file that verifies", len(one) == 1 and ver.returncode == 0
+          and "TAMPERED" not in ver.stdout and open(one[0]).read().count('"secrets_release"') >= 4, (ver.stdout, ver.stderr))
     check("the signed action log records a release (handle, kind, rule, window) and a refusal outside the hub (what, why)",
           "secrets_release" in logged and "a label nearby" in logged and '"window_id":7' in logged.replace(': ', ':')
           and "capture_refused" in logged and "metacomputer get" in logged, logged[-600:])
