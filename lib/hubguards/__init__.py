@@ -110,18 +110,18 @@ STALE = ("metacomputer hub: the connection to the virtual computer was replaced 
          "withheld (nothing of it is shown). The call itself was sent and may have acted: read the window again to see "
          "where things stand.")
 # The answer that goes when the driver's answer to a call was malformed (answer_ok): none of the VM's words.
-MALFORMED = ("metacomputer hub: the virtual computer's answer to this call was malformed (both a result and an error, or "
-             "a result that isn't an object), so the hub passed none of it on. The call itself was sent and may have "
-             "acted: read the window again to see where things stand.")
+MALFORMED = ("metacomputer hub: the virtual computer's answer to this call was malformed (not one result or one error, as "
+             "an object), so the hub passed none of it on. The call itself was sent and may have acted: read the window "
+             "again to see where things stand.")
 
 
 def answer_ok(msg):
-    """The driver's answer to a request (a message with an id and no method) holds a result or an error, never both
-    (JSON-RPC), and a result is an object (every MCP result is). One that doesn't is passed on to no one: its call's
-    client gets MALFORMED (withheld_answer), the hub's own request a failure (malformed_error)."""
-    if "result" in msg and "error" in msg:
-        return False
-    return "result" not in msg or isinstance(msg["result"], dict)
+    """The driver's answer to a request (a message with an id and no method) holds one result or one error (JSON-RPC), an
+    object (every MCP result is one), and no params. One that doesn't is passed on to no one: its call's client gets
+    MALFORMED (withheld_answer), the hub's own request a failure (malformed_error), and the action log says that it was
+    (mcp_relay)."""
+    return (("result" in msg) != ("error" in msg) and isinstance(msg.get("result", msg.get("error")), dict)
+            and "params" not in msg)
 
 
 def withheld_answer(rid, text=WITHHELD):

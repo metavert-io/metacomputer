@@ -9,6 +9,8 @@ Messages pass through unchanged, in order. tools/call requests and their
 responses are recorded (actionlog.py). A response counts only for a request that
 went out and has none yet: another (made up before its request was sent, or a
 second one) is dropped, so a call's result in the log is the one its client got.
+A client's message that the log can't record (over wirelimits' limits, not one
+JSON object, a tools/call with no id) isn't passed on.
 Notes from the hub (lib/mcp_hub.py) are recorded and never passed on to the driver:
 - `notifications/metacomputer/client` names the client (a Claude Code session,
   `metacomputer call`, a script) of the tools/call that follows it, since one hub
@@ -51,7 +53,10 @@ CLIENT = "notifications/metacomputer/client"
 RECORD = "notifications/metacomputer/record"       # from the hub: a record of its own (actionlog.hub_record), no text
 OURS = "notifications/metacomputer/"
 TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub answered the call with an error"
+MALFORMED = "the VM's answer was malformed (not one result or one error, as an object); the hub answered the call with an error"
 UNASKED = "the VM answered a request that wasn't waiting for an answer (not sent yet, or answered before): not passed on"
+UNREAD = (f"the action log can't record this message (over {wirelimits.MAX_JSON_NODES:,} values, nested more than "
+          f"{wirelimits.MAX_JSON_DEPTH} levels deep, not one JSON object, or a call with no id), so it wasn't sent to the VM")
 # The ids the hub gives its requests (mcp_hub.HUB_ID_RE): an answer too complex to parse is recorded for the request
 # its top-level "id" names (wirelimits.top_level_id), the one the hub answers; nested ids never count.
 HUB_ID_RE = re.compile(r"c\d{1,9}\.\d{1,12}|mcomp-hub-\d{1,12}")
@@ -134,6 +139,16 @@ def main(cmd):
             "content": [{"type": "text", "text": text}], "isError": True,
             "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
 
+    def unread(line):
+        """A client's message that the log can't record: it goes nowhere. The log says so, and whose it was, and its
+        client gets an error when a request's id can be told (wirelimits.top_level_id)."""
+        mid = wirelimits.top_level_id(line)
+        whose = clients.pop(json.dumps(mid), None)
+        log.event("protocol_error", reason=UNREAD, **({"client": whose} if whose else {}))
+        if mid is not None:
+            to_client((json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32600, "message": UNREAD}})
+                       + "\n").encode())
+
     def on_signal(signum, _frame):
         # (this runs in the middle of anything the main thread does: it takes no lock and writes nothing)
         try:
@@ -172,10 +187,12 @@ def main(cmd):
                 except ValueError:
                     msg = None                       # not JSON: passed on unlogged (the hub skips it)
                 if isinstance(msg, dict) and msg.get("method") is None and "id" in msg:
-                    call = answered(msg["id"])
+                    mid, call = msg["id"], answered(msg["id"])
                     if call:
-                        log.result(msg["id"], call[0], msg, own=own)
-                    elif call is None and isinstance(msg["id"], (str, int)):
+                        if not mcp_hub.hubguards.answer_ok(msg):    # (the hub passes none of it on)
+                            msg, own = {"error": {"message": MALFORMED}}, True
+                        log.result(mid, call[0], msg, own=own)
+                    elif call is None and mid is not None:          # (null: an error that names no request)
                         if not unasked:              # (said once for a connection)
                             unasked = True
                             log.event("protocol_error", reason=UNASKED)
@@ -297,8 +314,14 @@ def main(cmd):
                         break
                     continue
                 going(msg["id"], (name,))
+            elif method == "tools/call":
+                unread(line)
+                continue
             elif method is not None and "id" in msg:
                 going(msg["id"])
+        else:
+            unread(line)
+            continue
         if not to_vm(line):
             break
     client_done.set()

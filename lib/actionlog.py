@@ -70,6 +70,7 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import termsafe  # noqa: E402
+import wirelimits  # noqa: E402
 try:
     import cardmask  # noqa: E402  (card details never reach the log: SECURITY.md, "Paying for things")
     import secretmask  # noqa: E402  (nor keys a site makes: SECURITY.md, "Keys a site makes (capture)")
@@ -246,11 +247,10 @@ def record_hash(rec):
 
 
 def _record(line):
-    """The record in one line (bytes) of a log; ValueError when it holds none: not UTF-8, not JSON, or not an object."""
-    try:
-        rec = json.loads(line.decode("utf-8"))
-    except RecursionError:              # (nested without end)
-        rec = None
+    """The record in one line (bytes) of a log; ValueError when it holds none: not UTF-8, not JSON, not an object, or
+    nested deeper than what the relay records (wirelimits.MAX_JSON_DEPTH: what reads a record goes through it level by
+    level)."""
+    rec = wirelimits.loads(line.decode("utf-8"), max_nodes=len(line) + 1)       # (however many values it holds)
     if not isinstance(rec, dict):
         raise ValueError("not a record")
     return rec

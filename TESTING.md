@@ -1661,7 +1661,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (91 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (94 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1683,9 +1683,12 @@ a relay whose follower was killed or never started signs the end itself when eit
 side closes (ended by a signal, it leaves the log open, and `verify` says so), also
 while its other thread is about to record a call or a result. Half a character in a
 call or an answer is recorded like any other text. A driver that answers a call
-before it's sent, again while it's being recorded, twice once it was sent, or from
-its first bytes without reading the rest: the client and the log get one answer, the
-same one.
+before it's sent, again while it's being recorded, twice once it was sent (each with
+its id written in other ways a client may read as that one), or from its first bytes
+without reading the rest: the client and the log get one answer, the same one. An
+answer the hub passes on to no one is in the log as malformed. A call the log can't
+record (over a million values, nested over 100 levels deep, in a batch, with no id)
+never reaches the driver.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the
@@ -2983,7 +2986,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (389 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (390 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by

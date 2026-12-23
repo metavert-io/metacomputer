@@ -78,7 +78,14 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
   call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
   the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection
-  (`protocol_error`).
+  (`protocol_error`). An answer the hub passes on to no one (it isn't one result or one error, as an object) is in the log
+  as a malformed one. More answers count as that now (`lib/hubguards/__init__.py` answer_ok): one with no result or error,
+  with an error that isn't an object, or with `params`. Their call ends at once with the hub's words, where it could wait
+  until its client gave up.
+- **A call is in the action log, or it isn't sent** (`lib/mcp_relay.py`). A call with just under a million values passed
+  the hub's limit, went over it with the session the hub adds, and reached the VM with no record: the relay passed on what
+  it couldn't read. Such a message (or one nested more than 100 levels deep, a batch, a call with no id) now goes nowhere:
+  its client gets an error, and the log notes it with whose it was (`protocol_error`).
 - **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
   `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was

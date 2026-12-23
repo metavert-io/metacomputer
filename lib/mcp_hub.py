@@ -2051,7 +2051,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         mid, method = msg.get("id"), msg.get("method")
         if method is not None and not isinstance(method, str):
             return False
-        if "params" in msg and msg["params"] is not None and not isinstance(msg["params"], dict):
+        if method is not None and msg.get("params") is not None and not isinstance(msg["params"], dict):
             return False
         self.settle_lock.acquire()
         try:
@@ -2084,8 +2084,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             key = mid if isinstance(mid, str) else json.dumps(mid)
             ok = hubguards.answer_ok(msg)
             if not ok:
-                self.note("the driver's answer to a request was malformed (both a result and an error, or a result that "
-                          "isn't an object): none of it is passed on", kind="driver answer malformed")
+                self.note("the driver's answer to a request was malformed (not one result or one error, as an object): "
+                          "none of it is passed on", kind="driver answer malformed")
             slot = self.internal.pop(key, None)
             if slot and not ok:
                 msg = hubguards.malformed_error(mid)  # the hub's own request: a failure, none of the driver's words

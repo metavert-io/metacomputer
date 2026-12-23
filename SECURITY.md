@@ -71,7 +71,9 @@ process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
 `logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
 - who connected, from which project, and the VM's settings;
-- every tool call exactly as it was sent;
+- every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
+  more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
+  noted too (`protocol_error`);
 - each result's error flag, a keyed fingerprint (HMAC-SHA256 under a per-install secret, taken after card details
   are masked), image count and timing. It's the answer the call's client got: one the VM gives before the call
   went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`);
@@ -563,9 +565,10 @@ text full of commas is fine; strings are skipped in one linear pass, and the
 depth check's memory follows the depth, not the width). When such a line's
 top-level `id` is one of the hub's calls, that call gets an error at once
 (`answer_too_complex`); ids anywhere else in it (a page's element ids, say)
-never count, and a line without one completes no call. An answer that holds both a result and an
-error, or a result that isn't an object, is malformed: none of it reaches a client or the hub's own requests, no step
-learns from it, and the call's client gets only the hub's words that it was malformed. A driver that keeps sending
+never count, and a line without one completes no call. An answer that isn't one result or one error, as
+an object (or has `params` too), is malformed: none of it reaches a client or the hub's own requests, no step
+learns from it, the call's client gets only the hub's words that it was malformed, and the signed action log
+says that it was. A driver that keeps sending
 messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is

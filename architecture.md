@@ -236,8 +236,9 @@ marker), and at a call's result after the bot check's marks.
   none), that request is answered at once with an error (`answer_too_complex`);
   otherwise it's a bad line, skipped, and no request is touched. So is a
   message of the wrong shape (an id, method or params of the wrong type), and an
-  answer with both a result and an error, or a result that isn't an object
-  (`hubguards.answer_ok`: its call's client gets the hub's words instead); past
+  answer that isn't one result or one error, as an object, or has params too
+  (`hubguards.answer_ok`: its call's client gets the hub's words instead, and the
+  relay records it as malformed); past
   50 bad lines in a minute on one driver connection (each counted on its own)
   the hub closes it like an oversized one. What
   the driver can make the hub keep is capped regardless of message size: a tool
@@ -436,9 +437,9 @@ against 20.2 turns, no refusals; per-task records in
   the hub's connection is one file; before each `tools/call` the hub sends the
   relay a note naming the client (kind, pid, Claude Code pid, folder, driver
   session), which the relay records in the call's record and never passes on.
-  Calls the hub refuses are recorded with their client too. The relay passes on
-  an answer only for a request it sent, and only once, so a call's result in the
-  log is what its client got. The relay may be
+  Calls the hub refuses are recorded with their client too. The relay sends the
+  VM nothing it can't record, and passes on an answer only for a request it sent,
+  and only once, so a call's result in the log is what its client got. It may be
   ended at any moment, so it closes the log only when its client closes the
   connection; otherwise the log's follower does (`follow` in
   `lib/actionlog.py`), a process of its own that waits on a pipe the relay

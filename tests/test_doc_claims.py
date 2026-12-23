@@ -1618,9 +1618,9 @@ CLAIMS = [
      lambda m: int(m[1]) == mcp_hub.WRITE_TIMEOUT_S),
     ("SECURITY.md", r"JSON nested more than (\d+) levels deep", lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH),
     ("SECURITY.md", r"a line with more than a million values", lambda m: wirelimits.MAX_JSON_NODES == 1_000_000),
-    ("SECURITY.md", r"An answer that holds both a result and an error, or a result that isn't an object, is malformed: none "
-                    r"of it reaches a client or the hub's own requests, no step learns from it, and the call's client "
-                    r"gets only the hub's words that it was malformed",
+    ("SECURITY.md", r"An answer that isn't one result or one error, as\s+an object \(or has `params` too\), is malformed: none of it "
+                    r"reaches a client or the hub's own requests, no step\s+learns from it, the call's client gets only the "
+                    r"hub's words that it was malformed, and the signed action log\s+says that it was",
      lambda m: malformed_answers()),
     ("SECURITY.md", r"is hung up on after (\d+) in a minute",
      lambda m: int(m[1]) == mcp_hub.BAD_UPSTREAM_MAX and mcp_hub.BAD_UPSTREAM_WINDOW_S == 60),
@@ -1679,12 +1679,18 @@ CLAIMS = [
     # An answer counts only for what went out, once; what a log holds is never printed raw
     ("SECURITY.md", r"It's the answer the call's client got: one the VM gives before the call\s+went out, or a second one, is "
      r"dropped, and the first on a connection is noted \(`(\w+)`\)",
-     lambda m: "                    elif call is None and isinstance(msg[\"id\"], (str, int)):\n"
+     lambda m: "                    elif call is None and mid is not None:          # (null: an error that names no request)\n"
      "                        if not unasked:              # (said once for a connection)\n                            unasked = True\n"
      f"                            log.event(\"{m[1]}\", reason=UNASKED)\n                        continue\n" in raw("lib/mcp_relay.py")
      and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
      and raw("lib/mcp_relay.py").count("pending[") == 1
      and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"A message that the log can't record \(over a million values, nested\s+more than (\d+) levels deep, not one JSON "
+     r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
+     lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
+     and raw("lib/mcp_relay.py").count("unread(line)\n                continue\n            elif method is not None and "
+                                       "\"id\" in msg:\n                going(msg[\"id\"])\n        else:\n"
+                                       "            unread(line)\n            continue\n        if not to_vm(line):\n") == 1),
     ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
@@ -5766,9 +5772,10 @@ def decided_before_logs():
 
 
 def malformed_answers():
-    """hubguards.answer_ok refuses both a result and an error, and a result that isn't an object; on_upstream checks it
-    before the hub's own requests get the message and before observe, sends the call's client withheld_answer's fresh
-    answer with MALFORMED, and returns it as unusable."""
+    """hubguards.answer_ok refuses an answer that isn't one result or one error, as an object, and one with params; on_upstream
+    checks it before the hub's own requests get the message and before observe (a message's params, only when it has a
+    method), sends the call's client withheld_answer's fresh answer with MALFORMED, and returns it as unusable; the relay
+    records it as malformed by the same check."""
     import hubguards
     up = hub_fn("on_upstream") + hub_fn("_on_upstream_current")     # (its body for the current connection)
     i = [up.find(x) for x in ("ok = hubguards.answer_ok(msg)", "slot = self.internal.pop(key, None)",
@@ -5776,8 +5783,11 @@ def malformed_answers():
                               "if self.observe(pend, msg, key):",
                               'pend["client"].send(hubguards.withheld_answer(pend["id"], instead))')]
     return (all(x >= 0 for x in i) and i == sorted(i) and "return ok" in up
-            and not hubguards.answer_ok({"id": 1, "result": {}, "error": {}})
-            and not hubguards.answer_ok({"id": 1, "result": "text"})
+            and 'if method is not None and msg.get("params") is not None and not isinstance(msg["params"], dict):' in up
+            and not any(hubguards.answer_ok({"id": 1, **m}) for m in (
+                {"result": {}, "error": {}}, {}, {"result": "text"}, {"error": "text"}, {"result": {}, "params": {}}))
+            and 'if not mcp_hub.hubguards.answer_ok(msg):    # (the hub passes none of it on)\n'
+                '                            msg, own = {"error": {"message": MALFORMED}}, True\n' in raw("lib/mcp_relay.py")
             and hubguards.answer_ok({"id": 1, "result": {}}) and hubguards.answer_ok({"id": 1, "error": {}})
             and set(hubguards.withheld_answer(1, hubguards.MALFORMED)) == {"jsonrpc", "id", "result"})
 

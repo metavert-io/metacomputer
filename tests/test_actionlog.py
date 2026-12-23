@@ -21,6 +21,8 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import events  # noqa: E402
+import mcp_hub  # noqa: E402
+import wirelimits  # noqa: E402
 
 FAKE_SERVER = r'''
 import json, sys
@@ -56,9 +58,9 @@ def verify(path, base, pub):
 # --- how a connection's log ends ----------------------------------------------------------------------------------------
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
 # an answer that doesn't fit in a pipe, "half" one with half a character in it. "ahead" is answered and so is the call
-# after it, twice: at once, and while a slowed relay records it (call.began); "slow" gets two answers. With DRIVER_STAYS it
-# outlives its input and SIGTERM (an SSH left behind); with DRIVER_HASTY it answers the first call from the first bytes of
-# it, and reads no more.
+# after it, twice: at once, and while a slowed relay records it (call.began); "slow" gets two answers. "say" is answered
+# with the call's own arguments, "count" with how many messages it has read. With DRIVER_STAYS it outlives its input and
+# SIGTERM (an SSH left behind); with DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
 DRIVER = r'''
 import json, os, re, signal, sys, time
 stays = os.environ.get("DRIVER_STAYS")
@@ -69,15 +71,20 @@ def answer(i, text):
 if os.environ.get("DRIVER_HASTY"):
     answer(int(re.search(rb'"id": (\d+)', os.read(0, 200))[1]), "hasty")
     time.sleep(600)
-for line in sys.stdin:
+for n, line in enumerate(sys.stdin, 1):
     m = json.loads(line)
     name = m["params"]["name"]
     if name == "deaf":
         time.sleep(600)
-    if name != "never":
+    if name == "say":
+        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **m["params"]["arguments"]}), flush=True)
+    elif name == "count":
+        answer(m["id"], str(n))
+    elif name != "never":
         answer(m["id"], {"long": "x" * (4 << 20), "half": "half \ud83d"}.get(name, str(os.getpid())))
     if name == "ahead":
-        answer(m["id"] + 1, "made up")
+        for i in (m["id"] + 1, m["id"] + 1.0, [m["id"] + 1], str(m["id"] + 1)):
+            answer(i, "made up")
         while not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "call.began")):
             time.sleep(0.02)
         answer(m["id"] + 1, "made up")
@@ -447,6 +454,51 @@ def made_up_answers():
         check("a call answered from its first bytes and never read whole: that answer is its one result, and its client's",
               said == "hasty" and not rest and got["signed"] and got["calls"] == 1 and not got["not one result"]
               and res == [None], (said, rest, got, res))
+    ok, bad = {"content": []}, [{}, {"result": "x"}, {"error": "x"}, {"result": {}, "error": {"message": "x"}},
+                                {"result": {}, "params": 0}, {"result": {}, "params": {}}]
+    with Relay() as r:
+        for shape in [*bad, {"result": ok}, {"error": {"message": "no such window"}}, {"id": None, "error": {"message": "what?"}}]:
+            r.call("say", answer=None, args=shape)
+        r.p.stdin.close()
+        said, got = [json.loads(x) for x in r.p.stdout.read().splitlines()], r.ended()
+        none = said.pop()
+        res = [(x["id"], x.get("rpc_error"), "result" in x) for x in r.records() if x["type"] == "result"]
+        check("an answer the hub passes on to no one (no result or error, both, one that isn't an object, params beside it) "
+              "is in the log as a malformed one, and a proper one as before", got["signed"] and not got["not one result"]
+              and [m["id"] for m in said] == [i for i, _e, _r in res[:-1]] == list(range(1, len(bad) + 3))
+              and not any(map(mcp_hub.hubguards.answer_ok, bad)) and all("malformed" in (e or "") for _i, e, _r in res[:-3])
+              and [x[1:] for x in res[-3:-1]] == [(None, True), ("no such window", False)], (said, res))
+        check("an error that names no request is passed on, and answers none", none["id"] is None
+              and none["error"] == {"message": "what?"} and "closed before" in res[-1][1], (none, res[-1]))
+
+
+def unread_messages():
+    """A client's message that the log can't record goes nowhere."""
+    print("# messages the log can't record")
+
+    def message(**more):
+        return {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "click", "arguments": {"x": 1, **more}}}
+    deep = 1
+    for _ in range(wirelimits.MAX_JSON_DEPTH):
+        deep = [deep]
+    with Relay() as r:
+        r.call()
+        for m in ({"jsonrpc": "2.0", "method": "notifications/metacomputer/client", "params": {"id": 7, "client": {"pid": 5}}},
+                  {**message(pad=[0] * wirelimits.MAX_JSON_NODES), "id": 7}, {**message(pad=deep), "id": "eight"},
+                  [{**message(), "id": 9}], message(), "click"):
+            r.p.stdin.write((json.dumps(m) + "\n").encode())
+        r.p.stdin.write(b"not JSON\n\n")
+        r.call("count", answer=None)
+        r.p.stdin.close()
+        *told, read = [json.loads(x) for x in r.p.stdout.read().splitlines()]
+        got, recs = r.ended(), r.records()
+        odd = [x for x in recs if x["type"] == "protocol_error"]
+        check("a call of more values, or nested deeper, than the log can record, one in a batch, one with no id and what "
+              "isn't JSON never reach the VM; each is noted, with whose it was, and its client told when it has an id",
+              read["result"]["content"][0]["text"] == "2" and got["signed"] and got["calls"] == 2
+              and not got["not one result"] and len(odd) == 7 and all("can't record" in x["reason"] for x in odd) and [x.get("client") for x in odd] == [{"pid": 5}] + [None] * 6
+              and [m["id"] for m in told] == [7, "eight"] and all("wasn't sent" in m["error"]["message"] for m in told),
+              (read, got, odd, told))
 
 
 def run_here(*argv):
@@ -523,7 +575,8 @@ def changed_logs(td):
             got = missed(whole[:at] + b"\xff" + whole[at + 1:])
             if got:
                 odd.append((at, whole[max(0, at - 20):at + 5], got))
-        for line in (b"", b"added", b"5", b"null", b"[]", b'"x"', b"{}", b"[" * 200000, b"\xff", b'\xef\xbb\xbf{}'):
+        nested = [b'{"a":' * d + b"1" + b"}" * d for d in (wirelimits.MAX_JSON_DEPTH + 1, 993, 100000)]     # (json reads each)
+        for line in (b"", b"added", b"5", b"null", b"[]", b'"x"', b"{}", b"[" * 200000, b"\xff", b'\xef\xbb\xbf{}', *nested):
             for data in (whole + line + b"\n", line + b"\n" + whole, whole + line):
                 got = data != whole and missed(data)
                 if got:
@@ -945,6 +998,7 @@ def main():
         endings()
         closed_meanwhile(td)
         made_up_answers()
+        unread_messages()
         half_characters()
         changed_logs(td)
         follower_checks(td)
