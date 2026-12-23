@@ -53,8 +53,7 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     installPromptSignalHandlers()
     let (key, existing) = try unlockKey(paths)
     guard existing.audit_sinks?[name] == nil else { throw VaultError("an audit sink named \(name) exists (remove it first)") }
-    // A sink starts where the log is now: a log that can't be read would start it at the first event ever recorded.
-    guard !fileExists(paths.audit) || lastAuditSeq(paths.audit) != nil else { throw VaultError("\(auditUnreadable) (\(paths.audit)); no sink was added") }
+    _ = try sinkStart(paths)      // said before anything is typed
     if url == "ask" {
         var raw = try readHidden("URL for the audit sink \(name): ")
         defer { wipe(&raw) }
@@ -74,7 +73,7 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     try updateVault(paths, key) { p in
         var sinks = p.audit_sinks ?? [:]
         sinks[name] = AuditSink(kind: kind, url: url, headers: headers, required: a.has("required"),
-                                hmac_key: Data(hk).base64EncodedString(), ca_pem: ca, created: isoTime(), start_seq: lastAuditEvent(paths.audit).0)
+                                hmac_key: Data(hk).base64EncodedString(), ca_pem: ca, created: isoTime(), start_seq: try sinkStart(paths))
         p.audit_sinks = sinks
     }
     // The sink's own first event is this one.
@@ -95,6 +94,14 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     }
     oprint("The unlock process sends events from now on, in order; events made while the vault is locked go at the next unlock.")
     return Exit.ok
+}
+
+/// Where a sink added now starts: after the log's last event. A log that can't be read is refused: the sink would start
+/// at the first event ever recorded.
+func sinkStart(_ paths: Paths) throws -> Int {
+    guard fileExists(paths.audit) else { return 0 }
+    guard let last = lastAuditSeq(paths.audit) else { throw VaultError("\(auditUnreadable) (\(paths.audit)); no sink was added") }
+    return last
 }
 
 /// Test builds only: take --url without checking it, as an earlier vault took URLs it refuses now (a port outside

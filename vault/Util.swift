@@ -585,12 +585,15 @@ let auditReadMax = 1 << 30
 /// What everything that reads it says when it can't.
 let auditUnreadable = "audit.jsonl here can't be read, or is over 1 GiB"
 
-/// The audit log's last seq; nil when the log can't be read (one over auditReadMax isn't) or isn't there: never taken for
-/// one with nothing in it.
-func lastAuditSeq(_ path: String) -> Int? {
+/// Whether the audit log is there and can be read (one over auditReadMax isn't).
+func auditReadable(_ path: String) -> Bool {
     var st = stat()
-    guard lstat(path, &st) == 0, st.st_size <= auditReadMax, readTail(path, 1) != nil else { return nil }
-    return lastAuditEvent(path).0
+    return lstat(path, &st) == 0 && st.st_size <= auditReadMax && readTail(path, 1) != nil
+}
+
+/// The audit log's last seq; nil when the log can't be read or isn't there: never taken for one with nothing in it.
+func lastAuditSeq(_ path: String) -> Int? {
+    auditReadable(path) ? lastAuditEvent(path).0 : nil
 }
 
 /// Append one event (metadata only, never a value) to audit.jsonl (0600) and the unified log.

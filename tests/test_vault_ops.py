@@ -623,7 +623,7 @@ def run(td, procs):
             for want, say in answers:
                 p.expect(want)
                 if say is not None:
-                    p.send(say)
+                    p.send(say() if callable(say) else say)
             rc = p.wait(timeout)
         finally:
             p.close()
@@ -1306,18 +1306,31 @@ def run(td, procs):
     check("a log too large to read (over 1 GiB): the sinks say they can't deliver and why (the unlock terminal, the list, the "
           "test), never that everything was sent", said and r.returncode == 4 and "over 1 GiB" in r.stderr and "Sent" not in r.stdout
           and "? waiting; last error: audit.jsonl here can't be read" in listed, (said, r.returncode, r.stdout, r.stderr, listed))
-    os.chmod(alog, 0)                                     # ...and one that can't be read at all
+    r = client("audit-sink", "test", "hook")
+    check("...and once it can be read again they catch up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
+    # ...and one that can't be read at all, while nothing is going on: every event was sent, and its size stays as it was.
+    again = "audit sink hook: delivering again"
+    n0, n1 = u.text().count(cant), u.text().count(again)
+    os.chmod(alog, 0)
+    said = wait_for(lambda: u.text().count(cant) > n0)
     listed = client("audit-sink", "list").stdout
     head = client("audit", "--head")
-    rc, out = tty([BIN, "audit-sink", "add", "late", "--kind", "webhook", "--url", "https://hooks.example.com/late"],
-                  [("Vault passphrase", current + "\n")])
+    late = [BIN, "audit-sink", "add", "late", "--kind", "webhook", "--url"]
+    rc, out = tty(late + ["https://hooks.example.com/late"], [("Vault passphrase", current + "\n")])
     os.chmod(alog, 0o600)
+    back = wait_for(lambda: u.text().count(again) > n1)
+    after = client("audit-sink", "list").stdout
     check("...nor is a log that can't be opened one with nothing in it: the list says so, `audit --head` names no record, and "
           "no sink is added that would start at the first event ever recorded", "? waiting; last error: audit.jsonl here can't be read" in listed
           and head.returncode != 0 and "cannot read" in head.stderr and not head.stdout and rc != 0 and "no sink was added" in out
-          and "late" not in client("audit-sink", "list").stdout, (listed, head.stdout, head.stderr, out))
-    r = client("audit-sink", "test", "hook")
-    check("...and once it can be read again they catch up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
+          and "late" not in after, (listed, head.stdout, head.stderr, out))
+    check("...the unlock terminal says so by itself, with nothing to send, and once the log can be read again the error goes "
+          "by itself too", said and back and "audit.jsonl" not in after, (said, back, after, u.text()[-600:]))
+    rc, out = tty(late + ["ask"], [("Vault passphrase", current + "\n"),
+                                   ("URL for the audit sink late", lambda: os.chmod(alog, 0) or "https://hooks.example.com/late\n")])
+    os.chmod(alog, 0o600)
+    check("...one that can't be read any more when the URL has been typed: no sink is added either", rc != 0 and "no sink was added" in out
+          and "late" not in client("audit-sink", "list").stdout, out)
     rc, out = tty([BIN, "audit-sink", "remove", "phone"], [("Vault passphrase", current + "\n")])
     check("audit-sink remove phone", rc == 0 and "Removed" in out, out)
     removed_at = max(x["seq"] for x in audit_recs() if x.get("op") == "audit_sink_remove")
