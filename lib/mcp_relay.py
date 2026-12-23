@@ -12,6 +12,8 @@ recorded and never passed on to the driver:
   `metacomputer call`, a script) of the tools/call that follows it, since one hub
   connection carries every client's calls;
 - `notifications/metacomputer/refused` is a call the hub refused;
+- `notifications/metacomputer/withheld` is a call whose answer the hub withheld because the driver connection it went
+  out on was replaced (its id, tool and why; never any of the answer).
 - `notifications/metacomputer/record` is a record of the hub's own (the replay guard's `uncertain_outcome` and
   `replay_refused`), kept with its known fields only (actionlog.hub_record): no text.
 
@@ -40,6 +42,7 @@ except Exception:  # never let it stop the relay
     events = None
 
 REFUSED = "notifications/metacomputer/refused"
+WITHHELD_NOTE = "notifications/metacomputer/withheld"   # an answer the hub withheld: its driver connection was replaced
 CLOSING = "notifications/metacomputer/closing"     # to the client: why the relay is closing the connection
 MAX_MSG = 64 << 20          # one message either way (the VM is untrusted: a line must end within this)
 CLIENT = "notifications/metacomputer/client"
@@ -96,8 +99,10 @@ def main(cmd):
     up = proc.stdin.fileno()
     os.set_blocking(up, False)          # writes go through to_vm(), with a deadline
 
-    def to_vm(data):
-        """data to the VM within WRITE_TIMEOUT_S: True, or False when it isn't taken (the connection is then ended)."""
+    def to_vm(data, answers=False):
+        """data to the VM within WRITE_TIMEOUT_S: True, or False when it isn't taken (the connection is then ended).
+        answers: the caller answers the call and ends the connection itself, so the reader seeing the VM go doesn't
+        end this process first (client_done, set before the VM is stopped)."""
         view, end = memoryview(data), time.monotonic() + WRITE_TIMEOUT_S
         while view:
             left = end - time.monotonic()
@@ -113,6 +118,8 @@ def main(cmd):
                 break
         if not view:
             return True
+        if answers:
+            client_done.set()
         try:
             proc.kill()                 # a partial message can't be taken back: this connection is over
         except OSError:
@@ -182,7 +189,7 @@ def main(cmd):
                             log.result(key, tool, {"error": {"message": TOO_COMPLEX}}, own=True)
                 except ValueError:
                     msg = None
-                if isinstance(msg, dict) and "method" not in msg and "id" in msg:
+                if isinstance(msg, dict) and msg.get("method") is None and "id" in msg:
                     key = json.dumps(msg["id"])
                     with plock:
                         tool = pending.pop(key, None)
@@ -240,6 +247,12 @@ def main(cmd):
                 log.refused(str(p.get("tool", "")), p.get("args") or {}, str(p.get("reason", "")),
                             client=p.get("client") if isinstance(p.get("client"), dict) else None)
                 continue
+            if method == WITHHELD_NOTE:
+                p = msg.get("params") or {}
+                if isinstance(p.get("id"), (str, int)) and not isinstance(p.get("id"), bool):
+                    log.event("withheld", id=p["id"], tool=str(p.get("tool", ""))[:100],
+                              reason=str(p.get("reason", ""))[:300])
+                continue
             if method == RECORD:
                 rec = actionlog.hub_record(msg.get("params"))
                 if rec is not None:
@@ -276,7 +289,7 @@ def main(cmd):
                     sent = None
                     try:
                         with owners.acting():
-                            sent = to_vm(line)   # bounded: the lock is let go of within WRITE_TIMEOUT_S
+                            sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
                         if sent:
                             continue
                         text = STALLED.format(int(WRITE_TIMEOUT_S))

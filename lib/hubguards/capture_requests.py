@@ -10,6 +10,7 @@ import re
 import threading
 import time
 
+import cardmask
 import owners
 import secretmask
 from guestkit import manifests as _guest_manifests, registry as _guests
@@ -22,23 +23,48 @@ CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-
 DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
-CLIPBOARD_CLEARED = "[cleared by metacomputer]"   # what the VM's clipboard holds after a capture from it
+PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a card mask "
+               "like [card number hidden by metacomputer], a handle ⟦secret …⟧, or its brackets): nothing was captured. "
+               "Read the window again for a fresh handle and capture that")
+CLIPBOARD_CLEARED = "[cleared by metacomputer]"     # what the VM's clipboard holds after a capture from it
+# The hub's own words that can stand in a value: its mask, the card masks (which run first, so they can be inside a
+# key a read found, or a field's or the clipboard's text) and what it leaves on the clipboard.
+OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,
+             cardmask.NAME_MASK, CLIPBOARD_CLEARED)
+
+
+def placeholder(value):
+    """Whether a value a capture would store holds the hub's own words: a mask (OWN_WORDS), a handle (one the hub
+    couldn't put back), or its brackets (which the VM's own text never holds: secretmask.neutral)."""
+    return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None
+            or secretmask.OPEN in value or secretmask.CLOSE in value)
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its manifest's copy_keys)
+
+
+def refusal_code(res):
+    """The driver's refusal code in an error result's structured fields (structuredContent.refusal.code, or .code), as
+    Hub.driver_refusal reads them: never any text of the reply (a page's title can say anything)."""
+    sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
+    ref = sc.get("refusal")
+    c = ref.get("code") if isinstance(ref, dict) else sc.get("code")
+    return c if isinstance(c, str) else None
 
 
 class CaptureRequests:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture_ctx (the hub's own reads for a
     capture, by request id)."""
 
-    def ask_for_capture(self, tool, args, timeout=15, seen=None):
+    def ask_for_capture(self, tool, args, timeout=15, seen=None, as_window=None):
         """One read or step of the hub's own for a capture; its answer (or None). Masked like every message (as an
         answer to this call: its window's), and never passed to a client. seen: a dict that gets what the read showed
-        before it was masked (its site: mask_secrets)."""
+        before it was masked (its site: mask_secrets). as_window: the window a read from no window (the clipboard) is
+        about: masked as that window's, never every window's."""
         if self.connect():
             return None
         iid = f"mcomp-hub-{next(self.ids)}"
         ev, box = threading.Event(), []
-        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen}
+        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen, "as_window": as_window,
+                                 "seq": self.capture.next_seq(), "gen": self.up_gen}
         self.internal[iid] = (ev, box, None, self.up_gen)
         try:
             if not self.send_up({"jsonrpc": "2.0", "id": iid, "method": "tools/call",
@@ -49,34 +75,55 @@ class CaptureRequests:
         finally:
             self.internal.pop(iid, None)
             self.capture_ctx.pop(iid, None)
-    def window_read(self, window, pid):
-        """(the site window shows now, its element list) from one read of the hub's own, now: its whole tree with its
+    def window_read(self, window, pid, tree_only=False):
+        """(ok, the site window shows now, its element list) from reads of the hub's own, now: its whole tree with its
         elements (secretmask.site_of: the browser's own address bar in its toolbar, never its title or the page's
-        text). (None, None) when it can't be read or shows no site; never what an earlier read showed."""
+        text) and, when that shows no site, the browser's own answer for its tab. A read counts only when its reply
+        was well formed, not an error, checked and clean (about this window alone: mask_secrets).
+        - The toolbar's address bar counts whenever the tree was well formed (a tree cut after it still had it).
+        - The browser's answer counts when it gives the tab's url (its own, or the one active tab's in a bind read's
+          list of tabs).
+        - "No site" is proven only by a whole tree with no address bar AND the browser route saying this window isn't
+          a browser's (browser_route_unavailable). Any other answer (an error, needing setup or consent, a timeout, one
+          withheld as unchecked, one with no url) proves nothing: ok is False then (fail-closed).
+        tree_only: the site must come from the tree read itself (its toolbar's address bar), the read whose elements
+        are returned (--from field: the field and its site from one read); the browser's answer, a later read, never
+        gives it then (a site it shows makes ok False, the site None)."""
         pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
         if not isinstance(pid, int):
-            return None, None
+            return False, None, None
         # The whole tree (no query), elements and all: the address bar counts only inside the toolbar, before the
         # page's document. (The read is masked as every message is; a field's value is put back by the hub alone.)
         seen = {}
-        r = self.ask_for_capture("get_window_state", {"pid": pid, "window_id": window, "include_screenshot": False,
-                                                      "tree_format": "both", "full_output": True}, seen=seen)
+        args = {"pid": pid, "window_id": window, "include_screenshot": False, "tree_format": "both", "full_output": True}
+        r = self.ask_for_capture("get_window_state", args, seen=seen)
         res = (r or {}).get("result")
-        if not isinstance(res, dict) or res.get("isError"):
-            return None, None
-        sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+        tree_wf = (isinstance(r, dict) and "error" not in r and isinstance(res, dict) and not res.get("isError")
+                   and seen.get("clean") is True)
+        sc = res.get("structuredContent") if tree_wf and isinstance(res.get("structuredContent"), dict) else {}
         els = sc.get("elements") if isinstance(sc.get("elements"), list) else None
-        site = seen.get("site")
-        if not site:
-            # A browser whose address bar has no text in the tree (page mode): the url it reports for the tab, read
-            # now too (a window it can't answer for shows no site).
-            seen2 = {}
-            self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},
-                                 seen=seen2)
-            site = seen2.get("site")
-        return site, els
+        tree_ok = tree_wf and secretmask.read_problem(args, res) is None
+        site = seen.get("site") if tree_wf else None
+        if site:
+            return True, site, els
+        # The url the browser reports for the window's tab, read now too (page mode, a cut tree).
+        seen2 = {}
+        r2 = self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},
+                                  seen=seen2)
+        res2 = (r2 or {}).get("result")
+        wf2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and seen2.get("clean") is True
+        if wf2 and not res2.get("isError"):
+            site2 = seen2.get("site")       # (a bind read's one active tab too: secretmask.site_of, before masking)
+            if site2 and tree_only:
+                return False, None, els         # (a site from another read than the one that gave the elements)
+            if site2:
+                return True, site2, els
+            return False, None, els             # (an answer with no url proves nothing)
+        if tree_ok and wf2 and res2.get("isError") and refusal_code(res2) == "browser_route_unavailable":
+            return True, None, els               # (a whole tree with no bar, in a window that isn't a browser's)
+        return False, None, els
     def window_site(self, window, pid):
-        return self.window_read(window, pid)[0]
+        return self.window_read(window, pid)[1]
     def capture_field(self, els, window, role, label):
         """(value, None) of the one field among a read's elements whose role and accessible name are these (the
         vault's fill in reverse: the value is never returned), or (None, why not)."""
@@ -90,7 +137,13 @@ class CaptureRequests:
         if len(hits) != 1:
             return None, (f"{len(hits)} fields in window {window} are a {clean(role, 40)} named "
                           f"\"{clean(label, 80)}\"; exactly one must be (read the window to see their names)")
-        value = self.capture.unmask(hits[0].get("value"))
+        raw = hits[0].get("value")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, "that field is empty"
+        value = self.capture.unmask(raw, strict=True)
+        if value is None:
+            return None, (f"that field in window {window} shows a handle the hub no longer holds (pushed out by others, "
+                          "or its page moved on): read the window again for a fresh handle and capture that")
         if not isinstance(value, str) or not value.strip():
             return None, "that field is empty"
         return value, None
@@ -101,11 +154,14 @@ class CaptureRequests:
         if not ok:
             self.note("couldn't clear the VM's clipboard", kind="secrets")
         return ok
-    def read_clipboard(self):
-        r = self.ask_for_capture("clipboard_read", {"include_text": True})
+    def read_clipboard(self, window=None):
+        r = self.ask_for_capture("clipboard_read", {"include_text": True}, as_window=window)
         res = (r or {}).get("result")
         sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
-        return self.capture.unmask(sc.get("text")) if isinstance(sc.get("text"), str) else None
+        if not isinstance(sc.get("text"), str):
+            return None
+        text = self.capture.unmask(sc["text"], strict=True)
+        return sc["text"] if text is None else text     # (a handle it couldn't put back stays: placeholder() refuses)
     def capture_clipboard(self, window, pid, copy):
         """(value, None) from the VM's clipboard, which is then cleared; or (None, why not). For a selection, the
         clipboard is cleared first, the guest's own copy chord (its manifest's copy_keys) goes to the window, and only
@@ -122,7 +178,7 @@ class CaptureRequests:
             if not isinstance((r or {}).get("result"), dict) or r["result"].get("isError"):
                 return None, f"the copy key couldn't be sent to window {window}"
             time.sleep(0.3)
-        text = self.read_clipboard()
+        text = self.read_clipboard(window)
         cleared = self.clear_clipboard(window, pid)
         if not text or not text.strip() or text.strip() == CLIPBOARD_CLEARED:
             return None, ("nothing new arrived on the clipboard: select the key first" if copy else
@@ -217,19 +273,34 @@ class CaptureRequests:
             h, why = self.capture.take(p.get("handle"), window)
             if h is None:
                 return no("denied", why)
-            site = h.site
-            if h.window is not None and h.site:
-                # The page's site, checked now: the window's address bar read again, in a read of the hub's own (a read
-                # that shows another site drops the handle; one that shows none, or can't be made, refuses).
-                now = self.window_site(h.window, h.pid)
+            if h.window is not None:
+                # The page's site, checked now: the window read again, whole, in a read of the hub's own; then the
+                # handle taken again (it may have expired, been pushed out or learned its site meanwhile), and only
+                # what that says is used. A handle with a site needs its window to show that site now (a read that
+                # shows another drops it; one that shows none, or can't be made, refuses); one with no site needs
+                # the read to succeed and show none (its value may be another page's).
+                ok, now, _els = self.window_read(h.window, h.pid if h.pid is not None else pid)
                 h2, why = self.capture.take(h.hid, window)
                 if h2 is None:
                     return no("denied", why)
-                if now != h.site:
-                    shows = secretmask.safe_site(now) if now else "no site the hub can read now"
-                    return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): nothing "
-                                        "was captured")
+                h = h2
+                if h.site:
+                    if not ok or now != h.site:
+                        shows = secretmask.safe_site(now) if ok and now else "no site the hub can read now"
+                        return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): "
+                                            "nothing was captured")
+                elif not ok:
+                    return no("denied", f"window {h.window} couldn't be read whole now, so the site it shows isn't "
+                                        "known: nothing was captured (read it again, then capture)")
+                elif now:
+                    return no("denied", secretmask.NO_SITE_READ.format(hid=h.hid, site=secretmask.safe_site(now)
+                                                                       or "a site not shown"))
+            site = h.site
             hid, value, kind, window = h.hid, h.value, h.kind, h.window
+            if not value:
+                return no("denied", f"no live handle {hid}: read the page again for a fresh one")
+            if placeholder(value):
+                return no("denied", PLACEHOLDER)
         else:
             if window is None:
                 return no("error", f"--from {action} needs --window-id: the window whose page the value comes from")
@@ -238,7 +309,12 @@ class CaptureRequests:
                 role, label = p.get("role"), p.get("label")
                 if not isinstance(role, str) or not isinstance(label, str) or not role or not label:
                     return no("error", "--from field needs --role and --name (the field's accessible name)")
-                site, els = self.window_read(window, pid)
+                ok, site, els = self.window_read(window, pid, tree_only=True)
+                if not ok and not site:
+                    return no("denied", f"window {window} couldn't be read now with its site in the same read as the "
+                                        "field (its address bar in the tree: a browser in page mode shows none), so "
+                                        "the site the field is on isn't known: nothing was captured (capture from the "
+                                        "clipboard or the selection inside a --begin shield instead)")
                 value, why = self.capture_field(els, window, role, label)
             else:
                 b = self.capture.begun_on(window)
@@ -249,7 +325,10 @@ class CaptureRequests:
                 # The copy key and clearing the clipboard act on the VM: under the dispatch lock, a handoff refuses.
                 try:
                     with owners.acting():
-                        site = self.window_site(window, pid)
+                        ok, site, _els = self.window_read(window, pid)
+                        if not ok and not site:
+                            return no("denied", f"window {window} couldn't be read now, so the site it shows isn't "
+                                                "known: nothing was captured (read it again, then capture)")
                         if b and b.get("site") and site != b["site"]:
                             return no("denied", f"window {window} doesn't show the shield's site now: nothing was "
                                                 "captured")
@@ -262,6 +341,10 @@ class CaptureRequests:
                     return no("error", f"couldn't check whether the user has the computer; check `{CLI} handoff status`")
             if value is None:
                 return no("denied", why)
+            if placeholder(value):
+                # The hub's own read couldn't put a handle back, or the page shows the hub's words: never stored as if
+                # it were the key.
+                return no("denied", PLACEHOLDER)
             if len(value) < secretmask.MIN_REGISTERED:
                 return no("denied", f"that value is shorter than {secretmask.MIN_REGISTERED} characters: not a key a site "
                                     "made (store it yourself)")
@@ -269,6 +352,7 @@ class CaptureRequests:
             # Held as a handle from now on, before any further answer could show it: masked wherever it shows, and its
             # window on display (no screenshot of it) until a whole read of it shows no secret.
             hid = self.capture.register(value, window, pid, site, kind).hid
+            self.stop_recordings_for_secret()   # (a key is on screen: the driver's own recording stops, as for a read)
         req = {"op": "capture", "value": value, "name": name, "dests": dests, "site": site or "", "kind": kind,
                "vm": self.capture.vm, "source": action, "on_behalf_pid": client.peer_pid}
         if window is not None:

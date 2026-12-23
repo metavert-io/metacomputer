@@ -7904,7 +7904,7 @@
         "type": "text"
        },
        {
-        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        },
        {
@@ -7914,7 +7914,7 @@
       ],
       "structuredContent": {
        "app_name": "Mousepad",
-       "metacomputer_note": "metacomputer hid 2 secret(s) in this result as handles (⟦secret h…⟧): the value stays in the hub. Store one with `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`; never try to reveal it.\nmetacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+       "metacomputer_note": "metacomputer hid 2 secret(s) in this result as handles (⟦secret h…⟧): the value stays in the hub. Store one with `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`; never try to reveal it.\nmetacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
        "pid": 66,
        "snapshot_id": "<S20>",
        "tree_markdown": "- [0] document \"keys.txt\" [actions=[]]\n  - [1] text \"token ⟦secret <H1>: 40 chars, looks like a personal access token, no site⟧\"",
@@ -7966,7 +7966,7 @@
      "result": {
       "content": [
        {
-        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        },
        {
@@ -7976,7 +7976,7 @@
       ],
       "structuredContent": {
        "app_name": "Mousepad",
-       "metacomputer_note": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+       "metacomputer_note": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
        "pid": 50,
        "returned_element_count": 2,
        "snapshot_id": "<S21>",
@@ -8006,7 +8006,7 @@
      "result": {
       "content": [
        {
-        "text": "Refused by the metacomputer hub: get_desktop_state (a screenshot of the desktop) isn't taken while a secret is shown on a window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. list_windows lists the windows.",
+        "text": "Refused by the metacomputer hub: get_desktop_state (a screenshot of the desktop) isn't taken while a secret is shown on a window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. list_windows lists the windows. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        }
       ],
@@ -8015,7 +8015,7 @@
        "code": "secret_on_screen",
        "effect": "refused",
        "hint": "read without a screenshot; capture the handle or let it expire",
-       "metacomputer_note": "Refused by the metacomputer hub: get_desktop_state (a screenshot of the desktop) isn't taken while a secret is shown on a window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. list_windows lists the windows."
+       "metacomputer_note": "Refused by the metacomputer hub: get_desktop_state (a screenshot of the desktop) isn't taken while a secret is shown on a window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. list_windows lists the windows. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds."
       }
      }
     },
@@ -8031,7 +8031,7 @@
      "result": {
       "content": [
        {
-        "text": "Refused by the metacomputer hub: a script (which can take a screenshot or start a recording) doesn't run while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back.",
+        "text": "Refused by the metacomputer hub: a script (which can take a screenshot or start a recording) doesn't run while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        }
       ],
@@ -8040,7 +8040,7 @@
        "code": "secret_on_screen",
        "effect": "refused",
        "hint": "read without a screenshot; capture the handle or let it expire",
-       "metacomputer_note": "Refused by the metacomputer hub: a script (which can take a screenshot or start a recording) doesn't run while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back."
+       "metacomputer_note": "Refused by the metacomputer hub: a script (which can take a screenshot or start a recording) doesn't run while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds."
       }
      }
     },
@@ -8056,7 +8056,7 @@
      "result": {
       "content": [
        {
-        "text": "Refused by the metacomputer hub: a zoom isn't taken while a secret is shown on that window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back.",
+        "text": "Refused by the metacomputer hub: a zoom isn't taken while a secret is shown on that window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        }
       ],
@@ -8065,7 +8065,7 @@
        "code": "secret_on_screen",
        "effect": "refused",
        "hint": "read without a screenshot; capture the handle or let it expire",
-       "metacomputer_note": "Refused by the metacomputer hub: a zoom isn't taken while a secret is shown on that window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back."
+       "metacomputer_note": "Refused by the metacomputer hub: a zoom isn't taken while a secret is shown on that window (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds."
       }
      }
     },
@@ -8081,7 +8081,7 @@
      "result": {
       "content": [
        {
-        "text": "Refused by the metacomputer hub: a driver recording doesn't start while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back.",
+        "text": "Refused by the metacomputer hub: a driver recording doesn't start while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        }
       ],
@@ -8090,7 +8090,7 @@
        "code": "secret_on_screen",
        "effect": "refused",
        "hint": "read without a screenshot; capture the handle or let it expire",
-       "metacomputer_note": "Refused by the metacomputer hub: a driver recording doesn't start while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back."
+       "metacomputer_note": "Refused by the metacomputer hub: a driver recording doesn't start while a secret is shown on this computer (or a `secrets capture --begin` shield is on): pixels can't be masked. Read the window without a screenshot (get_window_state with include_screenshot false); capture the handle with `metacomputer secrets capture HANDLE --as NS/NAME`, then close the key's dialog or leave the page and read the window again (a whole read, no query): once it shows no secret, screenshots come back. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds."
       }
      }
     },
@@ -8140,7 +8140,7 @@
      "result": {
       "content": [
        {
-        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        },
        {
@@ -8150,7 +8150,7 @@
       ],
       "structuredContent": {
        "executed": 1,
-       "metacomputer_note": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+       "metacomputer_note": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
        "ok": true
       }
      }
@@ -8172,7 +8172,7 @@
         "handle": "<H1>",
         "kind": "a personal access token",
         "site": null,
-        "window_id": null
+        "window_id": 51
        }
       ],
       "ok": true,
@@ -8261,9 +8261,39 @@
     "step": "S: a capture from a status connection (refused)"
    },
    {
-    "driver": [],
+    "driver": [
+     {
+      "id": "mcomp-hub-137",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {
+        "full_output": true,
+        "include_screenshot": false,
+        "pid": 66,
+        "tree_format": "both",
+        "window_id": 51
+       },
+       "name": "get_window_state"
+      }
+     },
+     {
+      "id": "mcomp-hub-138",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {
+        "include_screenshot": false,
+        "pid": 66,
+        "window_id": 51
+       },
+       "name": "get_browser_state"
+      }
+     }
+    ],
     "events": [],
     "log": [
+     "hid 3 secret(s) in a message from the driver as handles",
      "capture proj/KEY (handle): locked"
     ],
     "out": {
@@ -8275,7 +8305,7 @@
       "reason": "the vault is locked: ask the user to run `<CLI> secrets unlock` in their own terminal, then try again",
       "source": "handle",
       "status": "locked",
-      "window_id": null
+      "window_id": 51
      }
     },
     "step": "A: a capture by handle (the vault is locked)"
@@ -8313,7 +8343,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-137",
+      "id": "mcomp-hub-139",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8328,7 +8358,7 @@
       }
      },
      {
-      "id": "mcomp-hub-138",
+      "id": "mcomp-hub-140",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8374,7 +8404,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-139",
+      "id": "mcomp-hub-141",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8389,7 +8419,7 @@
       }
      },
      {
-      "id": "mcomp-hub-140",
+      "id": "mcomp-hub-142",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8418,7 +8448,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-141",
+      "id": "mcomp-hub-143",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8433,7 +8463,7 @@
       }
      },
      {
-      "id": "mcomp-hub-142",
+      "id": "mcomp-hub-144",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8446,7 +8476,7 @@
       }
      },
      {
-      "id": "mcomp-hub-143",
+      "id": "mcomp-hub-145",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8455,7 +8485,7 @@
       }
      },
      {
-      "id": "mcomp-hub-144",
+      "id": "mcomp-hub-146",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8504,7 +8534,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-146",
+      "id": "mcomp-hub-148",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8513,7 +8543,7 @@
       }
      },
      {
-      "id": "c1.145",
+      "id": "c1.147",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8572,7 +8602,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-148",
+      "id": "mcomp-hub-150",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8581,7 +8611,7 @@
       }
      },
      {
-      "id": "c1.147",
+      "id": "c1.149",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8603,7 +8633,7 @@
      "result": {
       "content": [
        {
-        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+        "text": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
         "type": "text"
        },
        {
@@ -8613,7 +8643,7 @@
       ],
       "structuredContent": {
        "app_name": "Mousepad",
-       "metacomputer_note": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again.",
+       "metacomputer_note": "metacomputer withheld the screenshot: a secret was shown in this window (or a `secrets capture --begin` shield is on), and pixels can't be masked. Read the window without a screenshot; the masked text has the handle. Screenshots of it come back once a whole read of the window (no query) shows no secret: close the key's dialog or leave the page, then read it again. Every window is shielded: a key was read from no one window (a script's result, the clipboard, a batch). It ends after list_windows with no filter, then a whole read of each window it lists (get_window_state with no query, no since and max_elements above the window's size) that doesn't show the values it saw, then list_windows again; no list of every window yet since the key was read (list_windows with no filter). A window that can't be read whole keeps it on: then only a restart of the hub ends it (`metacomputer hub stop`, then `metacomputer hub start`, at the owner's terminal), which drops every value it holds.",
        "pid": 66,
        "snapshot_id": "<S23>",
        "tree_markdown": "- [0] document \"keys.txt\" [actions=[]]",
@@ -8633,7 +8663,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-150",
+      "id": "mcomp-hub-152",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8642,7 +8672,7 @@
       }
      },
      {
-      "id": "c1.149",
+      "id": "c1.151",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8689,7 +8719,7 @@
    {
     "driver": [
      {
-      "id": "c1.151",
+      "id": "c1.153",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8717,7 +8747,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-152",
+      "id": "mcomp-hub-154",
       "jsonrpc": "2.0",
       "method": "initialize",
       "params": {
@@ -8734,7 +8764,7 @@
       "method": "notifications/initialized"
      },
      {
-      "id": "mcomp-hub-153",
+      "id": "mcomp-hub-155",
       "jsonrpc": "2.0",
       "method": "tools/list",
       "params": {}
@@ -8769,7 +8799,7 @@
    {
     "driver": [
      {
-      "id": "c1.154",
+      "id": "c1.156",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8803,7 +8833,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-155",
+      "id": "mcomp-hub-157",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8812,7 +8842,7 @@
       }
      },
      {
-      "id": "c1.156",
+      "id": "c1.158",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8856,7 +8886,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-157",
+      "id": "mcomp-hub-159",
       "jsonrpc": "2.0",
       "method": "initialize",
       "params": {
@@ -8873,13 +8903,13 @@
       "method": "notifications/initialized"
      },
      {
-      "id": "mcomp-hub-158",
+      "id": "mcomp-hub-160",
       "jsonrpc": "2.0",
       "method": "tools/list",
       "params": {}
      },
      {
-      "id": "c1.159",
+      "id": "c1.161",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8921,7 +8951,7 @@
    {
     "driver": [
      {
-      "id": "c1.160",
+      "id": "c1.162",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9000,7 +9030,7 @@
    {
     "driver": [
      {
-      "id": "c1.161",
+      "id": "c1.163",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9201,7 +9231,7 @@
    {
     "driver": [
      {
-      "id": "c2.162",
+      "id": "c2.164",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9398,7 +9428,7 @@
    {
     "driver": [
      {
-      "id": "c1.163",
+      "id": "c1.165",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9629,7 +9659,7 @@
    {
     "driver": [
      {
-      "id": "c1.164",
+      "id": "c1.166",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9754,7 +9784,7 @@
    {
     "driver": [
      {
-      "id": "c1.165",
+      "id": "c1.167",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9820,7 +9850,7 @@
    {
     "driver": [
      {
-      "id": "c1.166",
+      "id": "c1.168",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9857,7 +9887,7 @@
    {
     "driver": [
      {
-      "id": "c1.167",
+      "id": "c1.169",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9887,7 +9917,7 @@
    {
     "driver": [
      {
-      "id": "c1.168",
+      "id": "c1.170",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9917,7 +9947,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-170",
+      "id": "mcomp-hub-172",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9926,7 +9956,7 @@
       }
      },
      {
-      "id": "c1.169",
+      "id": "c1.171",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9997,7 +10027,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-172",
+      "id": "mcomp-hub-174",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -10006,7 +10036,7 @@
       }
      },
      {
-      "id": "c1.171",
+      "id": "c1.173",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -10053,7 +10083,7 @@
    {
     "driver": [
      {
-      "id": "c1.173",
+      "id": "c1.175",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -10090,7 +10120,7 @@
    {
     "driver": [
      {
-      "id": "c1.174",
+      "id": "c1.176",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -10186,7 +10216,7 @@
    {
     "driver": [
      {
-      "id": "c1.175",
+      "id": "c1.177",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -10215,7 +10245,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-176",
+      "id": "mcomp-hub-178",
       "jsonrpc": "2.0",
       "method": "initialize",
       "params": {
@@ -10232,13 +10262,13 @@
       "method": "notifications/initialized"
      },
      {
-      "id": "mcomp-hub-177",
+      "id": "mcomp-hub-179",
       "jsonrpc": "2.0",
       "method": "tools/list",
       "params": {}
      },
      {
-      "id": "c1.178",
+      "id": "c1.180",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {

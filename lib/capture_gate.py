@@ -133,7 +133,7 @@ def mask_text(texts, env=None):
             raise Unknown("the metacomputer hub's answer wasn't the texts it was given")
         return out, int(res.get("hidden") or 0)
     box = list(texts)
-    _v, n = secretmask.mask_value(box, strong=secretmask.open_shields(run_dir(env)))
+    _v, n = secretmask.mask_value(box, strong=secretmask.open_shields(run_dir(env)), words_ok=True)
     return box, n
 
 

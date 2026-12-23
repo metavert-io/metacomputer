@@ -104,6 +104,11 @@ DONE = object()     # a step that answered the call itself (or ended the message
 # words.
 WITHHELD = ("metacomputer hub: the hub couldn't check this result, so it isn't passed on (nothing of it is shown). "
             "The call itself was sent and may have acted: read the window again to see where things stand.")
+# The answer that goes when the driver connection a call went out on was replaced (a reconnect) before its answer
+# came: none of the VM's words (mcp_hub stale_reply).
+STALE = ("metacomputer hub: the connection to the virtual computer was replaced while this call ran, so its answer was "
+         "withheld (nothing of it is shown). The call itself was sent and may have acted: read the window again to see "
+         "where things stand.")
 # The answer that goes when the driver's answer to a call was malformed (answer_ok): none of the VM's words.
 MALFORMED = ("metacomputer hub: the virtual computer's answer to this call was malformed (both a result and an error, or "
              "a result that isn't an object), so the hub passed none of it on. The call itself was sent and may have "

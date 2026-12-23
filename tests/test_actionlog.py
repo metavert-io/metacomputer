@@ -168,6 +168,9 @@ def main():
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "click", "arguments": {"x": 5}}},
                 {"jsonrpc": "2.0", "method": "notifications/metacomputer/refused",
                  "params": {"tool": "set_value", "args": {"value": "pw"}, "reason": "test refusal"}},
+                {"jsonrpc": "2.0", "method": "notifications/metacomputer/withheld",
+                 "params": {"id": "c1.9", "tool": "get_window_state",
+                            "reason": "its driver connection was replaced while the call ran"}},
                 # the hub's own records (the replay guard's): only their known fields, never text
                 {"jsonrpc": "2.0", "method": "notifications/metacomputer/record",
                  "params": {"kind": "uncertain_outcome", "tool": "type_text", "window_id": 7, "steps": [0, 2, "x"],
@@ -191,6 +194,11 @@ def main():
               str(kinds))
         boom = [r for r in recs if r["type"] == "result" and r["tool"] == "boom"]
         check("relay records a tool error", boom and boom[0]["result"]["error"] is True)
+        held = [r for r in recs if r["type"] == "withheld"]
+        check("relay records an answer the hub withheld (its driver connection replaced): the call's id, tool and why, "
+              "nothing of the answer", len(held) == 1 and held[0].get("id") == "c1.9"
+              and held[0].get("tool") == "get_window_state" and "replaced" in held[0].get("reason", "")
+              and not {"result", "text", "args"} & set(held[0]), str(held)[:300])
         hub_recs = [{k: v for k, v in r.items() if k not in ("seq", "ts", "prev", "hash", "t")} for r in recs
                     if r["type"] in actionlog.HUB_RECORDS]
         check("relay logs the hub's own records with their known fields only (no text, no arguments, a tool's name only "

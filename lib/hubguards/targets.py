@@ -83,8 +83,8 @@ def _num(v):
 
 class Targets:
     """Its part of the hub (lib/mcp_hub.py's Hub is made of the guards' parts: registry.PARTS); self is the hub. Its
-    state there: app_of, window_pid, snapshots (what it learned, capped; cleared for a new driver runtime), call_seq,
-    _named (the window list one call read: named_record) and _named_lock."""
+    state there: app_of, window_pid, window_title, snapshots (what it learned, capped; cleared for a new driver
+    runtime), call_seq, _named (the window list one call read: named_record) and _named_lock."""
     _named_lock = threading.Lock()          # (the hub sets its own; this one is for stand-ins)
     @staticmethod
     def _remember(table, key, value, cap):
@@ -105,6 +105,13 @@ class Targets:
             wid = obj.get("window_id")
             if pid and isinstance(wid, int) and not isinstance(wid, bool):
                 self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
+                title = obj.get("title") if isinstance(obj.get("title"), str) else obj.get("window_title")
+                titles = getattr(self, "window_title", None)
+                if by_name and isinstance(title, str) and titles is not None:
+                    # (its app and title as the driver matches a name: for the windows a call names, site_secrets)
+                    app = self.app_of.get(pid, "") if not isinstance(name, str) else name
+                    self._remember(titles, wid, (app[:400].strip().lower(), title[:2000].strip().lower()),
+                                   MAX_WINDOW_PIDS)
             sid = obj.get("snapshot_id")
             if isinstance(sid, str) and re.fullmatch(r"s[0-9a-f]{8}", sid) and (pid or isinstance(wid, int)):
                 app = obj.get("app_name") if isinstance(obj.get("app_name"), str) else None
@@ -116,11 +123,30 @@ class Targets:
         elif isinstance(obj, list):
             for v in obj[:400]:
                 self.learn_apps(v, depth + 1, by_name)
+    def saw_windows(self, r):
+        """The windows a list of the driver's (or launch_app's answer) showed, for the hub's shields (secretmask
+        windows_seen): a window a list once named is taken off display when an unfiltered list no longer names it.
+        r: the driver's whole reply (well formed, not an error: only then) or its result."""
+        cap = getattr(self, "capture", None)
+        if cap is None or not isinstance(r, dict):
+            return
+        if "jsonrpc" in r or "id" in r:
+            if r.get("method") is not None or "error" in r or not isinstance(r.get("result"), dict):
+                return
+            r = r["result"]
+        if r.get("isError"):
+            return
+        sc = r.get("structuredContent")
+        if not isinstance(sc, dict):
+            return
+        ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if "window_id" in sc else []
+        cap.windows_seen([w.get("window_id") for w in ws if isinstance(w, dict)])
     def app_name(self, pid):
         if not isinstance(pid, int) or isinstance(pid, bool):
             return ""
         if pid not in self.app_of:
             r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {"pid": pid}}, timeout=10)
+            self.saw_windows(r)
             name = ""
             for w in (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows") or []:
                 if isinstance(w, dict) and isinstance(w.get("app_name"), str) and w["app_name"]:
@@ -134,6 +160,7 @@ class Targets:
         pid = self.window_pid.get(wid)
         if pid is None and self.connected():
             r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10)
+            self.saw_windows(r)
             self.learn_apps((((r or {}).get("result") or {}).get("structuredContent") or {}))
             pid = self.window_pid.get(wid)
         return pid
@@ -154,6 +181,7 @@ class Targets:
             return cached
         asked = time.time()
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10) if self.connected() else None
+        self.saw_windows(r)
         ws = (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows")
         out, complete = None, False
         if isinstance(ws, list):
@@ -397,9 +425,13 @@ def learn(hub, r):
     """RESULT: what the hub learns from an answer (apps, windows, whose element tokens a read handed out, which window
     a page tool's target was bound to)."""
     tool = r.tool
-    if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
+    if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps",
+                "get_browser_state", "page"):
+        saw = getattr(hub, "saw_windows", None)
+        if saw is not None and tool in ("list_windows", "launch_app") and not (r.res or {}).get("isError"):
+            saw(r.res)                       # (windows a list showed: lib/secretmask.py windows_seen)
         # also whose element tokens a read handed out (guarded_target)
-        hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))
-    elif tool == "get_browser_state":
+        hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps", "get_browser_state", "page"))
+    if tool == "get_browser_state":
         hub.learn_target(r.args, r.res)             # which window a page tool's target is (the bot check)
     return None

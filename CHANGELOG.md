@@ -6,6 +6,164 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
+  makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
+  get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in
+  every read, the hub held it for good: screenshots withheld, `run_script` and `metacomputer get` refused, `sh` output
+  masked strongly, until the hub was restarted. Now a `name=value` token whose name is lowercase words (`window_id`,
+  `element_index`) is passed over when its value is digits alone or a driver's id, and otherwise masked when either the
+  whole token or its value qualifies (as before; a known format covering only the start of the value leaves the rest
+  judged too); a value of digits alone is never a labelled secret (known formats still match everywhere). In a
+  command's output outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is
+  judged by its pieces: a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/`
+  (`erdos-504-FG-TASK3-claude.zip`, also after a `name=`) is no longer masked, while hex ids, hashes, base64, codes in
+  groups or of many numbers, words each with a number and a key's shape still are (the hub's reads on a rule's site or in a shield mask
+  such a run as before). **Weaker, said so:** a key made of words (a passphrase) in `sh`'s output while a value is held
+  is masked only next to a label (a `name=` pair next to a label is still masked, a run of words or not). Detection
+  reads the text as it's replaced, the hub's brackets taken out: a key next to a `⟦` was found but never masked, and is
+  now. Tests: `tests/test_secret_capture.py` (a
+  must-mask table and a must-not-mask table in three modes, a read, a read on a rule's site or in a shield, a
+  command's output: the driver's words and ids, research files' names, slugs, versions, dates, hashes and hex ids
+  without a label; a known format covering only part of a value; nested values, separate fields, the hub's brackets,
+  10,000 values in one message); `tests/test_doc_claims.py` pins SECURITY.md's new words.
+- **A capture never stores the hub's own words, and a result that showed a key loses its own screenshots**
+  (`lib/hubguards/capture_requests.py`, `lib/secretmask.py` unmask, `lib/hubguards/site_secrets.py`). A `--from
+  field|clipboard|selection` capture whose value held the mask's words or a handle the hub couldn't put back (its value
+  pushed out by 64 others in the same read, or its page moved on) went to the vault as if it were the key; a value
+  holding the mask, a card mask (`[card number hidden by metacomputer]` and the others, which run first), the cleared
+  clipboard's words, a handle or a handle's brackets is now refused, whatever the route, and `unmask` says when a
+  handle in a text isn't live. A result from no one window that showed a key too long for a handle kept its
+  screenshot, since nothing stayed on display after it; such a result now loses its own screenshots too. A key read
+  from no one window (a script's result, the clipboard, a batch) ended every window's shield when its handle went (as
+  on main), so a handle pushed out by 64 others, dropped as its window moved on, past its time, or a key too long for
+  a handle lifted it while the key could still be on screen. Every window's shield now ends on reads alone: a list of
+  every window after the last such read, then a whole clean read of each window it listed; a batch's own windows (its
+  steps' and its observation's) go on display themselves too. A read of a window on display is checked at the
+  strength it went on display with, so a key that keeps its screenshots withheld is masked in its text too. A handle
+  seen again counts as new among the 64 the hub keeps, and values a `--from` capture took have a bound of their own
+  (16) that keys a read found never push out. The action-log relay masks a read of a capture rule's site strongly
+  from its first read. What one search remembers is bounded (a message of millions of distinct tokens took gigabytes),
+  a token over 8,192 characters with its `=` padding is never a key, and a handle on a site with a long host is put
+  back. A field with no value is said to be empty, and whether a message newly shows a key is decided as it's masked,
+  under the hub's lock. Tests: `tests/test_secret_capture.py` (a page that shows the mask's words, a handle pushed out
+  in the same read, a long key's result with a screenshot, `unmask`'s strict form, every window's shield past 300
+  seconds and how it ends, a batch's windows, card masks by every capture route, a captured value among 70 found
+  keys, a whole read after `--end`, what a message newly shows with a capture or a list meanwhile, the action log on a
+  rule's site, a million distinct tokens). Every window's shield ends on the values it saw, kept as salted digests: a
+  whole read of each window an unfiltered list names that shows none of them, then another list (a hash, a UUID or a
+  file's name in a window no longer holds it; a value it saw is masked wherever it shows meanwhile), and the note on a
+  withheld screenshot names each window left and why. Replies count in the order their requests were sent (a slow read
+  sent before a key showed can't end its display), a popup no list shows keeps its own display through a list, a list
+  with a `pid` of 0 (or any filter, or no window at all) ends nothing, a batch is masked at the strength of every window
+  it names (a nested target, its steps', its observation's) and a result from no one window strongly under any
+  `--begin`, a `--from clipboard` capture's own read is its window's, a handle pushed out earlier in the same message
+  gets a fresh one, the action log remembers each window's site, and a rules file that can't be read counts every
+  site as a rule's. Only a well-formed reply is bound to the call it answers (the driver's own request with a call's
+  id ends no display), a step aimed by an element token names its read's window, and while a capture rule exists the
+  action log keeps no text of a result whose call names no window (the clipboard, a script), or that aims at a window
+  by an element token, a pid, an app or a name, and only a well-formed reply changes what it knows of a window's site.
+  A reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes
+  neither; a batch aimed by pid names that app's windows; a `--from` capture stops the driver's recording. What a reply
+  says of a window's site or of listed windows changes the hub's state only once the reply was checked; a call's
+  windows include those named by pid, app or title in `wait_for`, `expect` and its observation, and a one-window read
+  is masked at the strongest of them; the action log keeps each window's site in call order, judges a reply on what it
+  knew before it, and holds an element token even beside a window id; the hub's own window lists (the coordinate
+  guard's too) count only from well-formed, non-error replies; forgotten sites are bounded like seen ones. A capture's
+  own read learns a site only from a checked reply that isn't an error; a window id beside a pid, app or name decides
+  the target; names are trimmed and case folded and matched against the titles the hub saw, and one that matches no
+  window makes the result checked strongly while any rule or display exists; the action log counts every window a
+  one-window read's call and result name, and holds a result with no record of its call (setting no site); a reply
+  older than a window's last site makes no handle for its stale site. Only a read of one window whose call and result
+  name no other window binds a handle to that window's site or sets it: a batch's, a script's or the clipboard's
+  handles are tied to no window or site and a capture of one refuses until a whole read of its window shows it; an
+  older reply with no site of its own is stale too, and a `--begin` shield's site binds only later replies; a window's
+  title or an element token the hub can't place makes the result checked strongly while any rule or display exists.
+  A handle is bound only to the site its own clean read showed (never one the hub remembers, nor a `--begin`
+  shield's): a filtered read, an http/file/data/about:blank page or a tab's snapshot binds none, and a site-less handle
+  is refused while its window shows a site. Strength counts every site a call touches, a page-mode snapshot's with no
+  window id included; a tab's snapshot (`tab_id`/`target_id`) sets no window's site in the hub or the action log; a
+  pid or app without a window id is always unresolved; the hub's own words are masked with what every window's shield
+  saw, strongly while a shield or hold is on. A site-less handle's capture also refuses when its window can't be read
+  whole now, and takes the handle again after that read; a tab's snapshot is unsure (strong while a rule or display
+  exists) and held in the action log (any call carrying a tab or target id: every tab tool's too); the capture read
+  works when either the whole tree or the browser's answer does (a terminal, page-mode Chrome), and from round 14:
+  the address bar counts on a cut tree, a bind read's active tab gives the site (read before masking; strength counts
+  every tab it lists, and the action log holds such a read when any of them is on a rule's site; a list of more than
+  256 tabs fails closed in both), "no site" needs the browser route to
+  say the window isn't a browser's, errors, setup refusals, timeouts and url-less answers fail closed, a reply about
+  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say (`--from field`
+  takes its site only from the tree read that showed the field, never the browser's answer); a bind read listing more
+  than one tab binds no handle to the active tab's site (a key in another tab's title or url); the handle a
+  capture goes on with is a copy of the one it checked (a read meanwhile binding it to a site changes nothing the
+  capture records); the clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a `--begin` shield's site
+  counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
+  Every window's shield now finds
+  what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
+  confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
+  don't end it): a key in a URL path, escaped quotes, brackets or a passphrase of words is masked and keeps its window
+  from counting. A list counts only once its own reply was checked (a key in a window's title ends nothing), a list
+  sent before a clean read's reply arrived doesn't end it, a read that isn't whole doesn't undo a whole one, a value
+  only the shield still knows gets a fresh handle inside `--begin` or a capture's own read (so it can be captured),
+  `sh` and `inspect` mask it too, and a window a filtered list or `launch_app` showed counts as listed. The shield keeps
+  its values in linear time (65,536 in about 0.1 s under the lock) and stops at its limit; a message its search can't
+  finish (32 Mi characters, 100,000 checks, 32 MiB hashed) isn't passed on, `sh`'s output included, and a list that
+  isn't ends nothing; a kept value is also found escaped as the driver's markdown rows and JSON write it, or with its
+  line breaks as spaces; a window id that left a list and came back is read again. Every candidate place counts toward the
+  search's cap before anything is cut or hashed; a kept value's forms go both ways (CRLF as LF, JSON escapes read
+  back, non-ASCII as `\uXXXX`), the value as seen kept as such even when it's another value's form, and up to 320
+  lengths are kept (45 multiline quoted values in the worst case). Forms are kept as a prefix hash, a length and a
+  digest, never as text, and made only while the shield has room and within 8 Mi characters a message (past either:
+  full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
+  closed. Values the shield already holds take none of its room, a value that can't be searched for still counts
+  toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
+  breaks is also found with CRLF ones. A browser tab's call (a `tab_id` or `target_id`, a batch's step too) gets no
+  picture while any shield is on or the hub holds any value, whatever window id it names: its screenshot is turned off
+  before it goes and taken out of its result, and a screenshot file or a zoom it asks for is refused (its note only
+  when it asked for a picture). A key a browser tab's call showed keeps every window's shield on whatever reads show
+  (a read of a browser window shows only its active tab): it ends only on a checked list of every window that shows no
+  window of that tab's browser (its pid from the bind read that minted the target, the hub's own for the window; a
+  target bound before that pid was known gets it from the next list), or, when the hub can't tell the browser, on a
+  restart; the desktop recording's blanking and `get` see it throughout. A key a bind read shows in its tabs' urls or
+  titles does the same; a batch with a tab step, or a tab call naming a window, also needs the window reads; at most 64
+  browsers are kept (a pid of 0 is one the hub can't tell), and a tab call's screenshot file or zoom is refused while a
+  value is held. Any reply of a page tool holds its browser, not only a clean read (one naming a pid and no window:
+  that pid, when its reply names the same or none; one naming no window otherwise: one the hub can't tell; and it
+  needs the reads too); a window's pid the call or its reply disagrees with (a reused window id) is learned from the
+  next list sent after that read, and a bind read on such a window keeps its target; a browser known only by a window
+  that a complete list no longer names is the pid its reply named (gone once no window has it), or without one can't
+  be told; a list that names no window changes no target or window record, and a reconnect clears them under the
+  lock the reader takes, a reply an old connection's reader finishes afterwards changing none (its tab call holds a
+  browser the hub can't tell, and its desktop read doesn't count). Any answer to a call that went out on a driver
+  connection a reconnect replaced is now withheld whole before any check, guard or step sees it: its client gets an
+  error saying so (a JSON-RPC error for a call other than tools/call), nothing of the driver runtime the hub keeps
+  changes, a key in it starts every window's shield as for a browser the hub can't tell, a capture waiting on it
+  fails, and the action log records it as withheld (no text; a note made during a reconnect's handshake waits for the
+  new connection). Every message is judged by the connection it was read from, so a replaced connection can't answer
+  a current call or send requests and notifications; a connection
+  whose bounded session ended has 15 seconds to finish and sign its log before it's ended; and a
+  reconnect starts the next runtime under the lock a message holds while it's looked at; `browser_prepare` and
+  a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
+  (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
+  ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the
+  panels), and a read of one of their windows (by the hub's own list) that shows no text counts as read for every
+  window's shield alone: no element but its frame's line, or only the driver's metadata fallback (the window itself,
+  its one action), each with the listed title and nothing more, as the live computer answers. Such a window needs one
+  of its app's exact titles and its kind's shape (the desktop the only window of its app, at 0,0, the largest, every
+  other window overlapping it and stacked over it, so a window partly off-screen doesn't stop it; a panel only as a
+  strip of at most 8 px), by the hub's own record from a list sent after the shield started, and the list that ends
+  the shield must still show it so (an expanded panel is read again); its read must be as whole as a read without a
+  tree can be (the strip's actions absent, none or `activate`), and the hub's record of windows goes by request order
+  and is pruned by whole lists. The exemption trusts these windows by what a list says of them (app name, which is
+  the window's own WM_CLASS, title, place and stacking), which a program in the VM sets for itself: SECURITY.md puts
+  one posing as the desktop out of scope, beside an agent setting out to move a key. A check that a desktop window's
+  pid runs the manifest's root-owned program, asked in the guest over SSH, was tried and removed: the desktop user can
+  forge its answer or run the real program with its own libraries, the stock desktop shows that user's wallpaper and
+  icons anyway, and the check let the guest stall the hub (a process and a thread per pid, unbounded output) and could
+  leave the shield stuck on (a failed answer kept until a reconnect). `desktop_apps` entries are objects now: app,
+  titles, kind.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

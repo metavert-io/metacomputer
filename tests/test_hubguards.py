@@ -68,6 +68,9 @@ class Stand:
     def words(self, client, text):
         return text
 
+    def shield_words(self, text):
+        return text             # (the hub's adds how every window's shield ends, when it's on: test_secret_capture.py)
+
     @staticmethod
     def host_of(client):
         return "shell"
@@ -1016,6 +1019,7 @@ def key_guard_checks():
           len(h2.key_records))
     trims = []
     st = Stand(layouts=collections.OrderedDict(), layout_pending={}, _trim_layouts=lambda: None,
+               saw_windows=lambda m: None,
                _trim_key_records=lambda: trims.append(1),
                ask_up_async=lambda m, p, cb: cb({"result": {"structuredContent": {"windows": []}}}))
     coordinate.Coordinate.capture_after(st, {"ready": threading.Event(), "windows": None})
@@ -1025,7 +1029,7 @@ def key_guard_checks():
     src = open(os.path.join(LAB, "lib", "mcp_hub.py"), encoding="utf-8").read().splitlines()
     pops = [i for i, ln in enumerate(src) if "self.layout_pending.pop(key, None)" in ln and "rec =" not in ln]
     check("the hub drops a read's own list (key_pending) wherever it drops its layout: a failed send, an oversize "
-          "answer, the driver gone, a malformed answer", len(pops) == 4
+          "answer, the driver gone, a malformed answer, a replaced connection's answer", len(pops) == 5
           and all("self.key_pending.pop(key, None)" in src[i + 1] for i in pops), [src[i + 1].strip() for i in pops])
     obs = next(i for i, ln in enumerate(src) if "def observe(self, pend, msg, key):" in ln)
     check("…and an answer with no result (observe)", any("self.key_pending.pop(key, None)" in ln
@@ -1042,7 +1046,7 @@ def key_guard_checks():
         st.act_seq += 1                          # an acting call passes while the list is on its way
         time.sleep(0.05)
         return {"result": {"structuredContent": {"windows": []}}}
-    st = Stand(_live=(0.0, -1, None), act_seq=3, ask_up=ask_up)
+    st = Stand(_live=(0.0, -1, None), act_seq=3, ask_up=ask_up, saw_windows=lambda m: None)
     coordinate.Coordinate.live_windows(st)
     check("live_windows: the list is stamped with the time and count it was asked at, not when it came",
           st._live[0] <= marks[0] and st._live[1] == 3, (st._live[:2], marks))
@@ -1990,7 +1994,8 @@ def error_text_checks():
         hub._reader(type("Proc", (), {"stdout": io.BytesIO(line)})(), -7)
         registry.MESSAGE = (secret_boom,)
         note_line = b'{"jsonrpc": "2.0", "method": "notifications/x"}\n'
-        hub._reader(type("Proc", (), {"stdout": io.BytesIO(note_line)})(), -7)
+        # (read on the current connection: one a reconnect replaced has its messages dropped before any step)
+        hub._reader(type("Proc", (), {"stdout": io.BytesIO(note_line)})(), hub.up_gen)
         registry.MESSAGE = saved_message
         check("a callback of the hub's own request, and a step at MESSAGE, that raise with a card number and a key: "
               "logged by the exception's type only", any(x == "internal callback failed: RuntimeError" for x in logged)

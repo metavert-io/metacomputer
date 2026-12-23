@@ -1,0 +1,4 @@
+# Findings reviewed as not secrets (gitleaks reads this file; one fingerprint per line: commit:file:rule:line).
+# A test dummy in this repository's history: commit a20cdfc's tests/test_secret_capture.py named a dummy value,
+# joined from two pieces so no file holds it whole, SHORTKEY; the file names it SHORT22 now, which no rule flags.
+a20cdfc275d8c35659db2c69d3af995f5adf6e0e:tests/test_secret_capture.py:generic-api-key:350

@@ -134,6 +134,8 @@ OFF_MSG = (
     "The virtual computer is off. Start it with `~/.local/bin/metacomputer start` (about 12 s), then "
     "call this tool again. (This is the virtual computer, " + _guest_manifests.vm_words(_GUEST) + ", not the user's Mac.)"
 )
+WITHHELD_NOTES_MAX = 64     # action-log notes of withheld answers waiting for the next connection (oldest out first)
+WITHHELD_FLUSH_TRIES = 3    # a flush whose send failed goes on with the connection that's current now this many times
 DROPPED_MSG = (
     "The connection to the virtual computer closed during this call (the VM was stopped or restarted). "
     "Check `~/.local/bin/metacomputer status`; after a restart, element tokens from earlier reads are stale."
@@ -906,6 +908,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # What the hub learns from results is capped (the driver could send endless ids): oldest out first.
         self.app_of = collections.OrderedDict()      # guest pid -> app name (results, list_windows)
         self.window_pid = collections.OrderedDict()  # window id -> guest pid
+        self.target_pid = collections.OrderedDict()  # browser target id (a bind read's) -> its browser's guest pid
+        self.target_win = collections.OrderedDict()  # ... its window id, while that window's pid isn't known yet
+        self.listed_apps = collections.OrderedDict()  # window id -> (request number, its record or None): own lists
+        self.desk_lock = threading.Lock()            # (listed_apps, target_pid, target_win: the reader, a reconnect)
+        self.window_title = collections.OrderedDict()  # window id -> (app name, title), trimmed and case folded
         self.snapshots = collections.OrderedDict()   # snapshot id -> (pid, window id, app name): whose tokens
         self.browser_targets = collections.OrderedDict()   # a page tool's target id -> the window it was bound to
         self.mpx_dirty = None       # None = unknown since connecting; True = a virtual-device route was used
@@ -921,7 +928,12 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.sid_next = 0
         self.sid_out = collections.OrderedDict()   # (generation, driver snapshot id) -> the hub's id
         self.sid_in = collections.OrderedDict()    # the hub's id -> (generation, driver snapshot id)
-        self.settle_lock = threading.Lock()  # a call's completion and its bookkeeping (recordings, browsers) as one step
+        # A call's completion and its bookkeeping (recordings, browsers) as one step; and every message's look at its
+        # driver connection through the changes it makes, against a reconnect starting the next runtime
+        # (on_upstream, _begin_runtime). Reentrant: a callback of the hub's own request runs inside on_upstream.
+        self.settle_lock = threading.RLock()
+        self.withheld_notes = collections.deque()    # action-log notes of withheld answers, waiting for a connection
+        self.withheld_lock = threading.Lock()        # (withheld_notes: an old reader's thread and connect()'s)
         self.refusals = {}          # tool -> times the driver refused it (bounded mode)
         self.layouts = collections.OrderedDict()     # (session, "w", wid) | (session, "desktop") -> layout at the last screenshot
         self.layout_pending = {}    # upstream id of a screenshot read -> its layout record
@@ -1652,6 +1664,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def _reset_runtime(self):
         self.app_of.clear()
         self.window_pid.clear()
+        with self.desk_lock:            # (an old connection's reader may still be in mask_secrets: same_gen)
+            self.target_pid.clear()     # (a new runtime's target ids are new)
+            self.target_win.clear()
+            self.listed_apps.clear()
+        self.window_title.clear()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None
         self.input_used = False
@@ -1695,11 +1712,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 os.set_blocking(proc.stdin.fileno(), False)    # send_up writes with a deadline
             except (OSError, ValueError, AttributeError):
                 pass
-            self.up_gen += 1
-            gen = self.up_gen
-            self.gen_procs[gen] = proc               # until its reader is done (_upstream_closed)
-            self.up, self.ready = proc, False
-            self._reset_runtime()
+            gen = self._begin_runtime(proc)
             threading.Thread(target=self._reader, args=(proc, gen), daemon=True, name=f"hub-upstream-{gen}").start()
             params = DEFAULT_INIT
             r = self.ask_up("initialize", params, timeout=60, force=True)
@@ -1724,9 +1737,24 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             self.ready = True
             self.up_since = time.time()
             self.note(f"connected (generation {gen})")
+            self.flush_withheld_notes()              # (answers withheld meanwhile: the relay is ready now)
             self.replay_connected()                  # action-log records that waited for a connection go now
         self.refresh_cache(params)
         return None
+
+    def _begin_runtime(self, proc):
+        """A new driver connection becomes the current one: the next generation, and an empty driver runtime for the
+        hub to keep state of. Under settle_lock, which on_upstream holds from its look at a message's connection
+        through every change it makes: a message looked at before this is judged and done with the old runtime, and one
+        after it, read from the replaced connection, is stale (from_replaced). Let go before the handshake: its answer
+        comes through on_upstream. Returns the generation."""
+        with self.settle_lock:
+            self.up_gen += 1
+            gen = self.up_gen
+            self.gen_procs[gen] = proc               # until its reader is done (_upstream_closed)
+            self.up, self.ready = proc, False
+            self._reset_runtime()
+        return gen
 
     def schedule_refresh(self):
         """The driver said its tools changed: refresh on one worker. Notices that arrive while a refresh runs are
@@ -1865,7 +1893,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     continue
                 if isinstance(msg, dict):
                     try:
-                        usable = self.on_upstream(msg, len(line)) is not False
+                        usable = self.on_upstream(msg, len(line), gen) is not False
                         bad = None if usable else "the wrong shape"
                     except Exception as e:
                         bad = f"an error handling it: {type(e).__name__}"
@@ -1975,8 +2003,9 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                         slot[2](None)
                     except Exception:
                         pass
-        if gen == self.up_gen:
-            self._reset_runtime()
+        with self.settle_lock:                       # (as _begin_runtime: against a message being looked at)
+            if gen == self.up_gen:
+                self._reset_runtime()
         self.last_activity = time.time()
         self.gen_procs.pop(gen, None)
         self._bad_upstream.pop(gen, None)
@@ -1999,14 +2028,36 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                       kind="answer too large for a client")
         return fitted
 
-    def on_upstream(self, msg, size=None):
-        """Handle one message from the driver (size: its length on the wire, when known). False when its shape is
-        wrong (counted by the reader)."""
+    def on_upstream(self, msg, size=None, gen=None):
+        """Handle one message from the driver (size: its length on the wire, when known; gen: the driver connection
+        it was read from, its reader's: None for the current one). False when its shape is wrong (counted by the
+        reader). From its look at the message's connection through every change it makes to what the hub keeps of the
+        driver runtime (the masks' state, the call's end, the RESULT steps), it holds settle_lock, which a reconnect
+        holds while it starts the next connection's generation and runtime (_begin_runtime): a message is judged and
+        done with the runtime it came from, never half with one and half with the next."""
         mid, method = msg.get("id"), msg.get("method")
         if method is not None and not isinstance(method, str):
             return False
         if "params" in msg and msg["params"] is not None and not isinstance(msg["params"], dict):
             return False
+        self.settle_lock.acquire()
+        try:
+            # A message read from a driver connection that's no longer the current one: never the current
+            # connection's, whatever id it carries (from_replaced).
+            if gen is not None and gen != self.up_gen:
+                return self.from_replaced(gen, msg, mid, method)
+            # An answer to a call that went out on a driver connection a reconnect has since replaced: withheld whole,
+            # before the masks, the guards or any step sees it (stale_reply).
+            if method is None and isinstance(mid, (str, int)) and not isinstance(mid, bool):
+                if self.stale_reply(mid if isinstance(mid, str) else json.dumps(mid), msg):
+                    return hubguards.answer_ok(msg)
+            return self._on_upstream_current(msg, mid, method, size)
+        finally:
+            self.settle_lock.release()
+
+    def _on_upstream_current(self, msg, mid, method, size):
+        """on_upstream for a message of the current driver connection (under settle_lock, which it lets go before an
+        answer goes to its client or a notification is passed on)."""
         # The masks (the MESSAGE point), before anything else sees the message: the hub's own reads, guards, traces,
         # notes, events and every client. A message a mask can't finish isn't passed on (an answer becomes an error
         # saying so; a notification is dropped).
@@ -2108,6 +2159,137 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return False                             # neither an answer nor a notification
         # other notifications (log messages, ...) aren't any one client's: dropped
         return True
+
+    def stale_reply(self, key, msg):
+        """An answer whose call (its pending entry, or the hub's own request) went out on a driver connection that a
+        reconnect has since replaced: True once it's handled here, whole; False for any other message. Under
+        settle_lock (on_upstream). Such an answer changes nothing of what the hub keeps of a driver runtime: no step
+        learns from it (apps, windows, pids, titles, element tokens), and it binds no handle, target or browser, sets
+        no site, records no list or desktop window and ends or drains no display. The new runtime's tables would read
+        its ids as the new runtime's (window ids and snapshot ids restart with each driver). It's scanned once with no
+        window, pid or site (stale_scan). Its call gets STALE, in the hub's words only (a tools/call as an error
+        result, any other method as a JSON-RPC error); the hub's own request (a capture's read) gets no answer, so it
+        fails closed; with the action log on, the relay records the call's answer as withheld (its id and tool, no
+        text: withheld_note)."""
+        gen = self.up_gen
+        slot = self.internal.get(key)
+        pend = self.pending.get(key) if slot is None else None
+        if not ((slot is not None and slot[3] != gen) or (pend is not None and pend.get("gen") != gen)):
+            return False
+        self.stale_scan(msg)
+        if slot is not None:
+            self.internal.pop(key, None)
+            if slot[0] is not None:
+                slot[0].set()                        # ask_up: no answer (None)
+            elif slot[2] is not None:
+                try:
+                    slot[2](None)
+                except Exception as e:
+                    self.note(f"internal callback failed: {type(e).__name__}", kind="internal callback failed")
+        else:
+            with self.lease_lock:
+                pend = self.pending.pop(key, None)
+            if pend is None:
+                return True
+            self.layout_pending.pop(key, None)
+            self.key_pending.pop(key, None)
+            self._pend_finished(key, pend)
+            self.replay_uncertain(pend, "withheld")  # it ran; its answer isn't passed on
+            if not pend.get("orphan"):
+                if pend.get("method") == "tools/call":
+                    pend["client"].send(hubguards.withheld_answer(pend["id"], hubguards.STALE))
+                else:
+                    pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {
+                        "code": -32603, "message": self.words(pend["client"], hubguards.STALE)}})
+            self.withheld_note(key, pend.get("tool"))
+        self.note("an answer from a replaced driver connection was withheld", kind="driver answer stale")
+        return True
+
+    def from_replaced(self, gen, msg, mid, method):
+        """A message read from a driver connection that's no longer the current one (its reader's gen; under
+        settle_lock): never the current connection's, whatever id it carries. True (handled). An answer to a call
+        that went out on that connection is withheld as stale_reply does. Any other answer (an id of the current
+        connection's, or one the hub doesn't know) is only scanned for keys and dropped: it touches no call, and the
+        current call's real answer may still come. A request or a notification is dropped, logged by its kind only
+        (its method is the driver's words)."""
+        if method is None and isinstance(mid, (str, int)) and not isinstance(mid, bool):
+            key = mid if isinstance(mid, str) else json.dumps(mid)
+            slot = self.internal.get(key)
+            pend = self.pending.get(key) if slot is None else None
+            if (slot is not None and slot[3] == gen) or (pend is not None and pend.get("gen") == gen):
+                self.stale_reply(key, msg)
+                return True
+            self.stale_scan(msg)
+            self.note("an answer from a replaced driver connection named no call of its own: dropped",
+                      kind="driver answer stale")
+            return True
+        self.note(f"a {'request' if mid is not None else 'notification'} from a replaced driver connection was "
+                  "dropped", kind="driver message stale")
+        return True
+
+    def stale_scan(self, msg):
+        """A message from a replaced driver connection, scanned once with no window, pid or site
+        (CaptureState.stale_reply): a key, or a value every window's shield saw, in it starts every window's shield as
+        for a browser the hub can't tell, its reads needed too (it can't say which window it came from), and stops the
+        driver's recording as any new key does. A scan that can't finish changes nothing; the message is withheld all
+        the same."""
+        try:
+            n, newly = self.capture.stale_reply(msg)
+        except Exception as e:      # (a scan that can't finish: withheld all the same, as any answer it can't check)
+            self.note(f"secret check failed on an answer from a replaced driver connection: {type(e).__name__}",
+                      kind="secrets")
+            n, newly = 0, False
+        if n:
+            self.note(f"an answer from a replaced driver connection showed {n} secret(s): every window is shielded",
+                      kind="secrets")
+            if newly:
+                self.stop_recordings_for_secret()
+
+    def withheld_note(self, key, tool):
+        """With the action log on: the relay is told that a call's answer was withheld because its connection was
+        replaced (its id and tool, never the answer), now or, while the new connection isn't ready yet (a reconnect's
+        handshake), once it is: at most WITHHELD_NOTES_MAX wait, the oldest dropped first (said in hub.log)."""
+        if not self.action_log:
+            return
+        note = {"jsonrpc": "2.0", "method": "notifications/metacomputer/withheld", "params": {
+            "id": key, "tool": tool if isinstance(tool, str) else "",
+            "reason": "its driver connection was replaced while the call ran"}}
+        with self.withheld_lock:                     # (only around the queue: never across a send)
+            dropped = len(self.withheld_notes) >= WITHHELD_NOTES_MAX
+            if dropped:
+                self.withheld_notes.popleft()
+            self.withheld_notes.append(note)
+        if dropped:
+            self.note("an action-log note of a withheld answer was dropped: too many waiting for a connection",
+                      kind="driver answer stale")
+        self.flush_withheld_notes()
+
+    def flush_withheld_notes(self):
+        """The waiting withheld notes to the relay, once the connection is ready (connect calls this then). An old
+        reader's thread and connect()'s may flush at once: each note is taken under withheld_lock, and sent outside
+        it; one that can't be sent goes back to the front, unless the queue filled meanwhile (then it's dropped). When
+        a send fails because its connection went and another is ready now (a reconnect that flushed meanwhile, while
+        this note was out of the queue), the flush goes on with that one, at most WITHHELD_FLUSH_TRIES times; otherwise
+        the note waits for the next connect()'s flush."""
+        tries = 0
+        while self.connected():
+            with self.withheld_lock:
+                if not self.withheld_notes:
+                    return
+                note = self.withheld_notes.popleft()
+            proc = self.up
+            if self.send_up(note):
+                continue
+            with self.withheld_lock:
+                kept = len(self.withheld_notes) < WITHHELD_NOTES_MAX
+                if kept:
+                    self.withheld_notes.appendleft(note)
+            if not kept:
+                self.note("an action-log note of a withheld answer was dropped: too many waiting for a "
+                          "connection", kind="driver answer stale")
+            tries += 1
+            if tries >= WITHHELD_FLUSH_TRIES or self.up is proc:
+                return                               # (the same connection failed: the next connect() flushes)
 
     # --- client requests ----------------------------------------------------------------
     def reply(self, client, msg, result):
@@ -2227,7 +2409,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def _forward(self, client, msg, pend_extra=None, pre=None):
         key = f"c{client.cid}.{next(self.ids)}"
-        pend = {"client": client, "id": msg["id"], "method": msg.get("method"), "gen": self.up_gen, "t0": time.time()}
+        pend = {"client": client, "id": msg["id"], "method": msg.get("method"), "gen": self.up_gen, "t0": time.time(),
+                "seq": self.capture.next_seq()}    # (its number: a reply ends a shield only when sent after it went on)
         pend.update(pend_extra or {})
         out = dict(msg)
         out["id"] = key

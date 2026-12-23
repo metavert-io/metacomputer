@@ -38,6 +38,7 @@ ssh-agent backed by hardware (ACTION_LOG_KEY=path/to/key.pub) to prevent that.
   actionlog.py event KIND < JSON   one record in a file of its own (metadata only; used by
                                    `metacomputer secrets` for fills and sealed sessions)
 """
+import collections
 import copy
 import hashlib
 import hmac
@@ -91,6 +92,108 @@ def _secret_strong():
         return secretmask.open_shields(os.environ.get("MCOMP_RUN_DIR") or "")
     except Exception:
         return True
+
+
+_RULE_SITES = {}            # vault folder -> a CaptureState that only reads its capture-sites.json (cached by mtime)
+_RULE_LOCK = threading.Lock()
+
+
+def _rules():
+    """The capture rules' sites (secretmask.EVERY_SITE when the file can't be read: every site counts)."""
+    vd = cardmask.vault_dir_for(os.environ)
+    with _RULE_LOCK:
+        st = _RULE_SITES.get(vd)
+        if st is None:
+            st = _RULE_SITES[vd] = secretmask.CaptureState("", None, vd)
+        return st.rule_sites()
+
+
+# The tools a read of one window answers (as the hub's lib/hubguards/site_secrets.py ONE_WINDOW_READS).
+ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "page", "zoom")
+MAX_WINDOW_SITES = 512      # windows whose site the relay remembers (oldest out first), as the hub does
+
+
+def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
+    """Whether a result is a read of a capture rule's site (the vault's capture-sites.json): masked as strongly as the
+    hub masks it, and its free text not kept, from the first read (the relay sees it before the hub does). sites: the
+    relay's own window id -> (its site, None when a whole read showed none; the number of the call that said so), from
+    the reads it saw: a filtered or diff read, a verify_state or a batch of a window last seen on a rule's site counts,
+    and so does one of a window whose site the relay never saw while any rule exists (fail-closed: until a read of it
+    shows its site, or a whole read shows none), any result whose call names no window, and any whose call aims at a
+    window it can't place (_unresolved_target), while any rule exists (or the rules file can't be read). The windows a
+    result concerns are every one its call names (its window_id, a nested target's) and every one the result says it
+    read (its window_id, its observation's): a read of one window is held when any of them is. Whether it's held is
+    judged on what the relay knew before this reply; then a well-formed reply to a call newer than the one that last
+    set a window's site updates it, when the call and its result name that one window alone. A result whose call the
+    relay has no record of (args None: pushed out, or a reply that came before its call was noted) is held and changes
+    nothing. A check that fails counts as one."""
+    try:
+        if not isinstance(args, dict):
+            return True
+        res = msg.get("result") if isinstance(msg, dict) else None
+        res = res if isinstance(res, dict) else None
+        site = secretmask.site_of(res, tool) if res is not None else None
+        one = tool in ONE_WINDOW_READS
+        wid, _pid = secretmask.window_of(args, res if one else None)
+        rules = _rules()
+        # (every tab a bind read lists counts, as the hub's strength does; a list longer than it reads fails closed)
+        held = (bool(site and site in rules) or any(s in rules for s in secretmask.tab_sites(res, tool))
+                or bool(rules and secretmask.tabs_unread(res, tool)))
+        from hubguards.site_secrets import FROM_NO_WINDOW, named_windows, tab_snapshot
+        wins = {w for w in named_windows(None, tool, args, res) | {wid} if w is not None}
+        # (a target the relay can't put a window to: an element token, a pid, an app or a name, or a browser tab's
+        # snapshot, which may be any tab's)
+        unres = _unresolved_target(args) or tab_snapshot(tool, args) or tool in FROM_NO_WINDOW
+        if not held and rules and sites is not None:
+            held = (not wins            # (a result its call names no window for: the clipboard, a script, any page's)
+                    or unres
+                    or any(w not in sites or (sites[w][0] and sites[w][0] in rules) for w in wins))
+        # Only a well-formed reply says what a window shows (no method, a result or an error, never both: as the hub's
+        # hubguards.answer_ok), and only one to a call newer than the one that last said it; any other leaves what the
+        # relay knows as it was.
+        reply = (isinstance(msg, dict) and msg.get("method") is None and ("result" in msg) != ("error" in msg)
+                 and ("result" not in msg or isinstance(msg["result"], dict)))
+        if (sites is not None and reply and one and wid is not None and wins == {wid} and res is not None
+                and not res.get("isError") and not unres):
+            old = sites.get(wid)
+            n = seq if isinstance(seq, int) else 0
+            if old is None or old[1] <= n:
+                if site:
+                    sites[wid] = (site, n)
+                elif tool == "get_window_state" and secretmask.read_problem(args, res) is None:
+                    sites[wid] = (None, n)
+            if wid in sites:
+                sites.move_to_end(wid)
+            while len(sites) > MAX_WINDOW_SITES:
+                sites.popitem(last=False)
+        return held
+    except Exception:
+        return True
+
+
+def _unresolved_target(args):
+    """Whether a call or any of its steps (their wait_for, expect, observe) aims at a window the relay can't place: by
+    an element token (wherever it stands: its read's window may be another than a window_id beside it), or by a pid,
+    an app or a window's name with no window_id beside it. The hub can place them (its snapshots and window list)."""
+    from hubguards.targets import steps_of, window_keys
+    objs = [args]
+    objs += [a for _t, a in steps_of(args) if isinstance(a, dict)]
+    for st in args.get("steps") or [] if isinstance(args.get("steps"), list) else []:
+        for k in ("wait_for", "expect"):
+            v = st.get(k) if isinstance(st, dict) else None
+            objs += [c for c in (v if isinstance(v, list) else [v]) if isinstance(c, dict)]
+    if isinstance(args.get("observe"), dict):
+        objs.append(args["observe"])
+    for o in objs:
+        o = window_keys(o)
+        if o.get("element_token") not in (None, ""):
+            return True
+        wid = o.get("window_id")
+        if isinstance(wid, int) and not isinstance(wid, bool):
+            continue
+        if any(o.get(k) not in (None, "") for k in ("pid", "app", "window")):
+            return True
+    return False
 
 
 def mask_record(rec):
@@ -219,6 +322,10 @@ class ActionLog:
         self.closed = False
         self.sign_error = None
         self.started = {}
+        self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
+        self.call_args = collections.OrderedDict()     # call id -> (its arguments, its number), until its result
+        self._call_seq = 0
+        self.window_sites = collections.OrderedDict()  # window id -> (its site or None, the call that said so)
         self._append({"type": "start", "format": FORMAT, "file": self.name, "session": session,
                       "signing_key": fingerprint(pub_path(self.key)),
                       "text": "kept" if self.keep_text else "redacted"})
@@ -279,7 +386,12 @@ class ActionLog:
 
     def call(self, call_id, tool, args, client=None):
         """client: the hub's note on whose call it is (kind, pid, agent pid, project, driver session)."""
-        self.started[call_id] = time.time()
+        with self.state_lock:
+            self.started[call_id] = time.time()
+            self._call_seq += 1
+            self.call_args[call_id] = (args, self._call_seq)   # (its window and order, for the result: _rule_site_read)
+            while len(self.call_args) > 4096:
+                self.call_args.popitem(last=False)
         rec = {"type": "call", "id": call_id, "tool": tool, "args": args if self.keep_text else redact(args)}
         if client:
             rec["client"] = client
@@ -288,7 +400,9 @@ class ActionLog:
     def result(self, call_id, tool, msg, own=False):
         """own: the message is the relay's own words (a connection that closed, an answer too complex), never the
         VM's."""
-        t0 = self.started.pop(call_id, None)
+        with self.state_lock:
+            t0 = self.started.pop(call_id, None)
+            args, seq = self.call_args.pop(call_id, None) or (None, None)
         rec = {"type": "result", "id": call_id, "tool": tool,
                "ms": int((time.time() - t0) * 1000) if t0 else None}
         # Masked first: what's cut short, fingerprinted or kept is the masked result, never the raw one.
@@ -296,6 +410,8 @@ class ActionLog:
             if cardmask is None or secretmask is None:
                 raise RuntimeError("no masker")
             held = _secret_strong()
+            with self.state_lock:               # (the window's site remembered whatever else holds it)
+                held = _rule_site_read(msg, tool, args, self.window_sites, seq) or held
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
             secretmask.mask_value(msg, strong=held)

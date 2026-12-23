@@ -1582,7 +1582,7 @@ def host_checks():
     check(f"lib/mcp_hub.py and lib/hubguards/: the hub's words for a host are used only where it replies "
           f"({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "gate", "mark_bot_check", "mark_failed", "step_approvals"},
+                                  "gate", "mark_bot_check", "mark_failed", "step_approvals", "stale_reply"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()

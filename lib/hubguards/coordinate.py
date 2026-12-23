@@ -420,6 +420,7 @@ class Coordinate:
         self.layout_pending[key] = rec
 
         def got(m):
+            self.saw_windows(m)                 # (the windows it lists count as listed: secretmask windows_seen)
             rec["windows"] = compact_windows((((m or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
             rec["ready"].set()
             self._trim_layouts()
@@ -428,6 +429,7 @@ class Coordinate:
     def capture_after(self, rec):
         """A screenshot that came back inside a batch: its layout, asked for right away."""
         def got(m):
+            self.saw_windows(m)
             rec["windows"] = compact_windows((((m or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
             rec["ready"].set()
             self._trim_layouts()
@@ -453,6 +455,7 @@ class Coordinate:
             return ws
         t, seq = time.time(), self.act_seq        # as of the request: the answer may show the windows as they were then
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10)
+        self.saw_windows(r)
         ws = compact_windows((((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
         if ws is None:
             return None

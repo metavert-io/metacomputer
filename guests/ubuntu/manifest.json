@@ -61,6 +61,10 @@
                 "about": "the desktop picture says VIRTUAL COMPUTER, so a screenshot is never taken for a real one"}
   },
   "quirks": ["focus-not-in-tree"],
+  "desktop_apps": [
+    {"app": "Xfdesktop", "titles": ["Desktop"], "kind": "desktop"},
+    {"app": "Xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}
+  ],
   "words": ["noble", "xfce4", "xfwm4", "xfconf", "xfdesktop", "at-spi2", "atspi", "LightDM", "Xvfb", "apt-get", "dpkg",
             "dconf"],
   "owners": ["@jonradoff"]
