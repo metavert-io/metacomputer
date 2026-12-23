@@ -2157,7 +2157,9 @@ Common to every kind:
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
   other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
-  VMs, the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
+  VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
+  too: at one, inside one or holding one; when the runner's list can't be read, or a
+  location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
 - **Mount points** in the VM are limited to `/volume`, `/mnt`, `/data`, `/srv`,
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
@@ -2287,10 +2289,28 @@ another VM:
   if the rule fails, and so is every `config/vms/` VM while the main VM's settings break it.
   Every command that deletes, replaces or rotates a VM, its baseline or a checkpoint checks
   it after taking the VM's lock and before anything is deleted, for whichever VM it is,
-  the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `reset`, `restore`,
-  `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
+  the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `vm move`, `reset`,
+  `restore`, `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
   and the folder at fault. The one sharing allowed is the old one: the main VM and
   `MCOMP_CONFIG` VMs may share the account's own vault folder and spool.
+- **A VM's copy and its original are never one folder.** `vm move` deletes an original only
+  after its copy is checked and the VM's settings name the copy's location, and only when the
+  original's folder and the copy's are apart, compared the same way (links followed, device
+  and inode): never one folder under two names, nor one inside the other. Every delete the
+  move makes (an original, a copy it made, an earlier move's copy) goes through one check,
+  which finds both folders again from the runner's own settings just before the delete,
+  never from a path kept from earlier, and deletes only when both are the very folders meant:
+  each delete names the device and inode it expects for the folder it removes and for the one
+  that must stay, as recorded when the move made the copy, or when its plan saw the earlier copy
+  or the original, never looked up at the delete. Before each copy, and before the setting is
+  written, the destination's folder must still be the one the move began with. Everything the
+  move writes, sets or deletes (a copy, its pin, the runner's `set`, the setting, every delete)
+  goes through that one guard (a copy's source too: one replaced in place is never copied); a
+  copy is pinned only after it succeeded, and what isn't pinned is never deleted. A storage location
+  that is, is inside or holds another of the runner's locations is refused for a VM's copies
+  (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
+  refused while any copy of the VM runs, wherever the runner has it, or its state can't be
+  told, and for a VM this Mac keeps for a controlling Mac.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders
   you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by
   `start`, `stop`, `status` and the other commands that delete nothing, as before there was

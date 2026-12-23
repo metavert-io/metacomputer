@@ -6,6 +6,41 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A VM's own storage location: `VM_STORAGE`, `vm move NAME --storage LOC`, `vm create NAME --storage LOC`**
+  (docs/storage.md "Where VMs live", docs/commands.md). A VM, its baseline (and `-prev`) and its checkpoints can be kept
+  in one of the runner's storage locations other than its default (an external drive, say), named in its settings
+  file; empty, the default, changes nothing. With it set, every runner call about that VM's own names (create, clone,
+  run, stop, delete, get, set, ls) names the location, since the runner takes a bare name to the first location in its
+  settings that has it; reset, restore, checkpoints and the baseline stay in it. The location is checked where it's
+  used: in the runner's list, its folder there now (a drive that isn't connected refuses, saying so, before anything
+  is built, copied, started, deleted or its checkpoints listed), not a VM's folder or the checkout, in one or around
+  one, not another of the runner's locations under a second name (a link, one inside the other: refused, naming it),
+  and none of the VM's copies kept in another location; a path in its place is refused when the settings are read.
+  `vm move` copies each into the location under its own name, checks each copy (listed there, the original's disk
+  size, the original's MAC address set back on it, and a macOS VM's machine identifier), writes `VM_STORAGE` and reads
+  it back, and only then deletes the originals through the checked delete, each only when its folder and its copy's
+  are physically apart (device and inode, links followed); a failure, Ctrl-C, TERM or HUP before that deletes its
+  copies (only those it made and pinned; naming, with its path, any it couldn't delete or can't tell is gone, and what
+  a copy that failed left) and leaves the originals and the settings as they were. A move whose process was killed is found by the next one, its copies checked against their
+  originals (MAC address, machine identifier, disk size), and finished (`--finish`) or undone (`--undo`) only when
+  asked. It's refused while any copy of the VM runs (asked where the runner has each, and in the destination) or its
+  state can't be told, a session holds it or a handoff is open, for a VM kept for a controlling Mac, and while the
+  location it's kept in now (the runner's default too) isn't there; it wants the name typed (`--confirm NAME`), and
+  `--dry-run` shows the copies, sizes and free space, refusing without room for everything and a margin. `list` and
+  `vm list` show the location (a STORAGE column, `storage` fields in `--json`) and "drive not connected" for a VM
+  whose location's folder isn't there, and the event stream has `lifecycle.vm_moved`. A macOS VM made `--from` an
+  approved source clones it from the source's own location. `install.sh` measures the space and finds the VM in
+  `VM_STORAGE`'s location when it's set. Folder volumes and reference disks are refused at, inside or around every
+  storage location the runner lists (failing closed when the list can't be read, or a location in it isn't absolute,
+  has `..` or can't be read). Every delete a move makes goes through one check that finds both folders again from
+  the runner's settings just before it. A settings file in a folder under `config/vms/` is refused (it's neither a
+  VM's own nor a file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no
+  `config/local.env`; with `config/vms/` there but impossible to enter, the settings are refused, saying so, whichever
+  file would be chosen. The parsing of the runner's `config get` is one function now (`mc_lume_locations`), used by
+  the identity rule, `vm_dir` and the new check. Tests: `tests/test_vm_storage.py`.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added

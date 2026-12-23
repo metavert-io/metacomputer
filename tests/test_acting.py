@@ -492,8 +492,8 @@ def run_bin(td, items, tag):
     try:
         for vm, cmd, a, label in items:
             run_dir = bin_run_dir(lab, vm)
-            if cmd == "vm" and a[:1] == ("delete",) and len(a) > 1:
-                run_dir = bin_run_dir(lab, ("--vm", a[1]))     # vm delete NAME: that computer's handoff
+            if cmd == "vm" and a[:1] in (("delete",), ("move",)) and len(a) > 1:
+                run_dir = bin_run_dir(lab, ("--vm", a[1]))     # vm delete|move NAME: that computer's handoff
             handoff_on(run_dir)
             argv = [lab.box.mc, *vm, cmd, *a]
             plain = run_line(lab, argv, {}, "plain", run_dir)

@@ -286,6 +286,121 @@ runner's does.
   and name, what it starts as `$MCOMP_SELF` (the keeper's probes, its `secrets` calls) acts on demo too,
   and an acting subcommand prints the VM and vault first (`status` doesn't).
 
+## Where VMs live: `tests/test_vm_storage.py`
+
+`python3 tests/test_vm_storage.py` (231 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
+two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
+to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
+call with its arguments, and fails where a check asks it to.
+- With `VM_STORAGE=ext` and without, for a VM of `config/vms/` and the main VM: `checkpoint`, `checkpoints`,
+  `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
+  ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
+  before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
+  stood in for); the build's create (its tools and downloads stood in for), and its baseline's clone line.
+- Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
+  drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
+  features, a build marker), `start` saying so rather than "no VM", `status` saying why),
+  the runner's list that can't be had, one of the VM's copies kept in another location (with the `vm move` that fixes
+  it), a location in the checkout, holding a VM's folder or being the checkout (`vm create --storage` before it writes
+  anything, and a command that uses it); a path, `ephemeral`, `-x` or a space as `VM_STORAGE`, and `VM_STORAGE` for a
+  computer elsewhere, refused when the settings are read (`where`, which reads nothing else, refuses them).
+- `vm move`, for a VM of `config/vms/` and the main VM: each of the VM, its baseline, `-prev` and a checkpoint copied
+  under its own name from its location to `ext`, each copy's MAC address set back to the original's (none to set when
+  the copy kept it), a macOS VM's machine identifier too, `VM_STORAGE=ext` written with every other line kept, the
+  originals deleted only after every copy was checked, each named by its location; again: nothing to do; back to
+  `home`; a VM not built yet (only the setting).
+- `--dry-run`: every copy with where it's from, its sizes, what it writes and the free space; nothing copied, written
+  or deleted; without room for everything and its margin, exit 1, and the move refuses before copying.
+- Each failure before the setting (the second copy failing, half-made, the last one, the MAC address not set or not
+  taking, a copy whose size differs, the settings file that can't be written): refused, the originals and the
+  settings file as they were, the copies deleted (a half-made folder, from a copy that failed and so was never
+  pinned, kept and named with its path). The setting written but not read back as
+  it should be: the file put back byte for byte, its mode too, no copy left beside it. An original whose delete fails after the
+  setting: exit 1 naming it; run again, it's deleted.
+- Refused, nothing copied: the VM running (also when it runs in the location already and only its baseline would be
+  copied), an original an earlier move left behind running, where it's kept now not connected (nothing written), a
+  session holding its owners lock, its lock held (a build), an open handoff (exit 4), no terminal without `--confirm` (and `--yes` not counting), `--confirm` naming another VM, a
+  location the runner doesn't have, a path, its drive unplugged (and the dry run too), a name already in two
+  locations, a folder of that name in the location, an original whose folder is a link (its delete would refuse
+  afterwards), a computer elsewhere, a VM with no settings here.
+- `vm create --storage ext --no-build` writes `VM_STORAGE=ext`; an unknown location or one with `--on` elsewhere is
+  refused with nothing written; without it, no line. `list` shows a STORAGE column (`-` for the default location, a VM
+  the runner keeps there without settings too), `vm list --json` gives `storage`, `storage_setting` and
+  `storage_default`, a VM whose settings name another location than the runner's is a problem with the move that
+  fixes it, and with every VM in the default location there's no column (as before).
+- Anything of the VM running, in either location: `VM_STORAGE` naming the destination already while the VM runs in
+  the old location; the runner saying stopped while its run process is still there; an original left behind whose
+  copy in the destination runs; a copy with another machine identifier (they differ). Each refused, nothing copied.
+- Aliased locations (another of the runner's locations that is a link to the destination, the same folder spelled the
+  same, a folder inside it, a folder holding it): `vm move`, `vm create --storage` and a command using
+  `VM_STORAGE` refuse, naming the other location; one copy the runner lists under two names is never deleted as an
+  original left behind, nor by `--undo` as an earlier move's copy; a VM kept under the second name of the
+  destination's folder is refused and never deleted; `vms.py apart` on a link, a folder inside one and two folders
+  apart.
+- Folder volumes: a storage location's own folder, a folder inside one and a folder holding one refused, naming it; a
+  folder elsewhere made; and every folder refused when the runner's `config get` fails.
+- Interrupts, from the stand-in runner to the command's own process group: TERM during the first copy, INT during a
+  later one, HUP while a MAC address is set back (exit 143, 130, 129; the copies deleted, the originals and settings
+  as they were); TERM while the originals are deleted (the setting and copies kept, saying how to finish; run again,
+  finished). A move killed outright (copies in `ext` that check out, the setting not written): refused with both
+  offers, `--finish` (the copies checked again, the rest copied, the originals deleted) and `--undo` (the copies
+  deleted); a copy with another MAC address refused; a copy whose folder lost its disk refused by `--finish`'s second
+  check; `--finish` with an original whose folder can't be told once the setting is written: kept, with its own
+  reason; `--undo` with the destination repointed, just before its delete, to a third folder holding another VM of
+  that name (that VM is never deleted); the destination repointed (to an empty folder) while a move is confirmed
+  (refused: it changed); an earlier copy replaced in place before `--undo`'s delete (the folder now there is never
+  deleted: only the identity the plan pinned is); the destination's folder, or an earlier copy, replaced in place
+  while a move is confirmed (refused: it changed); `--undo` with nothing to undo refused.
+- Undo's real answers and the rest: a VM kept for a controlling Mac refused; a partial copy that can't be deleted, a
+  copy whose delete fails and one whose delete says done but leaves it listed, each named with its path and never
+  reported deleted; the destination drive gone mid-move, and the runner's list gone mid-move, every copy made named as
+  maybe left there; the destination location repointed to the original's folder between a copy and the undo (the
+  folder the delete would take is resolved again: the original is never deleted), and half a copy after which the
+  location names another folder (kept and named); a copy replaced in place before the undo (only the identity pinned
+  right after its clone is deleted, so the folder now there stays); the destination's folder replaced in place
+  (another drive at that path) as a copy begins, between two copies and after the last one (the move stops before
+  the next copy or the setting, nothing written, no original deleted, the copy on the drive that went away named);
+  a copy replaced in place before step 3 (its original kept, the others deleted); the destination repointed mid-move to a third folder holding
+  another VM of that name, and the originals' location so repointed once the setting is written (nothing deleted
+  there: each delete takes only the very folder meant); no `VM_STORAGE` with the runner's default location on a drive that isn't connected refused (not
+  "nothing to move"); `checkpoints` with the drive not connected, or the runner's list not to be had, refused (not "no
+  checkpoints"); `list` and `vm list --json` saying "drive not connected" (its `state` and `storage_problem`).
+- A macOS copy made `--from` an approved source (`gs_macos_clone_from`, in a harness): cloned from the source's
+  `VM_STORAGE`; refused when that location's drive isn't there, and when the baseline is only elsewhere under the same
+  name; as before with neither location; only the copy's: from where the runner has it, to the copy's.
+- `install.sh` (its `vm_storage_dir` and `vm_lookup`): with `VM_STORAGE=ext`, the disk-space check measures ext's
+  folder and the VM is looked up there; without it, the default location and every location, as before; with ext's
+  drive not connected, where can't be told and the VM's state is unknown (never "none", which would build it again);
+  with no runner yet, Lume's config.yaml without `defaultLocationName` still gives `VM_STORAGE`'s folder.
+- `vm move`'s one guard (`vm_move_guard`), one case for each thing it writes, sets or deletes, each with the
+  stand-in runner changing what it's about to act on just before (another drive put in place at the destination's
+  path, or a copy replaced in place by an unrelated VM's folder): the clone (not made), the pin (a copy made on the
+  new drive isn't pinned, so it's named, never deleted), a clone that fails on an unrelated folder (nothing pinned,
+  that folder kept), the runner's `set` of a MAC address (nothing set on the replacement), the setting (not
+  written), step 3's delete of an original (kept while its copy isn't the one pinned) and the undo's delete of a
+  folder the runner doesn't list (an unrelated one where the copy was made, kept); also the clone's source replaced in
+  place just before it's copied (not copied), and a copy made while the location was repointed (not pinned, and named
+  where the runner keeps it as well, and so with the drive it was meant for gone too). Each guard was undone in turn
+  on a copy of the checkout, and its case failed. The cases that interrupt a move start it with INT, TERM and HUP at
+  their defaults, so they hold when the suite runs as a background job (INT ignored).
+- The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
+  it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
+  bash in the same temporary checkout) over a matrix of 659 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  (there or not), `/nonexistent/none`, a link to `config/vms/work.env`, in it (`work.env`, `metacomputer.env`,
+  `-bad.env`, `.env`, a missing one), in a folder under it (`archive/work.env`), with a `..` after a missing folder
+  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`;
+  `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
+  `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
+  `config/default-vm` there or not; and every choice again with `config/vms/` there but impossible to enter (every
+  one of those 84 refused on both sides, in the same words, whichever file would have been chosen: never the
+  defaults, nor every file taken for one in a folder under it). Both give the same file, the defaults,
+  or a refusal in every case (an
+  `MCOMP_CONFIG` that isn't there counts as a refusal: scripts/lib.sh then loads the defaults but acts on no VM).
+  Also: scripts/lib.sh's `mc_realpath` and lib/labconfig.py's mirror of it give the same answer for links, `..`
+  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; and `computers()` (what the handoff gates read) refuses a file in a folder
+  under `config/vms/`, and a link to a `config/vms/` file as `MCOMP_CONFIG` beside `MCOMP_VM`, as scripts/lib.sh does.
+
 ## Vercel Sandbox: `tests/test_vercel.py`
 
 `python3 tests/test_vercel.py` needs no VM, no network and no Vercel account: a stand-in answers for Vercel's REST API in
@@ -832,7 +947,7 @@ copy's VMs (off) and are stopped at the end.
 
 ## `--help` and `-h` everywhere: `tests/test_help.py`
 
-`python3 tests/test_help.py` (about 12,000 checks, a few minutes) needs no VM. Each worker has its own copy of the checkout
+`python3 tests/test_help.py` (about 17,000 checks, a few minutes) needs no VM. Each worker has its own copy of the checkout
 (tests/test_multi_vm.py's Box) with a throwaway HOME and four computers' settings: the main VM, another VM on this
 Mac, your own server and a Fly Sprite. Stand-ins on PATH record every call of the programs that reach a VM, the VM
 runner, SSH, a provider, the vault, the network or this Mac's settings (ssh, the runner, sprite, oci, curl, git,
@@ -2349,7 +2464,17 @@ registry and data folder and checks: `VOLUMES` / `REFDISKS` parsing (default and
 mount points; system folders, dot-folders and the home folder refused) and that the VM's
 helper agrees on every mount point; the folders that may never go into the VM (personal
 folders and their parents, Library and iCloud Drive, dot-folders, `SSH_DIR`, the checkout,
-system folders, the gateway's socket folders), with links resolved; locks (a live holder
+system folders, the gateway's socket folders, the runner's storage locations: a stand-in runner
+lists one), with links resolved; the runner's storage folders read strictly (one that is relative, has `..` or
+can't be read refuses every folder, as does the runner listing a relative one; one not made yet, under a linked
+parent, refuses its real parent) and, run on its own, the settings' `LUME`, read strictly (each form bash expands:
+an absolute path, `~/`, `$HOME`, `${HOME}`, `$LAB_ROOT`, `${LAB_ROOT}`; `${VAR:-x}`, `$(...)`, a backquote, `$1`,
+another variable, a quoted `~` or `$HOME` and a `..` step refused, and an `MCOMP_LUME` that isn't a plain absolute
+path; a `LUME` in the environment never used for an empty one in the settings; the settings file chosen as
+scripts/lib.sh chooses it, in a checkout of its own: `MCOMP_CONFIG` naming a file that isn't there, `MCOMP_VM`
+naming a computer with no settings here, or the two disagreeing, refused; `MCOMP_CONFIG` alone with
+`config/local.env` unreadable, its own `LUME` (config/local.env not read); `config/local.env` and `config/vms/NAME.env`
+both claiming the VM, by its name, by the default name, or through `MCOMP_CONFIG`, refused); locks (a live holder
 refuses and is named, a dead or reused pid doesn't count, the same VM may take its own
 again, a lock file from another computer refuses, release); holder records read strictly (a
 running VM's record unreadable, not JSON, not a record or with a `vm` that isn't text: a

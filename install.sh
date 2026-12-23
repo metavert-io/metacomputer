@@ -659,32 +659,40 @@ account_home() { # Lume's ~: the account's home folder, whatever $HOME says; sta
 }
 # Where Lume will create the VM: the default storage location of the runner that's installed (`config get`),
 # or, before one is, the default location in Lume's settings file (~/.config/lume/config.yaml) if there is
-# one, else Lume's own default, ~/.lume. Status 1 when any of that can't be told for certain: no guessing.
+# one, else Lume's own default, ~/.lume. With VM_STORAGE set (docs/storage.md, "Where VMs live"), that location
+# instead, by its name, and its folder must be there now (a drive that isn't connected is never a guess at another
+# disk). Status 1 when any of that can't be told for certain: no guessing.
 vm_storage_dir() {
-  local lb out path="" h n
+  local lb out path="" h n want="${VM_STORAGE:-}"
   h="$(account_home)" || return 1
   for lb in "$LUME_BIN" "$HOME/.local/bin/mcomp-vm" "$HOME/.local/bin/lume-secure" "$HOME/.local/bin/lume"; do
     [ -x "$lb" ] || continue
     out="$("$lb" config get 2>/dev/null)" || return 1
-    path="$(printf '%s\n' "$out" | awk '/^Configured VM storage locations:/ { f = 1; next } f && NF == 0 { f = 0 }
-      f && /\(default\)$/ { l = $0; sub(/^[[:space:]]*- [^:]*: /, "", l); sub(/ \(default\)$/, "", l); print l }')"
+    path="$(printf '%s\n' "$out" | MCOMP_WANT="$want" awk '/^Configured VM storage locations:/ { f = 1; next } f && NF == 0 { f = 0 }
+      f && /^[[:space:]]*- / { l = $0; sub(/^[[:space:]]*- /, "", l); i = index(l, ": "); if (i == 0) next
+        name = substr(l, 1, i - 1); p = substr(l, i + 2); d = sub(/ \(default\)$/, "", p)
+        if ((ENVIRON["MCOMP_WANT"] == "" && d) || (ENVIRON["MCOMP_WANT"] != "" && name == ENVIRON["MCOMP_WANT"])) print p }')"
     n="$(printf '%s' "$path" | grep -c '')"; [ "$n" = 1 ] || return 1
     break
   done
   if [ -z "$path" ]; then
     if [ -e "$h/.config/lume/config.yaml" ]; then
-      path="$(awk '
-        /^defaultLocationName:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); def = v }
+      path="$(MCOMP_WANT="$want" awk '
+        BEGIN { def = ENVIRON["MCOMP_WANT"] }
+        /^defaultLocationName:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); def = (ENVIRON["MCOMP_WANT"] != "") ? ENVIRON["MCOMP_WANT"] : v }
         /^[[:space:]]*-[[:space:]]*name:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); cur = v }
         /^[[:space:]]+path:/ { v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/"/, "", v); p[cur] = (cur in p) ? "\001" : v }
         END { if (def != "" && (def in p) && p[def] != "\001") print p[def] }' "$h/.config/lume/config.yaml")"
       [ -n "$path" ] || return 1
     else
+      [ -z "$want" ] || return 1     # a location of its own, and no runner or settings file to say where it is
       path="~/.lume"
     fi
   fi
   case "$path" in "~") path="$h" ;; "~/"*) path="$h/${path#\~/}" ;; esac
-  case "$path" in /*) printf '%s' "$path" ;; *) return 1 ;; esac
+  case "$path" in /*) ;; *) return 1 ;; esac
+  [ -z "$want" ] || [ -d "$path" ] || return 1
+  printf '%s' "$path"
 }
 # Free space on every disk this run writes to: each "PATH GB WHAT" in SPACE_NEED, summed per disk (one disk
 # holding several needs them all). Refuses, naming the disk's folders, when one falls short.
@@ -782,10 +790,12 @@ lume_have=0; lume_ready && lume_have=1
 # end); otherwise it may hold work. Neither is ever replaced without --replace-vm (--yes doesn't imply it).
 # States: none | built | interrupted | nobaseline | snapshotonly (the baseline, no VM) | unknown
 VM_MARKER="${RUN_DIR:-$ROOT/.run}/build-unfinished-$VM_NAME"
-vm_lookup() { # RUNNER -> the state of VM_NAME and BASELINE_NAME
+vm_lookup() { # RUNNER -> the state of VM_NAME and BASELINE_NAME (in its storage location, VM_STORAGE, when it has one:
+  # one that can't be told, or whose drive isn't connected, is unknown, never "none")
   local out
   tool_ok python3 || { echo unknown; return 0; }
-  out="$("$1" ls --format json 2>/dev/null)" || { echo unknown; return 0; }
+  if [ -n "${VM_STORAGE:-}" ]; then vm_storage_dir >/dev/null || { echo unknown; return 0; }; fi
+  out="$("$1" ls --format json ${VM_STORAGE:+--storage "$VM_STORAGE"} 2>/dev/null)" || { echo unknown; return 0; }
   printf '%s' "$out" | python3 -c 'import json, sys
 try:
     names = {v.get("name") for v in json.load(sys.stdin)}
