@@ -1,12 +1,11 @@
-#!/usr/bin/env python3
 """A release's rules against a plain model (tests/test_secret_capture.py runs 300 sequences of it).
 
 secretmask.CaptureState keeps what each display saw in tables it changes as reads come in. This model keeps only each
 display's log of what was shown on it, and works out from that log, after every step, which windows are on display, which
 values are held and what every window's display still waits for. Random reads, batches, tab calls, lists, releases and
-captures go to both; a difference is given with the steps that led to it. No VM, no hub. More of them:
+captures go to both; a difference is given with the steps that led to it. No VM, no hub. More of them, in tests/:
 
-    python3 tests/release_model.py [FIRST_SEED] [SEQUENCES] [STEPS]"""
+    python3 -c 'import release_model as m; print(m.differences(first=300, many=20000))'"""
 import json
 import os
 import random
@@ -266,11 +265,3 @@ def differences(first=0, many=300, steps=40):
     finally:
         secretmask.MAX_HANDLES = most
     return out
-
-
-if __name__ == "__main__":
-    asked = [int(x) for x in sys.argv[1:4]]
-    bad = differences(*asked)
-    print("\n".join(bad[:3]))
-    print(f"{len(bad)} differ")
-    sys.exit(bool(bad))

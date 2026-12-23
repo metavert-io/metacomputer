@@ -3825,8 +3825,8 @@ in the test, so no file holds one whole.
   one of two browsers gone before; a batch's windows, not one its own read put on; the value's other forms and their
   handles; more values than a display keeps; a handle live in another window; full strength over; a later shield or a
   capture anywhere takes the value again), and 300 random sequences of reads, batches, tab calls, lists, releases and
-  captures against a plain model of it, each display's log of what was shown (`tests/release_model.py`; run alone, it
-  takes a first seed, how many sequences and their length); one release and `--all` (`get` goes ahead after; the released
+  captures against a plain model of it, each display's log of what was shown (`tests/release_model.py`, which says
+  how to run more of them); one release and `--all` (`get` goes ahead after; the released
   values read again in their window hold nothing; in another window, or a new hub, they hold; past 256 a release is
   refused); `hub.log` and the signed action log record a release, the windows it took off display and a refusal outside
   the hub (not the task watcher's repeated check);
