@@ -108,8 +108,10 @@ LEASE_MAX_S = float(os.environ.get("MCOMP_ACTIVE_S") or 600)   # then the hub en
 # while one is open, such a session gets a read of the hub's own this often (list_windows in it: never input).
 BROWSER_KEEP_S = 60.0
 BROWSER_KEEP_TICK_S = 5.0
-TRANSPORT_GRACE_S = 3.0             # ending a driver connection: SIGTERM to its process group (the relay signs its log),
-                                    # this long to exit, then SIGKILL to whatever of the group is left
+TRANSPORT_GRACE_S = 3.0             # ending a driver connection: this long for its process group to exit (its input closed,
+                                    # or after SIGTERM), then SIGKILL to whatever of it is left. The action log's end is
+                                    # signed whichever it is (actionlog.py follow)
+CLOSE_WAIT_S = 1.0                  # ...its input closes once no write to it is under way, waited for this long
 # What the driver can make the hub keep or do, whatever its messages' size (the VM is untrusted):
 MAX_TOOL_PAGES = 50                 # a tools/list refresh: pages, tools, bytes and time (the driver sends one page)
 MAX_TOOLS = 2000
@@ -1484,7 +1486,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def _end_transport(self, proc, term):
         """End a driver connection's process tree, bounded, once: with term, SIGTERM to its process group first (the
-        action log's relay fails its pending records and signs its log; SSH ends), then TRANSPORT_GRACE_S to exit;
+        action log's relay and SSH end), then TRANSPORT_GRACE_S to exit;
         then SIGKILL to whatever of the group is left (a child that ignored SIGTERM, an SSH the relay didn't end);
         only then is the group's leader reaped. The group is the connection's own (start_new_session in
         _spawn_bridge), and its id is the leader's pid, which can't be reused while the leader is unreaped, so every
@@ -1538,6 +1540,20 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             pass
         finally:
             lock.release()
+
+    def _close_input(self, proc):
+        """Close a connection's input: its relay and SSH end by themselves then. Never during a write to it, which goes by
+        the descriptor's number: by then that could be another file's. A write still under way after CLOSE_WAIT_S has a
+        driver that isn't reading: the connection's process is ended instead, which fails that write."""
+        if not self.w_lock.acquire(timeout=CLOSE_WAIT_S):
+            self._kill_leader(proc)
+            return
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.w_lock.release()
 
     def _refresh_leases(self):
         with self.lease_lock:
@@ -1717,10 +1733,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             params = DEFAULT_INIT
             r = self.ask_up("initialize", params, timeout=60, force=True)
             if not r or "result" not in r:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+                self._close_input(proc)
                 self._end_transport(proc, False)     # (its reader may be doing the same: it's done once)
                 if self.up is proc:
                     self.up = None
@@ -1978,8 +1991,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         if self.up is proc:
             self.up, self.ready = None, False
         # The connection's whole process tree ends before its calls fail and their leases let go, so nothing it ran
-        # can still act once the computer is free. After a hostile message: SIGTERM first (the relay signs its log);
-        # after an ordinary end the relay is finishing anyway and gets TRANSPORT_GRACE_S to exit. Then SIGKILL.
+        # can still act once the computer is free. After a hostile message: SIGTERM first; after an ordinary end the
+        # relay is finishing anyway and gets TRANSPORT_GRACE_S to exit. Then SIGKILL.
         self._end_transport(proc, why in ("oversize", "protocol"))
         text = OVERSIZE_MSG if why == "oversize" else PROTOCOL_MSG if why == "protocol" else DROPPED_MSG
         for key, pend in list(self.pending.items()):
@@ -2038,7 +2051,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         mid, method = msg.get("id"), msg.get("method")
         if method is not None and not isinstance(method, str):
             return False
-        if "params" in msg and msg["params"] is not None and not isinstance(msg["params"], dict):
+        if method is not None and msg.get("params") is not None and not isinstance(msg["params"], dict):
             return False
         self.settle_lock.acquire()
         try:
@@ -2071,8 +2084,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             key = mid if isinstance(mid, str) else json.dumps(mid)
             ok = hubguards.answer_ok(msg)
             if not ok:
-                self.note("the driver's answer to a request was malformed (both a result and an error, or a result that "
-                          "isn't an object): none of it is passed on", kind="driver answer malformed")
+                self.note("the driver's answer to a request was malformed (not one result or one error, as an object): "
+                          "none of it is passed on", kind="driver answer malformed")
             slot = self.internal.pop(key, None)
             if slot and not ok:
                 msg = hubguards.malformed_error(mid)  # the hub's own request: a failure, none of the driver's words
@@ -2793,10 +2806,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.capture.close()                         # every handle's value dropped, every shield's record closed
         proc, self.up, self.ready = self.up, None, False
         if proc:
-            try:
-                proc.stdin.close()                   # the relay signs its log and SSH ends...
-            except Exception:
-                pass
+            self._close_input(proc)                  # the relay and SSH end...
             self._end_transport(proc, False)         # ...within TRANSPORT_GRACE_S, else the group is killed
         for old in list(self.gen_procs.values()):    # earlier connections still finishing (a bounded session's end)
             if old is not proc:

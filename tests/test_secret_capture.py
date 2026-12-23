@@ -5448,34 +5448,44 @@ def fix24_checks():
         r.stop()
         world(steps_text=None)
         base_world()
-    # recheck 24 G2, recheck 30: a bounded session's end closes its connection's input and lets it finish with no signal
-    # (a TERM while the action log's relay signs could cut its log short); one that ignores that is ended after
-    # BOUNDED_FINISH_S, so it can't go on speaking
+    # recheck 24 G2, recheck 30: a bounded session's end closes its connection's input and lets it finish with no signal,
+    # passing on what the driver already sent, however long that takes it (its relay records each answer first); one
+    # still there after BOUNDED_FINISH_S is ended, so a driver that ignores its closed input can't go on speaking
     from hubguards import bounded as bounded_guard
-    wrap = ("import os, signal, subprocess, sys, time\nd = sys.argv[1]\n"
-            "def term(*_):\n    open(os.path.join(d, 'term'), 'w').close()\n    os._exit(143)\n"
-            "signal.signal(signal.SIGTERM, term)\nsubprocess.Popen(sys.argv[3:]).wait()\ntime.sleep(float(sys.argv[2]))\n"
-            "open(os.path.join(d, 'finished'), 'w').close()\n")
-    for lasts, grace, want in (("1.5", 15.0, ["finished"]), ("600", 1.0, ["term"])):
+    wrap = ("import os, signal, subprocess, sys, time\nhold, held, term, finished = (os.path.join(sys.argv[1], n) for n in "
+            "('hold', 'held', 'term', 'finished'))\n"
+            "def ended(*_):\n    open(term, 'w').close()\n    os._exit(143)\n"
+            "signal.signal(signal.SIGTERM, ended)\np = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE)\n"
+            "for line in p.stdout:\n    if os.path.exists(hold):\n        os.rename(hold, held)\n"
+            "        time.sleep(float(sys.argv[2]))\n    sys.stdout.buffer.write(line)\n    sys.stdout.buffer.flush()\n"
+            "open(finished, 'w').close()\n")
+    for takes, most, want in (("2", 15.0, ["finished", "held"]), ("600", 1.0, ["held", "term"])):
         d = tempfile.mkdtemp(dir=TD)
-        r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, "-c", wrap, d, lasts, PY, FAKE, STATE]))
+        r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, "-c", wrap, d, takes, PY, FAKE, STATE]))
         h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-        saved_finish, bounded_guard.BOUNDED_FINISH_S = bounded_guard.BOUNDED_FINISH_S, grace
+        saved = mcp_hub.TRANSPORT_GRACE_S, bounded_guard.BOUNDED_FINISH_S
+        mcp_hub.TRANSPORT_GRACE_S, bounded_guard.BOUNDED_FINISH_S = 0.5, most
         try:
             read(h, "list_windows", {})
-            proc = r.hub.up
-            r.hub.bounded_ended()
-            gone = r.hub.up is None and proc.stdin.closed
+            open(os.path.join(d, "hold"), "w").close()
+            got, proc = [], r.hub.up
+            t = threading.Thread(target=lambda: got.append(h.call("list_windows", {})), daemon=True)
+            t.start()
             end = time.time() + 15
-            while time.time() < end and proc.poll() is None:
+            while time.time() < end and not os.path.exists(os.path.join(d, "held")):
+                time.sleep(0.02)
+            r.hub.bounded_ended()
+            gone, end = r.hub.up is None, time.time() + 15
+            while time.time() < end and (proc.poll() is None or t.is_alive()):
                 time.sleep(0.1)
-            marks = sorted(os.listdir(d))
+            marks, answered = sorted(os.listdir(d)), bool(got) and not got[0].is_error
             check("when the bounded session ends, its connection's input closes and " + (
-                  "its process finishes by itself, with no signal" if want == ["finished"] else
+                  "its process finishes by itself, with no signal, an answer it was at passed on" if "finished" in want else
                   "a process that ignores that is ended after its grace"),
-                  gone and proc.poll() is not None and marks == want, (gone, proc.poll(), marks))
+                  gone and proc.stdin.closed and proc.poll() is not None and marks == want
+                  and answered is ("finished" in want), (gone, proc.stdin.closed, proc.poll(), marks, got and got[0].raw))
         finally:
-            bounded_guard.BOUNDED_FINISH_S = saved_finish
+            mcp_hub.TRANSPORT_GRACE_S, bounded_guard.BOUNDED_FINISH_S = saved
             try:
                 h.close()
             except Exception:      # noqa: BLE001

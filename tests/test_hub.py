@@ -4378,6 +4378,45 @@ def actionlog_checks():
     v = actionlog.verify_file(files[-1], adir, key + ".pub") if files else {}
     check("the log verifies, with a final signature", v.get("ok") and v.get("final"), v)
     clear_claims()
+    # A connection the hub replaces: its driver stops reading, the relay with it, and the hub kills them (send_up).
+    from test_actionlog import followers, until
+    r = Running(**extra)
+    r.hub.spawn = lambda: subprocess.Popen([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, FAKE, STATE],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                           env=dict(r.env, MCOMP_ACTION_LOG="on"), start_new_session=True)
+    r.hub.input_reset = lambda: None
+    saved, mcp_hub.WRITE_TIMEOUT_S = mcp_hub.WRITE_TIMEOUT_S, 1.0
+    try:
+        h = client(r, "sdk")
+        h.call("whoami", {})
+        relay, box = r.hub.up, {}
+
+        def one(i, name, args):
+            c = client(r, "sdk")
+            box[i] = c.call(name, args, timeout=60)
+            c.close()
+        ts = [threading.Thread(target=one, args=(i, *what)) for i, what in enumerate(
+            [("deaf", {})] + [("whoami", {"tag": "w" * 90_000})] * 3)]      # (more than the pipes to both of them hold)
+        for t in ts:
+            t.start()
+            time.sleep(0.3)
+        for t in ts:
+            t.join(60)
+        again = h.call("whoami", {}).structured.get("driver_pid")
+    finally:
+        mcp_hub.WRITE_TIMEOUT_S = saved
+    old = next((f for f in actionlog.files(adir) if f.endswith(f"-{relay.pid}.jsonl")), None)
+    until(lambda: not followers(f"-{relay.pid}.jsonl"))
+    v = actionlog.verify_file(old, adir, key + ".pub") if old else {}
+    recs = [json.loads(x) for x in open(old)] if old else []
+    per_call = {x["id"]: sum(y["type"] == "result" and y["id"] == x["id"] for y in recs) for x in recs if x["type"] == "call"}
+    check("a connection the hub kills to replace it (its driver stopped reading): its log is finished and signed all the "
+          "same, with one result for each call", again and relay.returncode == -signal.SIGKILL
+          and all(x.is_error for x in box.values()) and v.get("ok") and v.get("final") and v.get("cut_off")
+          and len(per_call) >= 3 and set(per_call.values()) == {1}, (again, relay.returncode, box, v, per_call))
+    h.close()
+    r.stop()
+    clear_claims()
 
 
 def coord_checks():
@@ -6101,6 +6140,36 @@ def transport_cleanup_checks():
     finally:
         os.killpg = real
         mcp_hub.TRANSPORT_GRACE_S = saved
+    # Its input closes between two writes to it, never during one (by then that number could be another file's).
+    out = []
+    for held in ("nothing", "a write that ends", "a write that's stuck"):
+        proc = subprocess.Popen(["sleep", "60"], stdin=subprocess.PIPE, start_new_session=True)      # (it never reads)
+        proc.mcomp_lock, proc.mcomp_ended, hub.up, box = threading.Lock(), False, proc, {}
+        os.set_blocking(proc.stdin.fileno(), False)
+        if held == "a write that ends":
+            hub.w_lock.acquire()
+            t = threading.Timer(0.5, hub.w_lock.release)
+        else:
+            t = threading.Thread(target=lambda: box.update(sent=hub.send_up({"pad": "x" * 500_000})))
+        if held != "nothing":
+            t.start()
+            wait_until(hub.w_lock.locked, 5)
+            time.sleep(0.1)
+        t0 = time.monotonic()
+        hub._close_input(proc)
+        took, closed = time.monotonic() - t0, proc.stdin.closed
+        if held != "nothing":
+            t.join(20)
+        if held == "a write that's stuck":
+            wait_until(lambda: proc.poll() is not None, 5)
+        out.append((held, round(took, 1), closed, proc.poll(), box))
+        proc.kill()
+        proc.wait()
+    hub.up = None
+    check("a connection's input is closed once no write to it is under way; while a write is stuck it stays open and the "
+          "connection is ended instead", out[0][1] < 0.4 and out[0][2:] == (True, None, {})
+          and 0.2 <= out[1][1] < 1 and out[1][2:] == (True, None, {})
+          and 0.9 <= out[2][1] < 10 and out[2][2:] == (False, -signal.SIGKILL, {"sent": False}), out)
 
 
 def partial_checks():

@@ -1928,6 +1928,10 @@ def answer_shape_checks():
         got, usable = answer("s-2", {"result": INSTRUCTIONS})
         check("…a result that isn't an object: the same", got == hubguards.withheld_answer("s-2", hubguards.MALFORMED)
               and usable is False, (got, usable))
+        odd = [answer(f"s-2{i}", reply) for i, reply in enumerate((
+            {}, {"error": INSTRUCTIONS}, {"result": done, "params": 0}, {"result": done, "params": {}}))]
+        check("…no result or error, an error that isn't an object, params of any kind beside a result: the same, at once",
+              odd == [(hubguards.withheld_answer(f"s-2{i}", hubguards.MALFORMED), False) for i in range(4)], odd)
         got, usable = answer("s-3", {"result": done})
         got4, _u = answer("s-4", {"error": {"code": -32000, "message": "no such window"}})
         check("…while an answer with a result only, or an error only, goes as before",

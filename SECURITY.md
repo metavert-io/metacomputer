@@ -71,9 +71,12 @@ process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
 `logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
 - who connected, from which project, and the VM's settings;
-- every tool call exactly as it was sent;
+- every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
+  more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
+  noted too (`protocol_error`);
 - each result's error flag, a keyed fingerprint (HMAC-SHA256 under a per-install secret, taken after card details
-  are masked), image count and timing;
+  are masked), image count and timing. It's the answer the call's client got: one the VM gives before the call
+  went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`);
 - every call the hub refused, and for whom;
 - every answer the hub withheld because the driver connection its call went out on was replaced while it ran (the
   call's id and tool, never the answer; one withheld during a reconnect's handshake is recorded once the new
@@ -87,10 +90,25 @@ How it resists tampering:
   (`ssh-keygen -Y sign`).
   Each signature covers the record right before it, so a signature copied to
   another place in the file doesn't verify.
-- **Final signature.** A file whose last signature isn't marked final was cut
-  short, or its session crashed. The final signature is the file's last
-  record: anything after it was added once the log was closed, and fails
-  verification.
+- **Final signature.** The final signature is the file's last record: anything
+  after it was added once the log was closed, and fails verification. A file
+  without one is still open, or was cut short.
+- **However the connection ends.** The relay signs the end when its client
+  closes the connection. When it's cut off (killed, told to end, or the VM's
+  side closes), a second process finishes the log: the follower, which the relay
+  started with it and which outlives it. It hears each record's number and hash
+  right before the relay writes that record, on a pipe that closes once the relay
+  is gone, however it went. Then it adds a result for each call that had none
+  ("the connection to the VM closed before this call finished"), the end
+  (`cut_off`) and the final signature, and `actions verify` says so. It signs
+  only a file whose chain is whole and that ends with the last record it heard
+  of, or with the one before it (then the end says `unwritten`: the last one never
+  reached the file, or only part of it did). A file that was changed or added to
+  in between, or that lost more than that, is left as it is, without a final
+  signature. With no follower (it couldn't be started, or was killed), the relay
+  finishes the log itself when its client or the VM's side closes the connection;
+  if it's killed or told to end then, if its follower is killed just as the
+  connection ends, or if the Mac loses power, the log is left without one too.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
@@ -102,6 +120,10 @@ metacomputer actions list            # recent sessions
 metacomputer actions show latest     # one session, readable
 metacomputer actions verify --all    # check every file; exit 1 if anything was changed
 ```
+
+They read a file whatever was done to it. An error's text in one is the VM's
+own words, so they print it escaped, each record on one line (`show --json`
+prints it exactly).
 
 `metacomputer task finish` doesn't copy the logs into a task's folder (the hub's
 connection is one file holding every client's calls): its `artifacts.json`
@@ -543,9 +565,10 @@ text full of commas is fine; strings are skipped in one linear pass, and the
 depth check's memory follows the depth, not the width). When such a line's
 top-level `id` is one of the hub's calls, that call gets an error at once
 (`answer_too_complex`); ids anywhere else in it (a page's element ids, say)
-never count, and a line without one completes no call. An answer that holds both a result and an
-error, or a result that isn't an object, is malformed: none of it reaches a client or the hub's own requests, no step
-learns from it, and the call's client gets only the hub's words that it was malformed. A driver that keeps sending
+never count, and a line without one completes no call. An answer that isn't one result or one error, as
+an object (or has `params` too), is malformed: none of it reaches a client or the hub's own requests, no step
+learns from it, the call's client gets only the hub's words that it was malformed, and the signed action log
+says that it was. A driver that keeps sending
 messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is
@@ -662,7 +685,7 @@ Refusing would have cost a read each and stopped nothing there; the note tells t
 - A lease (above) holds the computer for a call the driver hasn't answered; it
   ends when the answer comes or the driver connection closes. Past the activity
   window (10 min, `MCOMP_ACTIVE_S`) the hub ends that connection's process group
-  (SIGTERM, so the action log's relay can sign its end; 3 s later SIGKILL), so
+  (SIGTERM, 3 s later SIGKILL; the action log is signed to its end either way), so
   nothing on the Mac's side of the call goes on after the computer is let go.
   The group's leader is reaped only after that SIGKILL, so its number (the
   group's id) can't belong to anyone else while the hub signals it, and a group

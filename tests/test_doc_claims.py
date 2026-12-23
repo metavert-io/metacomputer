@@ -1618,9 +1618,9 @@ CLAIMS = [
      lambda m: int(m[1]) == mcp_hub.WRITE_TIMEOUT_S),
     ("SECURITY.md", r"JSON nested more than (\d+) levels deep", lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH),
     ("SECURITY.md", r"a line with more than a million values", lambda m: wirelimits.MAX_JSON_NODES == 1_000_000),
-    ("SECURITY.md", r"An answer that holds both a result and an error, or a result that isn't an object, is malformed: none "
-                    r"of it reaches a client or the hub's own requests, no step learns from it, and the call's client "
-                    r"gets only the hub's words that it was malformed",
+    ("SECURITY.md", r"An answer that isn't one result or one error, as\s+an object \(or has `params` too\), is malformed: none of it "
+                    r"reaches a client or the hub's own requests, no step\s+learns from it, the call's client gets only the "
+                    r"hub's words that it was malformed, and the signed action log\s+says that it was",
      lambda m: malformed_answers()),
     ("SECURITY.md", r"is hung up on after (\d+) in a minute",
      lambda m: int(m[1]) == mcp_hub.BAD_UPSTREAM_MAX and mcp_hub.BAD_UPSTREAM_WINDOW_S == 60),
@@ -1643,8 +1643,58 @@ CLAIMS = [
      and "errtext" not in raw("lib/input_reset.py")),
     ("SECURITY.md", r"Past the activity window \((\d+) min, `MCOMP_ACTIVE_S`\)",
      lambda m: int(m[1]) * 60 == owners.ACTIVE_S == mcp_hub.LEASE_MAX_S),
-    ("SECURITY.md", r"\(SIGTERM, so the action log's relay can sign its end; (\d+) s later SIGKILL\)",
-     lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S),
+    ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
+     lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S
+     and "log = actionlog.ActionLog(session_info(), followed=True)" in raw("lib/mcp_relay.py")),
+    # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
+    ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
+     r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
+     lambda m: "stdin=r,\n                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)"
+     in raw("lib/actionlog.py")
+     and "            self._announce(rec)\n        self.f.write(json.dumps(rec" in raw("lib/actionlog.py")
+     and "was = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))\n    try:\n        p = subproc"
+     in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"a result for each call that had none\s+\(\"([^\"]+)\"\), the end\s+\(`(\w+)`\) and the final signature, and "
+     r"`actions verify` says so\.",
+     lambda m: actionlog.DROPPED == m[1] and '"rpc_error": DROPPED})\n        self._append({"type": "end", **how})\n'
+     "        self._sign(final=True)\n" in raw("lib/actionlog.py")
+     and f"log._end({m[2]}=True, **(" in raw("lib/actionlog.py")
+     and "its connection was cut off" in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"It signs\s+only a file whose chain is whole and that ends with the last record it heard\s+of, or with the one "
+     r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
+     r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
+     lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
+     and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n                return False'
+     in raw("lib/actionlog.py")
+     and 'except (ValueError, KeyError):              # (not its writer\'s)\n            return False' in raw("lib/actionlog.py")
+     and "if head not in heads or torn and head == heads[-1]:" in raw("lib/actionlog.py")
+     and '**({"unwritten": True} if head != heads[-1] else {})' in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"With no follower \(it couldn't be started, or was\s+killed\), the relay finishes the log itself when its client or "
+     r"the VM's side\s+closes the connection; if it's killed or told to end then, if its follower is killed just as the\s+"
+     r"connection ends, or if the Mac loses power, the log is left without one too\.",
+     lambda m: "return self.follower is not None and self.follower.poll() is None" in raw("lib/actionlog.py")
+     and "            if not log.has_follower():\n                log.close()\n        finally:\n            os._exit("
+     in raw("lib/mcp_relay.py")
+     and "    t.join(timeout=5)\n    log.close()\n    return rc\n" in raw("lib/mcp_relay.py")),
+    # An answer counts only for what went out, once; what a log holds is never printed raw
+    ("SECURITY.md", r"It's the answer the call's client got: one the VM gives before the call\s+went out, or a second one, is "
+     r"dropped, and the first on a connection is noted \(`(\w+)`\)",
+     lambda m: "                    elif call is None and mid is not None:          # (null: an error that names no request)\n"
+     "                        if not unasked:              # (said once for a connection)\n                            unasked = True\n"
+     f"                            log.event(\"{m[1]}\", reason=UNASKED)\n                        continue\n" in raw("lib/mcp_relay.py")
+     and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
+     and raw("lib/mcp_relay.py").count("pending[") == 1
+     and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"A message that the log can't record \(over a million values, nested\s+more than (\d+) levels deep, not one JSON "
+     r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
+     lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
+     and raw("lib/mcp_relay.py").count("unread(line)\n                continue\n            elif method is not None and "
+                                       "\"id\" in msg:\n                going(msg[\"id\"])\n        else:\n"
+                                       "            unread(line)\n            continue\n        if not to_vm(line):\n") == 1),
+    ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
+     r"--json`\s+prints it exactly\)\.",
+     lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
+     and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -2322,7 +2372,8 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
+     lambda m: "with owners.acting():\n                            going(msg[\"id\"], (name,))\n"
+     "                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")
@@ -5721,9 +5772,10 @@ def decided_before_logs():
 
 
 def malformed_answers():
-    """hubguards.answer_ok refuses both a result and an error, and a result that isn't an object; on_upstream checks it
-    before the hub's own requests get the message and before observe, sends the call's client withheld_answer's fresh
-    answer with MALFORMED, and returns it as unusable."""
+    """hubguards.answer_ok refuses an answer that isn't one result or one error, as an object, and one with params; on_upstream
+    checks it before the hub's own requests get the message and before observe (a message's params, only when it has a
+    method), sends the call's client withheld_answer's fresh answer with MALFORMED, and returns it as unusable; the relay
+    records it as malformed by the same check."""
     import hubguards
     up = hub_fn("on_upstream") + hub_fn("_on_upstream_current")     # (its body for the current connection)
     i = [up.find(x) for x in ("ok = hubguards.answer_ok(msg)", "slot = self.internal.pop(key, None)",
@@ -5731,8 +5783,11 @@ def malformed_answers():
                               "if self.observe(pend, msg, key):",
                               'pend["client"].send(hubguards.withheld_answer(pend["id"], instead))')]
     return (all(x >= 0 for x in i) and i == sorted(i) and "return ok" in up
-            and not hubguards.answer_ok({"id": 1, "result": {}, "error": {}})
-            and not hubguards.answer_ok({"id": 1, "result": "text"})
+            and 'if method is not None and msg.get("params") is not None and not isinstance(msg["params"], dict):' in up
+            and not any(hubguards.answer_ok({"id": 1, **m}) for m in (
+                {"result": {}, "error": {}}, {}, {"result": "text"}, {"error": "text"}, {"result": {}, "params": {}}))
+            and 'if not mcp_hub.hubguards.answer_ok(msg):    # (the hub passes none of it on)\n'
+                '                            msg, own = {"error": {"message": MALFORMED}}, True\n' in raw("lib/mcp_relay.py")
             and hubguards.answer_ok({"id": 1, "result": {}}) and hubguards.answer_ok({"id": 1, "error": {}})
             and set(hubguards.withheld_answer(1, hubguards.MALFORMED)) == {"jsonrpc", "id", "result"})
 
@@ -7448,6 +7503,7 @@ def capture_claims():
          and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
          and "gen = self._begin_runtime(proc)" in hub_fn("connect")
          and bounded.BOUNDED_FINISH_S == int(m[1])
+         and "self._close_input(proc)\n        end = time.monotonic() + BOUNDED_FINISH_S" in raw("lib/hubguards/bounded.py")
          and "self.stale_scan(msg)" in hub_fn("from_replaced")
          and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
          and "def fix24_checks():" in raw("tests/test_secret_capture.py")),

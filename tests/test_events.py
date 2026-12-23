@@ -139,7 +139,11 @@ class HTTPRx:
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                size = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(size)
+                if len(body) < size:            # (its sender ended in the middle of it: never received, and sent again)
+                    self.close_connection = True
+                    return
                 time.sleep(rx.delay)
                 code = rx.mode(body) if callable(rx.mode) else {"ok": 200, "503": 503, "400": 400}[rx.mode]
                 if code == 200:
@@ -163,6 +167,11 @@ class HTTPRx:
 
     def bodies(self):
         return [json.loads(b) for _, _, b in self.reqs]
+
+    def events(self, since=0):
+        """The events in the requests from number `since` on, each once: one sent just as its sender ends may come again,
+        with the same id (delivery is at least once: docs/events.md)."""
+        return list({b["id"]: b["data"] for b in self.bodies()[since:]}.values())
 
     def close(self):
         self.srv.shutdown()
@@ -963,7 +972,7 @@ def main():
         print("the relay's actions events, actions verify, open-untrusted findings")
         refill()
         import actionlog
-        from test_actionlog import FAKE_SERVER
+        from test_actionlog import FAKE_SERVER, followers, kill_followers, until
         fake = os.path.join(TD, "fake_server.py")
         open(fake, "w").write(FAKE_SERVER)
         akey = os.path.join(TD, "keys", "alog")
@@ -976,8 +985,9 @@ def main():
         base = len(act.reqs)
         p = subprocess.run([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, fake],
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, env=aenv, timeout=60)
+        until(lambda: not followers(TD))        # (the log's follower sends them: it outlives the relay by a moment)
         cli("drain", "--now")
-        adata = [b["data"] for b in act.bodies()[base:]]
+        adata = act.events(base)
         kinds = [d["type"] for d in adata]
         check("with a sink for actions, each signed record becomes an event, in order",
               p.returncode == 0 and kinds[:1] == ["start"] and "call" in kinds and "refused" in kinds and "result" in kinds
@@ -986,6 +996,59 @@ def main():
         check("actions events carry tool names and record hashes, never arguments or typed text",
               "hunter2-typed" not in blob and "pw-value" not in blob and all(len(d["data"].get("hash") or "") == 64 for d in adata)
               and any(d["data"].get("tool") == "type_text" for d in adata), blob[:300])
+        for how in ("closed", "killed"):
+            refill()
+            base = len(act.reqs)
+            k = subprocess.Popen([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, fake], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=aenv)
+            for i in range(12):
+                k.stdin.write((json.dumps(dict(msgs[1], id=i)) + "\n").encode())
+                k.stdin.flush()
+                k.stdout.readline()
+            early = until(lambda: len(act.reqs) > base, 30)
+            if how == "killed":
+                k.kill()
+            k.stdin.close()
+            k.wait(60)
+            until(lambda: not followers(TD))
+            cli("drain", "--now")
+            sent = [(d["data"].get("file"), d["data"].get("record_seq"), d["type"]) for d in act.events(base)]
+            f = next(p for p in actionlog.files(os.path.join(TD, "actions")) if p.endswith(f"-{k.pid}.jsonl"))
+            wrote = [(os.path.basename(f), r["seq"], r["type"]) for r in map(json.loads, open(f))]
+            check(f"...each record's event once, whether the relay closed its log or was killed ({how}), and from while "
+                  "it's open", early and sent == wrote and len(wrote) > 26
+                  and [t for _f, _n, t in wrote[-2:]] == ["end", "checkpoint"], (early, sent, wrote))
+        # Without its follower (killed while the connection is open, or never started) the relay sends them itself.
+        alone = os.path.join(TD, "relay_alone.py")
+        open(alone, "w").write("import sys\nsys.path.insert(0, sys.argv[1])\nimport actionlog, mcp_relay\n"
+                               "actionlog._start_follower = lambda *_: (None, None)\nsys.exit(mcp_relay.main(sys.argv[2:]))\n")
+        for how, relay in (("was killed", [os.path.join(LAB, "lib", "mcp_relay.py")]),
+                           ("couldn't be started", [alone, os.path.join(LAB, "lib")])):
+            refill()
+            base = len(act.reqs)
+            k = subprocess.Popen([PY, *relay, PY, fake], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, env=aenv)
+
+            def calls(n, k=k):
+                for i in range(n):
+                    k.stdin.write((json.dumps(dict(msgs[1], id=f"{n}.{i}")) + "\n").encode())
+                    k.stdin.flush()
+                    k.stdout.readline()
+            calls(3)
+            f = next(p for p in actionlog.files(os.path.join(TD, "actions")) if p.endswith(f"-{k.pid}.jsonl"))
+            before = 0
+            if how == "was killed":
+                before = len(open(f).readlines())
+                kill_followers(TD)
+            calls(12)
+            k.stdin.close()
+            k.wait(60)
+            cli("drain", "--now")
+            sent = [(d["data"].get("record_seq"), d["type"]) for d in act.events(base)]
+            wrote = [(r["seq"], r["type"]) for r in map(json.loads, open(f))]
+            check(f"...a relay whose follower {how} sends its records' events itself, each once",
+                  [x for x in sent if x[0] >= before] == wrote[before:] and len(wrote) > before + 24
+                  and wrote[-1][1] == "checkpoint" and len(set(sent)) == len(sent), (before, sent, wrote))
         alog = actionlog.files(os.path.join(TD, "actions"))[-1]
         lines = open(alog).read().splitlines()
         rec = json.loads(lines[1])
