@@ -102,9 +102,12 @@ How it resists tampering:
   of the connection at a pipe no one reads, and every write first checks for a
   stop, so a write under way gives up, a message cut short is never
   completed, and a call recorded but not yet sent is recorded as not sent.
-  Whichever comes first (the signal, the end of its input, the VM's side
-  closing), the relay finishes from its main thread alone, once, and from then
-  on its log makes only the last signature. Every wait in ending a connection
+  Every way into the relay's end (the signal, the end of its input, the VM's
+  side closing, a write to it that fails) goes through one step that tells the
+  log first (from then on it makes only the last signature), records what
+  ended and wakes the main thread, which alone ends the connection and
+  finishes, once; a VM that misbehaved (a line over the limit) is reported to
+  the hub as such whatever came first. Every wait in ending a connection
   or the hub is in `lib/budgets.py`, and a test holds each one that ends in a
   kill above the waits it must outlast: the hub's 30 s between SIGTERM and
   SIGKILL to a connection covers the relay ending its driver, one signature
@@ -113,7 +116,8 @@ How it resists tampering:
   wait ends as soon as what it waits for is done. Shutdown doesn't wait out a
   write that's stuck: after 1 s it ends that connection's process group. The
   hub's own stops (the idle exit, a restart for other settings) are decided on
-  a thread of their own, so `hub stop` never waits for their checks. The same
+  a thread of their own, so `hub stop` never waits for their checks, and a
+  connection that arrives as the hub stops is closed, not served. The same
   file lists every call on the way from a stop to the exit that can wait, with
   what bounds it, and a test fails on one it doesn't list.
 

@@ -1823,45 +1823,39 @@ def emit_async(family, type_, message, severity=None, action=None, data=None, vm
     return ev
 
 
+# flush_async's limit, shared out: where the wait, its records, the further wait and the rescue each end (fractions)
+FLUSH_SHARES = (0.4, 0.6, 0.75, 1.0)
+
+
 def flush_async(timeout=2.0, limit=None):
     """Before a bridge exits: wait for its events to be recorded. Then record here those the worker hasn't
     started; and, after a short further wait, those it started but didn't finish (the same event, same id:
     at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission.
     limit: a bound on the whole, for a process that must exit within a budget (the relay and the hub on their way
-    out, lib/budgets.py): the first wait takes at most half of it, each record waits for the event log's lock only
-    for what's left (and leaves the spool), and what isn't recorded by then is counted in `events status` instead."""
+    out, lib/budgets.py), shared out so each step gets its own part: the wait, its records, the further wait and the
+    rescue (FLUSH_SHARES; never a wait that runs to the end). A record waits for the event log's lock only within its
+    part, and leaves the spool and the check of events.json to the next emission; one it can't make is said in
+    `events status`."""
     def unfinished():
         with _async["lock"]:
             return [it for it in _async["items"] if it["state"] != "done"]
     t0 = time.monotonic()
-    deadline = None if limit is None else t0 + limit
+    marks = None if limit is None else [t0 + limit * f for f in FLUSH_SHARES]
 
-    def left():
-        return None if deadline is None else max(0.0, deadline - time.monotonic())
-
-    def capped(t):
-        return t if deadline is None else min(t, deadline)
-    end = capped(t0 + (timeout if limit is None else min(timeout, limit / 2)))
+    def lock_wait(i):
+        return None if marks is None else max(0.0, marks[i] - time.monotonic())
+    end = t0 + timeout if marks is None else min(t0 + timeout, marks[0])
     while unfinished() and time.monotonic() < end:
         time.sleep(0.05)
-    late = set()
     for it in unfinished():
-        if deadline is not None and time.monotonic() >= deadline:
-            late.add(id(it))
-            continue
         if _claim(it):
-            _record_item(it, left())
-    end = capped(time.monotonic() + 1.0)
+            _record_item(it, lock_wait(1))
+    end = time.monotonic() + 1.0 if marks is None else min(time.monotonic() + 1.0, marks[2])
     while any(it["state"] == "taken" for it in unfinished()) and time.monotonic() < end:
         time.sleep(0.05)
     for it in unfinished():
-        if deadline is not None and time.monotonic() >= deadline:
-            late.add(id(it))
-            continue
         if _claim(it, "taken", "rescued"):
-            _record_item(it, left())
-    if late:
-        note_error(f"{len(late)} event(s) not recorded before this process's limit to exit ({limit:g} s)")
+            _record_item(it, lock_wait(3))
 
 
 def drain(force=False, budget=WATCH_BUDGET):

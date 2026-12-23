@@ -592,6 +592,37 @@ def main():
               still >= 6 and rc == 128 + signal.SIGTERM and took < 5 and signed_once(path, recs),
               (still, rc, took, recs[-1:] if recs else None))
 
+        # 20. recheck 28 G2: a write to the VM that fails (its input closed) when the call's not-sent result would be
+        # the EVERY_N-th unsigned record: every way into teardown tells the log first, so no periodic signature
+        vmpid = os.path.join(td, "stall-20.pid")
+        before = set(actionlog.files(base))
+        p = subprocess.Popen([sys.executable, relay, sys.executable, stall, vmpid], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, env=env12, start_new_session=True)
+        p.stdin.write(call_line(1, "click", {"x": 5}))
+        p.stdin.flush()
+        p.stdout.readline()                              # (unsigned now: the call and its result)
+        for i in range(actionlog.EVERY_N - 4):           # (the big call's record the EVERY_N-1-th, its result the Nth)
+            p.stdin.write((json.dumps({"jsonrpc": "2.0", "method": "notifications/metacomputer/refused",
+                                       "params": {"tool": "click", "args": {}, "reason": "test %d" % i}}) + "\n").encode())
+        p.stdin.write(call_line(2, "type_text", {"text": "y" * (1 << 20)}))
+        p.stdin.flush()
+        time.sleep(1.0)                                  # (the relay in its write: the VM's input full)
+        os.kill(int(open(vmpid).read()), signal.SIGUSR1)  # (the VM's input closes: the write fails)
+        rc = ended(p, 30)
+        path, recs = relay_log(before)
+        i2 = max((i for i, x in enumerate(recs) if x.get("type") == "call" and x.get("id") == 2), default=None)
+        unsigned_at = None
+        if i2 is not None:
+            last_cp = max((i for i, x in enumerate(recs[:i2]) if x.get("type") == "checkpoint"), default=-1)
+            unsigned_at = sum(1 for x in recs[last_cp + 1:i2 + 1] if x.get("type") != "start")
+        after = [x for x in recs[(i2 or 0) + 1:] if x.get("type") == "checkpoint"]
+        res2 = [x for x in recs if x.get("type") == "result" and x.get("id") == 2]
+        check("recheck 28 G2: a write to the VM that fails, with the call's not-sent result the EVERY_N-th unsigned "
+              "record: no periodic signature, only the last (the log is told first on every way into teardown)",
+              unsigned_at == actionlog.EVERY_N - 1 and len(after) == 1 and after[0].get("final") is True
+              and len(res2) == 1 and "wasn't sent" in res2[0].get("rpc_error", "") and rc == 0
+              and signed_once(path, recs), (unsigned_at, len(after), res2, rc))
+
         # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last.
         order = os.path.join(td, "order", "2026-01-02")
         os.makedirs(order)

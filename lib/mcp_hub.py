@@ -2998,6 +2998,9 @@ class Server:
                     conn.close()
                     continue
                 conn.settimeout(None)
+                if self.stopping:                # (it stopped while this one was taken: it isn't served)
+                    conn.close()
+                    break
                 self.hub.attach(conn, pid)
         finally:
             self.close()
