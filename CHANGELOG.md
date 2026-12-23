@@ -59,6 +59,15 @@ All notable changes to metacomputer are recorded here. The format follows
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
   refused and what held it, or why that couldn't be told, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
   `metacomputer actions show latest` shows the last file a run with it on wrote.
+- **A value a `--from` capture took is masked in every form a read shows it in** (`lib/secretmask.py` other_forms,
+  `_taken_as`; SECURITY.md "Keys a site makes (capture)"). No detector finds such a value, and the hub looked for it only
+  as it is. The driver writes a value in its tree JSON-escaped, so one with a quote, a backslash or a line break still
+  showed there (`pass \"phrase\"`), and a whole read with only that row took its window off display. Now each form is the
+  same handle, in reads, in what `sh` and `inspect` pass on and in the hub's own answers. A field that shows another form
+  of a held value is captured as that field shows it. The last check that a vault's answer doesn't hold the value looks
+  for its escaped forms too. A value with none of those characters (most keys) has one form: nothing changes for it.
+  Tests: `tests/test_secret_capture.py` (each form, the display, another window, the capture's own read, through the hub
+  and the vault), `tests/release_model.py` (a value no detector finds, three ways).
 - **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
   makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
   get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in

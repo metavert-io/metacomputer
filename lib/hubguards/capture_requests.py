@@ -438,7 +438,7 @@ class CaptureRequests:
         out = {k: res[k] for k in CAPTURE_ANSWER if k in res}
         if "site" in out:
             out["site"] = secretmask.safe_site(out["site"] if isinstance(out["site"], str) else "", [value]) or ""
-        if value and value in json.dumps(out):
+        if value and any(f in s for s in secretmask._strings(out) for f in (value, *secretmask.other_forms(value))):
             out = {"ok": False, "status": "error", "reason": "the vault's answer was withheld: it held the value"}
         if out.get("ok") and hid:
             self.capture.mark_captured(hid, name, value)

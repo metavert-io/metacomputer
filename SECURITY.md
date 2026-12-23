@@ -4375,7 +4375,9 @@ cleared the clipboard as it started; then it's overwritten) and `--from selectio
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
 overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:
 never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on (masked in
-every read while reads keep showing it, its window on display, the driver's recording stopped); one shorter than 8 characters is refused.
+every read while reads keep showing it, in each form a read can show it in: as it is, JSON-escaped as the driver writes a
+tree's row, or with its line breaks as spaces; its window on display, the driver's recording stopped); one shorter than 8
+characters is refused.
 
 **Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, capture id,
 kind, site, VM, source, length, the destinations and how each went, the rule or the approval, the requester and the

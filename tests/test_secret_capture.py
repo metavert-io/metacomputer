@@ -147,7 +147,7 @@ def tree(w):
     els.append({"element_index": 3, "role": "document web", "label": w["title"], "element_token": "s00000001:3",
                 "parent_index": 0, "depth": 1})
     for i, (role, label, value) in enumerate(w.get("rows") or [], 4):
-        lines.append('    - [%d] %s "%s" value="%s"' % (i, role, label, value))
+        lines.append('    - [%d] %s "%s" value="%s"' % (i, role, label, json.dumps(str(value), ensure_ascii=False)[1:-1]))
         els.append({"element_index": i, "role": role, "label": label, "value": value, "element_token": "s00000001:%d" % i,
                     "parent_index": 3, "depth": 2})
     return "\n".join(lines), els
@@ -1299,6 +1299,120 @@ def release_scope_checks():
     bad = release_model.differences()
     check("300 random sequences of reads, batches, tab calls, lists, releases and captures leave on display, held and "
           "waited for just what a plain model of them says (tests/release_model.py)", not bad, bad[:2])
+
+
+PHRASE = 'Pa"ss\\phrase of\nthe "tests'            # (no detector finds it, and it has other forms)
+PHRASE_ESC = json.dumps(PHRASE)[1:-1]
+
+
+def taken_form_checks():
+    """A value a --from capture took, in every form a read can show it in (secretmask other_forms, _taken_as), on the
+    state alone."""
+    print("# a value a --from capture took stays masked in every form a read shows it in")
+    clk = [0.0]
+
+    def state():
+        clk[0] = 0.0
+        return secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: clk[0])
+
+    def row(v):
+        return {"result": {"content": [{"type": "text", "text": f'- [4] text "Phrase" value="{v}"'}]}}
+    shows = {"as it is": PHRASE, "escaped, as in a tree's row": PHRASE_ESC, "on one line": PHRASE.replace("\n", " "),
+             "escaped, on one line": json.dumps(PHRASE.replace("\n", " "))[1:-1], "with CRLF": PHRASE.replace("\n", "\r\n")}
+    st = state()
+    m = row(PHRASE_ESC)
+    st.mask_message(m, 7, 1, None)
+    h = st.register(PHRASE, 7, 1, None, "a value from the field")
+    bad = []
+    for name, v in shows.items():
+        r = row(v)
+        st.mask_message(r, 7, 1, None)
+        if dumps(r) != dumps(row(h.text())):
+            bad.append((name, dumps(r)))
+    check("a value no detector finds shows as it is until a --from capture takes it, then as that one handle in every form "
+          "a read can show it in", PHRASE_ESC in m["result"]["content"][0]["text"] and not bad and len(st.handles) == 1, bad)
+    boxes = {name: [f"out: {v} ."] for name, v in shows.items()}
+    own = {name: [f"why: {v} ."] for name, v in shows.items()}
+    for b in boxes.values():
+        st.mask_texts(b)
+    for b in own.values():
+        st.scrub(b)
+    check("...in what `sh` and `inspect` pass on, and in the hub's own answers", all(
+        b == [f"out: {h.text()} ."] for b in boxes.values()) and all(b == [f"why: {h.text()} ."] for b in own.values()),
+        (boxes, own))
+    clk[0] = 250.0
+    n, _made, _newly = st.mask_message(row(PHRASE_ESC), 7, 1, None, whole=True)
+    clk[0] = 500.0
+    st.sweep()
+    check("a whole read that shows only its escaped form keeps it held and its window on display", n == 1 and st.held()
+          and st.shielded(7), st.status())
+    st.mask_message(row("nothing"), 7, 1, None, whole=True)
+    check("...and one that shows no form of it ends the display", not st.shielded(7), st.status())
+    # In another window, and from no window: the same handle, still its own window's and site's.
+    st = state()
+    h = st.register(PHRASE, 7, 1, "https://a.example", "a value from the field")
+    r8, r0 = row(PHRASE_ESC), row(PHRASE_ESC)
+    st.mask_message(r8, 8, 1, "https://b.example")
+    st.mask_message(r0, None, 1, None)
+    check("another window's read that shows its escaped form masks it with the same handle, which stays its own window's "
+          "and site's; that window goes on display too", dumps(r8) == dumps(row(h.text())) == dumps(r0)
+          and (h.window, h.site) == (7, "https://a.example") and st.shielded(8) and len(st.handles) == 1, st.status())
+    # Its own window once it shows another site, and a late reply of a page it no longer shows: masked, naming no handle.
+    st = state()
+    st.register(PHRASE, 7, 1, "https://a.example", "a value from the field")
+    moved, late = row(PHRASE_ESC), row(PHRASE_ESC)
+    st.mask_message(moved, 7, 1, "https://b.example", seq=st.next_seq())
+    asked = st.next_seq()
+    st.saw_site(7, "https://a.example", seq=st.next_seq())
+    st.mask_message(late, 7, 1, "https://b.example", seq=asked)
+    check("a read of its window that shows another site by now, or a late reply that does, has the form masked with no "
+          "handle's name", dumps(moved) == dumps(late) == dumps(row(secretmask.MASK)) and len(st.handles) == 1,
+          (moved, late, st.status()))
+    # Past the bound on such values, the one seen longest ago goes: seen in another form counts.
+    st = state()
+    first, second = (st.register(f"{PHRASE}{i}", 7, 1, None, "a value from the field") for i in range(2))
+    for i in range(2, secretmask.MAX_STICKY):
+        st.register(f"{PHRASE}{i}", 7, 1, None, "a value from the field")
+    st.mask_message(row(PHRASE_ESC + "0"), 7, 1, None)
+    st.register("one more of them", 7, 1, None, "a value from the field")
+    check("a value a read showed in another form isn't the one pushed out for a new one", first.hid in st.handles
+          and second.hid not in st.handles and len(st.handles) == secretmask.MAX_STICKY, st.status())
+    short = secretmask.other_forms("abcdef\r\n")
+    check("a form shorter than any value a capture takes isn't looked for", "abcdef\n" in secretmask.forms(
+        "abcdef\r\n", known=True) and short and min(map(len, short)) >= secretmask.MIN_REGISTERED, short)
+    # The hub's own read for a capture gets each place's text back as that place shows it.
+    st = state()
+    h = st.register(PHRASE, 7, 1, None, "a value from the field")
+    with st.lending():
+        r1, r2 = row(PHRASE_ESC), row(PHRASE)
+        st.mask_message(r1, 7, 1, None, capture=True)
+        st.mask_message(r2, 7, 1, None, capture=True)
+        back = [st.unmask(r["result"]["content"][0]["text"], strict=True) for r in (r1, r2)]
+    after = st.unmask(r1["result"]["content"][0]["text"], strict=True)
+    check("the hub's own read for a capture gives back what each field shows, the escaped form as it is (and only while "
+          "that capture runs)", back == [r["result"]["content"][0]["text"] for r in (row(PHRASE_ESC), row(PHRASE))]
+          and PHRASE_ESC not in dumps(r1) and after is None and len(st.handles) == 1, (back, after))
+    # A form the detectors find is a value of its own, as before: what its place shows is what a capture of it stores.
+    st = state()
+    pem = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\n-----END PRIVATE KEY-----"
+    h = st.register(pem, 7, 1, None, "a private key")
+    r1 = row(json.dumps(pem)[1:-1])
+    st.mask_message(r1, 7, 1, None)
+    hid = handle_in(r1["result"]["content"][0]["text"])
+    check("a form a detector finds by itself keeps a handle of its own", hid not in (None, h.hid)
+          and st.handles[hid].value == json.dumps(pem)[1:-1], (hid, h.hid))
+    # Once it holds nothing (released, expired), the handle keeps none of them.
+    st = state()
+    h, x = (st.register(v, 7, 1, None, "a value from the field") for v in (PHRASE, PHRASE + "2"))
+    had = len(h.others), len(x.others)
+    st.release(h.hid)
+    clk[0] = 301.0
+    st.sweep()
+    check("a handle that holds nothing any more keeps no form of its value either", min(had) > 1 and not st.handles
+          and (h.value, h.others, x.value, x.others) == ("", (), "", ()), (had, h.others, x.others))
+    r1 = row(PHRASE_ESC)
+    state().mask_message(r1, 7, 1, None)
+    check("a value the hub doesn't hold is shown as it is", PHRASE_ESC in r1["result"]["content"][0]["text"])
 
 
 def owner_hold_checks():
@@ -6154,6 +6268,32 @@ def capture_checks(v, store, deploy):
                   "--as", "proj/API_FIELD", "--json")
         check("--from field: the field's value read by the hub (never returned), stored under the rule",
               res.returncode == 0 and open(os.path.join(store, "proj__API_FIELD")).read() == SECRET2, res.stdout)
+        ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+        world(windows={**ws, "61": {"pid": 61, "app": "browser", "title": "Phrases", "url": CONSOLE + "/phrases",
+                                    "selection": None, "rows": [("text", "Phrase", PHRASE), ("text", "As JSON", PHRASE_ESC)]}})
+        # (--to keys: the other destination takes one line)
+        res = cli(env, "--from", "field", "--role", "text", "--name", "Phrase", "--window-id", "61", "--pid", "61",
+                  "--as", "proj/SEL_PHRASE", "--to", "keys", "--json")
+        g = read(h, "get_window_state", {"pid": 61, "window_id": 61})
+        check("--from field of a value with quotes, a backslash and a line break: stored as it is, and no read of the "
+              "window shows it after, the tree's escaped row included", res.returncode == 0
+              and open(os.path.join(store, "proj__SEL_PHRASE")).read() == PHRASE and not any(
+                  f in s for s in secretmask._strings(g.raw) for f in (PHRASE, PHRASE_ESC)), (res.stdout, g.raw))
+        res = cli(env, "--from", "field", "--role", "text", "--name", "As JSON", "--window-id", "61", "--pid", "61",
+                  "--as", "proj/SEL_PHRASE_JSON", "--to", "keys", "--json")
+        check("...and a field that holds it escaped is stored as that field shows it", res.returncode == 0
+              and open(os.path.join(store, "proj__SEL_PHRASE_JSON")).read() == PHRASE_ESC, res.stdout)
+        says, ask = [], r.hub.vault_request
+        try:
+            for f in (PHRASE, PHRASE_ESC):
+                r.hub.vault_request = lambda *_a, _f=f, **_k: {"ok": True, "status": "stored", "rule": f"a rule: {_f}"}
+                says.append(jres(cli(env, "--from", "field", "--role", "text", "--name", "Phrase", "--window-id", "61",
+                                     "--pid", "61", "--as", "proj/SEL_PHRASE2", "--to", "keys", "--json")))
+        finally:
+            r.hub.vault_request = ask
+        check("...and a vault's answer that held the value, as it is or escaped, is withheld", all(
+            j.get("ok") is False and "was withheld" in j.get("reason", "") for j in says), says)
+        world(windows=ws)
         res = cli(env, "--from", "field", "--role", "text", "--name", "No such field", "--window-id", str(W_CONSOLE),
                   "--as", "proj/API_F2", "--json")
         check("...a field that isn't there: refused", res.returncode == 2 and "exactly one" in jres(res).get("reason", ""), res.stdout)
@@ -7320,6 +7460,7 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
+        safe("a --from capture's value in every form", taken_form_checks)
         safe("what holds the computer, and the owner's commands", owner_hold_checks)
         safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
         safe("review fixes, round 3 (an empty field, a bracket key's screenshot, what a message newly shows)",

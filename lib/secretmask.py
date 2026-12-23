@@ -661,6 +661,11 @@ def forms(value, known=False):
     return out
 
 
+def other_forms(value):
+    """The forms a value can stand in besides itself (forms(), the known ones), each long enough to look for."""
+    return tuple(f for f in forms(value, known=True) if f != value and len(f) >= MIN_REGISTERED)
+
+
 def find_held(value, index, salt):
     """(every value every window's display saw that a JSON value shows, in any form it keeps; those of them in the form
     it was seen in): an exact search of every string, as replace_values sees it (neutral()), for every kept form at
@@ -968,7 +973,8 @@ def strip_screens(res):
 
 # --- the hub's own state: handles, what's on display, shields, sites -------------------------------------------------
 class Handle:
-    __slots__ = ("hid", "value", "window", "pid", "site", "shown", "kind", "made", "seen", "captured", "sticky", "nowin")
+    __slots__ = ("hid", "value", "window", "pid", "site", "shown", "kind", "made", "seen", "captured", "sticky", "nowin",
+                 "others")
 
     def __init__(self, hid, value, window, pid, site, kind, now, held=(), sticky=False):
         self.hid, self.value, self.window, self.pid, self.site, self.kind = hid, value, window, pid, site, kind
@@ -976,7 +982,12 @@ class Handle:
         self.made = self.seen = now
         self.captured = None
         self.sticky = sticky        # a value a --from capture took: no detector finds it again, so it lives while seen
+        self.others = ()            # ...and its other_forms, which none finds either (register)
         self.nowin = window is None
+
+    def drop(self):
+        """It holds nothing from now on."""
+        self.value, self.others = "", ()
 
     def expires(self, ttl):
         if self.sticky:
@@ -1251,7 +1262,7 @@ class CaptureState:
         cap = MAX_STICKY if sticky else MAX_HANDLES
         pool = [hid for hid, x in self.handles.items() if bool(x.sticky) == bool(sticky) and hid != keep]
         while len(pool) >= cap:
-            self.handles.pop(pool.pop(0)).value = ""
+            self.handles.pop(pool.pop(0)).drop()
 
     # -- state --
     def sweep(self):
@@ -1260,7 +1271,7 @@ class CaptureState:
         with self.lock:
             now = self.clock()
             for hid in [h for h, x in self.handles.items() if x.expires(self.ttl) <= now]:
-                self.handles.pop(hid).value = ""
+                self.handles.pop(hid).drop()
             if self.begun and self.begun["until"] <= now:
                 self.begun = None
             self._sync_shields()
@@ -1345,7 +1356,7 @@ class CaptureState:
             while len(self.window_sites) > 512:
                 self.window_sites.popitem(last=False)
             for hid in [h for h, x in self.handles.items() if x.window == window and x.site and x.site != site]:
-                self.handles.pop(hid).value = ""
+                self.handles.pop(hid).drop()
             if (self.begun and self.begun["window_id"] == window and self.begun["site"] and self.begun["site"] != site
                     and seq > self.begun.get("seq", 0)):
                 self.begun = None
@@ -1612,7 +1623,8 @@ class CaptureState:
             stale = rec is not None and rec[2] > seq and (own_site is None or rec[0] != own_site)
             if stale:
                 site = rec[0]
-            values = dict.fromkeys(live, None)
+            taken_as = {f: h for f, h in self._taken_as(msg, found).items() if f not in live}
+            values = dict.fromkeys([*live, *taken_as], None)
             values.update(found)
             quiet, decided = [0], {}
             if self._released_in.get(home) is not freed:
@@ -1651,6 +1663,18 @@ class CaptureState:
                         return self._lend(v, home, pid, site, values.get(v), now)
                     return MASK
                 seen.add(v)
+                h = taken_as.get(v)
+                if h is not None:
+                    # Another form of a value a --from capture took: that value's handle, never one of its own, nor a new
+                    # window or site for it. The hub's own read for a capture gets it back as the page shows it (_lend).
+                    if capture and not stale and len(v) <= MAX_VALUE:
+                        return self._lend(v, home, pid, site, h.kind, now)
+                    if capture or stale or (home is not None and h.window == home and site and h.site not in (None, site)):
+                        return MASK
+                    h.seen = now
+                    h.nowin = h.nowin or window is None
+                    self.handles.move_to_end(h.hid)
+                    return h.text()
                 h = live.get(v)
                 if h is not None and (not h.value or h.hid not in self.handles):
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
@@ -1832,6 +1856,18 @@ class CaptureState:
         if fl[0][2] is not None and fl[0][2] in dset:
             raw.add(fl[0][2])               # (the value as seen, even when another value's form had that digest)
 
+    def _taken_as(self, obj, found=()):
+        """{another form of a value a --from capture took: its handle}, for each that obj's text shows (escaped, as the
+        driver writes a value in a tree's row; on one line): no detector finds one. One they did find (found) is a value
+        of its own. Under the lock."""
+        taken = [h for h in self.handles.values() if h.others]
+        out = {}
+        if taken:                           # (never for a value with one form, as most keys are)
+            text = "\0".join(neutral(s) for s in _strings(obj))
+            for h in taken:
+                out.update({f: h for f in h.others if f not in found and f not in out and f in text})
+        return out
+
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
         held as a handle from now on (masked wherever it shows while reads keep showing it), and its window on
@@ -1848,6 +1884,7 @@ class CaptureState:
                            held=[x.value for x in self.handles.values()], sticky=True)
                 self._make_room(True)
                 self.handles[h.hid] = h
+            h.others = other_forms(value)
             dg = _digest(self._salt, value)
             self._unrelease(value)              # (captured on purpose: held as any captured value)
             self._display_on(window, now - PREROLL_S, True, [dg])
@@ -1918,7 +1955,7 @@ class CaptureState:
         """An answer of the hub's own, with every value it holds replaced by that value's handle, in place (its own
         words, handles included, kept). Returns how many."""
         with self.lock:
-            live = {h.value: h for h in self.handles.values() if h.value}
+            live = {**self._taken_as(obj), **{h.value: h for h in self.handles.values() if h.value}}
             if not live:
                 return 0
             return replace_values(obj, live, lambda v: live[v].text(), neutralize=False)
@@ -1934,7 +1971,7 @@ class CaptureState:
             index = every["index"] if every is not None else None
         held, _raw = find_held(obj, index, self._salt) if index else (set(), set())   # (raises past its caps)
         with self.lock:
-            live = {h.value: h for h in self.handles.values() if h.value}
+            live = {**self._taken_as(obj), **{h.value: h for h in self.handles.values() if h.value}}
             values = dict(found)
             values.update(dict.fromkeys(held, None))
             values.update(dict.fromkeys(live, None))
@@ -1986,7 +2023,7 @@ class CaptureState:
         """The hub ends: every value dropped, every shield's record closed."""
         with self.lock:
             for h in self.handles.values():
-                h.value = ""
+                h.drop()
             self.handles.clear()
             self.loans.clear()
             self.begun = None
@@ -2157,7 +2194,7 @@ class CaptureState:
                 if hid is not None:
                     for w in list(self.displays):
                         self._saw_no_more(w, known_as(h)[2], own=w == h.window)
-                h.value = ""
+                h.drop()
             if hid is None:
                 self.displays.clear()
             ended = [w if w is not None else "every window" for w in before if w not in self.displays]

@@ -17,10 +17,13 @@ import secretmask  # noqa: E402
 TTL = 300
 PIDS = {5: 50, 6: 60, 7: 70}            # each window, with its browser's pid
 KEY = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\nAbCdEf0123456789\n-----END PRIVATE KEY-----"
+PHRASE = 'my "quoted" pass phrase\nfor tests'
 # Values the detectors find: two with one form each, and one secret as it is, JSON-escaped, on one line and with tabs.
-VALUES = {"A": "AK" + "IA" + "TESTDUMMYKEY0001", "G": "gh" + "p_" + "DummyTokenForTests0123456789abcdefABCD",
-          "K": KEY, "K escaped": json.dumps(KEY)[1:-1], "K on one line": KEY.replace("\n", " "),
-          "K with tabs": KEY.replace("\n", "\t")}
+FOUND = {"A": "AK" + "IA" + "TESTDUMMYKEY0001", "G": "gh" + "p_" + "DummyTokenForTests0123456789abcdefABCD",
+         "K": KEY, "K escaped": json.dumps(KEY)[1:-1], "K on one line": KEY.replace("\n", " "),
+         "K with tabs": KEY.replace("\n", "\t")}
+# ...and one they don't, three ways: only a --from capture makes the hub hold it.
+VALUES = {**FOUND, "Q": PHRASE, "Q escaped": json.dumps(PHRASE)[1:-1], "Q on one line": PHRASE.replace("\n", " ")}
 FORMS = {n: frozenset(secretmask.forms(v)) for n, v in VALUES.items()}
 # The ones each can show as (K on one line, but never that one as K), and the same secret (they share a form).
 SHOWN_AS = {n: {m for m, v in VALUES.items() if v in FORMS[n]} for n in VALUES}
@@ -36,7 +39,7 @@ class Model:
         self.handles = {}               # value -> its handle, the most recently seen last
         self.windows = {}               # window -> [(value, whether a read of that window alone showed it)]
         self.every = None               # {"log": [(value, the browsers whose tabs showed it, reads needed)], "clean": windows}
-        self.listed_ever, self.shield = set(), None
+        self.listed_ever, self.shield, self.clear = set(), None, set()
 
     def time(self, now):
         self.now = now
@@ -48,16 +51,36 @@ class Model:
 
     def is_released(self, window, n):
         when = [t for w, x, t in self.released if w == window and n in SHOWN_AS[x]]
-        if when and self.shield and self.shield[0] in (None, window) and self.shield[1] > max(when):
+        # (what no detector finds, a --begin shield holds again only in the form it was released in)
+        known = n in FOUND or any(w == window and x == n for w, x, _t in self.released)
+        if when and known and self.shield and self.shield[0] in (None, window) and self.shield[1] > max(when):
             self.released = [r for r in self.released if not (r[0] == window and n in SAME[r[1]] and r[2] < self.shield[1])]
             return False
         return bool(when)
 
     def show(self, names, home, windows, own, every=None, site=None):
         """names shown by a message about home (None: about no one window), which puts windows on display, and every
-        window when every gives (its browsers, whether reads are needed). The ones that count: not released there."""
-        counted = [n for n in names if not self.is_released(home, n)]
+        window when every gives (its browsers, whether reads are needed). The ones that count: not released there, and
+        known: the detectors find it, a handle holds it, a --from capture's in any form, or every window's display saw
+        it. (self.clear: those shown as they are, since nothing knows them.)"""
+        seen = [x for x, _b, _r in self.every["log"]] if self.every else []
+        freed = [x for w, x, _t in self.released if w == home]
+        # (one that only a --from capture's handle knows, in another form, is that handle's: never one of its own)
+        taken_as = {n: next((x for x, h in self.handles.items() if h["taken"] and n in SHOWN_AS[x]), None)
+                    for n in names if n not in FOUND and n not in self.handles}
+        masked = {n for n in names if n in FOUND or n in self.handles or taken_as[n] or any(n in SHOWN_AS[x] for x in seen + freed)}
+        self.clear = set(names) - masked
+        shielded = self.shield and self.shield[0] in (None, home)
+        counted = [n for n in names if n in masked and not self.is_released(home, n)]
         for n in counted:
+            if taken_as.get(n):
+                h = self.handles.pop(taken_as[n])
+                self.handles[taken_as[n]] = {**h, "seen": self.now, "none": h["none"] or home is None}
+                continue
+            if n not in FOUND and n not in self.handles and (
+                    any(n in SHOWN_AS[x] for x in seen) and not (shielded and n in seen)
+                    or any(n in SHOWN_AS[x] for x in freed) and n not in freed):
+                continue        # (known only by what every window's display saw, or as another form of one released here)
             h = self.handles.pop(n, None)
             if h is None:
                 found = [x for x, y in self.handles.items() if not y["taken"]]
@@ -225,8 +248,10 @@ def sequence(seed, steps=40):
             trail.append(f"{now[0]:.0f} s")
             st.sweep()
             m.time(now[0])
-        if any(v in msg["result"]["content"][0]["text"] for v in VALUES.values()) and op in ("read", "whole", "batch", "tab", "bind"):
-            return "a value was shown", trail
+        if op in ("read", "whole", "batch", "tab", "bind"):
+            shown = {n for n in names if VALUES[n] in msg["result"]["content"][0]["text"]}
+            if shown != m.clear:
+                return f"shown: {sorted(shown)}, not {sorted(m.clear)}", trail
         want = {"on display": set(m.windows) | ({None} if m.every else set()),
                 "handles": {n: h["window"] for n, h in m.handles.items()},
                 "what each window's display saw": {x: {n: any(own for y, own in log if y == n) for n, _o in log}

@@ -7059,7 +7059,8 @@ def capture_claims():
          lambda m: secretmask.MAX_RELEASED == int(m[1]) and sm.count("self.released = released\n") == 1
          and "self.released.update(" not in sm
          and "if len({dg for _w, dg in [*self.released, *keys]}) > MAX_RELEASED:" in sm
-         and sm.index("                if released_here(v):\n") < sm.index("                seen.add(v)\n                h = live.get(v)")
+         and sm.index("                if released_here(v):\n") < sm.index("                seen.add(v)\n                h = taken_as.get(v)")
+         < sm.index("\n                h = live.get(v)\n")
          and "freed_here, freed_raw = find_held(msg, freed[0], self._salt) if freed else (set(), set())" in sm
          and "and self.begun[\"turn\"] > turn):\n" in sm and "self._unrelease(v, [home], self.begun[\"turn\"])" in sm
          and "self._unrelease(value)  " in sm and "h.captured = name\n            self._unrelease(value)" in sm
@@ -7166,8 +7167,11 @@ def capture_claims():
          lambda m: "if old is not None and old[2] > seq:" in sm and sm.count("if old is not None and old[2] > seq:") == 2
          and 'and seq > self.begun.get("seq", 0)):' in sm and "self.capture.saw_site(wid, site, seq)" in hub
          and "self.capture.forget_site(wid, seq)" in hub),
-        ("SECURITY.md", r"every read while reads keep showing it, its window on display, the driver's recording stopped\)",
-         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            self.stop_recordings_for_secret()" in hub),
+        ("SECURITY.md", r"every read while reads keep showing it, in each form a read can show it in: as it is, JSON-escaped as the driver writes a\s+tree's row, or with its line breaks as spaces; its window on display, the driver's recording stopped\)",
+         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            self.stop_recordings_for_secret()" in hub
+         and "h.others = other_forms(value)" in sm and sm.count("self._taken_as(") == 3
+         and "values = dict.fromkeys([*live, *taken_as], None)" in sm
+         and "for f in (value, *secretmask.other_forms(value))):" in hub),
         ("SECURITY.md", r"only a well-formed reply counts \(the driver's\s+own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site\)",
          lambda m: 'if not (msg.get("method") is None and ("result" in msg or "error" in msg) and answer_ok(msg)):' in hub),
         ("SECURITY.md", r"Replies count in the order their requests were sent: a read or a list sent before a\s+window showed a key never ends its display, whenever it's answered",
