@@ -422,7 +422,8 @@ every sink whose filters it passes.
 - **At the moment it happens.** The command or bridge that emits the event
   tries each matching sink right away, in parallel, with a 3-second timeout.
   The hub (and `mcp-lazy` with `MCP_HUB=off`) does this on a background thread, and the `actions` events come from a
-  process beside the connection (SECURITY.md, "Signed action log"), so a tool call never waits.
+  process beside the connection (SECURITY.md, "Signed action log"; when it's gone, from the connection's relay, on a
+  background thread too), so a tool call never waits.
 - **Then a backlog.** An event that couldn't be delivered stays in that
   sink's backlog on disk (0600), and the next events queue behind it, so each
   sink receives events in order. A failing sink is retried after 15 s, then 30

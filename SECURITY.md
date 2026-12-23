@@ -98,13 +98,14 @@ How it resists tampering:
   is gone, however it went. Then it adds a result for each call that had none
   ("the connection to the VM closed before this call finished"), the end
   (`cut_off`) and the final signature, and `actions verify` says so. It signs
-  only a file that ends with the last record it heard of, or with the one before
-  it (then the end says `unwritten`: the last one never reached the file). A file
-  that was changed or added to in between, or that lost more than that, is left
-  without a final signature. With no follower (it couldn't be started, or was
-  killed), the relay finishes the log itself when its client or the VM's side
-  closes the connection; if it's killed or told to end then, or the Mac loses
-  power, the log is left without one too.
+  only a file whose chain is whole and that ends with the last record it heard
+  of, or with the one before it (then the end says `unwritten`: the last one never
+  reached the file, or only part of it did). A file that was changed or added to
+  in between, or that lost more than that, is left as it is, without a final
+  signature. With no follower (it couldn't be started, or was killed), the relay
+  finishes the log itself when its client or the VM's side closes the connection;
+  if it's killed or told to end then, or the Mac loses power, the log is left
+  without one too.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
@@ -4242,7 +4243,7 @@ needed too, since it can't say which window it came from. Every message is judge
 from: one from a connection a reconnect, or a bounded session's end, has replaced is never the current connection's,
 whatever id it carries (an answer naming a current call is only scanned that way and dropped, and that call's own
 answer can still come; a request or notification from it is dropped). When a bounded session ends, its connection's
-input closes, and what of it is still running 3 seconds later is ended. A reconnect starts the next connection's
+input closes, and what of it is still running 15 seconds later is ended. A reconnect starts the next connection's
 runtime as one step with a message being looked at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
 while it starts the next generation and empties the runtime. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key

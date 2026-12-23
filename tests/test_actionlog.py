@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,7 +52,8 @@ def verify(path, base, pub):
 
 # --- how a connection's log ends ----------------------------------------------------------------------------------------
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
-# an answer that doesn't fit in a pipe. With DRIVER_STAYS it outlives its input and SIGTERM (an SSH left behind).
+# an answer that doesn't fit in a pipe, "half" one with half a character in it. With DRIVER_STAYS it outlives its input
+# and SIGTERM (an SSH left behind).
 DRIVER = r'''
 import json, os, signal, sys, time
 stays = os.environ.get("DRIVER_STAYS")
@@ -63,7 +65,7 @@ for line in sys.stdin:
     if name == "deaf":
         time.sleep(600)
     if name != "never":
-        text = "x" * (4 << 20) if name == "long" else str(os.getpid())
+        text = {"long": "x" * (4 << 20), "half": "half \ud83d"}.get(name, str(os.getpid()))
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": text}]}}), flush=True)
 if stays:
     time.sleep(600)
@@ -73,6 +75,27 @@ KEYGEN = """#!/bin/sh
 case "$*" in *"-Y sign"*) echo >> "$0.began"; sleep "$(cat "$0.takes")";; esac
 exec /usr/bin/ssh-keygen "$@"
 """
+
+
+# A relay with no follower, some of its log's steps slowed down: SLOW gives the seconds each waits before it starts (call
+# and result: a tool named "slow" only), leaving a mark as it does.
+SLOWED = r'''
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+import actionlog, mcp_relay
+actionlog._start_follower = lambda *_: (None, None)
+def slow_down(step, seconds):
+    real = getattr(actionlog.ActionLog, step)
+    def slow(self, *a, **k):
+        if step == "has_follower" or a[1] == "slow":
+            open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), step + ".began"), "w").close()
+            time.sleep(seconds)
+        return real(self, *a, **k)
+    setattr(actionlog.ActionLog, step, slow)
+for step, seconds in json.loads(os.environ["SLOW"]).items():
+    slow_down(step, seconds)
+sys.exit(mcp_relay.main(sys.argv[2:]))
+'''
 
 
 def until(cond, seconds=60):
@@ -104,8 +127,12 @@ class Relay:
         self.takes(0)
         open(driver, "w").write(DRIVER)
         self.base, self.key, self.n = os.path.join(self.td, "actions"), os.path.join(self.td, "keys", "action-log"), 0
+        relay = [os.path.join(LAB, "lib", "mcp_relay.py")]
+        if "SLOW" in env:
+            relay = [os.path.join(self.td, "slowed.py"), os.path.join(LAB, "lib")]
+            open(relay[0], "w").write(SLOWED)
         self.p = subprocess.Popen(
-            [sys.executable, os.path.join(LAB, "lib", "mcp_relay.py"), sys.executable, driver], stdin=subprocess.PIPE,
+            [sys.executable, *relay, sys.executable, driver], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
             env=dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=self.base, MCOMP_ACTION_LOG_KEY=self.key,
                      MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), PATH=self.td + ":" + os.environ["PATH"], **env))
@@ -115,13 +142,15 @@ class Relay:
         os.replace(self.keygen + ".takes.new", self.keygen + ".takes")
 
     def call(self, name="click", answer=True, args=None):
-        """The driver's words when it answers; else once the call is in the log."""
+        """The driver's words when it answers; else once the call is in the log (answer None: at once)."""
         self.n += 1
         self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": "tools/call",
                                         "params": {"name": name, "arguments": args or {}}}) + "\n").encode())
         self.p.stdin.flush()
         if answer:
             return json.loads(self.p.stdout.readline())["result"]["content"][0]["text"]
+        if answer is None:
+            return None
         n = self.n
         return until(lambda: any(r["type"] == "call" and r["id"] == n for r in self.records()))
 
@@ -157,14 +186,16 @@ class Relay:
         return self.lasts()
 
     def ended(self):
-        """How the log ends once its follower is done: signed?, cut off?, the calls that don't have one result, whether
-        the follower is still there."""
+        """How the log ends once its follower is done: signed?, cut off?, the calls that don't have one result, and the
+        results that don't follow their call, whether the follower is still there."""
         self.p.wait(60)
         gone = until(lambda: not followers(self.td))
         v, recs = verify(self.path(), self.base, self.key + ".pub"), self.records()
         ids = [r["id"] for r in recs if r["type"] == "result"]
+        made = {r["id"]: r["seq"] for r in recs if r["type"] == "call"}
         return {"signed": v["ok"] and v["final"] and v["unsigned"] == 0, "cut_off": v["cut_off"],
-                "not one result": [r["id"] for r in recs if r["type"] == "call" and ids.count(r["id"]) != 1],
+                "not one result": [i for i in made if ids.count(i) != 1]
+                + [r["id"] for r in recs if r["type"] == "result" and not made.get(r["id"], r["seq"]) < r["seq"]],
                 "follower gone": gone, "calls": v["calls"]}
 
     def __enter__(self):
@@ -309,6 +340,96 @@ def endings():
                 "it signs its log to its end itself" if way[2] else "its log is left without a final signature"), ok, got)
 
 
+def closed_meanwhile(td):
+    """The VM's side closes while the relay's other thread is at a record, and no follower finishes the log: the relay's
+    reader closes it, wherever the other is, and still each call in it has one result, after it."""
+    print("# a log closed while another thread is at a record")
+    # A call about to be recorded: neither it nor a result is in the log (it never reached the VM).
+    with Relay(SLOW='{"call": 1.5}') as r:
+        pid = int(r.call())
+        r.call("slow", answer=None)
+        began = until(lambda: os.path.exists(os.path.join(r.td, "call.began")))
+        os.kill(pid, signal.SIGKILL)
+        got = r.ended()
+        check("the VM's side closes right before a call is recorded: the log has neither the call nor a result of it",
+              began and got["signed"] and not got["not one result"] and got["calls"] == 1, got)
+    # A call that couldn't be sent, its result about to be recorded: it has the one the end gives it.
+    with Relay(SLOW='{"has_follower": 1, "result": 3}') as r:
+        os.kill(int(r.call()), signal.SIGKILL)
+        began = until(lambda: os.path.exists(os.path.join(r.td, "has_follower.began")))
+        r.call("slow", answer=None)
+        began = began and until(lambda: os.path.exists(os.path.join(r.td, "result.began")))
+        got, last = r.ended(), [x for x in r.records() if x["type"] == "result"][-1]
+        check("...right before the result of a call that couldn't be sent is: the end gives it one", began and got["signed"]
+              and not got["not one result"] and got["calls"] == 2 and last["rpc_error"] == actionlog.DROPPED, (got, last))
+    # The log by itself: what comes after its end isn't in it, and two threads' records never leave a call without one.
+    cfg = {"dir": os.path.join(td, "meanwhile"), "key": os.path.join(td, "keys", "meanwhile"), "keep_text": False}
+    log = actionlog.ActionLog({"bridge_pid": 1, "cwd": "/x"}, cfg)
+    log.call("a", "click", {})
+    log.call("b", "click", {})
+    log.result("a", "click", {"result": {"content": []}})
+    log.close()
+    n = len(lines(log.path))
+    log.result("b", "click", {"result": {"content": []}})
+    log.call("c", "click", {})
+    log.close()
+    res = [(r["id"], r.get("rpc_error"), type(r["ms"])) for r in map(json.loads, lines(log.path)) if r["type"] == "result"]
+    check("closing a log gives a call without a result one, and what's recorded later isn't in it", len(lines(log.path)) == n
+          and res == [("a", None, int), ("b", actionlog.DROPPED, int)] and verify(log.path, cfg["dir"], cfg["key"] + ".pub")["final"],
+          res)
+    bad = []
+    for i in range(12):
+        log = actionlog.ActionLog({"bridge_pid": 10 + i, "cwd": "/x"}, cfg)
+
+        def work(log=log):
+            n = 0
+            while not log.closed:
+                n += 1
+                log.call(n, "click", {})
+                log.result(n, "click", {"result": {"content": []}})
+        workers = [threading.Thread(target=work)]
+        for w in workers:
+            w.start()
+        time.sleep(0.01 + 0.013 * i)
+        log.close()
+        for w in workers:
+            w.join()
+        recs, waiting = [json.loads(x) for x in lines(log.path)], []
+        for r in recs:
+            if r["type"] == "call":
+                waiting.append(r["id"])
+            elif r["type"] == "result":
+                if r["id"] not in waiting:
+                    bad.append((i, "a result with no call", r["id"]))
+                waiting = [x for x in waiting if x != r["id"]]
+        if waiting or [r["type"] for r in recs[-2:]] != ["end", "checkpoint"]:
+            bad.append((i, waiting, [r["type"] for r in recs[-3:]]))
+    check("a log closed at any moment while another thread records calls: one result after each call, then the end", not bad,
+          bad)
+
+
+def half_characters():
+    """A call or an answer with half a character in it (JSON can hold one, UTF-8 can't) is recorded like any other."""
+    print("# text that isn't whole characters")
+    with Relay(MCOMP_ACTION_LOG_TEXT="keep") as r:
+        r.call()
+        said = r.call("half", args={"query": "find \ud83d", "text": "\udc4b"})
+        after = r.call()
+        r.p.stdin.close()
+        got, recs = r.ended(), r.records()
+        call = next(x for x in recs if x["type"] == "call" and x["tool"] == "half")
+        res = next(x for x in recs if x["type"] == "result" and x["tool"] == "half")
+        env = dict(os.environ, MCOMP_ACTION_LOG_DIR=r.base, MCOMP_ACTION_LOG_KEY=r.key)
+        shown = [subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), *a], env=env, capture_output=True,
+                                timeout=60) for a in (("show",), ("show", "--json"), ("list",), ("verify",))]
+        check("half a character in a call and in its answer: both pass and are recorded, and the connection goes on",
+              said == "half \ud83d" and after.isdigit() and got["signed"] and not got["not one result"] and got["calls"] == 3
+              and call["args"] == {"query": "find \ud83d", "text": "\udc4b"} and res["result"]["text"] == "half \ud83d",
+              (said, after, got, call, res))
+        check("...and list, show and verify read such a log", all(p.returncode == 0 and not p.stderr for p in shown)
+              and b"\\ud83d" in shown[0].stdout and shown[3].stdout.startswith(b"OK "), shown)
+
+
 def unfinished(cfg, pid, last=None, records=3):
     """A log whose writer went without closing it: its path, and what it announced."""
     r, w = os.pipe()
@@ -348,10 +469,18 @@ def follower_checks(td):
         rec["args"], ls = {"x": 99}, list(ls)
         ls[i] = json.dumps({**rec, "hash": actionlog.record_hash(rec)})
         return ls
+
+    def half(text):
+        """Text added with no line break after it."""
+        return lambda ls: ls + [text, None]
     cases = [
         ("as its writer left it", None, None, "cut off"),
         ("its last record cut off (announced, never written)", lambda ls: ls[:-1], None, "unwritten"),
-        ("its last record half written", lambda ls: ls[:-1] + [ls[-1][:40]], None, "unwritten"),
+        ("its last record half written", lambda ls: half(ls[-1][:40])(ls[:-1]), None, "unwritten"),
+        ("text added to it with no line break", half("added"), None, None),
+        ("bytes that aren't text added to it", half("added \udcff"), None, None),
+        ("half of a record that fits added to it",
+         lambda ls: half(fits(json.loads(ls[-1]), type="result", id="c2", tool="click")[:60])(ls), None, None),
         ("its last record changed, its hash made to fit", lambda ls: changed(ls, -1), None, None),
         ("its last record changed, its hash left as it was", lambda ls: ls[:-1] + [ls[-1].replace("click", "press")],
          None, None),
@@ -360,24 +489,24 @@ def follower_checks(td):
          None, None),
         ("nothing announced", None, lambda said: b"", None),
         ("another log's records announced", None, lambda said: other, None),
-        ("an earlier record changed", lambda ls: changed(ls, 1), None, "tampered"),
+        ("an earlier record changed", lambda ls: ls[:1] + [ls[1].replace("click", "press")] + ls[2:], None, None),
+        ("an earlier record changed, its hash made to fit", lambda ls: changed(ls, 1), None, None),
+        ("an earlier record taken out", lambda ls: ls[:2] + ls[3:], None, None),
+        ("two earlier records swapped", lambda ls: ls[:1] + [ls[2], ls[1]] + ls[3:], None, None),
     ]
     _p, other = unfinished(cfg, 100)
     for i, (what, change, heard, want) in enumerate(cases):
         path, said = unfinished(cfg, 200 + i)
         if change:
             ls = change(lines(path))
-            open(path, "w").write("\n".join(ls) + ("" if want == "unwritten" and len(ls[-1]) == 40 else "\n"))
+            open(path, "w", errors="surrogateescape").write("\n".join(ls[:-1]) if ls[-1] is None else "\n".join(ls) + "\n")
         before = open(path, "rb").read()
         p = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "_follow", path, key],
                            input=heard(said) if heard else said, capture_output=True, timeout=60)
         v = verify(path, base, key + ".pub")
         if want is None:
-            check(f"a log with {what}: left as it is, unsigned" if change else f"a log with {what}: left as it is",
-                  p.returncode == 1 and open(path, "rb").read() == before and not v["final"], (p, v))
-        elif want == "tampered":
-            check(f"a log with {what}: what's signed doesn't hide it (verify says so)", not v["ok"]
-                  and any("chain" in x for x in v["problems"]), v)
+            check(f"a log with {what}: left as it is, unsigned", p.returncode == 1 and open(path, "rb").read() == before
+                  and not v["final"], (p, v))
         else:
             res = [r for r in map(json.loads, lines(path)) if r["type"] == "result"]
             check(f"a log {what if want == 'cut off' else 'with ' + what}: finished and signed"
@@ -659,6 +788,8 @@ def main():
         check("files sort by time, then PID as a number",
               got == ["115959-99999.jsonl", "120000-9994.jsonl", "120000-10003.jsonl", "120001-7.jsonl"], str(got))
         endings()
+        closed_meanwhile(td)
+        half_characters()
         follower_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

@@ -231,8 +231,13 @@ def settings():
     }
 
 
+# JSON text can hold half of a character (a lone surrogate, "\ud83d"), UTF-8 can't: it stays the escape it was, in what's
+# hashed and in the file alike.
+LONE = "backslashreplace"
+
+
 def canonical(obj):
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8", LONE)
 
 
 def record_hash(rec):
@@ -307,6 +312,14 @@ def summarize_result(res, keep_text, mac_key=None):
     return out
 
 
+def _unanswered(calls, rec, at=None):
+    """Keep calls (id: the call's id, its tool, when it was made) to those without a result, now that rec is in the log."""
+    if rec["type"] == "call":
+        calls[json.dumps(rec["id"])] = (rec["id"], rec.get("tool"), at)
+    elif rec["type"] == "result":
+        calls.pop(json.dumps(rec["id"]), None)
+
+
 class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
@@ -323,6 +336,8 @@ class ActionLog:
         self._begin(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), path, name, cfg["key"])
         if followed:
             self.follower, self.tell = _start_follower(self.path, self.key)
+            if self.tell is None:
+                self.listener, self.events = _record_events()
         self.started = {}
         self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
         self.call_args = collections.OrderedDict()     # call id -> (its arguments, its number), until its result
@@ -337,11 +352,13 @@ class ActionLog:
     def _begin(self, fd, path, name, key, head=ZERO, seq=0, listener=None):
         """Write to fd (path's, opened to append) from record seq on (head: the hash of the one before it)."""
         self.path, self.name, self.key = path, name, key
-        self.f = os.fdopen(fd, "a", buffering=1, encoding="utf-8")
+        self.f = os.fdopen(fd, "a", buffering=1, encoding="utf-8", errors=LONE)
         self.lock = threading.Lock()
         self.head, self.seq, self.unsigned, self.last_sign = head, seq, 0, time.time()
         self.closed, self.sign_error = False, None
+        self.unanswered = {}        # the calls it holds without a result (_unanswered)
         self.listener = listener    # called with (record, path) after each write
+        self.events = None          # the events module, when this process sends its records' events (_record_events)
         self.follower = self.tell = None        # the process that finishes the log after this one, the pipe to it
 
     # --- writing ------------------------------------------------------------
@@ -353,7 +370,8 @@ class ActionLog:
         except BlockingIOError:
             pass                    # it's far behind; the next record's hash covers this one
         except OSError:
-            self._hang_up()         # it's gone: only this process finishes the log now
+            self._hang_up()         # it's gone: only this process finishes the log now, and sends its events
+            self.listener, self.events = _record_events()
 
     def has_follower(self):
         """Whether another process will finish the log once this one is gone: False when it couldn't be started, was
@@ -372,6 +390,7 @@ class ActionLog:
             self._announce(rec)
         self.f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
         self.head, self.seq = rec["hash"], self.seq + 1
+        _unanswered(self.unanswered, rec, time.time())
         if self.listener:
             self.listener(rec, self.path)
         return rec
@@ -485,16 +504,26 @@ class ActionLog:
                 self._sign()
             return self.sign_error is None
 
+    def _end(self, **how):
+        """A result (DROPPED) for each call without one, the end record and the final signature."""
+        for i, tool, at in list(self.unanswered.values()):
+            self._append({"type": "result", "id": i, "tool": tool, "ms": int((time.time() - at) * 1000) if at else None,
+                          "rpc_error": DROPPED})
+        self._append({"type": "end", **how})
+        self._sign(final=True)
+
     def close(self):
+        """End the log, whatever another thread is about to record: each call in it gets a result here when it has none,
+        and nothing is added after the end."""
         with self.lock:
             if self.closed:
                 return
-            self._append({"type": "end"})
-            self.unsigned += 1
-            self._sign(final=True)
+            self._end()
             self.closed = True
             self.f.close()
             self._hang_up()
+        if self.events is not None:
+            self.events.flush_async(3.0)
 
 
 # --- the follower: finishes a log whose writer is gone ----------------------------------------------------------------
@@ -578,37 +607,37 @@ def finish_log(f, path, key, heads, listener=None):
     """End the log at path (f: open to read and append) for its writer, which is gone: a result (DROPPED) for each call
     without one, the end record (cut_off; unwritten: the last record announced isn't there, or not whole) and the final
     checkpoint; only that one when the writer was cut off while it signed the end. True once the log has it. heads: the
-    (number, hash) of the last two records its writer announced. Only what the writer said it wrote is signed: a log that
-    ends with neither was changed since (or the last announcements never came), and is left as it is."""
+    (number, hash) of the last two records its writer announced. Only what the writer said it wrote is signed: a log whose
+    chain is broken, that ends with neither, or with bytes after the last one, was changed since (or the last
+    announcements never came), and is left as it is."""
     first = before = last = None
-    left, size, torn = {}, 0, False                 # the calls without a result; the length of its whole records
+    left, size, torn, head = {}, 0, False, (-1, ZERO)       # the calls without a result; the length of its whole records
     f.seek(0)
     for line in f:
         torn = not line.endswith(b"\n")
         if torn:
             break
-        size, r = size + len(line), json.loads(line)
+        r = json.loads(line)
+        if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):
+            return False
+        size, head = size + len(line), (r["seq"], r["hash"])
         first, before, last = first or r, last, r
-        if r["type"] == "call":
-            left[json.dumps(r["id"])] = r
-        elif r["type"] == "result":
-            left.pop(json.dumps(r["id"]), None)
+        _unanswered(left, r)
     if last is None:
         return False
     if before and before["type"] == "end":
         return last["type"] == "checkpoint"         # (its writer closed it: signed, or its signer failed)
-    if (last["seq"], last["hash"]) not in heads or last["hash"] != record_hash(last):
+    if head not in heads or torn and head == heads[-1]:     # (half a record is its writer's only if one more was announced)
         return False
     if torn:
         f.truncate(size)
     log = ActionLog.__new__(ActionLog)
-    log._begin(os.dup(f.fileno()), path, first["file"], key, last["hash"], last["seq"] + 1, listener)
-    if last["type"] != "end":
-        for r in left.values():
-            log._append({"type": "result", "id": r["id"], "tool": r["tool"], "ms": None, "rpc_error": DROPPED})
-        log._append({"type": "end", "cut_off": True,
-                     **({"unwritten": True} if torn or heads[-1][1] != last["hash"] else {})})
-    log._sign(final=True)
+    log._begin(os.dup(f.fileno()), path, first["file"], key, head[1], head[0] + 1, listener)
+    log.unanswered = left
+    if last["type"] == "end":
+        log._sign(final=True)
+    else:
+        log._end(cut_off=True, **({"unwritten": True} if head != heads[-1] else {}))
     log.f.close()
     return log.sign_error is None
 
@@ -638,7 +667,7 @@ def _order(name):
 
 def load(path):
     recs, bad = [], []
-    for i, line in enumerate(open(path, encoding="utf-8"), 1):
+    for i, line in enumerate(open(path, encoding="utf-8", errors="surrogateescape"), 1):     # (a byte someone broke)
         line = line.strip()
         if not line:
             continue
@@ -812,6 +841,8 @@ def main(argv):
     rest = argv[1:]
     if cmd in ("list", "show", "verify", "_follow"):
         strict_args(cmd, rest)
+        if sys.stdout:
+            sys.stdout.reconfigure(errors=LONE)
     if cmd == "_follow":
         return follow(*rest)
     if cmd == "list":

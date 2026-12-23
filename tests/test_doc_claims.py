@@ -120,7 +120,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
+    from hubguards import bounded, coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
@@ -1656,22 +1656,25 @@ CLAIMS = [
      in raw("lib/actionlog.py")),
     ("SECURITY.md", r"a result for each call that had none\s+\(\"([^\"]+)\"\), the end\s+\(`(\w+)`\) and the final signature, and "
      r"`actions verify` says so\.",
-     lambda m: actionlog.DROPPED == m[1] and '"rpc_error": DROPPED})' in raw("lib/actionlog.py")
-     and f'log._append({{"type": "end", "{m[2]}": True,' in raw("lib/actionlog.py")
+     lambda m: actionlog.DROPPED == m[1] and '"rpc_error": DROPPED})\n        self._append({"type": "end", **how})\n'
+     "        self._sign(final=True)\n" in raw("lib/actionlog.py")
+     and f"log._end({m[2]}=True, **(" in raw("lib/actionlog.py")
      and "its connection was cut off" in raw("lib/actionlog.py")),
-    ("SECURITY.md", r"It signs\s+only a file that ends with the last record it heard of, or with the one before\s+it \(then the end says "
-     r"`unwritten`: the last one never reached the file\)\. A file\s+that was changed or added to in between, or that lost more than "
-     r"that, is left\s+without a final signature\.",
+    ("SECURITY.md", r"It signs\s+only a file whose chain is whole and that ends with the last record it heard\s+of, or with the one "
+     r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
+     r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
      lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
-     and 'if (last["seq"], last["hash"]) not in heads or last["hash"] != record_hash(last):\n        return False'
+     and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n            return False'
      in raw("lib/actionlog.py")
-     and '{"unwritten": True} if torn or heads[-1][1] != last["hash"] else {}' in raw("lib/actionlog.py")),
+     and "if head not in heads or torn and head == heads[-1]:" in raw("lib/actionlog.py")
+     and '**({"unwritten": True} if head != heads[-1] else {})' in raw("lib/actionlog.py")),
     ("SECURITY.md", r"With no follower \(it couldn't be started, or was\s+killed\), the relay finishes the log itself when its client or "
      r"the VM's side\s+closes the connection; if it's killed or told to end then, or the Mac loses\s+power, the log is left without "
      r"one too\.",
      lambda m: "return self.follower is not None and self.follower.poll() is None" in raw("lib/actionlog.py")
-     and "            if not log.has_follower():\n                finish()\n        finally:\n            os._exit(" in raw("lib/mcp_relay.py")
-     and "    t.join(timeout=5)\n    finish()\n    return rc\n" in raw("lib/mcp_relay.py")),
+     and "            if not log.has_follower():\n                log.close()\n        finally:\n            os._exit("
+     in raw("lib/mcp_relay.py")
+     and "    t.join(timeout=5)\n    log.close()\n    return rc\n" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -7474,8 +7477,8 @@ def capture_claims():
          and "self.settle_lock = threading.RLock()" in hub
          and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
          and "gen = self._begin_runtime(proc)" in hub_fn("connect")
-         and mcp_hub.TRANSPORT_GRACE_S == int(m[1])
-         and "self._close_input(proc)\n        self._end_transport(proc, False)" in raw("lib/hubguards/bounded.py")
+         and bounded.BOUNDED_FINISH_S == int(m[1])
+         and "self._close_input(proc)\n        end = time.monotonic() + BOUNDED_FINISH_S" in raw("lib/hubguards/bounded.py")
          and "self.stale_scan(msg)" in hub_fn("from_replaced")
          and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
          and "def fix24_checks():" in raw("tests/test_secret_capture.py")),

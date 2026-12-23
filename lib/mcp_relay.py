@@ -40,7 +40,6 @@ import actionlog  # noqa: E402
 import mcp_hub  # noqa: E402  (READ_ONLY, the handoff refusal)
 import owners  # noqa: E402
 import wirelimits  # noqa: E402
-from actionlog import DROPPED  # noqa: E402
 
 REFUSED = "notifications/metacomputer/refused"
 WITHHELD_NOTE = "notifications/metacomputer/withheld"   # an answer the hub withheld: its driver connection was replaced
@@ -133,13 +132,6 @@ def main(cmd):
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
 
-    def finish():
-        """A result for each call without one, and the log's end."""
-        with plock:
-            for key, tool in pending.items():
-                log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
-            log.close()
-
     client_done = threading.Event()
 
     def downstream():           # VM -> client
@@ -189,10 +181,10 @@ def main(cmd):
 
     def closing(why):
         if client_done.is_set():
-            return               # the client closed first: main() finishes
+            return               # the client closed first: main() closes the log
         # The driver's side ended (or misbehaved): nothing more can happen on this connection. Say why and exit, so the
-        # client sees the end now rather than at its next write. The main thread may be in the middle of a record: the
-        # follower finishes the log, and only without one does this thread.
+        # client sees the end now rather than at its next write. The main thread may be in the middle of a record, which
+        # can take a while: the follower finishes the log, and only without one does this thread.
         try:
             proc.kill()
         except OSError:
@@ -205,7 +197,7 @@ def main(cmd):
             pass
         try:
             if not log.has_follower():
-                finish()
+                log.close()
         finally:
             os._exit(0 if not why else 1)
 
@@ -299,7 +291,7 @@ def main(cmd):
         pass
     rc = proc.wait()
     t.join(timeout=5)
-    finish()
+    log.close()
     return rc
 
 

@@ -26,6 +26,7 @@ import os
 import pty
 import re
 import shutil
+import signal
 import socket
 import ssl
 import struct
@@ -1010,6 +1011,39 @@ def main():
             check(f"...each record's event once, whether the relay closed its log or was killed ({how}), and from while "
                   "it's open", early and sent == wrote and len(wrote) > 26
                   and [t for _f, _n, t in wrote[-2:]] == ["end", "checkpoint"], (early, sent, wrote))
+        # Without its follower (killed while the connection is open, or never started) the relay sends them itself.
+        alone = os.path.join(TD, "relay_alone.py")
+        open(alone, "w").write("import sys\nsys.path.insert(0, sys.argv[1])\nimport actionlog, mcp_relay\n"
+                               "actionlog._start_follower = lambda *_: (None, None)\nsys.exit(mcp_relay.main(sys.argv[2:]))\n")
+        for how, relay in (("was killed", [os.path.join(LAB, "lib", "mcp_relay.py")]),
+                           ("couldn't be started", [alone, os.path.join(LAB, "lib")])):
+            refill()
+            base = len(act.reqs)
+            k = subprocess.Popen([PY, *relay, PY, fake], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, env=aenv)
+
+            def calls(n, k=k):
+                for i in range(n):
+                    k.stdin.write((json.dumps(dict(msgs[1], id=f"{n}.{i}")) + "\n").encode())
+                    k.stdin.flush()
+                    k.stdout.readline()
+            calls(3)
+            f = next(p for p in actionlog.files(os.path.join(TD, "actions")) if p.endswith(f"-{k.pid}.jsonl"))
+            before = 0
+            if how == "was killed":
+                before = len(open(f).readlines())
+                for pid in followers(TD):
+                    os.kill(pid, signal.SIGKILL)
+                until(lambda: not followers(TD))
+            calls(12)
+            k.stdin.close()
+            k.wait(60)
+            cli("drain", "--now")
+            sent = [(d["data"].get("record_seq"), d["type"]) for d in (b["data"] for b in act.bodies()[base:])]
+            wrote = [(r["seq"], r["type"]) for r in map(json.loads, open(f))]
+            check(f"...a relay whose follower {how} sends its records' events itself, each once",
+                  [x for x in sent if x[0] >= before] == wrote[before:] and len(wrote) > before + 24
+                  and wrote[-1][1] == "checkpoint" and len(set(sent)) == len(sent), (before, sent, wrote))
         alog = actionlog.files(os.path.join(TD, "actions"))[-1]
         lines = open(alog).read().splitlines()
         rec = json.loads(lines[1])
