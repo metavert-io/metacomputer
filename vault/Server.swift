@@ -996,10 +996,14 @@ final class UnlockServer {
         return known
     }
 
+    /// A sink's key in this process's tables: its name and stamp, so one removed and added again under its name starts
+    /// afresh.
+    func sinkKey(_ name: String, _ sink: AuditSink) -> String { name + "|" + sinkStamp(sink) }
+
     /// This process's own place for a sink (sinkLock held). Starts from the saved state, whose
     /// MAC must check out; otherwise from the sink's first event.
     func cursor(_ name: String, _ sink: AuditSink) -> Int {
-        let k = name + "|" + sinkStamp(sink)
+        let k = sinkKey(name, sink)
         if let c = cursors[k] { return c }
         let (st, trusted) = loadSinkState(paths, name, sink, key: auditKey)
         if !trusted {
@@ -1013,7 +1017,7 @@ final class UnlockServer {
     /// their id and hash, never just a seq). Returns the problem, if any, and whether it stopped
     /// at its deadline with more to send.
     func deliver(_ name: String, _ sink: AuditSink, _ p: Payload, deadline: Date) -> (String?, Bool) {
-        let k = name + "|" + sinkStamp(sink)
+        let k = sinkKey(name, sink)
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
         cursors[k] = d.delivered
@@ -1041,17 +1045,26 @@ final class UnlockServer {
     }
 
     func flushLocked(force: Bool, onlyRequired: Bool, deadline: Date) -> [(String, String, Bool)] {
-        guard let p = try? load(), let sinks = p.audit_sinks, !sinks.isEmpty else { return [] }
+        guard let p = try? load() else { return [] }
+        let sinks = p.audit_sinks ?? [:]
+        let live = Set(sinks.map { sinkKey($0.key, $0.value) })
+        for k in sinkNext.keys where !live.contains(k) {     // a removed sink has nothing to try again
+            sinkNext[k] = nil
+            sinkShown[k] = nil
+            sinkFailures[k] = nil
+        }
+        if sinks.isEmpty { return [] }
         var behind: [(String, String, Bool)] = []
         let last = lastAuditSeq(paths.audit)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
         for name in sinks.keys.sorted() {
             let sink = sinks[name]!
+            let k = sinkKey(name, sink)
             if onlyRequired && !sink.required { continue }
             // Nothing new, and no attempt to repeat. After one that failed it's tried again even so, which clears its error
             // (a log that couldn't be read, and can be now).
-            if let last, cursor(name, sink) >= last, sinkNext[name] == nil { continue }
-            if !force, let next = sinkNext[name], next > Date() {
-                behind.append((name, sinkShown[name] ?? "retrying", sink.required))
+            if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }
+            if !force, let next = sinkNext[k], next > Date() {
+                behind.append((name, sinkShown[k] ?? "retrying", sink.required))
                 continue
             }
             if receivedSignal != 0 || Date() >= deadline {
@@ -1060,18 +1073,18 @@ final class UnlockServer {
             }
             let (problem, incomplete) = deliver(name, sink, p, deadline: deadline)
             if let problem {
-                sinkFailures[name, default: 0] += 1
-                sinkNext[name] = Date().addingTimeInterval(min(60, pow(2, Double(min(sinkFailures[name]!, 6)))))
-                if sinkShown[name] != problem {
+                sinkFailures[k, default: 0] += 1
+                sinkNext[k] = Date().addingTimeInterval(min(60, pow(2, Double(min(sinkFailures[k]!, 6)))))
+                if sinkShown[k] != problem {
                     say("\(clockTime())  audit sink \(name): can't deliver (\(problem)); retrying" + (sink.required ? "; uses are refused until it can" : ""))
-                    sinkShown[name] = problem
+                    sinkShown[k] = problem
                 }
                 behind.append((name, problem, sink.required))
             } else {
-                if sinkShown[name] != nil { say("\(clockTime())  audit sink \(name): delivering again") }
-                sinkShown[name] = nil
-                sinkFailures[name] = 0
-                sinkNext[name] = incomplete ? Date() : nil   // more to send: the next tick goes on
+                if sinkShown[k] != nil { say("\(clockTime())  audit sink \(name): delivering again") }
+                sinkShown[k] = nil
+                sinkFailures[k] = 0
+                sinkNext[k] = incomplete ? Date() : nil   // more to send: the next tick goes on
                 if incomplete { behind.append((name, "more to send", sink.required)) }
             }
         }
@@ -1113,7 +1126,7 @@ final class UnlockServer {
         }
         let behind = flushLocked(force: true, onlyRequired: true, deadline: Date().addingTimeInterval(20))
         for name in required.keys.sorted() {
-            let k = name + "|" + sinkStamp(required[name]!)
+            let k = sinkKey(name, required[name]!)
             if ackedBegins[k]?.contains(key) == true { continue }
             let why = behind.first(where: { $0.0 == name })?.1 ?? "it didn't acknowledge the record of this use"
             return "the required audit sink \(name) can't be reached (\(why)); uses are refused until it can"
@@ -2182,7 +2195,7 @@ final class UnlockServer {
                                     "headers": s.headers.compactMap { $0.first }, "delivered": place]
             let waiting = sinkBacklog(paths, from: place)
             if let w = waiting { d["backlog"] = w }
-            if let e = waiting == nil ? auditUnreadable : (sinkShown[n] ?? st.error) { d["error"] = e }
+            if let e = waiting == nil ? auditUnreadable : (sinkShown[sinkKey(n, s)] ?? st.error) { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
             if s.ca_pem != nil { d["ca"] = true }
             return d
@@ -2199,15 +2212,16 @@ final class UnlockServer {
             return ["ok": false, "status": "error", "reason": "the audit sinks are busy delivering; try again"]
         }
         defer { sinkLock.unlock() }
+        let k = sinkKey(name, s)
         let (why, incomplete) = deliver(name, s, p, deadline: Date().addingTimeInterval(30))
         if let why {
-            sinkShown[name] = why
-            if sinkNext[name] == nil { sinkNext[name] = Date() }     // the next tick goes on trying
+            sinkShown[k] = why
+            if sinkNext[k] == nil { sinkNext[k] = Date() }     // the next tick goes on trying
             return ["ok": false, "status": "error", "reason": why]
         }
-        sinkShown[name] = nil
-        sinkNext[name] = incomplete ? Date() : nil
-        sinkFailures[name] = 0
+        sinkShown[k] = nil
+        sinkNext[k] = incomplete ? Date() : nil
+        sinkFailures[k] = 0
         if incomplete { return ["ok": false, "status": "error", "reason": "more to send than fits one go; it goes on in the background"] }
         return ["ok": true, "status": "ok", "delivered": cursor(name, s)]
     }

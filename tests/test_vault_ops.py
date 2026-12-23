@@ -1183,7 +1183,8 @@ def run(td, procs):
     check("every event also goes to the unified log (subsystem io.metavert.metacomputer.vault[.test])", fill_hash in ul)
 
     # optional down: uses go on; required down: uses stop
-    rx.down.add("/hook")
+    rx.down.update(("/hook", "/old"))
+    tty([BIN, "audit-sink", "add", "old", "--kind", "webhook", "--url", f"http://127.0.0.1:{hp}/old"], [("Vault passphrase", current + "\n")])
     r = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
     check("an optional sink that's down doesn't stop a use", r.returncode == 0, r.stdout)
     sl_list = client("audit-sink", "list")
@@ -1282,9 +1283,36 @@ def run(td, procs):
     r = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
     check("...and once it answers as OTLP says, uses go ahead again", r.returncode == 0, r.stdout)
     tty([BIN, "audit-sink", "remove", "otlpodd"], [("Vault passphrase", current + "\n")])
+    # "old" failed at every use so far, so it waits a minute before it's tried again. The unlock process is stopped while
+    # another takes its name, so it never finds the name gone.
+    wait_for(lambda: caught_up(["otel", "sys", "phone", "req"]), 30)
+    os.kill(u.pid, signal.SIGSTOP)
+    try:
+        for args in (["remove", "old"], ["add", "old", "--kind", "webhook", "--url", f"http://127.0.0.1:{hp}/new"]):
+            tty([BIN, "audit-sink", *args], [("Vault passphrase", current + "\n")])
+    finally:
+        os.kill(u.pid, signal.SIGCONT)
+    got = wait_for(lambda: any(g["path"] == "/new" for g in rx.got))
+    line = next((x for x in client("audit-sink", "list").stdout.splitlines() if x.split()[:1] == ["old"]), "")
+    check("a sink added under the name of one that failed until it was removed starts afresh: its first event goes at once, and "
+          "the old error isn't shown", got and "0 waiting" in line and "last error" not in line, (got, line))
+    tty([BIN, "audit-sink", "remove", "old"], [("Vault passphrase", current + "\n")])
     rx.down.discard("/hook")
     r = client("audit-sink", "test", "hook")
     check("audit-sink test: the optional sink catches up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
+    # Everything sent: the unlock process looks only at the audit log, never at the vault. A read shows in the file's access
+    # time, which macOS moves when it's older than the file (one of three looks may meet a read of another program's).
+    everyone = ["hook", "otel", "sys", "phone", "req"]
+    wait_for(lambda: caught_up(everyone), 30)
+    vfile, looks = os.path.join(vdir, "vault.json"), []
+    for _ in range(3):
+        st = os.stat(vfile)
+        os.utime(vfile, ns=(st.st_mtime_ns - 3600 * 10 ** 9, st.st_mtime_ns))
+        time.sleep(1.6)
+        looks.append(os.stat(vfile).st_atime_ns == st.st_mtime_ns - 3600 * 10 ** 9)
+        if looks[-1]:
+            break
+    check("with nothing to send it leaves the vault alone: a sink removed while it failed is never tried again", looks[-1], looks)
     # A log over 1 GiB isn't read (here a hole before its last record, so it takes no room).
     lines = open(alog, "rb").read().splitlines(keepends=True)
     at = sum(map(len, lines[:-1]))
@@ -1309,6 +1337,7 @@ def run(td, procs):
     r = client("audit-sink", "test", "hook")
     check("...and once it can be read again they catch up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
     # ...and one that can't be read at all, while nothing is going on: every event was sent, and its size stays as it was.
+    wait_for(lambda: caught_up(everyone), 30)
     again = "audit sink hook: delivering again"
     n0, n1 = u.text().count(cant), u.text().count(again)
     os.chmod(alog, 0)
