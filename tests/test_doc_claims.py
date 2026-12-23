@@ -7037,9 +7037,11 @@ def capture_claims():
          and 'if mcp_hub.mode(env) == "off":\n            return {"ok": False,' in raw("lib/capture.py")
          and '"kind": "status"' in gate and "timeout=5, start=False)" in gate
          and "if kind != \"status\" and isinstance(p.get(\"settings\"), dict):" in raw("lib/mcp_hub.py")),
-        ("SECURITY.md", r"\(`secrets_release`: the handle, its kind, the rule, the window; never the value\), with each window it took\s+off display, and so is a refusal\s+outside the hub \(`capture_refused`: what was refused and what held it; not the task watcher's own repeated look\)",
+        ("SECURITY.md", r"\(`secrets_release`: the handle, its kind, the rule, the window; never the value\), with each window it took\s+off display, and so is a refusal\s+outside the hub \(`capture_refused`: what was refused and what held it, or why that couldn't be told; not the task\s+watcher's own repeated look\)",
          lambda m: 'actionlog.record_events("secrets_release", events)' in raw("lib/capture.py")
          and 'actionlog.record_event("capture_refused", {' in gate and "if not a.no_record:\n                    record_refusal(a.what, held, shielded, words)" in gate
+         and 'if a.cmd == "check" and not a.no_record:\n        record_refusal(a.what, False, False, why)' in gate
+         and '( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )' in cli
          and cli.count("capture_gate check --no-record") == 1 and 'for w in res.get("ended") or []:' in raw("lib/capture.py")
          and '"found_by", "window_id", "what")' in alog),
         ("SECURITY.md", r"\*\*What stays as it was:\*\* while a value is held,\s+`get` still refuses for the whole computer",
@@ -7053,8 +7055,9 @@ def capture_claims():
          lambda m: 'if gone and not d["saw"] and not d["more"]:' in sm
          and "for fl, browsers, reads in d[\"vals\"].values():\n            self._keep_forms(d, fl)\n            d[\"browsers\"] |= browsers\n            d[\"reads\"] = d[\"reads\"] or reads\n        if not d[\"browsers\"] and not d[\"reads\"]:" in sm
          and "if hid is None:\n                self.displays.clear()" in sm),
-        ("SECURITY.md", r"read again in that window, at any strength, it's masked but makes no new hold or\s+display, even while a handle read in another window holds it; in another\s+window it holds as before, and a restarted hub holds it again\. Taking it on purpose later holds it again like any key:\s+in that window under a `--begin` shield begun after the release, in every window once it's captured \(a handle another\s+window's read gave, or `--from field\|clipboard\|selection`\), whichever form of it was released\. Outside that\s+window's reads \(`metacomputer sh`'s output\) only what the detectors find is masked\. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
-         lambda m: secretmask.MAX_RELEASED == int(m[1]) and sm.count("self.released.update(") == 1
+        ("SECURITY.md", r"read again in that window, at any strength, it's masked but makes no new hold or\s+display, even while a handle read in another window holds it; in another\s+window it holds as before, and a restarted hub holds it again\. Taking it on purpose later holds it again like any key:\s+in that window under a `--begin` shield begun after the release, in every window once it's captured \(a handle another\s+window's read gave, or `--from field\|clipboard\|selection`\), whichever form of it was released\. Outside that\s+window's reads \(`metacomputer sh`'s output, the action log's text with `ACTION_LOG_TEXT=keep`\) only what the detectors\s+find is masked\. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
+         lambda m: secretmask.MAX_RELEASED == int(m[1]) and sm.count("self.released = released\n") == 1
+         and "self.released.update(" not in sm
          and "if len({dg for _w, dg in [*self.released, *keys]}) > MAX_RELEASED:" in sm
          and sm.index("                if released_here(v):\n") < sm.index("                seen.add(v)\n                h = live.get(v)")
          and "freed_here, freed_raw = find_held(msg, freed[0], self._salt) if freed else (set(), set())" in sm
@@ -7063,6 +7066,11 @@ def capture_claims():
          and "self.capture.mark_captured(hid, name, value)" in raw("lib/hubguards/capture_requests.py")
          and "for w in list(self._released_in) if windows is None else windows:" in sm
          and "and (before is None or turn < before)\n                        and dgs & self._digests_of(k[1], fl)]:" in sm),
+        ("SECURITY.md", r"So is one the hub\s+couldn't find again there, which would show it: a value whose forms aren't all (\d+) to (\d+) characters long, or one past\s+the (\d+) different lengths it can look for in a window; nothing is released then",
+         lambda m: (secretmask.DIGEST_Q, secretmask.MAX_DIGEST_VALUE, secretmask.MAX_LENGTHS) == tuple(map(int, m.groups()))
+         and 'return None if d["full"] else (d["index"], turns)' in sm
+         and sm.index("            if None in index.values():\n                return [], [], for_this_computer(")
+         < sm.index("            self.released = released\n") and "self._forms_of(h.value, known=True)" in sm),
         ("SECURITY.md", r"the refusal says so and to run\s+`metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:\s+no client connected, no call running, no recording, nothing held or shown",
          lambda m: "run `metacomputer hub stop`, then `metacomputer hub start`" in gate and "if mcp_hub.runs_other_code(env) else" in gate
          and 'if st.get("secrets_held") or st.get("secrets_shown"):' in hub_src()
@@ -7252,7 +7260,7 @@ def capture_claims():
          and sm.index("checks += 1                 # (every candidate counts") < sm.index("if i + n > slen:")),
         ("SECURITY.md", r"in every form it can stand in, both ways \(as seen; with CRLF line breaks as LF, and LF ones as CRLF; with\s+JSON's escapes read back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and\s+each of those with line breaks, tabs, quotes and backslashes escaped as\s+the driver's markdown rows and JSON write them, non-ASCII as `\\uXXXX` too, with its line breaks as spaces, and\s+both\)",
          lambda m: 'bases.append(value.replace("\\r\\n", "\\n").replace("\\r", "\\n"))' in sm and "u = _unescape(value)" in sm
-         and 'json.dumps(x, ensure_ascii=True)[1:-1] if not x.isascii() else x):' in sm
+         and 'json.dumps(x, ensure_ascii=True)[1:-1] if known or not x.isascii() else x):' in sm
          and "raw.add(fl[0][2])               # (the value as seen" in sm
          and "a\r\nbcdefghij" in (secretmask.forms("a\nbcdefghij") or [])
          and "ab[cdefghij" in (secretmask.forms("ab\\u27e6cdefghij") or [])

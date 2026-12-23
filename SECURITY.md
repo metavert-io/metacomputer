@@ -4426,8 +4426,11 @@ display, even while a handle read in another window holds it; in another
 window it holds as before, and a restarted hub holds it again. Taking it on purpose later holds it again like any key:
 in that window under a `--begin` shield begun after the release, in every window once it's captured (a handle another
 window's read gave, or `--from field|clipboard|selection`), whichever form of it was released. Outside that
-window's reads (`metacomputer sh`'s output) only what the detectors find is masked. Only a release adds to that record (a page can't), and
-it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). This is how a false
+window's reads (`metacomputer sh`'s output, the action log's text with `ACTION_LOG_TEXT=keep`) only what the detectors
+find is masked. Only a release adds to that record (a page can't), and
+it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). So is one the hub
+couldn't find again there, which would show it: a value whose forms aren't all 8 to 65536 characters long, or one past
+the 320 different lengths it can look for in a window; nothing is released then. This is how a false
 positive that keeps showing ends; otherwise a hold ends as before, when reads stop showing it or a whole read of its
 window shows none. Both are
 yours, at your own terminal: the command refuses without one or under an agent session (`owners.at_user_terminal`, as
@@ -4439,7 +4442,8 @@ command says it can't reach them. (Like every check against your own account, th
 passing by accident, not a program set on it.) A release is in `hub.log` and, with `ACTION_LOG=on`, in the signed
 action log (`secrets_release`: the handle, its kind, the rule, the window; never the value), with each window it took
 off display, and so is a refusal
-outside the hub (`capture_refused`: what was refused and what held it; not the task watcher's own repeated look). A known format released while it's still on
+outside the hub (`capture_refused`: what was refused and what held it, or why that couldn't be told; not the task
+watcher's own repeated look). A known format released while it's still on
 screen stays masked when read again in its window, without a hold. **What stays as it was:** while a value is held,
 `get` still refuses for the whole computer: a script in
 the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older

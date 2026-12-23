@@ -2066,7 +2066,7 @@ record_blank() { # FILE STARTED|auto ENDED [UNCERTAIN]: the stretches a capture 
     --uncertain "${4:-0}"
 }
 capture_gate() { # ARGS...: lib/capture_gate.py (keys a site made: what the hub holds and shows, the quarantine)
-  "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@"
+  ( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )      # (its log's settings, this computer's name)
 }
 capture_excludes() { # BASE: sets CAPTURE_EXCLUDES (quoted tar --exclude= words for a guest command) for a copy of
   # BASE in the computer, leaving out the driver recordings a secret a site made stopped (lib/capture_gate.py); 1 when

@@ -1170,24 +1170,23 @@ def release_scope_checks():
           (here, gone, ended, st.status()))
     # More values than every window's display keeps: no release of one says it saw nothing else.
     most = secretmask.MAX_DIGESTS
-    keys = [AKID, GHP, long_key]
-    try:
-        secretmask.MAX_DIGESTS = 2
-        out = []
-        for tab in (False, True):
-            st = state()
+    keys, out = [AKID, GHP, long_key], []
+    for tab in (False, True):
+        st = state()
+        try:
+            secretmask.MAX_DIGESTS = 2
             st.mask_message(say(*keys), None, 1, None, **({"tab_pids": {5}, "tab_only": True} if tab else {}))
-            for v in keys:
-                st.release(hid_of(st, v))
-            on = st.shielded(9) and not st.held()
-            st.windows_listed([7], pids={7: 9})        # (browser 5 gone)
-            st.mask_message(say("nothing"), 7, 1, None, whole=True)
-            st.windows_listed([7], pids={7: 9})
-            out.append((on, st.shielded(9)))
-            st.release(None)
-            out[-1] += (st.any_shield(),)
-    finally:
-        secretmask.MAX_DIGESTS = most
+        finally:
+            secretmask.MAX_DIGESTS = most
+        for v in keys:
+            st.release(hid_of(st, v))
+        on = st.shielded(9) and not st.held()
+        st.windows_listed([7], pids={7: 9})        # (browser 5 gone)
+        st.mask_message(say("nothing"), 7, 1, None, whole=True)
+        st.windows_listed([7], pids={7: 9})
+        out.append((on, st.shielded(9)))
+        st.release(None)
+        out[-1] += (st.any_shield(),)
     check("a value past what every window's display keeps stays on it when each handle is released: until its browser is "
           "gone, for a tab's, else until --all (reads can't look for it)", out == [(True, True, False), (True, False, False)],
           out)
@@ -1222,6 +1221,51 @@ def release_scope_checks():
     clk[0] = 301.0
     gone, _e, _f = st.release(hid)
     check("a handle past its time can't be released (it isn't live)", gone == [] and not st.released, gone)
+    # What a release can't keep masked afterwards it doesn't release; a control character isn't one of those.
+    out = []
+    for v in ("abc\x08defghij", "abc\\bdefghij", "abc\x7fdefghij", 'C:\\new\\"x"\nthe end of it'):
+        st = state()
+        st.register(v, 7, 1, None, "a value from the field")
+        gone, _e, why = st.release(None)
+        shows = [v, json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1], secretmask._unescape(v)]
+        reads = [say(x) for x in shows]
+        n = sum(st.mask_message(m, 7, 1, None)[0] for m in reads)
+        out.append((len(gone), why, n, [x for x, m in zip(shows, reads) if x in m["result"]["content"][0]["text"]],
+                    st.held() or st.any_shield()))
+    check("a released value that holds a control character (or its escape) stays masked in its window, raw or escaped",
+          out == [(1, None, 0, [], False)] * 4, out)
+    st = state()
+    st.register("abc\x08def\tghij", 7, 1, None, "a value from the field")
+    st.release(None)
+    st.register("abc\x08def\nghij", 8, 1, None, "a value from the field")
+    check("...and taken on purpose elsewhere in another form (one with the same words on one line), it's held again there",
+          not st.released and not st._released_in, st.released)
+    st, long_value = state(), "one two, " * 8000
+    st.register(long_value, 7, 1, None, "a value from the clipboard")
+    st.mask_message(say(AKID), 7, 1, None)
+    before = sorted(st.handles)
+    one, every = st.release(hid_of(st, long_value)), st.release(None)
+    m = say(long_value)
+    n, _made, _new = st.mask_message(m, 7, 1, None)
+    check("a value too long to be found again isn't released, nor with --all: refused, nothing released, all of it held",
+          one[:2] == every[:2] == ([], []) and all("nothing was released" in x[2] and "metacomputer hub stop" in x[2]
+                                                   for x in (one, every)) and "this one" in one[2]
+          and sorted(st.handles) == before and not st.released and st.shielded(7) and n == 1 and long_value not in dumps(m),
+          (one, every, st.status()))
+    gone, _e, why = st.release(hid_of(st, AKID))
+    check("...another one in that window still is", len(gone) == 1 and why is None and not st.mask_message(
+        say(AKID), 7, 1, None)[0], (gone, why))
+    st, vals, why = state(), [], None
+    while why is None and len(vals) < 64:
+        vals.append(f'k{len(vals):03d}"q-' + "x" * (97 * len(vals)) + "\r\nline\\two")
+        st.register(vals[-1], 7, 1, None, "a value from the field")
+        gone, _e, why = st.release(hid_of(st, vals[-1]))
+    reads = [say(json.dumps(v)[1:-1], v) for v in vals]
+    n = [st.mask_message(m, 7, 1, None)[0] for m in reads]
+    check("...nor one past the lengths the hub can look for in one window: those released before it stay masked there",
+          4 < len(vals) < 64 and why and "nothing was released" in why and len(st.released) == len(vals) - 1
+          and n[:-1] == [0] * (len(vals) - 1) and n[-1] and [x.value for x in st.handles.values()] == vals[-1:]
+          and not any(v in m["result"]["content"][0]["text"] for v, m in zip(vals, reads)), (len(vals), why, n))
     named = secretmask.for_this_computer
     try:
         secretmask.for_this_computer = lambda t: t.replace("`metacomputer ", "`metacomputer --vm second ")
