@@ -5691,9 +5691,9 @@ def fix9_shield_state_checks():
     made = []
     real = secretmask.forms
 
-    def counted(v):
+    def counted(v, *a, **k):
         made.append(len(v))
-        return real(v)
+        return real(v, *a, **k)
     secretmask.forms = counted
     try:
         st = shield("Secret access key " + SHORT22)
