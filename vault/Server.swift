@@ -267,6 +267,7 @@ final class UnlockServer {
     var ackedBegins: [String: Set<String>] = [:]   // per sink, the begins it accepted
     var tamperSeen: Set<String> = []
     var auditSize: off_t = -1
+    var auditWasReadable = true
 
     // Presence mode (Approvals.swift, resolvePresence): every approval and grant needs the dialog or the
     // passphrase; a typed answer only chooses how far it reaches.
@@ -1046,7 +1047,9 @@ final class UnlockServer {
         for name in sinks.keys.sorted() {
             let sink = sinks[name]!
             if onlyRequired && !sink.required { continue }
-            if let last, cursor(name, sink) >= last { sinkShown[name] = nil; continue }
+            // Nothing new, and no attempt to repeat. After one that failed it's tried again even so, which clears its error
+            // (a log that couldn't be read, and can be now).
+            if let last, cursor(name, sink) >= last, sinkNext[name] == nil { continue }
             if !force, let next = sinkNext[name], next > Date() {
                 behind.append((name, sinkShown[name] ?? "retrying", sink.required))
                 continue
@@ -1122,16 +1125,19 @@ final class UnlockServer {
         requiredSinkProblem(op, fields, requester: who.record)
     }
 
-    /// Only when the audit log grew, or a sink is behind and its retry time has come; at most a
-    /// few seconds, so Ctrl-C and the clock are honoured.
+    /// Only when the audit log grew, can't be read any more or can be again (then no sink waits out its backoff), or a
+    /// sink's retry time has come; at most a few seconds, so Ctrl-C and the clock are honoured.
     func sinkTick() {
         var st = stat()
         let size = stat(paths.audit, &st) == 0 ? st.st_size : 0
+        let readable = auditReadable(paths.audit)
         guard sinkLock.lock(before: Date().addingTimeInterval(1)) else { return }
         defer { sinkLock.unlock() }
-        if size != auditSize || sinkNext.values.contains(where: { $0 <= Date() }) {
+        let back = readable && !auditWasReadable
+        if size != auditSize || readable != auditWasReadable || sinkNext.values.contains(where: { $0 <= Date() }) {
             auditSize = size
-            _ = flushLocked(force: false, onlyRequired: false, deadline: Date().addingTimeInterval(5))
+            auditWasReadable = readable
+            _ = flushLocked(force: back, onlyRequired: false, deadline: Date().addingTimeInterval(5))
         }
     }
 
@@ -2196,6 +2202,7 @@ final class UnlockServer {
         let (why, incomplete) = deliver(name, s, p, deadline: Date().addingTimeInterval(30))
         if let why {
             sinkShown[name] = why
+            if sinkNext[name] == nil { sinkNext[name] = Date() }     // the next tick goes on trying
             return ["ok": false, "status": "error", "reason": why]
         }
         sinkShown[name] = nil
