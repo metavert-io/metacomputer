@@ -1664,8 +1664,9 @@ CLAIMS = [
      r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
      r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
      lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
-     and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n            return False'
+     and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n                return False'
      in raw("lib/actionlog.py")
+     and 'except (ValueError, KeyError):              # (not its writer\'s)\n            return False' in raw("lib/actionlog.py")
      and "if head not in heads or torn and head == heads[-1]:" in raw("lib/actionlog.py")
      and '**({"unwritten": True} if head != heads[-1] else {})' in raw("lib/actionlog.py")),
     ("SECURITY.md", r"With no follower \(it couldn't be started, or was\s+killed\), the relay finishes the log itself when its client or "
@@ -1675,6 +1676,19 @@ CLAIMS = [
      and "            if not log.has_follower():\n                log.close()\n        finally:\n            os._exit("
      in raw("lib/mcp_relay.py")
      and "    t.join(timeout=5)\n    log.close()\n    return rc\n" in raw("lib/mcp_relay.py")),
+    # An answer counts only for what went out, once; what a log holds is never printed raw
+    ("SECURITY.md", r"It's the answer the call's client got: one the VM gives before the call\s+went out, or a second one, is "
+     r"dropped, and the first on a connection is noted \(`(\w+)`\)",
+     lambda m: "                    elif call is None and isinstance(msg[\"id\"], (str, int)):\n"
+     "                        if not unasked:              # (said once for a connection)\n                            unasked = True\n"
+     f"                            log.event(\"{m[1]}\", reason=UNASKED)\n                        continue\n" in raw("lib/mcp_relay.py")
+     and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
+     and raw("lib/mcp_relay.py").count("pending[") == 1
+     and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
+     r"--json`\s+prints it exactly\)\.",
+     lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
+     and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -2352,7 +2366,8 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
+     lambda m: "with owners.acting():\n                            going(msg[\"id\"], (name,))\n"
+     "                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")

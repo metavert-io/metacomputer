@@ -6,8 +6,10 @@
   mcp_relay.py ssh -T ...ssh arguments...
 
 Messages pass through unchanged, in order. tools/call requests and their
-responses are recorded (actionlog.py). Notes from the hub (lib/mcp_hub.py) are
-recorded and never passed on to the driver:
+responses are recorded (actionlog.py). A response counts only for a request that
+went out and has none yet: another (made up before its request was sent, or a
+second one) is dropped, so a call's result in the log is the one its client got.
+Notes from the hub (lib/mcp_hub.py) are recorded and never passed on to the driver:
 - `notifications/metacomputer/client` names the client (a Claude Code session,
   `metacomputer call`, a script) of the tools/call that follows it, since one hub
   connection carries every client's calls;
@@ -49,6 +51,7 @@ CLIENT = "notifications/metacomputer/client"
 RECORD = "notifications/metacomputer/record"       # from the hub: a record of its own (actionlog.hub_record), no text
 OURS = "notifications/metacomputer/"
 TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub answered the call with an error"
+UNASKED = "the VM answered a request that wasn't waiting for an answer (not sent yet, or answered before): not passed on"
 # The ids the hub gives its requests (mcp_hub.HUB_ID_RE): an answer too complex to parse is recorded for the request
 # its top-level "id" names (wirelimits.top_level_id), the one the hub answers; nested ids never count.
 HUB_ID_RE = re.compile(r"c\d{1,9}\.\d{1,12}|mcomp-hub-\d{1,12}")
@@ -105,7 +108,7 @@ def main(cmd):
         except OSError:
             pass
         return False
-    pending = {}            # json(id) -> tool
+    pending = {}            # json(id) -> what went out and has no answer yet: (its tool,) for a call, () for any other
     clients = {}            # json(id) -> the hub's note on whose call it is
     plock = threading.Lock()
     out = sys.stdout.buffer
@@ -115,6 +118,16 @@ def main(cmd):
         with olock:
             out.write(data)
             out.flush()
+
+    def going(mid, what=()):
+        """The request with this id goes out now: an answer to it counts from here on."""
+        with plock:
+            pending[json.dumps(mid)] = what
+
+    def answered(mid):
+        """What an answer with this id is to (going), once; None when nothing waits for it."""
+        with plock:
+            return pending.pop(json.dumps(mid), None)
 
     def refuse(mid, text):
         to_client((json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
@@ -135,7 +148,7 @@ def main(cmd):
     client_done = threading.Event()
 
     def downstream():           # VM -> client
-        why = None
+        why, unasked = None, False
         try:
             while True:
                 try:
@@ -148,24 +161,25 @@ def main(cmd):
                     why = "oversize"     # a line from the VM that doesn't end within the limit: drop the connection
                     log.event("protocol_error", reason=f"the VM sent a message over {MAX_MSG >> 20} MB; connection closed")
                     break
+                own = False
                 try:
-                    msg = wirelimits.loads(line)     # not JSON or nested too deeply: passed on unlogged (the hub skips it)
+                    msg = wirelimits.loads(line)
                 except wirelimits.LimitError:
-                    msg = None                       # too complex: the hub answers the call its top-level id names
-                    key = wirelimits.top_level_id(line)              # with an error, and the log says so
-                    if isinstance(key, str) and HUB_ID_RE.fullmatch(key):
-                        with plock:
-                            tool = pending.pop(json.dumps(key), None)
-                        if tool:
-                            log.result(key, tool, {"error": {"message": TOO_COMPLEX}}, own=True)
+                    # Too complex: the hub answers the call its top-level id names with an error, and the log says so.
+                    key = wirelimits.top_level_id(line)
+                    own = isinstance(key, str) and HUB_ID_RE.fullmatch(key) is not None
+                    msg = {"id": key, "error": {"message": TOO_COMPLEX}} if own else None
                 except ValueError:
-                    msg = None
+                    msg = None                       # not JSON: passed on unlogged (the hub skips it)
                 if isinstance(msg, dict) and msg.get("method") is None and "id" in msg:
-                    key = json.dumps(msg["id"])
-                    with plock:
-                        tool = pending.pop(key, None)
-                    if tool:
-                        log.result(msg["id"], tool, msg)
+                    call = answered(msg["id"])
+                    if call:
+                        log.result(msg["id"], call[0], msg, own=own)
+                    elif call is None and isinstance(msg["id"], (str, int)):
+                        if not unasked:              # (said once for a connection)
+                            unasked = True
+                            log.event("protocol_error", reason=UNASKED)
+                        continue
                 try:
                     to_client(line)
                 except (BrokenPipeError, OSError, ValueError):
@@ -255,8 +269,6 @@ def main(cmd):
                     log.refused(str(name), p.get("arguments") or {}, text, client=client)
                     refuse(msg["id"], text)
                     continue
-                with plock:
-                    pending[json.dumps(msg["id"])] = name
                 log.call(msg["id"], name, p.get("arguments") or {}, client=client)
                 if acting:
                     # Signing the record can take a while: look again right before it goes, holding the dispatch
@@ -264,6 +276,7 @@ def main(cmd):
                     sent = None
                     try:
                         with owners.acting():
+                            going(msg["id"], (name,))
                             sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
                         if sent:
                             continue
@@ -273,15 +286,19 @@ def main(cmd):
                     except (OSError, TimeoutError):
                         text = ("The action-log relay couldn't check whether the user has the computer (a handoff "
                                 "being opened?), so it didn't pass the call on. Check `metacomputer handoff status`.")
-                    with plock:
-                        pending.pop(json.dumps(msg["id"]), None)
-                    log.result(msg["id"], name, {"error": {"message": text}})
-                    if sent is False:       # the VM stopped taking messages: fail the call, end the connection
-                        to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                            "content": [{"type": "text", "text": text}], "isError": True}}) + "\n").encode())
+                    if sent is None or answered(msg["id"]):    # (else the VM answered the part it got: its result)
+                        log.result(msg["id"], name, {"error": {"message": text}})
+                        if sent is None:
+                            refuse(msg["id"], text)
+                        else:
+                            to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                                "content": [{"type": "text", "text": text}], "isError": True}}) + "\n").encode())
+                    if sent is False:       # the VM stopped taking messages: end the connection
                         break
-                    refuse(msg["id"], text)
                     continue
+                going(msg["id"], (name,))
+            elif method is not None and "id" in msg:
+                going(msg["id"])
         if not to_vm(line):
             break
     client_done.set()

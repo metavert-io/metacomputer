@@ -597,7 +597,7 @@ def action_log_refs(task, cfg=None):
             continue
         rel = os.path.relpath(p, base)
         try:
-            recs, _bad = actionlog.load(p)
+            recs, _bad = actionlog.load(p, strict=True)
         except (OSError, UnicodeDecodeError, ValueError):   # gone since it was listed, or not text: named, not read
             out["unreadable"].append(rel)
             continue

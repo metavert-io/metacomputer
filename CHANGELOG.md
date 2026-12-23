@@ -69,7 +69,16 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Half a character no longer ends the connection when the action log is on** (`lib/actionlog.py`). JSON can hold half
   of one (an emoji cut in two, `"\ud83d"`), UTF-8 can't: a call or an answer with one in it couldn't be recorded, and the
   driver's connection ended for every client. It's recorded as the escape it was; `actions list`, `show` and `verify`
-  read such a log, and one with a byte in it that isn't text (`verify` says that record was changed).
+  read such a log.
+- **`actions list`, `show` and `verify` read a log whatever was done to it, and print nothing in it raw**
+  (`lib/actionlog.py`). A byte that isn't text, or a record of another shape, ended them with an error (`verify --all`
+  before the files after it, and before its event); now `verify` says the file was changed and goes on. An error's text
+  in a log comes from the VM, and `show` printed its control characters as they were, which could rewrite what's on the
+  screen or set the clipboard: they're escaped, and each record stays on one line.
+- **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
+  call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
+  the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection
+  (`protocol_error`).
 - **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
   `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was

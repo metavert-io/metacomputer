@@ -69,6 +69,7 @@ SIGN_TIMEOUT_S = float(os.environ.get("MCOMP_SIGN_TIMEOUT_S") or 10)
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import termsafe  # noqa: E402
 try:
     import cardmask  # noqa: E402  (card details never reach the log: SECURITY.md, "Paying for things")
     import secretmask  # noqa: E402  (nor keys a site makes: SECURITY.md, "Keys a site makes (capture)")
@@ -244,6 +245,17 @@ def record_hash(rec):
     return hashlib.sha256(canonical({k: v for k, v in rec.items() if k != "hash"})).hexdigest()
 
 
+def _record(line):
+    """The record in one line (bytes) of a log; ValueError when it holds none: not UTF-8, not JSON, or not an object."""
+    try:
+        rec = json.loads(line.decode("utf-8"))
+    except RecursionError:              # (nested without end)
+        rec = None
+    if not isinstance(rec, dict):
+        raise ValueError("not a record")
+    return rec
+
+
 def pub_path(key):
     return key if key.endswith(".pub") else key + ".pub"
 
@@ -263,7 +275,7 @@ def fingerprint(pub):
 
 
 def checkpoint_message(name, seq, head, final):
-    return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode()
+    return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode("utf-8", LONE)
 
 
 def redact(obj, depth=0):
@@ -589,10 +601,10 @@ def follow(path, key, source=0):
             if tell is not None:                    # an event for each record written since
                 *whole, part = (part + f.read()).split(b"\n")
                 try:
-                    for rec in map(json.loads, whole):
-                        got = rec["seq"]
+                    for rec in map(_record, whole):
+                        got += 1                    # (its number: a record a line, from 0)
                         tell(rec, path)
-                except (ValueError, TypeError, KeyError):   # (not its writer's: someone changed the file)
+                except ValueError:                  # (not its writer's: someone changed the file)
                     tell = None
             if data == b"":
                 break
@@ -617,18 +629,19 @@ def finish_log(f, path, key, heads, listener=None):
         torn = not line.endswith(b"\n")
         if torn:
             break
-        r = json.loads(line)
-        if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):
+        try:
+            r = _record(line)
+            if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):
+                return False
+            _unanswered(left, r)
+        except (ValueError, KeyError):              # (not its writer's)
             return False
         size, head = size + len(line), (r["seq"], r["hash"])
         first, before, last = first or r, last, r
-        _unanswered(left, r)
-    if last is None:
+    if head not in heads or torn and head == heads[-1]:     # (half a record is its writer's only if one more was announced)
         return False
     if before and before["type"] == "end":
         return last["type"] == "checkpoint"         # (its writer closed it: signed, or its signer failed)
-    if head not in heads or torn and head == heads[-1]:     # (half a record is its writer's only if one more was announced)
-        return False
     if torn:
         f.truncate(size)
     log = ActionLog.__new__(ActionLog)
@@ -665,17 +678,31 @@ def _order(name):
     return (t, 0, int(pid), name) if pid.isdigit() else (t, 1, 0, name)
 
 
-def load(path):
+def load(path, strict=False):
+    """Its records, and the numbers of its lines that aren't one (strict: a line that isn't text is an error instead,
+    UnicodeDecodeError)."""
     recs, bad = [], []
-    for i, line in enumerate(open(path, encoding="utf-8", errors="surrogateescape"), 1):     # (a byte someone broke)
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            recs.append(json.loads(line))
-        except ValueError:
-            bad.append(i)
+    with open(path, "rb") as f:
+        for i, line in enumerate(f, 1):
+            try:
+                recs.append(_record(line))
+            except ValueError as e:
+                if strict and isinstance(e, UnicodeDecodeError):
+                    raise
+                bad.append(i)
     return recs, bad
+
+
+def _part(rec, key):
+    """An object in a record, by its key ({} when it isn't one: someone changed it)."""
+    v = rec.get(key)
+    return v if isinstance(v, dict) else {}
+
+
+def _say(line):
+    """Print one line about a log. What's in a log can be the VM's own words (an error's text): escaped, and never a
+    line of their own."""
+    print(termsafe.escape_for_terminal(line).replace("\n", "\\n"))
 
 
 def verify_sig(pub, message, sig):
@@ -684,8 +711,8 @@ def verify_sig(pub, message, sig):
         with open(allowed, "w") as f:
             f.write(f'{SIGNER} namespaces="{NAMESPACE}" {open(pub).read().strip()}\n')
         sigf = os.path.join(td, "sig")
-        with open(sigf, "w") as f:
-            f.write(sig)
+        with open(sigf, "w", encoding="utf-8", errors=LONE) as f:
+            f.write(str(sig))
         r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", SIGNER, "-n", NAMESPACE, "-s", sigf],
                            input=message, capture_output=True)
         return r.returncode == 0
@@ -696,8 +723,9 @@ def verify_file(path, base, pub):
     recs, bad = load(path)
     # Signatures name the file as it was written (DAY/TIME-PID.jsonl), so a copy
     # (e.g. in a task folder) still verifies; the chain ties the name to the rest.
-    name = (recs[0].get("file") if recs and recs[0].get("type") == "start" else None) or os.path.relpath(path, base)
-    problems = [f"line {n}: not JSON" for n in bad]
+    start = recs[0] if recs and recs[0].get("type") == "start" else {}
+    name = start.get("file") or os.path.relpath(path, base)
+    problems = [f"line {n}: not a record" for n in bad]
     prev, signed_through, final, calls = ZERO, -1, False, 0
     for i, r in enumerate(recs):
         seq = r.get("seq")
@@ -732,12 +760,11 @@ def verify_file(path, base, pub):
         prev = r.get("hash")
     last_cp = max((i for i, r in enumerate(recs) if r.get("type") == "checkpoint"), default=-1)
     unsigned = len(recs) - 1 - last_cp if recs else 0
-    start = recs[0] if recs and recs[0].get("type") == "start" else {}
     end = next((r for r in recs[-2:] if final and r.get("type") == "end"), {})
     return {"file": name, "ok": not problems, "problems": problems, "records": len(recs), "calls": calls,
             "signed_through": signed_through, "unsigned": unsigned, "final": final,
             "cut_off": bool(end.get("cut_off")), "unwritten": bool(end.get("unwritten")),
-            "project": (start.get("session") or {}).get("cwd"), "signing_key": start.get("signing_key")}
+            "project": _part(start, "session").get("cwd"), "signing_key": start.get("signing_key")}
 
 
 # The hub's own records (lib/hubguards/replay.py, through the relay: notifications/metacomputer/record): an uncertain
@@ -856,11 +883,11 @@ def main(argv):
             recs, _ = load(p)
             start = recs[0] if recs else {}
             calls = sum(1 for r in recs if r.get("type") == "call")
-            errs = sum(1 for r in recs if r.get("type") == "result" and (r.get("rpc_error") or (r.get("result") or {}).get("error")))
+            errs = sum(1 for r in recs if r.get("type") == "result" and (r.get("rpc_error") or _part(r, "result").get("error")))
             refused = sum(1 for r in recs if r.get("type") == "refused")
             ended = any(r.get("type") == "end" for r in recs)
-            print(f"{os.path.relpath(p, base):32} {calls:4} calls {errs:3} errors {refused:2} refused  "
-                  f"{'ended ' if ended else 'open  '} {(start.get('session') or {}).get('cwd', '')}")
+            _say(f"{os.path.relpath(p, base):32} {calls:4} calls {errs:3} errors {refused:2} refused  "
+                 f"{'ended ' if ended else 'open  '} {_part(start, 'session').get('cwd', '')}")
         return 0
     if cmd == "show":
         js = "--json" in rest
@@ -876,25 +903,23 @@ def main(argv):
             print(json.dumps(recs, indent=1, ensure_ascii=False))
             return 0
         for r in recs:
-            t, ts = r.get("type"), (r.get("ts") or "")[11:19]
+            t, at, res = r.get("type"), f"{str(r.get('seq')):>5} {str(r.get('ts'))[11:19]}", _part(r, "result")
             if t == "call":
-                print(f"{r['seq']:5} {ts} -> {r.get('tool')} {_fmt_args(r.get('args'))}")
+                _say(f"{at} -> {r.get('tool')} {_fmt_args(r.get('args'))}")
             elif t == "result" and r.get("tool") == "vm_shell":   # metacomputer sh (lib/vm_shell.py)
-                res = r.get("result") or {}
                 state = f"exit {res.get('exit_code')}" if res.get("status") == "exited" else str(res.get("status"))
-                sizes = ", ".join(f"{k} {(res.get(k) or {}).get('bytes', 0)} B" for k in ("stdout", "stderr") if k in res)
-                print(f"{r['seq']:5} {ts} <- vm_shell {state} ({r.get('ms')} ms" + (f"; {sizes})" if sizes else ")"))
+                sizes = ", ".join(f"{k} {_part(res, k).get('bytes', 0)} B" for k in ("stdout", "stderr") if k in res)
+                _say(f"{at} <- vm_shell {state} ({r.get('ms')} ms" + (f"; {sizes})" if sizes else ")"))
             elif t == "result":
-                res = r.get("result") or {}
                 state = f"rpc error: {r['rpc_error']}" if r.get("rpc_error") else ("ERROR" if res.get("error") else "ok")
-                print(f"{r['seq']:5} {ts} <- {r.get('tool')} {state} ({r.get('ms')} ms, {res.get('images', 0)} img)")
+                _say(f"{at} <- {r.get('tool')} {state} ({r.get('ms')} ms, {res.get('images', 0)} img)")
             elif t == "refused":
-                print(f"{r['seq']:5} {ts} xx {r.get('tool')} refused: {r.get('reason', '')[:90]}")
+                _say(f"{at} xx {r.get('tool')} refused: {str(r.get('reason', ''))[:90]}")
             elif t == "checkpoint":
-                print(f"{r['seq']:5} {ts} == signed through record {r.get('covers_seq')}" + (" (final)" if r.get("final") else ""))
+                _say(f"{at} == signed through record {r.get('covers_seq')}" + (" (final)" if r.get("final") else ""))
             else:
                 extra = {k: v for k, v in r.items() if k not in ("seq", "ts", "type", "prev", "hash")}
-                print(f"{r['seq']:5} {ts} {t} {_fmt_args(extra) if extra else ''}")
+                _say(f"{at} {t} {_fmt_args(extra) if extra else ''}")
         return 0
     if cmd == "verify":
         pub = pub_path(rest[rest.index("--key") + 1]) if "--key" in rest else pub_path(cfg["key"])
@@ -915,19 +940,19 @@ def main(argv):
             if not v["ok"]:
                 bad += 1
                 failed.append(v["file"])
-                print(f"TAMPERED  {v['file']}")
+                _say(f"TAMPERED  {v['file']}")
                 for pr in v["problems"][:10]:
-                    print(f"          {pr}")
+                    _say(f"          {pr}")
             else:
                 notes = []
                 if v["unsigned"]:
                     notes.append(f"{v['unsigned']} record(s) after the last signature")
                 if not v["final"]:
                     notes.append("no final signature (session still open, crashed, or cut short)")
-                print(f"{'OK' if not notes else 'OK*':9} {v['file']}  {v['calls']} calls, signed through record "
-                      f"{v['signed_through']}" + (f"; {'; '.join(notes)}" if notes else "")
-                      + (f" (its connection was cut off{' during a record, which is not in it' if v['unwritten'] else ''}; "
-                         "finished right after)" if v["cut_off"] else ""))
+                _say(f"{'OK' if not notes else 'OK*':9} {v['file']}  {v['calls']} calls, signed through record "
+                     f"{v['signed_through']}" + (f"; {'; '.join(notes)}" if notes else "")
+                     + (f" (its connection was cut off{' during a record, which is not in it' if v['unwritten'] else ''}; "
+                        "finished right after)" if v["cut_off"] else ""))
         if bad:
             try:   # the optional event stream (docs/events.md); never changes the result
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

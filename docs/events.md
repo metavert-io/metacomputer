@@ -149,7 +149,7 @@ you about changes:
 | `lifecycle` | `health` | warn or error; info when it clears | The watcher's probe every 5 min, one event per change. A condition that comes back within 30 min of being announced stays quiet (and so does its recovery), so a flapping one doesn't ping you every probe. Nothing from inside the VM reaches the message or data, not even a number: the VM's report becomes fixed categories (the doctor's check failing or not reporting a result, under 3 GB free), since a VM could spell a value it was given in an "exit code" or a disk size | `condition`: `vm_off`, `gateway`, `ssh`, `not_ready`, `doctor`, `disk_low` (under 3 GB), `recording_failed`; `state`: `problem` or `ok` |
 | any | `suppressed` | info | The family limit held events back (below); sent before the next one that goes through, or by the watcher | how many, the limit |
 | `lifecycle` | `test` | info | `events sink test` | |
-| `actions` | `start`, `call`, `result`, `refused`, `withheld`, `checkpoint`, `end`, `sign_failed`, `uncertain_outcome`, `replay_refused` (the hub's replay guard, SECURITY.md "Uncertain outcomes") | info (refused, sign_failed: warn) | Each record of the signed action log as it's written (`ACTION_LOG=on`) | record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken. Never arguments or typed text. |
+| `actions` | `start`, `call`, `result`, `refused`, `withheld`, `protocol_error` (a message over the limit, or an answer that nothing waited for), `checkpoint`, `end`, `sign_failed`, `uncertain_outcome`, `replay_refused` (the hub's replay guard, SECURITY.md "Uncertain outcomes") | info (refused, sign_failed: warn) | Each record of the signed action log as it's written (`ACTION_LOG=on`) | record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken. Never arguments or typed text. |
 
 `actions` is for teams who want every tool call in their SIEM; send it to an
 OTLP or syslog sink, which batch. These events skip the local log, since the
@@ -605,7 +605,8 @@ io.metavert.metacomputer.<family>.suppressed   (the rate limit's summary, in any
 io.metavert.metacomputer.lifecycle.{started,stopped,reset,restored,checkpoint,baseline,build_done,build_failed,
                                     vm_created,vm_deleted,vm_moved,controller_connected,controller_released,health,test,storage_attached,
                                     handoff_opened,handoff_done,handoff_cancelled,handoff_timed_out}
-io.metavert.metacomputer.actions.{start,call,result,refused,checkpoint,end,sign_failed}
+io.metavert.metacomputer.actions.{start,call,result,refused,withheld,protocol_error,checkpoint,end,sign_failed,
+                                  uncertain_outcome,replay_refused}
 ```
 
 Spool producers may add types of their own (lowercase letters, digits and

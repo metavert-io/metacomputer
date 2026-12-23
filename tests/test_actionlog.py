@@ -5,8 +5,10 @@ No VM needed: the relay is pointed at a fake MCP server. Run:
     python3 tests/test_actionlog.py
 """
 import concurrent.futures
+import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -18,6 +20,7 @@ import time
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
+import events  # noqa: E402
 
 FAKE_SERVER = r'''
 import json, sys
@@ -52,21 +55,34 @@ def verify(path, base, pub):
 
 # --- how a connection's log ends ----------------------------------------------------------------------------------------
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
-# an answer that doesn't fit in a pipe, "half" one with half a character in it. With DRIVER_STAYS it outlives its input
-# and SIGTERM (an SSH left behind).
+# an answer that doesn't fit in a pipe, "half" one with half a character in it. "ahead" is answered and so is the call
+# after it, twice: at once, and while a slowed relay records it (call.began); "slow" gets two answers. With DRIVER_STAYS it
+# outlives its input and SIGTERM (an SSH left behind); with DRIVER_HASTY it answers the first call from the first bytes of
+# it, and reads no more.
 DRIVER = r'''
-import json, os, signal, sys, time
+import json, os, re, signal, sys, time
 stays = os.environ.get("DRIVER_STAYS")
 if stays:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def answer(i, text):
+    print(json.dumps({"jsonrpc": "2.0", "id": i, "result": {"content": [{"type": "text", "text": text}]}}), flush=True)
+if os.environ.get("DRIVER_HASTY"):
+    answer(int(re.search(rb'"id": (\d+)', os.read(0, 200))[1]), "hasty")
+    time.sleep(600)
 for line in sys.stdin:
     m = json.loads(line)
     name = m["params"]["name"]
     if name == "deaf":
         time.sleep(600)
     if name != "never":
-        text = {"long": "x" * (4 << 20), "half": "half \ud83d"}.get(name, str(os.getpid()))
-        print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": text}]}}), flush=True)
+        answer(m["id"], {"long": "x" * (4 << 20), "half": "half \ud83d"}.get(name, str(os.getpid())))
+    if name == "ahead":
+        answer(m["id"] + 1, "made up")
+        while not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "call.began")):
+            time.sleep(0.02)
+        answer(m["id"] + 1, "made up")
+    if name == "slow":
+        answer(m["id"], "a second one")
 if stays:
     time.sleep(600)
 '''
@@ -408,6 +424,126 @@ def closed_meanwhile(td):
           bad)
 
 
+def made_up_answers():
+    """An answer the VM makes up before a call went out, or gives a second time, goes nowhere: the log's result of a call is
+    the one its client got."""
+    print("# answers that nothing waits for")
+    with Relay(SLOW='{"call": 1.5}', MCOMP_ACTION_LOG_TEXT="keep") as r:
+        said = [r.call("ahead"), r.call("slow"), r.call()]
+        r.p.stdin.close()
+        rest, got, recs = r.p.stdout.read(), r.ended(), r.records()
+        res = [(x["id"], x.get("result", {}).get("text")) for x in recs if x["type"] == "result"]
+        odd = [x["reason"] for x in recs if x["type"] == "protocol_error"]
+        check("a call answered before it was sent, again while it was recorded, and twice once sent: its client gets the "
+              "answer to what was sent, once", said[0].isdigit() and said == [said[0]] * 3 and not rest, (said, rest))
+        check("...and so does the log, after the call; that the VM did it is there once", got["signed"] and got["calls"] == 3
+              and not got["not one result"] and res == [(i, said[0]) for i in (1, 2, 3)] and len(odd) == 1
+              and "wasn't waiting for an answer" in odd[0], (got, res, odd))
+    with Relay(DRIVER_HASTY="1", MCOMP_RELAY_WRITE_TIMEOUT_S="1") as r:
+        r.call(answer=None, args={"x": ["y" * 60] * 20000})
+        said = json.loads(r.p.stdout.readline())["result"]["content"][0]["text"]
+        rest, got = r.p.stdout.read(), r.ended()
+        res = [x.get("rpc_error") for x in r.records() if x["type"] == "result"]
+        check("a call answered from its first bytes and never read whole: that answer is its one result, and its client's",
+              said == "hasty" and not rest and got["signed"] and got["calls"] == 1 and not got["not one result"]
+              and res == [None], (said, rest, got, res))
+
+
+def run_here(*argv):
+    """metacomputer actions ARGV, in this process: its exit code and what it prints."""
+    out, was = io.TextIOWrapper(io.BytesIO(), encoding="utf-8"), sys.stdout
+    sys.stdout = out
+    try:
+        rc = actionlog.main(list(argv))
+    finally:
+        sys.stdout = was
+    out.flush()
+    return rc, out.buffer.getvalue().decode("utf-8")
+
+
+def changed_logs(td):
+    """Whatever someone did to a log, list, show and verify read it, and verify says it was changed; none prints what's in
+    one raw."""
+    print("# logs that were changed")
+    base, key = os.path.join(td, "changed"), os.path.join(td, "keys", "changed")
+    cfg = {"dir": base, "key": key, "keep_text": True}
+    words = "no \x1b[2J\x1b]52;c;aGk=\x07\u202e\x9b1m\n    9 12:00:00 == signed through record 8 (final)"
+    log = actionlog.ActionLog({"bridge_pid": 1, "cwd": "/x"}, cfg)
+    log.call("a", "click", {"x": 1}, client={"kind": "script"})
+    log.result("a", "click", {"error": {"message": words}})
+    log.call("b", "type_text", {"text": "half \ud83d"})
+    log.result("b", "type_text", {"result": {"content": [{"type": "text", "text": "ok"}], "isError": True}})
+    log.event("result", id="c", tool="vm_shell", ms=5, result={"status": "exited", "exit_code": 0, "stdout": {"bytes": 3}})
+    log.refused("set_value", {"value": 1}, words)
+    log.sign_now()
+    log.close()
+    path, whole = log.path, open(log.path, "rb").read()
+    recs, unsafe = [json.loads(x) for x in lines(path)], re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e\ud800-\udfff]")
+    was, sent = (dict(os.environ), subprocess.run, events.emit), []
+    os.environ.update(MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key)
+    try:
+        # As it was written: a line for each record, and nothing in them raw.
+        shown = [run_here("show", path), run_here("list"), run_here("verify", path)]
+        check("show has a line for each record, whatever the VM's words in it are, and prints none of them raw",
+              [rc for rc, _ in shown] == [0, 0, 0] and len(shown[0][1].splitlines()) == len(recs)
+              and not any(unsafe.search(text) for _, text in shown) and "\\x1b]52;c;aGk=\\x07\\u202e\\x9b1m\\n    9" in shown[0][1],
+              shown)
+
+        # Every signature counts as good here: a change must show in the chain itself.
+        subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b"")
+        events.emit = lambda *a, **k: sent.append(a[:2])
+
+        def missed(data):
+            """What went wrong reading a log changed to this ([]: nothing did)."""
+            open(path, "wb").write(data)
+            del sent[:]
+            try:
+                (rc, text), others = run_here("verify", path), [run_here("show", path), run_here("show", path, "--json"),
+                                                                run_here("list")]
+            except Exception as e:                      # noqa: BLE001
+                return [type(e).__name__, str(e)[:80]]
+            return [x for x, ok in ((("verify", rc, text), rc == 1 and text.startswith("TAMPERED  ")), (("event", sent[:]), sent
+                    == [("security", "actions_verify_failed")]), (others, all(rc == 0 for rc, _ in others) and not any(
+                        unsafe.search(text) for _, text in (others[0], others[2])))) if not ok]
+        odd, n = [], 0
+        for i, rec in enumerate(recs):
+            for k in rec:
+                for v in (None, True, 5, "", "\ud83d", "x\x1b[2J", [1], {"a": [1]}, KeyError):
+                    if v is KeyError or v != rec[k]:
+                        new = {x: v if x == k else rec[x] for x in rec if x != k or v is not KeyError}
+                        ls, n = whole.splitlines(), n + 1
+                        ls[i] = json.dumps(new).encode()
+                        got = missed(b"\n".join(ls) + b"\n")
+                        if got:
+                            odd.append((i, rec["type"], k, v, got))
+        check("any part of a record changed to anything, or taken out: verify says so (and its event goes), list and show go on",
+              n > 500 and not odd, (n, len(odd), odd[:4]))
+        odd = []
+        for at in range(0, len(whole), 7):
+            got = missed(whole[:at] + b"\xff" + whole[at + 1:])
+            if got:
+                odd.append((at, whole[max(0, at - 20):at + 5], got))
+        for line in (b"", b"added", b"5", b"null", b"[]", b'"x"', b"{}", b"[" * 200000, b"\xff", b'\xef\xbb\xbf{}'):
+            for data in (whole + line + b"\n", line + b"\n" + whole, whole + line):
+                got = data != whole and missed(data)
+                if got:
+                    odd.append((line[:20], got))
+        check("any byte broken, any line added that isn't a record: the same", not odd, (len(odd), odd[:4]))
+    finally:
+        subprocess.run, events.emit = was[1:]
+        os.environ.clear()
+        os.environ.update(was[0])
+    # With the real signer, all files in one run: the ones with a byte broken where the signature is read, and one that's whole.
+    open(path, "wb").write(whole)
+    for name, at in (("1-sig", whole.rindex(b'"sig":"') + 30), ("2-head", whole.rindex(b'"head":"') + 12),
+                     ("3-file", whole.index(b'"file":"') + 12)):
+        open(os.path.join(os.path.dirname(path), name + ".jsonl"), "wb").write(whole[:at] + b"\xff" + whole[at + 1:])
+    p = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "verify", "--all"], capture_output=True,
+                       text=True, timeout=60, env=dict(os.environ, MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key))
+    check("verify --all goes on past files that aren't text", p.returncode == 1 and not p.stderr
+          and p.stdout.count("TAMPERED") == 3 and p.stdout.count("OK  ") == 1, p)
+
+
 def half_characters():
     """A call or an answer with half a character in it (JSON can hold one, UTF-8 can't) is recorded like any other."""
     print("# text that isn't whole characters")
@@ -473,12 +609,24 @@ def follower_checks(td):
     def half(text):
         """Text added with no line break after it."""
         return lambda ls: ls + [text, None]
+
+    def closed(ls):
+        end = fits(json.loads(ls[-1]), type="end")
+        return ls + [end, fits(json.loads(end), type="checkpoint", covers_seq=len(ls), head=json.loads(end)["hash"], final=True,
+                               sig="x")]
     cases = [
         ("as its writer left it", None, None, "cut off"),
         ("its last record cut off (announced, never written)", lambda ls: ls[:-1], None, "unwritten"),
         ("its last record half written", lambda ls: half(ls[-1][:40])(ls[:-1]), None, "unwritten"),
         ("text added to it with no line break", half("added"), None, None),
         ("bytes that aren't text added to it", half("added \udcff"), None, None),
+        ("a line of text added to it", lambda ls: ls + ["added"], None, None),
+        ("a line that isn't text added to it", lambda ls: ls + ["added \udcff"], None, None),
+        ("an empty line added to it", lambda ls: ls + [""], None, None),
+        ("a line that holds no object added to it", lambda ls: ls + ["[]"], None, None),
+        ("a record without a number added to it", lambda ls: ls + ["{}"], None, None),
+        ("a line that nests without end added to it", lambda ls: ls + ["[" * 200000], None, None),
+        ("an end and its signature added that fit", lambda ls: closed(ls), None, None),
         ("half of a record that fits added to it",
          lambda ls: half(fits(json.loads(ls[-1]), type="result", id="c2", tool="click")[:60])(ls), None, None),
         ("its last record changed, its hash made to fit", lambda ls: changed(ls, -1), None, None),
@@ -505,8 +653,8 @@ def follower_checks(td):
                            input=heard(said) if heard else said, capture_output=True, timeout=60)
         v = verify(path, base, key + ".pub")
         if want is None:
-            check(f"a log with {what}: left as it is, unsigned", p.returncode == 1 and open(path, "rb").read() == before
-                  and not v["final"], (p, v))
+            check(f"a log with {what}: left as it is, unsigned", p.returncode == 1 and not p.stderr
+                  and open(path, "rb").read() == before and not v["final"], (p, v))
         else:
             res = [r for r in map(json.loads, lines(path)) if r["type"] == "result"]
             check(f"a log {what if want == 'cut off' else 'with ' + what}: finished and signed"
@@ -518,7 +666,14 @@ def follower_checks(td):
                                  capture_output=True, text=True).stdout
             check("...and verify says how it ended", out.startswith("OK ") and "its connection was cut off" in out
                   and ("not in it" in out) is (want == "unwritten"), out)
-    # Its writer had written the end: only the signature is added; signed too: nothing is.
+    # Its writer had written the end: only the signature is added; signed too: nothing is, whatever was added after it.
+    path, said = unfinished(cfg, 310, lambda log: log.close())
+    open(path, "a").write("added")
+    before = open(path, "rb").read()
+    p = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "_follow", path, key], input=said,
+                       capture_output=True, timeout=60)
+    check("a log its writer closed, text added to it since: left as it is, and not taken for a finished one",
+          p.returncode == 1 and not p.stderr and open(path, "rb").read() == before, p)
     for what, last, added in (("the end written, not signed", lambda log: log._append({"type": "end"}), ["checkpoint"]),
                               ("the end written and signed", lambda log: log.close(), [])):
         path, said = unfinished(cfg, 300 + len(added), last)
@@ -789,7 +944,9 @@ def main():
               got == ["115959-99999.jsonl", "120000-9994.jsonl", "120000-10003.jsonl", "120001-7.jsonl"], str(got))
         endings()
         closed_meanwhile(td)
+        made_up_answers()
         half_characters()
+        changed_logs(td)
         follower_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

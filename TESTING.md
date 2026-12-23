@@ -1661,11 +1661,14 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (76 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (91 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
-replayed copy of its final checkpoint (or an earlier one).
+replayed copy of its final checkpoint (or an earlier one). It changes or takes
+out every part of every record, breaks bytes throughout the file and adds lines
+that aren't records: `verify` says so each time, and sends its event; `list`,
+`show` and `verify` never stop at such a file, nor print control characters.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
@@ -1679,7 +1682,10 @@ record changed, added, moved or lost since, or text added after the last one), a
 a relay whose follower was killed or never started signs the end itself when either
 side closes (ended by a signal, it leaves the log open, and `verify` says so), also
 while its other thread is about to record a call or a result. Half a character in a
-call or an answer is recorded like any other text.
+call or an answer is recorded like any other text. A driver that answers a call
+before it's sent, again while it's being recorded, twice once it was sent, or from
+its first bytes without reading the rest: the client and the log get one answer, the
+same one.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the

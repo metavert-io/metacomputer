@@ -436,7 +436,9 @@ against 20.2 turns, no refusals; per-task records in
   the hub's connection is one file; before each `tools/call` the hub sends the
   relay a note naming the client (kind, pid, Claude Code pid, folder, driver
   session), which the relay records in the call's record and never passes on.
-  Calls the hub refuses are recorded with their client too. The relay may be
+  Calls the hub refuses are recorded with their client too. The relay passes on
+  an answer only for a request it sent, and only once, so a call's result in the
+  log is what its client got. The relay may be
   ended at any moment, so it closes the log only when its client closes the
   connection; otherwise the log's follower does (`follow` in
   `lib/actionlog.py`), a process of its own that waits on a pipe the relay

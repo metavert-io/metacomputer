@@ -73,7 +73,8 @@ With the log on, a relay there writes one file per connection to
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent;
 - each result's error flag, a keyed fingerprint (HMAC-SHA256 under a per-install secret, taken after card details
-  are masked), image count and timing;
+  are masked), image count and timing. It's the answer the call's client got: one the VM gives before the call
+  went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`);
 - every call the hub refused, and for whom;
 - every answer the hub withheld because the driver connection its call went out on was replaced while it ran (the
   call's id and tool, never the answer; one withheld during a reconnect's handshake is recorded once the new
@@ -117,6 +118,10 @@ metacomputer actions list            # recent sessions
 metacomputer actions show latest     # one session, readable
 metacomputer actions verify --all    # check every file; exit 1 if anything was changed
 ```
+
+They read a file whatever was done to it. An error's text in one is the VM's
+own words, so they print it escaped, each record on one line (`show --json`
+prints it exactly).
 
 `metacomputer task finish` doesn't copy the logs into a task's folder (the hub's
 connection is one file holding every client's calls): its `artifacts.json`
