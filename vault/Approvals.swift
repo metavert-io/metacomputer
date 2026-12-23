@@ -507,9 +507,10 @@ func resolvePresence(flag: Bool?, setting: String?, biometry b: Biometry, detail
 /// its prev is that line's hash, so a genuine old record copied to the end doesn't count). A vault file put back to an
 /// older copy (any program running as you can do that) loses both from inside the vault; the log, appended to
 /// separately, still has them. The caller only ever makes presence mode stricter with this: a Touch ID record, real
-/// or not, can only keep it on, and a setting counts only when it's authenticated.
-func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, lastMode: String?) {
-    guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else { return (false, nil) }
+/// or not, can only keep it on, and a setting counts only when it's authenticated. `unreadable`: the log is there but
+/// can't be read (or is over 1 GiB), which is never "it says nothing".
+func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, lastMode: String?, unreadable: Bool) {
+    guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return (false, nil, fileExists(paths.audit)) }
     var seen = false
     var last: String?
     var prevSeq: Int?
@@ -528,7 +529,7 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
               let s = seq, let ps = prevSeq, s == ps + 1, let p = o["prev"] as? String, p == prevHash, hash == eventHash(o) else { continue }
         last = mode
     }
-    return (seen, last)
+    return (seen, last, false)
 }
 
 /// How strict a presence setting is: on, then the default (auto), then off.

@@ -3351,11 +3351,13 @@ Unattended rules are made the same way, with the rule and its expiry in the dial
   key, which only a command that opened the vault with the passphrase has, and it sits
   where the chain says (a genuine old record copied to the end doesn't count). A record any
   program adds without that can only make presence mode stricter (a Touch ID record), never
-  looser. What this doesn't stop: putting back both the vault file and the audit log
-  (cutting the log off before those records) to matching older copies. An audit sink, which
-  received the records as they happened, still shows them. Keeping this state somewhere a
-  program of yours can't rewrite (the Secure Enclave or a Keychain item with its own access
-  list) would close that; it isn't done here.
+  looser. A log that's there but can't be read, or is over 1 GiB (it isn't read then), can't
+  answer, so presence mode stays on for that unlock, which says why (`--no-require-presence`
+  still turns it off for one unlock). What this doesn't stop: putting back both the vault
+  file and the audit log (cutting the log off before those records) to matching older
+  copies. An audit sink, which received the records as they happened, still shows them.
+  Keeping this state somewhere a program of yours can't rewrite (the Secure Enclave or a
+  Keychain item with its own access list) would close that; it isn't done here.
 - **Either way can be switched:** `unlock --require-presence` or
   `--no-require-presence` for one unlock, and `metacomputer secrets presence on|off|auto`
   (with the passphrase) for the vault's own default, kept inside the vault.
@@ -5290,7 +5292,8 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   (after a failed attempt, a batch may arrive twice: drop duplicates by `id`), retrying with
   backoff up to a minute. Events made while the vault is locked go at the next unlock.
   An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
-  `test`, the unlock terminal), never taken for one with nothing left to send.
+  `test`, the unlock terminal), never taken for one with nothing left to send, and no sink is added
+  meanwhile (it would start at the first event ever recorded).
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
   audit key, and one that fails it is ignored: delivery starts again from the sink's

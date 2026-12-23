@@ -53,6 +53,8 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     installPromptSignalHandlers()
     let (key, existing) = try unlockKey(paths)
     guard existing.audit_sinks?[name] == nil else { throw VaultError("an audit sink named \(name) exists (remove it first)") }
+    // A sink starts where the log is now: a log that can't be read would start it at the first event ever recorded.
+    guard !fileExists(paths.audit) || lastAuditSeq(paths.audit) != nil else { throw VaultError("\(auditUnreadable) (\(paths.audit)); no sink was added") }
     if url == "ask" {
         var raw = try readHidden("URL for the audit sink \(name): ")
         defer { wipe(&raw) }
@@ -135,12 +137,13 @@ func sinkList(_ paths: Paths, _ only: String?, json: Bool) throws -> Int32 {
         // Locked: the names and delivery states only (the settings are inside the vault).
         detailed = false
         let files = (try? FileManager.default.contentsOfDirectory(atPath: sinkDir(paths))) ?? []
-        let last = lastAuditEvent(paths.audit).0
         list = files.filter { $0.hasSuffix(".state") }.sorted().compactMap { f in
             let n = String(f.dropLast(6))
             guard let b = try? readFileBytes(sinkDir(paths) + "/" + f, max: 1 << 16), let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)) else { return nil }
-            var d: [String: Any] = ["name": n, "delivered": s.delivered, "backlog": max(0, last - s.delivered)]
-            if let e = s.error { d["error"] = e }
+            var d: [String: Any] = ["name": n, "delivered": s.delivered]
+            let waiting = sinkBacklog(paths, from: s.delivered)
+            if let w = waiting { d["backlog"] = w }
+            if let e = waiting == nil ? auditUnreadable : s.error { d["error"] = e }
             if let at = s.attempt { d["last_attempt"] = at }
             return d
         }
@@ -158,7 +161,7 @@ func sinkList(_ paths: Paths, _ only: String?, json: Bool) throws -> Int32 {
             line += "  \(s["kind"] ?? "") \(s["url"] ?? "")" + ((s["required"] as? Bool == true) ? " (required)" : "")
             if let h = s["headers"] as? [String], !h.isEmpty { line += " headers: \(h.joined(separator: ", "))" }
         }
-        line += "  delivered through #\(s["delivered"] ?? 0), \(s["backlog"] ?? 0) waiting"
+        line += "  delivered through #\(s["delivered"] ?? 0), \(s["backlog"] ?? "?") waiting"
         if let e = s["error"] as? String { line += "; last error: \(e)" }
         oprint(clean(line, max: 600))
     }

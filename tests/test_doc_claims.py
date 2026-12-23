@@ -5270,8 +5270,15 @@ CLAIMS = [
      and "exit 7; }" in fn_src("bin/metacomputer", "do_task")),
     ("SECURITY.md", r"An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error \(`audit-sink list`,\s+`test`, the "
                     r"unlock terminal\), never taken for one with nothing left to send",
-     lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else { return nil }" in raw("vault/Sinks.swift")
-     and 'd.problem = "audit.jsonl here can\'t be read, or is over 1 GiB"' in raw("vault/Sinks.swift")),
+     lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
+     and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
+     and "if let last, cursor(name, sink) >= last {" in raw("vault/Server.swift")
+     and "let last = lastAuditSeq(paths.audit)" in raw("vault/Server.swift")
+     and "guard !fileExists(paths.audit) || lastAuditSeq(paths.audit) != nil else {" in raw("vault/SinkCommands.swift")),
+    ("SECURITY.md", r"A log that's there but can't be read, or is over 1 GiB \(it isn't read then\), can't\s+answer, so presence mode stays on "
+     r"for that unlock, which says why \(`--no-require-presence`\s+still turns it off for one unlock\)",
+     lambda m: "max: auditReadMax) else { return (false, nil, fileExists(paths.audit)) }" in raw("vault/Approvals.swift")
+     and "let stays = flag == nil && !presence.0" in raw("vault/Commands.swift")),
     ("docs/commands.md", r"named `mcomp-YYYYMMDD-HHMMSS-SLUG` \(with `-2`, `-3` … when that name was just taken\)",
      lambda m: '[ $n = 1 ] || name="$base-$n"' in fn_src("bin/metacomputer", "do_task")
      and "EXIT_TAKEN = 8" in raw("lib/tasks.py") and "[ $rc = 8 ] || exit $rc" in fn_src("bin/metacomputer", "do_task")),

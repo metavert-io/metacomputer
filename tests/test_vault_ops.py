@@ -1067,7 +1067,7 @@ def run(td, procs):
     r = client("audit", "--verify")
     os.chmod(alog, 0o600)
     check("audit --verify when audit.jsonl can't be read: fails (exit 4) with the reason, never 'checks out'", r.returncode == 4
-          and "cannot read audit.jsonl" in r.stdout + r.stderr and "checks out" not in r.stdout, r.stdout + r.stderr)
+          and "audit.jsonl here can't be read" in r.stdout + r.stderr and "checks out" not in r.stdout, r.stdout + r.stderr)
     saved_log = open(alog).read()
     with open(alog, "a") as f:
         f.write("not a record\n")
@@ -1285,23 +1285,37 @@ def run(td, procs):
     rx.down.discard("/hook")
     r = client("audit-sink", "test", "hook")
     check("audit-sink test: the optional sink catches up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
-    # A log past what's read (1 GiB: a hole in the middle, so it takes no room), its last record as it was.
+    # A log over 1 GiB isn't read (here a hole before its last record, so it takes no room).
     lines = open(alog, "rb").read().splitlines(keepends=True)
+    at = sum(map(len, lines[:-1]))
+    cant = "audit sink hook: can't deliver (audit.jsonl here can't be read, or is over 1 GiB)"
+    n0 = u.text().count(cant)
     with open(alog, "r+b") as f:
-        f.truncate(sum(map(len, lines[:-1])) + (1 << 30))
+        f.truncate(at + (1 << 30))
         f.seek(0, 2)
         f.write(b"\n" + lines[-1])
+    said = wait_for(lambda: u.text().count(cant) > n0)     # by itself: nothing new to send, but nobody can tell
     r = client("audit-sink", "test", "hook")
     listed = client("audit-sink", "list").stdout
     with open(alog, "r+b") as f:
-        f.seek(sum(map(len, lines[:-1])) + (1 << 30) + 1)
+        f.seek(at + (1 << 30) + 1)
         since = f.read()                                  # the last record, and what was written meanwhile
-        f.seek(sum(map(len, lines[:-1])))
+        f.seek(at)
         f.write(since)
         f.truncate()
-    check("a log too large to read (over 1 GiB): the sinks say they can't deliver and why, never that everything was sent",
-          r.returncode == 4 and "over 1 GiB" in r.stderr and "Sent" not in r.stdout and "last error: audit.jsonl here can't be read" in listed,
-          (r.returncode, r.stdout, r.stderr, listed))
+    check("a log too large to read (over 1 GiB): the sinks say they can't deliver and why (the unlock terminal, the list, the "
+          "test), never that everything was sent", said and r.returncode == 4 and "over 1 GiB" in r.stderr and "Sent" not in r.stdout
+          and "? waiting; last error: audit.jsonl here can't be read" in listed, (said, r.returncode, r.stdout, r.stderr, listed))
+    os.chmod(alog, 0)                                     # ...and one that can't be read at all
+    listed = client("audit-sink", "list").stdout
+    head = client("audit", "--head")
+    rc, out = tty([BIN, "audit-sink", "add", "late", "--kind", "webhook", "--url", "https://hooks.example.com/late"],
+                  [("Vault passphrase", current + "\n")])
+    os.chmod(alog, 0o600)
+    check("...nor is a log that can't be opened one with nothing in it: the list says so, `audit --head` names no record, and "
+          "no sink is added that would start at the first event ever recorded", "? waiting; last error: audit.jsonl here can't be read" in listed
+          and head.returncode != 0 and "cannot read" in head.stderr and not head.stdout and rc != 0 and "no sink was added" in out
+          and "late" not in client("audit-sink", "list").stdout, (listed, head.stdout, head.stderr, out))
     r = client("audit-sink", "test", "hook")
     check("...and once it can be read again they catch up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
     rc, out = tty([BIN, "audit-sink", "remove", "phone"], [("Vault passphrase", current + "\n")])

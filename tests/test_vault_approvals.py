@@ -947,8 +947,8 @@ def run(td, procs):
     X = {"MCOMP_VAULT_DIR": v2}
     tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")], extra=X)
 
-    def v2_unlocked_presence():
-        uu = start_unlock(["--for", "5m", *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
+    def v2_unlocked_presence(*flags):
+        uu = start_unlock(["--for", "5m", *flags, *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
         st = json.loads(client("status", "--json", extra=X).stdout or "{}")
         text = uu.text()
         lock(uu)
@@ -983,6 +983,29 @@ def run(td, procs):
     tty([BIN, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=X)
     on_c, _ = v2_unlocked_presence()
     check("...while a real `presence off` (with the passphrase) still turns it off", on_c is False, on_c)
+    # An audit log over 1 GiB isn't read (here a hole before its last record, so it takes no room), so nobody can tell
+    # whether this file, which says off, is the copy from before `presence on`.
+    log2 = os.path.join(v2, "audit.jsonl")
+    lines = open(log2, "rb").read().splitlines(keepends=True)
+    at = sum(map(len, lines[:-1]))
+    with open(log2, "r+b") as f:
+        f.truncate(at + (1 << 30))
+        f.seek(0, 2)
+        f.write(b"\n" + lines[-1])
+    on_d, text_d = v2_unlocked_presence()
+    on_e, text_e = v2_unlocked_presence("--no-require-presence")
+    with open(log2, "r+b") as f:
+        f.seek(at + (1 << 30) + 1)
+        rest = f.read()
+        f.seek(at)
+        f.write(rest)
+        f.truncate()
+    on_f, text_f = v2_unlocked_presence()
+    check("an audit log that can't be read (over 1 GiB) is never one that says nothing: presence mode stays on, and the unlock "
+          "says it can't tell whether the vault file was put back", on_d is True and "over 1 GiB, so this unlock can't tell whether" in text_d
+          and "older copy: presence mode stays on" in text_d, (on_d, text_d[-500:]))
+    check("...`--no-require-presence` still turns it off for that unlock, and once the log can be read again the setting holds",
+          on_e is False and "can't tell whether" in text_e and on_f is False and "can't tell whether" not in text_f, (on_e, text_e[-400:], on_f))
 
     # --- 7. a release build goes to the real framework: the stand-in doesn't approve it --------------------------
     # `selftest --local-auth` asks LocalAuthentication once, through the same function every approval uses, and

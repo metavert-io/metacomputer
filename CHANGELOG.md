@@ -267,12 +267,15 @@ All notable changes to metacomputer are recorded here. The format follows
   whose vault locked, whose terminal closed or whose program went away while it waited, was recorded `each:no`, as if you
   had refused it. It's `each:none` now, and the reason says what happened ("nobody answered in 120 s"), in the command's
   answer too; `each:no` is an answer that said no. The skill's SECRETS.md tells agents the two apart.
-- **An audit sink says when the audit log can't be read** (`vault/Sinks.swift`). Past 1 GiB the log isn't read, and
-  `audit-sink test` said "Sent: … has every event". It fails now and says why, as `audit-sink list` does; a required sink
-  already refused uses then.
+- **An audit log that can't be read is never taken for an empty one** (`vault/Sinks.swift`, `vault/Server.swift`,
+  `vault/Commands.swift`; SECURITY.md "The audit log", "A vault file put back to an older copy"). Past 1 GiB the log isn't
+  read, and then `audit-sink test` said "Sent: … has every event", and an unlock skipped its check for a vault file put
+  back to a copy from before `presence on`. Now each sink says it can't deliver and why, in the unlock terminal,
+  `audit-sink list` and `audit-sink test` (a required sink already refused uses then), and the unlock keeps presence mode
+  on and says why; `--no-require-presence` still turns it off for one unlock.
 - **Two tasks started with one name in the same second each get their own** (`bin/metacomputer`, `lib/tasks.py`). The
   second was refused, and its cleanup removed the first one's still empty folders in the VM. Now it takes the next name
-  (`mcomp-…-SLUG-2`), and a start removes only folders it made.
+  (`mcomp-…-SLUG-2`), as when anything else in the VM has the name, and a start removes only folders it made.
 - **A verdict is there whole or not at all** (`lib/tasks.py`). `task verify` ended while it wrote one left part of it
   under its number, which read as an unreadable verdict from then on.
 - **A task's action-log records are its controller's by process and start time** (`lib/tasks.py`, `lib/mcp_hub.py`,

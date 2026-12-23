@@ -1042,11 +1042,11 @@ final class UnlockServer {
     func flushLocked(force: Bool, onlyRequired: Bool, deadline: Date) -> [(String, String, Bool)] {
         guard let p = try? load(), let sinks = p.audit_sinks, !sinks.isEmpty else { return [] }
         var behind: [(String, String, Bool)] = []
-        let last = lastAuditEvent(paths.audit).0
+        let last = lastAuditSeq(paths.audit)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
         for name in sinks.keys.sorted() {
             let sink = sinks[name]!
             if onlyRequired && !sink.required { continue }
-            if cursor(name, sink) >= last { sinkShown[name] = nil; continue }
+            if let last, cursor(name, sink) >= last { sinkShown[name] = nil; continue }
             if !force, let next = sinkNext[name], next > Date() {
                 behind.append((name, sinkShown[name] ?? "retrying", sink.required))
                 continue
@@ -2173,8 +2173,10 @@ final class UnlockServer {
             let st = loadSinkState(paths, n, s).0
             let place = cursor(n, s)
             var d: [String: Any] = ["name": n, "kind": s.kind, "url": maskedURL(s.url), "required": s.required, "created": s.created,
-                                    "headers": s.headers.compactMap { $0.first }, "delivered": place, "backlog": sinkBacklog(paths, n, s, from: place)]
-            if let e = sinkShown[n] ?? st.error { d["error"] = e }
+                                    "headers": s.headers.compactMap { $0.first }, "delivered": place]
+            let waiting = sinkBacklog(paths, from: place)
+            if let w = waiting { d["backlog"] = w }
+            if let e = waiting == nil ? auditUnreadable : (sinkShown[n] ?? st.error) { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
             if s.ca_pem != nil { d["ca"] = true }
             return d
@@ -2209,8 +2211,8 @@ final class UnlockServer {
     /// Records up to the vault's migration boundary predate the audit key: counted as legacy.
     func opAuditVerify() -> [String: Any] {
         guard let p = try? load() else { return ["ok": false, "status": "error", "reason": "cannot read the vault"] }
-        guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else {
-            return ["ok": false, "status": "error", "reason": "cannot read audit.jsonl"]
+        guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else {
+            return ["ok": false, "status": "error", "reason": auditUnreadable]
         }
         var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, line = 0
         var prev: String?
