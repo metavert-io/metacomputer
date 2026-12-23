@@ -90,36 +90,7 @@ How it resists tampering:
 - **Final signature.** A file whose last signature isn't marked final was cut
   short, or its session crashed. The final signature is the file's last
   record: anything after it was added once the log was closed, and fails
-  verification. When the hub is done with a connection (a reconnect, a
-  renewal after an input reset, a bounded session's end) it closes the
-  relay's input and gives it up to 25 s to finish and sign by itself before
-  any signal (its input closed under the connection's own write lock, so no
-  write of the hub's lands on a closed or reused descriptor); the signer runs
-  in a session of its own, and a TERM or HUP only makes the relay end its
-  connection and finish once any signature under way is done (its handler
-  takes no lock and writes nothing to the log). Once the relay has noted
-  that signal nothing more reaches the VM: its handler points the relay's end
-  of the connection at a pipe no one reads, and every write first checks for a
-  stop, so a write under way gives up, a message cut short is never
-  completed, and a call recorded but not yet sent is recorded as not sent.
-  Every way into the relay's end (the signal, the end of its input, the VM's
-  side closing, a write to it that fails) goes through one step that tells the
-  log first (from then on it makes only the last signature), records what
-  ended and wakes the main thread, which alone ends the connection and
-  finishes, once; a VM that misbehaved (a line over the limit) is reported to
-  the hub as such whatever came first. Every wait in ending a connection
-  or the hub is in `lib/budgets.py`, and a test holds each one that ends in a
-  kill above the waits it must outlast: the hub's 30 s between SIGTERM and
-  SIGKILL to a connection covers the relay ending its driver, one signature
-  under way and its last one, and `hub stop`'s 40 s before it kills the hub
-  covers shutdown ending every connection. A normal stop takes far less: each
-  wait ends as soon as what it waits for is done. Shutdown doesn't wait out a
-  write that's stuck: after 1 s it ends that connection's process group. The
-  hub's own stops (the idle exit, a restart for other settings) are decided on
-  a thread of their own, so `hub stop` never waits for their checks, and a
-  connection that arrives as the hub stops is closed, not served. The same
-  file lists every call on the way from a stop to the exit that can wait, with
-  what bounds it, and a test fails on one it doesn't list.
+  verification.
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
@@ -641,7 +612,7 @@ checks.
 - A lease (above) holds the computer for a call the driver hasn't answered; it
   ends when the answer comes or the driver connection closes. Past the activity
   window (10 min, `MCOMP_ACTIVE_S`) the hub ends that connection's process group
-  (SIGTERM, so the action log's relay can sign its end; 30 s later SIGKILL), so
+  (SIGTERM, so the action log's relay can sign its end; 3 s later SIGKILL), so
   nothing on the Mac's side of the call goes on after the computer is let go.
   The group's leader is reaped only after that SIGKILL, so its number (the
   group's id) can't belong to anyone else while the hub signals it, and a group
@@ -3830,9 +3801,8 @@ window's shield saw, in it starts every window's shield as for a browser the hub
 needed too, since it can't say which window it came from. Every message is judged by the connection it was read
 from: one from a connection a reconnect, or a bounded session's end, has replaced is never the current connection's,
 whatever id it carries (an answer naming a current call is only scanned that way and dropped, and that call's own
-answer can still come; a request or notification from it is dropped), and a bounded session's end ends its
-connection's process too. A reconnect starts the next connection's runtime as one step with a message being looked
-at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
+answer can still come; a request or notification from it is dropped). A reconnect starts the next connection's
+runtime as one step with a message being looked at: one lock is held from the look at a message's connection through every change it makes, and by the reconnect
 while it starts the next generation and empties the runtime. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a

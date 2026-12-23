@@ -47,19 +47,17 @@ class Bounded:
                        debounce=f"bridge{self.pid}:{tool}")
     def bounded_ended(self):
         """The driver's bounded session is over. Everyone attached now needs to reconnect (the user's step);
-        a client that connects later starts a new driver connection, as each connection used to. The connection ends
-        too, as a reconnect ends the one it replaces (_end_connection: its input closes, its relay finishes and signs
-        by itself, and only then what's left is ended), since a driver that kept running could go on speaking once a
-        new connection is the current one. What it already sent is still read (and judged by its connection:
-        on_upstream); a call of its own still waiting fails as at any connection's end. Called from a RESULT step on
-        that connection's reader: nothing here waits."""
+        a client that connects later starts a new driver connection, as each connection used to."""
         for c in self.active_clients():
             c.expired = True
         proc = self.up
         if proc is not None:
             self.up, self.ready = None, False    # not connected from now on: the next client's call reconnects
             self.note("the bounded session ended; its connection closes")
-            self._end_connection(proc)
+            try:
+                proc.stdin.close()               # its reader still passes on what the driver already sent
+            except OSError:
+                pass
 
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------

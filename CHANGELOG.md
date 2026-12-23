@@ -173,30 +173,8 @@ All notable changes to metacomputer are recorded here. The format follows
   changes, a key in it starts every window's shield as for a browser the hub can't tell, a capture waiting on it
   fails, and the action log records it as withheld (no text; a note made during a reconnect's handshake waits for the
   new connection). Every message is judged by the connection it was read from, so a replaced connection can't answer
-  a current call or send requests and notifications; a bounded session's end ends its connection's process; and a
-  reconnect starts the next runtime under the lock a message holds while it's looked at. A connection the hub is done
-  with (a bounded session's end, a reconnect, a renewal) has its input closed and gets up to 25 s to finish and sign
-  its action log by itself before any signal (its input closed under the connection's own write lock); the relay's
-  TERM and HUP handler only notes the signal and wakes its main loop, which finishes once any signature under way is
-  done, and its signer runs in a session of its own; once the relay has noted the signal nothing more reaches the VM
-  (its handler points the relay's end of the connection at a pipe no one reads, every write checks for a stop first,
-  a write to a VM that stopped reading gives up at once, and a call recorded but not yet sent is recorded as not sent,
-  not as a stalled VM); every way into the relay's end (a signal, its input's end, the VM's side ending, a write that
-  fails) goes through one step that tells the log first, records what ended and wakes the main thread, which alone
-  finishes, once (its reader no longer finishes and exits on its own), so the log makes no periodic signature from
-  then on and a VM that sent a line over the limit is reported to the hub as such (exit 1) whatever came first; its
-  writes to the client give up on a stop too; every wait in ending a connection or the hub is in
-  `lib/budgets.py`, where a test holds each one that ends in a kill above the waits it must outlast (the hub's grace
-  before it kills a connection, 3 s before, is 30 s, and covers the relay ending its driver, a signature under way and
-  its last; `hub stop` waits 40 s, was 8 s, before it kills the hub; normal stops are as quick as before), and lists
-  every call on the way from a stop to the exit that can wait, with what bounds it (a test scans the code for one it
-  doesn't list); shutdown doesn't wait out a stuck write (1 s, then it ends that connection's process group); the
-  hub's idle exit and restart for other settings are decided on a thread of their own, so `hub stop` doesn't wait for
-  their checks, and a connection that arrives as the hub stops is closed, not served; the events' last flush of a
-  relay or hub on its way out has a hard limit, shared out so an event the worker had started is still rescued
-  (`events status` counts what it couldn't record); the withheld notes' queue has a lock of its own, and a note whose
-  send failed goes on with the connection that's current now;
-  `browser_prepare` and
+  a current call or send requests and notifications, and a
+  reconnect starts the next runtime under the lock a message holds while it's looked at; `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the

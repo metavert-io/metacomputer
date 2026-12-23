@@ -24,7 +24,6 @@ import os
 import re
 import select
 import signal
-import stat
 import subprocess
 import sys
 import threading
@@ -32,7 +31,6 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import actionlog  # noqa: E402
-import budgets  # noqa: E402  (every wait in ending a connection, in one place)
 import mcp_hub  # noqa: E402  (READ_ONLY, the handoff refusal)
 import owners  # noqa: E402
 import wirelimits  # noqa: E402
@@ -54,62 +52,10 @@ TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub 
 HUB_ID_RE = re.compile(r"c\d{1,9}\.\d{1,12}|mcomp-hub-\d{1,12}")
 # A message to the VM must be taken within this long (the hub's own WRITE_TIMEOUT_S); one that isn't ends the
 # connection: a VM that stops reading can't hold the relay, nor the dispatch lock an acting call is sent under.
-WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or budgets.WRITE_TIMEOUT_S)
+WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)
 STALLED = ("The virtual computer didn't take this call within {} s, so the action-log relay closed its connection "
            "(the call wasn't sent whole). Check `metacomputer status`; after a reconnect, element tokens from earlier "
            "reads are stale.")
-# A call recorded but not passed on because the relay was told to stop (TERM or HUP) first, or because the VM's side
-# had gone: once a stop is noted nothing more goes to the VM, and a message cut short is never completed (its driver
-# is ended as the relay finishes).
-NOT_SENT = "the action-log relay was told to stop before it passed this call on to the VM: it wasn't sent"
-NOT_SENT_GONE = "the connection to the VM closed before the action-log relay passed this call on: it wasn't sent"
-
-
-class Stopped(Exception):
-    """to_vm(): the relay was told to stop before the message had all gone."""
-
-
-class LineReader:
-    """Lines from a file descriptor (the client's side), at most limit bytes each (a longer one is returned cut, as
-    readline(limit) does), b"" at its end; None once wake_fd is readable (the relay's signal handler wrote to it), so
-    a TERM or HUP while the relay waits for its client is seen by the main loop itself."""
-
-    def __init__(self, fd, wake_fd, limit):
-        self.fd, self.wake_fd, self.limit = fd, wake_fd, limit
-        self.buf, self.scanned, self.eof = bytearray(), 0, False
-
-    def _take(self, n):
-        line = bytes(self.buf[:n])
-        del self.buf[:n]
-        self.scanned = 0
-        return line
-
-    def readline(self):
-        while True:
-            i = self.buf.find(b"\n", self.scanned, self.limit)
-            if i >= 0:
-                return self._take(i + 1)
-            self.scanned = min(len(self.buf), self.limit)
-            if len(self.buf) >= self.limit:
-                return self._take(self.limit)
-            if self.eof:
-                return self._take(len(self.buf))
-            try:
-                ready = select.select([self.fd, self.wake_fd], [], [])[0]
-            except InterruptedError:
-                continue
-            if self.wake_fd in ready:
-                return None
-            try:
-                chunk = os.read(self.fd, 1 << 16)
-            except InterruptedError:
-                continue
-            except OSError:
-                chunk = b""
-            if not chunk:
-                self.eof = True
-            else:
-                self.buf += chunk
 
 
 def session_info():
@@ -149,83 +95,28 @@ def main(cmd):
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     up = proc.stdin.fileno()
     os.set_blocking(up, False)          # writes go through to_vm(), with a deadline
-    # How the relay stops: every way in goes through end() (a TERM or HUP, the end of the client's input, the VM's side
-    # ending, a write to the VM that failed), and the main thread alone then ends the connection and finishes
-    # (finish(), once), after any step under way. lib/budgets.py STOP_PATH names every wait on the way and what bounds
-    # it. Two wake pipes: `wake` for anything that ends the connection (the client's input and the writes to the VM
-    # watch it), `halt` for a signal alone (the writes to the client watch it: they go on while the VM's side ends).
-    stop = {"signal": None, "vm": False, "why": "", "up_open": True, "finished": False}
-    client_done = threading.Event()     # the client's side ended (its input, or a client that's gone)
-    wake_r, wake_w = os.pipe()
-    halt_r, halt_w = os.pipe()
-    for fd in (wake_w, halt_w):
-        os.set_blocking(fd, False)
-    dead_r, dead_w = os.pipe()
-    os.close(dead_r)                    # (a pipe no one reads: a write to it fails at once, EPIPE)
 
-    def ending():
-        """A stop: nothing more goes to the VM (a TERM or HUP, or the VM's side gone)."""
-        return stop["signal"] is not None or stop["vm"]
-
-    def wake(*fds):
-        for fd in fds:
-            try:
-                os.write(fd, b"x")
-            except OSError:
-                pass
-
-    def end(route, detail=""):
-        """Every way into teardown: "signal" (the handler; detail: the signal), "client" (the end of its input, or a
-        client that's gone), "vm" (the VM's side ended: from its reader, with the reason when it misbehaved, oversize
-        or error; or a write to it that failed). The log is told first (from here on, only the last signature), then
-        what ended is recorded and the main thread woken. Only the reader gives a reason, so it stands whatever came
-        first. The signal's route takes no lock: the handler runs it in the main thread, between two of that thread's
-        steps (which may hold the log's lock while it signs)."""
-        log.finishing = True
-        if route == "signal":
-            stop["signal"] = detail
-            if stop["up_open"]:     # (cleared before `up` closes, so the number is still ours): nothing more reaches
-                try:                # the VM, whatever the main thread is in the middle of
-                    os.dup2(dead_w, up, inheritable=False)
-                except OSError:
-                    pass
-            wake(halt_w)
-        elif route == "client":
-            client_done.set()
-        else:
-            if detail:
-                stop["why"] = detail
-            stop["vm"] = True
-        wake(wake_w)
-
-    def to_vm(data):
+    def to_vm(data, answers=False):
         """data to the VM within WRITE_TIMEOUT_S: True, or False when it isn't taken (the connection is then ended).
-        Stopped once the connection is ending (a TERM or HUP, or the VM's side gone): nothing more goes to the VM.
-        Nothing is written once a stop has been noted: each write starts only after a check of the wake pipe and the
-        flags, and one that starts after the handler ran goes to the dead pipe it put in `up`'s place and fails. A
-        write that fails is the VM's side gone. A message cut short is never completed."""
-        view, deadline = memoryview(data), time.monotonic() + WRITE_TIMEOUT_S
+        answers: the caller answers the call and ends the connection itself, so the reader seeing the VM go doesn't
+        end this process first (client_done, set before the VM is stopped)."""
+        view, end = memoryview(data), time.monotonic() + WRITE_TIMEOUT_S
         while view:
-            if ending():
-                raise Stopped()
-            left = deadline - time.monotonic()
+            left = end - time.monotonic()
             if left <= 0:
                 break
             try:
-                r, w, _x = select.select([wake_r], [up], [], left)
-                if r or ending():
-                    raise Stopped()     # (the wake pipe: a stop, or the VM's side gone)
-                if not w:
+                if not select.select([], [up], [], left)[1]:
                     continue
                 view = view[os.write(up, view):]
             except BlockingIOError:
                 continue
             except (OSError, ValueError):
-                end("vm")               # (its input closed: the VM's side has gone, as its reader will find)
-                raise Stopped()
+                break
         if not view:
             return True
-        end("vm")
+        if answers:
+            client_done.set()
         try:
             proc.kill()                 # a partial message can't be taken back: this connection is over
         except OSError:
@@ -234,81 +125,40 @@ def main(cmd):
     pending = {}            # json(id) -> tool
     clients = {}            # json(id) -> the hub's note on whose call it is
     plock = threading.Lock()
-    out_fd = sys.stdout.fileno()
-    try:                                # a pipe or socket (the hub's): written with a deadline
-        mode = os.fstat(out_fd).st_mode
-        out_pipe = stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
-    except OSError:
-        out_pipe = False
-    if out_pipe:
-        os.set_blocking(out_fd, False)
+    out = sys.stdout.buffer
     olock = threading.Lock()            # the relay's own answers and the VM's go out on the same stream
 
     def to_client(data):
-        """data to the client whole, from either thread: True once written. False when the client is gone, doesn't
-        take it within WRITE_TIMEOUT_S, or the relay is told to stop meanwhile (the halt pipe): neither thread waits on
-        the client past a stop. (A terminal or a file, when run by hand, gets plain writes.)"""
-        deadline = time.monotonic() + WRITE_TIMEOUT_S
-        while not olock.acquire(timeout=0.05):
-            if stop["signal"] is not None or time.monotonic() >= deadline:
-                return False
-        try:
-            view = memoryview(data)
-            while view:
-                if stop["signal"] is not None:
-                    return False
-                if out_pipe:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        return False
-                    r, w, _x = select.select([halt_r], [out_fd], [], left)
-                    if r or stop["signal"] is not None:
-                        return False
-                    if not w:
-                        continue
-                try:
-                    view = view[os.write(out_fd, view):]
-                except BlockingIOError:
-                    continue
-                except (OSError, ValueError):
-                    return False
-            return True
-        finally:
-            olock.release()
+        with olock:
+            out.write(data)
+            out.flush()
 
     def refuse(mid, text):
-        return to_client((json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
+        to_client((json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
             "content": [{"type": "text", "text": text}], "isError": True,
             "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
 
-    def finish():
-        """Once, from the main thread: the calls still pending recorded as dropped, the log signed and closed, the
-        events flushed within their budget."""
-        if stop["finished"]:
-            return
-        stop["finished"] = True
+    def finish(*_):
         with plock:
             for key, tool in list(pending.items()):
                 log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
             pending.clear()
         log.close()
         if events is not None:
-            events.flush_async(budgets.EVENTS_FLUSH_S, limit=budgets.EVENTS_FLUSH_S)
-
-    def not_sent(mid, tool):
-        """A call recorded but not passed on: the connection was ending first (a stop, or the VM's side gone). Its
-        result says so (the relay's own words). The client isn't answered: nothing here may wait once the relay is
-        stopping (the hub fails the calls a connection that ended still had)."""
-        with plock:
-            pending.pop(json.dumps(mid), None)
-        log.result(mid, tool, {"error": {"message": NOT_SENT if stop["signal"] is not None else NOT_SENT_GONE}},
-                   own=True)
+            events.flush_async(3.0)
 
     def on_signal(signum, _frame):
-        end("signal", signum)
+        finish()
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        os._exit(128 + signum)
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
+
+    client_done = threading.Event()
 
     def downstream():           # VM -> client
         why = None
@@ -342,7 +192,9 @@ def main(cmd):
                         tool = pending.pop(key, None)
                     if tool:
                         log.result(msg["id"], tool, msg)
-                if not to_client(line):
+                try:
+                    to_client(line)
+                except (BrokenPipeError, OSError, ValueError):
                     break
         except Exception as e:   # whatever stops this thread, the connection ends below and the log is signed
             why = why or "error"
@@ -351,27 +203,31 @@ def main(cmd):
             except Exception:
                 pass
         finally:
-            vm_ended(why)
+            closing(why)
 
-    def vm_ended(why):
-        """The VM's side ended (or misbehaved: why): its reason recorded first, then its driver ended. The main thread
-        ends the connection, tells the client why and finishes."""
-        end("vm", why or "")
+    def closing(why):
+        if client_done.is_set():
+            return               # the client closed first: main() finishes
+        # The driver's side ended (or misbehaved): nothing more can happen on this connection. Say why, sign
+        # the log's end and exit, so the client sees the end now rather than at its next write.
         try:
             proc.kill()
         except OSError:
             pass
+        try:
+            if why:
+                to_client((json.dumps({"jsonrpc": "2.0", "method": CLOSING,
+                                       "params": {"reason": why, "limit_mb": MAX_MSG >> 20}}) + "\n").encode())
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+        finish()
+        os._exit(0 if not why else 1)
 
     t = threading.Thread(target=downstream, daemon=True)
     t.start()
-    inp = LineReader(sys.stdin.buffer.fileno(), wake_r, MAX_MSG + 1)
+    inp = sys.stdin.buffer
     while True:                     # client -> VM
-        called = None               # (a tools/call recorded: its id and tool)
-        if ending():
-            break
-        line = inp.readline()
-        if line is None:            # (woken: a TERM or HUP, or the VM's side ended)
-            break
+        line = inp.readline(MAX_MSG + 1)
         if not line:
             break
         if len(line) > MAX_MSG and not line.endswith(b"\n"):
@@ -411,34 +267,24 @@ def main(cmd):
                 except Exception:           # noqa: BLE001  (a check that can't be made lets none through)
                     st = {"pid": None, "what": "", "unreadable": True}
                 h = None if st else owners.open_handoff() if acting else None
-                if ending():                # (ending meanwhile: the look can run ps; nothing recorded, nothing sent)
-                    break
                 if st or h:                 # the user has the computer: not recorded as a call, nothing sent
                     text = owners.sitting_refusal(st) if st else owners.handoff_refusal(h)
                     log.refused(str(name), p.get("arguments") or {}, text, client=client)
-                    if not refuse(msg["id"], text):
-                        break
+                    refuse(msg["id"], text)
                     continue
                 with plock:
                     pending[json.dumps(msg["id"])] = name
                 log.call(msg["id"], name, p.get("arguments") or {}, client=client)
-                called = (msg["id"], name)
-                if ending():                # ending meanwhile (recording it may sign): it isn't sent
-                    not_sent(*called)
-                    break
                 if acting:
                     # Signing the record can take a while: look again right before it goes, holding the dispatch
                     # lock across the write, so a handoff that opened meanwhile stops it here.
                     sent = None
                     try:
                         with owners.acting():
-                            sent = to_vm(line)   # bounded: the lock goes within WRITE_TIMEOUT_S
+                            sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
                         if sent:
                             continue
                         text = STALLED.format(int(WRITE_TIMEOUT_S))
-                    except Stopped:             # ending first: not sent (nothing more goes to the VM)
-                        not_sent(*called)
-                        break
                     except owners.HandoffOpen as e:
                         text = owners.handoff_refusal(e.rec)
                     except (OSError, TimeoutError):
@@ -451,60 +297,18 @@ def main(cmd):
                         to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
                             "content": [{"type": "text", "text": text}], "isError": True}}) + "\n").encode())
                         break
-                    if not refuse(msg["id"], text):
-                        break
+                    refuse(msg["id"], text)
                     continue
-        try:
-            if not to_vm(line):
-                break
-        except Stopped:
-            if called is not None:      # (a read-only call recorded but not sent)
-                not_sent(*called)
+        if not to_vm(line):
             break
-    if not ending():
-        end("client")               # (its input ended, or it's gone: no other way out of the loop leaves none noted)
-    stop["up_open"] = False         # (before `up` closes: the handler leaves its number alone from here on)
+    client_done.set()
     try:
         proc.stdin.close()          # nothing was ever buffered in it: every write went through to_vm()
     except (OSError, ValueError):
         pass
-    # The VM's end. A TERM or HUP, before or meanwhile, or the VM's side gone, ends its driver: terminate, kill after
-    # RELAY_DRIVER_TERM_S, and after RELAY_DRIVER_KILL_S more the relay finishes without it (the hub's SIGKILL to the
-    # group ends it). Every step is in lib/budgets.py, which keeps the whole within the hub's TRANSPORT_GRACE_S, so it
-    # signs its end first. At the end of its input alone, the driver ends by itself (the hub's RELAY_FINISH_S).
-    ending_at = killed = rc = None
-    while True:
-        now = time.monotonic()
-        if ending() and ending_at is None:
-            ending_at = now
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-        elif ending_at is not None and killed is None and now - ending_at > budgets.RELAY_DRIVER_TERM_S:
-            killed = now
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        elif killed is not None and now - killed > budgets.RELAY_DRIVER_KILL_S:
-            break
-        try:
-            rc = proc.wait(timeout=budgets.RELAY_POLL_S)
-            break
-        except subprocess.TimeoutExpired:
-            continue
-    t.join(timeout=budgets.RELAY_JOIN_S)
-    if stop["why"] and stop["signal"] is None:      # the VM misbehaved: the client is told why (the hub's answers)
-        to_client((json.dumps({"jsonrpc": "2.0", "method": CLOSING,
-                               "params": {"reason": stop["why"], "limit_mb": MAX_MSG >> 20}}) + "\n").encode())
+    rc = proc.wait()
+    t.join(timeout=5)
     finish()
-    if stop["signal"] is not None:
-        return 128 + stop["signal"]
-    if stop["why"]:                 # the VM misbehaved
-        return 1
-    if stop["vm"] and not client_done.is_set():     # the VM's side ended first
-        return 0
     return rc
 
 

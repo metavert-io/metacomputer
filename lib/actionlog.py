@@ -56,15 +56,13 @@ FORMAT = 1
 ZERO = "0" * 64
 TEXT_KEYS = {"text", "value", "script", "password", "secret", "token"}
 EVERY_N, EVERY_S = 20, 60
+# A signer that doesn't answer (an agent or hardware key waiting for a touch or a
+# passphrase) is stopped after this long, and that counts as a failed signature.
+SIGN_TIMEOUT_S = float(os.environ.get("MCOMP_SIGN_TIMEOUT_S") or 10)
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import budgets  # noqa: E402  (every wait in ending a connection, in one place)
-# A signer that doesn't answer (an agent or hardware key waiting for a touch or a
-# passphrase) is stopped after this long, and that counts as a failed signature. It's part of what the relay may
-# take to finish once it's told to stop (budgets.RELATIONS: within the hub's TRANSPORT_GRACE_S).
-SIGN_TIMEOUT_S = float(os.environ.get("MCOMP_SIGN_TIMEOUT_S") or budgets.SIGN_TIMEOUT_S)
 try:
     import cardmask  # noqa: E402  (card details never reach the log: SECURITY.md, "Paying for things")
     import secretmask  # noqa: E402  (nor keys a site makes: SECURITY.md, "Keys a site makes (capture)")
@@ -321,9 +319,6 @@ class ActionLog:
         self.lock = threading.Lock()
         self.head, self.seq, self.unsigned, self.last_sign = ZERO, 0, 0, time.time()
         self.closed = False
-        # Set when the relay is told to stop (a flag only: its signal handler may set it): no periodic signature from
-        # then on, only close()'s, so finishing takes one signature at most besides one under way (lib/budgets.py).
-        self.finishing = False
         self.sign_error = None
         self.started = {}
         self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
@@ -355,10 +350,8 @@ class ActionLog:
         covers = self.seq - 1
         msg = checkpoint_message(self.name, covers, self.head, final)
         try:   # run() kills and reaps a signer that times out
-            # (a session of its own: a signal to the relay's process group, ending the connection, doesn't cut its
-            # signature short; run() still kills it past SIGN_TIMEOUT_S)
             r = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.key, "-n", NAMESPACE],
-                               input=msg, capture_output=True, timeout=SIGN_TIMEOUT_S, start_new_session=True)
+                               input=msg, capture_output=True, timeout=SIGN_TIMEOUT_S)
             err = None if r.returncode == 0 else (
                 (r.stderr or b"").decode(errors="replace").strip()[:200] or "ssh-keygen failed")
         except subprocess.TimeoutExpired:
@@ -380,14 +373,14 @@ class ActionLog:
                 return
             self._append(rec)
             self.unsigned += 1
-            if self.unsigned >= EVERY_N and not self.finishing:
+            if self.unsigned >= EVERY_N:
                 self._sign()
 
     def _tick(self):
         while not self.closed:
             time.sleep(5)
             with self.lock:
-                if not self.closed and not self.finishing and self.unsigned and time.time() - self.last_sign >= EVERY_S:
+                if not self.closed and self.unsigned and time.time() - self.last_sign >= EVERY_S:
                     self._sign()
 
     def call(self, call_id, tool, args, client=None):

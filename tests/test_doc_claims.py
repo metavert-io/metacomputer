@@ -115,7 +115,6 @@ def clean_env():
 
 with clean_env():
     import actionlog  # noqa: E402
-    import budgets  # noqa: E402  (every wait in ending a connection or the hub)
     import events  # noqa: E402
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
@@ -1910,8 +1909,7 @@ CLAIMS = [
      lambda m: teardown_gated()),
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
-     lambda m: int(m[1]) == budgets.WRITE_TIMEOUT_S == mcp_hub.WRITE_TIMEOUT_S
-     and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or budgets.WRITE_TIMEOUT_S)'
+     lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
      in raw("lib/mcp_relay.py") and "text = STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"A fill or session load that ends without an answer from the vault's unlock process \(`secrets` exit "
                     r"5, when the vault withdrew the request unconfirmed, or a crash or a signal\)",
@@ -1924,7 +1922,7 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            sent = to_vm(line)" in raw("lib/mcp_relay.py")
+     lambda m: "with owners.acting():\n                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")
@@ -4742,7 +4740,7 @@ def hub_renews_after_reset():
     return ("with owners.acting(), self.send_gate:\n                # Ownership again" in hub
             and "if self.stale_after_reset():" in bs and bs.index("self.renew_after_reset()") > bs.index("may_use_devices(")
             and "if self.up_gen != gen0 and uses_ids:" in bs
-            and "with self.settle_lock:" in rn and rn.index("with self.settle_lock:") < rn.index("self._end_connection(proc)")
+            and "with self.settle_lock:" in rn and rn.index("with self.settle_lock:") < rn.index("self._kill_leader(proc)")
             and "return RESET_BUSY" in rn and "if self.recordings or self.driver_browsers:" in rn
             and "metacomputer/renew" not in hub and "with self.settle_lock:" in hub_fn("_on_upstream_current"))
 
@@ -5432,99 +5430,9 @@ def capture_claims():
              "                                            tab_only=False)" in sm
          and "replaced while this call ran, so its answer was " in raw("lib/hubguards/__init__.py")
          and "def fix23_checks():" in raw("tests/test_secret_capture.py")),
-        ("SECURITY.md", r"When the hub is done with a connection \(a reconnect, a\s+renewal after an input reset, a bounded session's end\) it "
-         r"closes the\s+relay's input and gives it up to (\d+) s to finish and sign by itself before\s+any signal \(its input closed under "
-         r"the connection's own write lock, so no\s+write of the hub's lands on a closed or reused descriptor\); the signer runs\s+in a "
-         r"session of its own, and a TERM or HUP only makes the relay end its\s+connection and finish once any signature under way is done "
-         r"\(its handler\s+takes no lock and writes nothing to the log\)\.",
-         lambda m: mcp_hub.RELAY_FINISH_S == float(m[1])
-         and "self._close_input(proc)\n            _wait_exit_unreaped(proc, RELAY_FINISH_S)\n            self._end_transport(proc, True)"
-             in hub_fn("_end_connection")
-         and "proc.mcomp_input_closed = True" in hub_fn("_end_connection")
-         and "with self._write_lock(proc):\n                if getattr(proc, \"mcomp_input_closed\", False):" in hub_fn("send_up")
-         and hub_fn("_close_input").index("proc.mcomp_input_closed = True               # (marked first")
-         < hub_fn("_close_input").index("if not lock.acquire(timeout=-1 if timeout is None else timeout):")
-         and "proc.mcomp_wlock = threading.Lock()" in hub_fn("connect")
-         and "if tries >= WITHHELD_FLUSH_TRIES or self.up is proc:" in hub_fn("flush_withheld_notes")
-         and "self._end_connection(proc)" in hub_fn("bounded_ended")
-         and "self._end_connection(old)" in hub_fn("connect") and "self._end_connection(proc)" in hub_fn("renew_after_reset")
-         and "timeout=SIGN_TIMEOUT_S, start_new_session=True)" in raw("lib/actionlog.py")
-         and 'def on_signal(signum, _frame):\n        end("signal", signum)\n\n    signal.signal(signal.SIGTERM, on_signal)'
-             in raw("lib/mcp_relay.py")
-         and 'if route == "signal":\n            stop["signal"] = detail\n            if stop["up_open"]:' in raw("lib/mcp_relay.py")
-         and "finish()" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
-         and "log.close" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
-         and "if line is None:            # (woken: a TERM or HUP, or the VM's side ended)" in raw("lib/mcp_relay.py")
-         and "def fix26_checks():" in raw("tests/test_secret_capture.py")
-         and "doesn't deadlock it: the signature" in raw("tests/test_actionlog.py")
-         and "with self.withheld_lock:" in hub_fn("withheld_note") and "with self.withheld_lock:" in hub_fn("flush_withheld_notes")
-         and "def fix25_checks():" in raw("tests/test_secret_capture.py")
-         and "doesn't re-enter its finishing or cut" in raw("tests/test_actionlog.py")),
-        ("SECURITY.md", r"Once the relay has noted\s+that signal nothing more reaches the VM: its handler points the relay's end\s+of the "
-         r"connection at a pipe no one reads, and every write first checks for a\s+stop, so a write under way gives up, a message cut "
-         r"short is never\s+completed, and a call recorded but not yet sent is recorded as not sent\.\s+Every way into the relay's end "
-         r"\(the signal, the end of its input, the VM's\s+side closing, a write to it that fails\) goes through one step that tells "
-         r"the\s+log first \(from then on it makes only the last signature\), records what\s+ended and wakes the main thread, which "
-         r"alone ends the connection and\s+finishes, once; a VM that misbehaved \(a line over the limit\) is reported to\s+the hub as "
-         r"such whatever came first\. Every wait in ending a connection\s+or the hub is in `lib/budgets\.py`, and a "
-         r"test holds each one that ends in a\s+kill above the waits it must outlast: the hub's (\d+) s between SIGTERM and\s+SIGKILL "
-         r"to a connection covers the relay ending its driver, one signature\s+under way and its last one, and `hub stop`'s (\d+) s "
-         r"before it kills the hub\s+covers shutdown ending every connection\. A normal stop takes far less: each\s+wait ends as soon "
-         r"as what it waits for is done\. Shutdown doesn't wait out a\s+write that's stuck: after (\d+) s it ends that connection's "
-         r"process group\. The\s+hub's own stops \(the idle exit, a restart for other settings\) are decided on\s+a thread of their "
-         r"own, so `hub stop` never waits for their checks, and a\s+connection that arrives as the hub stops is closed, not served\. "
-         r"The same\s+file lists every call on the way from a stop to the exit that "
-         r"can wait, with\s+what bounds it, and a test fails on one it doesn't list\.",
-         lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S == budgets.TRANSPORT_GRACE_S
-         and int(m[2]) == budgets.HUB_STOP_S and int(m[3]) == budgets.SHUTDOWN_WRITE_WAIT_S
-         and budgets.shortfalls() == []
-         and [n for n, _o, _i in budgets.RELATIONS] == ["TRANSPORT_GRACE_S", "HUB_STOP_S", "RELAY_FINISH_S"]
-         and ("RELAY_STEP_S", budgets.RELAY_STEP_S) in budgets.RELATIONS[0][2]
-         and [n for n, _s in budgets.RELATIONS[0][2]].count("SIGN_TIMEOUT_S") == 1
-         and budgets.RELAY_STEP_S >= max(budgets.SIGN_TIMEOUT_S, budgets.DISPATCH_WAIT_S, budgets.PROC_CHECK_S)
-         and "os.dup2(dead_w, up, inheritable=False)" in raw("lib/mcp_relay.py")
-         and "r, w, _x = select.select([wake_r], [up], [], left)\n                if r or ending():\n                    raise Stopped()"
-             in raw("lib/mcp_relay.py")
-         and 'if ending():\n                raise Stopped()' in raw("lib/mcp_relay.py")
-         and raw("lib/mcp_relay.py").count("not_sent(*called)") == 3
-         and "        finish()\n" not in raw("lib/mcp_relay.py").split("    def vm_ended(why):")[1].split("    t = threading.Thread(")[0]
-         and "os._exit" not in raw("lib/mcp_relay.py").split("def main(cmd):")[1].split('if __name__ == "__main__":')[0]
-         and 'def end(route, detail=""):' in raw("lib/mcp_relay.py")
-         and raw("lib/mcp_relay.py").split('def end(route, detail=""):')[1].split('"""', 2)[2].lstrip().startswith(
-             "log.finishing = True\n")
-         and raw("lib/mcp_relay.py").count("log.finishing = True") == 1
-         and '        end("vm", why or "")\n        try:\n            proc.kill()' in raw("lib/mcp_relay.py")
-         and "    if not ending():\n        end(\"client\")" in raw("lib/mcp_relay.py")
-         and "    def on_signal(signum, _frame):\n        end(\"signal\", signum)" in raw("lib/mcp_relay.py")
-         and "if stop[\"why\"] and stop[\"signal\"] is None:      # the VM misbehaved" in raw("lib/mcp_relay.py")
-         and "client_done.set()" in raw("lib/mcp_relay.py").split('def end(route, detail=""):')[1].split("def to_vm(")[0]
-         and raw("lib/mcp_relay.py").count("client_done.set()") == 1
-         and "if self.stopping:                # (it stopped while this one was taken" in hub_fn("run")
-         and "FLUSH_SHARES = (0.4, 0.6, 0.75, 1.0)" in raw("lib/events.py")
-         and "if self.unsigned >= EVERY_N and not self.finishing:" in raw("lib/actionlog.py")
-         and "if not self._close_input(proc, timeout=SHUTDOWN_WRITE_WAIT_S):" in hub_fn("shutdown")
-         and "self._end_transport, args=(p, True)" in hub_fn("shutdown")
-         and "def stop_hub(env=None, wait=HUB_STOP_S):" in raw("lib/mcp_hub.py")
-         and "threading.Thread(target=self._idle_keeper" in hub_fn("run")
-         and "idle_for" not in hub_fn("run") and "_gated_stop" not in hub_fn("run")
-         and "except socket.timeout:\n                    continue" in hub_fn("run")
-         and "with self._stop_lock:\n            if self.stopping:" in hub_fn("_gated_stop")
-         and "def flush_async(timeout=2.0, limit=None):" in raw("lib/events.py")
-         and len(budgets.STOP_PATH) > 100 and set(h for _w, _c, h, _t in budgets.STOP_PATH) <= set(budgets.STOP_HOW)
-         and "def fix27_checks():" in raw("tests/test_secret_capture.py")
-         and "def fix28_checks():" in raw("tests/test_secret_capture.py")
-         and "def stop_path_scan(" in raw("tests/test_secret_capture.py")
-         and "the write gives up at once (not at" in raw("tests/test_actionlog.py")
-         and "the call isn't passed on" in raw("tests/test_actionlog.py")
-         and "its log makes no periodic signature" in raw("tests/test_actionlog.py")
-         and "recheck 27 G2: SIGTERM to the whole group" in raw("tests/test_actionlog.py")
-         and "L11 a flush with a limit" in raw("tests/test_events.py")
-         and "L11b with the relay's and the hub's limit" in raw("tests/test_events.py")
-         and "def fix29_checks():" in raw("tests/test_secret_capture.py")
-         and "recheck 28 G2: a write to the VM that fails" in raw("tests/test_actionlog.py")),
         ("SECURITY.md", r"Every message is judged by the connection it was read\s+from: one from a connection a reconnect, or a bounded session's "
-         r"end, has replaced is never the current connection's,\s+whatever id it carries.*?a bounded session's end ends its\s+connection's "
-         r"process too\. A reconnect starts the next connection's runtime as one step with a message being looked\s+at: one lock is held "
+         r"end, has replaced is never the current connection's,\s+whatever id it carries.*?"
+         r"notification from it is dropped\)\. A reconnect starts the next connection's\s+runtime as one step with a message being looked at: one lock is held "
          r"from the look at a message's connection through every change it makes, and by the reconnect\s+while it starts the next "
          r"generation and empties the runtime\.",
          lambda m: "usable = self.on_upstream(msg, len(line), gen) is not False" in hub
@@ -5533,7 +5441,6 @@ def capture_claims():
          and "self.settle_lock = threading.RLock()" in hub
          and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
          and "gen = self._begin_runtime(proc)" in hub_fn("connect")
-         and "self._end_connection(proc)" in hub_fn("bounded_ended")
          and "self.stale_scan(msg)" in hub_fn("from_replaced")
          and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
          and "def fix24_checks():" in raw("tests/test_secret_capture.py")),
@@ -5543,6 +5450,9 @@ def capture_claims():
          lambda m: mcp_hub.WITHHELD_NOTES_MAX == int(m[1])
          and "self.flush_withheld_notes()              # (answers withheld meanwhile: the relay is ready now)" in hub
          and "while self.connected():\n            with self.withheld_lock:" in hub
+         and "with self.withheld_lock:" in hub_fn("withheld_note")
+         and "if tries >= WITHHELD_FLUSH_TRIES or self.up is proc:" in hub_fn("flush_withheld_notes")
+         and "def fix25_checks():" in raw("tests/test_secret_capture.py")
          and "if method == WITHHELD_NOTE:" in raw("lib/mcp_relay.py")
          and 'log.event("withheld", id=p["id"], tool=str(p.get("tool", ""))[:100],' in raw("lib/mcp_relay.py")
          and '"method": "notifications/metacomputer/withheld", "params": {' in hub
