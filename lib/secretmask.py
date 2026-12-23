@@ -71,6 +71,7 @@ MAX_HANDLES = 64                          # live handles a read found, per compu
 MAX_STICKY = 16                           # ...and values a --from capture took, a bound of their own (never pushed out
                                           # by found ones)
 MAX_RELEASED = 256                        # values the owner released, per computer, for the hub's life (then refused)
+MAX_TAKEN = 256                           # values --from captures took that the hub still looks for (then refused)
 MEMO_MAX = 65536                          # one spans() call remembers this many answers (tokens, labels' windows)...
 MEMO_TOKEN_MAX = 256                      # ...for tokens up to this long
 MAX_DIGESTS = 65536                       # values every window's display keeps digests of (past it: it can't end)
@@ -80,7 +81,8 @@ BEGIN_DEFAULT_S = 600
 BEAT_S = 60                               # the hub says its open shields are still open this often (the record)
 BEAT_GRACE_S = 150                        # a shield whose hub stopped saying so ends this long after its last word
 MAX_NODES = 2_000_000                     # a message with more values isn't checked: it isn't passed on
-MAX_VALUE = 8192                          # a value longer than this is never a handle's (masked all the same)
+MAX_VALUE = 8192                          # a value longer than this is never a handle's (masked all the same); in
+                                          # bytes, what the vault stores at most (vault/Capture.swift maxCaptureBytes)
 MIN_REGISTERED = 8                        # a --from capture takes a value at least this long (it is masked from then on)
 SHIELDS_FILE = "capture-shields.jsonl"    # in the computer's RUN_DIR: when screenshots were withheld (recordings)
 QUARANTINE_FILE = "capture-quarantine.jsonl"   # in RUN_DIR: driver recordings a shield stopped (never copied out)
@@ -628,7 +630,9 @@ def forms(value, known=False):
     JSON does, non-ASCII as is and, when it has any, as \\uXXXX too), with its line breaks and tabs as spaces, and
     that escaped; deduplicated. None when it holds another control character (or reading its escapes back gives one,
     or a lone surrogate), whose forms aren't all known: every window's display can't search for it then (fail-closed).
-    known: the ones that are, for such a value too (one the owner releases, which they mask from then on)."""
+    known: the ones that are, for such a value too, each also escaped once more (a tree's row inside JSON text, a
+    script's result say): for a value no detector finds (a --from capture took it) or the owner releases, which they mask
+    from then on."""
     if not known and _CTRL.search(value):
         return None
     bases = [value]
@@ -651,14 +655,15 @@ def forms(value, known=False):
         nb = neutral(b)
         if nb != b and nb not in bases:
             bases.append(nb)
-    out = []
+    out = {}                            # (a dict: in order, each once)
     for b in bases:
         for x in (b, _BREAKS.sub(" ", b)):
-            for f in (x, json.dumps(x, ensure_ascii=False)[1:-1],
-                      json.dumps(x, ensure_ascii=True)[1:-1] if known or not x.isascii() else x):
-                if f not in out:
-                    out.append(f)
-    return out
+            out.update(dict.fromkeys((x, json.dumps(x, ensure_ascii=False)[1:-1],
+                                      json.dumps(x, ensure_ascii=True)[1:-1] if known or not x.isascii() else x)))
+    if known:
+        for f in list(out):
+            out.update(dict.fromkeys((json.dumps(f, ensure_ascii=False)[1:-1], json.dumps(f, ensure_ascii=True)[1:-1])))
+    return list(out)
 
 
 def other_forms(value):
@@ -973,21 +978,19 @@ def strip_screens(res):
 
 # --- the hub's own state: handles, what's on display, shields, sites -------------------------------------------------
 class Handle:
-    __slots__ = ("hid", "value", "window", "pid", "site", "shown", "kind", "made", "seen", "captured", "sticky", "nowin",
-                 "others")
+    __slots__ = ("hid", "value", "window", "pid", "site", "shown", "kind", "made", "seen", "captured", "sticky", "nowin")
 
-    def __init__(self, hid, value, window, pid, site, kind, now, held=(), sticky=False):
+    def __init__(self, hid, value, window, pid, site, kind, now, held=(), sticky=None):
         self.hid, self.value, self.window, self.pid, self.site, self.kind = hid, value, window, pid, site, kind
         self.shown = safe_site(site, [value, *held])   # the site as the handle says it: never one that spells a secret
         self.made = self.seen = now
         self.captured = None
-        self.sticky = sticky        # a value a --from capture took: no detector finds it again, so it lives while seen
-        self.others = ()            # ...and its other_forms, which none finds either (register)
-        self.nowin = window is None
+        self.sticky = sticky        # None, or the digest of a value a --from capture took (CaptureState.taken), which
+        self.nowin = window is None             # lives while seen, since no detector finds it again
 
     def drop(self):
         """It holds nothing from now on."""
-        self.value, self.others = "", ()
+        self.value = ""
 
     def expires(self, ttl):
         if self.sticky:
@@ -1108,8 +1111,13 @@ class CaptureState:
         self.released = {}                           # (window, digest) -> (its forms or None, its turn)
         self._released_in = {}                       # window -> (index for find_held, {a form's digest: its last turn})
         self._turn = 0                               # releases and --begin shields, in order
+        # What --from captures took, which no detector finds, by a salted digest of the value (never the value): what finds
+        # it again in every form it can stand in, for as long as something needs that (_still_taken).
+        self.taken = {}                              # digest -> {"forms" (_forms_of), "of" (their digests), "kind"}
+        self._taken_idx = ({}, {}, {})               # (what finds them: _taken_now, replaced whole)
         self._lenders = 0                            # capture requests running (lending)
-        self.loans = {}                              # a capture's own read: handle id -> a released value (unmask)
+        self.loans = {}                              # a capture's own read: handle id -> what it stands for (unmask)
+        self._lent = {}                              # ...and that -> its handle's text (one each, however often it shows)
         self._seq = 0                                # the last request's number (next_seq)
         self._salt = secrets.token_bytes(32)         # every window's display keeps salted digests of what it saw
         self.listed_ever = collections.OrderedDict()  # window ids a list of every window named (at most 4096)
@@ -1556,7 +1564,14 @@ class CaptureState:
         again, never the value (find_held: an exact search of every string). While it's on, a value it finds in any
         message is masked too (its handle, or MASK), and a whole read of a window, sent after it (re)started and searched
         whole, that shows none of them counts that window as read for it (windows_listed ends it); a read that isn't
-        whole leaves a window as it was unless it shows one. Returns (how many, whether a new handle was made, whether this message put a window
+        whole leaves a window as it was unless it shows one.
+
+        A value a --from capture took, which no detector finds, is looked for in every form it can stand in while something
+        needs it (_still_taken). In another form it's the value's own handle, MASK when none holds it; as it is, it's
+        treated as one a detector finds (a fresh handle when none holds it: its own expired, was released in another window,
+        or its window shows another site now).
+
+        Returns (how many, whether a new handle was made, whether this message put a window
         on display that wasn't: judged under the lock, as it does). Raises Unfinished when it can't finish.
         tool_answer: the message answers a tool call (not the driver's handshake or its tool list, where every long
         random string isn't masked: they're the driver's own words). tab_pids: for a browser tab's call (tab_id or
@@ -1585,6 +1600,7 @@ class CaptureState:
             every = self.displays.get(None)
             index = every["index"] if every is not None else None     # (only added to: read without the lock)
             freed = self._released_in.get(home)                       # (what the owner released there: replaced whole)
+            taken = self._taken_now()                                 # (what --from captures took: likewise)
         # Strength counts every site the call touches: what the reply shows (a clean read's or not), what the hub
         # remembers for each window it names, and a --begin shield's; never only the one a handle may be bound to.
         rules = self.rule_sites()
@@ -1602,9 +1618,10 @@ class CaptureState:
         # What the owner released in this window is found again whatever the strength (a random string only full
         # strength finds, a value a --from capture took), in any form it can stand in.
         freed_here, freed_raw = find_held(msg, freed[0], self._salt) if freed else (set(), set())
+        took = self._shows_taken(msg, taken)
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
         # and for a message from no one window each form it could stand in elsewhere.
-        digs = {v: _digest(self._salt, v) for v in set(found) | matched | freed_here}
+        digs = {v: _digest(self._salt, v) for v in {*found, *matched, *freed_here, *took}}
         # (only while every window's display has room: what it can still keep, and FORMS_BUDGET characters of forms)
         left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]
         wide = window is None or bind_pids is not None        # (every window's display kept what it shows)
@@ -1623,8 +1640,12 @@ class CaptureState:
             stale = rec is not None and rec[2] > seq and (own_site is None or rec[0] != own_site)
             if stale:
                 site = rec[0]
-            taken_as = {f: h for f, h in self._taken_as(msg, found).items() if f not in live}
-            values = dict.fromkeys([*live, *taken_as], None)
+            again = self._taken_now()
+            if again is not taken:      # (a capture or a release while this message was searched: look again)
+                took.update(self._shows_taken(msg, again))
+            records = {**taken[2], **again[2]}
+            holder = {h.sticky: h for h in self.handles.values() if h.sticky}     # (a captured value's digest: its handle)
+            values = dict.fromkeys([*live, *took], None)
             values.update(found)
             quiet, decided = [0], {}
             if self._released_in.get(home) is not freed:
@@ -1654,39 +1675,63 @@ class CaptureState:
             for v in matched | freed_here:
                 values.setdefault(v, None)
 
+            def hidden(v):
+                """v masked; in the hub's own read for a capture, so that unmask() puts it back as its place shows it."""
+                if capture and not stale and len(v) <= MAX_VALUE:
+                    return self._lend(v, home, pid, site, values.get(v), now)
+                return MASK
+
+            def moved(h):
+                """Whether h's own window shows another site now (saw_site drops it once this message is checked)."""
+                return window is not None and h.window == window and site and h.site and h.site != site
+
+            def new_handle(value, kind, own=None):
+                """A handle for value, read here (own: its digest, when a --from capture took it)."""
+                h = Handle(_new_hid(self.handles), value, home, pid, site, kind or "a secret", now, held=live, sticky=own)
+                h.nowin = window is None
+                self._make_room(own)
+                self.handles[h.hid] = live[value] = h
+                if own:
+                    holder[own] = h
+                made.append(h)
+                return h
+
             def handle_for(v):
+                of = took.get(v, ())                        # (the captured values it's a form of)
+                own = dig(v) if dig(v) in of else None      # (it's one of them as it is)
                 # The owner released it in this window: masked, no new hold or display, before any handle is looked at
                 # (one read in another window is neither kept alive nor bound here by it).
                 if released_here(v):
                     quiet[0] += 1
-                    if capture and not stale and (v in found or v in freed_raw) and len(v) <= MAX_VALUE:
-                        return self._lend(v, home, pid, site, values.get(v), now)
-                    return MASK
+                    return hidden(v)
                 seen.add(v)
-                h = taken_as.get(v)
-                if h is not None:
-                    # Another form of a value a --from capture took: that value's handle, never one of its own, nor a new
-                    # window or site for it. The hub's own read for a capture gets it back as the page shows it (_lend).
-                    if capture and not stale and len(v) <= MAX_VALUE:
-                        return self._lend(v, home, pid, site, h.kind, now)
-                    if capture or stale or (home is not None and h.window == home and site and h.site not in (None, site)):
-                        return MASK
-                    h.seen = now
-                    h.nowin = h.nowin or window is None
-                    self.handles.move_to_end(h.hid)
-                    return h.text()
+                for dg in of:
+                    self.taken.setdefault(dg, records[dg])      # (one forgotten while this message was searched)
                 h = live.get(v)
                 if h is not None and (not h.value or h.hid not in self.handles):
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
                     h = None
+                if of and own is None and h is None and v not in found:
+                    # Another form of a value a --from capture took: that value's handle, never one of its own, nor a new
+                    # window or site for it (of its window's new site, when that shows another now, as for the value
+                    # itself). The hub's own read for a capture gets it back as the page shows it.
+                    h = next((x for x in (holder.get(dg) for dg in of) if x is not None and x.hid in self.handles), None)
+                    if h is None or stale or capture:
+                        return hidden(v)
+                    if moved(h):
+                        return new_handle(h.value, h.kind, h.sticky).text()
+                    h.seen = now
+                    h.nowin = h.nowin or window is None
+                    self.handles.move_to_end(h.hid)
+                    return h.text()
                 if stale:
                     # (only a live handle of this window's current site keeps its handle text; nothing is bound)
                     if h is not None and h.window == home and site and h.site == site:
                         return h.text()
                     return MASK
-                if h is not None and window is not None and h.window == window and site and h.site and h.site != site:
-                    live.pop(v, None)       # its window shows another site now (saw_site drops it after this message
-                    h = None                # is checked): a fresh handle of the site this read shows
+                if h is not None and moved(h):
+                    live.pop(v, None)       # a fresh handle of the site this read shows
+                    h = None
                 if h is not None:
                     h.seen = now
                     h.nowin = h.nowin or window is None
@@ -1698,16 +1743,11 @@ class CaptureState:
                     elif window is not None and h.window is None:
                         h.window, h.pid = window, pid       # (one read from no window: now this window's, no site)
                     return h.text()
-                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)) \
-                        or (v in freed_here and v not in found and v not in freed_raw):     # (its escaped form, say)
-                    return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
-                h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
-                h.nowin = window is None
-                self._make_room(False)
-                self.handles[h.hid] = h
-                live[v] = h
-                made.append(h)
-                return h.text()
+                if len(v) > MAX_VALUE or (v not in found and own is None and (
+                        (v in matched and not (fresh_ok and v in matched_raw)) or (v in freed_here and v not in freed_raw))):
+                    return hidden(v)        # (too long for a handle; what every window's display saw, now unheld; or a
+                #                             released value's escaped form, say)
+                return new_handle(v, values.get(v) or (records[own]["kind"] if own else None), own).text()
             n = replace_values(msg, values, handle_for) - quiet[0]
             mark = self._seq                # (a request sent from now on has a higher number)
             if wide:
@@ -1856,36 +1896,71 @@ class CaptureState:
         if fl[0][2] is not None and fl[0][2] in dset:
             raw.add(fl[0][2])               # (the value as seen, even when another value's form had that digest)
 
-    def _taken_as(self, obj, found=()):
-        """{another form of a value a --from capture took: its handle}, for each that obj's text shows (escaped, as the
-        driver writes a value in a tree's row; on one line): no detector finds one. One they did find (found) is a value
-        of its own. Under the lock."""
-        taken = [h for h in self.handles.values() if h.others]
-        out = {}
-        if taken:                           # (never for a value with one form, as most keys are)
-            text = "\0".join(neutral(s) for s in _strings(obj))
-            for h in taken:
-                out.update({f: h for f in h.others if f not in found and f not in out and f in text})
-        return out
+    def _still_taken(self, dg, of):
+        """Whether something still needs a value a --from capture took (dg: its digest; of: its forms') to be found again:
+        a handle holds it, a display saw it in any form (a read shows it's gone only when it's looked for), or the owner
+        released it in some window (in any other it holds as before). Under the lock."""
+        return (any(h.sticky == dg for h in self.handles.values()) or any(x == dg for _w, x in self.released)
+                or any(d["more"] or any(f in d["saw"] for f in of) if w is not None else
+                       None in d["vals"] or any(f in d["vals"] for f in of) for w, d in self.displays.items()))
+
+    def _taken_now(self):
+        """What finds the values --from captures took that something still needs, the rest forgotten: (find_held's index:
+        the hashes of their forms' first characters, {a form's digest: the values it's a form of}, {a value's digest: its
+        record}). The same object until one comes or goes, and never changed in place (readers use it without the lock)."""
+        self.taken = {dg: t for dg, t in self.taken.items() if self._still_taken(dg, t["of"])}
+        if self.taken.keys() != self._taken_idx[2].keys():
+            pre, forms_of = {}, {}
+            for dg, t in self.taken.items():
+                for head, n, f in t["forms"]:
+                    if f is not None:                   # (None: too short or too long to look for)
+                        pre[head] = pre.get(head, frozenset()) | {n}
+                        forms_of[f] = forms_of.get(f, ()) + (dg,)
+            self._taken_idx = pre, forms_of, dict(self.taken)
+        return self._taken_idx
+
+    def _shows_taken(self, obj, idx):
+        """{each form obj's text shows of a value a --from capture took: the digests of the values it's a form of}, by what
+        _taken_now gave. Raises past find_held's caps."""
+        return {v: idx[1][_digest(self._salt, v)] for v in find_held(obj, idx, self._salt)[0]}
+
+    def _holding(self, took):
+        """{a form of a captured value: the handle that holds the value}, for those of took (_shows_taken) with one."""
+        at = {h.sticky: h for h in self.handles.values() if h.sticky}
+        return {v: next(at[dg] for dg in of if dg in at) for v, of in took.items() if any(dg in at for dg in of)}
+
+    def cant_take(self, value):
+        """Why a --from capture can't take value, in words, or None: before anything holds it."""
+        if len(value) < MIN_REGISTERED:
+            return f"that value is shorter than {MIN_REGISTERED} characters: not a key a site made (store it yourself)"
+        if len(value.encode("utf-8", "surrogateescape")) > MAX_VALUE:
+            return f"that value is longer than the {MAX_VALUE} bytes the vault stores: nothing was captured"
+        with self.lock:
+            if len(self._taken_now()[2]) >= MAX_TAKEN and _digest(self._salt, value) not in self.taken:
+                return for_this_computer(
+                    f"the hub already looks for {MAX_TAKEN} captured values (at most that many): nothing was captured. Read "
+                    "whole (get_window_state with no query) each window still on display, so those that no longer show can "
+                    "go, or restart the hub (`metacomputer hub stop`, then `metacomputer hub start`)")
+        return None
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
-        held as a handle from now on (masked wherever it shows while reads keep showing it), and its window on
-        display. Returns the handle."""
+        held as a handle from now on, masked wherever it shows, in every form it can stand in, for as long as something
+        needs that (_still_taken), and its window on display. Returns the handle."""
         now = self.clock()
         with self.lock:
+            dg, fl = _digest(self._salt, value), self._forms_of(value, known=True) or ()
+            self.taken.setdefault(dg, {"forms": fl, "of": self._digests_of(dg, fl), "kind": kind})
             h = next((x for x in self.handles.values() if x.value == value), None)
             if h is not None:
-                h.seen, h.sticky = now, True
+                h.seen, h.sticky = now, dg
                 self.handles.move_to_end(h.hid)
                 self._make_room(True, keep=h.hid)
             else:
                 h = Handle(_new_hid(self.handles), value, window, pid, site, kind, now,
-                           held=[x.value for x in self.handles.values()], sticky=True)
+                           held=[x.value for x in self.handles.values()], sticky=dg)
                 self._make_room(True)
                 self.handles[h.hid] = h
-            h.others = other_forms(value)
-            dg = _digest(self._salt, value)
             self._unrelease(value)              # (captured on purpose: held as any captured value)
             self._display_on(window, now - PREROLL_S, True, [dg])
             if window is None:                  # (a direct call: every --from names its window)
@@ -1952,29 +2027,34 @@ class CaptureState:
             return None if strict and lost else out
 
     def scrub(self, obj):
-        """An answer of the hub's own, with every value it holds replaced by that value's handle, in place (its own
-        words, handles included, kept). Returns how many."""
+        """An answer of the hub's own, with every value it holds replaced by that value's handle (MASK for one a --from
+        capture took that no handle holds now), in place (its own words, handles included, kept). Returns how many."""
         with self.lock:
-            live = {**self._taken_as(obj), **{h.value: h for h in self.handles.values() if h.value}}
-            if not live:
+            took = self._shows_taken(obj, self._taken_now())
+            live = {**self._holding(took), **{h.value: h for h in self.handles.values() if h.value}}
+            if not live and not took:
                 return 0
-            return replace_values(obj, live, lambda v: live[v].text(), neutralize=False)
+            return replace_values(obj, {*live, *took}, lambda v: live[v].text() if v in live else MASK, neutralize=False)
 
     def mask_texts(self, obj, strong=False, words_ok=True):
         """Text a command outside the hub was given by the VM (`metacomputer sh`'s output, `inspect`'s): every value the
-        hub holds as its handle, every other secret the detectors find as MASK (with words_ok: a run of words isn't a
-        random string, a command's output being full of files' names); in place (no new handle, no window on display).
-        Returns how many."""
+        hub holds as its handle, every other one it looks for (what every window's display saw, what a --from capture
+        took) or the detectors find as MASK (with words_ok: a run of words isn't a random string, a command's output being
+        full of files' names); in place (no new handle, no window on display). Returns how many."""
         found = find_values(obj, strong=strong, words_ok=words_ok)
         with self.lock:
             every = self.displays.get(None)
             index = every["index"] if every is not None else None
+            taken = self._taken_now()
         held, _raw = find_held(obj, index, self._salt) if index else (set(), set())   # (raises past its caps)
+        took = self._shows_taken(obj, taken)
         with self.lock:
-            live = {**self._taken_as(obj), **{h.value: h for h in self.handles.values() if h.value}}
-            values = dict(found)
-            values.update(dict.fromkeys(held, None))
-            values.update(dict.fromkeys(live, None))
+            again = self._taken_now()
+            if again is not taken:      # (a capture or a release while this text was searched: look again)
+                took.update(self._shows_taken(obj, again))
+            live = {**self._holding({v: of for v, of in took.items() if v not in found}),
+                    **{h.value: h for h in self.handles.values() if h.value}}
+            values = dict.fromkeys([*found, *held, *took, *live], None)
             return replace_values(obj, values, lambda v: live[v].text() if v in live else MASK)
 
     def held_values(self):
@@ -2025,7 +2105,9 @@ class CaptureState:
             for h in self.handles.values():
                 h.drop()
             self.handles.clear()
+            self.taken = {}
             self.loans.clear()
+            self._lent.clear()
             self.begun = None
             self.displays.clear()
             self._sync_shields()
@@ -2118,13 +2200,16 @@ class CaptureState:
                     del self._released_in[w]
 
     def _lend(self, value, window, pid, site, kind, now):
-        """A handle's text for a released value in the hub's own read for a capture (never passed to a client), which
-        only unmask() puts back: no hold and no display, gone when that capture ends (lending)."""
-        if not self._lenders or len(self.loans) >= MAX_HANDLES:
-            return MASK
-        h = Handle(_new_hid({**self.handles, **self.loans}), value, window, pid, site, kind or "a secret", now)
-        self.loans[h.hid] = value
-        return h.text()
+        """A handle's text for what no handle holds just as it shows (released, or another form of a value that is held) in
+        the hub's own read for a capture (never passed to a client), which only unmask() puts back: no hold and no display,
+        one however often it shows, gone when that capture ends (lending)."""
+        if value not in self._lent:
+            if not self._lenders or len(self.loans) >= MAX_HANDLES:
+                return MASK
+            h = Handle(_new_hid({**self.handles, **self.loans}), value, window, pid, site, kind or "a secret", now)
+            self.loans[h.hid] = value
+            self._lent[value] = h.text()
+        return self._lent[value]
 
     @contextlib.contextmanager
     def lending(self):
@@ -2139,6 +2224,7 @@ class CaptureState:
                 self._lenders -= 1
                 if not self._lenders:
                     self.loans.clear()
+                    self._lent.clear()
 
     def release(self, hid=None):
         """The owner ends a hold now (`metacomputer secrets release`, at their own terminal: the hub checks): one handle,

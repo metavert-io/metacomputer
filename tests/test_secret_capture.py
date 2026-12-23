@@ -36,6 +36,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -1303,13 +1304,16 @@ def release_scope_checks():
 
 PHRASE = 'Pa"ss\\phrase of\nthe "tests'            # (no detector finds it, and it has other forms)
 PHRASE_ESC = json.dumps(PHRASE)[1:-1]
+PHRASE_NA = PHRASE + " d'\u00e9t\u00e9"                 # (...more of them when it isn't all ASCII)
 
 
 def taken_form_checks():
-    """A value a --from capture took, in every form a read can show it in (secretmask other_forms, _taken_as), on the
-    state alone."""
-    print("# a value a --from capture took stays masked in every form a read shows it in")
+    """A value a --from capture took, in every form a read can show it in, for as long as something needs it found
+    (secretmask CaptureState.taken), on the state alone."""
+    print("# a value a --from capture took stays masked in every form a read shows it in, for as long as it could show")
     clk = [0.0]
+    A, B, C = "https://a.example", "https://b.example", "https://c.example"
+    HID = secretmask.MASK
 
     def state():
         clk[0] = 0.0
@@ -1317,20 +1321,28 @@ def taken_form_checks():
 
     def row(v):
         return {"result": {"content": [{"type": "text", "text": f'- [4] text "Phrase" value="{v}"'}]}}
-    shows = {"as it is": PHRASE, "escaped, as in a tree's row": PHRASE_ESC, "on one line": PHRASE.replace("\n", " "),
-             "escaped, on one line": json.dumps(PHRASE.replace("\n", " "))[1:-1], "with CRLF": PHRASE.replace("\n", "\r\n")}
+
+    def took(st, v=PHRASE, window=7, site=None):
+        return st.register(v, window, 1, site, "a value from the field")
+
+    def shown(st, v, window=7, site=None, **kw):
+        """What a read of window that shows v gives for it."""
+        m = row(v)
+        st.mask_message(m, window, 1, site, **kw)
+        return m["result"]["content"][0]["text"][len('- [4] text "Phrase" value="'):-1]
+    one = PHRASE.replace("\n", " ")
+    shows = {"as it is": PHRASE, "escaped, as in a tree's row": PHRASE_ESC, "on one line": one,
+             "escaped, on one line": json.dumps(one)[1:-1], "with CRLF": PHRASE.replace("\n", "\r\n"),
+             "escaped twice, as a tree's row inside JSON text": json.dumps(PHRASE_ESC)[1:-1],
+             "in ASCII": json.dumps(PHRASE_NA)[1:-1], "in ASCII, escaped twice": json.dumps(json.dumps(PHRASE_NA)[1:-1])[1:-1]}
+    of = {name: PHRASE_NA if "ASCII" in name else PHRASE for name in shows}
     st = state()
-    m = row(PHRASE_ESC)
-    st.mask_message(m, 7, 1, None)
-    h = st.register(PHRASE, 7, 1, None, "a value from the field")
-    bad = []
-    for name, v in shows.items():
-        r = row(v)
-        st.mask_message(r, 7, 1, None)
-        if dumps(r) != dumps(row(h.text())):
-            bad.append((name, dumps(r)))
+    before = {name: shown(st, v) for name, v in shows.items()}
+    hs = {v: took(st, v) for v in (PHRASE, PHRASE_NA)}
+    got = {name: shown(st, v) for name, v in shows.items()}
     check("a value no detector finds shows as it is until a --from capture takes it, then as that one handle in every form "
-          "a read can show it in", PHRASE_ESC in m["result"]["content"][0]["text"] and not bad and len(st.handles) == 1, bad)
+          "a read can show it in: " + "; ".join(shows), before == shows and len(st.handles) == 2
+          and got == {name: hs[of[name]].text() for name in shows}, got)
     boxes = {name: [f"out: {v} ."] for name, v in shows.items()}
     own = {name: [f"why: {v} ."] for name, v in shows.items()}
     for b in boxes.values():
@@ -1338,8 +1350,9 @@ def taken_form_checks():
     for b in own.values():
         st.scrub(b)
     check("...in what `sh` and `inspect` pass on, and in the hub's own answers", all(
-        b == [f"out: {h.text()} ."] for b in boxes.values()) and all(b == [f"why: {h.text()} ."] for b in own.values()),
-        (boxes, own))
+        boxes[n] == [f"out: {hs[of[n]].text()} ."] and own[n] == [f"why: {hs[of[n]].text()} ."] for n in shows), (boxes, own))
+    st = state()
+    took(st)
     clk[0] = 250.0
     n, _made, _newly = st.mask_message(row(PHRASE_ESC), 7, 1, None, whole=True)
     clk[0] = 500.0
@@ -1348,71 +1361,190 @@ def taken_form_checks():
           and st.shielded(7), st.status())
     st.mask_message(row("nothing"), 7, 1, None, whole=True)
     check("...and one that shows no form of it ends the display", not st.shielded(7), st.status())
+
     # In another window, and from no window: the same handle, still its own window's and site's.
     st = state()
-    h = st.register(PHRASE, 7, 1, "https://a.example", "a value from the field")
-    r8, r0 = row(PHRASE_ESC), row(PHRASE_ESC)
-    st.mask_message(r8, 8, 1, "https://b.example")
-    st.mask_message(r0, None, 1, None)
+    h = took(st, site=A)
+    r8, r0 = shown(st, PHRASE_ESC, 8, B), shown(st, PHRASE_ESC, None)
     check("another window's read that shows its escaped form masks it with the same handle, which stays its own window's "
-          "and site's; that window goes on display too", dumps(r8) == dumps(row(h.text())) == dumps(r0)
-          and (h.window, h.site) == (7, "https://a.example") and st.shielded(8) and len(st.handles) == 1, st.status())
-    # Its own window once it shows another site, and a late reply of a page it no longer shows: masked, naming no handle.
+          "and site's; that window goes on display too", r8 == r0 == h.text() and (h.window, h.site) == (7, A)
+          and st.shielded(8) and len(st.handles) == 1, (r8, r0, st.status()))
+
+    # Its own window once it shows another site: a handle of that site, and what follows from there.
     st = state()
-    st.register(PHRASE, 7, 1, "https://a.example", "a value from the field")
-    moved, late = row(PHRASE_ESC), row(PHRASE_ESC)
-    st.mask_message(moved, 7, 1, "https://b.example", seq=st.next_seq())
+    h = took(st, site=A)
+    first = shown(st, PHRASE_ESC, 7, B, seq=st.next_seq())
+    st.saw_site(7, B)
+    new = next(iter(st.handles.values()))
+    again = {name: shown(st, v, 7, B, whole=True) for name, v in shows.items() if of[name] == PHRASE}
+    check("a read of its window that shows another site and only its escaped form gives the value a handle of that site, "
+          "the one before gone; every later read there masks every form with it, and the window stays on display",
+          first == new.text() and (new.value, new.site, h.value) == (PHRASE, B, "") and len(st.handles) == 1
+          and set(again.values()) == {new.text()} and st.shielded(7), (first, again, st.status()))
     asked = st.next_seq()
-    st.saw_site(7, "https://a.example", seq=st.next_seq())
-    st.mask_message(late, 7, 1, "https://b.example", seq=asked)
-    check("a read of its window that shows another site by now, or a late reply that does, has the form masked with no "
-          "handle's name", dumps(moved) == dumps(late) == dumps(row(secretmask.MASK)) and len(st.handles) == 1,
-          (moved, late, st.status()))
-    # Past the bound on such values, the one seen longest ago goes: seen in another form counts.
+    st.saw_site(7, B, seq=st.next_seq())
+    late = [shown(st, PHRASE_ESC, 7, A, seq=asked)]
+    live = list(st.handles) == [new.hid]
+    asked = st.next_seq()
+    st.saw_site(7, C, seq=st.next_seq())
+    late.append(shown(st, PHRASE_ESC, 7, B, seq=asked))
+    check("...a late reply of a page it no longer shows has the form masked with no handle's name, its handle live or not",
+          late == [HID, HID] and live and not st.handles and st.shielded(7), (late, st.status()))
+    was = shown(st, PHRASE_ESC, 7, C, whole=True), shown(st, PHRASE_ESC, 8, None, whole=True)
+    on = st.shielded(7) and st.shielded(8)
+    raw = shown(st, PHRASE, 8, None)
+    check("a value whose handle went with its page is masked in every form all the same, in its window and in any other, "
+          "each on display; as it is, it gets a fresh handle, a captured value's", was == (HID, HID) and on
+          and len(st.handles) == 1 and next(iter(st.handles.values())).text() == raw
+          and next(iter(st.handles.values())).found_by() == "a --from capture", (was, raw, st.status()))
+
+    # Its handle expired, or pushed out for newer captures: looked for while a window that showed it is on display.
     st = state()
-    first, second = (st.register(f"{PHRASE}{i}", 7, 1, None, "a value from the field") for i in range(2))
+    took(st)
+    clk[0] = 301.0
+    gone, texts, own = shown(st, PHRASE_ESC), [f"{PHRASE_ESC} {PHRASE}"], [f"{PHRASE_ESC} {PHRASE}"]
+    st.mask_texts(texts)
+    st.scrub(own)
+    check("...and one whose handle expired, in what `sh` and `inspect` pass on and the hub's own answers too", gone == HID
+          and texts == own == [f"{HID} {HID}"] and not st.held() and st.shielded(7), (gone, texts, own, st.status()))
+    st.mask_message(row("nothing"), 7, 1, None, whole=True)
+    late = shown(st, PHRASE_ESC)
+    kept = repr([st.taken, st._taken_idx])
+    check("once no handle holds it, no window that showed it is on display and nothing released it, the hub forgets it",
+          not st.any_shield() and late == PHRASE_ESC and not st.taken and not any(st._taken_idx), (late, kept))
+    keep, bad = secretmask.MAX_DIGESTS, []
+    try:
+        secretmask.MAX_DIGESTS = 1                      # (a display past what it can keep: it may have seen anything)
+        for window in (8, None):
+            st = state()
+            shown(st, AKID, window)
+            took(st)
+            shown(st, PHRASE_ESC, window)
+            st.mask_message(row("nothing"), 7, 1, None, whole=True)
+            clk[0] = 301.0
+            out = shown(st, PHRASE_ESC, window)
+            if out != HID or st.held():
+                bad.append((window, out))
+    finally:
+        secretmask.MAX_DIGESTS = keep
+    check("...never while a display that saw more than it can keep digests of is on, a window's or every window's", not bad, bad)
+
+    def during(act, call):
+        """What call gives when act happens while its message is being searched."""
+        real, todo = secretmask.find_held, [act]
+
+        def meanwhile(*a, **k):
+            while todo:
+                todo.pop()()
+            return real(*a, **k)
+        secretmask.find_held = meanwhile
+        try:
+            return call()
+        finally:
+            secretmask.find_held = real
+    st, st2, texts = state(), state(), [PHRASE_ESC]
+    got = during(lambda: took(st), lambda: shown(st, PHRASE_ESC, 8))
+    during(lambda: took(st2), lambda: st2.mask_texts(texts))
+    check("a value captured while a message that shows its escaped form is being searched is masked in it, in a read and in "
+          "what `sh` passes on", got == next(iter(st.handles.values())).text() and st.shielded(8)
+          and texts == [next(iter(st2.handles.values())).text()], (got, texts))
+    st = state()
+    took(st)
+    clk[0] = 301.0
+    got = during(lambda: st.mask_message(row("nothing"), 7, 1, None, whole=True), lambda: shown(st, PHRASE_ESC, 8))
+    check("one the hub forgets while a message that shows it is being searched is masked in it, and looked for again",
+          got == HID == shown(st, PHRASE_ESC, 8) and st.shielded(8) and not st.shielded(7), (got, st.status()))
+    st = state()
+    first, second = (took(st, f"{PHRASE}{i}") for i in range(2))
     for i in range(2, secretmask.MAX_STICKY):
-        st.register(f"{PHRASE}{i}", 7, 1, None, "a value from the field")
-    st.mask_message(row(PHRASE_ESC + "0"), 7, 1, None)
-    st.register("one more of them", 7, 1, None, "a value from the field")
-    check("a value a read showed in another form isn't the one pushed out for a new one", first.hid in st.handles
-          and second.hid not in st.handles and len(st.handles) == secretmask.MAX_STICKY, st.status())
+        took(st, f"{PHRASE}{i}")
+    shown(st, PHRASE_ESC + "0")
+    took(st, "one more of them")
+    out = shown(st, PHRASE_ESC + "1")
+    check("a value a read showed in another form isn't the one pushed out for a new one; the one that is stays masked",
+          first.hid in st.handles and second.hid not in st.handles and len(st.handles) == secretmask.MAX_STICKY
+          and out == HID, (out, st.status()))
     short = secretmask.other_forms("abcdef\r\n")
     check("a form shorter than any value a capture takes isn't looked for", "abcdef\n" in secretmask.forms(
         "abcdef\r\n", known=True) and short and min(map(len, short)) >= secretmask.MIN_REGISTERED, short)
+
+    # Released: quiet in the window it was released in, held as before in any other, whatever form shows.
+    st = state()
+    h = took(st)
+    st.release(h.hid)
+    here = [shown(st, v, 7, None, whole=True) for v in (PHRASE_ESC, PHRASE)]
+    quiet = not st.any_shield() and not st.handles
+    there = shown(st, PHRASE_ESC, 8, None)
+    check("a captured value the owner released stays masked there in every form with no new hold; another window that shows "
+          "it, escaped even, has it masked and goes on display", here == [HID, HID] and quiet and there == HID
+          and st.shielded(8) and not st.shielded(7), (here, there, st.status()))
+    texts = [f"{PHRASE_ESC} {PHRASE}"]
+    st.mask_texts(texts)
+    check("...and what `sh` and `inspect` pass on has it masked", texts == [f"{HID} {HID}"], texts)
+    st.begin(7, None, 600)
+    esc, raw = shown(st, PHRASE_ESC), shown(st, PHRASE)
+    check("...and a --begin shield begun there later never shows its escaped form; as it is, it's held again", esc == HID
+          and [x.text() for x in st.handles.values()] == [raw], (esc, raw, st.status()))
+    names = repr([st.taken, st._taken_idx, st.released, st._released_in, st.displays])
+    check("what the hub keeps of a captured value past its handles is digests: never the value, nor a form of it",
+          st.taken and not any(v in names or repr(v)[1:-1] in names for v in shows.values()))
+
     # The hub's own read for a capture gets each place's text back as that place shows it.
     st = state()
-    h = st.register(PHRASE, 7, 1, None, "a value from the field")
-    with st.lending():
-        r1, r2 = row(PHRASE_ESC), row(PHRASE)
-        st.mask_message(r1, 7, 1, None, capture=True)
-        st.mask_message(r2, 7, 1, None, capture=True)
-        back = [st.unmask(r["result"]["content"][0]["text"], strict=True) for r in (r1, r2)]
-    after = st.unmask(r1["result"]["content"][0]["text"], strict=True)
+    h = took(st)
+
+    def lent(*texts, many=1):
+        """What the hub's own read for a capture makes of each text, and how many handles it was lent."""
+        with st.lending():
+            box = [row(" | ".join([t] * many)) for t in texts]
+            for m in box:
+                st.mask_message(m, 7, 1, None, capture=True)
+            said = [m["result"]["content"][0]["text"] for m in box]
+            back = [st.unmask(x, strict=True) for x in said]
+            loans = len(st.loans)
+        return back == [row(" | ".join([t] * many))["result"]["content"][0]["text"] for t in texts], loans, said
+    ok, loans, said = lent(PHRASE_ESC, PHRASE)
     check("the hub's own read for a capture gives back what each field shows, the escaped form as it is (and only while "
-          "that capture runs)", back == [r["result"]["content"][0]["text"] for r in (row(PHRASE_ESC), row(PHRASE))]
-          and PHRASE_ESC not in dumps(r1) and after is None and len(st.handles) == 1, (back, after))
+          "that capture runs)", ok and loans == 1 and PHRASE_ESC not in said[0] and st.unmask(said[0], strict=True) is None
+          and not st.loans and not st._lent and len(st.handles) == 1, (said, loans))
+    ok, loans, _said = lent(PHRASE_ESC, many=secretmask.MAX_HANDLES + 36)
+    check("...however often the page shows it (one loan for each text, not each place)", ok and loans == 1, (ok, loans))
+    st.release(h.hid)
+    ok, loans, said = lent(PHRASE_ESC, PHRASE)
+    check("...and after the owner released it: any form of it can be captured again on purpose", ok and loans == 2
+          and not st.handles and not any(v in x for x in said for v in (PHRASE_ESC, PHRASE)), (ok, loans, said))
     # A form the detectors find is a value of its own, as before: what its place shows is what a capture of it stores.
     st = state()
     pem = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\n-----END PRIVATE KEY-----"
-    h = st.register(pem, 7, 1, None, "a private key")
-    r1 = row(json.dumps(pem)[1:-1])
-    st.mask_message(r1, 7, 1, None)
-    hid = handle_in(r1["result"]["content"][0]["text"])
+    h = took(st, pem)
+    hid = handle_in(shown(st, json.dumps(pem)[1:-1]))
     check("a form a detector finds by itself keeps a handle of its own", hid not in (None, h.hid)
           and st.handles[hid].value == json.dumps(pem)[1:-1], (hid, h.hid))
-    # Once it holds nothing (released, expired), the handle keeps none of them.
+
+    # What it can take, and how many.
     st = state()
-    h, x = (st.register(v, 7, 1, None, "a value from the field") for v in (PHRASE, PHRASE + "2"))
-    had = len(h.others), len(x.others)
-    st.release(h.hid)
-    clk[0] = 301.0
-    st.sweep()
-    check("a handle that holds nothing any more keeps no form of its value either", min(had) > 1 and not st.handles
-          and (h.value, h.others, x.value, x.others) == ("", (), "", ()), (had, h.others, x.others))
-    r1 = row(PHRASE_ESC)
-    state().mask_message(r1, 7, 1, None)
-    check("a value the hub doesn't hold is shown as it is", PHRASE_ESC in r1["result"]["content"][0]["text"])
+    st._salt = b"s" * 32
+    fits, over = "\x01" * secretmask.MAX_VALUE, "\u00e9" * (secretmask.MAX_VALUE // 2) + "x"
+    whys = {"short": st.cant_take("abcdefg"), "8": st.cant_take("abcdefgh"), "fits": st.cant_take(fits),
+            "over": st.cant_take(over)}
+    vault = int(re.search(r"let maxCaptureBytes = (\d+)", open(os.path.join(LAB, "vault", "Capture.swift")).read()).group(1))
+    check("a --from capture takes 8 characters to as many bytes as the vault stores, and every form of any of those is one "
+          "the hub can look for", whys["8"] is None is whys["fits"] and "shorter than 8" in whys["short"]
+          and f"longer than the {vault} bytes" in whys["over"] and vault == secretmask.MAX_VALUE and all(
+              max(map(len, secretmask.forms(c * (secretmask.MAX_VALUE // len(c.encode())), known=True)))
+              <= secretmask.MAX_DIGEST_VALUE for c in ("\x01", "\n", '"', "\\", "\u00e9", "\U0001f600", "\u27e6")), whys)
+    for i in range(secretmask.MAX_TAKEN):
+        took(st, f"{PHRASE}{i}")
+    full, known = st.cant_take(PHRASE), st.cant_take(PHRASE + "7")
+    leaks = [i for i in range(secretmask.MAX_TAKEN) if PHRASE_ESC in shown(st, f"{PHRASE_ESC}{i}")]
+    st.mask_message(row("nothing"), 7, 1, None, whole=True)
+    check(f"it looks for {secretmask.MAX_TAKEN} of them at most, one it knows already aside: none is forgotten while it could "
+          "show, another is refused with what to do, and reads that show none make room", known is None and not leaks
+          and f"already looks for {secretmask.MAX_TAKEN} captured values" in (full or "") and PHRASE[:4] not in full
+          and "hub stop" in full and st.cant_take(PHRASE) is None, (full, known, leaks[:3]))
+    st.close()
+    check("the hub ends: nothing is looked for any more", not st.taken and not st.handles and not st._taken_now()[2])
+    check("a value the hub never took is shown as it is", shown(state(), PHRASE_ESC) == PHRASE_ESC)
 
 
 def owner_hold_checks():
@@ -2314,6 +2446,7 @@ def fix6_shield_state_checks():
         with st.lock:
             for x in list(st.handles.values()):
                 st.handles.pop(x.hid).value = ""            # (every handle gone: only what the shield kept finds it)
+            st.taken = {}                                   # (...nor as a value a --from capture took)
         st.windows_listed({7})
         return st
     S40 = R20 + "Ab3dE5fG7hJ9kLm2Pq4R"
@@ -2582,6 +2715,7 @@ def fix7_shield_state_checks():
         with st.lock:
             for x in list(st.handles.values()):
                 st.handles.pop(x.hid).value = ""
+            st.taken = {}
         st.windows_listed({7})
         return st
 
@@ -5698,6 +5832,7 @@ def fix8_shield_state_checks():
         with st.lock:
             for x in list(st.handles.values()):
                 st.handles.pop(x.hid).value = ""
+            st.taken = {}
         st.windows_listed({7})
         return st
 
@@ -5791,6 +5926,7 @@ def fix9_shield_state_checks():
         with st.lock:
             for x in list(st.handles.values()):
                 st.handles.pop(x.hid).value = ""
+            st.taken = {}
         st.windows_listed({7})
         return st
 
@@ -5895,6 +6031,7 @@ def fix11_shield_state_checks():
         with st.lock:
             for x in list(st.handles.values()):
                 st.handles.pop(x.hid).value = ""
+            st.taken = {}
         st.windows_listed({7})
         return st
     lf = "recovery-alpha" + "123\nrecovery-beta456\nrecovery-gamma789"
@@ -6270,7 +6407,8 @@ def capture_checks(v, store, deploy):
               res.returncode == 0 and open(os.path.join(store, "proj__API_FIELD")).read() == SECRET2, res.stdout)
         ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
         world(windows={**ws, "61": {"pid": 61, "app": "browser", "title": "Phrases", "url": CONSOLE + "/phrases",
-                                    "selection": None, "rows": [("text", "Phrase", PHRASE), ("text", "As JSON", PHRASE_ESC)]}})
+                                    "selection": None, "rows": [("text", "Phrase", PHRASE), ("text", "As JSON", PHRASE_ESC),
+                                                                ("text", "Too long", "\u00e9 " * 2731)]}})
         # (--to keys: the other destination takes one line)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Phrase", "--window-id", "61", "--pid", "61",
                   "--as", "proj/SEL_PHRASE", "--to", "keys", "--json")
@@ -6283,6 +6421,12 @@ def capture_checks(v, store, deploy):
                   "--as", "proj/SEL_PHRASE_JSON", "--to", "keys", "--json")
         check("...and a field that holds it escaped is stored as that field shows it", res.returncode == 0
               and open(os.path.join(store, "proj__SEL_PHRASE_JSON")).read() == PHRASE_ESC, res.stdout)
+        held_ = len(r.hub.capture.handles)
+        res = cli(env, "--from", "field", "--role", "text", "--name", "Too long", "--window-id", "61", "--pid", "61",
+                  "--as", "proj/SEL_PHRASE_LONG", "--to", "keys", "--json")
+        check("...and one longer than the vault stores (8,193 bytes) is refused before the hub holds it", res.returncode == 2
+              and "longer than the 8192 bytes the vault stores" in jres(res).get("reason", "")
+              and len(r.hub.capture.handles) == held_, res.stdout)
         says, ask = [], r.hub.vault_request
         try:
             for f in (PHRASE, PHRASE_ESC):

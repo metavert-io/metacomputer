@@ -4277,7 +4277,8 @@ names no window not so read (a window that appears joins them; a list counts onl
 showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a
 read that isn't whole leaves a window read whole before as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
 `inspect` included, and the hub's own words (a closing notice it logs: strongly, runs of words too, while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
-or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
+or in the hub's own read for a capture, with a fresh handle, so it can still be captured; another form of a value a `--from`
+capture took gets none in that shield: a `--from` capture still takes it), and a hash, a UUID or a
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
 control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
 more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
@@ -4374,10 +4375,15 @@ same read: the vault's fill in reverse; a site only another read gives, the brow
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
 overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:
-never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on (masked in
-every read while reads keep showing it, in each form a read can show it in: as it is, JSON-escaped as the driver writes a
-tree's row, or with its line breaks as spaces; its window on display, the driver's recording stopped); one shorter than 8
-characters is refused.
+never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on, its
+window on display, the driver's recording stopped. It's masked in every read, in what `sh` and `inspect` pass on and in
+the hub's own answers, in each form it can show in: as it is; JSON-escaped, as the driver writes a tree's row, and that
+escaped again, as inside JSON text; with its line breaks as spaces. That lasts for as long as a handle holds it, a window
+that showed it is on display, or you've released it in some window (below), by salted digests of those forms, never the
+value: past its handle (expired, pushed out by newer captures, or gone with its page) it shows as `[secret hidden by
+metacomputer]`, or gets a fresh handle where it shows as it is. After that, and once the hub restarts, nothing finds it any
+more: a page that shows it again shows it in full. One shorter than 8 characters or longer than the vault stores (8,192
+bytes) is refused, as is one more than the 256 such values the hub looks for at once.
 
 **Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, capture id,
 kind, site, VM, source, length, the destinations and how each went, the rule or the approval, the requester and the
@@ -4425,11 +4431,13 @@ which also ends every window's display that only reads would end otherwise; a `-
 value is remembered for the hub's life by its window and
 a salted digest (never the value): read again in that window, at any strength, it's masked but makes no new hold or
 display, even while a handle read in another window holds it; in another
-window it holds as before, and a restarted hub holds it again. Taking it on purpose later holds it again like any key:
-in that window under a `--begin` shield begun after the release, in every window once it's captured (a handle another
+window it holds as before, and a restarted hub holds it again (one only a `--from` capture knew, it doesn't know any
+more). Taking it on purpose later holds it again like any key:
+in that window under a `--begin` shield begun after the release (one only a `--from` capture knows, once it shows there as
+it is), in every window once it's captured (a handle another
 window's read gave, or `--from field|clipboard|selection`), whichever form of it was released. Outside that
 window's reads (`metacomputer sh`'s output, the action log's text with `ACTION_LOG_TEXT=keep`) only what the detectors
-find is masked. Only a release adds to that record (a page can't), and
+find is masked, and in `sh`'s and `inspect`'s output what a `--from` capture took. Only a release adds to that record (a page can't), and
 it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). So is one the hub
 couldn't find again there, which would show it: a value whose forms aren't all 8 to 65536 characters long, or one past
 the 320 different lengths it can look for in a window; nothing is released then. This is how a false
