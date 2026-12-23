@@ -91,6 +91,22 @@ All notable changes to metacomputer are recorded here. The format follows
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
   refused and what held it, or why that couldn't be told, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
   `metacomputer actions show latest` shows the last file a run with it on wrote.
+- **A value a `--from` capture took stays masked, in every form, for as long as it could show** (`lib/secretmask.py`
+  CaptureState.taken, `lib/hubguards/capture_requests.py`; SECURITY.md "Keys a site makes (capture)"). No detector finds
+  such a value, and the hub looked for it only as it is and only while a handle held it. The driver writes a value in its
+  tree JSON-escaped, so one with a quote, a backslash or a line break still showed there (`pass \"phrase\"`), and a whole
+  read with only that row took its window off display. Once its handle was gone (expired, pushed out by newer captures,
+  released, or its window on another site), a page that still showed it showed it in full, in any form. Now the hub keeps
+  salted digests of every form it can show in, never the value, for as long as a handle holds it, a window that showed it is
+  on display or the owner released it in some window. Each form is masked in reads, in what `sh` and `inspect` pass on and
+  in the hub's own answers: as its handle, or as `[secret hidden by metacomputer]` when it has none (a window that shows
+  another site gives it a handle of that site). A release is the released window's alone, as documented: another window that
+  shows the value holds it. A field that shows another form of such a value is captured as that field shows it, after a
+  release too, however often the page repeats it; the last check that a vault's answer doesn't hold the value looks for
+  every form. A `--from` capture refuses a value longer than the vault stores (8,192 bytes) before the hub holds it, and one
+  more than the 256 such values it looks for at once. Tests: `tests/test_secret_capture.py` (each form, sites that change,
+  expiry, newer captures, releases, the capture's own read, the limits, what's forgotten and when; through the hub and the
+  vault), `tests/release_model.py` (a value no detector finds, four ways, in windows that change sites).
 - **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
   makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
   get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in
@@ -246,6 +262,27 @@ All notable changes to metacomputer are recorded here. The format follows
   icons anyway, and the check let the guest stall the hub (a process and a thread per pid, unbounded output) and could
   leave the shield stuck on (a failed answer kept until a reconnect). `desktop_apps` entries are objects now: app,
   titles, kind.
+- **The vault's audit log no longer records a question nobody answered as a no** (`vault/Approvals.swift`,
+  `vault/Server.swift`; SECURITY.md "The audit log"). A use that waited for your approval and got no answer in time, or
+  whose vault locked, whose terminal closed or whose program went away while it waited, was recorded `each:no`, as if you
+  had refused it. It's `each:none` now, and the reason says what happened ("nobody answered in 120 s"), in the command's
+  answer too; `each:no` is an answer that said no. The skill's SECRETS.md tells agents the two apart.
+- **An audit sink says when the audit log can't be read** (`vault/Sinks.swift`). Past 1 GiB the log isn't read, and
+  `audit-sink test` said "Sent: … has every event". It fails now and says why, as `audit-sink list` does; a required sink
+  already refused uses then.
+- **Two tasks started with one name in the same second each get their own** (`bin/metacomputer`, `lib/tasks.py`). The
+  second was refused, and its cleanup removed the first one's still empty folders in the VM. Now it takes the next name
+  (`mcomp-…-SLUG-2`), and a start removes only folders it made.
+- **A verdict is there whole or not at all** (`lib/tasks.py`). `task verify` ended while it wrote one left part of it
+  under its number, which read as an unreadable verdict from then on.
+- **A task's action-log records are its controller's by process and start time** (`lib/tasks.py`, `lib/mcp_hub.py`,
+  `lib/mcp_relay.py`, `lib/vm_shell.py`). They went by the process number alone, so a later session that got the same
+  number would have had its calls referenced as the task's. The log now records both (`claude_start`).
+- **The action log keeps a vault use's `request_id`** (`lib/actionlog.py`), so its record can be matched to the approval
+  in the vault's audit log.
+- **A new computer never gets compiled Python from this checkout** (`guests/*/build.sh`, `providers/*/build.sh`,
+  `scripts/remote-build.sh`). A test run could leave a `__pycache__` beside the guest's programs, and the build copied it
+  in, with the names of folders on this Mac.
 - **An AWS computer is tried in every zone that offers its size** (`providers/aws/adapter.py`; docs/aws.md). EC2 can have
   no room for a size in one availability zone while another has some, and `vm create --on aws` asked only the first one.
   It now goes on to the next when EC2 says the zone is full and the operation's tag shows no instance (so never a second

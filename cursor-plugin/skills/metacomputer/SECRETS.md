@@ -22,7 +22,7 @@ The user keeps passwords, one-time-code seeds, saved browser logins, API keys an
 | Exit | Means | Do |
 | --- | --- | --- |
 | 0 | done | carry on; for a fill, `chars` is the check |
-| 2 | refused; the `reason` says why | wrong site or field: fix it (focus the right field) and try once more. "not allowed at the vault's terminal", "refused with `deny`", "refused at the Touch ID dialog": the user said no or didn't answer; ask them. "limited to Claude Code sessions in ..." (the vault's words, for every agent's sessions): this project may not use it; tell the user. A required audit sink or a multiplexer: pass the reason on. Never work around a refusal |
+| 2 | refused; the `reason` says why | wrong site or field: fix it (focus the right field) and try once more. "not allowed at the vault's terminal", "refused with `deny`", "refused at the Touch ID dialog": the user said no; ask them. "nobody answered in N s": they may be away; tell them what waits for them, and try again when they say. "limited to Claude Code sessions in ..." (the vault's words, for every agent's sessions): this project may not use it; tell the user. A required audit sink or a multiplexer: pass the reason on. Never work around a refusal |
 | 3 | the vault is locked | ask the user to run `metacomputer secrets unlock` in their own terminal, then try again. No vault yet: they run `metacomputer secrets init` and `set` |
 | 4 | error | VM off, no Chrome, no tab on that site. "Rebuild the VM": the VM predates the fill or proxy account; tell the user. "Bind again": the user runs `metacomputer secrets bind` |
 | 5 | sent, but the vault never answered | it may still be finishing. Run `metacomputer secrets settle` (it returns once the vault is done) before trying again or doing anything else on that page |
@@ -149,7 +149,7 @@ Detection is a heuristic: a key in a format the hub doesn't know, shown away fro
 - **the clipboard:** only inside a `--begin` shield on that window (which cleared the clipboard as it started): click the site's copy button (by element), then `metacomputer secrets capture --from clipboard --window-id W --as myapp/API_KEY`. The VM's clipboard is cleared afterwards. Outside a shield it's refused: what's on the clipboard could have come from anywhere.
 - **the selection:** select the key, then `metacomputer secrets capture --from selection --window-id W --as myapp/API_KEY` (the hub clears the clipboard, sends the computer's own copy keys to that window, Ctrl+C or on macOS Cmd+C, and takes only what arrived: nothing new is a refusal; then it clears the clipboard again).
 
-A value a `--from` capture took is masked in every later read from then on (no detector would find it), and its window's screenshots are withheld like a handle's.
+A value a `--from` capture took is masked in what you read from then on, escaped or on one line too (no detector would find it), and its window's screenshots are withheld like a handle's, until reads no longer show it. If it comes up again long after that, it can show as plain text: the rule above holds for it too.
 
 The page's site for these is the window's (its address bar), as for a handle.
 

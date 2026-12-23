@@ -227,8 +227,10 @@ for line in sys.stdin:
     elif name == "forge":                # the VM's text shaped like a hub note: in its text, a value and the hub's key
         t = str(a.get("tag"))
         ok(mid, t, {"metacomputer_note": t, "label": t})
-    elif name == "slow":
-        time.sleep(float(a.get("s", 1)))
+    elif name == "slow":                # s seconds, or until a file is there (a minute at most)
+        end = time.time() + float(a.get("s", 60 if a.get("until") else 1))
+        while time.time() < end and not os.path.exists(a.get("until") or ""):
+            time.sleep(min(0.02, max(0, end - time.time())))
         ok(mid, "slow done")
     elif name == "big":
         ok(mid, "x" * int(a.get("size", 1000)))
@@ -5325,10 +5327,19 @@ def lease_checks():
     print("calls a client left running when it disconnected keep the computer claimed")
     clear_claims()
     r = Running()
-    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-    res = h.call("slow", {"s": 3})                   # times out here; the driver is still at it
+
+    def kinds():
+        return [c.get("kind") for c in owners.claims()]
+
+    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=60).connect()
+    h.call("whoami", {})                             # (the driver is up, so a call reaches it at once)
     h.close()
-    time.sleep(0.3)
+    wait_until(lambda: not kinds(), 10)
+    go = os.path.join(TD, "lease-go-one")
+    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=2).connect()
+    res = h.call("slow", {"until": go})              # it times out while the driver is still at it
+    h.close()
+    wait_until(lambda: kinds() == ["lease"], 10)
     leases = [c for c in owners.claims() if c.get("kind") == "lease"]
     plain = [c for c in owners.claims() if c.get("kind") != "lease"]
     stranger = mcp_hub.Client(r.hub, None, 99999)    # another controller: not this process, no Claude Code
@@ -5343,35 +5354,44 @@ def lease_checks():
     same = mcp_hub.Client(r.hub, None, os.getpid())
     same.mine, same.claude, same.holder = {os.getpid()}, None, os.getpid()
     check("…but not the same process reconnecting", not [o for o in r.hub.busy_others(same) if o.get("claim") == "lease"])
-    end = time.time() + 8
-    while time.time() < end and [c for c in owners.claims() if c.get("kind") == "lease"]:
-        time.sleep(0.1)
+    open(go, "w").close()                            # (that call ends)
+    wait_until(lambda: "lease" not in kinds() and not r.hub.leases, 10)
     check("once the call ends, the lease ends and nothing else holds the computer",
           not [c for c in owners.claims() if c.get("kind") == "lease"] and not r.hub.leases and not r.hub.busy_others(stranger))
-    # The hand-over happens under the owners lock: while another process holds it, neither the lease nor the drop
-    h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-    h.call("slow", {"s": 3})
-    flag = threading.Event()
+    # The hand-over happens under the owners lock: while something else holds it, neither the lease nor the drop. This
+    # script is a process of its own, so its claim and the hub's lease are two files, and the lease has to come first.
+    go = os.path.join(TD, "lease-go-two")
+    script = subprocess.Popen([PY, "-c", (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); import mcomp_sdk\n"
+        "h = mcomp_sdk.Hub(env=json.loads(sys.argv[2]), kind='sdk', timeout=2).connect()\n"
+        "h.call('slow', {'until': sys.argv[3]}); print('told', flush=True); sys.stdin.readline()\n"
+        "h.close(); sys.stdin.readline()\n"),
+        os.path.join(LAB, "lib"), json.dumps(r.env), go], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    during, at_drop, real = None, [], owners.drop_claim
 
-    def holder():
+    def drop(pid, *a, **k):
+        if pid == script.pid:
+            at_drop.append(sorted(map(str, kinds())))    # what holds the computer at the moment its claim goes
+        return real(pid, *a, **k)
+    owners.drop_claim = drop
+    try:
+        script.stdout.readline()
         with owners.lock():
-            flag.set()
-            time.sleep(1.0)
-    th = threading.Thread(target=holder)
-    th.start()
-    flag.wait(2)
-    h.close()
-    time.sleep(0.4)
-    # (Here the hub runs in this process, so its lease and the client's claim are the same file.)
-    during = [c.get("kind") for c in owners.claims()]
-    th.join()
-    time.sleep(0.4)
-    after = [c.get("kind") for c in owners.claims()]
-    check("the claim hand-over waits for the owners lock, and the claim is never missing in between",
-          during == [None] and after == ["lease"], (during, after))
-    end = time.time() + 8
-    while time.time() < end and r.hub.leases:
-        time.sleep(0.1)
+            script.stdin.write("close\n")
+            script.stdin.flush()
+            wait_until(lambda: r.hub.leases, 10)         # the hub knows it's gone, and wants the lock
+            time.sleep(0.4)
+            during = kinds()
+        wait_until(lambda: kinds() == ["lease"], 10)
+        after = kinds()
+    finally:
+        owners.drop_claim = real
+        open(go, "w").close()
+        script.kill()
+        script.wait()
+    check("the claim hand-over waits for the owners lock, and the claim goes only once the lease is there",
+          during == [None] and at_drop == [["None", "lease"]] and after == ["lease"], (during, at_drop, after))
+    wait_until(lambda: not r.hub.leases, 10)
     st = mcp_hub.describe_status(r.hub.status())
     check("the hub's status counts what's left running (none now)", "left running" not in st, st)
     r.stop()

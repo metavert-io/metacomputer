@@ -989,6 +989,13 @@ def main():
               and kinds.count("call") == 2 and "typed-secret-words" not in open(newest).read(), hub_recs)
         check("relay's log verifies", verify(newest, base, key + ".pub")["ok"])
 
+        # 9b. a vault command's result: the approval it went by is kept, so it matches the vault's own audit record
+        used = actionlog.record_event("fill", {"ok": True, "name": "web-login", "vm": "v", "chars": 12, "request_id": "ab12cd34",
+                                               "value": "typed-secret-words"}, cfg)
+        rec = next(json.loads(x) for x in lines(used) if json.loads(x)["type"] == "fill")
+        check("a vault use's record keeps its request id (the vault's audit log has the same one), and never a value",
+              rec.get("request_id") == "ab12cd34" and rec.get("chars") == 12 and "typed-secret-words" not in open(used).read(), rec)
+
         check("hub_record: an unknown kind, or no object, is nothing; bools and huge numbers aren't numbers",
               actionlog.hub_record({"kind": "result"}) is None and actionlog.hub_record("uncertain_outcome") is None
               and actionlog.hub_record({"kind": "uncertain_outcome", "window_id": True, "step": 1 << 60,

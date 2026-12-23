@@ -92,7 +92,11 @@ def helper():
     loader = importlib.machinery.SourceFileLoader("storage_helper", path)
     spec = importlib.util.spec_from_loader("storage_helper", loader)
     mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True        # nothing of the tests' in the guest's files
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = was
     return mod
 
 

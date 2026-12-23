@@ -265,10 +265,12 @@ func newRuleID() -> String { randomBytes(4).map { String(format: "%02x", $0) }.j
 /// How a waiting request was decided.
 enum Decision {
     case terminal(ApprovalScope)        // the name typed on the unlock terminal (with its scope)
-    case terminalNo                     // anything else typed there, the terminal closing
+    case terminalNo                     // anything else typed there
     case localAuth(ApprovalScope)       // Touch ID or the login password, in a dialog that named this scope
     case passphrase(ApprovalScope)      // `approve ID --passphrase [--scope S]`: a proof over this scope
     case denied(String)                 // `deny ID`, or a refusal at the Touch ID dialog
+    case noAnswer(String)               // nobody decided: no answer in time, the terminal closing, the vault locking, the
+                                        // asker gone (recorded each:none, so the audit log never shows a no nobody gave)
 }
 
 /// A use waiting for the person. Lives only while the unlock process waits for its answer.

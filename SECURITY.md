@@ -4302,7 +4302,8 @@ names no window not so read (a window that appears joins them; a list counts onl
 showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a
 read that isn't whole leaves a window read whole before as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
 `inspect` included, and the hub's own words (a closing notice it logs: strongly, runs of words too, while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
-or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
+or in the hub's own read for a capture, with a fresh handle, so it can still be captured; another form of a value a `--from`
+capture took gets none in that shield: a `--from` capture still takes it), and a hash, a UUID or a
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
 control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
 more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
@@ -4399,8 +4400,15 @@ same read: the vault's fill in reverse; a site only another read gives, the brow
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
 overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:
-never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on (masked in
-every read while reads keep showing it, its window on display, the driver's recording stopped); one shorter than 8 characters is refused.
+never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on, its
+window on display, the driver's recording stopped. It's masked in every read, in what `sh` and `inspect` pass on and in
+the hub's own answers, in each form it can show in: as it is; JSON-escaped, as the driver writes a tree's row, and that
+escaped again, as inside JSON text; with its line breaks as spaces. That lasts for as long as a handle holds it, a window
+that showed it is on display, or you've released it in some window (below), by salted digests of those forms, never the
+value: past its handle (expired, pushed out by newer captures, or gone with its page) it shows as `[secret hidden by
+metacomputer]`, or gets a fresh handle where it shows as it is. After that, and once the hub restarts, nothing finds it any
+more: a page that shows it again shows it in full. One shorter than 8 characters or longer than the vault stores (8,192
+bytes) is refused, as is one more than the 256 such values the hub looks for at once.
 
 **Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, capture id,
 kind, site, VM, source, length, the destinations and how each went, the rule or the approval, the requester and the
@@ -4448,11 +4456,13 @@ which also ends every window's display that only reads would end otherwise; a `-
 value is remembered for the hub's life by its window and
 a salted digest (never the value): read again in that window, at any strength, it's masked but makes no new hold or
 display, even while a handle read in another window holds it; in another
-window it holds as before, and a restarted hub holds it again. Taking it on purpose later holds it again like any key:
-in that window under a `--begin` shield begun after the release, in every window once it's captured (a handle another
+window it holds as before, and a restarted hub holds it again (one only a `--from` capture knew, it doesn't know any
+more). Taking it on purpose later holds it again like any key:
+in that window under a `--begin` shield begun after the release (one only a `--from` capture knows, once it shows there as
+it is), in every window once it's captured (a handle another
 window's read gave, or `--from field|clipboard|selection`), whichever form of it was released. Outside that
 window's reads (`metacomputer sh`'s output, the action log's text with `ACTION_LOG_TEXT=keep`) only what the detectors
-find is masked. Only a release adds to that record (a page can't), and
+find is masked, and in `sh`'s and `inspect`'s output what a `--from` capture took. Only a release adds to that record (a page can't), and
 it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). So is one the hub
 couldn't find again there, which would show it: a value whose forms aren't all 8 to 65536 characters long, or one past
 the 320 different lengths it can look for in a window; nothing is released then. This is how a false
@@ -5176,7 +5186,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `op` | `unlock`, `lock`, `fill`, `login`, `session_save`, `session_load`, `token`, `renew`, `api`, `revoke`, `begin`, `request`, `authorize`, `approve`, `set`, `rotate`, `delete`, `policy`, `rule_add`, `rule_remove`, `import_passwords`, `import_session`, `bind`, `init`, `rekey`, `recover`, `rotate_session_key`, `session_policy`, `session_delete`, `audit_sink_add`, `audit_sink_remove`, `audit_sink_test`, `audit_tamper`, `code_request`, `code_give`, `code_fill`, `code_relay`, `code_refuse`, `code_expire`, `pay`, `pay_fill`, `pay_end`, `shop_card`, `shop_cli`, `ap2`, `ap2_sign`, `wba`, `wba_sign` |
 | `result` | `ok`, `denied`, `locked`, `error`; `pending` for `begin` and `request` |
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
-| `approval` | `session` (no question), `each:yes` / `each:no` (asked), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
+| `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
@@ -5281,6 +5291,8 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
 - **Delivery.** The unlock process sends each sink its events in order, at least once
   (after a failed attempt, a batch may arrive twice: drop duplicates by `id`), retrying with
   backoff up to a minute. Events made while the vault is locked go at the next unlock.
+  An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
+  `test`, the unlock terminal), never taken for one with nothing left to send.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
   audit key, and one that fails it is ignored: delivery starts again from the sink's

@@ -526,10 +526,10 @@ def clean_bytes(b):
 
 # --- the action log --------------------------------------------------------------
 def session_info(s):
-    table = owners.ps_table()
+    agent = owners.claude_of(os.getpid(), owners.ps_table())
     e = os.environ.get
-    return {"bridge_pid": os.getpid(), "claude_pid": owners.claude_of(os.getpid(), table), "cwd": os.getcwd(),
-            "via": "shell", "vm": e("MCOMP_VM_NAME", ""), "driver_mode": s["driver_mode"],
+    return {"bridge_pid": os.getpid(), "claude_pid": agent, "claude_start": owners._session_start(agent) if agent else None,
+            "cwd": os.getcwd(), "via": "shell", "vm": e("MCOMP_VM_NAME", ""), "driver_mode": s["driver_mode"],
             "driver_profile": e("MCOMP_DRIVER_PROFILE", ""), "ssh_auth": e("MCOMP_SSH_AUTH", "key"),
             "vm_shell": s["vm_shell"]}
 

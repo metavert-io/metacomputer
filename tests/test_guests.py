@@ -1966,6 +1966,31 @@ def live_view_reset_checks():
           and not r.stdout, (r.returncode, r.stdout, r.stderr))
 
 
+def payload_archive_checks():
+    """What's sent into a new computer leaves out this Mac's compiled Python (__pycache__): it names folders here, and a
+    test run in the checkout can leave some beside a guest's programs."""
+    print("\nwhat goes into a new computer: no compiled Python from this checkout")
+    import glob
+    scripts = [os.path.relpath(p, LAB) for g in ("guests/*/build.sh", "providers/*/build.sh", "scripts/remote-build.sh")
+               for p in sorted(glob.glob(os.path.join(LAB, g)))]
+    made = {}
+    for s in scripts:
+        for m in re.finditer(r"\btar (--no-mac-metadata [^|)\n]*?) -cz?f \S+ ([^|)\n]+)\)", open(os.path.join(LAB, s)).read()):
+            if {".", "rootfs"} & set(m.group(2).split()):          # a whole folder (one of named files can't bring any)
+                made[s] = m.group(1)
+    with tempfile.TemporaryDirectory() as td:
+        for rel in ("rootfs/bin/tool", "rootfs/bin/__pycache__/tool.cpython-315.pyc", "__pycache__/x.pyc"):
+            os.makedirs(os.path.join(td, os.path.dirname(rel)), exist_ok=True)
+            open(os.path.join(td, rel), "w").close()
+        listing = {}
+        for s, opts in made.items():
+            r = subprocess.run(f"COPYFILE_DISABLE=1 tar {opts} -cf - . | tar -tf -", shell=True, cwd=td, capture_output=True, text=True)
+            listing[s] = r.stdout.split()
+    check("each archive of a guest's files (every guest's build, the hosts', the providers') leaves __pycache__ out, and only that",
+          len(made) >= 6 and all("./rootfs/bin/tool" in got and not any("__pycache__" in x for x in got) for got in listing.values()),
+          listing)
+
+
 def main():
     packages()
     bash_hooks()
@@ -1984,6 +2009,7 @@ def main():
     macos_status_rows_check()
     read_only_confine_checks()
     live_view_reset_checks()
+    payload_archive_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

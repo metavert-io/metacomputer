@@ -224,7 +224,7 @@ cp "$CACHE_DIR/macos/mark/mcomp-mark" "$P/mcomp-mark"
   echo "MACOS_CUA_DRIVER_TARBALL=$MACOS_CUA_DRIVER_TARBALL"; echo "MACOS_PYTHON_TARBALL=$MACOS_PYTHON_TARBALL"
   echo "BUILD_ID=$TS"; } > "$P/versions.env"
 say "the payload into the VM, then its setup ($(mc_guest setup_time))"
-(cd "$P" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf - .) \
+(cd "$P" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ --uid 0 --gid 0 -czf - .) \
   | gssh admin 'sudo -n /bin/sh -c "rm -rf /opt/metacomputer-payload && mkdir -p -m 700 /opt/metacomputer-payload && tar -xzf - -C /opt/metacomputer-payload"' \
   || die "couldn't copy the payload into the VM"
 "$LAB_ROOT/scripts/safe-rmtree.sh" "$P" || die "not deleting the payload's copy here (above)"

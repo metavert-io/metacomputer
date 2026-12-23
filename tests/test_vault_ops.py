@@ -1285,6 +1285,25 @@ def run(td, procs):
     rx.down.discard("/hook")
     r = client("audit-sink", "test", "hook")
     check("audit-sink test: the optional sink catches up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
+    # A log past what's read (1 GiB: a hole in the middle, so it takes no room), its last record as it was.
+    lines = open(alog, "rb").read().splitlines(keepends=True)
+    with open(alog, "r+b") as f:
+        f.truncate(sum(map(len, lines[:-1])) + (1 << 30))
+        f.seek(0, 2)
+        f.write(b"\n" + lines[-1])
+    r = client("audit-sink", "test", "hook")
+    listed = client("audit-sink", "list").stdout
+    with open(alog, "r+b") as f:
+        f.seek(sum(map(len, lines[:-1])) + (1 << 30) + 1)
+        since = f.read()                                  # the last record, and what was written meanwhile
+        f.seek(sum(map(len, lines[:-1])))
+        f.write(since)
+        f.truncate()
+    check("a log too large to read (over 1 GiB): the sinks say they can't deliver and why, never that everything was sent",
+          r.returncode == 4 and "over 1 GiB" in r.stderr and "Sent" not in r.stdout and "last error: audit.jsonl here can't be read" in listed,
+          (r.returncode, r.stdout, r.stderr, listed))
+    r = client("audit-sink", "test", "hook")
+    check("...and once it can be read again they catch up", r.returncode == 0 and "Sent: hook has every event" in r.stdout, r.stdout + r.stderr)
     rc, out = tty([BIN, "audit-sink", "remove", "phone"], [("Vault passphrase", current + "\n")])
     check("audit-sink remove phone", rc == 0 and "Removed" in out, out)
     removed_at = max(x["seq"] for x in audit_recs() if x.get("op") == "audit_sink_remove")
@@ -2012,8 +2031,10 @@ def run(td, procs):
     rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--header", "Authorization: Bearer {value}",
                    "--api-path-prefix", "/v1/", "--replace"], [("Vault passphrase", current + "\n"), ("API key for api1", UPSTREAM_VALUE2 + "\n")])
     st, _, data = vm_request("GET", "/api1/v1/echo", {"Authorization": "Bearer " + tok5.get("token", "")})
+    # (which it says until the vault's own clean-up drops the token: then that there's no live one)
     check("a token made before set --replace stops working: it's bound to the secret's generation", st0 == 200 and rc == 0
-          and st == 401 and "changed since this token was made" in data, (st0, rc, st, data))
+          and st == 401 and ("changed since this token was made" in data or "no live token for api1" in data),
+          (st0, rc, st, data))
     tok6 = js(client("token", "api1", "--vm", "opsvm").stdout)
     st, _, _ = vm_request("GET", "/api1/v1/echo", {"Authorization": "Bearer " + tok6.get("token", "")})
     check("...a new token carries the new value", st == 200 and up.got[-1]["headers"].get("authorization") == "Bearer " + UPSTREAM_VALUE2,

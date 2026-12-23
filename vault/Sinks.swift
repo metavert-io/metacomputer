@@ -492,9 +492,10 @@ func tamperEvent(_ seq: Int, _ reason: String, seen: String?) -> OutEvent {
 }
 
 /// The events after `after`, in order, each checked: its hash, its place in the chain, the
-/// hash the unlock process saw when it wrote it (`known`), and its creation MAC.
-func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent] {
-    guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else { return [] }
+/// hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be read (over
+/// 1 GiB, say): never taken for a log with nothing left to send.
+func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
+    guard let bytes = try? readFileBytes(paths.audit, max: 1 << 30) else { return nil }
     var prevHash: String?
     var last = after
     var linkOK = true
@@ -575,8 +576,11 @@ func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [U
             // otlp and syslog send what's read in one request (one connection): their manifests' batch; the others
             // send one event a request, read 100 at a time.
             let batched = ["otlp", "syslog"].contains(sink.kind)
-            let events = pendingEvents(paths, after: d.delivered, limit: batched ? sinkBatches[sink.kind] ?? 100 : 100, auditKey: auditKey,
-                                       known: known, legacyThrough: legacyThrough)
+            guard let events = pendingEvents(paths, after: d.delivered, limit: batched ? sinkBatches[sink.kind] ?? 100 : 100, auditKey: auditKey,
+                                             known: known, legacyThrough: legacyThrough) else {
+                d.problem = "audit.jsonl here can't be read, or is over 1 GiB"
+                break
+            }
             if events.isEmpty { break }
             var sentThrough = d.delivered
             var sent: [OutEvent] = []
