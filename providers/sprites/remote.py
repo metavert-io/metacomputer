@@ -326,6 +326,8 @@ def cmd_checkpoint(R, s, a, st, args):
     t0 = time.monotonic()
     older = [c["version"] for c in a.snapshots(s["VM_NAME"]) if c["label"] == args.label] if args.replace else []
     out = fn(s["VM_NAME"], args.label)
+    if args.action == "restore":
+        R.recordings_gone(s)
     out["seconds"] = round(time.monotonic() - t0, 2)
     if older:                        # --replace: the new one is made first, then the older ones of that name go
         for v in older:

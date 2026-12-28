@@ -987,8 +987,7 @@ hosted_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   case "$c:$del" in
     restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded"
                finish_recording
-               remote_py checkpoint --vm "$VM_NAME" restore "$name" || return $?
-               recordings_gone ;;
+               remote_py checkpoint --vm "$VM_NAME" restore "$name" ;;
     checkpoint:1) confirm "Delete $VM_NAME's checkpoint '$name' on $(remote_where)?"
                   remote_py checkpoint --vm "$VM_NAME" delete "$name" ;;
     *) vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run 'metacomputer --vm $VM_NAME stop' first"

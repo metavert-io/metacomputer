@@ -1287,26 +1287,27 @@ def cmd_files(a):
     return 0
 
 
-def cmd_vm_gone(a):
+def vm_gone(state, copies, env=None):
     """The VM doesn't have its recordings any more: it was deleted or replaced, or they were deleted in it once they had
     been copied. Nothing waits for it from then on: this Mac's notes of what only the VM had (bin/metacomputer
     record_in_vm) go, and so do the record and the name of a recording nothing of which is here. Of one that is, in part or
-    whole, both stay, and `record stop` finishes it with that. Asked again, it changes nothing and says nothing. 1 when
-    it can't be noted."""
+    whole, both stay, and `record stop` finishes it with that. Asked again, it changes nothing and says nothing.
+    Returns what to say of it, fit for a terminal, its commands naming ENV's computer (else this process's), or "". None:
+    it can't be noted, which is said on standard error."""
     with contextlib.suppress(OSError):
-        os.unlink(os.path.join(os.path.dirname(os.path.abspath(a.state)), "recordings-in-vm"))
-    said = read_state(a.state)
+        os.unlink(os.path.join(os.path.dirname(os.path.abspath(state)), "recordings-in-vm"))
+    said = read_state(state)
     here = bool(said) and video_here(said)
     if not said or here and (said.get("mode") != "guest" or said.get("gone")):
-        return 0
+        return ""
     name, now = said.get("name", ""), f"{time.time():.2f}"
-    copy = os.path.join(a.copies, "manual", f"{name}.mp4")
+    copy = os.path.join(copies, "manual", f"{name}.mp4")
     copy = f"what `metacomputer recordings --sync` has copied by that name is {copy}" if holds(copy) else ""
     if here:
         if not said.get("ended"):               # (it ended with the VM, if it hadn't before)
             said.update(stopping=said.get("stopping") or now, ended=now, late="1")
-        if not write_state(a.state, {**said, "gone": "1"}):
-            return 1
+        if not write_state(state, {**said, "gone": "1"}):
+            return None
         words = "" if said.get("copied") else (
             f"the recording '{name}' isn't finished, and the VM doesn't have it any more: `metacomputer record stop` "
             "finishes it with what came here" + (f"; {copy}" if copy else ""))
@@ -1315,18 +1316,26 @@ def cmd_vm_gone(a):
             with contextlib.suppress(OSError):
                 os.unlink(f)
         try:
-            os.unlink(a.state)
+            os.unlink(state)
         except OSError as e:
-            print(f"metacomputer: can't remove {a.state}: {e.strerror}", file=sys.stderr)
-            return 1
+            print(f"metacomputer: can't remove {state}: {e.strerror}", file=sys.stderr)
+            return None
         words = "" if said.get("named") else (  # (it had its own name already, and was moved or deleted since)
             f"the recording '{name}' wasn't finished, and the VM doesn't have it any more: "
             + (copy or "nothing of it came to this Mac"))
+    if not words:
+        return ""
+    import secretmask
+    from termsafe import escape_for_terminal as esc
+    return esc(secretmask.for_this_computer(words, env))
+
+
+def cmd_vm_gone(a):
+    """vm_gone, with its words printed. 1 when it can't be noted."""
+    words = vm_gone(a.state, a.copies)
     if words:
-        import secretmask
-        from termsafe import escape_for_terminal as esc
-        print(esc(secretmask.for_this_computer(words)))
-    return 0
+        print(words)
+    return 1 if words is None else 0
 
 
 def cmd_capture(a):

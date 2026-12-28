@@ -118,6 +118,7 @@ class FakeDO:
         self.exec_answer = lambda argv, stdin: (0, b"", b"")
         self.answer_as = None          # {"computer"/"op"/"do": ...} overrides in status, to play another computer
         self.fail_destroy = 0          # stops whose container Cloudflare doesn't end (the Worker's "stopping")
+        self.fail_restore = None       # the Worker's words for a restore that fails
         self.refresh = []              # the Worker's refresh trouble (logic.js refreshTrouble), as status says it
 
     def script(self):
@@ -190,6 +191,8 @@ class FakeDO:
             sid = r["checkpoints"].get(b["label"])
             if not sid:
                 return 404, {"error": "no checkpoint"}
+            if self.fail_restore:
+                return 502, {"error": self.fail_restore}
             r.update(latest=sid, running=True, state="running")
             return 200, {"ms": 4000}
         if verb == "uncheckpoint":
@@ -841,6 +844,27 @@ def adapter():
         check("snapshots: each checkpoint with its date", [x["label"] for x in a.snapshots("box")] == ["ck1"])
         a.restore("box", "ck1")
         check("restore: the Worker's restore (what runs discarded, started from it)", do.rec["latest"] == sn["version"])
+        gone, src = {}, open(os.path.join(LAB, "providers", "cloudflare", "worker", "index.js")).read()
+        for said in ("the container didn't start (not ready)", "the boot script failed (exit 1): no desktop",
+                     "checkpoint ck1 has expired", "Cloudflare didn't end the running container (busy): nothing was changed; "
+                     "try again", "internal error"):
+            do.fail_restore = said
+            try:
+                a.restore("box", "ck1")
+            except AdapterError as e:
+                gone[said.split(" (")[0]] = said in str(e) and e.replaced
+        do.fail_restore = None
+        try:
+            a.restore("box", "nope")
+        except AdapterError as e:
+            gone["nope"] = e.replaced
+        check("...one that fails: whether what the computer had is gone by then, by the Worker's own words", gone == {
+            "the container didn't start": True, "the boot script failed": True, "checkpoint ck1 has expired": False,
+            "Cloudflare didn't end the running container": False, "internal error": False, "nope": False}, gone)
+        body = src.split("  async restore(b) {")[1].split("\n  }\n")[0]
+        steps = [body.find(x) for x in ("throw L.refuse(503", "r.latest = id", "await this.save(r)", "await this.launch(", "await this.boot()")]
+        check("...which only what comes after its record of the checkpoint says", -1 not in steps and steps == sorted(steps)
+              and all(src.count(f"`{w}$") + src.count(f"`{w}exit $") == 1 and w not in body for w in cf.RESTORED_BUT), steps)
         d = a.delete_snapshot("box", "ck1")
         check("delete_snapshot: forgotten, with the date Cloudflare keeps it until", d["expires"] and "ck1" not in do.rec["checkpoints"], d)
         e = a.set_egress("box", ["example.com"])

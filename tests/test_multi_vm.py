@@ -3520,9 +3520,9 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/harness.py", "_collect"): ("moves the recordings it just downloaded (its own temporary folder) to names it "
                                      "makes", ["os.replace(vids[0], self.video_host)"]),
     ("lib/recording.py", "cmd_sidecar"): (NAMED + ": the description file, written atomically", ["os.replace(tmp, out)"]),
-    ("lib/recording.py", "cmd_vm_gone"): (NAMED + ": this Mac's record of the recording, its notes and the empty file that "
-                                          "kept its name (the listing only tells whether its folder can be read)",
-                                          ["for f in private_files(said):", "os.unlink(a.state)"]),
+    ("lib/recording.py", "vm_gone"): (NAMED + ": this Mac's record of the recording, its notes and the empty file that "
+                                      "kept its name (the listing only tells whether its folder can be read)",
+                                      ["for f in private_files(said):", "os.unlink(state)"]),
     ("lib/recording.py", "cmd_files"): (NAMED + ": the unfinished recording's own files (the listing only tells whether "
                                         "its folder can be read)", ["for f in unfinished_files(said):"]),
     ("lib/storage.py", "acquire"): (NAMED + ": a new lock and the disk's sidecar",

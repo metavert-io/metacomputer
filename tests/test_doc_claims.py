@@ -671,14 +671,15 @@ def delete_asks_for_recordings():
 
 
 def forgets_what_went():
-    """What's kept of a computer's recordings changes once the VM doesn't have them any more (scripts/lib.sh recordings_gone):
-    the unfinished one's record goes only when nothing of it is here, and record stop finishes what is without asking the VM."""
+    """What's kept of a computer's recordings changes once the VM doesn't have them any more (scripts/lib.sh recordings_gone;
+    lib/remote.py's for one put back elsewhere): the unfinished one's record goes only when nothing of it is here, and record
+    stop finishes what is without asking the VM."""
     import inspect
     import recording
-    rec, gone, here = function_text("do_record"), inspect.getsource(recording.cmd_vm_gone), inspect.getsource(recording.video_here)
+    rec, gone, here = function_text("do_record"), inspect.getsource(recording.vm_gone), inspect.getsource(recording.video_here)
     return ('recording.py" vm-gone "$RUN_DIR/manual-recording"' in fn_src("scripts/lib.sh", "recordings_gone")
             and gone.index("here = bool(said) and video_here(said)") < gone.index("if here:") < gone.index('"gone": "1"')
-            < gone.index("\n    else:\n") < gone.index("os.unlink(a.state)")
+            < gone.index("\n    else:\n") < gone.index("os.unlink(state)")
             and "return any(holds(f) for f in unfinished_files(said)" in here and "except OSError:\n        return True" in here
             and 'if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1;' in rec
             and 'if [ -n "$inside" ]; then vm_copy_video "$guest" "$copying" || rc=$?; else rc=1; fi' in rec)
@@ -695,17 +696,24 @@ def gone_with_the_computer():
 
 def gone_with_the_replaced_vm():
     """reset, restore, build --replace and baseline finish the desktop recording first, and say that the VM doesn't have its
-    recordings any more only once it's deleted, restored elsewhere, or has deleted them itself."""
+    recordings any more only once it's deleted, restored elsewhere (lib/remote.py: each provider's command and a Mac host's,
+    and a restore that failed after what the computer had was gone), or has deleted them itself."""
     restore, base, hosted = function_text("restore_from"), function_text("do_baseline"), function_text("hosted_snapshot")
     build = raw("scripts/build-vm.sh")
     hooks = [m.group(0) for p in sorted(glob.glob(os.path.join(LAB, "providers", "*", "cli.sh")))
              for m in re.finditer(r"^pv_\w+_snapshot\(\) \{.*?^\}$", open(p).read(), re.S | re.M)]
+    far = [m.group(0) for p in sorted(glob.glob(os.path.join(LAB, "providers", "*", "remote.py")))
+           for m in re.finditer(r"^def cmd_checkpoint\(.*?(?=^def )", open(p).read(), re.S | re.M)]
     return ("finish_recording" in function_text("save_and_stop") and "finish_recording" in base
             and restore.index('runner_delete "$VM_NAME"') < restore.index("recordings_gone")
             and "if gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null; then recordings_gone; fi" in base
             and build.index('runner_delete "$vm"') < build.index('[ "$vm" != "$VM_NAME" ] || recordings_gone')
-            and len(hooks) >= 3 and all(h.index("finish_recording") < h.index(' restore "$') < h.index("recordings_gone")
-                                        for h in (*hooks, hosted)) and forgets_what_went())
+            and len(hooks) >= 3 and all(h.index("finish_recording") < h.index(' restore "$') for h in (*hooks, hosted))
+            and len(far) == len(hooks) and all(0 < f.find("restore(") < f.find("R.recordings_gone(s)")
+                                               or 0 < f.find('if args.action == "restore":\n        R.recordings_gone(s)') for f in far)
+            and 'if action == "restore":\n            R.recordings_gone(s)' in py_top_fn("lib/hostkit/computer.py", "command")
+            and "if e.replaced:\n            recordings_gone(s)" in py_top_fn("lib/remote.py", "provider_command")
+            and forgets_what_went())
 
 
 def given_up_by_its_owner():

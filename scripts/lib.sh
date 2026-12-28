@@ -1132,7 +1132,8 @@ runner_delete() {
   "$LUME" delete "$1" --force ${MC_SA[@]+"${MC_SA[@]}"}
 }
 # This computer's VM doesn't have its recordings any more: it was deleted or replaced, or they were deleted in it once
-# they had been copied. Called only when that's certain; nothing on this Mac waits for them from then on, and a warning
+# they had been copied. Called only when that's certain (for a computer put back elsewhere, lib/remote.py's own
+# recordings_gone does it, as soon as it knows); nothing on this Mac waits for them from then on, and a warning
 # says what it means for a desktop recording that wasn't finished (lib/recording.py vm-gone; --quiet: the caller said it).
 recordings_gone() { # [--quiet]
   local said          # (MCOMP_VM_NAME: the commands it gives name this computer)

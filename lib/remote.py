@@ -1764,6 +1764,22 @@ def cmd_identity(s, args):
     return 0
 
 
+def recordings_gone(s):
+    """The computer was just put back to a checkpoint: its provider, or its Mac host, said so. It doesn't have the
+    recordings it had any more, and that's noted at once, before a later step can fail (lib/recording.py vm_gone, as
+    scripts/lib.sh recordings_gone does for a VM on this Mac). What it means for one that wasn't finished is said. A note
+    that can't be made isn't the restore's failure."""
+    import recording
+    import secretmask
+    try:
+        words = recording.vm_gone(os.path.join(run_dir(s), secretmask.RECORDING_STATE), os.path.join(LAB, "recordings", "guest-runs"),
+                                  {**os.environ, "MCOMP_VM_NAME": s["VM_NAME"]})
+    except Exception as e:      # noqa: BLE001
+        words = f"couldn't note that {s['VM_NAME']} doesn't have its recordings any more ({type(e).__name__})"
+    if words:
+        print(f"metacomputer: {words}", file=sys.stderr)
+
+
 def provider_command(s, args):
     """A command only some providers have (exec, checkpoint, allow): run by the computer's provider's own hook
     (providers/<name>/remote.py COMMANDS), or refused, naming the providers that have it."""
@@ -1775,7 +1791,12 @@ def provider_command(s, args):
         what = next((getattr(hooks_for(n), "COMMANDS")[args.cmd][0] for n in have), args.cmd)
         labels = manifests.labels_where(lambda m: m["name"] in have) or "no provider here"
         raise Refused(f"{what} is for a computer on {labels}; {s['VM_NAME']} is on {a.manifest['label']}")
-    return h.COMMANDS[args.cmd][1](sys.modules[__name__], s, a, st, args)
+    try:
+        return h.COMMANDS[args.cmd][1](sys.modules[__name__], s, a, st, args)
+    except AdapterError as e:
+        if e.replaced:
+            recordings_gone(s)
+        raise
 
 
 def cmd_missing(args):

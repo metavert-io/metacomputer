@@ -22,7 +22,10 @@ STATES = ("absent", "awake", "asleep", "stopped")
 
 
 class AdapterError(Exception):
-    """Something an adapter refuses; str() is the reason, for the person."""
+    """Something an adapter refuses; str() is the reason, for the person. `replaced`: a restore that failed, though what
+    the computer had before is gone (lib/remote.py notes that)."""
+
+    replaced = False
 
 
 class NotSupported(AdapterError):

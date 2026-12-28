@@ -2540,6 +2540,65 @@ def discard_checks():
         shutil.rmtree(td, ignore_errors=True)
 
 
+# lib/remote.py, as bin/metacomputer runs it for a computer of WHERE (a provider, or mac-host), whose answer to a restore is
+# ANSWER: back; refused; gone (it failed, though what the computer had is gone); stuck (it's back, and the next step fails);
+# unnoted (it's back, and noting that fails).
+ELSEWHERE = r"""
+import os, sys
+lab, where, answer, run, did, *argv = sys.argv[1:]
+sys.path.insert(0, os.path.join(lab, "lib"))
+import recording, remote
+from cloud.adapter import AdapterError
+from hostkit import computer
+
+
+def asked(vm, label):
+    with open(did, "a") as f:
+        f.write(f"RESTORE {vm} {label}\n")
+
+
+class Stand:
+    name, snapshot, delete_snapshot = where, None, None
+
+    def restore(self, vm, label):
+        asked(vm, label)
+        if answer in ("refused", "gone"):
+            e = AdapterError("it wasn't restored")
+            e.replaced = answer == "gone"
+            raise e
+        return {"label": label}
+
+
+def ask(s, verb, vm, action, label, **_):
+    asked(vm, label)
+    if answer == "refused":
+        raise computer.Refused("it wasn't restored")
+    return {}
+
+
+def next_step(*_):
+    if answer == "stuck":
+        raise AdapterError("the step after it failed")
+
+
+def broken(*_):
+    raise OSError("a stand-in's")
+
+
+remote.changes_computer = lambda a: False               # (the handoff's gate has its own suite, test_acting)
+remote.settings_for = lambda vm: {"VM_NAME": vm, "RUN_DIR": run, "PROVIDER": where, "SSH_HOST": "mac1"}
+remote.adapter_for, remote.check_recorded = (lambda s, st=None: Stand()), (lambda *a: None)
+remote.read_state = lambda rd, *a: {"instance": "i-1"}
+computer.ask = ask
+if answer == "unnoted":
+    recording.vm_gone = broken
+for step in ("start_broker", "restart"):
+    if hasattr(remote.hooks_for(where), step):
+        setattr(remote.hooks_for(where), step, next_step)
+sys.exit(remote.main(argv))
+"""
+
+
 def replaced_checks():
     """A recording that isn't finished when its VM is put back to its baseline, or its recordings are deleted in the VM for a
     new one: what stays of it then, what's said, and what `record stop` makes of it beside the VM there is now."""
@@ -2672,27 +2731,51 @@ BASELINE_NAME=t-baseline
               {k: v[2] for k, v in got.items()})
 
         # A computer elsewhere is put back to a checkpoint by its provider, or by the Mac it's on.
-        import glob as globbing
-        hooks = {"hosted_snapshot": CLI}
-        for path in sorted(globbing.glob(os.path.join(LAB, "providers", "*", "cli.sh"))):
-            hooks.update({f: path for f in re.findall(r"^(pv_\w+_snapshot)\(\) \{", open(path).read(), re.M)})
-        got = {}
-        for hook, path in hooks.items():
-            for refused in (False, True):
-                c = computer(f"{hook}-{refused}", "nothing")
-                if refused:
-                    open(os.path.join(c.td, "undeletable"), "w").close()
-                got[hook, refused] = run(c, function(open(path).read(), hook) + hook.replace("_snapshot", "_wait_desktop") + """() { :; }
+        from cloud import registry
+        there = {f: (os.path.basename(os.path.dirname(path)), path)
+                 for path in sorted(glob.glob(os.path.join(LAB, "providers", "*", "cli.sh")))
+                 for f in re.findall(r"^(pv_\w+_snapshot)\(\) \{", open(path).read(), re.M)}
+        can = {p for p in registry.PROVIDERS if "checkpoint" in getattr(registry.hooks(p), "COMMANDS", {})}
+        then = {p for p in can if any(hasattr(registry.hooks(p), step) for step in ("start_broker", "restart"))}
+        there["hosted_snapshot"] = "mac-host", CLI
+
+        def away(hook, answer, kind="nothing", named=False):
+            where, path = there[hook]
+            c = computer(f"{where}-{answer}-{kind}", kind)
+            lab = os.path.join(c.td, "lab")
+            own = os.path.join(lab, "config", "vms", "t.env")
+            os.makedirs(os.path.dirname(own))
+            os.symlink(os.path.join(LAB, "providers"), os.path.join(lab, "providers"))
+            for path_, text in ((own, "VM_NAME=t\n"), (os.path.join(c.td, "elsewhere.py"), ELSEWHERE)):
+                with open(path_, "w") as f:
+                    f.write(text)
+            env = {"MCOMP_CONFIG": own} if named else {}
+            return run(c, function(open(path).read(), hook) + hook.replace("_snapshot", "_wait_desktop") + """() { :; }
 remote_can_ask() { :; }; remote_where() { echo there; }; ckpt_name() { :; }; hub_stop() { :; }; view_tunnel_close() { :; }
 parse_flags() { REST=("$@"); }
-remote_py() { [ "$4 $5" = "restore before" ] && [ ! -e "$TD/undeletable" ] || return 1; echo RESTORED >> "$TD/did"; }
-""" + f"{hook} restore before && echo STARTED")
-        check("the same for a computer elsewhere, once its provider or its Mac has restored it, and not when it hasn't",
-              len(hooks) >= 4 and all(
-                  "could not finish the recording" in f["said"] and (f["state"] is None and gone in f["said"] and f["went_on"]
-                                                                     and f["did"] == ["RESTORED"] if not refused else
-                                                                     f["state"] and gone not in f["said"] and not f["went_on"])
-                  for (_, refused), f in got.items()), got)
+""" + f"""remote_py() {{ "$PY" "$TD/elsewhere.py" "$LAB_ROOT" {where} {answer} "$RUN_DIR" "$TD/did" "$@"; }}
+{hook} restore before && echo STARTED""", **env)
+        wanted = [(h, answer) for h in there for answer in ("back", "refused", "gone", "stuck")
+                  if (answer != "gone" or there[h][0] in can) and (answer != "stuck" or there[h][0] in then)]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = dict(zip(wanted, pool.map(lambda w: away(*w), wanted)))
+        check("a computer elsewhere is asked for its recording first, then put back", len(can) >= 3 and len(then) >= 2
+              and {w for w, _ in there.values()} == can | {"mac-host"} and all(
+                  f["did"] == ["RESTORE t before"] and "could not finish the recording" in f["said"] for f in got.values()),
+              (can, then, there, got))
+        some = {k: f for k, f in got.items() if k[1] != "refused"}
+        check("...once it's back, the same is noted and said, though the next step fails, or the restore itself did after what "
+              "the computer had was gone", all(f["state"] is None and gone in f["said"] and not f["noted"]
+                                               and f["went_on"] == (answer == "back") for (_, answer), f in some.items()), some)
+        some = {k: f for k, f in got.items() if k[1] == "refused"}
+        check("...and not when it isn't put back: it still has what it had", len(some) == len(there) and all(
+            f["state"] and "gone" not in f["state"] and f["noted"] and gone not in f["said"] and not f["went_on"]
+            for f in some.values()), some)
+        f, g = away("hosted_snapshot", "back", "part", named=True), away("hosted_snapshot", "unnoted")
+        check("...what it says to run is that computer's command, and a note that can't be made doesn't stop the restore",
+              f["state"]["gone"] == "1" and f["went_on"] and "`metacomputer --vm t record stop` finishes it with what came here"
+              in f["said"] and g["went_on"] and g["state"] and "couldn't note that t doesn't have its recordings any more (OSError)"
+              in g["said"] and "a stand-in's" not in g["said"], (f, g))
 
         # What stops it, or keeps the VM's recordings where they are.
         got = {}
@@ -2744,13 +2827,13 @@ remote_py() { [ "$4 $5" = "restore before" ] && [ ! -e "$TD/undeletable" ] || re
         # Every command after which a VM doesn't have its recordings any more says so to lib/recording.py.
         lost = {}
         for path in [CLI, os.path.join(LAB, "scripts", "vm-commands.sh"), os.path.join(LAB, "scripts", "build-vm.sh"),
-                     *sorted(globbing.glob(os.path.join(LAB, "providers", "*", "cli.sh")))]:
+                     *sorted(glob.glob(os.path.join(LAB, "providers", "*", "cli.sh")))]:
             lines = open(path).read().splitlines()
             for i, line in enumerate(lines):
-                if re.search(r'remote_py checkpoint .* restore "|runner_delete "\$(VM_NAME|v|vm)"|gssh ops \'rm -rf ~/metacomputer-runs/\*\' ',
-                             line) and not line.lstrip().startswith("#"):
+                if re.search(r'runner_delete "\$(VM_NAME|v|vm)"|gssh ops \'rm -rf ~/metacomputer-runs/\*\' ', line) and (
+                        not line.lstrip().startswith("#")):
                     lost[f"{os.path.relpath(path, LAB)}: {line.strip()[:70]}"] = any("recordings_gone" in x for x in lines[i:i + 14])
-        check("reset, restore, baseline, build --replace and vm delete note it, wherever the computer is", len(lost) >= 8
+        check("reset, restore, baseline, build --replace and vm delete note it for a VM on this Mac", len(lost) >= 4
               and all(lost.values()), lost)
     finally:
         shutil.rmtree(td, ignore_errors=True)

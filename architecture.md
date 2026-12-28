@@ -1056,11 +1056,12 @@ replacing the VM (or its baseline); `stop` does the same with a VM that's alread
 stops, without `--force`, if it can't, or if the VM still has the only whole video of a recording that
 `record stop` left there, noted in `RUN_DIR/recordings-in-vm`), and `record start` finishes a
 streamed recording whose stream had ended, or one whose `record stop` was cut short, before it
-starts a new one. Once the VM doesn't have its recordings any more (it was deleted, replaced or put
-back to a checkpoint, or `baseline` had them deleted after the copy), `scripts/lib.sh`
-`recordings_gone` has `recording.py vm-gone` forget what only the VM had: the record of an
-unfinished recording stays only when some of its video is here, marked `gone`, and `record stop`
-finishes that without asking the VM.
+starts a new one. Once the VM doesn't have its recordings any more (it was deleted or replaced, or
+`baseline` had them deleted after the copy), `scripts/lib.sh` `recordings_gone` has `recording.py
+vm-gone` forget what only the VM had. For a computer elsewhere that's put back to a checkpoint,
+`lib/remote.py` `recordings_gone` does that as soon as its provider or its Mac host says so,
+whatever fails after it. The record of an unfinished recording stays only when some of its video is
+here, marked `gone`, and `record stop` finishes that without asking the VM.
 
 `metacomputer shot` runs `import` in the VM's session over SSH and saves what comes through
 `lib/shot.py`: at most 128 MiB within 120 s (`MCOMP_SHOT_WAIT`), above the Mac's reserve, into a

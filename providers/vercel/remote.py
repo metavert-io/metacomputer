@@ -508,6 +508,7 @@ def cmd_checkpoint(R, s, a, st, args):
     elif args.action == "restore":
         R.check_recorded(s, st, a)
         out = a.restore(s["VM_NAME"], args.label)
+        R.recordings_gone(s)
         restart(R, s, a, rd, st, f"{s['VM_NAME']} was put back to checkpoint {args.label}")
     else:
         out = a.delete_snapshot(s["VM_NAME"], args.label)

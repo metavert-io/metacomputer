@@ -597,6 +597,28 @@ await section("[P2-stop]", async () => {
         && (await d.call("status")).body.latest.id === before && (await d.call("status")).body.state === "running", r);
 });
 
+// A restore that fails once the old container is gone: the checkpoint is the computer's disk by then. The Mac goes by how
+// these two errors begin (adapter.py RESTORED_BUT).
+await section("a restore that fails late", async () => {
+  skew = 0;
+  const c = new FakeContainer(), { d } = makeDO(c), exec = c.exec;
+  await d.call("start", { from_image: true, boot: false });
+  await d.call("snapshot", { label: "one" });
+  await d.call("snapshot", { label: "two" });
+  c.execCode = 1;
+  let r = await d.call("restore", { label: "one" });
+  let st = (await d.call("status")).body;
+  check("a restore whose boot script fails: an error that says so, and the computer is the checkpoint's", r.status === 502
+        && r.body.error.startsWith("the boot script failed (exit 1)") && st.latest.id === "snap-1" && c.opts.containerSnapshot.id === "snap-1", r);
+  c.execCode = 0;
+  c.exec = async (argv, opts) => { if (argv[0] !== "true") return exec.call(c, argv, opts); skew += L.MINUTE; throw new Error("not found"); };
+  r = await d.call("restore", { label: "two" });
+  st = (await d.call("status")).body;
+  check("...one whose container doesn't start: the same", r.status === 502 && r.body.error.startsWith("the container didn't start (not found")
+        && st.latest.id === "snap-2" && st.running === false, [r, st]);
+  skew = 0;
+});
+
 // [P2-body], [N1-body] The entry reads no body before its signature (over the body's declared length and hash) and its
 // nonce have passed, never past the length signed, and refuses a body that isn't the one signed.
 await section("[P2-body]", async () => {
