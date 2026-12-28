@@ -582,7 +582,7 @@ def offline_masks(td, cardmask, M):
              {"expiry_date": {"parts": [{"n": 11}, {"n": 2030}]}}, {"postal": {"code": "94107"}},
              {"zip": {"plus": {"value": "94107"}}}, {"billingZip": [[{"v": 94107}]]},
              {"name": "Security code", "value": {"raw": "123"}}, {"label": "ZIP", "value": [{"v": "94107"}]},
-             {"title": "Expiry", "text": "{\"month\": 11}"}]
+             {"title": "Expiry", "text": "{\"month\": 11}"}, {"cvc": json.dumps("123")}]
     top = {"jsonrpc": "2.0", "id": 9, "cvc": {"raw": "123"}}
     cardmask.mask_message(top, act)
     left = [v for v in below if re.search("123|11|2030|94107", json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0]))]
@@ -671,6 +671,16 @@ def offline_masks(td, cardmask, M):
     kept = [{"type": "image", "data": shot, "mimeType": "image/png"}, {"note": shot}, {"blob": shot}, {"u": "data:image/png;base64," + shot}]
     check("...while an image's bytes stay as they are under any name", len(shot) % 4 == 0
           and cardmask.mask_value(json.loads(json.dumps(kept)), act) == (kept, 0), cardmask.mask_value(json.loads(json.dumps(kept)), act))
+    # JSON sent as text: what the names of its fields don't say, its words can (a code in the value after its name, a number
+    # in parts that stand apart).
+    said = [{"expiry": {"month": "11"}, "rows": ["Security code", "123"]}, {"card_expiry": "11/30", "cvc": "Code 123"},
+            {"exp": "11/30", "a": "4242", "m": {"id": 1}, "b": "4242", "n": {"id": 2}, "c": "4242", "o": {"id": 3}, "d": "4242"}]
+    left = [t for t in (cardmask.mask_value({"text": json.dumps(v)}, act)[0]["text"] for v in said) if re.search('123|"11|4242', t)]
+    check("JSON sent as text is masked by its fields' names and as text too, not as one or the other", not left, left)
+    seen = {"a": {"name": "CVC", "element_index": 123, "value": "123"}, "b": {"name": "CVC", "ref": "s0000001a:123"}, "c": shot}
+    got = cardmask.mask_value({"text": json.dumps(seen)}, act)[0]["text"]
+    check("...its numbers, the driver's own ids and an image's bytes in it stay, and it's still JSON",
+          json.loads(got) == dict(seen, a=dict(seen["a"], value=cardmask.CVC_MASK)), got[:400])
     png = b64.b64encode(b"\x89PNG" + b"\x00" * 40 + b"123 4242424242424242 11/30 94107").decode()
     ordinary = {"url": "https://shop.example:443/checkout/123", "ref": '[123] button "Place order"', "word": "abc123xyz",
                 "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "pid": 45663, "price": "Total $12.34",

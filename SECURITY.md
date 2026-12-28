@@ -5013,8 +5013,9 @@ words (initials and punctuation between them don't matter). A name counts howeve
 `security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
 named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
 object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
-are masked as JSON, so their fields'
-names count. It leaves identifiers alone (element references, ports, words with digits in them) and never touches an
+are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). When
+the first finds something, the second leaves the numbers in them that no name marks, and the driver's own ids. The hub
+leaves identifiers alone (element references, ports, words with digits in them) and never touches an
 image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it.
 Text sent as base64 (a string that is base64 as a whole, a resource's blob among them, whatever type it says it is) is
 decoded, masked and encoded again, or left as it came when nothing in it is masked. Any other encoded data (a PDF's

@@ -54,7 +54,7 @@ import string
 import threading
 import time
 
-from secretmask import CUE_KEYS, VALUE_KEYS, field_name, media_fields
+from secretmask import CUE_KEYS, DRIVER_ID, VALUE_KEYS, field_name, media_bytes, media_fields
 
 CARD_MASK = "[card number hidden by metacomputer]"
 EXP_MASK = "[card expiry hidden by metacomputer]"
@@ -325,7 +325,7 @@ def _field_mask(kinds, v, active):
     s = str(int(v)) if isinstance(v, float) and v.is_integer() else (str(v) if isinstance(v, (int, str)) else None)
     if s is None:
         return None
-    s = s.strip()
+    s = s.strip().strip("\"'").strip()          # (a value in quotes is that value)
     for kind in kinds:
         for hint in active:
             if kind == "cvc" and hint.get("cvc_len") in (3, 4) and re.fullmatch(r"[0-9]{%d}" % hint["cvc_len"], s):
@@ -350,9 +350,24 @@ def _object_kinds(d):
     return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
+# JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.
+_JSON_PIECES = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
+_ASIDE = {ord(d): 0xE000 + i for i, d in enumerate(string.digits)}
+_BACK = {v: k for k, v in _ASIDE.items()}
+
+
+def _set_aside(m):
+    """A piece of JSON for the masks of text: a string as it is, but for one of the driver's own ids and an image's bytes;
+    the digits of these and of a number (an index, a position) set aside."""
+    s = m.group()
+    text = s[0] == '"' and not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
+    return s if text else s.translate(_ASIDE)
+
+
 def _json_text(s, active, kinds):
     """While a purchase is open: text that is a JSON object or list, masked as JSON (its fields' names count, and kinds, the
-    card parts named above it), then written again; (text, how many) or None when it isn't JSON."""
+    card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
+    its name); (text, how many) or None when it isn't JSON."""
     t = s.lstrip()
     if not active or not t[:1] in ("{", "[") or len(s) > (4 << 20):
         return None
@@ -363,7 +378,10 @@ def _json_text(s, active, kinds):
     if not isinstance(obj, (dict, list)):
         return None
     obj, n = mask_value(obj, active, kinds)
-    return (json.dumps(obj), n) if n else (s, 0)
+    if not n:
+        return s, 0
+    out, more = mask(_JSON_PIECES.sub(_set_aside, json.dumps(obj)), active)
+    return out.translate(_BACK), n + more
 
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
@@ -387,8 +405,9 @@ def _encoded_text(s, active, kinds):
 
 
 def _mask_string(s, active, kinds=()):
-    """(a string masked, how many): as JSON when it is JSON (its fields' names count), as the text it encodes when it's
-    base64 of one, and as text when it's neither or when that found nothing. kinds: the card parts named above it."""
+    """(a string masked, how many): as JSON when it is JSON (its fields' names count, and its words), as the text it encodes
+    when it's base64 of one, and as text when it's neither or when that found nothing. kinds: the card parts named above
+    it."""
     for how in (_json_text, _encoded_text):
         got = how(s, active, kinds)
         if got is not None and got[1]:

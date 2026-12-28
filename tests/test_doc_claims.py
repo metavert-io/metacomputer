@@ -417,6 +417,16 @@ def card_shapes_in_data(run, digits, back):
             and hit("Expiry " + data("+12/30+", run)[run // 2 - back // 2:]) and cardmask.DATA_RUN == run)
 
 
+def card_json_text():
+    """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
+    name marks and a driver's id stay."""
+    import cardmask
+    said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
+            "b": {"name": "CVC", "ref": "s0000001a:123"}}
+    got = json.loads(cardmask.mask_value({"text": json.dumps(said)}, CARD_HINTS)[0]["text"])
+    return got == dict(said, expiry={"month": cardmask.EXP_MASK}, rows=["Security code", cardmask.CVC_MASK])
+
+
 def card_part_names():
     """A security code is masked however its field's name is written, beside another part's name, and at any depth below it;
     an object's own words count for its value alone."""
@@ -4517,6 +4527,10 @@ CLAIMS = [
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"Text that is JSON, and a resource's JSON blob,\s+are masked as JSON, so their fields' names count, and as "
+                    r"text too \(a code can stand in the value after its name\)\. When\s+the first finds something, the second "
+                    r"leaves the numbers in them that no name marks, and the driver's own ids",
+     lambda m: card_json_text()),
     ("SECURITY.md", r"never touches an\s+image's or a sound's bytes \(base64 or a data: URL\), told by those bytes and never by a "
                     r"field's name or a type beside it\.\s+Text sent as base64 \(a string that is base64 as a whole, a "
                     r"resource's blob among them, whatever type it says it is\) is\s+decoded, masked and encoded again, or left "
@@ -7260,7 +7274,7 @@ def capture_claims():
         ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is, and a guess is never made of a value with the exact shape of one\s+of the driver's own ids, whatever field it's in",
          lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
          and '"blob"' not in sm.split("def media_fields")[1].split("def ")[0]
-         and "return bool(_DRIVER_ID.match(t)) or any(" in sm
+         and "return bool(DRIVER_ID.match(t)) or any(" in sm
          and "            if an_id(tok, start):\n                continue\n" in sm and "ID_KEYS" not in sm),
         ("SECURITY.md", r"nor of a label that a call to this hub gave its session or its\s+cursor \(the last (\d+), by their exact words",
          lambda m: secretmask.MAX_LABELS == int(m[1]) and own_labels_kept()

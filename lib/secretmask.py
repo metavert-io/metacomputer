@@ -21,7 +21,7 @@ What counts as a credential is data (lib/secret_formats.json), never code:
   high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`, `claude`, `task
   verify`: words_ok) while a value is held or shown, the same but a run of words, short numbers and file extensions
   joined by hyphens, underscores, dots or slashes (a file's name, a slug, a version: wordy());
-and never by a guess (a label nearby) in the driver's own ids (told by their shape: _DRIVER_ID), the host of an address
+and never by a guess (a label nearby) in the driver's own ids (told by their shape: DRIVER_ID), the host of an address
 (https://host/...) or the number in a `name=number` pair the driver writes (window_id=12345678): a `name=value` token
 whose name is lowercase words is passed over only when its value is digits alone or a driver id, and otherwise masked
 when either its value or the whole token qualifies.
@@ -159,7 +159,7 @@ GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known
 # The driver's own ids, told by their shape and never by the field that holds one (a script's result has any fields it
 # likes): a snapshot and its elements, a page and its refs, a tab, its browser and a continuation, a capture. Never masked
 # as a guess (a known format, or a value found elsewhere, still is).
-_DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt|bc)-[0-9a-f-]{36}|capture_[0-9a-f]{32}_[0-9a-f]{16})$")
+DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt|bc)-[0-9a-f-]{36}|capture_[0-9a-f]{32}_[0-9a-f]{16})$")
 # An address: its scheme, right before a token that starts with two slashes, the host that token starts with, and what
 # else stands before the address's path. A scheme is a whole word, never the end of a longer one (secret_value://...):
 # only a web address may start right after other letters or digits (a terminal's colour code, text with no spaces).
@@ -244,7 +244,7 @@ class Detector:
 
         def an_id(t, at):
             """Whether t (at in text) is one of the driver's ids, or stands in a label the agent chose itself."""
-            return bool(_DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
+            return bool(DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
                                                     for label, n in names.get(t, ()))
         for m in _TOKEN.finditer(text):
             tok, start = m.group(), m.start()
