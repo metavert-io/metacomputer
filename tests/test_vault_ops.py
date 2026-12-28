@@ -836,6 +836,26 @@ def run(td, procs):
     if alive:
         po.send("\x03")
     po.wait(15)
+    # The same while the vault is locked: a program without its key can't check that MAC, and goes by the number of the record before.
+    end = json.loads(open(olog).read().splitlines()[-1])
+    head = client("audit", "--head", extra=oenv).stdout.strip()
+    odd = canon({"seq": end["seq"] + 3})        # (a line with a number and no hash is no record, but the numbers go on from it)
+    got = odd_end("") + odd_end(odd + "\n")
+    po = ts.Pty([BIN, "unlock", *allow], dict(env, **oenv))
+    procs.append(po)
+    po.expect("Vault passphrase: ")
+    po.send(PASS + "\n")
+    po.expect("unlocked until")
+    r = json.loads(client("audit", "--verify", "--json", extra=oenv).stdout or "{}")
+    po.send("\x03")
+    po.wait(15)
+    check("...and while it's locked, for programs without its key: audit --head gives the log's last record, each refusal takes the "
+          "next number and links to the line before it, and audit --verify has nothing against them",
+          end["seq"] > 2 ** 52 + 4 and head == f"{end['seq']}:{end['hash']}" and [e.get("result") for e in got] == ["locked"] * 4
+          and [e.get("seq") for e in got] == [end["seq"] + i for i in (1, 2, 4, 5)]
+          and [e.get("prev") for e in got] == [end["hash"], got[0]["hash"], hashlib.sha256(odd.encode()).hexdigest(), got[2]["hash"]]
+          and r.get("problem_count") == (before or 0) + 1 and r.get("unverified") == 4,
+          (end["seq"], [e.get("seq") for e in got], head[:24], before, r.get("problem_count"), r.get("unverified"), r.get("problems"), got))
     with open(olog, "w") as f:
         f.write(as_was + made_up(2 ** 53))
     r = client("fill", "old1", "--vm", "opsvm", "--field", "text", extra=oenv)
@@ -2613,8 +2633,25 @@ def run(td, procs):
           "changed), and the sinks get their records and a notice", uses[1].returncode == 0 and (uses[0].returncode == 0 or "was changed" in uses[0].stdout)
           and any(d.get("op") == "fill" and d.get("result") == "ok" for d in sent()) and any(d.get("op") == "audit_tamper" for d in sent()),
           ([(x.returncode, x.stdout[-300:]) for x in uses], sent()[-6:]))
+    # The largest number one can have without the vault's MAC, then a refusal while the vault is locked: no sink misses it.
+    with open(alog, "a") as f:
+        f.write(canon({"hash": "x", "seq": 2 ** 52}) + "\n")
+    for _ in range(2):
+        client("fill", "web-login", "--vm", "opsvm", "--field", "password")
     client("lock")
     u2.wait(20)
+    r = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
+    refusal = audit_recs()[-1]
+    listed = json.loads(client("audit-sink", "list", "--json").stdout or "{}").get("sinks", [])
+    listed = next((x for x in listed if x.get("name") == "hook"), {})
+    n_ = len(rx.got)
+    rc, out = tty([BIN, "audit-sink", "test", "hook"], [("Vault passphrase", PASS + "\n")])
+    ces = [json.loads(g["body"]) for g in rx.got[n_:] if g["path"] == "/hook"]
+    check("a refusal while the vault is locked, after a made-up line with the largest number one can have: audit-sink list (locked) "
+          "counts it as waiting, and the sink gets it as it is, marked unverified", r.returncode == 3 and refusal.get("result") == "locked"
+          and listed.get("backlog") == refusal["seq"] - listed.get("delivered", 0) >= 1 and rc == 0
+          and [(c.get("mcompverified"), c["data"]) for c in ces if c["data"].get("id") == refusal["id"]] == [(False, refusal)],
+          (r.returncode, refusal.get("seq"), listed, rc, [[c["data"].get(k) for k in ("op", "seq", "reason")] for c in ces], out[-300:]))
     if sl6514:
         sl6514.sock.close()
     fills = [c for c in calls() if c.get("user") == "mcfill"]

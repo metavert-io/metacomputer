@@ -498,10 +498,12 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
     var prevHash: String?
     var last = after
+    var before = 0          // the number before this line's in the log (auditSeq)
     var linkOK = true
     var out: [OutEvent] = []
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
-        guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey) else { continue }
+        guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey, following: before) else { continue }
+        before = seq
         if seq <= after {
             if seq == after { prevHash = e["hash"] as? String }
             continue

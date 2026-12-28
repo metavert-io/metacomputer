@@ -558,13 +558,16 @@ func eventHash(_ e: [String: Any]) -> String {
 /// A record's number, from 1 to 2^53 (above it, a program that reads JSON numbers as doubles can't tell two apart). nil for
 /// anything else, which no record of the vault's has: a made-up number never overflows a count. Any program of yours can add a
 /// line to the log, so a number past 2^52 counts only in a record with the vault's own creation MAC (`macKey`: its audit key,
-/// nil where it isn't at hand): the vault's records after a made-up line always have numbers left. A fraction is left out:
-/// auditLineAsWritten shows it.
-func auditSeq(_ e: [String: Any], macKey: [UInt8]?) -> Int? {
+/// nil where it isn't at hand), or when it's one more than the number before it in the log (`following`): made-up lines get past
+/// 2^52 only one by one, and the vault's records after them always have numbers left, those written while it's locked too. A
+/// fraction is left out: auditLineAsWritten shows it.
+func auditSeq(_ e: [String: Any], macKey: [UInt8]?, following: Int = 0) -> Int? {
     guard let n = e["seq"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 1, n.doubleValue <= 9007199254740992 else { return nil }
     let seq = n.intValue                    // (compared as it is from here on: as a double, 2^53 + 1 is 2^53)
     if seq <= 1 << 52 { return seq }
-    guard seq <= 1 << 53, let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }
+    guard seq <= 1 << 53 else { return nil }
+    if seq == following + 1 { return seq }
+    guard let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }
     return seq
 }
 
@@ -603,9 +606,14 @@ func lastAuditEvent(_ path: String, macKey: [UInt8]?) -> (Int, String) {
         let further = bytes.count == size && size < 1 << 30
         var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
         if further && !lines.isEmpty { lines.removeFirst() }         // a partial first line
+        // Back to the last number that counts by itself, then forward again: a later one counts only by the number before it.
         for i in lines.indices.reversed() {
-            guard let e = parseJSONObject(Array(lines[i])), let seq = auditSeq(e, macKey: macKey) else { continue }
-            let hash = i == lines.count - 1 ? e["hash"] as? String : nil
+            guard let e = parseJSONObject(Array(lines[i])), var seq = auditSeq(e, macKey: macKey) else { continue }
+            var hash = e["hash"] as? String         // the last line's; nil when that isn't a record
+            for l in lines[(i + 1)...] {
+                let e = parseJSONObject(Array(l)) ?? [:], n = auditSeq(e, macKey: macKey, following: seq)
+                (seq, hash) = (n ?? seq, n == nil ? nil : e["hash"] as? String)
+            }
             return (seq, hash ?? sha256Hex(Array(lines[lines.count - 1])))
         }
         if !further { return (0, lines.last.map { sha256Hex(Array($0)) } ?? zeroHash) }

@@ -2266,11 +2266,12 @@ final class UnlockServer {
             line += 1
             if l.isEmpty { continue }
             let raw = Array(l)
-            let read = parseJSONObject(raw)
-            guard let e = read, let seq = auditSeq(e, macKey: auditKey), let h = e["hash"] as? String else {
+            let read = parseJSONObject(raw), number = read.flatMap { auditSeq($0, macKey: auditKey, following: lastSeq) }
+            guard let e = read, let seq = number, let h = e["hash"] as? String else {
                 // A line from before the chain existed is legacy only before the first chained record.
                 if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else { bad.append("line \(line) isn't a record") }
                 prev = sha256Hex(raw)
+                lastSeq = number ?? lastSeq     // (one with a number and no hash isn't a record, but the vault's numbers go on from it)
                 continue
             }
             total += 1

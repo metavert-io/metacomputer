@@ -5261,8 +5261,9 @@ you've just given the passphrase.
 - A record counts only while its line is **exactly what the vault wrote**, its canonical
   JSON. With a key given twice, a space or a number in another form it fails every check
   here, even where it reads the same: another program could read it differently. The vault
-  takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC:
-  after a line some program made up, an unlocked vault always has numbers left.
+  takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
+  or one numbered right after the record before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
