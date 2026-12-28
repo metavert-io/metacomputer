@@ -294,6 +294,18 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **This Mac's key for a Mac host is deleted only on proof** (`lib/hostkit/hosts.py`, `lib/hostkit/doctor.py`;
+  docs/hosts.md, "What comes back, and what it means"). One dropped connection, one slow answer or an agent that couldn't
+  list the host's VMs made `host status` and `host add` say REMOVE THE LINE NOW and delete the key; getting back in took
+  the host's owner and a new line. That now happens only when the answer shows that the line isn't safe there, or that
+  something else answers it. Anything else leaves the key, says what came back, and says to try again. One thing is weaker
+  than before: when the host's own check of its SSH settings couldn't be made, or its answer has none, the host still
+  isn't taken as set up, but the key stays. An EC2 Mac host's setup also asks again for a minute before it gives up a host
+  that has been paid for.
+- **A Mac host a provider made stays that provider's** (`lib/hostkit/hosts.py`). `host add` run again on an EC2 Mac host
+  dropped the setting that says who made it, so `host remove` only forgot it here, and `status` and `rates` said nothing
+  was billed, while it went on billing. `host add` now keeps every setting, and a host that lost this one is its
+  provider's again. When such a host's line turns out unsafe, its settings stay, with the command that ends the host.
 
 ## [0.10.0] - 2026-12-23
 

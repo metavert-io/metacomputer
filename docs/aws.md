@@ -554,7 +554,8 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
    - `~/.ssh/authorized_keys` replaced by **the one restricted line** (the host agent's forced command, `restrict`:
      [hosts.md](hosts.md)), read back: the setup key no longer gets in, and your Mac deletes it; the keychain check's
      LaunchAgent, script and answer are removed with it. The agent's `hello` is checked as `host add` checks it (its own
-     `host doctor` findings included).
+     `host doctor` findings included), and asked for again for a minute when a first answer proves nothing (a dropped
+     connection, say).
 6. **The metadata service turned off** at the instance (`HttpEndpoint=disabled`) and read back: only the first boot
    needed it (ec2-macos-init reads the first-boot data there). Until then IMDSv2 with a hop limit of 1 keeps it from
    the VMs (they're a hop further: no token reaches them; the gateway refuses 169.254.0.0/16 too), and no instance

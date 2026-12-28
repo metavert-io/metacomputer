@@ -2610,6 +2610,33 @@ def mh_keychain_reading(td):
                   machost.KEYCHAIN_WAIT_S), heads)
 
 
+def mh_agent_check(td):
+    # the host's agent asked for its answer: one that proves nothing (the connection dropped, no answer yet) is asked for
+    # again, and never by itself the end of a host paid for 24 hours; proof against the line ends it at once
+    dropped = {"verdict": "again", "why": "the connection ended before its agent was done", "answer": None}
+    waiting = {"verdict": "pending", "why": "couldn't reach the host", "answer": None}
+    unsafe = {"verdict": "remove", "why": "what answered isn't the host agent", "answer": None}
+    for says, looks, ready, why in (((dropped, waiting, dropped), 4, True, "three answers that prove nothing, then the agent's"),
+                                    ((dropped,) * 20, machost.LOOKS + 1, False, "nothing but those"),
+                                    ((unsafe,) * 20, 1, False, "something else answered")):
+        h, asked = StandIn(), []
+        with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+            fresh_records(R)
+            good = machost.CHECK_AGENT
+
+            def answers(hh, says=says, asked=asked, good=good):
+                asked.append(hh["name"])
+                return says[len(asked) - 1] if len(asked) <= len(says) else good(hh)
+            machost.CHECK_AGENT = answers
+            rc, ans, err = pick(R, allocate_host=True)
+            rec = machost.read_rec(R, "ec2-mac-1")
+            check(f"a new host's agent asked for its answer: {why}: {'ready' if ready else 'ended'} after {looks} "
+                  f"look{'s' if looks > 1 else ''}", len(asked) == looks and (rc == 0) == ready
+                  and rec.get("state") == ("ready" if ready else "ended")
+                  and h.ins[rec["instance"]]["state"] == ("running" if ready else "terminated"),
+                  (len(asked), rc, rec.get("state"), err[-400:]))
+
+
 def mh_restart_step(td):
     # the root step ends with the restart: root=done then the session dropped is success, anything else isn't
     for rc_, out_, ok_ in ((255, b"root=done\n", True), (0, b"root=done\n", True), (255, b"", False), (0, b"", False),
@@ -3056,7 +3083,7 @@ def mh_reservation_retry(td):
               "the place is free", rc3 == 3 and rc4 == 0 and a4 == {"host": "ec2-mac-1", "made": False}, (rc3, rc4))
 
 
-RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_restart_step, mh_end_network,
+RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_malformed_host_remove, mh_hosted_billing, mh_reservations,
                    mh_reservation_retry)

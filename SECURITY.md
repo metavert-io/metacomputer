@@ -2462,11 +2462,15 @@ boundaries:
 - **The line checked, and removed when it's pre-empted.** `host add` takes the host as set up only when its `hello`
   comes from the agent (its protocol and this controller's id), a probe variable this Mac sends doesn't get through
   the host's sshd, and the agent's own reading of that sshd's settings finds nothing in the way. When this Mac's key
-  got in and any of these fails (a `ForceCommand` or `Match` block answering instead, a `ChrootDirectory`, another key
-  source, or an sshd whose `AcceptEnv` passes the controller's variables to the login shell before the line), it says
-  REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it; `host status` deletes the key
-  too. The key goes even when this checkout has computers on the host: they can't be reached until the host is safe
-  and `host add` makes a new key and line.
+  got in and what came back is proof that the line isn't safe there (that reading found something, or the probe
+  variable got through) or that something else answers it (a `ForceCommand` or `Match` block, a `ChrootDirectory`,
+  another key source, a login shell that takes the request for a program), it says REMOVE THE LINE NOW first, deletes
+  this Mac's key for the host and doesn't save it; `host status` deletes the key too. The key goes even when this
+  checkout has computers on the host: they can't be reached until the host is safe and `host add` makes a new key and
+  line. An answer that proves nothing (a dropped connection, none in 60 seconds, the agent's own refusal, a checkout or
+  Python that isn't there, a reading of sshd's settings that couldn't be made) never counts as set up, and leaves the
+  key where it is, so a line that something stands in front of can still be used from here until an answer shows it
+  ([docs/hosts.md](docs/hosts.md#what-comes-back-and-what-it-means) lists every answer).
   `host doctor` on the host asks its sshd for the same (`sshd -T`, no root) and checks the login shell.
 - **Nothing the login shell reads may come from the controller.** The login shell runs before the line's `env -i`,
   so a variable it reads is a way in (`BASH_ENV=$(command)` runs in bash with no file of the controller's). The agent
@@ -2481,7 +2485,7 @@ boundaries:
   not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
   not the address checked), and a login shell other than `/bin/zsh`,
   `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
-  the probe got through or not.
+  the probe got through or not; what it only couldn't tell leaves this Mac's key for the host.
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that

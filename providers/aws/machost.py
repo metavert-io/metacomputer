@@ -791,7 +791,7 @@ def setup(R, ad, region, size, reuse, vm=""):
         drop_setup_key(kdir)
         H.write_host(name, {"HOST_SSH": f"{ACCOUNT}@{address}", "HOST_PORT": "22", "HOST_CONTROLLER": cid,
                             "HOST_PYTHON": PYTHON, "HOST_CHECKOUT": CHECKOUT, "HOST_PROVIDER": PROVIDER})
-        v = (CHECK_AGENT or H.check_agent)(H.read_host(name))
+        v = agent_check(name)
         if v["verdict"] != "ok":
             raise Refused(f"the host's agent doesn't answer as it should ({v['verdict']}: {v['why']})")
         api.metadata_off(iid)
@@ -811,6 +811,18 @@ def setup(R, ad, region, size, reuse, vm=""):
     if kw:
         say("WARNING: " + kw)
     return {"host": name, "made": True}
+
+
+def agent_check(name):
+    """What answers this Mac's key on host NAME (lib/hostkit/hosts.py check_agent), asked again, LOOKS times more
+    LOOK_GAP_S apart, while it proves nothing either way: a connection that drops once is no reason to end a host paid
+    for 24 hours."""
+    from hostkit import hosts as H
+    for i in range(LOOKS + 1):
+        v = (CHECK_AGENT or H.check_agent)(H.read_host(name))
+        if v["verdict"] not in ("pending", "again") or i == LOOKS:
+            return v
+        SLEEP(LOOK_GAP_S)
 
 
 def git_bundle(R):

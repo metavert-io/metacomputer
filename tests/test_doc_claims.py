@@ -2607,15 +2607,35 @@ CLAIMS = [
      lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "dump") for x in ('[program, "-T", "-ddd", *args, "-h"', '"-C",'))
      and "def could_apply" not in raw("lib/hostkit/doctor.py") and "glob" not in raw("lib/hostkit/doctor.py")
      and 'SSHD = "/usr/sbin/sshd"' in raw("lib/hostkit/doctor.py")),
-    ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this checkout has computers on the host",
+    ("SECURITY.md", r"An answer that proves nothing \(a dropped connection, none in (\d+) seconds, the agent's own refusal, a checkout or\s+"
+                    r"Python that isn't there, a reading of sshd's settings that couldn't be made\) never counts as set up, and leaves the\s+key",
+     lambda m: re.search(rf"^CHECK_S = {m.group(1)}\b", raw("lib/hostkit/hosts.py"), re.M)
+     and 'elif v["verdict"] == "remove":\n            drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
+     and py_top_fn("lib/hostkit/hosts.py", "cmd_add").count("drop_key(") == 1
+     and py_top_fn("lib/hostkit/hosts.py", "cmd_add").find('if v["verdict"] == "remove":')
+     < py_top_fn("lib/hostkit/hosts.py", "cmd_add").find("drop_key(name)")
+     < py_top_fn("lib/hostkit/hosts.py", "cmd_add").find('if v["verdict"] != "ok":')
+     and py_top_fn("lib/hostkit/hosts.py", "check_agent").count('found("remove"') == 3
+     and py_top_fn("lib/hostkit/hosts.py", "check_agent").count('found("ok"') == 1
+     and "in ANSWERS:" in raw("tests/test_hosts.py")),
+    ("docs/hosts.md", r"The connection drops once the key got in, or no answer in (\d+) seconds \| Nothing either way \| The key stays\. Try again",
+     lambda m: re.search(rf"^CHECK_S = {m.group(1)}\b", raw("lib/hostkit/hosts.py"), re.M)
+     and "timeout=CHECK_S" in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'if rc == 255:\n        return found("again"' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'if rc is None:\n        return found("again"' in py_top_fn("lib/hostkit/hosts.py", "check_agent")),
+    ("docs/hosts.md", r"Run on a host that's set up already, it changes none of its settings \(which provider made it, for one a provider did\)",
+     lambda m: "keep = {k: h[k] for k in OPTIONAL if k in h}" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and "write_host(name, {**keep, " in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and 'OPTIONAL = ("HOST_PROVIDER",)' in raw("lib/hostkit/hosts.py")),
+    ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this\s+checkout has computers on the host",
      lambda m: "drop_key(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
      and 'drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
      and "kept" not in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
     ("SECURITY.md", r"`host add` and `host status` refuse a host with one \(or with no findings at all\), whether\s+the probe got through or not",
-     lambda m: 'if stops or not isinstance(ans.get("checks"), list) or not ans["checks"]:' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
-     and py_top_fn("lib/hostkit/hosts.py", "check_agent").find("if stops or") < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('if ans.get("env_from_client"):')
+     lambda m: all(0 < py_top_fn("lib/hostkit/hosts.py", "check_agent").find(x) < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('return found("ok"')
+                   for x in ("if proof:", 'if ans.get("env_from_client"):', "if stops:", "if not checks:"))
      and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
-     and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken"}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken", "unsure": True}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if set(_keywords(crit)) - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
