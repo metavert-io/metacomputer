@@ -462,7 +462,8 @@ def made_up_answers():
               said == "hasty" and not rest and got["signed"] and got["calls"] == 1 and not got["not one result"]
               and res == [None], (said, rest, got, res))
     ok, bad = {"content": []}, [{}, {"result": "x"}, {"error": "x"}, {"result": {}, "error": {"message": "x"}},
-                                {"result": {}, "params": 0}, {"result": {}, "params": {}}]
+                                {"result": {}, "params": 0}, {"result": {}, "params": {}},
+                                {"result": {"content": [], "structuredContent": [1]}}]
     with Relay() as r:
         for shape in [*bad, {"result": ok}, {"error": {"message": "no such window"}}, {"id": None, "error": {"message": "what?"}}]:
             r.call("say", answer=None, args=shape)
@@ -470,8 +471,9 @@ def made_up_answers():
         said, got = [json.loads(x) for x in r.p.stdout.read().splitlines()], r.ended()
         none = said.pop()
         res = [(x["id"], x.get("rpc_error"), "result" in x) for x in r.records() if x["type"] == "result"]
-        check("an answer the hub passes on to no one (no result or error, both, one that isn't an object, params beside it) "
-              "is in the log as a malformed one, and a proper one as before", got["signed"] and not got["not one result"]
+        check("an answer the hub passes on to no one (no result or error, both, one that isn't an object, params beside it, "
+              "a structured part that isn't an object) is in the log as a malformed one, and a proper one as before",
+              got["signed"] and not got["not one result"]
               and [m["id"] for m in said] == [i for i, _e, _r in res[:-1]] == list(range(1, len(bad) + 3))
               and not any(map(mcp_hub.hubguards.answer_ok, bad)) and all("malformed" in (e or "") for _i, e, _r in res[:-3])
               and [x[1:] for x in res[-3:-1]] == [(None, True), ("no such window", False)], (said, res))

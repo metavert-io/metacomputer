@@ -295,6 +295,21 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **An odd answer from the virtual computer fails only its own call** (`lib/mcp_hub.py` driver_list,
+  `lib/hubguards/__init__.py` answer_ok; SECURITY.md "The hub and its guards"). The handshake and the tool, resource and
+  prompt lists are checked before the hub uses or saves them: one of the wrong shape isn't used and the one from before
+  stays, and a saved copy that's damaged or of the wrong shape, from an earlier version too, is passed over and replaced
+  at the next connection, with nothing to delete by hand. An answer whose structured part isn't an object is malformed
+  like the others the hub passes on to no one. A driver recording counts as running until an answer says it isn't: a
+  look at it that gets no answer in time, or an error, no longer lets the hub exit in the middle of it.
+- **Nothing in the driver's lists speaks in the hub's name** (`lib/hub_notes.py` reserve, `lib/mcp_hub.py`; SECURITY.md
+  "Hidden page text"). Words that open like the hub's notes and keys named like its own are marked as the virtual
+  computer's in tool, resource and prompt lists and in the handshake too, as in every other answer: fresh from the
+  driver, from a saved copy, and in what the bridge answers before its first call. An answer the hub can't finish
+  marking is withheld (the client gets only the hub's words), and the marking takes work in proportion to the answer.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

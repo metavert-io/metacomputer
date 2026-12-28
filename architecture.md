@@ -236,14 +236,17 @@ marker), and at a call's result after the bot check's marks.
   none), that request is answered at once with an error (`answer_too_complex`);
   otherwise it's a bad line, skipped, and no request is touched. So is a
   message of the wrong shape (an id, method or params of the wrong type), and an
-  answer that isn't one result or one error, as an object, or has params too
+  answer that isn't one result or one error, as an object, or has params too or a
+  structured part that isn't an object
   (`hubguards.answer_ok`: its call's client gets the hub's words instead, and the
   relay records it as malformed); past
   50 bad lines in a minute on one driver connection (each counted on its own)
   the hub closes it like an oversized one. What
   the driver can make the hub keep is capped regardless of message size: a tool
   list refresh stops after 50 pages, 2,000 tools, 16 MB, 60 s or a repeated
-  cursor (the earlier list stays); pid, window and snapshot maps and screenshot
+  cursor (the earlier list stays, as it does when the new one isn't a list of
+  tools: `driver_list`, which every list and handshake goes through before the
+  hub keeps it, and again when a saved copy is read); pid, window and snapshot maps and screenshot
   layouts keep the newest few thousand entries, and a layout keeps only checked
   geometry, at most 256 windows each (a longer list is marked incomplete) and
   32,768 in all. The driver connection's stderr

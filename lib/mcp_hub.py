@@ -510,12 +510,58 @@ def pinned_version():
     return labconfig.CONFIG.get("CUA_DRIVER_VERSION")
 
 
+def _list_shaped(kind, got):
+    """Is this in the shape the hub and its clients read it in: the answer to `kind`/list (tools, resources, prompts),
+    or to initialize?"""
+    def fits(d, key, of):
+        return key not in d or isinstance(d[key], of)
+    if not isinstance(got, dict):
+        return False
+    if kind == "initialize":
+        return (fits(got, "capabilities", dict) and fits(got.get("capabilities", {}), "tools", dict)
+                and fits(got, "serverInfo", dict) and fits(got, "protocolVersion", str)
+                and fits(got, "instructions", (str, type(None))))
+    items = got.get(kind)
+    if not isinstance(items, list) or not all(isinstance(x, dict) and fits(x, "name", str) for x in items):
+        return False
+    return kind != "tools" or all(t.get("name") and fits(t, "description", str) and isinstance(t.get("inputSchema"), dict)
+                                  and fits(t["inputSchema"], "properties", dict) for t in items)
+
+
+def driver_list(kind, got):
+    """The driver's answer to `kind`/list (tools, resources, prompts) or to initialize, or what an earlier hub saved of
+    one, ready to be used, kept and given to clients: in the shape they're read in, and with nothing in it that speaks in
+    the hub's name (lib/hub_notes.py reserve). None when it isn't, or that can't be told: then none of it is used. Every
+    one the hub or the bridge keeps comes through here (Hub.connect, Hub.refresh_cache, load_cache)."""
+    if not _list_shaped(kind, got):
+        return None
+    try:
+        hub_notes.reserve({"result": got})
+    except Exception:      # noqa: BLE001  (not finished: the rest could still pass for the hub's words)
+        return None
+    return got
+
+
+def _saved_lists(c):
+    """A saved copy of the driver's handshakes and lists, every part through driver_list, or None: one that isn't whole
+    (a VM's odd answer that an earlier version kept, a damaged file) is passed over, not repaired."""
+    if not isinstance(c, dict) or not isinstance(c.get("initialize", {}), dict):
+        return None
+    parts = [("initialize", v) for v in c.get("initialize", {}).values()]
+    parts += [(k, c[k]) for k in ("tools", "resources", "prompts") if c.get(k) is not None]
+    return c if all(driver_list(k, v) is not None for k, v in parts) else None
+
+
 def load_cache(live_path=None):
+    """The driver's handshake and lists as they were last saved (this computer's own, else the ones metacomputer comes
+    with), for the pinned driver when there are any for it."""
     want, fallback = pinned_version(), None
     for path in (live_path or paths()["cache"], SEED_CACHE):
         try:
-            c = json.load(open(path))
-        except (OSError, ValueError):
+            c = _saved_lists(json.load(open(path)))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if c is None:
             continue
         if c.get("driver_version") == want:
             return c
@@ -590,8 +636,7 @@ def initialize_result(cache, want=None, live_init=None, lessons_env=None, host="
                "serverInfo": {"name": "cua-driver", "version": pinned_version() or "unknown"}}
     res = json.loads(json.dumps(res))
     driver = res.get("instructions") if isinstance(res.get("instructions"), str) else ""
-    if hub_notes.looks_like_hub(driver):         # the driver's words, after the hub's: never in the hub's name
-        driver = hub_notes.UPSTREAM_TAG + driver
+    driver = hub_notes.tagged(driver)            # the driver's words, after the hub's: never in the hub's name
     identity, habits = (IDENTITY, HABITS) if host != "no-shell" else (IDENTITY_NO_SHELL, HABITS_NO_SHELL)
     habits = habits_for(host, replay)
     res["instructions"] = identity + "\n\n" + habits + "\n\n" + learned_notes(lessons_env) + driver
@@ -1732,7 +1777,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             threading.Thread(target=self._reader, args=(proc, gen), daemon=True, name=f"hub-upstream-{gen}").start()
             params = DEFAULT_INIT
             r = self.ask_up("initialize", params, timeout=60, force=True)
-            if not r or "result" not in r:
+            init = driver_list("initialize", (r or {}).get("result"))
+            if init is None:
                 self._close_input(proc)
                 self._end_transport(proc, False)     # (its reader may be doing the same: it's done once)
                 if self.up is proc:
@@ -1740,12 +1786,14 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 tail = self.stderr_tail
                 classes = tail.classes(wait=2.0) if tail is not None else {}
                 err = tail.text(pin=self.pin) if tail is not None else ""
+                if r and "result" in r:              # it answered, but not in the handshake's shape (driver_list)
+                    err = "Cua Driver's answer to the handshake was malformed"
                 self.note(f"connect failed: {err[:200]}")
                 if "vm not running" in classes:
                     return OFF_MSG
                 return ("Could not connect to the virtual computer (" + (err or "no answer from Cua Driver")
                         + f"). Check `{CLI} status`.")
-            self.live_init = r["result"]
+            self.live_init = init
             self.send_up({"jsonrpc": "2.0", "method": "notifications/initialized"})
             self.ready = True
             self.up_since = time.time()
@@ -1799,7 +1847,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def refresh_cache(self, params):
         """Ask the driver for its tools (every page) and save the handshake. Pages, tools, bytes, time and repeated
-        cursors are capped: past any of them the earlier list stays."""
+        cursors are capped: past any of them the earlier list stays, as it does when the new one isn't a list of tools
+        (driver_list)."""
         tools, cursor, seen, size, pages = [], None, set(), 0, 0
         end = time.monotonic() + REFRESH_DEADLINE_S
         while True:
@@ -1807,12 +1856,14 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             r = self.ask_up("tools/list", {"cursor": cursor} if cursor else {}, timeout=max(0.1, min(25.0, left)))
             if not r or not isinstance(r.get("result"), dict):
                 return
-            page = r["result"].get("tools", [])
+            page = r["result"].get("tools")
             if not isinstance(page, list):
+                self.note("the driver's tool list was malformed; keeping the list from before",
+                          kind="driver list malformed")
                 return
             pages += 1
             size += len(json.dumps(page))
-            tools.extend(t for t in page if isinstance(t, dict))
+            tools.extend(page)
             cursor = r["result"].get("nextCursor")
             problem = ("more than {} pages".format(MAX_TOOL_PAGES) if pages > MAX_TOOL_PAGES
                        else "more than {} tools".format(MAX_TOOLS) if len(tools) > MAX_TOOLS
@@ -1826,6 +1877,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             if not cursor:
                 break
             seen.add(cursor)
+        if driver_list("tools", {"tools": tools}) is None:
+            self.note("the driver's tool list was malformed; keeping the list from before",
+                      kind="driver list malformed")
+            return
         old = self.cache if self.cache.get("driver_version") == pinned_version() else {}
         inits = dict(old.get("initialize") or {})
         inits[params.get("protocolVersion") or "default"] = self.live_init
@@ -1834,8 +1889,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         caps = (self.live_init or {}).get("capabilities") or {}
         for kind, method in (("resources", "resources/list"), ("prompts", "prompts/list")):
             if kind in caps:
-                rr = self.ask_up(method, {})
-                cache[kind] = rr.get("result") if rr and "result" in rr else None
+                cache[kind] = driver_list(kind, (self.ask_up(method, {}) or {}).get("result")) or old.get(kind)
         try:
             tmp = self.paths["cache"] + f".{self.pid}.tmp"
             with open(tmp, "w") as f:
@@ -2026,8 +2080,14 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.note(f"driver connection closed (generation {gen}{', ' + why if why else ''})")
 
     def reserve_names(self, msg):
-        """The hub's names, reserved in an answer from the VM (lib/hub_notes.py); returns the bytes that added."""
-        changed, added = hub_notes.reserve(msg)
+        """The hub's names, reserved in an answer from the VM (lib/hub_notes.py); returns the bytes that added. None when
+        that couldn't be finished: the rest of the answer could still speak in the hub's name, so none of it goes on."""
+        try:
+            changed, added = hub_notes.reserve(msg)
+        except Exception as e:      # noqa: BLE001
+            self.note(f"the hub's names couldn't be reserved in an answer ({type(e).__name__}): it isn't passed on",
+                      kind="hub's names not reserved")
+            return None
         if changed:
             self.note("an answer used the hub's names (keys or note openings); marked as the VM's",
                       kind="answer used the hub's names")
@@ -2084,8 +2144,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             key = mid if isinstance(mid, str) else json.dumps(mid)
             ok = hubguards.answer_ok(msg)
             if not ok:
-                self.note("the driver's answer to a request was malformed (not one result or one error, as an object): "
-                          "none of it is passed on", kind="driver answer malformed")
+                self.note("the driver's answer to a request was malformed (not one result or one error, as an object, or "
+                          "its structured part isn't one): none of it is passed on", kind="driver answer malformed")
             slot = self.internal.pop(key, None)
             if slot and not ok:
                 msg = hubguards.malformed_error(mid)  # the hub's own request: a failure, none of the driver's words
@@ -2108,10 +2168,13 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     return True
                 self._pend_finished(key, pend)
                 added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name
-                # What goes instead of the driver's answer, in the hub's words only: a malformed one (no RESULT step
-                # runs on it: nothing is learnt from it, no mark is lifted), or one whose result is withheld.
+                # What goes instead of the driver's answer, in the hub's words only: a malformed one, or one the hub's
+                # names couldn't be reserved in (no RESULT step runs on either: nothing is learnt from it, no mark is
+                # lifted), or one whose result is withheld.
                 instead = None if ok else hubguards.MALFORMED
-                if ok:
+                if ok and added is None:
+                    instead = hubguards.WITHHELD
+                if instead is None:
                     try:
                         if self.observe(pend, msg, key):
                             instead = hubguards.WITHHELD
@@ -2163,6 +2226,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             target = self.progress.get(json.dumps(tok))
             if target and not target[0].closed:
                 added = self.reserve_names(msg)
+                if added is None:
+                    return True                      # (dropped)
                 out = hub_notes.fit_notification({**msg, "params": {**msg["params"], "progressToken": target[1]}},
                                                  None if size is None else size + added, MAX_UPSTREAM_MSG,
                                                  wirelimits.MAX_JSON_NODES)
@@ -2770,8 +2835,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         for label in list(self.recordings):
             r = self.ask_up("tools/call", {"name": "get_recording_state",
                                            "arguments": {"session": label} if label else {}}, timeout=10)
-            sc = (((r or {}).get("result") or {}).get("structuredContent") or {})
-            if not sc.get("recording") and not sc.get("video_active"):
+            res = (r or {}).get("result") or {}
+            sc = res.get("structuredContent")
+            # Only an answer that says so ends it: with none in time, an error, or one with no state, it may still run.
+            if isinstance(sc, dict) and not res.get("isError") and not sc.get("recording") and not sc.get("video_active"):
                 self.recordings.pop(label, None)
         return bool(self.recordings)
 
@@ -2962,6 +3029,15 @@ class Server:
             self.why = why
             self.stopping = True
 
+    def _idle_for(self):
+        """The hub's idle time (hub.idle_for); 0.0, so not idle, when it can't be told: a look that fails doesn't end the
+        loop that serves every client."""
+        try:
+            return self.hub.idle_for()
+        except Exception as e:      # noqa: BLE001
+            self.hub.note(f"couldn't tell whether the hub is idle: {type(e).__name__}", kind="idle look failed")
+            return 0.0
+
     def _gated_stop(self, why):
         """True once the stop is made: the dispatch lock held (until close()) and no handoff open."""
         hold = contextlib.ExitStack()
@@ -2976,7 +3052,7 @@ class Server:
         except (OSError, TimeoutError):
             hold.close()
             return False
-        if self.hub.pending or self.hub.recordings or (why.startswith("idle") and self.hub.idle_for() < self.idle_s):
+        if self.hub.pending or self.hub.recordings or (why.startswith("idle") and self._idle_for() < self.idle_s):
             hold.close()                         # it's no longer idle, or a call started meanwhile
             return False
         self.teardown_hold, self.why, self.stopping = hold, why, True
@@ -3036,7 +3112,7 @@ class Server:
                 try:
                     conn, _ = s.accept()
                 except socket.timeout:
-                    if self.hub.idle_for() >= self.idle_s:
+                    if self._idle_for() >= self.idle_s:
                         self._gated_stop(f"idle for {int(self.idle_s)} s")
                     continue
                 except OSError:

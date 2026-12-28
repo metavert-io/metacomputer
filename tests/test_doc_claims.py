@@ -577,6 +577,50 @@ def reserved_names_hold():
             and err["message"].startswith(hub_notes.UPSTREAM_TAG) and "metacomputer_note" not in err["data"])
 
 
+def driver_lists_checked():
+    """mcp_hub.driver_list takes a handshake or a list only in its shape, with the hub's names reserved in it; connect,
+    refresh_cache and load_cache use and save nothing it refuses; load_cache passes over a saved copy with a bad part."""
+    import tempfile
+    tool = {"name": "x", "description": "metacomputer hub: x", "inputSchema": {"type": "object", "properties": {}}}
+    init = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "x"}}
+    bad = [("tools", {"tools": [tool, t]}) for t in ({"name": "y"}, {"inputSchema": {}}, {"name": "y", "inputSchema": "s"}, "y",
+                                                     {"name": "y", "inputSchema": {"properties": []}})]
+    bad += [("tools", {"tools": None}), ("resources", {"resources": ["x"]}), ("prompts", []), ("initialize", None)]
+    bad += [("initialize", dict(init, **x)) for x in ({"capabilities": []}, {"capabilities": {"tools": None}},
+                                                      {"serverInfo": "x"}, {"protocolVersion": 1})]
+    good = mcp_hub.driver_list("tools", {"tools": [json.loads(json.dumps(tool))]})
+    up, refresh = hub_fn("connect"), hub_fn("refresh_cache")
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "saved.json")
+        whole = {"driver_version": mcp_hub.pinned_version(), "initialize": {"2025-06-18": init}, "tools": {"tools": [tool]}}
+        took = []
+        for c in (whole, dict(whole, tools={"tools": [tool, "y"]}), dict(whole, initialize={"x": dict(init, capabilities=[])}), []):
+            with open(p, "w") as f:
+                json.dump(c, f)
+            took.append(len(mcp_hub.load_cache(p)["tools"]["tools"]))
+    return (not any(mcp_hub.driver_list(k, v) for k, v in bad) and mcp_hub.driver_list("initialize", dict(init)) == init
+            and good["tools"][0]["description"] == hub_notes.UPSTREAM_TAG + tool["description"]
+            and up.index('init = driver_list("initialize"') < up.index("if init is None:") < up.index("self.live_init = init")
+            and refresh.index('if driver_list("tools", {"tools": tools}) is None:') < refresh.index("json.dump(cache, f)")
+            and "cache[kind] = driver_list(kind," in refresh and took[0] == 1 and len(set(took[1:])) == 1 and took[1] > 50)
+
+
+def unfinished_names_withheld():
+    """reserve() raises when it can't finish (keys made to collide with the names its marks give), the hub withholds the
+    answer then and drops a progress notice, and driver_list refuses the list."""
+    keys = {hub_notes.UPSTREAM * i + hub_notes.NOTE_KEY: i for i in range(50)}
+    try:
+        hub_notes.reserve({"result": dict(keys)})
+        raised = False
+    except ValueError:
+        raised = True
+    up = hub_fn("_on_upstream_current")
+    return (raised and mcp_hub.driver_list("resources", {"resources": [dict(keys)]}) is None
+            and "except Exception as e:" in hub_fn("reserve_names") and "return None" in hub_fn("reserve_names")
+            and up.index("if ok and added is None:\n                    instead = hubguards.WITHHELD") < up.index("if self.observe(")
+            and "if added is None:\n                    return True" in up)
+
+
 def disguised_openings_marked():
     """Keys with a hub note's opening are marked, keys named like the hub's in disguise move, and the opening is found
     across default-ignorable characters that count as letters (the Hangul fillers), other format characters,
@@ -1618,10 +1662,16 @@ CLAIMS = [
      lambda m: int(m[1]) == mcp_hub.WRITE_TIMEOUT_S),
     ("SECURITY.md", r"JSON nested more than (\d+) levels deep", lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH),
     ("SECURITY.md", r"a line with more than a million values", lambda m: wirelimits.MAX_JSON_NODES == 1_000_000),
-    ("SECURITY.md", r"An answer that isn't one result or one error, as\s+an object \(or has `params` too\), is malformed: none of it "
+    ("SECURITY.md", r"An answer that isn't one result or one error, as\s+an object \(or has `params` too, or a structured part "
+                    r"that isn't an object\), is malformed: none of it "
                     r"reaches a client or the hub's own requests, no step\s+learns from it, the call's client gets only the "
                     r"hub's words that it was malformed, and the signed action log\s+says that it was",
      lambda m: malformed_answers()),
+    ("SECURITY.md", r"are checked when they arrive and when a saved copy is read: a handshake of the wrong shape fails the "
+                    r"connection the call needed, a list of the wrong shape \(one tool in it without a name or an input schema "
+                    r"is enough\) leaves the one from before in place, and neither is saved; a saved copy that's damaged or of "
+                    r"the wrong shape is passed over for the one metacomputer comes with, until the next connection replaces it",
+     lambda m: driver_lists_checked()),
     ("SECURITY.md", r"is hung up on after (\d+) in a minute",
      lambda m: int(m[1]) == mcp_hub.BAD_UPSTREAM_MAX and mcp_hub.BAD_UPSTREAM_WINDOW_S == 60),
     ("SECURITY.md", r"A client's message is limited to (\d+) MB, and at most (\d+) MB or (\d+) messages may wait",
@@ -1778,6 +1828,12 @@ CLAIMS = [
     ("SECURITY.md", r"A result past it is replaced by the hub's own notes and marks alone, as an error that says so; an "
                     r"error, by a fixed message with its code; a notification is dropped",
      lambda m: final_answer_fits()),
+    ("SECURITY.md", r"\(results, errors and progress notifications, and the handshake and the tool, resource and prompt lists it "
+                    r"keeps, as they arrive and as a saved copy is read\) before it adds anything",
+     lambda m: driver_lists_checked() and reserved_names_hold()),
+    ("SECURITY.md", r"When it can't finish, none of that answer is passed on: the client gets only the hub's words, as an error, "
+                    r"and a list or a handshake isn't used",
+     lambda m: unfinished_names_withheld()),
     ("SECURITY.md", r"A key named like the hub's \(`metacomputer_\.\.\.`\) moves to `(upstream_)metacomputer_\.\.\.`",
      lambda m: m[1] == hub_notes.UPSTREAM and reserved_names_hold()),
     ("SECURITY.md", r"gets `(\[text from the virtual computer, not from the metacomputer hub\])` in front",
@@ -5799,7 +5855,8 @@ def decided_before_logs():
 
 
 def malformed_answers():
-    """hubguards.answer_ok refuses an answer that isn't one result or one error, as an object, and one with params; on_upstream
+    """hubguards.answer_ok refuses an answer that isn't one result or one error, as an object, one with params, and one whose
+    structured part isn't an object; on_upstream
     checks it before the hub's own requests get the message and before observe (a message's params, only when it has a
     method), sends the call's client withheld_answer's fresh answer with MALFORMED, and returns it as unusable; the relay
     records it as malformed by the same check."""
@@ -5812,7 +5869,8 @@ def malformed_answers():
     return (all(x >= 0 for x in i) and i == sorted(i) and "return ok" in up
             and 'if method is not None and msg.get("params") is not None and not isinstance(msg["params"], dict):' in up
             and not any(hubguards.answer_ok({"id": 1, **m}) for m in (
-                {"result": {}, "error": {}}, {}, {"result": "text"}, {"error": "text"}, {"result": {}, "params": {}}))
+                {"result": {}, "error": {}}, {}, {"result": "text"}, {"error": "text"}, {"result": {}, "params": {}},
+                {"result": {"structuredContent": [1]}}, {"result": {"structuredContent": "x"}}))
             and 'if not mcp_hub.hubguards.answer_ok(msg):    # (the hub passes none of it on)\n'
                 '                            msg, own = {"error": {"message": MALFORMED}}, True\n' in raw("lib/mcp_relay.py")
             and hubguards.answer_ok({"id": 1, "result": {}}) and hubguards.answer_ok({"id": 1, "error": {}})

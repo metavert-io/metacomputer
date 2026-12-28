@@ -566,9 +566,15 @@ depth check's memory follows the depth, not the width). When such a line's
 top-level `id` is one of the hub's calls, that call gets an error at once
 (`answer_too_complex`); ids anywhere else in it (a page's element ids, say)
 never count, and a line without one completes no call. An answer that isn't one result or one error, as
-an object (or has `params` too), is malformed: none of it reaches a client or the hub's own requests, no step
+an object (or has `params` too, or a structured part that isn't an object), is malformed: none of it reaches a client
+or the hub's own requests, no step
 learns from it, the call's client gets only the hub's words that it was malformed, and the signed action log
-says that it was. A driver that keeps sending
+says that it was. The handshake and the tool, resource and prompt lists, which the hub keeps for its clients and saves
+for the next hub and for the bridge's first answers, are checked when they arrive and when a saved copy is read: a
+handshake of the wrong shape fails the connection the call needed, a list of the wrong shape (one tool in it without a
+name or an input schema is enough) leaves the one from before in place, and neither is saved; a saved copy that's
+damaged or of the wrong shape is passed over for the one metacomputer comes with, until the next connection replaces
+it. A driver that keeps sending
 messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is
@@ -1626,9 +1632,11 @@ patterns have no nested repeats; `tests/test_hidden_text.py` runs them on 2 MB h
 texts, a 100,000-line outline against 5,000 references and a 3-million-line block.
 
 **The hub's names are its own.** The hub reserves them on every answer from the driver
-(results, errors and progress notifications) before it adds anything, by going through
+(results, errors and progress notifications, and the handshake and the tool, resource and
+prompt lists it keeps, as they arrive and as a saved copy is read) before it adds anything, by going through
 all of it: every content block and every string and key at any depth, with no limit on
-how many it looks at. A key named like the hub's (`metacomputer_...`) moves to
+how many it looks at. When it can't finish, none of that answer is passed on: the client gets
+only the hub's words, as an error, and a list or a handshake isn't used. A key named like the hub's (`metacomputer_...`) moves to
 `upstream_metacomputer_...` (kept, under a name that says where it came from), in any
 case and with look-alike or invisible letters too, and a string or a key with a hub
 note's opening anywhere in it ("metacomputer hub", "metacomputer bridge") gets `[text

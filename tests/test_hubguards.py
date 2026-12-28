@@ -1932,6 +1932,13 @@ def answer_shape_checks():
             {}, {"error": INSTRUCTIONS}, {"result": done, "params": 0}, {"result": done, "params": {}}))]
         check("…no result or error, an error that isn't an object, params of any kind beside a result: the same, at once",
               odd == [(hubguards.withheld_answer(f"s-2{i}", hubguards.MALFORMED), False) for i in range(4)], odd)
+        parts = ([1], [], "x", "", 0, 7, True, False, [{"recording": True}])
+        odd = [answer(f"s-p{i}", {"result": dict(done, structuredContent=part)}) for i, part in enumerate(parts)]
+        check("…a structured part that isn't an object (a list, text, a number, true or false): the same",
+              odd == [(hubguards.withheld_answer(f"s-p{i}", hubguards.MALFORMED), False) for i in range(len(parts))], odd)
+        good = [answer(f"s-g{i}", {"result": dict(done, structuredContent=part)}) for i, part in enumerate(({}, None))]
+        check("…while an empty one, or null, goes as before", [(g and (g.get("result") or {}).get("content"), u) for g, u in good]
+              == [(done["content"], True)] * 2, good)
         got, usable = answer("s-3", {"result": done})
         got4, _u = answer("s-4", {"error": {"code": -32000, "message": "no such window"}})
         check("…while an answer with a result only, or an error only, goes as before",
@@ -1963,6 +1970,10 @@ def answer_shape_checks():
                                   "error": vm_error})
         check("the hub's own request answered with both a result and an error: it gets the hub's failure, none of the "
               "driver's words", seen == [hubguards.malformed_error("mcomp-hub-shape")] and usable is False, seen)
+        hub.internal["mcomp-hub-part"] = (None, None, seen.append, hub.up_gen)
+        usable = hub.on_upstream({"jsonrpc": "2.0", "id": "mcomp-hub-part", "result": dict(done, structuredContent=[1])})
+        check("…and one whose structured part isn't an object: the same", seen[1:] == [
+              hubguards.malformed_error("mcomp-hub-part")] and usable is False, seen)
     finally:
         registry.RESULT = saved
         hub.shutdown()
