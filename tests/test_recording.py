@@ -161,7 +161,8 @@ ok() { echo "OK $*"; }
 say() { echo "SAY $*"; }
 die() { echo "DIE $*" >&2; exit 9; }
 need_running() { :; }
-vm_known_or_die() { :; }   # its state is known here (an unknown one refuses: tests/test_vm_runner.py)
+# Its state is known here, and a stop stops it (any other answer refuses: tests/test_vm_runner.py).
+vm_known_or_die() { :; }; vm_stopped_or_die() { :; }; vm_absent() { return 1; }
 handoff_hold_unless_user() { HANDOFF_HELD=1; }   # the handoff hold: tests/test_handoff.py
 ssh_base() { SSH_ARGS=(-F /dev/null); }
 export_options() { :; }
@@ -595,7 +596,8 @@ def sync_guard_checks():
                  f'LUME="{bindir}/lume"\n')
         funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "capture_gate",
                                   "capture_excludes", "capture_sweep", "capture_sweep_flag", "do_recordings", "sync_or_stop",
-                                  "unsynced_note", "parse_flags", "confirm", "restore_from", "do_baseline") if have(f))
+                                  "unsynced_note", "parse_flags", "confirm", "finish_recording", "stopped_or_die",
+                                  "restore_from", "do_baseline") if have(f))
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_HOME": home, "MCOMP_SYNC_IDLE": "1",
                "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 
@@ -889,7 +891,8 @@ def record_cli_checks():
             dead.wait()
             mkv(f"gone-{caller}")
             host_state(f"gone-{caller}", dead.pid)
-            r = run_bash(cli_script(td, funcs + (caller,), stubs + body), dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
+            r = run_bash(cli_script(td, funcs + ("finish_recording", "stopped_or_die", caller), stubs + body),
+                         dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
             check(f"{caller} with the VM already down still saves the recording it was streaming",
                   os.path.isfile(os.path.join(rec, f"gone-{caller}.mp4")) and not os.path.exists(state),
                   (r.returncode, r.stderr[-400:]))

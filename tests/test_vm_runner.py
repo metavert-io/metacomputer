@@ -18,6 +18,7 @@ reset, restore, checkpoint, baseline, stop and start refuse before anything is c
 bin/metacomputer and scripts/lib.sh, under /bin/bash, with a stand-in runner and the VM's run process alive), and every
 delete or copy of the working VM (bin/metacomputer, build-vm.sh --replace, vm delete) is checked to come after that check.
 """
+import glob
 import hashlib
 import os
 import re
@@ -246,14 +247,24 @@ LIFECYCLE_STUBS = r"""
 # first (locks, owners, handoffs, the expected VM) pass.
 note() { echo "$*" >> "$CALLS"; }
 vm_lock_or_die() { :; }; vm_change_lock() { :; }; expect_guard() { :; }; owners_check() { :; }
-handoff_hold_unless_override() { :; }; handoff_hold_unless_user() { :; }; emit_event() { :; }
+handoff_hold_unless_override() { :; }; handoff_hold_unless_user() { :; }; emit_event() { note "EVENT $1 $2"; }
 runner_delete() { note "DELETE $1"; }
 sync_or_stop() { note "SYNC $1"; }
-events_watcher_stop() { note "WATCHER-STOP"; }; hub_stop() { note "HUB-STOP"; }; netgw_stop() { note "GATEWAY-STOP"; }
-netgw_alive() { return 0; }
-vm_stop() { note "VM-STOP $*"; }; vm_start() { note "VM-START $*"; }
+events_watcher_stop() { note "WATCHER-STOP"; }; events_watcher_start() { note "WATCHER-START"; }
+hub_stop() { note "HUB-STOP"; }; netgw_stop() { note "GATEWAY-STOP"; }
+netgw_alive() { [ "${FAKE_GATEWAY:-1}" = 1 ]; }
+# A stop ends the VM's run process and the runner says so; FAKE_STOP=running: it did nothing; =unknown: the runner says
+# stopped while the run process is still there.
+fake_stop() {
+  case "${FAKE_STOP:-stopped}" in
+    stopped) echo stopped > "$STATE"; rm -f "$RUN_DIR/lume.pid" ;;
+    unknown) echo stopped > "$STATE" ;;
+  esac
+}
+vm_stop() { note "VM-STOP $*"; fake_stop; }; vm_kill() { note "VM-KILL $*"; fake_stop; }
+vm_start() { note "VM-START $*"; }
 storage_release() { note "STORAGE-RELEASE"; }; storage_prepare() { note "STORAGE-PREPARE"; }; storage_started() { :; }
-storage_py() { note "STORAGE $*"; }; storage_abort() { :; }
+storage_py() { note "STORAGE $*"; }
 do_record() { note "RECORD $*"; }; vm_answer() { return 1; }; gssh() { note "GSSH $*"; return 0; }
 wait_ssh() { note "WAIT-SSH"; return 1; }
 """
@@ -266,13 +277,15 @@ def lifecycle_cases(td):
     home = os.path.join(td, "life-home")
     os.makedirs(home)
     calls = os.path.join(home, "calls")
-    # A stand-in runner: its VMs (the working one, its baseline and a checkpoint), each status FAKE_STATUS; clone, delete
-    # and stop written down.
+    # A stand-in runner: its VMs (the working one, unless FAKE_GONE, its baseline and a checkpoint); the working one's status is
+    # FAKE_STATUS until a stop changes it ($STATE), its copies' FAKE_SRC_STATUS; clone, delete and stop written down.
     write(os.path.join(home, ".local", "bin", "mcomp-vm"),
           "#!/bin/sh\n"
           "case \"$1\" in\n"
-          "  ls) echo '[{\"name\": \"life-vm\"}, {\"name\": \"life-vm-baseline\"}, {\"name\": \"life-vm-ckpt-c1\"}]' ;;\n"
-          "  get) case \"$2\" in life-vm) st=\"$FAKE_STATUS\" ;; *) st=\"${FAKE_SRC_STATUS-$FAKE_STATUS}\" ;; esac\n"
+          "  ls) [ -n \"${FAKE_GONE:-}\" ] || vm='{\"name\": \"life-vm\"}, '\n"
+          "      echo \"[$vm{\\\"name\\\": \\\"life-vm-baseline\\\"}, {\\\"name\\\": \\\"life-vm-ckpt-c1\\\"}]\" ;;\n"
+          "  get) case \"$2\" in life-vm) st=\"$FAKE_STATUS\"; [ ! -s \"$STATE\" ] || st=$(cat \"$STATE\") ;;\n"
+          "       *) st=\"${FAKE_SRC_STATUS-stopped}\" ;; esac\n"
           "       printf '[{\"name\": \"%s\", \"status\": \"%s\"}]\\n' \"$2\" \"$st\" ;;\n"
           "  run) echo '  --no-share-clipboard --no-share-audio --no-share-rosetta --no-host-sharing' ;;\n"
           f"  clone|delete|stop) echo \"LUME $*\" >> '{calls}' ;;\n"
@@ -283,12 +296,13 @@ def lifecycle_cases(td):
     cfg = os.path.join(home, "test.env")
     write(cfg, f'VM_NAME=life-vm\nBASELINE_NAME=life-vm-baseline\nRUN_DIR="{run_dir}"\nLOG_DIR="{home}/logs"\n')
     env = {k: v for k, v in os.environ.items() if k not in ("MCOMP_LUME_NOTICE", "LUME")}
+    state_file = os.path.join(home, "state")
     env.update(HOME=home, MCOMP_CONFIG=cfg, MCOMP_EVENTS_DIR=os.path.join(home, "events"), CALLS=calls,
-               MCOMP_VM_SETTLE_S="1")
+               STATE=state_file, MCOMP_VM_SETTLE_S="1")
     cli = open(os.path.join(LAB, "bin", "metacomputer")).read()
     funcs = "".join(bash_function(cli, f) for f in (
-        "parse_flags", "confirm", "ckpt_name", "unsynced_note", "restore_from", "do_reset", "do_restore",
-        "do_checkpoint", "do_baseline", "do_stop", "do_start"))
+        "parse_flags", "confirm", "ckpt_name", "unsynced_note", "stopped_or_die", "finish_recording", "restore_from",
+        "do_reset", "do_restore", "do_checkpoint", "do_baseline", "do_stop", "do_start", "storage_abort"))
     vm = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "run", "life-vm", "--display", "none"])
 
     def run(body, status, pid, **extra):
@@ -298,8 +312,9 @@ def lifecycle_cases(td):
                 os.remove(pidf)
         else:
             write(pidf, f"{pid}\n")
-        if os.path.exists(calls):
-            os.remove(calls)
+        for f in (calls, state_file):
+            if os.path.exists(f):
+                os.remove(f)
         script = "\n".join(["set -Eeuo pipefail", f'. "{LIB}"', LIFECYCLE_STUBS, 'CKPT_PREFIX="$VM_NAME-ckpt-"',
                             "OVERRIDE=0; ASSUME_YES=0; DISCARD_UNSYNCED=0", funcs, body])
         r = subprocess.run(["/bin/bash", "-c", script], env=dict(env, FAKE_STATUS=status, **extra), capture_output=True,
@@ -351,30 +366,90 @@ def lifecycle_cases(td):
             check(f"restore_from with the VM runner's answer {status!r} (a failed query): refused before anything is "
                   "changed", r.returncode != 0 and "can't tell whether the virtual computer life-vm is running" in r.stderr
                   and not changed, (r.returncode, changed, r.stderr[-300:]))
-        r, done = run("restore_from life-vm-baseline baseline reset", "stopped", None, FAKE_SRC_STATUS="")
-        changed = [d for d in done if d.startswith(changes)]
-        check("restore_from a source whose state the runner doesn't give: refused before the VM is deleted or rolled back",
-              r.returncode != 0 and "life-vm-baseline" in r.stderr and not changed, (r.returncode, changed, r.stderr[-300:]))
+        for status, why in (("", "whose state the runner doesn't give"), ("running", "that runs (its disk is changing)")):
+            r, done = run("restore_from life-vm-baseline baseline reset", "stopped", None, FAKE_SRC_STATUS=status)
+            changed = [d for d in done if d.startswith(changes)]
+            check(f"restore_from a source {why}: refused before the VM is deleted or rolled back",
+                  r.returncode != 0 and "life-vm-baseline" in r.stderr and not changed,
+                  (r.returncode, changed, r.stderr[-300:]))
+        # A stop that didn't work, or that can't be told to have: the command ends there. Its storage and gateway stay, the
+        # event watcher it had ended comes back, and nothing is deleted, copied, rolled back, started or called stopped.
+        touches = ("DELETE", "LUME clone", "LUME delete", "STORAGE", "GATEWAY-STOP", "VM-START", "EVENT")
+        write(os.path.join(run_dir, "storage-state.json"), "{}")
+        for what, body, extra in (
+                ("stop", "do_stop", {}), ("stop --force", "do_stop --force", {}), ("reset", "do_reset --yes", {}),
+                ("restore", "do_restore c1 --yes", {}),
+                ("restore, with the checkpoint's volumes", "RESTORE_VOLUMES=c1 restore_from life-vm-ckpt-c1 c1 restored", {}),
+                ("baseline", "do_baseline --yes", {}), ("a restart without its gateway", "do_start", {"FAKE_GATEWAY": "0"}),
+                ("a start whose storage couldn't be attached", "storage_abort", {})):
+            for how, says in (("running", "is still running"), ("unknown", "can't tell whether the virtual computer is running")):
+                r, done = run(body, "running", vm.pid, FAKE_STOP=how, **extra)
+                stops = [i for i, d in enumerate(done) if d.startswith(("VM-STOP", "VM-KILL"))]
+                after = done[stops[0] + 1:] if stops else None
+                check(f"{what}: the VM is {how} after its stop: nothing of its is let go, deleted, copied or started, and it "
+                      "says so", stops and not [d for d in after if d.startswith(touches)] and says in r.stderr
+                      and (r.returncode != 0 or body == "storage_abort") and "✓ stopped" not in r.stdout,
+                      (r.returncode, done, r.stdout[-200:], r.stderr[-300:]))
+                check(f"{what}, {how}: ...and the event watcher ended for the stop comes back",
+                      ("WATCHER-STOP" in done) == ("WATCHER-START" in done), done)
+        os.remove(os.path.join(run_dir, "storage-state.json"))
+        r, done = run("do_stop", "running", vm.pid)
+        check("...while a stop that worked lets its storage go and says so", "STORAGE-RELEASE" in done
+              and "EVENT lifecycle stopped" in done and "stopped" in r.stdout and r.returncode == 0,
+              (r.returncode, done, r.stdout, r.stderr[-300:]))
+        r, done = run("do_baseline --yes", "running", vm.pid)
+        check("...and a running VM's baseline is taken once it's stopped", "LUME clone life-vm life-vm-baseline" in done
+              and done.index("VM-STOP life-vm") < done.index("STORAGE-RELEASE") < done.index("DELETE life-vm-baseline"),
+              (r.returncode, done, r.stderr[-300:]))
+        # A baseline is what a reset goes back to: with no VM to copy, the one there is stays; and a desktop recording that
+        # runs is saved first, as reset and restore save it (the copy would hold half of it, then lose it).
+        r, done = run("do_baseline --yes", "stopped", None, FAKE_GONE="1")
+        check("baseline with no working VM: refused, saying so, and the baseline there is stays",
+              r.returncode != 0 and "no VM 'life-vm'" in r.stderr and not [d for d in done if d.startswith(changes)],
+              (r.returncode, done, r.stderr[-300:]))
+        recording = os.path.join(run_dir, "manual-recording")
+        for status, pid, first in (("running", vm.pid, "SYNC baseline"), ("stopped", None, "DELETE life-vm-baseline")):
+            write(recording, "name=r1\nmode=host\n")
+            r, done = run("do_baseline --yes", status, pid)
+            check(f"baseline of a {status} VM whose desktop is being recorded: the recording is saved before anything else",
+                  "RECORD stop" in done and first in done and done.index("RECORD stop") < done.index(first),
+                  (r.returncode, done, r.stderr[-300:]))
+        os.remove(recording)
+        r, done = run("do_start", "running", vm.pid, FAKE_GATEWAY="0")
+        check("...and one that ran without its gateway is started again", done[:3] == ["VM-STOP life-vm --force",
+              "STORAGE-RELEASE", "STORAGE-PREPARE"] and "VM-START life-vm" in done, (r.returncode, done, r.stderr[-300:]))
     finally:
         vm.kill()
         vm.wait()
 
-    # Every delete or copy of the working VM comes after the check, in the same function (or build-vm.sh's loop).
-    sites = []
-    for rel in ("bin/metacomputer", "scripts/build-vm.sh", "scripts/vm-commands.sh"):
-        lines = open(os.path.join(LAB, rel)).read().split("\n")
-        for i, ln in enumerate(lines):
-            code = ln.split("#", 1)[0]
-            if not re.search(r'runner_delete "\$(VM_NAME|vm)"|"\$LUME" clone "\$(VM_NAME|src)"', code):
+    # Every delete or copy of the working VM comes after the check that it's stopped, in the same function (or build-vm.sh's
+    # loop); and after every stop of a VM, that check is what comes next: before its gateway or storage is let go, and
+    # before anything of its is deleted, copied or started.
+    sites, stops = [], []
+    checked = r"\b(?:vm_)?stopped_or_die\b"
+    goes_on = (r'\bnetgw_stop\b|\bstorage_release\b|storage\.py" release|\brunner_delete\b|"\$LUME" (?:clone|delete)'
+               r'|\bvm_start\b|\bdo_start\b|\bdo_baseline\b')
+    guests = sorted(os.path.relpath(f, LAB) for f in glob.glob(os.path.join(LAB, "guests", "*", "*.sh")))
+    for rel in ("bin/metacomputer", "scripts/build-vm.sh", "scripts/vm-commands.sh", "scripts/remote-build.sh", *guests):
+        lines = [ln.split(" #", 1)[0] for ln in open(os.path.join(LAB, rel)).read().split("\n")]
+        for i, code in enumerate(lines):
+            if code.lstrip().startswith("#"):
                 continue
-            j = i
-            while j > 0 and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\(\) \{", lines[j]) \
-                    and not lines[j].startswith(("for vm in", "# ---")):
-                j -= 1
-            sites.append((rel, i + 1, "vm_known_or_die" in "\n".join(lines[j:i])))
+            if re.search(r'runner_delete "\$(VM_NAME|vm)"|"\$LUME" clone "\$(VM_NAME|src)"', code):
+                j = i
+                while j > 0 and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\(\) \{", lines[j]) \
+                        and not lines[j].startswith(("for vm in", "# ---")):
+                    j -= 1
+                sites.append((rel, i + 1, re.search(checked, "\n".join(lines[j:i])) is not None))
+            for m in re.finditer(r"\bvm_(?:stop|kill|force_stop)\b(?!\(\))", code):
+                rest = re.split(r"\n\}\n", code[m.end():] + "\n" + "\n".join(lines[i + 1:]))[0]
+                ok, on = re.search(checked, rest), re.search(goes_on, rest)
+                stops.append((rel, i + 1, bool(ok) and (not on or ok.start() < on.start())))
     check(f"every delete or copy of the working VM ({len(sites)}: reset/restore, checkpoint, baseline, build --replace and "
-          "its baseline, vm delete) comes after the unknown-state check", len(sites) >= 6 and all(ok for _, _, ok in sites),
-          [s for s in sites if not s[2]])
+          "its baseline, vm delete) comes after the check that it's stopped", len(sites) >= 6
+          and all(ok for _, _, ok in sites), [s for s in sites if not s[2]])
+    check(f"after every stop of a VM ({len(stops)}), the check that it stopped comes before anything else is done with it",
+          len(stops) >= 10 and all(ok for _, _, ok in stops), [s for s in stops if not s[2]])
 
 
 def install_cases(td):

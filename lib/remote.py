@@ -827,6 +827,19 @@ def cmd_wake(s, args):
     return 0
 
 
+def say_stopped(name, state, where):
+    """What a stop leaves, printed: the state the computer has now, as its provider (or its host) says it after the stop.
+    Refused unless that's stopped (or gone, or asleep, for one that sleeps by itself): a stop that was taken isn't a
+    computer that stopped."""
+    if state in ("stopped", "asleep", "absent"):
+        print(state)
+        return
+    at = {"awake": "still running", "starting": "still starting", "stopping": "still stopping"}.get(state)
+    raise Refused((f"{name} hasn't stopped: {where} says it's {at}" if at else
+                   f"whether {name} stopped can't be told: {where} didn't say what state it's in")
+                  + f". See metacomputer --vm {name} status; metacomputer --vm {name} stop --force powers it off at once")
+
+
 def cmd_sleep(s, args):
     st = read_state(run_dir(s))
     a = adapter_for(s, st)
@@ -842,7 +855,7 @@ def cmd_sleep(s, args):
         out = a.sleep(s["VM_NAME"], guest_up=guest_up(s, st, tries=2), force=args.force)
     else:
         out = a.sleep(s["VM_NAME"])
-    print(out.get("state", "?"))
+    say_stopped(s["VM_NAME"], out.get("state"), a.manifest["label"])
     return 0
 
 

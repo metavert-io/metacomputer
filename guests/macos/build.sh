@@ -135,10 +135,8 @@ done
 case "$lease" in *"$NET_GUEST_IP"*) ok "the installer's first boot has its address ($NET_GUEST_IP)" ;;
   *) warn "no DHCP lease seen yet ($lease); waiting a little longer" ;; esac
 sleep 45
-vm_force_stop "$VM_NAME"
-i=0; while vm_running "$VM_NAME" && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
-netgw_stop
-vm_running "$VM_NAME" && die "$VM_NAME didn't stop after its first boot"
+vm_stop "$VM_NAME" --force
+vm_stopped_or_die "$VM_NAME" "setting it up after its first boot" "The build stops here"
 ok "first boot done"
 }
 # mcomp-vm's offline setup: the admin's typeable password (letters, digits and hyphens: four short words and two

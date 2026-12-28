@@ -2424,6 +2424,22 @@ def vps_journal():
             remote_mod.cmd_sleep(settings, type("A", (), {"force": True, "asked": False})())
             check("Vultr: stop --force halts it (the user's call)", [c[1] for c in h.calls if c[0] == "POST"][-1:]
                   == [f"instances/{srv['id']}/halt"] and srv["power_status"] == "stopped", h.calls[-3:])
+            # What the provider says of it after the stop is what stop says: any provider, any word.
+            vultr = cloud.ADAPTERS["vultr"]
+            real_sleep, said = vultr.sleep, {}
+            for word in ("awake", "stopping", "starting", "suspended?", None, "stopped", "absent"):
+                vultr.sleep = lambda self, name, word=word, **kw: {"name": name, "state": word}
+                try:
+                    said[word] = raises(remote_mod.cmd_sleep, settings, type("A", (), {"force": True, "asked": False})(),
+                                        kind=remote_mod.Refused)
+                finally:
+                    vultr.sleep = real_sleep
+            check("stop: a computer its provider still calls running, starting or stopping afterwards hasn't stopped, and says "
+                  "which; one whose state it doesn't say can't be told; stopped, or gone, is a stop done",
+                  "still running" in (said["awake"] or "") and "still stopping" in (said["stopping"] or "")
+                  and "still starting" in (said["starting"] or "")
+                  and all("can't be told" in (said[w] or "") for w in ("suspended?", None))
+                  and "suspended" not in (said["suspended?"] or "") and not said["stopped"] and not said["absent"], said)
         finally:
             remote_mod.time, remote_mod.guest_up = real_time, real_up
         cli = open(os.path.join(LAB, "bin", "metacomputer")).read()

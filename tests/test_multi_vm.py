@@ -12,6 +12,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,6 +58,8 @@ elif a[:1] == ["create"]:
     open(os.path.join(d, "disk.img"), "w").write("x" * 4096)
     json.dump({"macAddress": mac}, open(os.path.join(d, "config.json"), "w"))
     save(load() + [{"name": a[1], "status": "stopped", "locationName": "home", "macAddress": mac}])
+elif a[:1] == ["stop"] and os.environ.get("FAKE_STAYS"):
+    pass                                                 # a stop that does nothing: the VM runs on
 elif a[:1] == ["stop"]:
     d = load()
     for v in d:
@@ -381,6 +384,36 @@ def ambiguity(td):
         check("scripts/build-vm.sh run directly refuses the unclear case too", r.returncode != 0 and "doesn't exist" in r.stdout + r.stderr,
               (r.stdout + r.stderr)[-300:])
         check("...and nothing was deleted anywhere", b.deletes() == [], b.deletes())
+    finally:
+        b.close()
+
+
+def hint_words(td):
+    """The command a hint names this VM with (scripts/lib.sh mc_cmd, and lib/handoff.py cli_words in Python) reaches this
+    VM, whatever computer a command that names none would reach."""
+    b = Box(td, "hints")
+    try:
+        b.settings("config/local.env", "VM_NAME=metacomputer\n")
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
+        away = os.path.join(os.path.realpath(b.root), "a way", "x.env")
+        write(away, f'VM_NAME=away\nBASELINE_NAME=away-baseline\nSSH_PORT=2391\nVNC_PORT=6091\nSSH_DIR="{b.root}/aw-ssh"\n'
+                    f'RUN_DIR="{b.root}/aw-run"\nLOG_DIR="{b.root}/aw-logs"\n')
+        script = ('MCOMP_VM_ARG="$1"; . "$2/scripts/lib.sh"; export_options; echo "SH $(mc_cmd)"; cd "$2/lib"; '
+                  '"$PY" -B -c "import handoff; print(\'PY \' + handoff.cli_words())"')
+        pointer = os.path.join(b.co, "config", "default-vm")
+        for what, arg, config, default, want in (
+                ("the main VM, no default computer chosen", "", None, None, "metacomputer"),
+                ("the main VM, itself the default", "", None, "metacomputer\n", "metacomputer"),
+                ("the main VM, another the default", "metacomputer", None, "demo\n", "metacomputer --vm metacomputer"),
+                ("the main VM, the default unreadable", "metacomputer", None, "two words\n", "metacomputer --vm metacomputer"),
+                ("a VM with a settings file here", "demo", None, None, "metacomputer --vm demo"),
+                ("a VM with a settings file elsewhere", "", away, None, f"MCOMP_CONFIG={shlex.quote(away)} metacomputer")):
+            put_pointer(pointer, default and default.encode())
+            r = subprocess.run(["/bin/bash", "-c", script, "_", arg, b.co], env=b.env(MCOMP_CONFIG=config),
+                               capture_output=True, text=True, timeout=60)
+            said = [shlex.split(ln)[1:] for ln in r.stdout.splitlines() if ln[:3] in ("SH ", "PY ")]
+            check(f"a hint for {what}: `{want.replace(b.root, 'DIR')}`, in bash and in Python",
+                  said == [shlex.split(want)] * 2, (r.stdout[-300:], r.stderr[-300:]))
     finally:
         b.close()
 
@@ -2032,6 +2065,22 @@ def deleting(td):
         check("settings only (never built) with --delete-vault: the file and the VM's own vault folder go",
               r.returncode == 0 and not os.path.exists(vault) and os.path.isdir(b.app)
               and not os.path.exists(os.path.join(b.co, "config/vms/demo.env")) and gone() == [], r.stderr)
+        # A stop that doesn't work, and a baseline someone runs: nothing of the VM's is deleted, and its files stay.
+        write(os.path.join(b.root, "fast", "sleep"), "#!/bin/sh\nexec /bin/sleep 0.02\n", 0o755)   # (the waits, kept short)
+        slow = b.env(FAKE_STAYS="1")
+        slow["PATH"] = os.path.join(b.root, "fast") + os.pathsep + slow["PATH"]
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force", env=slow)
+        check("--force on a VM that still runs after its stop: refused, saying so, and nothing of its is deleted",
+              r.returncode == 1 and "the virtual computer runs is still running" in r.stderr
+              and "Nothing was deleted" in r.stderr and gone() == []
+              and os.path.exists(os.path.join(b.co, "config/vms/runs.env")), (r.stderr[-400:], gone()))
+        before = json.load(open(b.state))
+        b.set_vms([dict(v, status="running") if v["name"] == "runs-baseline" else v for v in before])
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force")
+        check("--force on a VM whose baseline runs: refused before the VM is stopped", r.returncode == 1
+              and "the virtual computer runs-baseline is still running" in r.stderr and gone() == []
+              and not any(ln.startswith("stop") for ln in open(b.log).read().splitlines()), (r.stderr[-400:], gone()))
+        b.set_vms(before)
         r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force")
         log = open(b.log).read()
         check("--force on a running VM: stopped, then deleted with its baseline", r.returncode == 0
@@ -3855,6 +3904,7 @@ def main():
         resolution(td)
         ambiguity(td)
         listing(td)
+        hint_words(td)
         default_computer(td)
         default_computer_audit(td)
         os_aware(td)

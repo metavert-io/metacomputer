@@ -108,7 +108,7 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
     [ $REPLACE -eq 1 ] || die "$vm appeared while this build was getting ready (made by something else); nothing was deleted"
     say "--replace: deleting $vm"
     vm_stop "$vm" --force
-    vm_known_or_die "$vm" "deleting it (--replace)" "Nothing was deleted"   # stopped, and known to be
+    vm_stopped_or_die "$vm" "deleting it (--replace)" "Nothing was deleted"
     runner_delete "$vm" || die "$vm wasn't deleted (above); nothing was replaced"
   fi
 done
@@ -212,8 +212,8 @@ ok "finalized"
 say "stopping and cloning the clean baseline"
 gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'
 vm_stop "$VM_NAME"
-# A copy of a VM that may still run (its run process there 10 s after its stop: vm_status "unknown") is no baseline.
-vm_known_or_die "$VM_NAME" "copying it to the baseline" "The VM is built, but its baseline wasn't made: once it has stopped, run $(mc_cmd) baseline"
+# A copy of a VM that still runs, or may (vm_stopped_or_die), is no baseline.
+vm_stopped_or_die "$VM_NAME" "copying it to the baseline" "The VM is built, but its baseline wasn't made: once it has stopped, run $(mc_cmd) baseline"
 mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now
 "$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"}
 rm -f "$RUN_DIR/seed.iso"

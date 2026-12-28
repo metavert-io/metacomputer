@@ -294,6 +294,15 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A computer is called stopped only once it has stopped** (`scripts/lib.sh` vm_stopped_or_die, `lib/remote.py`;
+  SECURITY.md "More than one VM"). `stop` could say `stopped`, and let the VM's storage go, while the VM ran on or its
+  state couldn't be read; `reset`, `restore`, `baseline`, `vm delete` and `build --replace` could then go on with it
+  running. Now each reads the state again after a stop. When the VM still runs, or that can't be told, the command ends
+  there and says what to do: nothing is deleted, copied or replaced, and the VM keeps its storage, folder watcher and
+  network gateway. A computer elsewhere has stopped only when its provider, or its Mac host, says so.
+- **`baseline` needs a VM to copy, and saves a running desktop recording first** (`bin/metacomputer`). With no working VM
+  it moved the baseline aside and then failed; now it refuses and changes nothing. A desktop recording that's running is
+  finished and saved before the VM is copied, as `reset` and `restore` already did.
 
 ## [0.10.0] - 2026-12-23
 

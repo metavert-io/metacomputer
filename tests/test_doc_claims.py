@@ -431,6 +431,17 @@ def sync_before_delete():
             and "tar -cf - -T /dev/null" in function_text("do_recordings"))
 
 
+def stops_checked():
+    """Stopped is read after every stop (scripts/lib.sh vm_stopped_or_die: the runner's word, with the VM's run process
+    gone) before anything of the VM's is let go, deleted, copied or replaced (tests/test_vm_runner.py runs the commands
+    with a stop that doesn't work, and looks for every stop in the scripts)."""
+    ask, delete = fn_src("scripts/lib.sh", "vm_stopped_or_die"), fn_src("scripts/lib.sh", "runner_delete")
+    return ('st="$(vm_settled_status "$1")"' in ask and '[ "$st" = stopped ] || vm_state_die' in ask
+            and 0 < delete.find("vm_stopped_or_die") < delete.find('"$LUME" delete')
+            and all("stopped_or_die" in function_text(f) for f in ("do_stop", "restore_from", "do_checkpoint", "do_baseline"))
+            and "after every stop of a VM" in raw("tests/test_vm_runner.py"))
+
+
 def recording_deadlines():
     """The deadlines SECURITY.md lists for what a recording asks of the VM, and the stream without one."""
     rec, sync = function_text("do_record"), function_text("do_task_sync")
@@ -1558,8 +1569,11 @@ CLAIMS = [
     ("SECURITY.md", r"are read with a byte limit and a deadline",
      lambda m: 'recording.py" capture --max-bytes "$max" --timeout "$t"' in function_text("vm_answer")
      and "vm_answer 4194304 60" in function_text("do_task_sync")),
-    ("SECURITY.md", r"`metacomputer stop`, `reset` and `restore` save what was streamed whether or not the VM is still running",
-     lambda m: function_text("restore_from").index("( do_record stop )") < function_text("restore_from").index("vm_running")
+    ("SECURITY.md", r"`metacomputer stop`, `reset`, `restore` and `baseline` save what was streamed whether or not the VM is still "
+                    r"running",
+     lambda m: "( do_record stop )" in function_text("finish_recording")
+     and function_text("restore_from").index("\n  finish_recording\n") < function_text("restore_from").index("vm_running")
+     and function_text("do_baseline").index("\n  finish_recording\n") < function_text("do_baseline").index("sync_or_stop")
      and function_text("do_stop").count("( do_record stop )") == 2),
     ("SECURITY.md", r"the Mac copies each finished one every `TASK_SYNC_INTERVAL` seconds \((\d+)\), once, and `task finish` "
                     r"never replaces it",
@@ -2440,6 +2454,13 @@ CLAIMS = [
      and "remove_records(admin_dir(), broken, ADMIN_NAME)" in raw("lib/events.py") and "QUARANTINED)" in raw("lib/events.py")
      and "safedelete.remove_records(owners.OWNERS_DIR, marks, VAULT_MARK_NAME)" in raw("lib/handoff.py")
      and 'safedelete.remove_records(locks_dir(), [rec["_file"] for rec in mine], LOCK_NAME)' in raw("lib/storage.py")),
+    ("SECURITY.md", r"After every stop, and before a VM, its baseline or a checkpoint is deleted, copied or replaced, its state is "
+                    r"read again, and the command goes on only when the runner says it's stopped and the VM's own run process is gone",
+     lambda m: stops_checked()),
+    ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
+     lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")
+     and 'say_stopped(s["VM_NAME"], out.get("state")' in py_top_fn("lib/remote.py", "cmd_sleep")
+     and 'R.say_stopped(vm, STATE.get(ans.get("state")), where(s))' in raw("lib/hostkit/computer.py")),
     ("SECURITY.md", r"The runner's own delete of a VM, baseline or checkpoint \(`vm delete`, `build --replace`, `reset`, `restore`, `checkpoint`, `baseline`\) is made in one place, after the rule above, and the helper checks that VM's folder first \(from Lume's own settings\), the same way and against the same list: it may not be a link, nor be, hold or reach a protected folder, or the runner isn't asked",
      lambda m: 'safedelete.py" check-runner -- "$d" || return 1' in fn_src("scripts/lib.sh", "runner_delete")
      and 'd="$(vm_dir "$1")" ||' in fn_src("scripts/lib.sh", "runner_delete")

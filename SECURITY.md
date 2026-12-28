@@ -2022,8 +2022,8 @@ say which mode is.
   warning. With an event sink, the health watcher also reports a recording that
   stopped on its own (`recording_failed`) within 5 minutes. A VM that's gone (it
   crashed, or was stopped without `record stop`) doesn't strand a recording:
-  `metacomputer stop`, `reset` and `restore` save what was streamed whether or not
-  the VM is still running, and the next `record start` does it too.
+  `metacomputer stop`, `reset`, `restore` and `baseline` save what was streamed whether
+  or not the VM is still running, and the next `record start` does it too.
 - **It still reaches a VM whose home folder was wiped.** The VM reads its SSH
   keys from root-owned files, not `~/.ssh` ([keys outside the home](#ssh-keys-outside-the-home)),
   so a wipe doesn't cut the Mac off: `record stop` ends the recording the usual
@@ -2337,6 +2337,13 @@ another VM:
   (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
   refused while any copy of the VM runs, wherever the runner has it, or its state can't be
   told, and for a VM this Mac keeps for a controlling Mac.
+- **A stop is checked, not assumed.** After every stop, and before a VM, its baseline or a
+  checkpoint is deleted, copied or replaced, its state is read again, and the command goes on
+  only when the runner says it's stopped and the VM's own run process is gone. When it still
+  runs, or that can't be told, the command ends there and says so: nothing of it is deleted,
+  copied or replaced, and its storage locks, folder watcher and network gateway stay with it.
+  For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host,
+  says it did.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders
   you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by
   `start`, `stop`, `status` and the other commands that delete nothing, as before there was

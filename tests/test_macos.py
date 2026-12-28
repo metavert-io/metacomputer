@@ -571,7 +571,7 @@ def from_checks():
 
 # guests/macos/cli.sh gs_macos_clone_from under /bin/bash with stand-ins for the runner, the start, SSH and Cua Driver's
 # check: each step is logged. LIMIT=refused: two macOS VMs run; YES_AT=N: the driver's check can tell (all three on)
-# from its Nth answer (before that, its daemon isn't up: "? ? no").
+# from its Nth answer (before that, its daemon isn't up: "? ? no"). STAYS=1: the copy still runs after its stop.
 CLONE_HARNESS = r"""
 set -u
 LOG="$1"; TD="$2"
@@ -589,6 +589,7 @@ vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC
 lume_field() { echo none; }
 mc_sa() { MC_SA=(); }; mc_clone_args() { MC_CA=(); }; mc_create_args() { MC_CR=(); }   # no VM_STORAGE: as before
 vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
+vm_stopped_or_die() { [ -z "${STAYS:-}" ] || die "the virtual computer $1 is still running. Not $2. $3"; step "stopped $1"; }
 wait_ssh() { return 0; }; wait_session() { return 0; }
 sleep() { step "sleep $1"; SECONDS=$(( SECONDS + ${1%.*} )); }      # the harness's clock moves with its sleeps
 gs_macos_admin_password() { echo ADMIN-PW; }
@@ -616,7 +617,7 @@ def clone_run(**env):
         write(os.path.join(td, "src-ssh", "known_hosts"), "[127.0.0.1]:2999 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIx\n")
         write(os.path.join(td, "lume"), f'#!/bin/sh\necho "lume $*" >> "{log}"\n', 0o755)
         write(os.path.join(td, "fakebin", "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
-        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO")}
+        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO", "STAYS")}
         e.update(PATH=os.path.join(td, "fakebin") + ":" + e.get("PATH", "/usr/bin:/bin"),
                  FAKE_SSH_LOG=os.path.join(td, "ssh.log"), **{k: str(v) for k, v in env.items()})
         r = subprocess.run(["/bin/bash", "-c", CLONE_HARNESS, "harness", log, td], cwd=LAB, env=e, capture_output=True,
@@ -645,12 +646,16 @@ def clone_flow_checks():
     check("the copy's consents asked again while Cua Driver can't tell yet (its daemon not up): the third answer has all "
           "three, and only then its baseline and its mark", r.returncode == 0 and cons == ["consents 1", "consents 2",
                                                                                          "consents 3"]
-          and in_order(steps, "consents 3", "stop copy", "lume clone copy copy-baseline") and marked,
+          and in_order(steps, "consents 3", "stop copy", "stopped copy", "lume clone copy copy-baseline") and marked,
           (r.returncode, steps, r.stderr[-300:]))
     check("...the limit checked before the clone, and the clone made from the source's baseline, then started",
           in_order(steps, "limit copy", "lume clone src-baseline copy", "start copy"), steps)
     check("...each ask bounded (at most 15 s, SSH included)", set(x for x in steps if x.startswith("asked for"))
           == {"asked for at most 15 s"}, steps)
+    r, steps, marked, keys = clone_run(STAYS=1)
+    check("a copy that still runs after its stop: no baseline of it (its disk is changing) and no mark, saying so",
+          r.returncode == 3 and "stop copy" in steps and "lume clone copy copy-baseline" not in steps and not marked
+          and "still running" in r.stderr and "No baseline was taken" in r.stderr, (r.returncode, steps, r.stderr[-300:]))
     r, steps, marked, keys = clone_run(YES_AT=999)
     cons = [x for x in steps if x.startswith("consents")]
     waited = 3 * sum(1 for x in steps[steps.index("consents 1"):] if x == "sleep 3") if "consents 1" in steps else 0

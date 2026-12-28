@@ -998,20 +998,20 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    `stream`, `stop` and `status` keep their state in `/run/user/UID/metacomputer`,
    not the home folder.
 
-`metacomputer reset` (and `restore`) finishes a desktop recording, whether or not the
-VM is still running, then syncs `~/metacomputer-runs` from the guest, before replacing
-the VM; `stop` does the same with a VM that's already off, and `record start` saves a
-streamed recording whose stream had ended before it starts a new one.
+`metacomputer reset` (and `restore` and `baseline`) finishes a desktop recording, whether
+or not the VM is still running, then syncs `~/metacomputer-runs` from the guest, before
+replacing the VM (or its baseline); `stop` does the same with a VM that's already off, and
+`record start` saves a streamed recording whose stream had ended before it starts a new one.
 
 ## Lifecycle
 
 | Command | Implementation |
 | --- | --- |
 | `start` | check and lock the storage (`VOLUMES`, `REFDISKS`; none with `--no-volumes`), start mcomp-netgw (fresh per run: a gateway serves one VM process), `lume run --display none --vnc disabled --network gateway:…` plus `--no-share-*` for each `SHARE_*` that isn't `on` (when the Lume has the flags) and the storage's `--disk`/`--mount`/`--usb-storage`, wait for SSH, mount the storage, wait for the XFCE session and an MCP handshake |
-| `stop` | stop the hub, `lume stop` (ACPI power button → systemd poweroff; forced after 90 s), stop the gateway, release the storage locks |
+| `stop` | stop the hub, `lume stop` (ACPI power button → systemd poweroff; forced after 90 s), read the VM's state again (`vm_stopped_or_die`: every command does, after every stop), and only once it's stopped stop the gateway and release the storage locks |
 | `status` | Lume state, gateway + forwards, DHCP lease, SSH, `guest-status` (Xorg, XFCE, AT-SPI, resolution, active window, driver doctor), MCP probe (through the hub, as a status client), the hub (pid, clients, idle time) |
 | `reset` | finish a desktop recording → sync guest recordings (`sync_or_stop`: stop here, deleting nothing, unless the copy is whole or `--discard-unsynced`) → stop → `lume delete` working VM → `lume clone` baseline → start |
-| `baseline` | sync guest recordings (`sync_or_stop`, as for `reset`) and remove them from the VM, then re-snapshot the working VM (previous baseline kept as `-prev`) |
+| `baseline` | finish a desktop recording, sync guest recordings (`sync_or_stop`, as for `reset`) and remove them from the VM, stop it, then re-snapshot the working VM (previous baseline kept as `-prev`) |
 
 The VMs are not started at login and no LaunchAgent or daemon was added.
 With an event sink configured (or a sink-change announcement still waiting),

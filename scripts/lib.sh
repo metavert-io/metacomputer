@@ -715,8 +715,17 @@ vm_target_check() {
   fi
   export MCOMP_VM="$VM_NAME"; MC_IMPLICIT=0
 }
-# The command to type for this VM, in hints: `metacomputer --vm NAME` for a VM in config/vms/.
-mc_cmd() { if [ "${MC_SETTINGS_KIND:-}" = vm ]; then printf 'metacomputer --vm %s' "$VM_NAME"; else printf 'metacomputer'; fi; }
+# The command to type for this VM, in hints, so that what they say never lands on another: `metacomputer --vm NAME` for a VM
+# in config/vms/, and for the main VM while a command that names none would reach another (config/default-vm names one, or
+# can't be read); `MCOMP_CONFIG=FILE metacomputer` for a settings file elsewhere (in Python: lib/handoff.py cli_words).
+mc_cmd() {
+  case "${MC_SETTINGS_KIND:-}" in
+    vm) printf 'metacomputer --vm %s' "$VM_NAME" ;;
+    config) printf 'MCOMP_CONFIG=%q metacomputer' "$(mc_realpath "$LOCAL_CONFIG")" ;;
+    *) if ( mc_read_default && { [ -z "$MC_DEFAULT_PTR" ] || [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; } ); then printf 'metacomputer'
+       else printf 'metacomputer --vm %s' "$VM_NAME"; fi ;;
+  esac
+}
 # Our own scripts that stop, delete or set up a computer again (scripts/build-vm.sh --replace, scripts/remote-build.sh)
 # check what bin/metacomputer checks before it runs them, themselves, before anything is stopped, deleted or written:
 # run on their own they're held the same way (run by bin/metacomputer, they pass again at once). An agent that runs the
@@ -868,19 +877,42 @@ vm_settled_status() {
   while [ "$st" = unknown ] && [ $i -lt $n ]; do sleep 0.5; i=$((i+1)); st="$(vm_status "$1")"; done
   printf '%s\n' "$st"
 }
-# NAME WHAT [DONE]: refuse (die) while NAME's state can't be told (vm_settled_status "unknown"): it may be running, so it
-# is never taken for stopped (deleted, copied, replaced, or its gateway and storage let go). WHAT says what was about
-# to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
+# NAME STATE WHAT [DONE]: die because NAME, in STATE (vm_settled_status's word), isn't known to be stopped. WHAT says what
+# was about to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
+vm_state_die() {
+  local n="$1" st="$2" so_far="${4:-Nothing was changed}" how="$LUME stop $1" pid
+  case "$st" in
+    running)
+      # What stops it: this VM's own command, and its run process when the runner can't; a copy of it runs only by hand.
+      if [ "$n" = "$VM_NAME" ]; then
+        how="$(mc_cmd) stop --force"
+        if pid="$(vm_run_pid "$n")"; then how="$how; if that doesn't work, kill $pid ends its run process"; fi
+      fi
+      die "the virtual computer $n is still running. Not $3 while it runs: stop it ($how), then run this again. $so_far" ;;
+    unknown)
+      die "$(vm_unknown_says "$n"). Not $3 while it may be running: stop it where the VM runner can see it ($(mc_cmd) stop outside the sandbox), or check the runner, then run this again. $so_far" ;;
+    *)
+      [ -z "$st" ] || st="\"$st\""
+      die "can't tell whether the virtual computer $n is running: the VM runner's answer about it was ${st:-none}. Not $3 while it may be running: check the runner ($(mc_cmd) status), then run this again. $so_far" ;;
+  esac
+}
+# NAME WHAT [DONE]: refuse (vm_state_die) while NAME's state can't be told (vm_settled_status "unknown"): it may be
+# running, so it is never taken for stopped. A running one passes: this is for a command about to stop or start it.
 vm_known_or_die() {
   local st; st="$(vm_settled_status "$1")"
   case "$st" in running|stopped) return 0 ;; esac
-  if [ "$st" != unknown ]; then
-    # No answer, or one it doesn't know: only a VM the runner's list says isn't there goes ahead (its caller says so);
-    # a list that can't be had or read can't tell that either (vm_lookup, never vm_exists, whose error looks absent).
-    [ "$(vm_lookup "$1" || true)" = absent ] && return 0
-    die "can't tell whether the virtual computer $1 is running: the VM runner's answer about it was ${st:+\"$st\"}${st:-none}. Not $2 while it may be running: check the runner (metacomputer status), then run this again. ${3:-Nothing was changed}"
-  fi
-  die "$(vm_unknown_says "$1"). Not $2 while it may be running: stop it where the VM runner can see it (metacomputer stop outside the sandbox), or check the runner, then run this again. ${3:-Nothing was changed}"
+  # No answer, or one it doesn't know: only a VM the runner's list says isn't there goes ahead (its caller says so);
+  # a list that can't be had or read can't tell that either (vm_lookup, never vm_exists, whose error looks absent).
+  if [ "$st" != unknown ] && vm_absent "$1"; then return 0; fi
+  vm_state_die "$1" "$st" "$2" "${3:-}"
+}
+vm_absent() { [ "$(vm_lookup "$1" 2>/dev/null || true)" = absent ]; }   # the runner's list, had and read, hasn't got it
+# NAME WHAT [DONE]: refuse (vm_state_die) unless NAME is stopped, its state read now. Asked after every stop, and before a
+# VM is deleted, copied or replaced: a stop can fail, so one that still runs ends the command as surely as one whose state
+# can't be told, with its storage locks, folder watcher and gateway left to it (vm_stop keeps the gateway the same way).
+vm_stopped_or_die() {
+  local st; st="$(vm_settled_status "$1")"
+  [ "$st" = stopped ] || vm_state_die "$1" "$st" "$2" "${3:-}"
 }
 vm_mac() { lume_field "$1" macAddress; }
 
@@ -1026,12 +1058,13 @@ vm_dir() {
 # check-runner, against the one list of protected folders: every VM's keys, runtime, logs, vault and spool, the
 # account's own vault and spools, the home folder and the checkout): it may not be a link, nor be, hold or reach (a
 # link in it) a protected folder. When it can't be found or doesn't pass, nothing is deleted (status 1, the reason
-# on stderr). The caller holds the VM's lock and has run the identity rule (vm_change_lock, vm delete's plan,
-# build-vm.sh's check).
+# on stderr), nor when it isn't stopped (vm_stopped_or_die), whatever the caller checked before. The caller holds the VM's
+# lock and has run the identity rule (vm_change_lock, vm delete's plan, build-vm.sh's check).
 runner_delete() {
   local d
   d="$(vm_dir "$1")" || { echo "metacomputer: couldn't tell which folder holds $1, so it wasn't deleted" >&2; return 1; }
   "$PY" -B "$LAB_ROOT/lib/safedelete.py" check-runner -- "$d" || return 1
+  ( vm_stopped_or_die "$1" "deleting it" "It wasn't deleted" ) || return 1
   mc_sa "$1"   # the location vm_dir found it in (VM_STORAGE's, or MC_LOC's for one call: vm move's originals)
   "$LUME" delete "$1" --force ${MC_SA[@]+"${MC_SA[@]}"}
 }
@@ -1601,8 +1634,11 @@ vm_stop() { # NAME [--force]
     vm_running "$name" && vm_force_stop "$name"
   fi
   i=0; while vm_running "$name" && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
-  netgw_stop
+  vm_gateway_end "$name"
 }
+# NAME, after a stop: its gateway ends only once it's stopped. One that still runs, or may, keeps it (its network rules
+# are the gateway's); the caller asks vm_stopped_or_die before it lets anything else go.
+vm_gateway_end() { [ "$(vm_settled_status "$1")" != stopped ] || netgw_stop; }
 vm_force_stop() { # NAME: Lume's immediate power-off, itself bounded (30 s)
   local name="$1" i=0 sp
   mc_sa "$name"
@@ -1619,7 +1655,7 @@ vm_kill() { # NAME: power the VM off from the Mac now, asking the guest nothing 
   ( export_options; MCOMP_LAB_ROOT="$LAB_ROOT" "$PY" "$LAB_ROOT/lib/storage.py" kill-vm --grace 10 ) >/dev/null 2>&1 || true
   vm_running "$name" && vm_force_stop "$name"
   while vm_running "$name" && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
-  netgw_stop
+  vm_gateway_end "$name"
 }
 
 # --- SSH --------------------------------------------------------------------

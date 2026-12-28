@@ -103,7 +103,9 @@ gs_macos_start_window() { # setup|view
   if vm_running "$VM_NAME"; then
     hub_stop
     say "stopping $VM_NAME to open its window on this Mac's screen"
-    vm_stop "$VM_NAME"; storage_release --quiet
+    vm_stop "$VM_NAME"
+    vm_stopped_or_die "$VM_NAME" "starting it with its window" "Its storage stays locked to it"
+    storage_release --quiet
   fi
   MC_RUN_DISPLAY=native; MC_RUN_ARGS=()
   if [ "$1" = setup ]; then
@@ -494,7 +496,9 @@ gs_macos_after_setup() {
   rm -f "$(gs_macos_approved_marker "$RUN_DIR")"
   say "taking the baseline (its approvals are kept: a reset or a clone of it doesn't ask again)"
   hub_stop
-  vm_stop "$VM_NAME"; storage_release --quiet
+  vm_stop "$VM_NAME"
+  vm_stopped_or_die "$VM_NAME" "taking its baseline" "The approvals are on in it, and metacomputer --vm $VM_NAME macos approve takes the baseline"
+  storage_release --quiet
   ASSUME_YES=1 OVERRIDE=1 do_baseline --yes --override \
     || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME: metacomputer --vm $VM_NAME macos approve takes it"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
@@ -625,6 +629,7 @@ gs_macos_clone_from() { # APPROVED
   # Its consents first: a copy without them gets no baseline (a reset would bring back an unapproved computer).
   [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents (Accessibility $a, Screen Recording $r, direct screen capture $c), so no baseline was taken: approve it (metacomputer --vm $VM_NAME macos approve), or remove it (metacomputer vm delete $VM_NAME)"
   hub_stop; vm_stop "$VM_NAME"
+  vm_stopped_or_die "$VM_NAME" "copying it to its baseline" "No baseline was taken: metacomputer vm delete $VM_NAME removes the copy, to make it again"
   mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "couldn't make $BASELINE_NAME (above)"
   # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it), and the source's

@@ -690,7 +690,11 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `vm_lock_or_die` (`scripts/lib.sh`), the lock build-vm.sh holds (`vm delete` too: it
   runs with the target's own settings, wants the name typed or `--confirm NAME`, never
   `--yes`, and needs `--force` for the VM in use); install.sh and get.sh
-  take `install_lock`. Locks are flocks on descriptors 7/8 that children inherit (so
+  take `install_lock`. After every stop, and before a VM or a copy of one is deleted or
+  copied, its state is read again and must say `stopped` (`vm_stopped_or_die`): one that
+  still runs, or can't be told, ends the command, and its storage locks, folder watcher and
+  gateway stay with it (`tests/test_vm_runner.py` finds a stop that nothing checks).
+  Locks are flocks on descriptors 7/8 that children inherit (so
   they last as long as the work); `daemonize` closes them, so daemons never keep one.
   `get.sh --confirm` never deletes anything in a checkout: it refuses instead. Anything that names the tools
   (skill, bench, tests, scripts) must accept both prefixes. No `version` in

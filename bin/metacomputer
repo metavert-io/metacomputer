@@ -1212,7 +1212,9 @@ do_start() { # [--no-volumes]
   vm_known_or_die "$VM_NAME" "starting it"
   say "starting $VM_NAME"
   if vm_running "$VM_NAME" && ! netgw_alive; then
-    warn "VM running without its gateway; restarting it cleanly"; vm_stop "$VM_NAME" --force; storage_release --quiet
+    warn "VM running without its gateway; restarting it cleanly"; vm_stop "$VM_NAME" --force
+    vm_stopped_or_die "$VM_NAME" "starting it again with its gateway" "Its storage stays locked to it"
+    storage_release --quiet
   fi
   if vm_running "$VM_NAME"; then
     [ "$novol" = 1 ] && warn "already running: --no-volumes applies at the next start"
@@ -1263,6 +1265,8 @@ storage_abort() { # the VM started but its storage can't be mounted or protected
   [ -s "$RUN_DIR/storage-state.json" ] || return 0
   warn "stopping $VM_NAME again (powered off from the Mac), so it doesn't run without its storage"
   vm_kill "$VM_NAME"
+  # Its storage is let go only once it's stopped; the caller says why the start failed, either way.
+  ( vm_stopped_or_die "$VM_NAME" "letting its storage go" "Its storage stays locked to it" ) || return 0
   storage_release --quiet
 }
 storage_attach() { # the VM's answers are read with a size cap and a deadline (lib/storage.py guest_call)
@@ -1307,6 +1311,13 @@ events_watcher_stop() {
     kill -0 "$p" 2>/dev/null && kill -9 -- "$target" 2>/dev/null
   fi
   rm -f "$RUN_DIR/events-watcher.pid"
+}
+# WHAT [DONE]: after the stop of a command that ended the event watcher first: the VM is stopped (scripts/lib.sh
+# vm_stopped_or_die), or the command ends here, with the watcher back, since the VM runs on (or may).
+stopped_or_die() {
+  ( vm_stopped_or_die "$VM_NAME" "$@" ) && return 0
+  events_watcher_start >/dev/null
+  exit 1
 }
 do_events_watcher() { # start|stop|status
   case "${1:-status}" in
@@ -1418,9 +1429,12 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
     fi
     vm_answer 64 15 'pgrep -x ffmpeg >/dev/null && echo busy' 2>/dev/null | grep -q busy && warn "a recording was running; stop it first with 'metacomputer record stop' to keep it"
     vm_stop "$VM_NAME" "$force"
+    stopped_or_die "letting its storage and gateway go" "Both stay with it"
     storage_release
     emit_event lifecycle stopped info "The virtual computer $VM_NAME stopped" "" "forced=$([ -n "$force" ] && echo yes || echo no)"
   else
+    # Read again: not running is stopped, never a runner that gave no answer this time.
+    vm_stopped_or_die "$VM_NAME" "letting its storage and gateway go"
     if [ -s "$RUN_DIR/manual-recording" ]; then
       # The VM went away while recording (a crash, a power-off): what was streamed is saved now.
       say "finishing the desktop recording first"
@@ -1815,32 +1829,34 @@ expect_guard() {
   [ -z "$why" ] || die "refusing to change the VM: $why"
 }
 
+# A desktop recording that runs is saved before the VM is replaced or copied to its baseline: a reset often follows a run
+# that went wrong, and a streamed one is on this Mac whether or not the VM still runs. (In a subshell: one that can't be
+# saved ends with die, which must not end the command too.)
+finish_recording() {
+  [ -s "$RUN_DIR/manual-recording" ] || return 0
+  say "finishing the desktop recording first"
+  ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
+}
 restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a copy of SOURCE_VM, then start it
   local src="$1" label="$2" evtype="${3:-restored}"
   vm_lock_or_die "restoring $VM_NAME"   # held already by its callers (vm_change_lock: the identity rule checked)
   expect_guard
   # A VM whose state can't be told may be running: never taken for stopped (not synced, deleted while it runs).
   if vm_exists "$VM_NAME"; then vm_known_or_die "$VM_NAME" "replacing it with $label"; fi
-  # ...and the VM it's copied from: a copy of one that may be running isn't a copy of anything settled.
-  vm_known_or_die "$src" "copying $src to $VM_NAME"
-  if [ -s "$RUN_DIR/manual-recording" ]; then
-    # A reset often follows a run that went wrong; the recording of it is saved before the VM goes, whether or
-    # not the VM is still running (a streamed one is on this Mac either way).
-    say "finishing the desktop recording first"
-    ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
-  fi
+  # ...and the VM it's copied from is stopped: a copy of one that runs, or may, isn't a copy of anything settled.
+  vm_stopped_or_die "$src" "copying it to $VM_NAME"
+  finish_recording
   if vm_exists "$VM_NAME" && vm_running "$VM_NAME"; then
     sync_or_stop "$evtype"   # stops here, before anything is deleted, unless the copy is whole
     events_watcher_stop   # start brings it back; meanwhile the replacement isn't a health problem
     vm_stop "$VM_NAME"
+    stopped_or_die "replacing it with $label" "Nothing was deleted, replaced or rolled back"
     storage_release --quiet
   elif vm_exists "$VM_NAME"; then
     warn "the VM is stopped, so recordings still inside it (~/metacomputer-runs) aren't copied before it's replaced"
   fi
-  # Again, now that it's stopped: a run process still there 10 s after its stop is no stopped VM.
-  if vm_exists "$VM_NAME"; then
-    vm_known_or_die "$VM_NAME" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
-  fi
+  # Stopped before its volumes are rolled back and it's deleted, whichever way it got here (or not there at all).
+  vm_absent "$VM_NAME" || vm_stopped_or_die "$VM_NAME" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
   if [ -n "${RESTORE_VOLUMES:-}" ]; then
     storage_py checkpoint restore "$RESTORE_VOLUMES" || die "the volumes couldn't be rolled back; the VM wasn't replaced"
   fi
@@ -1893,8 +1909,8 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   vm_exists "$VM_NAME" || die "no VM '$VM_NAME'"
   # Its checkpoints change (one replaced, one made): not while the user has the computer, held until it's saved.
   handoff_hold_unless_override
-  vm_known_or_die "$VM_NAME" "taking a checkpoint of it"
-  vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run 'metacomputer stop' first"
+  vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run '$(mc_cmd) stop' first"
+  vm_stopped_or_die "$VM_NAME" "taking a checkpoint of it"
   mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"   # its storage location (VM_STORAGE), checked before anything changes
   if vm_exists "$CKPT_PREFIX$name"; then
     [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
@@ -1946,18 +1962,26 @@ do_restore() { # NAME [--yes] [--override]
 do_baseline() {
   parse_flags "$@"
   vm_change_lock "metacomputer baseline"
+  vm_exists "$VM_NAME" || die "no VM '$VM_NAME' to take a baseline of; nothing was changed"
   vm_known_or_die "$VM_NAME" "copying it to the baseline"
   owners_check
   confirm "Replace the baseline '$BASELINE_NAME' with the current state of '$VM_NAME'?"
   handoff_hold_unless_override
   local was_running=0; vm_running "$VM_NAME" && was_running=1
-  # The baseline mustn't carry recordings, so they're copied and then deleted in the VM: only once the copy is whole.
-  [ $was_running = 1 ] && { sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null || true; vm_stop "$VM_NAME"; storage_release --quiet; }
-  # Again, now that it's stopped (or after the question): a run process still there is no stopped VM.
-  vm_known_or_die "$VM_NAME" "copying it to the baseline" "The baseline wasn't replaced"
+  finish_recording
+  if [ $was_running = 1 ]; then
+    # The baseline mustn't carry recordings, so they're copied and then deleted in the VM: only once the copy is whole.
+    sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null || true
+    vm_stop "$VM_NAME"
+    stopped_or_die "copying it to the baseline" "The baseline wasn't replaced"
+    storage_release --quiet
+  fi
+  # Stopped now, whichever way it got here (it could have been started since the question).
+  vm_stopped_or_die "$VM_NAME" "copying it to the baseline" "The baseline wasn't replaced"
   local keep="$BASELINE_NAME-prev"
   mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # its storage location (VM_STORAGE), checked before anything changes
   if vm_exists "$BASELINE_NAME"; then
+    vm_stopped_or_die "$BASELINE_NAME" "replacing it" "The baseline wasn't replaced"
     if vm_exists "$keep"; then runner_delete "$keep" >/dev/null || die "$keep wasn't deleted (above); the baseline wasn't replaced"; fi
     mc_clone_args "$BASELINE_NAME" "$keep"
     "$LUME" clone "$BASELINE_NAME" "$keep" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "couldn't keep the baseline as $keep; it wasn't replaced"

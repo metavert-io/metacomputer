@@ -1022,6 +1022,9 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   first="$DP_SIG"
   vm_delete_plan
   [ "$DP_SIG" = "$first" ] || die "$VM_NAME changed while you were confirming ($first, now $DP_SIG); nothing was deleted. Run this again"
+  # Its copies are stopped (they run only by hand): asked before the VM is stopped, so nothing is left half done.
+  [ "$DP_BASE" != present ] || vm_stopped_or_die "$BASELINE_NAME" "deleting it with $VM_NAME" "Nothing was deleted"
+  [ "$DP_PREV" != present ] || vm_stopped_or_die "$BASELINE_NAME-prev" "deleting it with $VM_NAME" "Nothing was deleted"
   # Only now what runs for it (the event watcher, the hub) stops, then the VM.
   events_watcher_stop
   hub_stop
@@ -1029,7 +1032,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
     say "stopping $VM_NAME (forced: it's being deleted)"
     vm_stop "$VM_NAME" --force
   fi
-  [ "$DP_VM" != present ] || vm_known_or_die "$VM_NAME" "deleting it" "Nothing was deleted"   # stopped, and known to be
+  [ "$DP_VM" != present ] || stopped_or_die "deleting it" "Nothing was deleted"
   netgw_stop
   storage_release --quiet
   local gone=() a
