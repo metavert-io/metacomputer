@@ -62,9 +62,10 @@ def target_view(a):
 
 def steps_of(args):
     """(tool, args) for each run_steps step, in every step form. The args dict is the one the driver reads, so a
-    change to it (delivery_mode) changes the step; nothing is added to a step that didn't have it."""
-    out = []
-    for st in args.get("steps") or []:
+    change to it (delivery_mode) changes the step; nothing is added to a step that didn't have it. None for any other
+    call's `steps` (a drag's is a number: its moves)."""
+    out, steps = [], args.get("steps")
+    for st in steps if isinstance(steps, list) else ():
         if not isinstance(st, dict):
             continue
         if "tool" in st:
