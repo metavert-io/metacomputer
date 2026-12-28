@@ -417,6 +417,14 @@ def card_shapes_in_data(run, digits, back):
             and hit("Expiry " + data("+12/30+", run)[run // 2 - back // 2:]) and cardmask.DATA_RUN == run)
 
 
+def card_digits_by_chance():
+    """A file whose base64 has 13 digits in a row that pass the check (a Chinese word of one character repeated) is changed."""
+    import cardmask
+    other = b"\xff\x00\x01" * 32
+    data = base64.b64encode(other + ("\u7fbd" * 3 + "\u6bdb").encode() + other).decode()
+    return cardmask.mask_value({"blob": data}, CARD_HINTS)[1] == 1
+
+
 def card_json_text():
     """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
     name marks and a driver's id stay."""
@@ -4556,6 +4564,8 @@ CLAIMS = [
                     r"most (\d+) characters before\. A number split into parts isn't looked for there",
      lambda m: card_shapes_in_data(int(m[1]), 3, int(m[3])) and "text[max(0, at - 40):at]" in raw("lib/cardmask.py")
      and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
+    ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
+     lambda m: card_digits_by_chance()),
     ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
                     r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
                     r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "

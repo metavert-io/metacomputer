@@ -327,9 +327,9 @@ All notable changes to metacomputer are recorded here. The format follows
   stays valid JSON: a mask no longer cuts a line break written as `\n` in two. A
   picture or a sound is told by its own bytes, so text that calls itself one is checked like any other, and text sent
   as base64 is checked as that text. The bytes of another file in a text (a PDF as base64, in a page's data: URL, say)
-  are no longer damaged while a purchase is open. For that, less counts as a card detail inside such data (64 or more
-  of base64's characters in a row) than in other text: a card number only when it passes the card check, and an expiry
-  or a postal code with letters only after a word that names it.
+  are seldom damaged now while a purchase is open. Less counts as a card detail inside such data (64 or more of
+  base64's characters in a row) than in other text: a card number only when it passes the card check (now and then a
+  file's own digits do), and an expiry or a postal code with letters only after a word that names it.
 
 ## [0.10.0] - 2026-12-23
 

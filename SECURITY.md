@@ -5028,7 +5028,8 @@ decoded, masked and encoded again, or left as it came when nothing in it is mask
 bytes: 64 or more of base64's characters in a row, wherever they stand) spells such shapes by chance, and a mask would
 break the file, so less is looked for in it, a purchase open or not: a card number that passes the card check, whole or
 in groups of three digits or more, and an expiry or a postal code with letters only after a word that names it on the
-same line, at most 40 characters before. A number split into parts isn't looked for there. If a check can't
+same line, at most 40 characters before. A number split into parts isn't looked for there. Now and then the digits in
+a file's base64 pass the card check, and that file arrives changed. If a check can't
 finish, the message isn't passed on (an answer becomes an error
 that says so), and a log record keeps only its type and timing. These are patterns and shapes: they keep details out of
 an honest agent's transcript in the forms a browser shows them; pixels aren't masked (a screenshot or a recording shows a
