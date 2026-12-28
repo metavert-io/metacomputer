@@ -2918,6 +2918,19 @@ def last_steps_checks():
               and denied[1][2] == [f".denied.{RID}.unfinished.mp4"], denied)
         check("...and one that a signal ended is run again at once", signalled[0][0] == 0 and signalled[0][2] == (True, True)
               and signalled[1][0] == 0 and signalled[1][2] == [f".a-signal.{RID}.unfinished.mp4"], signalled)
+        os.remove(once)
+        # (By a clock that says that each run took 550 seconds.)
+        twice, late, clock, path = os.path.join(td, "twice"), os.path.join(td, "late.mp4"), recording.time, os.environ["PATH"]
+        stand_in("ffmpeg", f'[ "$1" != -version ] || exit 0\n[ -e "{once}" ] || {{ : > "{once}"; exit 255; }}\n: > "{twice}"\n'
+                 'sleep 0.6\n: > "${@: -1}"\n')
+        recording.time = argparse.Namespace(monotonic=lambda: clock.monotonic() + 550 * sum(map(os.path.exists, (once, twice))))
+        os.environ["PATH"] = tools + os.pathsep + path
+        try:
+            got = recording.run_ffmpeg([], late, 0, recording.Interrupts(), seconds=600), os.path.exists(late)
+        finally:
+            recording.time, os.environ["PATH"] = clock, path
+            os.remove(os.path.join(tools, "ffmpeg"))
+        check("...with the whole time it may take, however late in its own the signal came", got == (None, True), got)
         shutil.copy(video, private(rec, "shut", ext="mp4"))
         os.chflags(rec, stat.UF_IMMUTABLE)
         try:

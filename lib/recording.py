@@ -240,19 +240,19 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
     """ffmpeg ARGS OUT, watched every FINALIZE_POLL seconds. None once it made OUT; else why there's none (OUT is
     deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "denied" (it isn't allowed to read or write one
     of its files), "space" (the Mac's free space came within FINALIZE_GUARD of MIN_FREE: writes nobody claimed),
-    "unchecked" (it can't be read: a drive gone), "size" (OUT past LIMIT), "time" (more than SECONDS), "missing" (no
-    ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once this returns, nor once this program is gone
-    (LEASH)."""
-    until = time.monotonic() + seconds if seconds else None
-    why = ffmpeg_once(args, out, min_free, stop, limit, until, quiet)
+    "unchecked" (it can't be read: a drive gone), "size" (OUT past LIMIT), "time" (a run took more than SECONDS),
+    "missing" (no ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once this returns, nor once this program
+    is gone (LEASH)."""
+    why = ffmpeg_once(args, out, min_free, stop, limit, seconds, quiet)
     if why == "denied" and not os.path.lexists(out):        # (or a signal it caught: that one is over, so it's run again)
-        why = ffmpeg_once(args, out, min_free, stop, limit, until, quiet)
+        why = ffmpeg_once(args, out, min_free, stop, limit, seconds, quiet)
     return why
 
 
-def ffmpeg_once(args, out, min_free, stop, limit, until, quiet):
-    """One run of run_ffmpeg's (UNTIL: when its time is over). "denied": or a signal ffmpeg caught."""
+def ffmpeg_once(args, out, min_free, stop, limit, seconds, quiet):
+    """One run of run_ffmpeg's, with SECONDS of its own. "denied": or a signal ffmpeg caught."""
     folder = os.path.dirname(os.path.abspath(out))
+    until = time.monotonic() + seconds if seconds else None
 
     def room():
         try:
