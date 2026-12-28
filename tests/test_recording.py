@@ -1957,6 +1957,30 @@ def two_computers_checks():
             os.remove(f.name)
         check("a private file nobody here has a record of, whichever it is: it's listed, its name is taken, and a video of the "
               "VM's by that name stays there", all(v == (True, True, True, True) for v in got.values()), got)
+        # One that begins right after its computer's record was looked for, and ends right before the next look.
+        import labconfig
+        import recording
+        run, kept, got = os.path.join(td, "late"), (labconfig.computers, recording.read_state), {}
+        late = {os.path.join(run, "manual-recording"): f"id={RID}\nname=late\n", private(rec, "late", ext="mp4"): ""}
+        os.makedirs(run)
+
+        def begins():
+            for path, text in late.items():
+                with open(path, "w") as f:
+                    f.write(text)
+
+        def ends():
+            for path in late:
+                os.remove(path)
+        try:
+            labconfig.computers = lambda: []
+            for what, look in (("begins", lambda path: (kept[1](path), begins())[0]),
+                               ("ends", lambda path: (ends(), kept[1](path))[1])):
+                recording.read_state = look
+                got[what] = [line for line in recording.unfinished(run, rec) if ".late." in line]
+        finally:
+            labconfig.computers, recording.read_state = kept
+        check("...but not one of a recording that begins or ends just then", got == {"begins": [], "ends": []}, got)
 
         # vm delete --force of a computer whose recording can't be finished: a name nothing came for is free again.
         got = {}
@@ -2020,8 +2044,9 @@ def only_in_vm_checks():
         first, again = delete(c, vm={"half": "half", "nothing": "gone"}.get(kind, "up")), delete(c)
         return {"first": refused(first, c, "recordings --sync"), "again": refused(again, c, "recordings --sync"),
                 "off": refused(delete(c, vm="down"), c, "can't be asked"), "state": os.path.exists(c.state),
-                "forced": [go and "goes with" in said and kind + ".mp4" in said
-                           for go, said in (delete(c, 1), delete(c, 1, "down"))], "said": (first, again)}, c
+                "forced": [go and words in said and kind + ".mp4" in said for (go, said), words in
+                           ((delete(c, 1), "recording goes with"), (delete(c, 1, "down"), "recording may go with"))],
+                "said": (first, again)}, c
     try:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=2:r=10", "-c:v", "libx264",
                         "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)

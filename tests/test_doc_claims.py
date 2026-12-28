@@ -447,8 +447,8 @@ def delete_asks_for_recordings():
     one, left, vd = sh("vm_delete_recording"), sh("vm_recordings_left"), sh("vm_delete")
     return ('if [ "$mode" = host ] || record_in_vm "$name" yes; then rm -f "$state"; fi' in rec and rec.count("|| rec_stays ") == 3
             and rec.count("&& rec_stays ") == 1 and one.index("( do_record stop ) || true") < one.index("vm_recordings_left")
-            and '[ "$force" = 1 ] || die' in one and one.index('[ "$force" != 1 ] || { warn') < one.index('[ "$asked" = 1 ] || die')
-            and one.count("Nothing was deleted") == 3 and "recordings --sync" in one and "return 1; }" in left
+            and one.count('[ "$force" = 1 ] || die') == 2 and one.index('[ "$force" != 1 ] || { warn') < one.index("recordings --sync")
+            and one.count("Nothing was deleted") == 3 and "return 1; }" in left
             and '[ "$(record_size "$f")" != "$size" ] || continue 2' in left
             and all(f.index("vm_delete_recording") < f.index("lock_fd_take 6") for f in (vd, sh("vm_delete_remote")))
             and vd.index('runner_delete "$v"') < vd.index('rm -f "$RUN_DIR/recordings-in-vm"'))

@@ -1279,6 +1279,11 @@ def unfinished(run_dir, folder):
     import secretmask
     from termsafe import escape_for_terminal as esc
     out, known, here = [], set(), [(run_dir, None)]
+    # The folder before the records: a recording's is there before its first file and until after its last one.
+    try:
+        left = [m for m in map(PRIVATE.fullmatch, sorted(os.listdir(folder))) if m]
+    except OSError:
+        left = []
     try:
         import labconfig
         here += [(c["run_dir"], c["name"]) for c in labconfig.computers()
@@ -1304,14 +1309,11 @@ def unfinished(run_dir, folder):
             out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). "
                        + ("Its video is still in the VM: " if away else "Nothing of it is lost: ")
                        + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
-    try:
-        left = [m for m in map(PRIVATE.fullmatch, sorted(os.listdir(folder))) if m]
-    except OSError:
-        left = []
     for m in left if known is not None else ():
-        if m["id"] not in known:
-            out.append(f"unfinished: {os.path.join(folder, m.string)}. No computer here has a record of it, so what was on "
-                       "screen can't be checked any more: it's yours to look at or delete")
+        path = os.path.join(folder, m.string)
+        if m["id"] not in known and os.path.lexists(path):
+            out.append(f"unfinished: {path}. No computer of this checkout has a record of it. Unless another checkout records "
+                       "into that folder, what was on screen can't be checked any more: it's yours to look at or delete")
     return [esc(line) for line in out]
 
 

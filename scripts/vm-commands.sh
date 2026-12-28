@@ -1102,8 +1102,12 @@ vm_delete_recording() {
   names="$(vm_recordings_left)" || asked=0
   [ -n "$names" ] || return 0
   for name in $names; do at="${at:+$at, }$GUEST_RUN_DIR/manual/$name.mp4"; done
+  if [ "$asked" = 0 ]; then
+    [ "$force" = 1 ] || die "not deleting $VM_NAME: it may have the only whole video of a recording ($at), and it can't be asked. Start it and run this again, or add --force to delete it anyway. Nothing was deleted"
+    warn "$VM_NAME can't be asked: the only whole video of a recording may go with it: $at"
+    return 0
+  fi
   [ "$force" != 1 ] || { warn "the only whole video of a recording goes with $VM_NAME: $at"; return 0; }
-  [ "$asked" = 1 ] || die "not deleting $VM_NAME: it may have the only whole video of a recording ($at), and it can't be asked. Start it and run this again, or add --force to delete it anyway. Nothing was deleted"
   die "not deleting $VM_NAME: only it has the whole video of a recording ($at). Copy it first (metacomputer --vm $VM_NAME recordings --sync; in your own terminal when a secret was on screen), or add --force to delete it too. Nothing was deleted"
 }
 # The recordings whose whole video only the computer has, a name a line: those that record stop left there (bin/metacomputer
