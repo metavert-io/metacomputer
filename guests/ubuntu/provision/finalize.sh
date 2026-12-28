@@ -3,7 +3,8 @@
 # after the host has verified the desktop, before the baseline snapshot.
 #  - replaces cloud-init's blanket NOPASSWD sudo with the narrow allowlist
 #  - turns cloud-init off (the seed disk is gone after provisioning)
-#  - clears caches and the cached user-data (it held the SSH host key)
+#  - clears caches and the cached user-data (it held the SSH host key); on your own server
+#    both are yours, and stay
 #  - removes the first boot's copies of the SSH keys from the homes (each as its own
 #    account), once sshd is shown to read the root-owned lists in
 #    /etc/ssh/metacomputer-keys/ instead
@@ -55,10 +56,10 @@ fi
 visudo -c
 if sudo -l -U "$GUSER" 2>/dev/null | grep -q '(.*) .*ALL'; then echo "finalize: $GUSER can still use sudo"; exit 1; fi
 [ ! -d /etc/cloud ] || touch /etc/cloud/cloud-init.disabled     # a Fly Sprite has no cloud-init
-rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i \
+[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i \
       /var/lib/cloud/instances/*/user-data.txt /var/lib/cloud/instances/*/user-data.txt.i
 rm -rf /opt/metacomputer-payload
-apt-get -y clean
+[ -n "$OWNER" ] || apt-get -y clean
 # The setup's apt downloads end with it: EGRESS=off is off from now on (guest-firewall).
 if [ -e /etc/metacomputer/remote ]; then
   rm -f /etc/metacomputer/setup-egress

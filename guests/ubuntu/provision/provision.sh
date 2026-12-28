@@ -10,6 +10,9 @@
 # payload over SSH and runs this, then reboots it) changes only what such a VM needs: a display in memory (Xorg's
 # dummy driver), its own firewall instead of the Mac's gateway (provisioning/remote/), the live view on 127.0.0.1,
 # arm64 or amd64, and no storage modules. Run again, it changes nothing that's already right.
+# On your own server (OWNER, below), what was there before the setup stays: it takes no package off (snapd included, with
+# its snaps and their data), stops and switches off no service, leaves how the server updates itself as it is, and keeps
+# the settings files it writes over (docs/remote.md, "Your own server").
 # MCOMP_TARGET=sprite (a Fly Sprite, docs/sprites.md: providers/sprites/guest/bootstrap.sh made the accounts and sshd,
 # through Fly's own channel) differs again: no systemd, cloud-init, display manager or kernel modules, so the display
 # is Xvfb and the desktop runs as Sprites services (providers/sprites/guest/rootfs/opt/metacomputer/sprite/), Ubuntu
@@ -65,6 +68,8 @@ esac
 # A computer with no systemd, cloud-init or display manager, whose provider's policy outside it is the boundary (a Fly
 # Sprite, a Vercel sandbox, a Cloudflare container): set up the same way but where each says otherwise.
 nosysd() { [ "$TARGET" = sprite ] || [ "$TARGET" = vercel ] || [ "$TARGET" = cloudflare ]; }
+# The account your own server is set up from (the bootstrap wrote it); empty for a computer metacomputer made.
+OWNER=""; [ "$TARGET" != remote ] || OWNER="$(head -n 1 /etc/metacomputer/owner 2>/dev/null || true)"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 # Cua Driver: no telemetry, no update checks - for every process in this
 # guest (SSH sessions included), set before the driver binary ever runs.
@@ -74,6 +79,9 @@ for kv in CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_R
 done
 APT=(apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
      -o Acquire::Retries=5)
+# On your own server apt refuses whatever would take a package off, adds nothing that's only recommended, and keeps none
+# of the setup's downloads (what's in its cache is yours).
+[ -z "$OWNER" ] || APT+=(-o APT::Get::Remove=false -o APT::Install-Recommends=false -o APT::Keep-Downloaded-Packages=false)
 
 # A provider's computer (reached over the internet, no owner): an apt mirror on the provider's own network can't be
 # reached through its firewalls, which refuse private ranges (DigitalOcean's mirrors.digitalocean.com answers there at
@@ -112,10 +120,14 @@ fi
 step "payload + versions"
 cat "$PAYLOAD/versions.env"
 
+if [ -n "$OWNER" ]; then
+  step "snaps: this server's own, left as they are"
+else
 step "remove snapd and lxd-installer (no snaps in this guest)"
 systemctl stop snapd.service snapd.socket snapd.seeded.service 2>/dev/null || true
 "${APT[@]}" purge snapd lxd-installer 2>/dev/null || true
 rm -rf /snap /var/snap /var/lib/snapd /root/snap
+fi
 
 # The desktop user's home is theirs: on a computer that's set up again, anything in it may be a link by now, and root
 # would follow it. So root touches nothing below it: each folder and file there is made as that user, a file from its
@@ -198,7 +210,6 @@ remote_ssh_and_firewall() {
   install -d -m 0755 /run/sshd
   ports="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' | tr '\n' ' ') ${MCOMP_SSH_PORT:-22}"
   printf '%s\n' $ports | sort -un > /etc/metacomputer/ssh-ports
-  OWNER="$(head -n 1 /etc/metacomputer/owner 2>/dev/null || true)"
   if [ -n "$OWNER" ]; then
     [[ "$OWNER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && getent passwd "$OWNER" >/dev/null || { echo "/etc/metacomputer/owner: no account $OWNER"; false; }
     sed -i "s/^AllowUsers .*/AllowUsers $GUSER $AUSER mcfill mcproxy $OWNER/" /etc/ssh/sshd_config.d/10-metacomputer.conf
@@ -228,6 +239,32 @@ if [ "$TARGET" = remote ]; then
   # The guest tree's sshd settings come next: the owner's access and the firewall first (their rollback is saved).
   install -d -m 0755 /etc/metacomputer /opt/metacomputer/bin
   install -m 0755 "$PAYLOAD/remote/rootfs/opt/metacomputer/bin/remote-uninstall" /opt/metacomputer/bin/remote-uninstall
+fi
+# Your own server: each settings file of its own that the setup writes over (or takes away) is kept first, once, under its
+# path in $STATE/replaced. Of a server that an earlier version set up nothing is kept: what's there is that setup's.
+keep_replaced() {
+  local f new="$STATE/replaced.new"
+  if [ -e "$STATE/replaced" ] || [ -e /etc/metacomputer/remote ]; then return 0; fi
+  rm -rf "$new"; install -d -m 0700 "$new"
+  for f in $(cd "$PAYLOAD" && find rootfs/etc remote/rootfs/etc -type f | sed 's|^.*rootfs/etc/||') default/locale \
+           default/google-chrome apt/sources.list.d/google-chrome.list apt/sources.list.d/google-chrome.sources \
+           apt/keyrings/packages.mozilla.org.asc apt/keyrings/google-chrome.asc asound.conf X11/default-display-manager; do
+    [ -f "/etc/$f" ] || continue
+    mkdir -p "$new/etc/$(dirname "$f")"; cp -p "/etc/$f" "$new/etc/$f"
+  done
+  mv "$new" "$STATE/replaced"
+}
+if [ -n "$OWNER" ]; then
+  keep_replaced
+  # These are for a whole computer of metacomputer's: no snapd, no sound module, extra disks hidden from the desktop.
+  # (An earlier version put them on your server too: they go again.)
+  for f in apt/preferences.d/metacomputer-no-snap modprobe.d/metacomputer-blacklist.conf udev/rules.d/61-metacomputer-storage.rules; do
+    rm -f "$PAYLOAD/rootfs/etc/$f" "/etc/$f"
+  done
+  # How the server updates itself is its owner's. Where that's automatic, Firefox's updates (from Mozilla) come with it.
+  rm -f "$PAYLOAD/rootfs/etc/apt/apt.conf.d/20auto-upgrades"
+  printf '%s\n' "// metacomputer: Firefox (from Mozilla) is updated with the rest, when this server updates itself." \
+    'Unattended-Upgrade::Origins-Pattern { "site=packages.mozilla.org"; };' > "$PAYLOAD/rootfs/etc/apt/apt.conf.d/52metacomputer-unattended"
 fi
 cp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /
 if [ "$TARGET" = remote ]; then remote_ssh_and_firewall; fi
@@ -308,6 +345,9 @@ fi
 if nosysd; then
   step "apt: update (the provider's image is the provider's: it isn't upgraded whole here; the packages below are the newest)"
   "${APT[@]}" update
+elif [ -n "$OWNER" ]; then
+  step "apt: update (this server's packages are upgraded below, once it's sure that none has to go)"
+  "${APT[@]}" update
 else
 step "apt: update + full upgrade"
 "${APT[@]}" update
@@ -336,7 +376,7 @@ ensure_firefox_from_mozilla() { # run as a plain command (set -e then applies): 
   "${APT[@]}" update || echo "(fetching the package lists again failed: exit $?)"
   firefox_from_mozilla && return 0
   echo "Mozilla's repository (packages.mozilla.org) gave apt no Firefox after two tries; Ubuntu's own firefox is only a"
-  echo "snap installer, which this VM doesn't take. Nothing was installed yet: try the build again in a few minutes."
+  echo "snap installer, which the setup doesn't use. Nothing was installed yet: try the build again in a few minutes."
   apt-cache policy firefox 2>&1 | head -12 || true
   return 1
 }
@@ -384,9 +424,39 @@ if nosysd; then
   # A Cloudflare container: certutil, for Chrome's store of the interception CA (the boot script).
   [ "$TARGET" != cloudflare ] || PKGS+=(libnss3-tools iproute2)
 fi
+# Your own server: its firewall and its automatic updates are its own (ufw would push iptables-persistent out). apt is
+# asked first what it would take off for all the setup's packages: any at all, and the setup stops here and names them.
+owner_packages() {
+  local p sim gone all=()
+  for p in "${PKGS[@]}"; do case "$p" in ufw|unattended-upgrades) ;; *) all+=("$p") ;; esac; done
+  PKGS=("${all[@]}")
+  case " ${MCOMP_BROWSERS:-} " in *" webkit "*) all+=(epiphany-browser) ;; esac
+  [ "${MCOMP_VIRTUAL_AUDIO:-off}" != on ] || all+=(pulseaudio pulseaudio-utils libasound2-plugins)
+  for p in ${MCOMP_EXTRA_PACKAGES:-}; do all+=("$p"); done
+  if ! sim="$(trap - ERR; LC_ALL=C "${APT[@]}" -s -o APT::Get::Remove=true install --allow-downgrades --no-install-recommends "${all[@]}" 2>&1)"; then
+    printf '%s\n' "$sim" | tail -n 20
+    echo "apt can't put the setup's packages beside what's on this server (above). None was installed or upgraded."
+    return 1
+  fi
+  gone="$(printf '%s\n' "$sim" | awk '$1 == "Remv" {print $2}' | sort -u | tr '\n' ' ')"
+  if [ -n "$gone" ]; then
+    echo "the setup's packages can't be on this server together with: ${gone% }"
+    echo "The setup takes no package off a server of yours, so it stops here: none was installed or upgraded. Remove those"
+    echo "yourself if you can do without them, then build again, or use another server."
+    return 1
+  fi
+}
+if [ -n "$OWNER" ]; then
+  owner_packages
+  # Firefox before the upgrade: over Ubuntu's own (a snap's installer, with the higher version number) Mozilla's is a
+  # downgrade, which apt has to be told.
+  "${APT[@]}" install --allow-downgrades --no-install-recommends firefox
+  "${APT[@]}" upgrade --with-new-pkgs
+fi
 "${APT[@]}" install --no-install-recommends "${PKGS[@]}"
-# Nothing that locks the screen or syncs the host clipboard may be present.
+# Nothing that locks the screen or syncs the host clipboard may be present (on your own server the bootstrap looked).
 purge_unwanted() {
+  [ -z "$OWNER" ] || return 0
   "${APT[@]}" purge light-locker xfce4-screensaver xscreensaver spice-vdagent 2>/dev/null || true
   "${APT[@]}" autoremove --purge
 }
@@ -708,6 +778,8 @@ fi
 
 if nosysd; then
   step "no systemd here: services to trim and update timers don't apply (updates: a new computer, or apt over sh)"
+elif [ -n "$OWNER" ]; then
+  step "services and automatic updates: this server's own, left as they are"
 else
 step "trim services the lab doesn't need"
 for unit in multipathd.service multipathd.socket ModemManager.service apport.service \
@@ -741,7 +813,7 @@ if [ "${MCOMP_TARGET:-}" = remote ]; then
   # It has nothing left to do, and its datasource may need the metadata service, which this computer's firewall now
   # refuses: Vultr's then fell back to no datasource, took the computer for a new one and made new host keys (found
   # live; the pinned key refused the computer, as it should).
-  touch /etc/cloud/cloud-init.disabled
+  [ ! -d /etc/cloud ] || touch /etc/cloud/cloud-init.disabled     # (a server of yours may have none)
 fi
 date -Is > "$STATE/provisioned"
 step "provisioning complete; $(case "$TARGET" in sprite) echo "the desktop starts as Sprites services" ;; vercel|cloudflare) echo "the desktop starts by the boot script" ;; *) echo "cloud-init will reboot into the desktop" ;; esac)"

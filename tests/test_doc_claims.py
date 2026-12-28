@@ -3204,6 +3204,30 @@ CLAIMS = [
                     r"first step on", lambda m: home_as_its_user()),
     ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
                         r"cleared so they open again", lambda m: stop_cleared()),
+    # Your own server: what its setup changes, leaves alone and looks for first.
+    ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
+    ("docs/remote.md", r"What these changes would end, it names, and stops with nothing changed:\s+programs that other computers can "
+                       r"reach \(a website, a database, a VPN\), programs that talk to private addresses, folders\s+and disks of other "
+                       r"computers, what Tailscale serves, a desktop, other accounts with an SSH key", lambda m: owner_looked_first()),
+    ("docs/remote.md", r"No other account, no\s+root, no passwords, and no forwarding",
+     lambda m: all(re.search(rf"^{x}$", raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf"), re.M) for x in (
+         "PermitRootLogin no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding no",
+         "AllowUsers cua cuaadmin mcfill mcproxy"))
+     and "AllowUsers $GUSER $AUSER mcfill mcproxy $OWNER/" in raw("guests/ubuntu/provision/provision.sh")),
+    ("docs/remote.md", r"its language becomes English \(`en_US.UTF-8`\), cloud-init is switched off, and a server\s+with less than 4 GB "
+                       r"of memory and no swap gets a 2 GB swap file",
+     lambda m: (lambda s: "update-locale LANG=en_US.UTF-8" in s and "touch /etc/cloud/cloud-init.disabled" in s
+                and "-lt 4000000 ]" in s and "fallocate -l 2G /swapfile" in s)(raw("guests/ubuntu/provision/provision.sh"))),
+    ("docs/remote.md", r"\*\*What that doesn't put back:\*\* the four accounts stay, locked, with their home folders, and so do the packages it"
+                       r"\s+installed and upgraded",
+     lambda m: (lambda s: "usermod -L -e 1" in s and not re.search(r"userdel|\bapt|dpkg|lightdm|set-default|cloud-init|swap|locale", s))(
+         "\n".join(ln for ln in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall").splitlines()
+                   if not ln.lstrip().startswith("#")))),
+    ("SECURITY.md", r"Setup takes no package off it \(apt is told to refuse whatever would\), no\s+snap and no data, stops and switches off "
+                    r"no service", lambda m: owner_keeps()),
+    ("SECURITY.md", r"it looks\s+for before its first change, and when there's any it names it and stops with nothing changed",
+     lambda m: owner_looked_first()),
+    ("CHANGELOG.md", r"It takes\s+nothing off now, and leaves services and updates as they are", lambda m: owner_keeps()),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
     ("SECURITY.md", r"Vultr's firewall filters only\s+what comes in \(SSH only\): nothing outside a Vultr computer limits what it sends",
      lambda m: cloud_provider("vultr").MANIFEST["outside_egress"] == {"enforced": False, "private_ranges": False,
@@ -6846,6 +6870,41 @@ def home_as_its_user():
             and 'why="$(trap - ERR; runuser -u "$GUSER" -- env HOME="/home/$GUSER" /bin/sh -c "$IN_HOME" in-home "$@" 2>&1)"' in prov
             and 'runuser -u "$u" -- rm -f "$home/.ssh/authorized_keys"' in fin and fin.count("$home") == 3
             and all("AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" in b and not re.search(r"\$home|/home|~/\.ssh", b) for b in boots))
+
+
+def owner_keeps():
+    """Your own server's setup takes nothing off it: whatever provision.sh purges, deletes, stops, switches off or sets
+    for updates, it does on a computer metacomputer made; on your own, apt refuses a removal and is asked first, and each
+    settings file is copied before it's written over; finalize.sh leaves the first boot's data and apt's cache
+    (tests/test_guests.py what_stays runs a whole setup and looks at what's there after it)."""
+    s, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
+    code = "\n".join(ln for ln in s.splitlines() if not ln.lstrip().startswith("#"))
+    at = [s.find(x) for x in (
+        'OWNER=""; [ "$TARGET" != remote ] || OWNER="$(head -n 1 /etc/metacomputer/owner', '[ -z "$OWNER" ] || APT+=(-o APT::Get::Remove=false ',
+        """if [ -n "$OWNER" ]; then\n  step "snaps: this server's own, left as they are"\nelse\n""", '"${APT[@]}" purge snapd', "rm -rf /snap ",
+        "\nfi\n", "\n  keep_replaced\n", 'cp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /', "\n  owner_packages\n",
+        '"${APT[@]}" upgrade --with-new-pkgs', 'purge_unwanted() {\n  [ -z "$OWNER" ] || return 0\n  "${APT[@]}" purge light-locker',
+        """elif [ -n "$OWNER" ]; then\n  step "services and automatic updates: this server's own, left as they are"\nelse\nstep "trim services""",
+        'systemctl disable --now "$unit"', "systemctl enable unattended-upgrades.service")]
+    at[5] = s.find("\nfi\n", at[4])         # the end of the snaps' step
+    return (-1 not in at and at == sorted(at) and len(re.findall(r"\bpurge (?:snapd|light)|autoremove|rm -rf /snap|full-upgrade", code)) == 5
+            and '[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt' in fin and '[ -n "$OWNER" ] || apt-get -y clean' in fin)
+
+
+def owner_looked_first():
+    """bootstrap.sh on your own server: the look (look_first) comes before its first change (/run/sshd aside, which
+    reading sshd's settings needs), and whatever it finds stops it there; the build then says that nothing was changed
+    (tests/test_guests.py first_look_checks runs it on servers that do each of these)."""
+    boot = raw("guests/ubuntu/remote/bootstrap.sh")
+    before, mark, after = boot.partition("\nCHANGED=yes\n")
+    changes = [ln for ln in before.splitlines() if re.match(
+        r"\s*(?:install|rm|cp|mv|ln|mkdir|touch|useradd|usermod|passwd|gpasswd|apt-get|systemctl (?!is-)|sed -i)\b", ln)]
+    return (mark != "" and '\n[ -z "$OWNER" ] || look_first\n' in before and changes == ["install -d -m 0755 /run/sshd"]
+            and '[ -z "$FOUND" ] || fail ' in fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
+            and all(w in before for w in (
+                "programs that other computers can reach: ", "programs that talk to other computers: ", "folders of other computers: ",
+                "disks over the network", "what Tailscale serves", "a desktop of its own", "other accounts that sign in over SSH with a key: "))
+            and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
 
 
 def stop_cleared():

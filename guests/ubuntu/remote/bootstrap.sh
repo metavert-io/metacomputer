@@ -8,10 +8,12 @@
 #   cuaadmin   maintenance: full sudo only until the setup ends (finalize.sh then narrows it to metacomputer-admin)
 # Its folder ($1) holds keys-guest and keys-admin (authorized_keys lines, options included), guest-firewall and egress
 # (internet or off); the account it was run for, if any ($2, your own server), keeps signing in as before; $3 is the
-# SSH port metacomputer comes in on. The guest firewall is loaded first, before the accounts exist (SSH in on every
-# port sshd listens on; out, no metadata, link-local or private ranges), so nothing runs unfiltered; provision.sh
+# SSH port metacomputer comes in on. On your own server it looks first, before any change, for what the setup would end
+# there (look_first), and stops when there's any. The guest firewall is loaded next, before the accounts exist (SSH in on
+# every port sshd listens on; out, no metadata, link-local or private ranges), so nothing runs unfiltered; provision.sh
 # makes it permanent. It prints the host's ed25519 public key last, which the Mac pins (read over a connection you
-# already trust). Running it again changes nothing that's already right.
+# already trust), or UNCHANGED when it stopped before the first change. Running it again changes nothing that's already
+# right.
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
@@ -29,6 +31,9 @@ PORT="${3:-22}"
 GUSER=cua
 AUSER=cuaadmin
 fail() { echo "bootstrap: $*" >&2; exit 1; }
+# Stopped before the first change, for whatever reason: said in a line of its own, for the build on the Mac.
+CHANGED=no
+trap '[ $? = 0 ] || [ "$CHANGED" = yes ] || echo UNCHANGED' EXIT
 [ "$(id -u)" = 0 ] || fail "run it as root"
 . /etc/os-release
 [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] || fail "this is ${PRETTY_NAME:-not Ubuntu}: metacomputer sets up Ubuntu 24.04 only"
@@ -37,15 +42,103 @@ for f in keys-guest keys-admin guest-firewall egress; do [ -s "$DIR/$f" ] || fai
 case "$PORT" in ''|*[!0-9]*) fail "the SSH port must be a number" ;; esac
 case "$OWNER" in ''|"$GUSER"|"$AUSER"|root|mcfill|mcproxy) [ -z "$OWNER" ] || fail "$OWNER can't be the owner's account" ;;
   *) [[ "$OWNER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && getent passwd "$OWNER" >/dev/null || fail "no account $OWNER here" ;; esac
-
-# The guest firewall, before anything else (provision.sh installs its service, which loads it at every boot).
-install -d -m 0755 /etc/metacomputer /opt/metacomputer/bin /var/lib/metacomputer
-case "$(head -n 1 "$DIR/egress")" in internet|off) head -n 1 "$DIR/egress" > /etc/metacomputer/egress ;; *) fail "egress: internet or off" ;; esac
+EGRESS="$(head -n 1 "$DIR/egress")"
+case "$EGRESS" in internet|off) ;; *) fail "egress: internet or off" ;; esac
 # sshd -T (and -t) need sshd's privilege separation folder, which nothing has made yet at a provider computer's first
 # boot when ssh is socket-activated, as Ubuntu's is (found live on Hetzner Cloud: sshd -T failed, and with it this).
 install -d -m 0755 /run/sshd
 ports="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}')" \
   || fail "sshd -T couldn't read sshd's settings: $(sshd -T 2>&1 >/dev/null | head -n 2 | tr '\n' ' ')"
+
+# Your own server may be doing something already, and the setup would end it: from then on only SSH comes in, nothing goes
+# out to private addresses (with EGRESS=off, to any), only your account and metacomputer's sign in over SSH, and the
+# server starts into metacomputer's desktop. So what that would end is looked for first, with what the setup can't work
+# with; if there's any, it's named and nothing is changed. Not on a server whose setup is in force (its firewall is
+# loaded): there's nothing left to end.
+FOUND=""
+found() { [ -z "$1" ] || FOUND="$FOUND"$'\n'"  - $2"; }     # WHAT (nothing: not found) WORDS
+# awk's part: from lines of ss or /proc/mounts, who does what, said as "who (what, what); who (what)", eight each at most.
+LIST='
+  function name(s) { if (!sub(/.*users:\(\("/, "", s)) return "a program without a name here"; sub(/".*/, "", s); return s }
+  function host(s) { sub(/:[^:]*$/, "", s); sub(/%.*/, "", s); gsub(/[][]/, "", s); sub(/^::ffff:/, "", s); return s }
+  function port(s) { sub(/.*:/, "", s); return s }
+  function itself(a) { return a ~ /^127\./ || a == "::1" }
+  function cut(a) {          # an address the setup lets nothing out to
+    return egress == "off" || a ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/ \
+           || a ~ /^(f[cd]|fe[89ab])/ }
+  function add(who, what) {
+    if (!(who in of)) order[++n] = who
+    if (index(", " of[who] ", ", ", " what ", ") || ++many[who] > 9) return
+    of[who] = of[who] (of[who] == "" ? "" : ", ") (many[who] > 8 ? "..." : what) }
+  END { for (i = 1; i <= n; i++) printf "%s%s (%s)", (i > 1 ? "; " : ""), order[i], of[order[i]] }'
+look_first() {
+  local out="to private addresses" sockets got others="" taken="" u w home f
+  ! nft list table inet metacomputer >/dev/null 2>&1 || return 0
+  [ "$EGRESS" = internet ] || out="(EGRESS=off)"
+  sockets="$(trap - ERR; ss -Hantup)" \
+    || fail "couldn't list what this server's programs do on the network (ss), so what the setup would end isn't known"
+  list() { LC_ALL=C awk -v egress="$EGRESS" -v ssh=" $(printf '%s ' $ports "$PORT")" "$LIST$1"; }     # PROGRAM
+  # Not counted: SSH, a DHCP client's port, the clock's, the one that NFS's programs are found through, the resolver's and
+  # Tailscale's own (it works without them; what it serves is asked below).
+  got="$(printf '%s\n' "$sockets" | list '
+    $2 !~ /^(LISTEN|UNCONN)$/ || itself(host($5)) { next }
+    { p = port($5); who = name($0) }
+    p == 111 || who == "tailscaled" || who == "systemd-resolve" { next }
+    $1 == "tcp" ? index(ssh, " " p " ") : p == 68 || p == 123 || p == 546 { next }
+    { add(who, $1 == "tcp" ? p : p "/" $1) }')"
+  found "$got" "programs that other computers can reach: $got. The setup closes every port but SSH's"
+  got="$(tailscale serve status --json 2>/dev/null | tr -d '[:space:]' || true)"
+  case "$got" in ''|'{}'|null) ;;
+    *) found yes "what Tailscale serves (tailscale serve status lists it). The setup closes every port but SSH's" ;; esac
+  # Nor SSH sessions, a cloud's own programs at its metadata service (169.254: the setup ends that on purpose), and the
+  # resolver's, the clock's and the DHCP client's questions, which the setup lets out.
+  got="$(printf '%s\n' "$sockets" | list '
+    $2 != "ESTAB" || $1 == "tcp" && index(ssh, " " port($5) " ") { next }
+    { to = host($6); p = port($6) }
+    itself(to) || to ~ /^169\.254\./ || $1 == "udp" && (p == 53 || p == 67 || p == 123 || p == 547) { next }
+    cut(to) { add(name($0), to) }')"
+  found "$got" "programs that talk to other computers: $got. The setup lets nothing out $out"
+  got="$(list '
+    $3 !~ /^(nfs4?|cifs|smb3|ceph|fuse\.(sshfs|glusterfs))$/ { next }
+    { to = $4; if (!sub(/.*,addr=/, "", to)) to = ""; sub(/,.*/, "", to) }
+    to == "" || cut(to) { add($2, to == "" ? $1 : to) }' < /proc/mounts)"
+  found "$got" "folders of other computers: $got. The setup lets nothing out $out"
+  found "$(ls /sys/class/iscsi_session 2>/dev/null || true)" "disks over the network (iSCSI). The setup would cut them off"
+  got="$(readlink /etc/systemd/system/display-manager.service || true)"; got="${got##*/}"; got="${got%.service}"
+  [ "$got" != lightdm ] || [ ! -e /etc/lightdm/lightdm.conf.d/50-metacomputer.conf ] || got=""      # an earlier setup's
+  found "$got" "a desktop of its own ($got). The setup starts metacomputer's in its place"
+  got="$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' light-locker xfce4-screensaver xscreensaver spice-vdagent 2>/dev/null \
+    | awk '$1 == "installed" { printf "%s%s", (n++ ? ", " : ""), $2 }' || true)"
+  found "$got" "$got. Metacomputer's desktop can't have what locks its screen, or shares a clipboard with who looks at it"
+  # Accounts: others with an SSH key (a list that can't be read counts), and the server's own under a name of the setup's.
+  while IFS=: read -r u _ _ _ w home _; do
+    case "$u" in
+      root|"$OWNER") ;;
+      "$GUSER"|"$AUSER"|mcfill|mcproxy) case "$w" in metacomputer*) ;; *) taken="$taken${taken:+, }$u" ;; esac ;;
+      *) for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do
+           if [ -f "$f" ] && { grep -Eqs '^[[:space:]]*[^#[:space:]]' "$f" || [ $? != 1 ]; }; then
+             others="$others${others:+, }$u"; break
+           fi
+         done ;;
+    esac
+  done <<< "$(getent passwd)"
+  found "$others" "other accounts that sign in over SSH with a key: $others. The setup lets in only $OWNER and metacomputer's own"
+  found "$taken" "accounts named $taken that aren't metacomputer's. The setup makes its own under these names"
+  grep -Eiq '^[[:space:]]*Include[[:space:]].*sshd_config\.d/' /etc/ssh/sshd_config \
+    || found yes "an /etc/ssh/sshd_config without the line 'Include /etc/ssh/sshd_config.d/*.conf', which Ubuntu's has at its top. The setup's SSH settings go in that folder"
+  systemctl is-enabled --quiet systemd-networkd.service 2>/dev/null || systemctl is-enabled --quiet NetworkManager.service 2>/dev/null \
+    || found yes "a network that isn't run by systemd-networkd or NetworkManager. The setup's firewall needs one of the two"
+  # (Names come from the server's programs: only plain characters of theirs reach a terminal.)
+  [ -z "$FOUND" ] || fail "$(printf '%s%s\n%s\n' "the setup would end what's listed here, or can't work with it:" "$FOUND" \
+    "Stop, move or remove it and build again, or take a server that does nothing else (docs/remote.md, \"Your own server\")." \
+    | LC_ALL=C tr -cd '\n -~')"
+}
+[ -z "$OWNER" ] || look_first
+
+# The guest firewall, before anything else (provision.sh installs its service, which loads it at every boot).
+CHANGED=yes
+install -d -m 0755 /etc/metacomputer /opt/metacomputer/bin /var/lib/metacomputer
+printf '%s\n' "$EGRESS" > /etc/metacomputer/egress
 printf '%s\n' $ports "$PORT" | sort -un > /etc/metacomputer/ssh-ports
 install -o root -g root -m 0755 "$DIR/guest-firewall" /opt/metacomputer/bin/guest-firewall
 /opt/metacomputer/bin/guest-firewall mark-setup   # being set up: EGRESS=off lets apt's downloads out (this boot, 3 h)

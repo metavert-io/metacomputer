@@ -370,19 +370,26 @@ else
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$BS"
   say "bootstrap on $SSH_HOST as $SETUP_USER (with sudo)"
   open_setup                # bootstrap.sh marks the setup's egress (EGRESS=off: package downloads) from here
+  # What it says is shown (why it stopped, too), but for its two lines for this script: HOSTKEY, printed last, and
+  # UNCHANGED, when it stopped before its first change.
+  for_people() { grep -Ev '^(HOSTKEY .*|UNCHANGED)$' || true; }
   if "${OWN[@]}" 'sudo -n true' </dev/null 2>/dev/null; then
-    out="$("${OWN[@]}" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" </dev/null)"
-    printf '%s\n' "$out" | grep -v '^HOSTKEY ' || true
+    out="$(trap - ERR; "${OWN[@]}" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" </dev/null)" || true
+    printf '%s\n' "$out" | for_people
   else
     [ -t 0 ] || die "sudo on $SSH_HOST asks $SETUP_USER for a password: run this in your own terminal, where you can type it"
     # sudo asks on the server's terminal (ssh -tt): its prompt shows here as it comes; the password isn't echoed.
     bs_out="$SOCK_DIR/bootstrap-$TS.out"
     ssh -tt "${MC_OWNER_OPTS[@]}" "$SETUP_USER@$SSH_HOST" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" \
-      | tr -d '\r' | tee "$bs_out" | grep -v '^HOSTKEY ' || true
+      | tr -d '\r' | tee "$bs_out" | for_people || true
     out="$(cat "$bs_out")"; rm -f "$bs_out"
   fi
+  case $'\n'"$out"$'\n' in
+    *$'\nUNCHANGED\n'*) SETUP_OPEN=0      # nothing of a setup to close
+      die "nothing was changed on $SSH_HOST: the reason is above" ;;
+  esac
   hk="$(printf '%s\n' "$out" | sed -n 's/^HOSTKEY \(ssh-ed25519 [A-Za-z0-9+/=]*\)$/\1/p' | tail -1)"
-  [ -n "$hk" ] || die "the bootstrap didn't report the server's host key; nothing was pinned"
+  [ -n "$hk" ] || die "the bootstrap on $SSH_HOST didn't finish (above); no host key was pinned"
   echo "$HK_NAME $hk" > "$KNOWN_HOSTS"; chmod 600 "$KNOWN_HOSTS"
   ok "host key pinned as $HK_NAME: $(ssh-keygen -lf "$KNOWN_HOSTS" | cut -d' ' -f2)"
   remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"

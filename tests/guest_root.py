@@ -43,7 +43,7 @@ CHANGERS = "chmod ln mkdir mkfifo mktemp mv rmdir tar tee touch truncate".split(
 LOGGED = ("adduser addgroup apt apt-cache apt-get apt-mark dconf deluser dpkg dpkg-query fallocate gpasswd groupadd "
           "groupdel hostnamectl ldd locale-gen loginctl lxd modinfo modprobe mount umount netplan nft passwd pkill pgrep "
           "killall kill pro ps reboot shutdown poweroff snap ss sudo swapon swapoff sync mkswap sysctl systemctl "
-          "systemd-tmpfiles timedatectl udevadm ufw unattended-upgrade update-alternatives update-ca-certificates "
+          "systemd-tmpfiles tailscale timedatectl udevadm ufw unattended-upgrade update-alternatives update-ca-certificates "
           "update-initramfs update-locale userdel usermod visudo logger journalctl ip df firefox "
           "google-chrome-stable certutil xauth crontab debconf-set-selections fc-cache sprite-env unshare").split()
 SPECIAL = ("chown chgrp convert cp date dbus-run-session find flock getent hostname id install jq nsenter rm runuser sed setsid "
@@ -71,6 +71,7 @@ class GuestRoot:
         self.write("/etc/passwd", f"root:x:0:0:root:{self.d}/root:/bin/bash\n")
         self.write("/etc/group", "root:x:0:\nsudo:x:27:\nautologin:x:900:\n")
         self.write("/proc/meminfo", "MemTotal:        8000000 kB\n")
+        self.write("/proc/mounts", "/dev/vda1 / ext4 rw,relatime 0 0\n")
         self.write("/proc/uptime", "100.00 100.00\n")
         self.write("/proc/sys/kernel/random/boot_id", "6b1f0c2e-0000-4000-8000-000000000001\n")
         self.write("/etc/xdg/xfce4/panel/default.xml", "<panel/>\n")
@@ -523,9 +524,10 @@ def do_getent(d, a):
 def do_useradd(d, a):
     name = a[-1]
     home = a[a.index("--home-dir") + 1] if "--home-dir" in a else os.path.join(d, "home", name)
+    words = a[a.index("--comment") + 1] if "--comment" in a else ""
     uid = {"cua": 1001, "cuaadmin": 1002}.get(name, 990 + len(name))
     with open(os.path.join(d, "etc", "passwd"), "a") as f:
-        f.write(f"{name}:x:{uid}:{uid}:{name}:{home}:/bin/bash\n")
+        f.write(f"{name}:x:{uid}:{uid}:{words}:{home}:/bin/bash\n")
     with open(os.path.join(d, "etc", "group"), "a") as f:
         f.write(f"{name}:x:{uid}:\n")
     if "--create-home" in a:
@@ -809,6 +811,42 @@ def do_fallocate(d, a):
 
 
 do_convert = do_fallocate
+
+
+def do_apt_get(d, a):
+    """apt-get changes nothing here; asked what it would do (-s), it says what the test has it say."""
+    if "-s" in a:
+        rc, said = _answer(d, "apt-get -s") or (0, "")
+        print(said)
+        return rc
+
+
+def do_update_locale(d, a):
+    with open(os.path.join(d, "etc", "default", "locale"), "w") as f:
+        f.write("\n".join(a) + "\n")
+
+
+def do_nft(d, a):
+    """The tables that are loaded, by family and name: -f loads a file's (not with -c), delete and list take one."""
+    f = os.path.join(d, "standin", "nft-tables")
+    have = set()
+    if os.path.exists(f):
+        with open(f) as fh:
+            have = set(fh.read().splitlines())
+    one = " ".join(a[2:4])
+    if "-f" in a and "-c" not in a:
+        src = a[a.index("-f") + 1]
+        with open(src) if src != "-" else sys.stdin as fh:
+            have |= set(re.findall(r"(?m)^table (\S+ \S+) \{", fh.read()))
+    elif a[:1] in (["list"], ["delete"]) and one not in have:
+        sys.stderr.write("Error: No such file or directory\n")
+        return 1
+    elif a[:1] == ["delete"]:
+        have.discard(one)
+    elif a[:1] == ["list"]:
+        print(f"table {one} {{\n}}")
+    with open(f, "w") as fh:
+        fh.write("\n".join(sorted(have)))
 
 
 def do_sshd(d, a):

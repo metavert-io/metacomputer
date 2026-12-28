@@ -2753,7 +2753,7 @@ def idle_stop_use():
             calls = open(os.path.join(td, "calls")).read() if os.path.exists(os.path.join(td, "calls")) else ""
             return r, calls, os.stat(stamp).st_mtime > then + 60
 
-        off = "systemctl poweroff"
+        off, home = "systemctl poweroff", "/home/" + "cua"
         shell_ = ("cua", "bash", "/usr/bin/bash")
         tmux = ("cua", "tmux: server", "/usr/bin/tmux")
         r, calls, used = run(procs=[shell_])
@@ -2769,13 +2769,13 @@ def idle_stop_use():
         check("...and idle-stop status says so", r.returncode == 0 and "in use now" in r.stdout, (r.stdout, r.stderr[-300:]))
         for what, p in (("a server that calls itself something else", ("cua", "work", "/usr/bin/tmux")),
                         ("one whose program an upgrade replaced", ("cua", "work", "/usr/bin/tmux (deleted)")),
-                        ("a tmux of another version, kept in the home", ("cua", "tmux-3.6: serv", "/home/cua/bin/tmux-3.6")),
+                        ("a tmux of another version, kept in the home", ("cua", "tmux-3.6: serv", home + "/bin/tmux-3.6")),
                         ("one whose program file can't be told", ("cua", "tmux: server", "?")),
                         ("a desktop recording", ("cua", "ffmpeg", "/usr/bin/ffmpeg"))):
             r, calls, used = run(procs=[shell_, p])
             check(f"...in use too: {what}", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
         r, calls, used = run(procs=[shell_, ("cuaadmin", "tmux: server", "/usr/bin/tmux"),
-                                    ("cua", "python3", "/home/cua/tmux/venv/bin/python3.12")])
+                                    ("cua", "python3", home + "/tmux/venv/bin/python3.12")])
         check("...not another account's, nor a program that only lives in a folder of that name",
               r.returncode == 0 and off in calls and not used, (r.stderr[-300:], calls, used))
         r, calls, used = run(procs=[shell_], conns="0      0      10.0.0.5:22      203.0.113.9:51234\n")
@@ -4307,6 +4307,89 @@ def build_again(td):
           and build_src.count("FINISHED_ASK=") == 1, sorted(steps))
 
 
+# Your own server's side of its bootstrap, stood in for: what it prints and how it ends are files (says, says.err,
+# status); signs is each sign-in with metacomputer's own key, which such a server hasn't got yet.
+STANDIN_OWN_SSH = r"""#!/bin/sh
+D="$FAKE_COMPUTER"
+for a in "$@"; do last="$a"; done
+case " $* " in *" jon@192.0.2.9 "*) ;; *) echo "$last" >> "$D/signs"; exit 255 ;; esac
+case "$last" in
+  true) exit 0 ;;
+  "sudo -n true") [ ! -e "$D/asks" ]; exit $? ;;
+  *"tar -xf -"*) exec cat > "$D/sent" ;;
+  *"/bootstrap.sh "*)
+    case " $* " in
+      *" -tt "*) cat "$D/says.err" "$D/says" | sed "s/\$/$(printf '\r')/" ;;
+      *) cat "$D/says.err" >&2; cat "$D/says" ;;
+    esac
+    exit "$(cat "$D/status")" ;;
+  *print-architecture*) echo arm64; exit 0 ;;
+esac
+exit 255
+"""
+
+
+def own_server_look(td):
+    """`build` on your own server, when its bootstrap stops there: before its first change (it says so in a line), or
+    after it. What a person reads, and what the build does next."""
+    import pty
+    import test_multi_vm as tmv
+    print("\nyour own server's bootstrap stops")
+    b = tmv.Box(td, "ownlook")
+    try:
+        bind = os.path.join(td, "ownlook-bin")
+        os.makedirs(bind)
+        with open(os.path.join(bind, "ssh"), "w") as f:
+            f.write(STANDIN_OWN_SSH)
+        os.chmod(os.path.join(bind, "ssh"), 0o755)
+        path = f"{bind}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        r = b.run("vm", "create", "own3", "--on", "server", "--host", "192.0.2.9", "--user", "jon", "--no-build", "--yes")
+        check("(your own server's settings)", r.returncode == 0, r.stderr[-300:])
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(STANDIN_REMOTE)
+
+        def build(says, err, status, asks=False):
+            d = tempfile.mkdtemp(prefix="own-", dir=td)
+            for name, text in (("says", says), ("says.err", err), ("status", str(status)), ("computer.json", json.dumps(
+                    {"state": "awake", "fails": [], "plan": "\n".join(
+                        ["kind=own", "arch=detect", "label=your own server", "idle_stop=off", "egress=internet", "outside=no",
+                         "billing_stopped=none", "soft_stop=guest", "provider=ubuntu-vm", "resolvers=no"])}))):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+            if asks:
+                open(os.path.join(d, "asks"), "w").close()
+            m, s = pty.openpty()          # sudo that asks for a password needs a terminal
+            try:
+                r = subprocess.run([b.mc, "--vm", "own3", "build"], env=b.env(PATH=path, FAKE_COMPUTER=d,
+                                   MCOMP_REMOTE_SSH_WAIT="1"), stdin=s if asks else subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=120)
+            finally:
+                os.close(m)
+                os.close(s)
+            signs = os.path.join(d, "signs")
+            out = r.stdout + r.stderr
+            return {"rc": r.returncode, "out": out, "signs": open(signs).read() if os.path.exists(signs) else "",
+                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:])}
+
+        why = "bootstrap: the setup would end what's listed here, or can't work with it:\n  - nginx (80)\n"
+        for asks in (False, True):
+            how = " (sudo asks for its password, at your terminal)" if asks else ""
+            g = build("UNCHANGED\n", why, 1, asks)
+            check(f"stopped before its first change{how}: the build says what was found and that nothing was changed there, and "
+                  "ends: no setup's downloads to close, no sign-in with a key the server hasn't got",
+                  g["rc"] != 0 and "  - nginx (80)" in g["out"] and "nothing was changed on 192.0.2.9" in g["out"]
+                  and not g["signs"] and "downloads" not in g["out"] and not g["raw"], g["seen"])
+            check(f"...{'and ' if asks else ''}the bootstrap's own line about it isn't shown to a person{how}",
+                  "UNCHANGED" not in g["out"], g["seen"])
+            g = build("  accounts: cua\n", "bootstrap: SSH settings refused\n", 1, asks)
+            check(f"stopped later{how}: the build says that the bootstrap didn't finish, never that nothing was changed, and "
+                  "tries to end the setup's downloads there", g["rc"] != 0 and "SSH settings refused" in g["out"]
+                  and "the bootstrap on 192.0.2.9 didn't finish" in g["out"] and "nothing was changed" not in g["out"]
+                  and "rm -f /etc/metacomputer/setup-egress" in g["signs"] and not g["raw"], g["seen"])
+    finally:
+        b.close()
+
+
 def cli(td):
     print("\nthe CLI, in a copy of the checkout (no VM, no provider)")
     import test_multi_vm as tmv
@@ -4847,6 +4930,7 @@ def main():
     td = tempfile.mkdtemp(prefix="mcagain-")
     try:
         build_again(td)
+        own_server_look(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     td = tempfile.mkdtemp(prefix="mcown-", dir="/tmp")     # short: ssh's control socket paths are limited
