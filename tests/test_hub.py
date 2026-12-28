@@ -1146,12 +1146,13 @@ def limit_checks():
             t0 = time.time()
             good.call("whoami", {})
             worst = max(worst, time.time() - t0)
-        time.sleep(1.0)
-        n_clients = len(r.hub.active_clients())
-        log = open(mcp_hub.paths(r.env)["log"]).read()
         check("a client that stops reading doesn't hold up the others (each call under 2 s)", worst < 2.0, worst)
-        check("…and once its backlog is full it's disconnected", "isn't reading: disconnected" in log and n_clients == 1,
-              (n_clients, log[-300:]))
+
+        def log():
+            with open(mcp_hub.paths(r.env)["log"]) as f:
+                return f.read()
+        gone = wait_until(lambda: "isn't reading: disconnected" in log() and len(r.hub.active_clients()) == 1, 20)
+        check("…and once its backlog is full it's disconnected", gone, (len(r.hub.active_clients()), log()[-300:]))
         hung.close()
         good.close()
         r.stop()
