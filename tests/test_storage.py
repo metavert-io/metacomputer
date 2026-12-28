@@ -288,13 +288,13 @@ def test_guest_mounts():
     h.PROC = proc
     with open(os.path.join(proc, "mountinfo"), "w") as f:
         f.write("22 1 254:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw\n"
-                "91 22 0:52 /docs /home/cua/my\\040docs ro,nosuid,nodev shared:9 - virtiofs share rw\n"
+                "91 22 0:52 /docs /home/u/my\\040docs ro,nosuid,nodev shared:9 - virtiofs share rw\n"
                 "88 85 254:32 / /data rw,nosuid,nodev,noatime shared:8 - ext4 /dev/vdc rw\n"
                 "85 22 254:16 / /data rw,nosuid,nodev,noatime shared:7 - ext4 /dev/vdb rw\n")
     for n, text in (("7", "pos:\t0\nflags:\t012100000\nmnt_id:\t88\nino:\t2\n"), ("8", "pos:\t0\n")):
         with open(os.path.join(proc, "fdinfo", n), "w") as f:
             f.write(text)
-    got = [h.mount_id_at(p) for p in ("/data", "/home/cua/my docs", "/", "/dat", "/data/x")]
+    got = [h.mount_id_at(p) for p in ("/data", "/home/u/my docs", "/", "/dat", "/data/x")]
     check("(which mount is at a path, as the kernel lists them: the topmost of two)", got == ["88", "91", "22", None, None], got)
     got = h.mount_id_of(7), h.mount_id_of(8)
     check("(...and which one a descriptor is on; where the kernel doesn't say, none at any path)", got == ("88", ""), got)
