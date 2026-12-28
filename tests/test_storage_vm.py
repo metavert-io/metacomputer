@@ -6,7 +6,9 @@
 Use a test VM built from this branch (storage needs its guest side): this stops, starts and
 resets it, and leaves it stopped. Volumes, reference disks and their registry live in a
 temporary folder (MCOMP_STORAGE_HOME, STORAGE_DIR), removed at the end; variants of the given
-config are written there too.
+config are written there too. MCOMP_CONFIG has to be a settings file of its own, with its own
+SSH_DIR, RUN_DIR and LOG_DIR. A computer in config/vms/ can't be used: its variants would name
+a computer config/vms/ already has.
 
 V  Disk volumes: created on the Mac, formatted in the VM on first use, written, kept across
    `reset`; a custom mount point (/volume); `start --no-volumes` attaches nothing; another VM
@@ -58,9 +60,11 @@ def check(name, cond, detail=""):
 
 
 def variant(name, *lines):
+    """A settings file with BASE's own text and these lines after it: what's given again later in a file wins, and a
+    settings file may only hold plain assignments (never `. BASE`)."""
     p = os.path.join(TMP, name + ".env")
     with open(p, "w") as f:
-        f.write(f". {BASE}\nSTORAGE_DIR={DATA}\n" + "\n".join(lines) + "\n")
+        f.write(open(BASE).read().rstrip("\n") + "\n" + f"STORAGE_DIR={DATA}\n" + "\n".join(lines) + "\n")
     return p
 
 
