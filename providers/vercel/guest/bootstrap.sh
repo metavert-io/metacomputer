@@ -87,7 +87,9 @@ visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 sshd -t || fail "sshd refused its settings"
 # The boot script: Vercel's agent port kept from every account but root, then sshd (not the desktop: it isn't
-# installed yet). The Mac runs it at every session from now on.
+# installed yet, or, from a setup that was cut off, it's set up again first: provision.sh sets this mark at its end).
+# The Mac runs it at every session from now on.
+rm -f /var/lib/metacomputer/provisioned
 /opt/metacomputer/vercel/boot || fail "the boot script failed (above)"
 echo "bootstrap: accounts $GUSER and $AUSER ready; sshd on the sandbox's loopback; Vercel's agent port blocked for all but root"
 echo "HOSTKEY $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"

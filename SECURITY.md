@@ -2942,9 +2942,9 @@ the first connection, read over Vercel's authenticated API), with these differen
   and keeps the record and that journal while one isn't: a delete cut off is finished by the next try (found by
   review: the list was only in memory).
 - **A stop is a power cut for programs.** Files are kept; every program closes, and the next session starts from the
-  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and Firefox locks,
-  the session's runtime folder, which is on the disk there) and starts the desktop again. A session also ends at its
-  timeout, in use or not at the plan's cap (45 minutes on Hobby).
+  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and browser locks,
+  the session's runtime folder, which is on the disk there; all of it as the desktop user, never as root) and starts
+  the desktop again. A session also ends at its timeout, in use or not at the plan's cap (45 minutes on Hobby).
 - **Input is foreground only** (no `/dev/uinput` in a sandbox's kernel): the hub sends keys and typing (aimed at an
   element too) and pixel clicks in the foreground, and says so.
 - **Vercel holds what's in the VM**, as any provider does, and Vercel's own `ubuntu` account in it has sudo (the

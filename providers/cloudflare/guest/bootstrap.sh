@@ -94,7 +94,9 @@ visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 install -d -m 0755 /run/sshd          # its privilege separation folder (no systemd here to make it)
 sshd -t || fail "sshd refused its settings"
-# The boot script: sshd (not the desktop: it isn't installed yet). The Worker runs it at every start from now on.
+# The boot script: sshd (not the desktop: it isn't installed yet, or, from a setup that was cut off, it's set up again
+# first: provision.sh sets this mark at its end). The Worker runs it at every start from now on.
+rm -f /var/lib/metacomputer/provisioned
 /opt/metacomputer/cloudflare/boot || fail "the boot script failed (above)"
 echo "bootstrap: accounts $GUSER and $AUSER ready; sshd on port 2222 (the container's loopback and its own address)"
 echo "HOSTKEY $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"

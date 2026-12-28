@@ -493,7 +493,12 @@ def do_kill(d, a):
     return 1                        # nothing of the guest's runs here
 
 
-do_pgrep = do_pkill = do_kill
+do_pkill = do_kill
+
+
+def do_pgrep(d, a):
+    """Nothing runs, but for the X server once its stand-in has started (a test answers for the rest)."""
+    return 0 if "Xvfb" in a and os.path.exists(os.path.join(d, "standin", "xvfb-up")) else 1
 
 
 def do_id(d, a):
@@ -829,11 +834,17 @@ def do_xvfb(d, a):
     with open(lock, "w") as f:
         f.write("      4242\n")
     os.chdir(folder)                # a socket's name has to be short
+    if os.path.lexists("X" + n):
+        os.unlink("X" + n)
     socket.socket(socket.AF_UNIX).bind("X" + n)
+    open(os.path.join(d, "standin", "xvfb-up"), "w").close()
 
 
 def do_dbus_run_session(d, a):
-    """The desktop's session: it says it's ready (what session-init writes)."""
+    """The desktop's session: it says it's ready (what session-init writes), when there's an X server."""
+    if not os.path.exists(os.path.join(d, "standin", "xvfb-up")):
+        sys.stderr.write("xfce4-session: Cannot open display: .\n")
+        return 1
     r = os.path.join(os.environ["XDG_RUNTIME_DIR"], "metacomputer")
     os.makedirs(r, exist_ok=True)
     with open(os.path.join(r, "session-ready"), "w") as f:

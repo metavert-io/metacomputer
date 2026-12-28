@@ -3192,6 +3192,14 @@ CLAIMS = [
          raw("scripts/remote-build.sh"))
      and all("WOKEN" not in raw(f"providers/{n}/build.sh") and "check_unfinished exec" in raw(f"providers/{n}/build.sh")
              for n in ("vercel", "cloudflare", "sprites"))),
+    ("SECURITY.md", r"the boot script clears what the old session left \(X, LibreOffice and browser locks, the session's runtime\s+folder, "
+                    r"which is on the disk there; all of it as the desktop user, never as root\)",
+     lambda m: stop_cleared()),
+    ("docs/vercel.md", r"LibreOffice and the browsers start clean, in every profile: the boot script clears the locks they left",
+     lambda m: stop_cleared()),
+    ("docs/cloudflare.md", r"the boot script clears the locks they left, in every browser profile", lambda m: stop_cleared()),
+    ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
+                        r"cleared so they open again", lambda m: stop_cleared()),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
     ("SECURITY.md", r"Vultr's firewall filters only\s+what comes in \(SSH only\): nothing outside a Vultr computer limits what it sends",
      lambda m: cloud_provider("vultr").MANIFEST["outside_egress"] == {"enforced": False, "private_ranges": False,
@@ -6816,6 +6824,24 @@ def fn_src(path, name):
     """One shell function's source (NAME() { ... } at the start of a line, to the first } alone on one)."""
     m = re.search(r"^%s\(\) \{.*?^\}$" % re.escape(name), raw(path), re.S | re.M)
     return m.group(0) if m else ""
+
+
+def stop_cleared():
+    """What a stop left behind, at a sandbox's next start (the guest's desktop-prepare): the display's lock, the runtime
+    folder, LibreOffice's lock and those of every browser profile (the browsers' own folders and the ones their manifests
+    keep), removed as the desktop user and nowhere as root; each sandbox runs it before its X server."""
+    src = raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/desktop-prepare")
+    head, _, rest = src.partition("<<'USER'")
+    user, _, tail = rest.partition("\nUSER\n")
+    root = "\n".join(ln for ln in (head + tail).splitlines() if not ln.lstrip().startswith("#"))
+    stores = [json.loads(raw(f"browsers/{b}/manifest.json"))["profiles"].get("store") for b in ("firefox", "chrome")]
+    starts = [raw("providers/%s/guest/rootfs/opt/metacomputer/%s" % p) for p in
+              (("vercel", "vercel/boot"), ("cloudflare", "cloudflare/boot"), ("sprites", "sprite/xvfb-inner"))]
+    return (head.endswith('as_user sh -s "$D" "$RUN" ') and 'as_user() { runuser -u "$U" -- ' in root
+            and all(s and s in user for s in (*stores, ".mozilla/firefox", ".config/mozilla/firefox", ".config/google-chrome",
+                                              ".config/libreoffice/4/.lock", '"/tmp/.X$1-lock"', 'find "$2/" -xdev -mindepth 1 -delete'))
+            and re.findall(r"^.*(?:\brm\b|\bmv\b|-delete|unlink|rmdir).*$", root, re.M) == ['  as_user rm -rf "$X" 2>/dev/null || true']
+            and all(s.index('/opt/metacomputer/bin/desktop-prepare "$U" "$D"') < s.index("/usr/bin/Xvfb") for s in starts))
 
 
 def runner_storage_protected():

@@ -1161,10 +1161,10 @@ def guest():
     i_desk = boot.index("/usr/bin/Xvfb")
     check("boot: its agent-port part (run as itself under a stand-in nft above) comes before sshd and the desktop start",
           i_part < i_sshd < i_desk and boot.index("flock -w 120 9") < i_part)
-    check("...what the stop left cleared (X lock, the runtime folder on the disk, LibreOffice's and Firefox's locks), a "
-          "new X cookie, the new hostname", all(x in boot for x in ('rm -f "/tmp/.X$D-lock"', 'rm -rf --one-file-system "$RUN"',
-                                                                     ".config/libreoffice/4/.lock", ".parentlock",
-                                                                     'rm -f "$XA"', "127.0.1.1 $H # metacomputer-vercel")))
+    check("...the new hostname, then what the stop left cleared (desktop-prepare: run whole in tests/test_guests.py) and a new X "
+          "cookie, both before the X server", boot.index("127.0.1.1 $H # metacomputer-vercel")
+          < boot.index('"$(/opt/metacomputer/bin/desktop-prepare "$U" "$D" 2>&1)" || fail')
+          < boot.index('runuser -u "$U" -- rm -f "$XA"') < i_desk)
     check("...background programs don't keep the boot's lock or its output", boot.count("9>&-") == 3)
     conf = open(os.path.join(GUEST, "rootfs/etc/ssh/sshd_config.d/05-metacomputer-vercel.conf")).read()
     check("sshd on the sandbox's 127.0.0.1 only", [ln for ln in conf.splitlines() if ln and not ln.startswith("#")] == ["ListenAddress 127.0.0.1"])

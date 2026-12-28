@@ -2009,10 +2009,135 @@ def finished_checks(td):
               and g.read("/etc/sudoers.d/89-metacomputer-setup") is None and not g.by_root(), (rc, said, g.calls()))
 
 
+# What a program leaves in its profile while it runs, and every profile metacomputer uses in the guest: the browser's own
+# (its default ones), and its manifest's store (profiles.store: the kept ones, the driver's).
+LEFT_BEHIND = {"firefox": (("lock", ".parentlock"), (".mozilla/firefox/k3.default-release", ".config/mozilla/firefox/x9.default")),
+               "chrome": (("SingletonLock", "SingletonSocket", "SingletonCookie"), (".config/google-chrome",)),
+               "webkit": ((), ())}      # GNOME Web keeps no lock on its profile
+
+
+def sandbox(td, name):
+    """A provider's computer whose setup has finished, stopped with its desktop running: its scripts in place, and what
+    the desktop's programs left on the disk. Returns the guest and what was left."""
+    from browserkit import registry as browsers
+    g = guest_root.GuestRoot(td, arch="amd64")
+    g.account("cua", 1001)
+    g.provider(name)
+    g.copy(os.path.join(LAB, "providers", name, "guest", "rootfs"), "/")
+    g.copy(os.path.join(guest_root.UBUNTU, "provision", "rootfs", "opt"), "/opt")
+    for f in ("opt/metacomputer/vercel/boot", "opt/metacomputer/cloudflare/boot"):
+        if os.path.exists(g.p("/" + f)):
+            os.chmod(g.p("/" + f), 0o755)
+    word = {"sprites": "sprite"}.get(name, name)
+    g.write(f"/etc/metacomputer/{word}.env", "GUEST_USER=cua\nDISPLAY_NUM=0\nSCREEN=1920x1080\n")
+    g.write("/var/lib/metacomputer/provisioned", "2026-12-01\n")
+    os.mkdir(g.p("/tmp/.X11-unix"))
+    os.chmod(g.p("/tmp/.X11-unix"), 0o1777)
+    g._socket("/tmp/.X11-unix/X0")
+    left = ["/tmp/.X0-lock", "/run/user/1001/metacomputer/session-ready", "/run/user/1001/pulse/pid",
+            "/home/cua/.config/libreoffice/4/.lock", "/home/cua/Documents/.~lock.plan.odt#"]
+    for b, (locks, own) in LEFT_BEHIND.items():
+        store = browsers.data(b)["profiles"].get("store")
+        for prof in [*own, *([store + "/work", store + "/shop"] if store else [])]:
+            left += [f"/home/cua/{prof}/{x}" for x in locks]
+            g.write(f"/home/cua/{prof}/prefs", "the profile's own\n")
+            g.write(f"/home/cua/{prof}/Default/lock", "a file of the profile's\n")
+    for f in left:                  # a browser's are links that lead nowhere: HOST-PID, another start's
+        os.makedirs(os.path.dirname(g.p(f)), exist_ok=True)
+        if os.path.basename(f) in ("lock", "SingletonLock", "SingletonSocket", "SingletonCookie"):
+            os.symlink("sandbox-a1b2-4711", g.p(f))
+        else:
+            g.write(f, "4711\n")
+    g.write("/home/cua/Documents/plan.odt", "the user's\n")
+    for f, uid in (("/run/user/1001", 1001), ("/tmp/.X0-lock", 1001), ("/tmp/.X11-unix", 0), ("/tmp/.X11-unix/X0", 1001)):
+        g.owned(f, uid)
+    g.note()
+    return g, left
+
+
+def start_desktop(g, name):
+    """The provider's own start of the desktop: its boot script, or a Sprite's two services, which start side by side."""
+    if name == "sprites":
+        d = "/opt/metacomputer/sprite"
+        return g.run(f"{d}/svc-desktop & {d}/svc-xvfb || exit 1\nwait $!\n")
+    return g.run(f"exec /opt/metacomputer/{name}/boot\n")
+
+
+def stale_lock_checks(td):
+    """What a stop leaves in the profiles keeps a browser from starting again: a sandbox's next start clears it."""
+    from browserkit import registry as browsers
+    print("\nwhat a stop left behind, at a sandbox's next start")
+    ours = {b for b in browsers.BROWSERS if "ubuntu" in browsers.data(b).get("guest", {})}
+    check("each browser of the guest's is known here by the locks it leaves (or that it leaves none)", ours == set(LEFT_BEHIND),
+          sorted(ours ^ set(LEFT_BEHIND)))
+
+    def one(name):
+        g, left = sandbox(td, name)
+        rc, said = start_desktop(g, name)
+        ready = g.read("/run/user/1001/metacomputer/session-ready") == "ready\n"
+        stays = [f for f in left if os.path.lexists(g.p(f)) and g.read(f) != "ready\n" and f != "/tmp/.X0-lock"]
+        kept = [f for b, (_l, own) in LEFT_BEHIND.items() for f in [p + "/prefs" for p in own] + [p + "/Default/lock" for p in own]
+                if g.read("/home/cua/" + f) is None]
+        check(f"{name}: the locks of every profile (the browsers' own, the kept ones, the driver's), LibreOffice's and the X "
+              "server's are gone, nothing else is, and the desktop starts", rc == 0 and ready and not stays and not kept
+              and g.read("/home/cua/Documents/plan.odt") == "the user's\n", (rc, stays, kept, said[-300:]))
+        check(f"{name}: ...all as the desktop user: root changed nothing in the home, the runtime folder or /tmp",
+              g.by_root() == [], g.by_root())
+        # Something of the desktop's runs (or that can't be told): what's there is in use.
+        g, left = sandbox(td, name)
+        out = []
+        for looks in ({"pgrep -x Xvfb": "31"}, {"pgrep -u cua -x": "32"}, {"pgrep -x Xvfb": [3, ""]}):
+            g.answers.update(looks)
+            out.append(g.run("exec /opt/metacomputer/bin/desktop-prepare cua 0\n")[0])
+            for k in looks:
+                del g.answers[k]
+        gone = [f for f in left if not os.path.lexists(g.p(f))]
+        check(f"{name}: nothing is cleared while a program of the desktop's runs, or when that can't be told",
+              out == [0, 0, 0] and not gone, (out, gone))
+        # A link the desktop user planted, to a folder that's root's.
+        g, left = sandbox(td, name)
+        for f in ("4/.lock", "p/lock", "SingletonLock", "metacomputer/session-ready", ".~lock.a#"):
+            g.write("/srv/root/" + f, "root's\n")
+        os.chmod(g.p("/srv/root"), 0o755)
+        for at in ("/home/cua/.config/libreoffice", "/home/cua/.config/mozilla/firefox", "/home/cua/.config/google-chrome",
+                   "/run/user/1001/metacomputer", "/tmp/.X11-unix"):
+            subprocess.run(["/bin/rm", "-rf", g.p(at)], check=True)
+            os.symlink(g.p("/srv/root"), g.p(at))
+        g.note()
+        rc, said = start_desktop(g, name)
+        lost = [f for f in ("4/.lock", "p/lock", "SingletonLock", "metacomputer/session-ready", ".~lock.a#")
+                if g.read("/srv/root/" + f) != "root's\n"]
+        mode = stat.S_IMODE(os.stat(g.p("/srv/root")).st_mode)
+        check(f"{name}: links planted where it looks lead to nothing of root's: that's untouched, and the X server's socket folder "
+              "is a new one of root's own", not lost and mode == 0o755 and g.owner("/tmp/.X11-unix") == 0
+              and not os.path.islink(g.p("/tmp/.X11-unix")), (rc, lost, oct(mode), said[-300:]))
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, guest_root.SANDBOXES))
+
+
+def resumed_checks(td):
+    """A setup that was cut off after the desktop was in, by an older version, run again: what the boot script needs for
+    the desktop comes with this setup (provision.sh), so the desktop waits for its end."""
+    print("\na sandbox's setup, run again after one that was cut off")
+    for name in guest_root.SANDBOXES:
+        g = guest_root.GuestRoot(td, arch="amd64")
+        folder = g.provider(name)
+        g.account("cua", 1001)
+        g.write("/var/lib/metacomputer/provisioned", "2026-12-01\n")
+        g.write("/etc/metacomputer/%s.env" % {"sprites": "sprite"}.get(name, name), "GUEST_USER=cua\nDISPLAY_NUM=0\nSCREEN=1920x1080\n")
+        rc, said = g.run(f"providers/{name}/guest/bootstrap.sh", folder)
+        check(f"{name}: the bootstrap goes through and leaves the desktop for the setup's end",
+              rc == 0 and "HOSTKEY ssh-ed25519 " in said and not g.calls("Xvfb"), (rc, said[-400:]))
+
+
 def root_checks():
     td = tempfile.mkdtemp(prefix="mcroot-")
     try:
         finished_checks(td)
+        resumed_checks(td)
+        stale_lock_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

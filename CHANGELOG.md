@@ -67,6 +67,13 @@ All notable changes to metacomputer are recorded here. The format follows
   a build stops only a computer it started itself, and shuts it down as `stop` does when it's one of yours, set up. When
   nothing answers whether a computer is set up or runs, at any provider, the build says it couldn't tell and changes
   nothing. A computer whose finished setup is in this Mac's record isn't started to look.
+- **Browsers open again after a sandbox's stop** (the guest's new `desktop-prepare`; docs/vercel.md, docs/cloudflare.md,
+  docs/sprites.md). A browser that was open at a stop leaves a lock on its profile, and takes it for another computer's
+  afterwards. On Vercel, Chrome's stayed; on Cloudflare too, the page-mode profiles' and Firefox's kept ones; on a
+  Sprite, after a restore, every profile's, and the X server's own old lock could keep the desktop from coming back. A
+  start clears them all now, and LibreOffice's, when nothing of the desktop runs. A computer you already have keeps its
+  old start script: make it again to get this, or, with Chrome closed, clear its locks yourself (`metacomputer --vm NAME
+  sh -c 'rm -f ~/.config/google-chrome/Singleton* ~/.local/state/cua-driver/browser-profiles/*/Singleton*'`).
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell

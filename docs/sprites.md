@@ -71,7 +71,8 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   computer, while the user has the computer (`metacomputer handoff`) or another session is using it (`--override`
   goes ahead). **A restore restarts the Sprite's programs**:
   the desktop comes back as its services (about half a minute), but apps that were open are closed and every
-  connection is cut, so launch them again afterwards. Files come back exactly as they were.
+  connection is cut, so launch them again afterwards. Files come back exactly as they were, but for the locks of the
+  programs that ran (the X server's, LibreOffice's, every browser profile's), cleared so they open again.
 - **Input is foreground only.** A Sprite's kernel has no `/dev/uinput`, so the driver has no virtual devices for
   background input. The hub sends keys, typing and pixel clicks in the foreground (the desktop's own pointer and
   keyboard, XTEST) and says so in the result, keys and typing aimed at an element too; clicks on an element
