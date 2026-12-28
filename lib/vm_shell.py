@@ -80,8 +80,8 @@ REMOTE_SHOWN = 400      # how much of the VM's diagnostics a terminal shows
 
 # This command's exit codes when the script's own can't be given.
 EXIT_USAGE, EXIT_TIMEOUT, EXIT_REFUSED, EXIT_FAILED, EXIT_INTERRUPTED = 2, 124, 125, 255, 130
-# The VM runner said "stopped" while the VM's own run process runs (scripts/lib.sh vm_status: "unknown").
-VM_UNKNOWN = ("can't tell whether the virtual computer is running: the VM runner says it is stopped, "
+# The VM runner doesn't say it runs while the VM's own run process does (scripts/lib.sh vm_status: "unknown").
+VM_UNKNOWN = ("can't tell whether the virtual computer is running: the VM runner doesn't see it run, "
               "but its run process is still there (metacomputer status)")
 
 USAGE = """usage: metacomputer sh -c 'COMMANDS' | --file SCRIPT | -   [options] [-- ARGS...]

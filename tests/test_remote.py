@@ -5117,6 +5117,41 @@ esac
 '''
 
 
+def view_open_asks_once():
+    """`view --open` of a computer elsewhere: its provider or host is asked once, and the tunnel goes by that answer. A
+    second question could get another one, with the live view's password on the clipboard by then."""
+    import re as _re
+    src, lib = (open(os.path.join(LAB, *p)).read() for p in (("bin", "metacomputer"), ("scripts", "lib.sh")))
+    parts = [_re.search(r"^%s\(\) \{.*?^\}$" % f, text, _re.S | _re.M) for f, text in
+             (("vm_state_word", src), ("view_open", src), ("view_tunnel", src), ("vm_settled_status", lib))]
+    parts.append(_re.search(r'^if \[ "\$\{MC_REMOTE:-0\}" = 1 \]; then\n  # Its state: .*?^fi$', lib, _re.S | _re.M))
+    if not all(parts):
+        check("view --open: its functions found in bin/metacomputer and scripts/lib.sh", False)
+        return
+    stubs = r'''
+set -uo pipefail
+MC_REMOTE=1; VM_NAME=box; PROVIDER=mac-host; VNC_PORT=1; LAB_ROOT=/nowhere; MC_T_WHERE=()
+PY() { return 0; }; PY=PY     # (this Mac has a screen; the password goes on the clipboard)
+remote_can_ask() { return 0; }
+remote_py() { echo ask >> "$ASKED"; [ $(wc -l < "$ASKED") -gt "$ANSWERS" ] || echo "$ANSWER"; }     # then none
+die() { echo "DIED: $*"; exit 1; }; warn() { echo "$*" >&2; }; mc_guest() { [ "$1" != input_reset ] || echo none; }
+view_remember_decide() { VIEW_SAVE=0; VIEW_HINT=0; }; vnc_password_get() { :; }; vnc_password_hint() { :; }
+hosted_view_relay() { echo RELAYED; exit 0; }
+'''
+    td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
+    try:
+        for answer, ends, how in (("awake", "RELAYED", "runs: its live view is opened"),
+                                  ("stopped", "DIED: the virtual computer is off", "is off: refused")):
+            asked = os.path.join(td, answer)
+            r = subprocess.run(["bash", "-c", stubs + "\n".join(m.group(0) for m in parts) + '\nview_open ""'], text=True,
+                               capture_output=True, timeout=60, env=dict(os.environ, ASKED=asked, ANSWER=answer, ANSWERS="1"))
+            n = open(asked).read().count("ask") if os.path.exists(asked) else 0
+            check(f"view --open of a computer elsewhere that {how}, its provider asked once",
+                  n == 1 and r.stdout.strip().split("\n")[-1].startswith(ends), (n, r.stdout, r.stderr[-300:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def view_tunnel_pipes():
     """`view --tunnel` to a computer elsewhere, its output read through pipes by a program (an agent's tool call, a
     script): it returns as soon as the tunnel is up, not when the tunnel closes (`ssh -f` stays in the background with
@@ -5410,6 +5445,7 @@ def main():
     cloud_lock()
     remote_helpers()
     view_tunnel_pipes()
+    view_open_asks_once()
     td = tempfile.mkdtemp(prefix="mcremote-")
     try:
         cli(td)

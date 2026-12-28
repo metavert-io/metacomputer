@@ -3066,7 +3066,16 @@ CLAIMS = [
                      r"for 3 s before it gives up",
      lambda m: all('$(vm_settled_status "$VM_NAME" 3)' in function_text(f) and "vm_status " not in function_text(f)
                    for f in ("need_running", "vm_state_word"))
-     and "n=$(( ${2:-10} * 2 ))" in fn_src("scripts/lib.sh", "vm_settled_status")),
+     and 'vm_running() { [ "$(vm_settled_status "$1" "${2:-3}")" = running ]; }' in raw("scripts/lib.sh")
+     and raw("scripts/lib.sh").count('vm_running "$name" 0') == 1 and not re.search(r'vm_running "\$VM_NAME" \d', raw("bin/metacomputer"))
+     and "n=$(( ${2:-10} * 2 ))" in fn_src("scripts/lib.sh", "vm_settled_status")
+     and "if [ $n != 0 ] && [[ " in fn_src("scripts/lib.sh", "vm_settled_status")),
+    ("CHANGELOG.md", r"`view --open` opens even then, and `task finish` stops there",
+     lambda m: '[ "$(vm_state_word)" != off ] || die "the virtual computer is off' in fn_src("bin/metacomputer", "view_open")
+     and (lambda f: 0 < f.find('[ "$state" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied')
+          < f.find('mkdir -p "$host/guest"') < f.find('if [ "$state" = running ]; then') and "vm_running" not in f
+                and f.count("$(vm_state_word)") == 2)(function_text("do_task"))     # (`verify`'s and `finish`'s, one each)
+     and not any("vm_running" in fn_src("bin/metacomputer", f) for f in ("view_open", "do_security"))),
     ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
      lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")
      and 'say_stopped(s["VM_NAME"], out.get("state")' in py_top_fn("lib/remote.py", "cmd_sleep")
