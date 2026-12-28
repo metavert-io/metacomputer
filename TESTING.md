@@ -2395,7 +2395,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
-- `python3 tests/test_bench_workdir.py` (70 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (96 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
@@ -2410,7 +2410,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   Claude's (names, Bash for their shells, errors, tokens with no cost). The session's `metacomputer` and `mcomp`
   launchers run this checkout's command with your HOME, and the skill names them. `--key-guard`: `off` by default,
   passed to the session's bridge as `MCOMP_KEY_GUARD` (`off` for a switches record without it), and shown in the
-  report's header (a run from before the switch as `off (not recorded)`) and its public summary.
+  report's header (a run from before the switch as `off (not recorded)`) and its public summary. Which VM a run takes,
+  asked of the benchmark and of `learn bench` in a copy of the checkout with settings of its own: a test VM is taken; the
+  one `config/local.env` names is refused with and without a default computer, and with another protected VM handed over;
+  so are the default computer and an operating system's; while one of these can't be read, every VM is; and a settings file
+  that isn't there, or another computer chosen beside it, is refused in words.
 - `python3 tests/test_bench_checks.py` (96 checks, a few seconds): the benchmark's check
   readers on made-up ODF and OOXML files (what shows in bold, sheets by name, a chart
   frame's size from LibreOffice's inches, a chart object that doesn't parse, `.xlsx`

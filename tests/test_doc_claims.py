@@ -1394,6 +1394,22 @@ CLAIMS = [
                     r"presence mode, or the confirmation typed at the\s+terminal where you unlocked the vault",
      lambda m: "deviceOwnerAuthentication" in raw("vault/Approvals.swift")
      and "Type \\(name) to allow (\\(name) session / \\(name) unlock); anything else refuses" in raw("vault/Server.swift")),
+    ("bench/README.md", r"Unless you pass `--allow-main-vm`, it also refuses the VMs\s+you use:\s+- your main VM: the one your own "
+                        r"`config/local.env` names, whichever computer\s+is the default, and the one named `metacomputer`;\s+"
+                        r"- your default computer, and an operating system's \(`metacomputer default`\)\.\s+When it can't tell which "
+                        r"VMs those are \(settings it can't read, say\), it\s+refuses every VM and says why",
+     lambda m: 'settings_of(choosing(MCOMP_NO_DEFAULT_VM="1"), "VM_NAME")' in function_src("bench/bench.py", "main_vm")
+     and 'if vm in ("metacomputer", main, os.environ.get("BENCH_PROTECTED_VM")):' in function_src("bench/bench.py", "in_use")
+     and "if main is None:\n        return" in function_src("bench/bench.py", "in_use")
+     and "except defaultvm.Refused as e:\n            return" in function_src("bench/bench.py", "in_use")
+     and 'why = None if ALLOW_MAIN["on"] else in_use(vc["vm"])' in function_src("bench/bench.py", "verify_target")),
+    ("bench/README.md", r"\*\*The VM is checked again before every reset\*\*, by the same rules",
+     lambda m: "verify_target()                     # right before every reset\n            ok, msg, st = reset_vm()"
+     in function_src("bench/bench.py", "run_task")),
+    ("docs/learn.md", r"It refuses the VMs you use: the one your own\s+`config/local.env` names, the one named `metacomputer`, your "
+                      r"default computer\s+and an operating system's \(`metacomputer default`\)\. While it can't tell which\s+"
+                      r"those are, it refuses every VM",
+     lambda m: "why = bench.in_use(vm)\n    if why:\n        die(" in function_src("lib/learn.py", "cmd_bench")),
     ("bench/README.md", r"Gemini CLI, Hermes Agent and OpenClaw sessions each run in a throwaway HOME,\s+made for that session.*?"
                         r"deleted\s+afterwards through `lib/safedelete.py`, whether the session ends, times out\s+"
                         r"or fails"

@@ -294,8 +294,10 @@ comparison spent. The per-task table goes to `results/bench/compare-*.md`.
 - **It needs a test VM**, never your main one: every task resets that VM to its
   baseline. Build one with its own settings file (its own `VM_NAME`, ports,
   `SSH_DIR`, `RUN_DIR` and `LOG_DIR`; see `config/local.env.example`, "a second
-  VM") and pass it as `--config`. It refuses the VM named in your own
-  `config/local.env` and the VM named `metacomputer`.
+  VM") and pass it as `--config`. It refuses the VMs you use: the one your own
+  `config/local.env` names, the one named `metacomputer`, your default computer
+  and an operating system's (`metacomputer default`). While it can't tell which
+  those are, it refuses every VM.
 - **What you confirm is what runs.** The question names the VM, its baseline and
   the settings file's sha256. The file is shell code, so it's resolved again after
   your answer, and the benchmark checks the VM, the baseline and the hash again

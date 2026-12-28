@@ -330,6 +330,11 @@ All notable changes to metacomputer are recorded here. The format follows
   took it for an interrupted build. Now what the Mac keeps of a VM is settled as soon as the VM is finished, the build
   says that only the baseline is missing, and `metacomputer baseline` makes it once the VM has stopped. A build that
   fails before that claims nothing of the VM, nor keeps an earlier VM's record.
+- **A benchmark never takes a VM you use for its test VM** (`bench/bench.py`, `lib/learn.py`; bench/README.md). Every
+  task resets the VM, so `bench/bench.py` and `learn bench` refuse your main one. But with a default computer chosen
+  (`metacomputer default`) they took that one for it, and the VM your `config/local.env` names could be reset. Now that VM
+  is refused whichever computer is the default, and so are your default computer and an operating system's; while it can't
+  be told which those are, every VM is. `--allow-main-vm` still lets `bench/bench.py` use one of them.
 - **What says to rebuild a VM names that VM** (`status`, `start`, `volume create`, `secrets bind`, `claude`, `update`,
   the event for an interrupted build). Beside other VMs, some said `metacomputer build --replace`, which is the main or
   default VM's; now it's `metacomputer --vm NAME build --replace`.

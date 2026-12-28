@@ -1195,9 +1195,10 @@ bench/bench.py run --run-id baseline       # all 20 tasks
 bench/bench.py compare baseline shell-forbid-1
 ```
 
-It refuses to run without `MCOMP_CONFIG`, and refuses the VM named
-`metacomputer` unless you pass `--allow-main-vm`. Each run spends Claude usage,
-within per-task and per-run budget caps, and a full run takes about 25 to 35
+It refuses to run without `MCOMP_CONFIG`. Unless you pass `--allow-main-vm`, it
+also refuses the VMs you use: your main VM (the one your `config/local.env` names,
+or the one named `metacomputer`) and your default computers. Each run spends Claude
+usage, within per-task and per-run budget caps, and a full run takes about 25 to 35
 minutes. Every run cited in these docs has its per-task results in
 [bench/runs/](../bench/runs/).
 

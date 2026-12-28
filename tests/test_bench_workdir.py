@@ -21,6 +21,9 @@ Hermes's gateway is stopped without ps, told by its executable, module and argum
 that only names them), and only while it is the same process; a metacomputer command after `cd ... &&`, `env ...`, in
 a variable or under `bash -lc` counts as one (and whatever the plain pattern counted still counts); and Hermes's version
 is read without git, or said as unknown.
+
+And which VM a benchmark may reset (bench/bench.py and `metacomputer learn bench`, in a copy of the checkout with settings
+of its own): never this checkout's main VM or a default computer, nor any while one of those can't be told.
 """
 import json
 import os
@@ -654,6 +657,133 @@ if os.fork() == 0:                      # a daemon, as start leaves one: its own
         shutil.rmtree(td, ignore_errors=True)
 
 
+def bench_checkout(td):
+    """A copy of this checkout's code for the benchmark, without this Mac's own settings (config/local.env, its VMs, its
+    default computers), and a home folder with a stand-in for the VM runner, which only says where VMs are kept. Its
+    metacomputer command is the caller's to put there. Returns its path."""
+    co = os.path.join(os.path.realpath(td), "co")
+    for d in ("scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers", "payments", "bench",
+              os.path.join("skills", "metacomputer")):
+        shutil.copytree(os.path.join(LAB, d), os.path.join(co, d), ignore=shutil.ignore_patterns("__pycache__", "runs"))
+    os.makedirs(os.path.join(co, "config", "vms"))
+    for f in ("defaults.env", "netgw-rules.json"):
+        shutil.copy(os.path.join(LAB, "config", f), os.path.join(co, "config", f))
+    runner, kept = (os.path.join(os.path.realpath(td), "home", *p) for p in ((".local", "bin", "mcomp-vm"), ("vms",)))
+    os.makedirs(os.path.dirname(runner))
+    os.makedirs(kept)
+    with open(runner, "w") as f:
+        f.write(f"#!/bin/sh\nV='{kept}'\ncase \"$1 $2\" in\n'config get') printf 'Default VM storage: home (%s)\\n\\nConfigured VM "
+                "storage locations:\\n  - home: %s (default)\\n' \"$V\" \"$V\" ;;\nls*) echo '[]' ;;\n*) exit 1 ;;\nesac\n")
+    os.chmod(runner, 0o755)
+    return co
+
+
+def checkout_env(td, **extra):
+    """The environment for that copy's programs: none of this shell's choices for metacomputer or the benchmark, and
+    every folder they'd write in or read of yours in TD."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MCOMP_", "BENCH_")) and k not in ("LUME", "PY", "CLAUDECODE")}
+    env.update(HOME=os.path.join(td, "home"), PY=sys.executable, PATH=f"{os.path.dirname(sys.executable)}:/usr/bin:/bin:/usr/sbin:/sbin",
+               BENCH_RESULTS=os.path.join(td, "results"))
+    env.update({f"MCOMP_{k}": os.path.join(td, v) for k, v in (("VMS_APP_DIR", "vaults"), ("LESSONS_DIR", "lessons"),
+                                                                ("SESSIONS_DIR", "sessions"), ("EVENTS_DIR", "events"),
+                                                                ("LOCK_DIR", "locks"))})
+    return dict(env, **extra)
+
+
+def test_which_vm():
+    """A benchmark resets its VM before every task, so it takes only a test VM: never the one config/local.env names,
+    whichever computer is the default, nor a default computer. Asked of the benchmark itself (require_config, which every
+    run and check starts with) and of `learn bench` with the environment `metacomputer learn` has; neither gets further
+    than the answer."""
+    td = os.path.realpath(tempfile.mkdtemp(prefix="mcomp-bench-vm-"))
+    co = bench_checkout(td)
+    pointer = os.path.join(co, "config", "default-vm")
+    own, daily, spare = (os.path.join(co, "config", *p) for p in (("local.env",), ("vms", "daily.env"), ("vms", "spare.env")))
+
+    def put(path, text):
+        if text is None:
+            if os.path.lexists(path):
+                os.remove(path)
+        else:
+            with open(path, "w") as f:
+                f.write(text)
+
+    ask = ("import json, os, sys; sys.path.insert(0, sys.argv[1] + '/bench'); import bench; "
+           "vc = bench.require_config(sys.argv[2] == 'allow'); "
+           "print('GOES ON ' + ' '.join(sorted({vc['vm'], os.environ['MCOMP_EXPECT_VM']})))")
+    # `metacomputer [--vm NAME] learn bench --config FILE --yes`, up to where it would start the benchmark.
+    learn = ("import os, sys; sys.path.insert(0, sys.argv[1] + '/lib'); import learn\n"
+             "learn.learn_store.summary = lambda *a: {'problem': None, 'approved': 1}\n"
+             "def run_bench(cmd, env):\n"
+             "    print('GOES ON ' + env['BENCH_EXPECT_VM'] + ' ' + ' '.join(sorted(k + '=' + os.path.basename(env[k]) for k in\n"
+             "          ('MCOMP_VM', 'MCOMP_CONFIG', 'BENCH_PROTECTED_VM') if env.get(k))), flush=True)\n"
+             "    os._exit(0)\n"
+             "learn.run_bench = run_bench\n"
+             "learn.main(['bench', '--config', sys.argv[2], '--yes', '--tasks', 'lessons'])\n")
+
+    def answer(argv, env):
+        r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        on = [ln[8:] for ln in r.stdout.splitlines() if ln.startswith("GOES ON ")]
+        return (on[0] if on and r.returncode == 0 else None), r.stderr
+
+    def bench_says(config, allow="no", **env):
+        return answer([sys.executable, "-B", "-c", ask, co, allow], checkout_env(td, MCOMP_CONFIG=config, **env))
+
+    def learn_says(config, vm=""):
+        return answer(["/bin/bash", "-c", 'MCOMP_VM_ARG="$1"; . "$2/scripts/lib.sh"; export_options; exec "$PY" -B -c "$3" "$2" "$4"',
+                       "_", vm, co, learn, config], checkout_env(td))
+    try:
+        put(daily, "SSH_PORT=2411\nVNC_PORT=6111\n")
+        put(spare, "SSH_PORT=2401\nVNC_PORT=6101\n")
+        put(own, "VM_NAME=primary\n")
+        guest = sorted(m for m in os.listdir(os.path.join(co, "guests")) if os.path.isdir(os.path.join(co, "guests", m)))[0]
+        os_pointer = f"{pointer}-{guest}"
+        for state, default in (("no default computer chosen", None), ("another computer the default", "daily\n")):
+            put(pointer, default)
+            for who, (went_on, said) in (("the benchmark", bench_says(own)), ("learn bench", learn_says(own))):
+                check(f"{who}, {state}: the VM config/local.env names is refused as the main VM",
+                      went_on is None and "primary" in said and "main VM" in said and "Traceback" not in said, (went_on, said[-400:]))
+            for who, (went_on, said) in (("the benchmark", bench_says(spare)), ("learn bench", learn_says(spare))):
+                check(f"...{who}: a test VM is taken", (went_on or "").split(" ")[0] == "spare", (went_on, said[-400:]))
+        for who, (went_on, said) in (("the benchmark", bench_says(daily)), ("learn bench", learn_says(daily))):
+            check(f"{who}: your default computer is refused as that, not as the main VM", went_on is None and "daily" in said
+                  and "your default computer" in said and "main VM" not in said, (went_on, said[-400:]))
+        check("--allow-main-vm takes the main VM, and the default computer",
+              bench_says(own, "allow")[0] == "primary" and bench_says(daily, "allow")[0] == "daily", bench_says(own, "allow"))
+        check("...and what learn bench hands the benchmark names the VM once, by its settings file, and the main VM it must keep",
+              learn_says(spare)[0] == "spare BENCH_PROTECTED_VM=primary MCOMP_CONFIG=spare.env", learn_says(spare))
+        went_on, said = bench_says(own, BENCH_PROTECTED_VM="daily")
+        check("a protected VM handed over (BENCH_PROTECTED_VM) comes on top of the main VM, never in its place",
+              went_on is None and "main VM" in said, (went_on, said[-400:]))
+        put(pointer, None)
+        put(os_pointer, "spare\n")
+        for who, (went_on, said) in (("the benchmark", bench_says(spare)), ("learn bench", learn_says(spare))):
+            check(f"{who}: an operating system's default computer (default --os) is refused too", went_on is None
+                  and f"your default {guest} computer" in said, (went_on, said[-400:]))
+        for name, path, words in (("your default computer", pointer, "two words\n"), ("your main VM", own, "VM_NAME=primary\nPLACE=elsewhere\n")):
+            put(os_pointer, None)
+            put(path, words)
+            for who, (went_on, said) in (("the benchmark", bench_says(spare)), ("learn bench", learn_says(spare))):
+                check(f"{who}: while it can't be told which computer is {name}, no VM is taken: it could be this one",
+                      went_on is None and "Traceback" not in said, (went_on, said[-400:]))
+            check("...saying which can't be told, and why", "can't be told" in bench_says(spare)[1]
+                  and os.path.basename(path) in bench_says(spare)[1], bench_says(spare)[1][-400:])
+            put(path, None if path == pointer else "VM_NAME=primary\n")
+        for what, env, words in (("a computer chosen beside MCOMP_CONFIG that isn't its own", {"MCOMP_VM": "daily"}, "choose different settings"),
+                                 ("a settings file that isn't there", {"config": os.path.join(co, "nowhere.env")}, "nowhere.env")):
+            went_on, said = bench_says(**dict({"config": spare}, **env))
+            check(f"the benchmark, {what}: refused in words, never with a Python error", went_on is None
+                  and words in said and "Traceback" not in said and "main VM" not in said, (went_on, said[-400:]))
+        put(own, None)
+        check("learn bench goes by its --config alone: run for the main VM by name (--vm), with no config/local.env, it takes "
+              "the test VM", (learn_says(spare, "metacomputer")[0] or "").split(" ")[0] == "spare", learn_says(spare, "metacomputer"))
+        went_on, said = bench_says(os.path.join(co, "config", "defaults.env"))
+        check("...and with no config/local.env the main VM is the defaults' one, which is refused", bench_says(spare)[0] == "spare"
+              and went_on is None and "main VM" in said, (went_on, said[-400:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def test_session_launchers_env():
     """Every agent's session, Claude Code's and Codex's (which keep your environment) included: its metacomputer commands
     (metacomputer and mcomp on its PATH, the launcher its skill copy names) and its MCP server, as the agent starts them
@@ -929,6 +1059,7 @@ def main():
     test_codex_trust_undo()
     test_own_commands_env()
     test_session_launchers_env()
+    test_which_vm()
     test_hermes_gateway_identity()
     test_cli_counting()
     td = tempfile.mkdtemp(prefix="mcomp-bench-test-")

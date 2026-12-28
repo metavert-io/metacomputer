@@ -82,6 +82,7 @@ import report  # noqa: E402
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import safedelete  # noqa: E402  (the throwaway HOME of a session goes through it)
 import check  # noqa: E402  (the checks' runner, shared with metacomputer task verify)
+import defaultvm  # noqa: E402  (which computer is your default one)
 import procinfo  # noqa: E402  (the processes an agent's session leaves: its launcher's end)
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' folders)
 
@@ -160,11 +161,32 @@ def guest(script, timeout=300):
     return mc("ssh", "ops", "bash -s", input=script, timeout=timeout)
 
 
+# What says which computer a command acts on. A question about one computer in particular leaves all of it out but its own
+# answer: another computer chosen there, or your default one, would be taken for it.
+CHOICES = ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM", "MCOMP_VM_ARG", "MCOMP_OS_ARG")
+
+
+def choosing(**choice):
+    """The environment in which CHOICE (MCOMP_CONFIG=FILE, say), and nothing else, says which computer is meant."""
+    return dict({k: v for k, v in own_env().items() if k not in CHOICES}, **choice)
+
+
+def settings_of(env, *names):
+    """(the values of NAMES as scripts/lib.sh has them with ENV, None); (None, why) when it refuses the settings."""
+    r = subprocess.run(["bash", "-c", '. "$1/scripts/lib.sh" >/dev/null; shift; for n in "$@"; do printf "%s\\n" "${!n}"; done',
+                        "_", LAB, *names], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+    out = r.stdout.split("\n")
+    if r.returncode != 0 or len(out) <= len(names):
+        said = [ln.strip() for ln in r.stderr.splitlines() if ln.strip()]
+        return None, (said[-1] if said else "scripts/lib.sh didn't say why").removeprefix("metacomputer: ").rstrip(".")
+    return out[:len(names)], None
+
+
 def vm_config():
-    out = subprocess.run(["bash", "-c", '. "$1/scripts/lib.sh" >/dev/null 2>&1; '
-                          'printf "%s\\n" "$VM_NAME" "$BASELINE_NAME" "$SSH_PORT" "$VM_DISPLAY"', "_", LAB],
-                         capture_output=True, text=True, env=own_env()).stdout.split("\n")
-    return {"vm": out[0], "baseline": out[1], "ssh_port": out[2], "display": out[3]}
+    got, why = settings_of(own_env(), "VM_NAME", "BASELINE_NAME", "SSH_PORT", "VM_DISPLAY")
+    if got is None:
+        sys.exit(f"the settings can't be used: {why}")
+    return dict(zip(("vm", "baseline", "ssh_port", "display"), got))
 
 
 def status():
@@ -758,10 +780,34 @@ def write_meta(rdir, meta):
 
 
 def main_vm():
-    """The VM this checkout's own settings name (config/local.env, without MCOMP_CONFIG)."""
-    env = {k: v for k, v in own_env().items() if k != "MCOMP_CONFIG"}
-    return subprocess.run(["bash", "-c", '. "$1/scripts/lib.sh" >/dev/null 2>&1; printf %s "$VM_NAME"', "_", LAB],
-                          env=env, capture_output=True, text=True).stdout.strip()
+    """(the name of this checkout's main VM, None): config/local.env's (the defaults' without that file), whatever this run
+    was given and whichever computer is the default one. (None, why) when that can't be told."""
+    got, why = settings_of(choosing(MCOMP_NO_DEFAULT_VM="1"), "VM_NAME")
+    return (got[0], None) if got and got[0] else (None, why or "its settings name none")
+
+
+def in_use(vm):
+    """Why VM is a computer you use, which no benchmark may reset; None for a test VM. That's this checkout's main VM (one
+    handed over as that, BENCH_PROTECTED_VM, comes on top), your default computer and an operating system's. While one of
+    those can't be told, it could be this one."""
+    main, why = main_vm()
+    if vm in ("metacomputer", main, os.environ.get("BENCH_PROTECTED_VM")):
+        return "it's your main VM"
+    if main is None:
+        return f"which computer is your main VM can't be told, so it may be this one ({why})"
+    folder = os.path.join(LAB, "config")
+    for f in sorted(os.listdir(folder)):
+        m = defaultvm.OS_FILE.fullmatch(f)
+        if f != "default-vm" and not m:
+            continue
+        what = f"your default {m.group(1)} computer" if m else "your default computer"
+        try:
+            name = defaultvm.read(os.path.join(folder, f))
+        except defaultvm.Refused as e:
+            return f"which one is {what} can't be told, so it may be this one ({e})"
+        if name == vm:
+            return f"it's {what} (config/{f})"
+    return None
 
 
 def config_sha():
@@ -776,16 +822,16 @@ ALLOW_MAIN = {"on": False}
 
 
 def verify_target():
-    """The VM about to be reset, checked again: never the main VM (unless --allow-main-vm), and, when a caller
+    """The VM about to be reset, checked again: never one you use (in_use; --allow-main-vm lets it), and, when a caller
     confirmed one (`metacomputer learn bench`: BENCH_EXPECT_VM, _BASELINE, _CONFIG_SHA), exactly that VM from
     exactly that settings file. The settings are shell code that can change between runs. Returns vm_config()."""
     vc = vm_config()
     e = os.environ.get
     if not vc["vm"]:
         sys.exit("the settings name no VM")
-    protected = {"metacomputer", e("BENCH_PROTECTED_VM") or main_vm()} - {""}
-    if vc["vm"] in protected and not ALLOW_MAIN["on"]:
-        sys.exit(f"MCOMP_CONFIG names the main VM '{vc['vm']}'; use a test VM (or pass --allow-main-vm).")
+    why = None if ALLOW_MAIN["on"] else in_use(vc["vm"])
+    if why:
+        sys.exit(f"MCOMP_CONFIG names {vc['vm']}, and {why}. Every task resets its VM: use a test VM (or pass --allow-main-vm).")
     for key, now in (("BENCH_EXPECT_VM", vc["vm"]), ("BENCH_EXPECT_BASELINE", vc["baseline"]),
                      ("BENCH_EXPECT_CONFIG_SHA", config_sha())):
         if e(key) and e(key) != now:
@@ -795,8 +841,11 @@ def verify_target():
 
 
 def require_config(allow_main):
-    if not os.environ.get("MCOMP_CONFIG"):
+    config = os.environ.get("MCOMP_CONFIG")
+    if not config:
         sys.exit("Set MCOMP_CONFIG to the test VM's settings file: the benchmark resets that VM before each task.")
+    if not os.path.isfile(config):
+        sys.exit(f"MCOMP_CONFIG names {config}, and there's no such file: it takes the test VM's settings file.")
     ALLOW_MAIN["on"] = bool(allow_main)
     vc = verify_target()
     # Every metacomputer command this run starts (reset, stop, the sessions' bridge) refuses once the settings
