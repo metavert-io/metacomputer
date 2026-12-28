@@ -265,8 +265,11 @@ BANNER = """<!doctype html><meta charset="utf-8"><title>Shop</title>
 <button id="next">Next</button> <button id="delete">Delete account</button> <input id="email" aria-label="Email">
 <input id="pw" type="password" aria-label="Password"> <input id="go" type="submit" value="Pay now">
 <select id="size" aria-label="Size"><option>Small</option><option>Large</option></select>
-<script>window.clicked = []; for (const b of document.querySelectorAll('button, #go')) b.onclick = () => clicked.push(b.id);</script>"""
+<button id="pay" name="action">Pay $5</button> <a id="more" href="#more" title="About it">Read on</a>
+<script>window.clicked = []; for (const b of document.querySelectorAll('button, a, #go')) b.onclick = () => { clicked.push(b.id); return false; };</script>"""
 AGAIN = "read the page again"
+ODD_NAMES = ["tagName", "hidden", "childNodes", "children", "parentNode", "shadowRoot", "innerText", "getAttribute", "setAttribute", "removeAttribute",
+             "querySelectorAll", "getBoundingClientRect", "scrollIntoView", "focus", "click", "type", "value", "labels", "autocomplete", "isContentEditable"]
 
 
 def page_checks(k):
@@ -319,10 +322,25 @@ def page_checks(k):
             " for (const a of Array.from(n.attributes)) if (a.name.startsWith('data-')) { d.setAttribute(a.name, a.value); n.removeAttribute(a.name); }")
     refused("the button says something else now", "document.getElementById('next').textContent = 'Buy now'")
     refused("...a submit button too, whose words are its value", "document.getElementById('go').value = 'Pay later'", ref="Pay now")
+    refused("a button's words changed, though it keeps the name it's listed by", "document.getElementById('pay').textContent = 'Pay $500'", ref="action")
+    refused("...a link's too, though it keeps its title", "document.getElementById('more').textContent = 'Close the account'", ref="About it")
     refused("the field became another kind", "document.getElementById('email').type = 'search'", ref="Email", action="page-fill", value="x")
     refused("the mark moved to the field for something else (a fill)", "const n = document.getElementById('email'), d = document.getElementById('news');"
             " for (const a of Array.from(n.attributes)) if (a.name.startsWith('data-')) { d.setAttribute(a.name, a.value); n.removeAttribute(a.name); }",
             ref="Email", action="page-fill", value="x")
+    r = fresh()
+    out = [attempt("page-click", name="t", ref=r[x]) for x in ("action", "About it")]
+    check("...and one that says what it said is clicked", all(isinstance(o, dict) and o.get("ok") is True for o in out)
+          and k.evaluate("clicked") == ["pay", "more"], (out, k.evaluate("clicked")))
+    fresh()
+    k.evaluate("void document.body.insertAdjacentHTML('beforeend', '<form role=button aria-label=\"The whole card\" onclick=\"clicked.push(1)\">' +"
+               " %s.map(n => '<input aria-label=\"' + n + '\" name=\"' + n + '\">').join('') + '</form>')" % json.dumps(ODD_NAMES))
+    out = [attempt("page-read", name="t") for _ in range(2)]              # (the second takes the first one's marks away)
+    r = refs(out[1]) if isinstance(out[1], dict) else {}
+    out = [attempt("page-" + what, name="t", ref=r.get("The whole card", "e1"), value="x") for what in ("click", "fill")]
+    check("a form whose fields are named like what the page scripts ask an element for is listed, numbered again and clicked, and isn't "
+          "taken for a field", all(n in r for n in ODD_NAMES) and isinstance(out[0], dict) and out[0].get("ok") is True and k.evaluate("clicked") == [1]
+          and isinstance(out[1], str) and k.evaluate("document.querySelectorAll('form input').length") == len(ODD_NAMES), (r, out))
     fresh()
     k.evaluate("void (window.kept = document.getElementById('accept'), kept.remove())")
     now = refs(attempt("page-read", name="t"))
@@ -357,6 +375,9 @@ SHADOW = """<script>const shadow = (name, html) => customElements.define(name, c
 shadow('x-card', '<style>p{margin:0}</style><h2>Card</h2><slot></slot><div>Its own text</div><slot name="end">No footer</slot>');
 shadow('x-price', '<span>$4</span>');</script>"""
 LONG = "The article's own words, long enough to be the page's main part. " * 6
+WHOLE = ("<header>Logo <a href='#'>Sign in</a></header><div><a href='#'>Home</a> <a href='#'>Shop</a> <a href='#'>Help</a></div><aside>Side ad</aside>"
+         f"<div><p>{LONG}</p><ul><li><a href='#'>One</a></li><li><a href='#'>Two</a></li><li><a href='#'>Three</a></li></ul></div><footer>Legal</footer>")
+BOX, GAP = "display:inline-block", "display:inline-block;margin-left:8px"
 READS = {   # what's tried: (the page's body, the text web read gives)
     "text placed right in a div": ("<main><div>Your order ships Monday.</div></main>", ["Your order ships Monday."]),
     "...in a section, a span, a definition list and a custom element":
@@ -391,12 +412,38 @@ READS = {   # what's tried: (the page's body, the text web read gives)
     "several articles, and the text beside them":
         ("<div>Latest news</div><article><p>One</p></article><article><p>Two</p></article><div>That's all.</div>",
          ["Latest news", "One", "Two", "That's all."]),
+    "a page all in one div that marks no main part: its header, menu, side column and footer stay out as well (a list of links there is text)":
+        (f"<div id='root'>{WHOLE}</div>", [LONG.strip(), "- One", "- Two", "- Three"]),
+    "...and one all in a div in a div": (f"<div id='root'><div class='app'>{WHOLE}</div></div>", [LONG.strip(), "- One", "- Two", "- Three"]),
     "text beside the part with the most paragraphs": (f"<div><p>{LONG}</p></div><div>Your order ships Monday.</div>",
                                                        [LONG.strip(), "Your order ships Monday."]),
     "...but a row of links beside it is a menu":
         (f"<div><a href='#'>Home</a> <a href='#'>Shop</a> | <a href='#'>Help</a></div><main><p>{LONG}</p><ul><li><a href='#'>One</a></li>"
          "<li><a href='#'>Two</a></li><li><a href='#'>Three</a></li></ul></main><div>Prices include tax. <a href='#'>How</a></div>",
          [LONG.strip(), "- One", "- Two", "- Three", "Prices include tax. How"]),
+    "boxes side by side with a gap between them are read apart, wherever they are; letters in boxes of their own make one word, and so does "
+    "a name broken over two lines":
+        (f"<main><div><div style='{BOX}'>12</div><div style='{GAP}'>$40</div></div><h2><span style='{BOX}'>T</span><span style='{BOX}'>e</span>"
+         f"<span style='{BOX}'>a</span></h2><ul><li><b style='{BOX}'>Cups</b><i style='{GAP}'>2</i></li></ul><div style='display:flex'><span>$</span>\n<span>12</span>"
+         "<span>.34</span><span style='margin-left:1em'>each</span></div><div style='width:7em'><code>a_name_that_</code><wbr><code>is_long</code></div>"
+         f"<div style='width:50px'><div style='{BOX};width:40px'>Up</div><div style='{BOX};width:40px'>Down</div></div></main>",
+         ["12 $40", "## Tea", "- Cups 2", "$12.34 each", "a_name_that_is_long", "Up Down"]),
+    "a paragraph, a list and a table's cells leave out what's left out elsewhere":
+        ("<form><p>Card ending 4242 <span aria-hidden='true'>decorative</span> <button>Delete</button></p><ul><li>Colour <select><option>Red</option>"
+         "<option>Blue</option></select><ul><li>dark</li></ul></li></ul><table><tr><td>Tea<svg><text>drawn</text></svg></td><td><select><option>Small</option>"
+         "<option>Large</option></select></td><td>$4</td><td><div role='button'>Buy</div></td></tr></table></form>",
+         ["Card ending 4242", "- Colour dark", "| Tea |  | $4 |  |"]),
+    "a form whose fields have the names of an element's own properties":
+        ("<form><input type='hidden' name='hidden'><h2>Order</h2>Two cups" + "".join(f"<input name='{n}'>" for n in ODD_NAMES[2:]) + "</form>"
+         "<form><input name='tagName'><p>To Ada</p></form><img name='body'><img name='title'>", ["## Order", "Two cups", "To Ada"]),
+    "a table's hidden sections stay out, however they're hidden, and so does a hidden table in it, which leaves the rows as they are":
+        ("<table><thead hidden><tr><th>Item</th></tr></thead><tbody><tr><td>Tea<table style='display:none'><tr><td>x</td></tr></table></td><td>$1</td></tr></tbody>"
+         "<tbody style='display:none'><tr><td>Hidden<script>var x = 1</script></td><td>$9</td></tr></tbody><tbody style='visibility:collapse'><tr><td>Off</td></tr></tbody>"
+         "<tbody style='content-visibility:hidden'><tr><td>Later</td></tr></tbody><tfoot aria-hidden='true'><tr><td>Sum</td></tr></tfoot></table>", ["| Tea | $1 |"]),
+    "text of no size stays out, and so does a see-through dialog or tooltip laid over the page; see-through text in the page's flow is read: it "
+    "fades in once it's scrolled to":
+        ("<main>Your order<span style='font-size:0'> no size</span><div style='opacity:0'>Ships Monday</div><p>Tea<span style='position:absolute;opacity:0'>tooltip</span></p>"
+         "</main><div style='position:fixed;inset:0;opacity:0;pointer-events:none'>Delete your account?</div>", ["Your order", "Ships Monday", "Tea"]),
     "open shadow roots, with what's put in their slots where it shows":
         ("<main><x-card>Put in it<b slot='end'>The end</b></x-card><p>It costs <x-price></x-price> now</p></main>" + SHADOW,
          ["## Card", "Put in it", "Its own text", "The end", "It costs $4 now"]),

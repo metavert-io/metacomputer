@@ -510,94 +510,106 @@ GPU_PROBE = r"""(async () => {
   return out;
 })()"""
 
+# A form's fields, and a document's named forms and pictures, take the place of its own properties of the same name: of() and
+# ask() read and call what every element has, whatever the page calls its fields.
+OWN_JS = r"""
+  const of = (el, name) => Reflect.get(Object.getPrototypeOf(el), name, el), ask = (el, name, ...a) => of(el, name).apply(el, a);
+  const tag = el => of(el, 'tagName').toUpperCase(), attr = (el, name) => ask(el, 'getAttribute', name) || '';
+  const find = (el, what) => Array.from(ask(el, 'querySelectorAll', what));"""
+
 # The page's text as a person sees it, in reading order and each piece once: what stands right in a div, a section, a span or
 # an element of the page's own as well as in paragraphs, headings, lists and tables; what's in a form; and what's in an open
-# shadow root, with what's put in its slots where it shows. Text that runs on in one line stays together. Left out: what's
-# hidden, menus, the page's own header, footer and side columns (an article's or a section's are its text), buttons, and
-# what's in fields.
-READ_JS = r"""((max) => {
+# shadow root, with what's put in its slots where it shows. Text that runs on in one line stays together, and boxes with a gap
+# between them are read apart. Left out: what's hidden, menus, the page's own header, footer and side columns (an article's or a
+# section's are its text), buttons, and what's in fields.
+READ_JS = r"""((max) => {""" + OWN_JS + r"""
   const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|NAV|BUTTON|SELECT|TEXTAREA|DATALIST)$/;
   const PHRASE = /^(A|ABBR|B|BDI|BDO|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|OUTPUT|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|U|VAR)$/;
-  const tag = el => el.tagName.toUpperCase(), role = el => el.getAttribute('role') || '';
-  const tidy = t => String(t || '').trim().replace(/\s+/g, ' ');
-  const score = el => { let t = 0; for (const p of el.querySelectorAll('p')) t += (p.innerText || '').length; return t; };
-  let main = Array.from(document.querySelectorAll('article,main,[role=main]'));        // the page's main part
-  if (!main.length) { let bs = 0;
-    for (const el of document.querySelectorAll('div,section')) { const s = score(el); if (s > bs) { bs = s; main = [el]; } } }
-  const bulk = Math.max(0, ...main.map(el => (el.innerText || '').length));
-  const shadows = Array.from(document.querySelectorAll('*')).some(el => el.shadowRoot);
-  let out = [], run = '', n = 0;
+  const tidy = t => String(t || '').trim().replace(/\s+/g, ' '), long = els => els.reduce((n, el) => n + tidy(of(el, 'innerText')).length, 0);
+  const main = find(document, 'article,main,[role=main]');        // the page's main part; if it marks none, a guess: what holds most of its paragraphs
+  let guess = null, bulk = Math.max(0, ...main.map(el => long([el])));
+  if (!main.length) for (const el of find(document, 'div,section')) { const s = long(find(el, 'p')); if (s > bulk) { bulk = s; guess = el; } }
+  let out = [], run = '', n = 0, plain = false, last = null, apart = false;       // last: where the last text ended; apart: a box began or ended since
   const put = t => { if (t) { out.push(t); n += t.length; } };
   const flush = () => { const t = run.replace(/ *\n */g, '\n').replace(/ +/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); run = ''; put(t); };
-  const hidden = (el, st) => el.hidden || el.getAttribute('aria-hidden') === 'true' || st.display === 'none' || st.contentVisibility === 'hidden';
-  const kids = el => el.shadowRoot ? el.shadowRoot.childNodes : tag(el) === 'SLOT' && el.assignedNodes().length ? el.assignedNodes() : el.childNodes;
-  const words = el => {         // all of an element's text as one piece; innerText leaves out what's in shadow roots and slots
-    if (!shadows || !(el.shadowRoot || Array.from(el.querySelectorAll('*')).some(x => x.shadowRoot || tag(x) === 'SLOT'))) return tidy(el.innerText);
-    const kept = [out, run, n]; out = []; run = ''; walk(el, true); flush(); const t = out.join(' '); [out, run, n] = kept; return tidy(t); };
-  const links = el => {         // a block of nothing but links, beside a longer main part: a menu
-    const l = el.querySelectorAll('a[href]'); let t = tidy(el.innerText); if (l.length < 3 || t.length >= bulk) return false;
+  const hidden = (el, st) => of(el, 'hidden') || attr(el, 'aria-hidden') === 'true' || st.display === 'none' || st.contentVisibility === 'hidden' ||
+    (st.opacity === '0' && /^(fixed|absolute)$/.test(st.position));        // a closed dialog or tooltip; in the page's flow it fades in when it's scrolled to
+  const shows = (el, top) => { for (; el !== top; el = of(el, 'parentNode')) if (hidden(el, getComputedStyle(el))) return false; return true; };
+  const kids = el => of(el, 'shadowRoot') ? of(el, 'shadowRoot').childNodes : tag(el) === 'SLOT' && el.assignedNodes().length ? el.assignedNodes() : of(el, 'childNodes');
+  const gap = (a, b, size) =>         // more than a fifth of the letters' size between two texts of one line, or between two boxes
+    (apart || Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2) &&
+    Math.min(Math.abs(b.left - a.right), Math.abs(a.left - b.right)) > size / 5;
+  const words = el => {         // all of an element's text as one piece
+    const kept = [out, run, n, plain]; [out, run, plain] = [[], '', true]; walk(el, true); flush();
+    const t = tidy(out.join(' ')); [out, run, n, plain] = kept; return t; };
+  const links = el => {         // a row of nothing but links, beside a longer main part: a menu (a list of them in a part that's a guess is its text)
+    const l = find(el, 'a[href]'); let t = tidy(of(el, 'innerText'));
+    if (l.length < 3 || t.length >= bulk || (guess && guess.contains(el) && find(el, 'li').length)) return false;
     for (const a of l) t = t.replace(tidy(a.innerText), ''); return !/[\p{L}\p{N}]/u.test(t); };
-  const table = (el, within) => { const seen = x => !hidden(x, getComputedStyle(x));
-    if (el.caption && seen(el.caption)) put(words(el.caption));
-    for (const r of el.rows) { if (n > max) return; const cells = seen(r) ? Array.from(r.cells).filter(seen) : [];
-      if (el.querySelector('table')) { for (const c of cells) { walk(c, within); flush(); } }        // a layout: its cells are read in turn
-      else if (cells.length) put('| ' + cells.map(words).join(' | ') + ' |'); } };
+  const table = (el, within) => {
+    if (el.caption && shows(el.caption, el)) put(words(el.caption));
+    const layout = find(el, 'table').some(x => shows(x, el));
+    for (const r of el.rows) { if (n > max) return; const cells = Array.from(r.cells).filter(c => shows(c, el));
+      if (layout) { for (const c of cells) { walk(c, within); flush(); } }        // its cells are read in turn
+      else { const t = cells.map(words); if (t.some(Boolean)) put('| ' + t.join(' | ') + ' |'); } } };
   const walk = (el, within) => {
     const own = getComputedStyle(el), box = /flex|grid/.test(own.display);
     for (const c of kids(el)) {
       if (n + run.length > max) return;
       if (c.nodeType === 3) {
-        if (!c.data.trim()) { run += ' '; continue; }
-        const r = document.createRange(); r.selectNodeContents(c);
-        if (own.visibility === 'visible' && r.getClientRects().length) run += c.data.replace(/^pre|break-spaces/.test(own.whiteSpace) ? /[^\S\n]+/g : /\s+/g, ' ');
+        if (!c.data.trim()) { if (!box) run += ' '; continue; }
+        const r = new Range(); r.selectNodeContents(c); const at = r.getClientRects();
+        if (own.visibility !== 'visible' || own.fontSize === '0px' || !at.length) continue;
+        const t = c.data.replace(/^pre|break-spaces/.test(own.whiteSpace) ? /[^\S\n]+/g : /\s+/g, ' ');
+        if (last && gap(last, at[0], parseFloat(own.fontSize))) run += ' ';
+        run += own.textTransform === 'uppercase' ? t.toUpperCase() : t; last = at[at.length - 1]; apart = false;
         continue; }
       if (c.nodeType !== 1) continue;
-      const t = tag(c), st = getComputedStyle(c);
+      const t = tag(c), st = getComputedStyle(c), role = attr(c, 'role');
       if (t === 'BR') { run += '\n'; continue; }
       if (hidden(c, st)) continue;
-      if (SKIP.test(t) || role(c) === 'button') { run += ' '; continue; }
-      if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) || /^(banner|navigation|complementary|contentinfo)$/.test(role(c)))) continue;
+      if (SKIP.test(t) || role === 'button') { run += ' '; continue; }
+      if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) || /^(banner|navigation|complementary|contentinfo)$/.test(role))) continue;
       const inside = within || main.includes(c) || t === 'SECTION';
-      const typed = /^(H[1-6]|P|BLOCKQUOTE|PRE|FIGCAPTION|LI|TABLE)$/.test(t), beside = st.display === 'table-cell' || (box && PHRASE.test(t));
-      if (!typed && (beside || /^(inline|contents|ruby)|math/.test(st.display))) {
-        if (beside) run += ' ';
-        walk(c, inside);
-        if (beside) run += ' ';
+      const typed = !plain && /^(H[1-6]|P|BLOCKQUOTE|PRE|FIGCAPTION|LI|TABLE)$/.test(t);
+      if (!typed && (/^(inline|contents|ruby|table-cell$)|math/.test(st.display) || (box && PHRASE.test(t)))) {
+        const edge = !/^(inline|contents|ruby.*)$/.test(st.display);
+        apart ||= edge; walk(c, inside); apart ||= edge;
         continue; }
       if (!inside && links(c)) continue;
       flush();
-      if (t === 'TABLE') table(c, inside);
+      if (typed && t === 'TABLE') table(c, inside);
       else if (typed) { const w = words(c); if (w) put((/^H/.test(t) ? '#'.repeat(+t[1]) + ' ' : t === 'BLOCKQUOTE' ? '> ' : t === 'LI' ? '- ' : '') + w); }
       else if (t === 'DETAILS' && !c.open) { const s = Array.from(c.children).find(x => tag(x) === 'SUMMARY'); if (s) walk(s, inside); }
       else walk(c, inside);
       flush();
     }
   };
-  walk(document.body || document.documentElement, false); flush();
+  walk(of(document, 'body') || of(document, 'documentElement'), false); flush();
   const text = out.join('\n\n');
-  return {title: document.title, url: location.href, lang: document.documentElement.lang || '',
-          text: text.slice(0, max), chars: text.length, links: document.links.length,
-          headings: Array.from(document.querySelectorAll('h1,h2,h3')).slice(0, 60).map(h => (h.innerText || '').trim().slice(0, 200))};
+  return {title: of(document, 'title'), url: location.href, lang: of(document, 'documentElement').lang || '',
+          text: text.slice(0, max), chars: text.length, links: of(document, 'links').length,
+          headings: find(document, 'h1,h2,h3').slice(0, 60).map(h => (h.innerText || '').trim().slice(0, 200))};
 })"""
 
 # How an element is named and whether it's shown: the same for the read that numbers it and for the action that finds it
 # again. was: what the read's record keeps of it and an action compares (never what's typed in it: a filled field stays
-# the same field).
-ELEMENT_JS = r"""
-  const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
+# the same field), with the words a button or a link shows whatever it's named by.
+ELEMENT_JS = OWN_JS + r"""
+  const cut = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag(el));
   const label = el => {          // a field's name comes from its label and attributes, never from what's in it
-    if (el.labels && el.labels[0]) return el.labels[0].innerText;
-    const a = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') ||
-              el.getAttribute('name') || '';
+    const l = of(el, 'labels'); if (l && l[0]) return l[0].innerText;
+    const a = attr(el, 'aria-label') || attr(el, 'placeholder') || attr(el, 'title') || attr(el, 'name');
     if (a || field(el)) return a;
-    return el.innerText || '';
+    return of(el, 'innerText');
   };
-  const named = el => ({tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(),
-                        role: el.getAttribute('role') || '', name: String(label(el)).trim().replace(/\s+/g, ' ').slice(0, 200)});
-  const shown = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
-    return r.width !== 0 && r.height !== 0 && st.visibility !== 'hidden' && st.display !== 'none' && el.type !== 'hidden'; };
-  const was = el => { const n = named(el), words = el.tagName === 'INPUT' && /^(submit|button|reset|image)$/.test(el.type) ? el.value : '';
-    return [n.tag, n.type, n.role, el.isContentEditable ? el.getAttribute('aria-label') || '' : n.name, words.slice(0, 200)]
+  const named = el => ({tag: tag(el).toLowerCase(), type: attr(el, 'type').toLowerCase(), role: attr(el, 'role'), name: cut(label(el))});
+  const shown = el => { const r = ask(el, 'getBoundingClientRect'); const st = getComputedStyle(el);
+    return r.width !== 0 && r.height !== 0 && st.visibility !== 'hidden' && st.display !== 'none' && of(el, 'type') !== 'hidden'; };
+  const was = el => { const n = named(el), edited = of(el, 'isContentEditable');
+    const words = !field(el) ? edited ? '' : of(el, 'innerText') : tag(el) === 'INPUT' && /^(submit|button|reset|image)$/.test(el.type) ? el.value : '';
+    return [n.tag, n.type, n.role, edited ? attr(el, 'aria-label') : n.name, cut(words)]
       .map(v => v.replace(/[\ud800-\udfff]/gu, '\ufffd')); };        // (half an emoji doesn't come back as it went)
 """
 
@@ -605,18 +617,18 @@ ELEMENT_JS = r"""
 # the page put away with an old mark and brings back is never taken for the one that has its number now.
 ELEMENTS_JS = r"""((read) => {
   const els = []; let i = 0;""" + ELEMENT_JS + r"""
-  const secretish = el => el.type === 'password' || /one-time-code/i.test(el.autocomplete || '');
-  for (const el of document.querySelectorAll('[data-mcomp-ref]')) el.removeAttribute('data-mcomp-ref');
-  for (const el of document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=link],[contenteditable=true]')) {
+  const secretish = el => of(el, 'type') === 'password' || /one-time-code/i.test(of(el, 'autocomplete') || '');
+  for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');
+  for (const el of find(document, 'a[href],button,input,select,textarea,[role=button],[role=link],[contenteditable=true]')) {
     if (!shown(el)) continue;
-    const ref = 'e' + (++i); el.setAttribute('data-mcomp-ref', ref + '-' + read);
+    const ref = 'e' + (++i); ask(el, 'setAttribute', 'data-mcomp-ref', ref + '-' + read);
     els.push({ref, was: was(el), ...named(el),
-              value: secretish(el) ? '' : String(el.value === undefined ? '' : el.value).slice(0, 200),
-              checked: !!el.checked, disabled: !!el.disabled,
-              options: el.tagName === 'SELECT' ? Array.from(el.options).slice(0, 50).map(o => o.text.slice(0, 80)) : undefined});
+              value: secretish(el) ? '' : String(of(el, 'value') === undefined ? '' : of(el, 'value')).slice(0, 200),
+              checked: !!of(el, 'checked'), disabled: !!of(el, 'disabled'),
+              options: tag(el) === 'SELECT' ? Array.from(el.options).slice(0, 50).map(o => o.text.slice(0, 80)) : undefined});
     if (els.length >= 400) break;
   }
-  return {title: document.title, url: location.href, elements: els};
+  return {title: of(document, 'title'), url: location.href, elements: els};
 })"""
 
 
@@ -777,29 +789,29 @@ class Kept(Browser):
 # a second element, move it to another, or change the element itself.
 SET_JS = r"""((mark, before, ref, kind, value) => {""" + ELEMENT_JS + r"""
   const no = why => ({ok: false, why: why + ' (read the page again: web page read)'});
-  const all = document.querySelectorAll('[data-mcomp-ref="' + mark + '"]'), el = all[0];
+  const all = find(document, '[data-mcomp-ref="' + mark + '"]'), el = all[0];
   if (!el) return no('no element ' + ref);
   if (all.length > 1) return no('more than one element has the ref ' + ref + ' now');
   if (!shown(el)) return no(ref + ' is hidden now');
   if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(ref + ' has changed since the page was read');
   if (kind === 'look') return {ok: true};
   const secret = () => {
-    const lbl = [el.autocomplete, el.name, el.id, el.getAttribute('aria-label'), el.placeholder,
+    const lbl = [el.autocomplete, el.name, el.id, attr(el, 'aria-label'), el.placeholder,
                  el.labels && el.labels[0] ? el.labels[0].innerText : ''].join(' ');
     return el.type === 'password' || /one-time-code|one[- ]?time|\botp\b|2fa|verification code|security code|passcode/i.test(lbl);
   };
   const NO = {ok: false, why: 'a password or one-time-code field: fill it with metacomputer secrets fill --human (or secrets code), never web page fill'};
   if (kind !== 'click' && secret()) return NO;
-  el.scrollIntoView({block: 'center'}); el.focus();
+  ask(el, 'scrollIntoView', {block: 'center'}); ask(el, 'focus');
   if (kind !== 'click' && secret()) return NO;          // a page can change a field when it's focused
-  if (kind === 'click') { el.click(); return {ok: true}; }
+  if (kind === 'click') { ask(el, 'click'); return {ok: true}; }
   if (kind === 'select') { const o = Array.from(el.options || []).find(o => o.text.trim() === value || o.value === value);
     if (!o) return {ok: false, why: 'no such option'}; el.value = o.value; }
-  else if (el.isContentEditable) { el.textContent = value; }
+  else if (of(el, 'isContentEditable')) { el.textContent = value; }
   else { const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const set = Object.getOwnPropertyDescriptor(proto, 'value').set; set.call(el, value); }
   if (kind !== 'click' && secret()) {                  // ...or while it's filled: take the value back out
-    try { if (el.isContentEditable) el.textContent = ''; else el.value = ''; } catch (e) {}
+    try { if (of(el, 'isContentEditable')) el.textContent = ''; else el.value = ''; } catch (e) {}
     return NO; }
   el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
   return {ok: true, value_now: el.type === 'password' ? '' : String(el.value === undefined ? el.textContent : el.value).slice(0, 200)};

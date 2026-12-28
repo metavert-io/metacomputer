@@ -1916,14 +1916,16 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   says it changed, or when the page was opened by an earlier version and not read since. With a real Chromium
   (`MCOMP_TEST_CHROME`, Google Chrome or Playwright's copy, headless, a throwaway profile, pages of its own; skipped when
   there's none): a page read again after its banner went numbers what's shown from `e1` and a click and a fill reach that;
-  an action is refused, and nothing is clicked or filled, once its element was hidden, taken out, renamed, made another
-  kind of field, or its mark copied or moved to another element; an element the page puts back with an old mark isn't
-  taken for the one with that number now; a filled field can be filled again. And `web read`'s text, page by page: text
-  right in a div, a section, a span, a definition list or an element of the page's own; a page that's all in a form; inline
-  tags and `<br>`; text before, between and after blocks, in order and once; tables, in tables too; open shadow roots and
-  slots; several articles and what's beside them; hidden text, menus, the page's own header, footer and side column,
-  buttons and field values left out; and its limit, in many small pieces or one long one. No Firefox is run here:
-  tests/test_web_vm.py does, in a VM.
+  an action is refused, and nothing is clicked or filled, once its element was hidden, taken out, renamed, given other words
+  (a button or a link with a name of its own too), made another kind of field, or its mark copied or moved to another
+  element; an element the page puts back with an old mark isn't taken for the one with that number now; a filled field can
+  be filled again; a form whose fields have the names of an element's own properties is listed and clicked. And `web read`'s
+  text, page by page: text right in a div, a section, a span, a definition list or an element of the page's own; a page
+  that's all in a form, or all in one div; inline tags and `<br>`; boxes read apart when there's a gap between them, letters in
+  boxes read as one word; text before, between and after blocks, in order and once; tables, in tables too; open shadow roots
+  and slots; several articles and what's beside them; hidden text (of size 0 and see-through dialogs too), a table's hidden
+  sections, menus, the page's own header, footer and side column, buttons and field values left out, in paragraphs, lists and
+  cells as well; and its limit, in many small pieces or one long one. No Firefox is run here: tests/test_web_vm.py does, in a VM.
 - `MCOMP_CONFIG=... python3 tests/test_web_vm.py` (a test VM started by this checkout): a one-minute allowlist
   enforced by the gateway (an allowed site loads, an unlisted one and PTR and escaped-name questions don't,
   widening without a terminal is refused, the list ends on time), web gpu in both browsers, debug, read,

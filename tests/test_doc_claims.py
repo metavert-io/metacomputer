@@ -4007,9 +4007,10 @@ CLAIMS = [
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
      lambda m: raw("lib/page_guest.py").count("secret()") >= 3 and "if (a || field(el)) return a;" in raw("lib/page_guest.py")),
     ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
-     r"than one has it, or when\s+that element is hidden or isn't what was read any more",
+     r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
-         "for (const el of document.querySelectorAll('[data-mcomp-ref]')) el.removeAttribute('data-mcomp-ref');",
+         "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
+         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : n.name, cut(words)]",
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),
@@ -4017,8 +4018,12 @@ CLAIMS = [
      r"side columns, buttons, and what's in fields",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|NAV|BUTTON|SELECT|TEXTAREA|DATALIST)$/;",
-         "if (hidden(c, st)) continue;", "if (SKIP.test(t) || role(c) === 'button') { run += ' '; continue; }",
-         "if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) ||", "walk(document.body || document.documentElement, false); flush();"))),
+         "if (hidden(c, st)) continue;", "if (SKIP.test(t) || role === 'button') { run += ' '; continue; }",
+         "if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) ||", "walk(of(document, 'body') || of(document, 'documentElement'), false); flush();"))),
+    ("docs/commands.md", r"Hidden text includes text of size 0, and fully see-through text laid over the page \(`position: fixed` or `absolute`: a closed "
+     r"dialog, a tooltip\); see-through text in the page's own flow is read",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "(st.opacity === '0' && /^(fixed|absolute)$/.test(st.position));", "if (own.visibility !== 'visible' || own.fontSize === '0px' || !at.length) continue;"))),
     # Updates (lib/update.py, metacomputer update/version, install.sh's last step)
     ("docs/install.md", r"main moves forward only",
      lambda m: '"merge", "-q", "--ff-only", tcommit' in raw("lib/update.py") and '"reset", "--hard"' not in raw("lib/update.py")),
