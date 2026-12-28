@@ -315,12 +315,14 @@ def save_checks():
         check("save --max-bytes (a guest-mode copy: no more than the VM's disk holds): stops there, keeps what arrived",
               r.returncode == 4 and os.path.getsize(os.path.join(td, "d.mp4")) == 100000, (r.returncode, r.stderr))
         # Deadlines (a guest-mode copy): a VM that goes quiet, or drips bytes, can't hold the copy open.
-        for idle in (1, 5, 20):         # (on a busy Mac the shell can take longer than the first to print anything)
+        # On a busy Mac the shell can take longer than the first to print anything. The longest stays under HOLD_MAX_S,
+        # when a stream that never started is given up on instead (exit 6, no file).
+        for idle in (1, 5, 15):
             quiet = os.path.join(td, f"q{idle}.mp4")
             t0 = time.time()
             r = subprocess.run([sys.executable, REC, "save", quiet, "--min-free-gb", "0", "--idle-timeout", str(idle),
                                 "--", "sh", "-c", "printf abc; exec sleep 300"], capture_output=True, text=True, timeout=120)
-            took, kept = time.time() - t0, open(quiet, "rb").read()
+            took, kept = time.time() - t0, open(quiet, "rb").read() if os.path.exists(quiet) else b""
             if kept:
                 break
         check("save --idle-timeout: a VM that sends nothing more is cut off, keeping what arrived (exit 5)",

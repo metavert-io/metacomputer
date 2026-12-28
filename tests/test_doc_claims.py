@@ -152,6 +152,20 @@ def human_fills():
     return fields if refused and all(f'"{f}": {{' in human_script() for f in fields) and {"firefox", "chrome"} <= browsers else []
 
 
+def on_only_checks():
+    """--on PLACE refuses when the computer there isn't the one whose settings are loaded; it loads no other's."""
+    src = raw("bin/metacomputer")
+    body = src[src.index("on_resolve() {"):src.index('if [ "$MC_ON_GIVEN" = 1 ]; then')]
+    return '[ "$r" = "$VM_NAME" ] || die "--on $MC_ON_ARG means the computer $r' in body and "mc_load_settings" not in body
+
+
+def page_profiles():
+    """The bounded driver profiles that allow browser_prepare, which page mode starts with."""
+    folder = "config/driver-profiles"
+    return sorted(f[:-5] for f in os.listdir(os.path.join(LAB, folder))
+                  if f.endswith(".yaml") and re.search(r"^\s*- browser_prepare$", raw(f"{folder}/{f}"), re.M))
+
+
 def code_dialog_args_after_script():
     """The dialog's words go after its fixed script lines, as arguments; none is spliced into a line."""
     src = raw(CODES)
@@ -3489,9 +3503,17 @@ CLAIMS = [
      lambda m: "let r = try opsSSH(t, remote: humanFillRemote()" in raw(HUMAN) and "sealed sessions need SSH_AUTH=key for now" in raw(SERVER)
      and "page-mode fills and API tokens use their own accounts and still work" in raw(SERVER)
      and "page-mode fills and API tokens use their own accounts and still work" in raw("bin/metacomputer")),
-    ("skills/metacomputer/SKILL.md", r"\"the one in the cloud\" → `--on cloud`, each picked the same way \(a place with none says so\)",
+    ("skills/metacomputer/SKILL.md", r"a place \(\"a computer on this Mac\", \"the one in the cloud\"\) → the computer there, by where `list_computers` says each is",
      lambda m: placement.PROVIDERS and all(placement.at(p, placement.CLOUD) for p in placement.PROVIDERS)
-     and placement.nothing_at("cloud") == placement.NO_CLOUD),
+     and '"place": v.get("place"), "where": v.get("where")' in raw("lib/mcp_lazy.py")),
+    ("skills/metacomputer/SKILL.md", r"`--on PLACE` before a command only checks the place: it never switches computers",
+     lambda m: on_only_checks()),
+    ("docs/commands.md", r"It checks the place and never switches computers: when the one there isn't the one the command would act on without "
+                         r"it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\)",
+     lambda m: on_only_checks()),
+    ("skills/metacomputer/SECRETS.md", r"the VM takes only bounded driver sessions \(`DRIVER_MODE=bounded`\): only its `(\w+)` profile "
+                                       r"\(`DRIVER_PROFILE`\) has page mode; with any other, hand the sign-in to the user",
+     lambda m: page_profiles() == [m[1]] and "human-mode fills need a standard driver session" in raw(HUMAN)),
     ("docs/commands.md", r"`--on` keeps those at `PLACE` \(a place with none says so\)",
      lambda m: "cloud" in placement.nothing_at("cloud") and all(placement.nothing_at(p) for p in placement.PROVIDERS)),
     ("SECURITY.md", r"a link to any other host is refused in fixed words, its host never\s+named or asked about",

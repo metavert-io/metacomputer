@@ -56,11 +56,11 @@ All notable changes to metacomputer are recorded here. The format follows
 
 - **What the skill and the docs say about sign-ins and cloud computers is true again** (the skill's SKILL.md and SECRETS.md,
   README.md, SECURITY.md, docs/guide.md, docs/commands.md, docs/moving-from-spaces.md). The skill told agents that every
-  computer is on this Mac and that there's none in the cloud: it now says how to pick the one there (`--on cloud`). The
+  computer is on this Mac and that there's none in the cloud: it now says how to pick the one there. The
   sign-in steps said a saved login can be filled only in page-mode Chrome: they start with human mode now (`metacomputer
   secrets fill NAME --field password --human`, in the VM's Firefox), as the rest of the skill does, with page mode as the
   other way, and say what each can't do (human-mode fills need `SSH_AUTH=key`, and take no `text` secret). A fill that
-  finds no page-mode Chrome says to add `--human`. The page for people coming from Cua Spaces no longer promises MCP
+  finds no page-mode Chrome says to add `--human`, where it can be. The page for people coming from Cua Spaces no longer promises MCP
   tools. `tests/test_doc_claims.py` fails when a page says any of this again.
 - **The Claude desktop extension takes the signals that end it before it starts metacomputer's command**
   (`coding-agents/claude-code/mcpb/index.cjs`). One that came in the instant the command started ended the extension's own

@@ -493,6 +493,11 @@ struct GuestRead {
     var cut = false                 // the text was cut where it was read (the helper says so, or it reaches relayTextMax)
 }
 
+/// No Chrome the fill account can reach. The second is only for a fill that human mode can make (Server.swift, opFill):
+/// `login`, a `text` secret, a relay and a page-mode purchase take no --human, so they're never told to add it.
+let noPageChrome = "no Chrome with DevTools is running: open the page in page-mode Chrome (browser_prepare)"
+let noPageChromeOrHuman = "no Chrome with DevTools is running: add --human to fill the focused field of the VM's Firefox (or a Chrome started normally), or open the page in page-mode Chrome (browser_prepare)"
+
 /// Why a fill or a check failed, in this process's words: the reasons secret-fill gives, matched by what they say,
 /// never copied, since the VM has every value it was ever given and could put one in any form into its answer.
 func fillReason(_ guest: String) -> String {
@@ -519,7 +524,7 @@ func fillReason(_ guest: String) -> String {
         ("the focus moved while filling", "the focus moved while filling; the text may have gone to another field (check the page)"),
         ("the field holds", "the field doesn't hold as many characters as were typed (a length limit, or the page changed it)"),
         ("no open tab on", "no open tab on the secret's sites in the driver's Chrome; open the site first"),
-        ("no Chrome with DevTools", "no Chrome with DevTools is running: add --human to fill the focused field of the VM's Firefox (or a Chrome started normally), or open the page in page-mode Chrome (browser_prepare)"),
+        ("no Chrome with DevTools", noPageChrome),
         ("no Chrome is running on profile", "no Chrome is running on that profile"),
         ("the selector isn't valid CSS", "the selector isn't valid CSS (it searches the page itself, not frames or shadow roots)"),
         ("the selector matches", "the selector doesn't match exactly one element"),

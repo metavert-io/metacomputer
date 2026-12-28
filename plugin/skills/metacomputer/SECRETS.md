@@ -55,7 +55,8 @@ A fill types into the focused field of the browser you have open. **Human mode c
 The vault reads the site from the browser's address bar, checks the focused field is the right kind (a password field for `password`, a text entry for `username` and `otp`), and types the value as real keystrokes. With `--human` it takes `--field password`, `username` or `otp`, and no `--selector`, `--profile` or `--browser-pid`; it fills the active window, or the one `--window-id W` names (`list_windows`). A secret that asks is asked about for each field. When it refuses:
 - the address bar disagrees with the page: something was typed into the bar and not opened. Press Escape in the bar, or reload, and try again;
 - the field is inside a frame: use page mode, or hand the sign-in to the user;
-- the VM takes only bounded driver sessions (`DRIVER_MODE=bounded`), or refuses the desktop account's key (`SSH_AUTH=cert`): page mode works there.
+- the VM takes only bounded driver sessions (`DRIVER_MODE=bounded`): only its `browser` profile (`DRIVER_PROFILE`) has page mode; with any other, hand the sign-in to the user;
+- the VM refuses the desktop account's key (`SSH_AUTH=cert`): page mode works there.
 
 **In page-mode Chrome** (leave out `--human`):
 1. Open the sign-in page (`browser_prepare`, `browser_navigate`).
