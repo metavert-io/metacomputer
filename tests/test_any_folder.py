@@ -271,13 +271,15 @@ def the_filter():
         ("~other/bin:/a", "/a"), ("~:/a", "/a"), ("$(touch x):`touch y`:/a", "/a"), ("", system), (":", system), (".", system), ("bin:lib", system))]
     cases += [("PYTHONPATH", v, w) for v, w in (
         (None, None), ("", ""), ("/a:/b", "/a:/b"), (":/a", "/a"), ("/a:", "/a"), ("lib:/a:../b", "/a"), (":", ""), (".", ""), ("~/lib:/a", "/a"))]
+    # ~/bin with a home folder that isn't an absolute one, or none: such an entry would be a folder of the one it's started in
+    cases = [(*c, "/home/me") for c in cases] + [("PATH", "~/bin:/a", "/a", home) for home in (".", "me", "", "~", None)]
     wrong = []
-    for var, value, want in cases:
-        env = {"HOME": "/home/me", "PATH": system, **({var: value} if value is not None else {})}
+    for var, value, want, home in cases:
+        env = {"PATH": system, **({"HOME": home} if home is not None else {}), **({var: value} if value is not None else {})}
         r = subprocess.run(["/bin/bash", "-c", '. "$0/scripts/strictargs.sh"; /usr/bin/env', LAB], env=env, capture_output=True, text=True)
         got = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln).get(var)
         if got != want or r.stderr:
-            wrong.append((var, value, got, r.stderr[:100]))
+            wrong.append((var, value, home, got, r.stderr[:100]))
     r = subprocess.run(["/bin/bash", "-c", '. "$0/scripts/strictargs.sh"; /usr/bin/env', LAB], env={"HOME": "/home/me"}, capture_output=True, text=True)
     path = next((ln[5:] for ln in r.stdout.splitlines() if ln.startswith("PATH=")), None)
     if not path or any(not e.startswith("/") for e in path.split(":")):

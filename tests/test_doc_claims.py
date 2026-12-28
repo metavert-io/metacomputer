@@ -1241,8 +1241,8 @@ CLAIMS = [
     # Started from any folder (scripts/strictargs.sh sa_folders, get.sh's copy; tests/test_any_folder.py starts everything
     # from a folder that isn't to be trusted, and searches the code for a place that would take something from it)
     ("SECURITY.md", r"## Started from any folder\s[\s\S]{0,400}\*\*Programs and Python modules are looked for in absolute folders only\.\*\* An empty or a\s+"
-                    r"relative entry of `PATH` or `PYTHONPATH` means the folder a program is started in\. Every\s+metacomputer command and script "
-                    r"leaves such entries out, for itself and for all it\s+starts, and keeps the others as you set them",
+                    r"relative entry of `PATH` or `PYTHONPATH` means the folder a program is started in\. Every\s+`metacomputer` command and "
+                    r"every bash script leaves such entries out, for itself and for\s+all it starts, and keeps the others as you set them",
      lambda m: any_folder_filter() and "def the_filter():" in raw("tests/test_any_folder.py") and "def started_there(td):" in raw("tests/test_any_folder.py")),
     ("SECURITY.md", r"\*\*The Python inside its scripts runs isolated\*\* \(`python3 -I`\): its modules are Python's\s+own and metacomputer's",
      lambda m: not re.search(r'"\$\{?\w*PY\w*\}?"(?: -[A-Za-z]+)* (?:-c|-) ', "".join(re.sub(r'"\$\{?\w*PY\w*\}?" -I\b', "", raw(f)) for f in (
@@ -1258,7 +1258,7 @@ CLAIMS = [
                     r"place in the code doesn't keep to these rules",
      lambda m: "test_any_folder" in re.search(r"NO_VM_SUITES=\((.*?)\)", raw("scripts/release.sh"), re.S).group(1)
      and all(w in raw("tests/test_any_folder.py") for w in ("there.all(reads, env)", 'there(["mcp-lazy"]', "bash_programs()", '"agent-plugin", "bin", "metacomputer"'))),
-    ("SECURITY.md", r"A file you name is still read from the folder you're in\s+\(`metacomputer put report\.pdf`\)\. And setup and `metacomputer agents` run the "
+    ("SECURITY.md", r"A file you name is still read from the folder you're in\s+\(`metacomputer put report\.pdf`\)\. Setup and `metacomputer agents` run the "
                     r"coding agents'\s+own commands \(`claude`, `codex` and the others\): what those read in the folder they're run\s+in is up to them",
      lambda m: "os.path.abspath(" in raw("lib/guest_put.py")),
     # The rules note, for apps that drop a server's instructions (lib/mcp_lazy.py add_rules, mcp_hub.rules_note)

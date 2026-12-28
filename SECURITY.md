@@ -69,8 +69,8 @@ nothing it finds there:
 
 - **Programs and Python modules are looked for in absolute folders only.** An empty or a
   relative entry of `PATH` or `PYTHONPATH` means the folder a program is started in. Every
-  metacomputer command and script leaves such entries out, for itself and for all it
-  starts, and keeps the others as you set them.
+  `metacomputer` command and every bash script leaves such entries out, for itself and for
+  all it starts, and keeps the others as you set them.
 - **The Python inside its scripts runs isolated** (`python3 -I`): its modules are Python's
   own and metacomputer's.
 - **The C library is loaded by its full path**, never looked up by name.
@@ -82,10 +82,12 @@ plugins' launchers in a folder that holds a stand-in for each of these, and chec
 none of them runs and that everything still does what it should. It also fails when a new
 place in the code doesn't keep to these rules.
 
-Two things stay as they were. A file you name is still read from the folder you're in
-(`metacomputer put report.pdf`). And setup and `metacomputer agents` run the coding agents'
+Three things stay as they were. A file you name is still read from the folder you're in
+(`metacomputer put report.pdf`). Setup and `metacomputer agents` run the coding agents'
 own commands (`claude`, `codex` and the others): what those read in the folder they're run
-in is up to them.
+in is up to them. And one of the project's Python programs that you run by itself
+(`bench/bench.py`, those in `lib/` and `scripts/`) is started by your own shell, with your
+`PATH` and `PYTHONPATH` as they are.
 
 ## Signed action log (`ACTION_LOG=on`)
 

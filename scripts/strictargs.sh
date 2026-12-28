@@ -31,7 +31,7 @@ sa_folders() { # PATH or PYTHONPATH: that variable without those entries
   local left="${!1-}:" e keep=""
   while [ -n "$left" ]; do
     e="${left%%:*}"; left="${left#*:}"
-    case "$1:$e" in *:/*) keep="$keep:$e" ;; "PATH:~/"*) keep="$keep:${HOME-}/${e#??}" ;; esac
+    case "$1:$e" in *:/*) keep="$keep:$e" ;; "PATH:~/"*) case "${HOME-}" in /*) keep="$keep:$HOME/${e#??}" ;; esac ;; esac
   done
   [ -n "$keep" ] || [ "$1" != PATH ] || keep=:/usr/bin:/bin:/usr/sbin:/sbin
   eval "$1=\${keep#:}"
