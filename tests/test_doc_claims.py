@@ -304,12 +304,12 @@ def claude_header_unlogged():
     logging = s[s.index("def call_args("):s.index("# --- the connection")]
     la = vc_fn("run_step")
     la = la[la.index("def log_args(keep):"):la.index('extra = {"env": env}')]
-    return ("header" not in logging and "env" not in la and '"MCOMP_CLAUDE_TOKEN": tok["token"]' in vc_fn("do_start")
+    return ("header" not in logging and "env" not in la and '"MCOMP_CLAUDE_TOKEN": tok["token"]' in vc_fn("start_session")
             and "header.update(header_extra or {})" in s)
 
 
 def claude_record_without_token():
-    st = vc_fn("do_start")
+    st = vc_fn("start_session")
     rec = st[st.index('rec = {"session"'):st.index("save_state(")]
     keys = set(re.findall(r'"([a-z_]+)":', rec))
     return ("token_id" in keys and "token" not in keys and vm_claude.state_dir().endswith(os.sep + "claude")
@@ -317,7 +317,8 @@ def claude_record_without_token():
 
 
 def claude_acting():
-    acting = all("read_only=False" in vc_fn(f) for f in ("do_start", "do_send", "do_keys", "do_show", "do_stop"))
+    acting = ("return start_session(" in vc_fn("do_start")
+              and all("read_only=False" in vc_fn(f) for f in ("start_session", "do_send", "do_keys", "do_show", "do_stop")))
     looking = all("read_only=True" in vc_fn(f) and "read_only=False" not in vc_fn(f) for f in ("do_read", "do_wait", "do_status"))
     rs = vc_fn("run_step")
     return acting and looking and '"override": o["override"] and not read_only' in rs and "vm_shell.run_guarded(" in rs
