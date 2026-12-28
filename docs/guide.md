@@ -1390,7 +1390,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | mcomp-vm won't build | It needs Apple's Command Line Tools (`xcode-select --install`). Or use `./install.sh --lume=standard`. |
 | `metacomputer: command not found` | Add `~/.local/bin` to your `PATH`, or use the full path. |
 | `record start` refuses `RECORD_DIR` | Its parent folder doesn't exist, usually a drive that isn't connected. |
-| `metacomputer recordings` says a recording is `unfinished` | Its `record stop` was interrupted, a stretch where a key was on screen couldn't be blanked yet (no room above `IMPORT_MIN_FREE_GB`, or ffmpeg is missing), or its video is still in a VM that couldn't be reached (`RECORD_TO=guest`). Run `metacomputer record stop` again: nothing of it is lost. |
+| `metacomputer recordings` says a recording is `unfinished` | Its `record stop` was interrupted, a stretch where a key was on screen couldn't be blanked yet (no room above `IMPORT_MIN_FREE_GB`, or ffmpeg is missing), or its video is still in a VM that couldn't be reached (`RECORD_TO=guest`). Run `metacomputer record stop` again: it goes on from there. |
 | `metacomputer secrets` says the vault is locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
