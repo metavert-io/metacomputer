@@ -7786,9 +7786,10 @@ def mint_claims():
          lambda m: re.search(r"change\(&e\)\s+write\(\)", revoke) and revoke.count("mintDeleteKey(") == 1
          and 'case "revoked":' in fn("func opMintRetry") and 'if o.stateKnown == "revoked" && o.old_key_id != nil {' in fn("func planMint")),
         ("SECURITY.md", r"stays listed with the revoked record in `mint --rules`: what it was for, its name at the vendor and when; `secrets status` "
-                        r"says there is one",
+                        r"says there is one while the vault is unlocked",
          lambda m: "let unk = e.possibleKeys(name).map(\\.listing)" in fn("func mintedListing") and "let possible = mintPossibleKeys(p)" in srv
-         and '"mint_unknowns"' in raw("vault/Commands.swift")),
+         # (what the unlock process answers; locked, there's none to answer)
+         and '"mint_unknowns"] { if let v = res[k] { out[k] = v } }' in raw("vault/Commands.swift")),
         ("SECURITY.md", r"Mint, retry, revoke and resolve of\s+one name never overlap",
          lambda m: "guard let lock = MintLock.take(paths, name, wait: 0)" in fn("func opMint(")
          and "MintLock.take(paths, name, wait: 0)" in fn("func opMintRetry")

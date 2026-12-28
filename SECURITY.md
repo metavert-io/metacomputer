@@ -4704,10 +4704,10 @@ holds a deleted key's value: remove it there with each store's own command, or m
 `--rotate`. Each deletion is written down as it's done, so a revoke that stops halfway goes on when you run it again, and
 nothing delivers a deleted key meanwhile. A key that may exist and has no id to delete it by (a mint cut off before its
 answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
-its name at the vendor and when; `secrets status` says there is one. Until you resolve it no mint takes the name, and its
-kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once
-you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the
-current one, with its destinations.
+its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
+mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable
+answer may have made, once you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key
+being replaced back as the current one, with its destinations.
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a
