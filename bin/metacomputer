@@ -2272,7 +2272,7 @@ do_record() {
       fi ;;
     moments)
       local f="${1:-}"; [ -n "$f" ] || die "usage: metacomputer record moments RECORDING.mp4|.json"
-      "$PY" "$LAB_ROOT/lib/recording.py" moments "${f%.mp4}.json" ;;
+      f="${f%.json}"; "$PY" "$LAB_ROOT/lib/recording.py" moments "${f%.mp4}.json" ;;
     *) die "usage: metacomputer record start [NAME] [FPS] | stop | status | moments FILE" ;;
   esac
 }
@@ -2319,10 +2319,11 @@ do_recordings() {
     ok "guest ~/metacomputer-runs synced to recordings/guest-runs/"
   fi
   "$PY" - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" <<'EOF'
-import json, os, subprocess, sys, time
+import os, sys, time
 root, n, extra = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
 from termsafe import escape_for_terminal as esc
+import recording
 vids, roots = [], [root]
 if extra and os.path.isdir(extra) and not os.path.realpath(extra).startswith(os.path.realpath(root) + os.sep):
     roots.append(extra)   # RECORD_DIR outside this checkout
@@ -2335,16 +2336,11 @@ vids.sort(reverse=True)
 if not vids:
     print("no recordings yet"); sys.exit(0)
 for mt, p in vids[:n]:
-    side = p[:-4] + ".json"; task = ""
-    if os.path.isfile(side) and not os.path.islink(side):
-        try:
-            j = json.load(open(side)); task = str(j.get("task") or j.get("test") or j.get("kind") or "")
-            if j.get("result"): task += f" [{j['result']}]"
-        except Exception: pass
-    dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p],
-                         capture_output=True, text=True).stdout.strip()
-    try: dur = f"{float(dur):6.1f}s"
-    except ValueError: dur = "   ?  "
+    j = recording.read_description(p[:-4] + ".json") or {}      # (the VM's to write, in what was synced from it)
+    task = str(j.get("task") or j.get("test") or j.get("kind") or "")[:200]
+    if j.get("result"): task += f" [{str(j['result'])[:80]}]"
+    dur = recording.probe_duration(p)
+    dur = "   ?  " if dur is None else f"{dur:6.1f}s"
     print(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}  {dur}  {os.path.getsize(p)/2**20:6.1f} MB  "
           f"{esc(os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p)}  {esc(task)}")
 EOF
@@ -2865,9 +2861,10 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       done < <(find "$host" -type f -name '*.mp4' -size +0 -print0 2>/dev/null)
       export_options
       MCOMP_RESULTS_DIR="$LAB_ROOT/results" "$PY" - "$host" "$LAB_ROOT/lib" "$copied" "$keeprep" <<'EOF'
-import json, os, subprocess, sys, time
+import json, os, sys, time
 host, lib, copied, keeprep = sys.argv[1:5]
 sys.path.insert(0, lib)
+import recording
 from termsafe import escape_for_terminal as esc
 items = {"videos": [], "contact_sheets": [], "screenshots": [], "files": []}
 for d, dirs, fs in os.walk(host):
@@ -2878,9 +2875,8 @@ for d, dirs, fs in os.walk(host):
         if os.path.islink(p) or not os.path.isfile(p):
             continue
         if f.endswith(".mp4"):
-            dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p],
-                                 capture_output=True, text=True).stdout.strip()
-            items["videos"].append({"path": p, "seconds": round(float(dur), 1) if dur else None})
+            dur = recording.probe_duration(p)       # (None: one ffprobe can't tell, or takes too long over)
+            items["videos"].append({"path": p, "seconds": None if dur is None else round(dur, 1)})
         elif f.endswith("-contact.png"):
             items["contact_sheets"].append(p)
         elif "/turn-" in "/" + rel or f in ("task.json", "artifacts.json"):

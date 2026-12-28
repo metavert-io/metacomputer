@@ -54,12 +54,14 @@ import hashlib
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
 
 GIB = 1 << 30
 SAVE_CHECK_EVERY = 64 << 20     # bytes saved between free-space checks (and one before the first)
+DESCRIPTION_MAX = 4 << 20       # a description file is some kB (a day of calls: a few MB); one from the VM can be anything
 
 # Arguments worth showing in a moment, in order; the rest of a call is in the action log.
 SHOW = ("app", "name", "bundle_id", "title", "url", "key", "keys", "action", "path", "role",
@@ -711,18 +713,43 @@ def cmd_capture(a):
     return rc if rc >= 0 else 1
 
 
+def read_description(path):
+    """A recording's description file (.json), or None when it has none to go by: no such file, a link or anything but a
+    plain file (never waited for), more than DESCRIPTION_MAX bytes, or not one JSON object of an ordinary depth and
+    size. Files synced from the VM are the VM's to write, so a bad one is a recording without a description."""
+    import wirelimits
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > DESCRIPTION_MAX:
+                return None
+            data = f.read(DESCRIPTION_MAX + 1)
+        side = wirelimits.loads(data) if len(data) <= DESCRIPTION_MAX else None
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return None
+    return side if isinstance(side, dict) else None
+
+
 def cmd_moments(a):
-    side = json.load(open(a.json, encoding="utf-8"))
-    ms = side.get("moments") or []
+    side = read_description(a.json)
+    if side is None:
+        print("no description for this recording (none is there, or it can't be read as one)", file=sys.stderr)
+        return 1
+    # A description file can come from the VM (recordings --sync): each moment is taken only as what it should be, and
+    # its words are escaped.
+    ms = [m for m in side["moments"] if isinstance(m, dict)] if isinstance(side.get("moments"), list) else []
     if not ms:
         print("no key moments (the action log was off or nothing was called while recording)")
-        return
-    # A description file can come from the VM (recordings --sync): its words are escaped.
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        return 0
     from termsafe import escape_for_terminal as esc
+    word = lambda v: v if isinstance(v, str) else ""     # noqa: E731
     for m in ms:
+        t = m.get("t")
+        at = fmt_t(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t < 1e9 else "?"
         how = " (refused)" if m.get("refused") else " (error)" if m.get("error") else ""
-        print(esc(f"{fmt_t(m['t']):>8}  {m['tool']}{how}  {m.get('what', '')}".rstrip()))
+        print(esc(f"{at:>8}  {word(m.get('tool'))[:200]}{how}  {word(m.get('what'))[:400]}".rstrip()))
+    return 0
 
 
 def cmd_unsynced(a):

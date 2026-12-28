@@ -396,6 +396,19 @@ def finalize_keeps_reserve():
             and "os.unlink(a.mp4)" in fin and chunks_claimed())
 
 
+def description_bounded():
+    """A recording's description file is read one way everywhere (recording.read_description)."""
+    import recording
+    import inspect
+    rd = inspect.getsource(recording.read_description)
+    return (recording.DESCRIPTION_MAX == 4 << 20 and "os.O_NOFOLLOW | os.O_NONBLOCK" in rd
+            and "stat.S_ISREG(st.st_mode)" in rd and "f.read(DESCRIPTION_MAX + 1)" in rd
+            and "except (OSError, ValueError, RecursionError, MemoryError):" in rd
+            and "read_description(a.json)" in inspect.getsource(recording.cmd_moments)
+            and "recording.read_description(p[:-4]" in function_text("do_recordings")
+            and "json.load(" not in function_text("do_recordings"))
+
+
 def media_by_whole_time():
     """A copied video is judged from its end back by its length; one whose length can't be read by any stretch that began
     before it ended; each one left out is named with why."""
@@ -1581,6 +1594,9 @@ CLAIMS = [
      lambda m: 'warn "RECORD_TO=guest:' in function_text("do_record")),
     ("SECURITY.md", r"`record stop` then cuts the stream on the Mac at once, saves what arrived and says why",
      lambda m: '[ "$path" = "(VM unreachable)" ] && waits=2' in function_text("do_record")),
+    ("SECURITY.md", r"One is read only up to (\d+) MB, never through a link and never from a pipe or a device; one that's bigger, "
+                    r"nested too deep or isn't a JSON object counts as no description",
+     lambda m: m[1] == "4" and description_bounded()),
     ("README.md", r"streamed to your Mac as it records so a run that wipes the VM can't take it back",
      lambda m: record_to_host()),
     ("README.md", r"it streams to your Mac as it records \(`RECORD_TO=host`, the default\)", lambda m: record_to_host()),

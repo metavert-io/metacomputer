@@ -2085,6 +2085,10 @@ say which mode is.
   however large or slow, is never cut off. What arrived before a deadline is kept.
   The one exchange without a deadline is the stream itself, which runs until
   `record stop` (or until the Mac's free space reaches its reserve).
+- **It bounds a description file that came from the VM.** `recordings --sync` copies description files with the
+  recordings, and the VM can write anything there. One is read only up to 4 MB, never through a link and never from a
+  pipe or a device; one that's bigger, nested too deep or isn't a JSON object counts as no description, so it can't stop
+  `metacomputer recordings`, `record moments`, or the copy before a reset, a restore or a baseline.
 - **Its events carry nothing the VM chose.** A VM that holds a value from the vault
   could spell it in a file name, a size, a video's own length or its recorder's
   reply. So `task.recording_failed` gives a fixed reason category, never what the

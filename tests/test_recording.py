@@ -1226,6 +1226,87 @@ def wipe_tests():
         shutil.rmtree(out_dir, ignore_errors=True)
 
 
+def description_checks():
+    """What a description file (.json beside a video; the VM's to write in what's synced from it) can cost: one that's too
+    big, too deep or no description at all is a recording without one, for the listing, `record moments` and the listing
+    `reset`, `restore` and `baseline` run before they delete anything."""
+    print("# description files that aren't")
+    import recording
+    import tracemalloc
+    td = tempfile.mkdtemp(prefix="mcomp-rec-desc-")
+    lab, vm = os.path.join(td, "lab"), os.path.join(td, "vm", "run")
+    runs = os.path.join(lab, "recordings", "guest-runs", "run")
+    most = getattr(recording, "DESCRIPTION_MAX", 4 << 20)
+    try:
+        clip = os.path.join(td, "clip.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=32x32:d=1:r=5", clip], check=True)
+        os.makedirs(vm)
+        said = {"good": b'{"task": "SAID GOOD", "result": "PASS", "moments": [{"t": 1.5, "tool": "click", "what": "x=1"}, 7]}',
+                "words": b'{"task": {"SAID": ["WORDS"]}, "result": [1], "moments": {"t": 1}}',
+                "big": b'{"task": "SAID BIG", "x": "' + b" " * most + b'"}',
+                "many": b'{"task": "SAID MANY", "x": [' + b"[]," * 1_100_000 + b"[]]}",
+                "deep": b'{"task": "SAID DEEP", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+                "long": b'{"task": "SAID LONG", "x": ' + b"9" * 5000 + b"}",
+                "list": b'["SAID LIST"]', "utf8": b'{"task": "SAID \xff\xfe"}', "none": None}
+        for name, text in said.items():
+            shutil.copy(clip, os.path.join(vm, name + ".mp4"))
+            if text is not None:
+                with open(os.path.join(vm, name + ".json"), "wb") as f:
+                    f.write(text)
+        stubs = ('vm_running() { return 0; }\nvm_tar_copy() { mkdir -p "$1"; cp -R "$TD/vm/." "$1/"; }\n'
+                 'vm_answer() { :; }\ncapture_excludes() { CAPTURE_EXCLUDES=""; }\ncapture_sweep() { :; }\ncapture_sweep_flag() { SWEEP_MEDIA=(); }\n')
+        script = lambda body: cli_script(td, ("do_recordings", "sync_or_stop", "do_record"), stubs + body)     # noqa: E731
+        env = {"MCOMP_EVENTS_DIR": os.path.join(td, "events")}
+        r = run_bash(script("sync_or_stop reset; echo WENT-ON"), env, timeout=120)
+        check("the copy before a reset goes on whatever the VM's description files hold", r.returncode == 0
+              and "WENT-ON" in r.stdout and "Traceback" not in r.stderr, (r.returncode, r.stdout[-200:], r.stderr[-500:]))
+        # In a folder of the Mac's, whatever put it there: a link and a pipe are never followed or waited for.
+        with open(os.path.join(td, "elsewhere.json"), "w") as f:
+            f.write('{"task": "SAID LINK"}')
+        for name in ("link", "pipe", "folder"):
+            shutil.copy(clip, os.path.join(runs, name + ".mp4"))
+        os.symlink(os.path.join(td, "elsewhere.json"), os.path.join(runs, "link.json"))
+        os.mkfifo(os.path.join(runs, "pipe.json"))
+        os.mkdir(os.path.join(runs, "folder.json"))
+        try:
+            r = run_bash(script("do_recordings 50"), env, timeout=60)
+            lines = {os.path.basename(m[1])[:-4]: line for line in r.stdout.splitlines()
+                     if (m := re.search(r"  (\S+\.mp4)  ", line + "  "))}
+            why = (r.returncode, r.stdout[-1500:], r.stderr[-500:])
+        except subprocess.TimeoutExpired:
+            lines, why = {}, "the listing never ended"
+        bad = [n for n in (*said, "link", "pipe", "folder") if n not in ("good", "words")]
+        check("the listing names every recording, with a good description's words", "SAID GOOD [PASS]" in lines.get("good", "")
+              and set(lines) == {*said, "link", "pipe", "folder"}, why)
+        for name in bad:
+            check(f"...and shows one whose description is {name} as one without", name in lines and "SAID" not in lines[name],
+                  lines.get(name, why))
+        for name in ("good", "words", *bad):
+            try:
+                r = subprocess.run([sys.executable, REC, "moments", os.path.join(runs, name + ".json")], capture_output=True,
+                                   text=True, timeout=20)
+                got = (r.returncode, r.stdout, r.stderr[-400:])
+            except subprocess.TimeoutExpired:
+                got = (None, "", "it never ended")
+            if name in bad:
+                check(f"record moments, a description that's {name}: said in a line", got[0] == 1 and got[1] == ""
+                      and got[2].count("\n") == 1 and "no description" in got[2], got)
+            else:
+                check(f"record moments, {name}: what can be read of it", got[0] == 0 and got[2] == ""
+                      and ("0:01  click  x=1" in got[1] if name == "good" else "no key moments" in got[1]), got)
+        r = run_bash(script(f'do_record moments "{runs}/good.json"; do_record moments "{runs}/good.mp4"'), env)
+        check("record moments takes the video or its description file", r.stdout.count("0:01  click  x=1") == 2,
+              (r.stdout, r.stderr[-300:]))
+        many = os.path.join(runs, "many.json")
+        tracemalloc.start()
+        side, peak = recording.read_description(many), tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        check("a small file of a million values is refused before it's parsed (what it would take is never taken)",
+              side is None and peak < 3 * os.path.getsize(many), (peak, os.path.getsize(many)))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def main():
     if not shutil.which("ffmpeg"):
         print("SKIP: ffmpeg is not installed")
@@ -1356,6 +1437,7 @@ def main():
         finalize_guard_checks()
         sync_guard_checks()
         record_cli_checks()
+        description_checks()
         task_sync_checks()
     finally:
         if before is None:

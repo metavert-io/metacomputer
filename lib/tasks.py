@@ -724,6 +724,7 @@ def desktop_recordings(task):
     if not rd or t0 is None or not os.path.isdir(rd):
         return out
     from datetime import datetime
+    import recording
     try:
         names = sorted(os.listdir(rd))
     except OSError:
@@ -731,7 +732,7 @@ def desktop_recordings(task):
     for f in names:
         if not f.endswith(".json") or len(out) >= 50:
             continue
-        side = read_json(os.path.join(rd, f), 1 << 20)
+        side = recording.read_description(os.path.join(rd, f))
         if not side or side.get("kind") != "desktop recording (metacomputer record)" or (vm and side.get("vm") != vm):
             continue
         try:

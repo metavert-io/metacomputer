@@ -294,6 +294,9 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A description file from the VM can't stop a listing** (`lib/recording.py`). `metacomputer recordings`, `record moments`,
+  `task finish` and the copy before a reset, a restore or a baseline read at most 4 MB of one, and a recording whose
+  description is bigger, nested too deep or damaged shows without one. `record moments` takes the description file too.
 
 ### Security
 

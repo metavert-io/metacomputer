@@ -1458,7 +1458,10 @@ VM, and checks:
   through once it's gone;
 - a recording whose VM went away: `restore_from` and `stop` with the VM already off
   still save what was streamed, and `record start` saves a stale streamed recording
-  first instead of refusing.
+  first instead of refusing;
+- description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
+  UTF-8, a link, a pipe, a folder): each recording is listed, without a description, `record moments` says it in a line,
+  and the copy before a reset goes on.
 
 `tests/test_guest_import.py` checks `--keep-existing`, which `task finish` and the copier
 use: a turn file already on the Mac is kept, one the VM has changed since is named and
