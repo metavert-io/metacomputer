@@ -6,10 +6,17 @@
 #   finalize (narrow sudo, cloud-init off) -> stop -> clone the baseline.
 #
 #   scripts/build-vm.sh            refuses if the VM or baseline already exists
-#   scripts/build-vm.sh --replace  deletes and rebuilds the working VM AND baseline
+#   scripts/build-vm.sh --replace  deletes and rebuilds the working VM AND baseline; it asks first (--yes: don't ask),
+#                                  and copies a running VM's recordings to this Mac before it deletes anything
+#                                  (--discard-unsynced: go on without what can't be copied)
 . "$(dirname "$0")/strictargs.sh"
-# Nothing but --replace: anything else (an option it doesn't have, a word) is a usage error, before anything runs.
-if ! sa_check build-vm.sh "metacomputer build [--replace]" 0 0 "--replace" "" "$@"; then sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi   # usage only
+# Its own options only: anything else (one it doesn't have, a word) is a usage error, before anything runs.
+usage="metacomputer build [--replace [--yes] [--discard-unsynced]]" SA_DEFER=1
+if ! sa_check build-vm.sh "$usage" 0 0 "--replace --yes --discard-unsynced" "" "$@"; then sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi   # usage only
+REPLACE=0 YES=0 DISCARD=""
+for a in "$@"; do case "$a" in --replace) REPLACE=1 ;; --yes) YES=1 ;; --discard-unsynced) DISCARD="$a" ;; esac; done
+[ $REPLACE = 1 ] || [ $# = 0 ] || sa_fail build-vm.sh "$usage" "--yes and --discard-unsynced go with --replace"
+sa_parsed build-vm.sh
 set -Eeuo pipefail
 MC_SCRIPT_SAID="${MCOMP_VM:-}${MCOMP_CONFIG:-}${MCOMP_EXPECT_VM:-}"   # the VM named, before lib.sh reads the settings
 . "$(dirname "$0")/lib.sh"
@@ -22,16 +29,17 @@ script_session_guard "$MC_SCRIPT_SAID" build "$@" || exit 1
 # The optional event stream (docs/events.md): build_done or build_failed, however the build ends.
 # Refusing to overwrite an existing VM sends nothing; an interrupted build (Ctrl-C) is info.
 BUILD_QUIET_EXIT=0
-trap 'rc=$?; if [ $rc = 0 ]; then emit_event lifecycle build_done info "The virtual computer $VM_NAME was built" "metacomputer start";
-      elif [ $rc = 130 ] || [ $rc = 143 ]; then emit_event lifecycle build_failed info "Building the virtual computer $VM_NAME was interrupted" "metacomputer build --replace to start again" "exit=$rc";
+trap 'rc=$?; if [ $rc = 0 ]; then emit_event lifecycle build_done info "The virtual computer $VM_NAME was built" "$(mc_cmd) start";
+      elif [ $rc = 130 ] || [ $rc = 143 ]; then emit_event lifecycle build_failed info "Building the virtual computer $VM_NAME was interrupted" "$(mc_cmd) build --replace to start again" "exit=$rc";
       elif [ "$BUILD_QUIET_EXIT" = 0 ]; then emit_event lifecycle build_failed error "Building the virtual computer $VM_NAME failed (exit $rc)" "see ${BUILD_LOG:-the newest logs/build-*.log}" "exit=$rc"; fi' EXIT
-REPLACE=0; [ "${1:-}" = "--replace" ] && REPLACE=1
 # The handoff check, held for the whole build (scripts/lib.sh script_handoff_hold): --replace stops and deletes the VM
 # the user may have, and every build sets the guest up, finalizes it, clears its run files and stops it, so no
 # handoff opens meanwhile; while one is open, nothing of the VM's is looked at, stopped, deleted or written.
 script_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }
 TS="$(date +%Y%m%d-%H%M%S)"
 BUILD_LOG="$LOG_DIR/build-$TS.log"
+# At a terminal, descriptor 3 stays on it until the old VM is stopped: what saves its recordings may have to ask there.
+ASK_FD=2; if [ -t 0 ] && [ -t 2 ]; then exec 3>&2; ASK_FD=3; fi
 exec > >(tee -a "$BUILD_LOG") 2>&1
 say "build $TS (log: ${BUILD_LOG#"$LAB_ROOT"/})"
 
@@ -66,26 +74,84 @@ build_identity_check
 # there now, and nothing of this VM's kept in another location (scripts/lib.sh mc_storage_need). Checked again before
 # the create and the baseline's copy.
 mc_storage_need "not building $VM_NAME"
+# This marker says that $VM_NAME is a build in progress (install.sh reads it: only then is a VM without its baseline an
+# interrupted build, and even then it's replaced only on an explicit --replace-vm). It goes when the baseline exists.
+BUILD_MARKER="$RUN_DIR/build-unfinished-$VM_NAME"
 # A listing that fails is never "absent": nothing is created or deleted on a guess.
+found=" "       # which of the two are there
 for vm in "$VM_NAME" "$BASELINE_NAME"; do
   st="$(vm_lookup "$vm")" || die "couldn't list the VMs with $LUME, so it can't tell whether $vm exists; nothing was changed"
-  if [ "$st" = present ] && [ $REPLACE -ne 1 ]; then
-    BUILD_QUIET_EXIT=1; die "$vm already exists; use '$(mc_cmd) reset' to restore it, or build --replace to rebuild"
+  [ "$st" = present ] || continue
+  if [ $REPLACE -ne 1 ]; then
+    BUILD_QUIET_EXIT=1; die "$vm already exists; use '$(mc_cmd) reset' to restore it, or '$(mc_cmd) build --replace' to rebuild"
   fi
   # --replace deletes it: never one whose state can't be told (it may be running; vm_status "unknown").
-  [ "$st" != present ] || vm_known_or_die "$vm" "deleting and rebuilding it (--replace)"
+  vm_known_or_die "$vm" "deleting and rebuilding it (--replace)"
+  found="$found$vm "
 done
+was_found() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }
+# --replace asks first, as reset does (--yes: agreed already), naming what it deletes and saying what is lost with it.
+# Without a terminal to ask on, or with any answer but y, nothing was changed: no failed build.
+if [ "$found" != " " ] && [ $YES = 0 ]; then
+  if was_found "$VM_NAME"; then
+    q="Delete the VM '$VM_NAME'"
+    if was_found "$BASELINE_NAME"; then q="$q and its baseline '$BASELINE_NAME'"
+    elif [ -f "$BUILD_MARKER" ]; then q="$q (a build that didn't finish)"; fi
+    q="$q, then build again from scratch? Everything in the VM is lost: files, apps and sign-ins (volumes, and the recordings and results on this Mac, are kept"
+    if vm_running "$VM_NAME"; then q="$q; recordings still in the VM are copied here first)"
+    else q="$q; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them)"; fi
+  else
+    q="Delete the baseline '$BASELINE_NAME', then build the VM and its baseline from scratch? ($VM_NAME isn't there: $(mc_cmd) reset makes it again from that baseline instead)"
+  fi
+  BUILD_QUIET_EXIT=1
+  [ -t 0 ] || die "$q — refusing without a terminal; re-run with --yes"
+  printf '%s [y/N] ' "$q"; read -r a || a=""
+  case "$a" in y|Y) BUILD_QUIET_EXIT=0 ;; *) die "cancelled; nothing was deleted" ;; esac
+fi
 command -v ssh-keygen >/dev/null || die "ssh-keygen not found"
 "$(dirname "$0")/build-tools.sh"
 build_identity_check   # again before the downloads (fetch-artifacts.sh cleans up in .cache, a place no VM's folder is)
 "$(dirname "$0")/fetch-artifacts.sh"
 build_identity_check   # and before anything of the VM's is deleted: the settings may have changed meanwhile
 
-# The build goes ahead. Until it finishes, this marker says that $VM_NAME is a build in progress (install.sh
-# reads it: only then is a VM without its baseline an interrupted build, and even then it's replaced only on
-# an explicit --replace-vm). It goes when the baseline exists.
-BUILD_MARKER="$RUN_DIR/build-unfinished-$VM_NAME"
+# --- --replace: the old VM is saved, stopped and deleted ----------------------
+# Its keys, known_hosts and features file stay as they are until it's gone: when it can't be saved, stopped or deleted,
+# it's there and reached as before.
+old=()
+for vm in "$VM_NAME" "$BASELINE_NAME"; do
+  st="$(vm_lookup "$vm")" || die "couldn't list the VMs with $LUME before replacing them; nothing was deleted"
+  [ "$st" = present ] || continue
+  # One that appeared since the first look isn't ours to delete, nor was it asked about.
+  was_found "$vm" || die "$vm appeared while this build was getting ready (made by something else); nothing was deleted"
+  old+=("$vm")
+done
+if [ $REPLACE = 1 ]; then
+  # What reset does before it deletes a VM (bin/metacomputer save_and_stop): it stops here, nothing deleted, unless the VM's
+  # recordings are on this Mac and it's shut down.
+  MCOMP_EXPECT_VM="$VM_NAME" "$LAB_ROOT/bin/metacomputer" _build-save ${DISCARD:+"$DISCARD"} 2>&"$ASK_FD" 3>&- || exit 1
+  build_identity_check     # once more: the copy can take a while
+  # A hub still serving the VM being replaced pinned its host key (lib/mcp_hub.py pin_identity) and would refuse the
+  # new one: it ends here, and the next client starts a hub for the new VM.
+  ( export_options; "$PY" "$LAB_ROOT/lib/mcp_hub.py" stop --quiet ) >/dev/null 2>&1 || true
+fi
+exec 3>&-
+for vm in ${old[@]+"${old[@]}"}; do
+  [ "$vm" = "$VM_NAME" ] || vm_stop "$vm" --force      # a baseline runs only when someone started it by hand
+  vm_stopped_or_die "$vm" "deleting it (--replace)" "Nothing was deleted"
+done
+# The build goes ahead: from here on, $VM_NAME is a build in progress.
+marked=0; [ -f "$BUILD_MARKER" ] || marked=1
 printf 'started=%s\nvm=%s\n' "$TS" "$VM_NAME" > "$BUILD_MARKER"
+for vm in ${old[@]+"${old[@]}"}; do
+  say "--replace: deleting $vm"
+  if ! runner_delete "$vm"; then
+    if [ "$vm" = "${old[0]}" ]; then
+      [ $marked = 0 ] || rm -f "$BUILD_MARKER"       # nothing was: the VM isn't a build in progress
+      die "$vm wasn't deleted (above); nothing was replaced"
+    fi
+    die "$vm wasn't deleted (above), but $VM_NAME was: $(mc_cmd) reset makes it again from that baseline, and $(mc_cmd) build --replace tries this again"
+  fi
+done
 # Keys, then the host key's known_hosts entry.
 for k in admin ops mcp fill proxy hostkey; do   # fill, proxy: the secrets accounts (mcfill, mcproxy)
   # A finished build deletes the host key's private half (below), so a rebuild makes a new
@@ -98,20 +164,6 @@ echo "[127.0.0.1]:$SSH_PORT $(cut -d' ' -f1,2 "$SSH_DIR/hostkey.pub")" > "$KNOWN
 rm -f "$SSH_DIR/guest-features"
 
 # --- 1. VM shell --------------------------------------------------------------
-# A hub still serving the VM being replaced pinned its host key (lib/mcp_hub.py pin_identity) and would refuse the
-# new one: it ends here, and the next client starts a hub for the new VM.
-[ "$REPLACE" != 1 ] || ( export_options; "$PY" "$LAB_ROOT/lib/mcp_hub.py" stop --quiet ) >/dev/null 2>&1 || true
-for vm in "$VM_NAME" "$BASELINE_NAME"; do
-  st="$(vm_lookup "$vm")" || die "couldn't list the VMs with $LUME before replacing them; nothing was deleted"
-  if [ "$st" = present ]; then
-    # Deleted only on --replace, checked again here: a VM that appeared since the first look isn't ours to delete.
-    [ $REPLACE -eq 1 ] || die "$vm appeared while this build was getting ready (made by something else); nothing was deleted"
-    say "--replace: deleting $vm"
-    vm_stop "$vm" --force
-    vm_stopped_or_die "$vm" "deleting it (--replace)" "Nothing was deleted"
-    runner_delete "$vm" || die "$vm wasn't deleted (above); nothing was replaced"
-  fi
-done
 # Storage the old VM had attached (docs/storage.md): stop its watcher, sync S3 volumes once more, let go of
 # the locks. Volumes and their files stay; the new VM attaches them at its first start.
 ( export_options; "$PY" "$LAB_ROOT/lib/storage.py" release --quiet ) || true

@@ -899,7 +899,7 @@ fi
 case "$vm_state:$build_vm:$vm_replace" in
   built:0:*) done_+=("the VM $VM_NAME") ;;
   none:1:*) todo+=("build the VM $VM_NAME: about 1.5 GB of downloads, then a few minutes unattended") ;;
-  *:1:1) todo+=("${b}delete${o} the VM $VM_NAME and its clean snapshot (--replace-vm), then build them again: about 1.5 GB of downloads, then a few minutes") ;;
+  *:1:1) todo+=("${b}delete${o} the VM $VM_NAME and its clean snapshot (--replace-vm), with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first); then build them again: about 1.5 GB of downloads, then a few minutes") ;;
   interrupted:0:*) todo+=("leave the VM $VM_NAME alone: an earlier build of it didn't finish (--replace-vm rebuilds it)") ;;
   nobaseline:0:*) todo+=("leave the VM $VM_NAME alone: it has no clean snapshot and may hold your work (see the last step)") ;;
   snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there (metacomputer reset restores it)") ;;
@@ -1060,12 +1060,15 @@ else
     built:0:*) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;
     *:1:1)
       warn "--replace-vm: deleting $VM_NAME and $BASELINE_NAME, then building them again"
-      vm_build --replace
+      # --yes: --replace-vm asked for it, and the plan above said what's lost. A VM whose build didn't finish has no
+      # recordings of yours and often can't be reached to look, so that doesn't stop it.
+      discard=""; [ "$vm_state" != interrupted ] || discard=--discard-unsynced
+      vm_build --replace --yes ${discard:+"$discard"}
       report_vm_built ;;
     none:1:0) vm_build; report_vm_built ;;
     interrupted:*)
       die "an earlier build of $VM_NAME didn't finish ($(sed -n 's/^started=/started /p' "$VM_MARKER" 2>/dev/null | head -1)), so it was left as it is." \
-          "To delete it and build it again: ./install.sh --replace-vm (or metacomputer build --replace)." \
+          "To delete it and build it again: ./install.sh --replace-vm" \
           "Everything else is set up." ;;
     nobaseline:*)
       die "$VM_NAME exists without its clean snapshot ($BASELINE_NAME), and nothing says a build of it was under way," \

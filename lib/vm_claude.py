@@ -614,10 +614,11 @@ def step_failure(code, res, fields, what):
         st = res.get("status")
         return Failed(EXIT_TIMEOUT if st == "timeout" else EXIT_INTERRUPTED if res.get("kind") == "interrupted"
                       else EXIT_FAILED, (res.get("message") or f"the {what} didn't finish in the virtual computer"))
+    import handoff             # its words for a command to this VM: a bare `metacomputer` can reach another one
     msg = {6: "no Claude Code session by that name is running in the virtual computer"
               + (" (it has ended)" if fields.get("state") == "exited" else "") + " (metacomputer claude status)",
-           7: "tmux isn't in this VM (the image has it; was it removed?): rebuild the VM (metacomputer build --replace, "
-              "with the user's OK)",
+           7: "tmux isn't in this VM (the image has it; was it removed?): rebuild the VM "
+              f"({handoff.cli_words()} build --replace, with the user's OK)",
            8: "Claude Code isn't installed in the VM" + (" and its installer failed (it needs the internet: "
               "https://claude.ai/install.sh)" if fields.get("installing") else " (start without --no-install)"),
            9: "a Claude Code session by that name is already running (metacomputer claude stop, or another --session)",

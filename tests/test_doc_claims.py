@@ -415,13 +415,15 @@ def chunks_claimed():
 
 
 def sync_before_delete():
-    """reset, restore and baseline copy ~/metacomputer-runs first and stop before deleting unless the copy is whole;
-    --discard-unsynced (never --yes) or 'discard' typed at a terminal goes on; a missing or empty folder is whole;
-    a listing that can't be had is never whole."""
-    stop = function_text("sync_or_stop")
-    return ('sync_or_stop "$evtype"' in function_text("restore_from")
-            and function_text("restore_from").index('sync_or_stop "$evtype"')
-            < function_text("restore_from").index('runner_delete "$VM_NAME"')
+    """reset, restore, baseline and build --replace copy ~/metacomputer-runs first and stop before deleting unless the copy
+    is whole; --discard-unsynced (never --yes) or 'discard' typed at a terminal goes on; a missing or empty folder is
+    whole; a listing that can't be had is never whole."""
+    stop, save = function_text("sync_or_stop"), function_text("save_and_stop")
+    restore, build = function_text("restore_from"), raw("scripts/build-vm.sh")
+    return (save.index('sync_or_stop "$1"') < save.index('vm_stop "$VM_NAME"') < save.index('stopped_or_die "$2" "$3"')
+            and restore.index('save_and_stop "$evtype"') < restore.index('runner_delete "$VM_NAME"')
+            and 'save_and_stop "build --replace"' in function_text("do_build_save")
+            and build.index('_build-save ${DISCARD:+"$DISCARD"} 2>&"$ASK_FD" 3>&- || exit 1\n') < build.index('runner_delete "$vm"')
             and "sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*'" in function_text("do_baseline")
             and "do_recordings --sync >/dev/null && whole=1" in stop and '[ $whole = 1 ] && [ $rc = 0 ] && return 0' in stop
             and stop.count("$whole = 1") == 1   # both checks every time: no way out on the copy alone
@@ -432,6 +434,28 @@ def sync_before_delete():
             and "tar -cf - -T /dev/null" in function_text("do_recordings"))
 
 
+def replace_asks():
+    """build --replace asks before anything is made, stopped or deleted, naming what it deletes and saying what's lost with
+    it; without a terminal it refuses without --yes; and the VM's keys and known_hosts change only after the deletes
+    (tests/test_build_refusals.py runs it)."""
+    build = raw("scripts/build-vm.sh")
+    ask = build[build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then'):]
+    ask = ask[:ask.index("\nfi\n")]
+    return ('q="Delete the VM \'$VM_NAME\'"' in ask and 'q="$q and its baseline \'$BASELINE_NAME\'"' in ask
+            and "Everything in the VM is lost: files, apps and sign-ins" in ask
+            and ask.index("— refusing without a terminal; re-run with --yes") < ask.index('read -r a') < ask.index("nothing was deleted")
+            and build.index(ask) < build.index('/build-tools.sh"\n') < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
+            < build.index("ssh-keygen -q -t ed25519") < build.index('> "$KNOWN_HOSTS"'))
+
+
+def replace_vm_saves():
+    """install.sh --replace-vm: `build --replace` without a second question; what can't be copied stops it, but for a VM
+    whose build didn't finish."""
+    inst = raw("install.sh")
+    return ('[ "$vm_state" != interrupted ] || discard=--discard-unsynced\n      vm_build --replace --yes ${discard:+"$discard"}\n' in inst
+            and "(a running VM's recordings are copied to this Mac first)" in inst and sync_before_delete())
+
+
 def stops_checked():
     """Stopped is read after every stop (scripts/lib.sh vm_stopped_or_die: the runner's word, with the VM's run process
     gone) before anything of the VM's is let go, deleted, copied or replaced (tests/test_vm_runner.py runs the commands
@@ -439,7 +463,9 @@ def stops_checked():
     ask, delete = fn_src("scripts/lib.sh", "vm_stopped_or_die"), fn_src("scripts/lib.sh", "runner_delete")
     return ('st="$(vm_settled_status "$1")"' in ask and '[ "$st" = stopped ] || vm_state_die' in ask
             and 0 < delete.find("vm_stopped_or_die") < delete.find('"$LUME" delete')
-            and all("stopped_or_die" in function_text(f) for f in ("do_stop", "restore_from", "do_checkpoint", "do_baseline"))
+            and all("stopped_or_die" in function_text(f) for f in ("do_stop", "save_and_stop", "restore_from", "do_checkpoint",
+                                                                   "do_baseline"))
+            and raw("scripts/build-vm.sh").index('vm_stopped_or_die "$vm"') < raw("scripts/build-vm.sh").index('runner_delete "$vm"')
             and "after every stop of a VM" in raw("tests/test_vm_runner.py"))
 
 
@@ -1585,9 +1611,30 @@ CLAIMS = [
                     r"stop only once the VM has sent nothing for (\d+) s: a copy that keeps moving, however large or slow, "
                     r"is never cut off",
      lambda m: m[1] == "120" and recording_deadlines()),
-    ("SECURITY.md", r"`reset`, `restore` and `baseline` copy the VM's `~/metacomputer-runs` first, and delete it \(with the "
-                    r"VM, or inside it\) only once that copy is whole\. A folder that's missing or empty counts as whole",
+    ("SECURITY.md", r"`reset`, `restore`, `baseline` and `build --replace` copy the VM's `~/metacomputer-runs` first, and "
+                    r"delete it \(with the VM, or inside it\) only once that copy is whole\. A folder that's missing or empty "
+                    r"counts as whole",
      lambda m: sync_before_delete()),
+    ("SECURITY.md", r"A VM that's stopped when `reset`, `restore` or `build --replace` runs isn't started to copy its recordings: "
+                    r"what's only inside it goes with it \(the prompt says so\)",
+     lambda m: "aren't copied before it's replaced" in function_text("save_and_stop")
+     and all("$(unsynced_note)" in function_text(f) for f in ("do_reset", "do_restore"))
+     and "the VM is stopped, so recordings still inside it are not copied" in function_text("unsynced_note")
+     and "the VM is stopped, so recordings still inside it are not copied" in raw("scripts/build-vm.sh")),
+    ("SECURITY.md", r"`install\.sh --replace-vm` goes on without what it can't copy from a VM whose build didn't finish",
+     lambda m: replace_vm_saves()),
+    ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
+                        r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
+    ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
+     lambda m: replace_asks()),
+    ("docs/commands.md", r"Before it deletes anything it finishes a running desktop recording, copies a running VM's recordings and "
+                         r"shuts it down, as `reset` does, and stops there if that copy isn't whole \(`--discard-unsynced` goes on\)",
+     lambda m: sync_before_delete() and stops_checked()),
+    ("README.md", r"`reset`, `restore`, `baseline`, `build --replace` and deleting a checkpoint ask first",
+     lambda m: replace_asks() and all('\n  confirm "' in function_text(f) for f in ("do_reset", "do_restore", "do_baseline"))
+     and 'confirm "Delete checkpoint' in function_text("do_checkpoint")),
+    ("architecture.md", r"Until the first delete the VM's keys and `known_hosts` stay, so one that couldn't be saved, stopped or "
+                        r"deleted is reached as before", lambda m: replace_asks()),
     ("SECURITY.md", r"that one stays \(the first to come, or one the Mac had before\), and the later one is left out, named, and "
                     r"never counted as copied: the copy isn't whole", lambda m: two_files_stay_two()),
     ("SECURITY.md", r"names no file this Mac doesn't have under that name, at that size", lambda m: two_files_stay_two()),
@@ -1618,10 +1665,10 @@ CLAIMS = [
     ("SECURITY.md", r"are read with a byte limit and a deadline",
      lambda m: 'recording.py" capture --max-bytes "$max" --timeout "$t"' in function_text("vm_answer")
      and "vm_answer 4194304 60" in function_text("do_task_sync")),
-    ("SECURITY.md", r"`metacomputer stop`, `reset`, `restore` and `baseline` save what was streamed whether or not the VM is still "
-                    r"running",
-     lambda m: "( do_record stop )" in function_text("finish_recording")
-     and function_text("restore_from").index("\n  finish_recording\n") < function_text("restore_from").index("vm_running")
+    ("SECURITY.md", r"`metacomputer stop`, `reset`, `restore`, `baseline` and `build --replace` save what was streamed whether or "
+                    r"not the VM is still running",
+     lambda m: "( do_record stop )" in function_text("finish_recording") and sync_before_delete()
+     and function_text("save_and_stop").index("\n  finish_recording\n") < function_text("save_and_stop").index("vm_running")
      and function_text("do_baseline").index("\n  finish_recording\n") < function_text("do_baseline").index("sync_or_stop")
      and function_text("do_stop").count("( do_record stop )") == 2),
     ("SECURITY.md", r"the Mac copies each finished one every `TASK_SYNC_INTERVAL` seconds \((\d+)\), once, and `task finish` "
@@ -2281,8 +2328,10 @@ CLAIMS = [
     ("SECURITY.md", r"A recording's stream is started by `record start` itself, after its checks \(there's no command\s+of "
                     r"its own to run\), and keeps `record start`'s dispatch lock until the stream is up, so no handoff "
                     r"opens in between\s+even if `record start` is stopped on the way \(a stream not up within 20 s, no "
-                    r"bytes from it waiting either, is ended\s+before the lock goes: it never starts\); the internal commands that write to the guest are metacomputer's own: `_vnc-install` "
-                    r"only from\s+a build or at your own terminal, `_vnc-push` only at your terminal; and every value that "
+                    r"bytes from it waiting either, is ended\s+before the lock goes: it never starts\); the internal commands "
+                    r"that write to the guest, or stop it, are metacomputer's own: `_vnc-install`\s+and `_build-save` \(what "
+                    r"`build --replace` does before it deletes the VM\) only from\s+a build or at your own terminal, "
+                    r"`_vnc-push` only at your terminal; and every value that "
                     r"reaches the recorder's\s+shell in the VM is checked first \(the name by the name rule, the frame rate a "
                     r"number from 1 to 60",
      lambda m: internal_commands_rules()),
@@ -2568,7 +2617,7 @@ CLAIMS = [
      lambda m: 'build_identity_check() { mc_identity_check --no-ports || die "not building' in raw("scripts/build-vm.sh")
      and 0 < raw("scripts/build-vm.sh").find("\nbuild_identity_check\n") < raw("scripts/build-vm.sh").find('st="$(vm_lookup "$vm")"')
      < raw("scripts/build-vm.sh").find('/build-tools.sh"\nbuild_identity_check') < raw("scripts/build-vm.sh").find('/fetch-artifacts.sh"\nbuild_identity_check')
-     < raw("scripts/build-vm.sh").find("BUILD_MARKER=") < raw("scripts/build-vm.sh").find('runner_delete "$vm"') < raw("scripts/build-vm.sh").find("\nmc_gs_run lume_seed\n")
+     < raw("scripts/build-vm.sh").find('> "$BUILD_MARKER"') < raw("scripts/build-vm.sh").find('runner_delete "$vm"') < raw("scripts/build-vm.sh").find("\nmc_gs_run lume_seed\n")
      and 'safe-rmtree.sh" "$SEED"' in fn_src("guests/ubuntu/build.sh", "gs_ubuntu_lume_seed")),
     ("docs/commands.md", r"once you type its name \(no terminal: `--confirm NAME`; `--yes` never counts\)",
      lambda m: "ASSUME_YES" not in vm_delete_src() and "confirm \"" not in vm_delete_src()
@@ -6463,6 +6512,7 @@ def internal_commands_rules():
     rp, vi, vp = fn_src("bin/metacomputer", "record_stream_start"), fn_src("bin/metacomputer", "do_vnc_install"), \
         fn_src("bin/metacomputer", "do_vnc_push")
     rec, ok = fn_src("bin/metacomputer", "do_record"), fn_src("bin/metacomputer", "record_args_ok")
+    bs = fn_src("bin/metacomputer", "do_build_save")
     b = raw("bin/metacomputer")
     save = py_top_fn("lib/recording.py", "cmd_save")
     return ("_record-pipe" not in b and "do_record_pipe" not in b
@@ -6475,6 +6525,8 @@ def internal_commands_rules():
             and rec.index("handoff_hold_unless_user") < rec.index('record_stream_start "$name"')
             and 'owners.py" internal-caller --user script:build-vm.sh script:remote-build.sh' in vi
             and vi.index("internal-caller") < vi.index("vnc_file")
+            and 'owners.py" internal-caller --user script:build-vm.sh \\\n    || die' in bs
+            and bs.index("internal-caller") < bs.index("handoff_hold_unless_user") < bs.index("save_and_stop")
             and 'owners.py" internal-caller --user \\' in vp and vp.index("internal-caller") < vp.index("vnc_push \"$pw\"")
             and '[[ "$2" =~ ^[0-9]{1,2}$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 60 ]' in ok
             and '[[ "$1" =~ ^[A-Za-z0-9._-]{1,128}$ ]]' in ok
@@ -6509,8 +6561,8 @@ def build_scripts_held():
     return ('"$PY" "$LAB_ROOT/lib/handoff.py" guard --hold-fd 5 --user-ok || return 4' in hold
             and '"$PY" "$LAB_ROOT/lib/sessionvm.py" guard' in fn_src("scripts/lib.sh", "script_session_guard")
             and bv.index('script_session_guard "$MC_SCRIPT_SAID" build "$@" || exit 1') < bv.index("lock_hold")
-            and bv.index("\nscript_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }") < bv.index('printf \'started=%s')
-            < bv.index('vm_stop "$vm" --force')
+            and bv.index("\nscript_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }")
+            < min(bv.index('printf \'started=%s'), bv.index("_build-save $"), bv.index('vm_stop "$vm" --force'))
             and rb.index('script_session_guard "$MC_SCRIPT_SAID" build "$@" || exit 1') < rb.index("script_handoff_hold")
             < rb.index('PLAN="$(remote_py plan')
             and bv.index('MC_SCRIPT_SAID="${MCOMP_VM:-}') < bv.index('. "$(dirname "$0")/lib.sh"')

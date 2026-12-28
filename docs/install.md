@@ -120,7 +120,8 @@ Running it again never deletes a VM. If a VM build was interrupted, or a VM is
 there without its clean snapshot, the installer stops and says so (with
 `--no-build` it just says so and succeeds). A VM without its snapshot may hold
 your work. It's replaced only when you add `--replace-vm` (`curl … | bash -s --
---replace-vm`, or `./install.sh --replace-vm`); `--yes` never implies it.
+--replace-vm`, or `./install.sh --replace-vm`); `--yes` never implies it. Everything
+in the VM goes then; if it's running, its recordings are copied to this Mac first.
 
 One install runs at a time for your user account, whatever checkout or home
 folder it uses. Changes to a VM run one at a time too: a build, `reset`,
@@ -333,7 +334,7 @@ if your settings set it); when a build fails, the end of its log is shown.
 | `--no-chrome` | Firefox only in the VM |
 | `--lume=mcomp-vm` / `--lume=standard` | The VM runner: mcomp-vm (the default; built from source, can keep your clipboard, audio and Rosetta away from the VM) or Cua's notarized Lume release (always shares them) |
 | `--no-build` | Set everything up but don't build the VM yet |
-| `--replace-vm` | Delete the VM and its clean snapshot and build them again (otherwise a VM is never replaced) |
+| `--replace-vm` | Delete the VM and its clean snapshot, with everything in them, and build them again (otherwise a VM is never replaced). A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole (not for a VM whose build didn't finish) |
 | `--fresh-sources` | Build the host tools and mcomp-vm from new temporary clones (the tools even if they're up to date), leaving the checkout's `.cache` alone; what setup from the plugin uses |
 | `--no-claude` | Leave Claude Code alone, in this run and later ones (`--claude` undoes it) |
 | `--claude` | Set Claude Code up even after an earlier `--no-claude` |
@@ -416,8 +417,8 @@ installed and what built each VM; `metacomputer status` says when a newer releas
 out (`UPDATE_CHECK=off` turns that check off). An update doesn't rebuild the VM, and its check only reads from the VM
 (no self-test), so windows and unsaved work in it are left alone. When the
 CHANGELOG says a change takes effect on the next build, rebuild with
-`metacomputer build --replace` when you're ready (it replaces the VM and its
-clean snapshot). get.sh leaves a checkout
+`metacomputer build --replace` when you're ready (it asks, then replaces the VM and
+its clean snapshot). get.sh leaves a checkout
 alone if it has local changes or is on a branch of your own. A plugin installed
 from GitHub updates with `claude plugin update metacomputer@metacomputer`.
 

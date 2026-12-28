@@ -63,7 +63,7 @@ PROGRAMS = {
     "install.sh": P("bash", [["--yes"], ["--no-build"], ["--lume=standard", "--no-claude"], ["--uninstall"]]),
     "scripts/build-tools.sh": P("bash", [[], ["--check"]]),
     "scripts/build-vault.sh": P("bash", [[], ["--force"], ["--test", "x"], ["--out", "x"]]),
-    "scripts/build-vm.sh": P("bash", [[], ["--replace"]]),
+    "scripts/build-vm.sh": P("bash", [[], ["--replace"], ["--replace", "--yes", "--discard-unsynced"]]),
     "scripts/check-public.sh": P("bash", [["-a"], ["-r", ".", "list.txt"]], by="person"),
     "scripts/fetch-artifacts.sh": P("bash", [[], ["rclone"], ["remote", "arm64"], ["remote", "x86_64"]]),
     "scripts/lib.sh": P("bash", [], by="sourced"),
@@ -161,8 +161,9 @@ PROGRAMS = {
     "lib/mcp_relay.py": P("py", [["ssh", "-T", "h", "req"]]),
     "lib/netpolicy.py": P("py", [["status", "--json"], ["allow", "x.com", "--for", "1h"], ["render"]], synth=True),
     "lib/owners.py": P("py", [["check"], ["who", "--json"], ["release"], ["at-terminal", "--stderr"], ["sitting"],
-                              # _vnc-install's and _vnc-push's checks (bin/metacomputer)
+                              # _vnc-install's, _build-save's and _vnc-push's checks (bin/metacomputer)
                               ["internal-caller", "--user", "script:build-vm.sh", "script:remote-build.sh"],
+                              ["internal-caller", "--user", "script:build-vm.sh"],
                               ["internal-caller", "--user"]], synth=True),
     "lib/page_guest.py": P("py", [["read", "{}"], ["page-close", "{}"]]),
     "lib/placement.py": P("py", [["resolve", "--vm", "v"], ["name-ok", "n"], ["places"], ["oses", "--json"],

@@ -969,7 +969,7 @@ relay, a Collector configuration and an OCSF mapping.
 - `reset` replaces the working VM with a fresh copy of the baseline. It copies the VM's task runs to the Mac first; recordings and results on the Mac are kept.
 - Checkpoints are taken while the VM is stopped. `metacomputer checkpoints` lists them; `checkpoint NAME --replace` overwrites one; `checkpoint --delete NAME` deletes one.
 - `baseline` keeps the previous baseline as `<BASELINE_NAME>-prev`.
-- `reset`, `restore`, `baseline` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
+- `reset`, `restore`, `baseline`, `build --replace` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
 
 ### Add apps
 
@@ -993,11 +993,11 @@ EXTRA_PACKAGES="inkscape audacity"
 ```
 
 ```bash
-metacomputer build --replace     # rebuilds the VM AND its baseline; everything in the VM is lost
+metacomputer build --replace     # asks, then rebuilds the VM AND its baseline; everything in the VM is lost
 ```
 
 Volumes, folder volumes and reference disks live outside the VM, so a rebuild
-keeps them.
+keeps them. A running VM's recordings are copied to the Mac first, as `reset` does.
 
 A rebuild gives the VM a new host key. If you use the secrets vault, run
 `metacomputer secrets bind` again in your own terminal afterwards: until you

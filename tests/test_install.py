@@ -57,7 +57,7 @@ import userterm  # noqa: E402
 
 # Commands only metacomputer itself (a build) or the user at their own terminal may run: run here as the user, at a
 # pseudo-terminal no agent session is above (tests/userterm.py).
-USER_ONLY = ("_vnc-install", "_vnc-push")
+USER_ONLY = ("_vnc-install", "_vnc-push", "_build-save")
 
 
 def as_user_at_terminal(argv, env, stdin_text=None, timeout=90):
@@ -769,10 +769,10 @@ def build_root(t):
     """A copy of what scripts/build-vm.sh reads, with stand-ins for its downloads and tools, and a runner whose
     VMs live in a state file (its calls logged)."""
     root = os.path.join(t, "lab")
-    for d in ("scripts", "config", "lib", "lib/cloud"):
+    for d in ("bin", "scripts", "config", "lib", "lib/cloud"):
         os.makedirs(os.path.join(root, d))
-    for f in ("scripts/lib.sh", "scripts/build-vm.sh", "config/defaults.env", "scripts/safe-rmtree.sh",
-              "scripts/strictargs.sh", "lib/cloud/providers.sh"):
+    for f in ("bin/metacomputer", "scripts/lib.sh", "scripts/build-vm.sh", "config/defaults.env", "scripts/safe-rmtree.sh",
+              "scripts/strictargs.sh", "lib/cloud/providers.sh"):       # (build --replace saves the VM with bin/metacomputer)
         shutil.copy2(os.path.join(LAB, f), os.path.join(root, f))
     # The Python helpers (vms.py, safedelete.py; handoff.py, owners.py and sessionvm.py: the checks a build run on its
     # own makes, as bin/metacomputer does before it)
@@ -839,7 +839,7 @@ def test_build_vm_locks():
         pa = subprocess.Popen([build], env=env(1, STUB_TOOLS_WORK=gate.script), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, stdin=subprocess.DEVNULL, start_new_session=True)
         began = gate.began()
-        pb = subprocess.run([build, "--replace"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        pb = subprocess.run([build, "--replace", "--yes"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         gate.go()
         out_a, _ = pa.communicate(timeout=120)
         check("two builds of one VM at once: the second (even with --replace) waits, then refuses, listing, deleting and creating nothing",
@@ -855,7 +855,7 @@ def test_build_vm_locks():
               p.returncode != 0 and "appeared while this build was getting ready" in p.stdout + p.stderr
               and not any(c.startswith("delete") for c in calls(4)), (calls(4), (p.stdout + p.stderr)[-300:]))
         json.dump(["mcbuild", "mcbuild-baseline"], open(os.path.join(t, "vms5.json"), "w"))
-        p = subprocess.run([build, "--replace"], env=env(5), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        p = subprocess.run([build, "--replace", "--yes"], env=env(5), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         check("with --replace, an existing VM and baseline are deleted, then the VM is created",
               "delete mcbuild" in calls(5) and "delete mcbuild-baseline" in calls(5) and "create mcbuild" in calls(5),
               (calls(5), (p.stdout + p.stderr)[-600:]))
@@ -914,8 +914,6 @@ def test_vm_mutation_locks():
     t = tempfile.mkdtemp(prefix="mcomp-install-")
     try:
         root, runner = build_root(t)
-        os.makedirs(os.path.join(root, "bin"))
-        shutil.copy(CLI, os.path.join(root, "bin", "metacomputer"))
         # The command's own Python helpers (the handoff check before build --replace and _vnc-install, who runs it)
         for f in os.listdir(os.path.join(LAB, "lib")):
             if f.endswith(".py") and not os.path.exists(os.path.join(root, "lib", f)):
@@ -935,7 +933,7 @@ def test_vm_mutation_locks():
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else []) if c.split()[0] in ("delete", "clone", "create")]
         # Restore racing a build: the build holds the VM's lock from its first look; the restore refuses.
         gate = Gate(os.path.join(t, "gate"))
-        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=dict(env, STUB_TOOLS_WORK=gate.script),
+        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=dict(env, STUB_TOOLS_WORK=gate.script),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         began = gate.began()
         before = mutations()
@@ -953,7 +951,7 @@ def test_vm_mutation_locks():
         if os.path.exists(state + ".log"):
             os.remove(state + ".log")
         for cmd in (["reset", "--yes"], ["restore", "one", "--yes"], ["checkpoint", "two"], ["checkpoint", "--delete", "one", "--yes"],
-                    ["baseline", "--yes"], ["build", "--replace"], ["_vnc-install"]):
+                    ["baseline", "--yes"], ["build", "--replace", "--yes"], ["_vnc-install"], ["_build-save"]):
             if cmd[0] in USER_ONLY:
                 p = as_user_at_terminal([mc, *cmd], env, timeout=60)
             else:
@@ -999,7 +997,7 @@ def test_build_held_in_handoff():
             q = state + ".log"
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else [])
                     if c.split()[0] in ("delete", "clone", "create", "stop", "set")]
-        p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=env, capture_output=True,
+        p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=env, capture_output=True,
                            text=True, timeout=120, stdin=subprocess.DEVNULL)
         keys_after = sorted(os.listdir(os.path.join(t, "keys"))) if os.path.isdir(os.path.join(t, "keys")) else []
         check("scripts/build-vm.sh --replace run on its own while the user has the VM (a handoff): held (exit 4), "
@@ -1019,7 +1017,7 @@ def test_build_held_in_handoff():
               and not runner_calls() and not os.path.exists(os.path.join(t, "run", "build-unfinished-mcbuild")),
               (p.returncode, (p.stdout + p.stderr)[-400:], runner_calls()))
         json.dump(["mcbuild", "mcbuild-baseline"], open(state, "w"))
-        p = as_user_at_terminal([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env, timeout=120)
+        p = as_user_at_terminal([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env, timeout=120)
         check("...at the user's own terminal it goes ahead (their own hands)", p.returncode != 4
               and "this runs at your own terminal: going ahead" in p.stdout + p.stderr
               and any(c.startswith("delete mcbuild") for c in runner_calls()),
@@ -1406,10 +1404,14 @@ def test_install_vm_decisions():
     check("an interrupted build (VM without snapshot, marker there), --yes: still left alone, exit 1, names --replace-vm",
           p.returncode == 1 and not log and "didn't finish" in p.stderr and "--replace-vm" in p.stderr, (log, p.stderr[-500:]))
     p, log, _ = go("mctest", marker=True, extra=("--replace-vm",))
-    check("an interrupted build with --replace-vm: rebuilt (metacomputer build --replace)", p.returncode == 0 and log == ["build --replace"],
-          (log, p.stderr[-300:]))
+    check("an interrupted build with --replace-vm: rebuilt, without a second question; it has no recordings to wait for",
+          p.returncode == 0 and log == ["build --replace --yes --discard-unsynced"], (log, p.stderr[-300:]))
     p, log, _ = go("mctest", extra=("--replace-vm",))
-    check("a VM without its snapshot, with --replace-vm: replaced, as asked", p.returncode == 0 and log == ["build --replace"], log)
+    check("a VM without its snapshot, with --replace-vm: replaced, as asked, without a second question; its recordings "
+          "still stop it when they can't be copied", p.returncode == 0 and log == ["build --replace --yes"], log)
+    check("...the plan says that everything in it goes, and that its recordings are copied first",
+          "with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first)"
+          in p.stdout, p.stdout[-900:])
     check("a VM replaced this run is reported to get.sh (vm_built=1)", seen["report"] == "vm_built=1\n", seen)
     p, log, _ = go("mctest-baseline")
     check("the snapshot without its VM: left alone, exit 1, says metacomputer reset restores it",
@@ -1426,10 +1428,12 @@ def test_install_vm_decisions():
         check(f"--no-build with {what}: left as it is, says so, and the run succeeds (exit 0)",
               p.returncode == 0 and not log and "left as it is (--no-build)" in p.stdout + p.stderr, (p.returncode, log, p.stderr[-300:]))
     src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
-    i_mark, i_create, i_rm = src.find('> "$BUILD_MARKER"'), src.find('"$LUME" create'), src.find('rm -f "$BUILD_MARKER"')
+    i_mark, i_create, i_rm = src.find('> "$BUILD_MARKER"'), src.find('"$LUME" create'), src.rfind('rm -f "$BUILD_MARKER"')
     i_base = src.find('ok "baseline $BASELINE_NAME created"')
-    check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline",
-          0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm, (i_mark, i_create, i_base, i_rm))
+    check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline "
+          "(or when the first delete didn't happen: tests/test_build_refusals.py)",
+          0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm
+          and src.count('rm -f "$BUILD_MARKER"') == 2, (i_mark, i_create, i_base, i_rm))
 
 
 def test_install_existing():

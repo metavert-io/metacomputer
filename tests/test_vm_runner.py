@@ -301,7 +301,7 @@ def lifecycle_cases(td):
                STATE=state_file, MCOMP_VM_SETTLE_S="1")
     cli = open(os.path.join(LAB, "bin", "metacomputer")).read()
     funcs = "".join(bash_function(cli, f) for f in (
-        "parse_flags", "confirm", "ckpt_name", "unsynced_note", "stopped_or_die", "finish_recording", "restore_from",
+        "parse_flags", "confirm", "ckpt_name", "unsynced_note", "stopped_or_die", "finish_recording", "save_and_stop", "restore_from",
         "do_reset", "do_restore", "do_checkpoint", "do_baseline", "do_stop", "do_start", "storage_abort"))
     vm = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "run", "life-vm", "--display", "none"])
 
@@ -423,7 +423,7 @@ def lifecycle_cases(td):
         vm.wait()
 
     # Every delete or copy of the working VM comes after the check that it's stopped, in the same function (or build-vm.sh's
-    # loop); and after every stop of a VM, that check is what comes next: before its gateway or storage is let go, and
+    # section); and after every stop of a VM, that check is what comes next: before its gateway or storage is let go, and
     # before anything of its is deleted, copied or started.
     sites, stops = [], []
     checked = r"\b(?:vm_)?stopped_or_die\b"
@@ -438,7 +438,7 @@ def lifecycle_cases(td):
             if re.search(r'runner_delete "\$(VM_NAME|vm)"|"\$LUME" clone "\$(VM_NAME|src)"', code):
                 j = i
                 while j > 0 and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\(\) \{", lines[j]) \
-                        and not lines[j].startswith(("for vm in", "# ---")):
+                        and not lines[j].startswith("# ---"):
                     j -= 1
                 sites.append((rel, i + 1, re.search(checked, "\n".join(lines[j:i])) is not None))
             for m in re.finditer(r"\bvm_(?:stop|kill|force_stop)\b(?!\(\))", code):

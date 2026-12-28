@@ -597,7 +597,7 @@ def sync_guard_checks():
         funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "capture_gate",
                                   "capture_excludes", "capture_sweep", "capture_sweep_flag", "do_recordings", "sync_or_stop",
                                   "unsynced_note", "parse_flags", "confirm", "finish_recording", "stopped_or_die",
-                                  "restore_from", "do_baseline") if have(f))
+                                  "save_and_stop", "restore_from", "do_baseline") if have(f))
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_HOME": home, "MCOMP_SYNC_IDLE": "1",
                "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 

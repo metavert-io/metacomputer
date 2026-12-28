@@ -1357,8 +1357,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
 - Locks: killing the install that holds the lock while its child works doesn't free
   it, and it's free once everything has exited; a daemon started under a lock doesn't
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save
-  and delete), `baseline`, `build --replace` and `_vnc-install` (run as the user at a
-  pseudo-terminal: from a program that isn't a build it's refused anyway) each refuse while the
+  and delete), `baseline`, `build --replace`, `_vnc-install` and `_build-save` (these two run as the user at a
+  pseudo-terminal: from a program that isn't a build they're refused anyway) each refuse while the
   VM's lock is held, touching nothing, and a restore racing a build refuses. `scripts/build-vm.sh --replace`, and a
   fresh `scripts/build-vm.sh`, run on its own while a handoff is open is held (exit 4) with nothing stopped, created,
   deleted or written; at the user's terminal it goes ahead.
@@ -2037,9 +2037,16 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (40 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
-  key and `known_hosts` byte for byte unchanged and deletes nothing.
+  key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
+  with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
+  without a terminal and `--yes`; anything but `y` changes nothing), for a VM that's stopped, whose build didn't
+  finish, or of which only the baseline is there too. Before it deletes anything a running recording is finished, the
+  VM's recordings are copied, and it's shut down; when they can't be copied (`--discard-unsynced`, or `discard` typed
+  at the terminal, goes on), when it doesn't stop, and when the runner doesn't delete it, the VM, its keys,
+  `known_hosts` and features file are as they were. A baseline that appears during the downloads, which nobody was
+  asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM.
 - `python3 tests/test_handoff.py` (433 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
@@ -2180,8 +2187,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   suspending itself in an interactive shell at a pseudo-terminal giving the prompt back, `fg` carrying on; with `record start` killed while
   the stream's Mac half is on its way (a Python that waits 3 s), a handoff opens only after the stream has started;
   `get` of a file named like an
-  option (`--version`, `--files-from=-`) passes it to the VM's tar after `--`; `_vnc-install` and `_vnc-push` from a
-  program refused; `owners.internal_caller` counting only this
+  option (`--version`, `--files-from=-`) passes it to the VM's tar after `--`; `_vnc-install`, `_vnc-push` and
+  `_build-save` from a program refused; `owners.internal_caller` counting only this
   checkout's `bin/metacomputer` running that command (after `--vm`/`--on`) or its build script, by real path; `record
   start`, `record stop`, `build --replace` and `volume sync` from an agent session during a handoff held (exit 4)
   with the guest not reached, the user's at their terminal going on. And the pending reset and the Hand back panel. The reset opening a handoff left pending
@@ -3263,7 +3270,7 @@ update the row with the doc's new wording. What it pins:
   finalize's space claim and watchdog (512 MiB, five times a second) and every copy
   counting claims and each copy claiming its next stretch; the deadlines SECURITY.md lists
   (guest-mode start, status and copy, the copier, the 120 s idle limit of `task finish` and
-  `recordings --sync`) and the stream without one; `reset`, `restore` and `baseline`
+  `recordings --sync`) and the stream without one; `reset`, `restore`, `baseline` and `build --replace`
   stopping before they delete an incomplete copy (`--discard-unsynced`, never `--yes`);
   the task copier every `TASK_SYNC_INTERVAL` (15) seconds, every turn but the newest,
   once, taking only the folders it asked for and keeping what the Mac has; `task

@@ -276,8 +276,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   reaches a shell in the guest is checked first (`record_args_ok`), and file names go after `--`; a recording's
   stream is started by `record start` itself (`record_stream_start`: no internal command for it), keeping its
   dispatch lock until the stream is up (`daemonize --keep-fd 6`, `recording.py save --hold-fd 6`); the internal
-  underscore commands that write to the guest check their caller (`owners.py internal-caller`: `_vnc-install` from a
-  build or the user's terminal, `_vnc-push` from the user's terminal). Anything new that acts on the VM or holds it for
+  underscore commands that write to the guest, or stop it, check their caller (`owners.py internal-caller`:
+  `_vnc-install` and `_build-save` from a build or the user's terminal, `_vnc-push` from the user's terminal). Anything new that acts on the VM or holds it for
   Claude (a hub cleanup or teardown, a raw SSH mutation, a CLI command, a claim renewal) looks again right before it leaves the Mac
   under `owners.acting()` (bash: `handoff_hold`), the dispatch lock that opening a handoff
   takes exclusively; never act between a check and a dispatch. Every input reset (`lib/input_reset.py` reset_now:
@@ -683,7 +683,10 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `--confirm` and an allowlist of options; never let a variable or option pick another script or repository (with
   `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
 - Installers never delete a VM on their own: a VM without its baseline is replaced only
-  with `install.sh --replace-vm` (never implied by `--yes`); lookups that fail (the VM
+  with `install.sh --replace-vm` (never implied by `--yes`; it runs `build --replace --yes`, since its own plan said
+  what goes). `build --replace` asks, naming the VM, and deletes only after what `reset` does first (bin/metacomputer
+  `save_and_stop`, through `_build-save`); the VM's keys and `known_hosts` change only after that. What says to rebuild a
+  VM names it (`mc_cmd`, `handoff.cli_words()`), never a bare `metacomputer build --replace`. Lookups that fail (the VM
   listing, `vm_dir`, release tags, where Lume keeps VMs) stop instead of guessing. One
   install per user and one change per VM run at a time: every command that deletes,
   replaces, restores or snapshots a VM, its baseline or checkpoints calls

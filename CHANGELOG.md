@@ -51,6 +51,10 @@ All notable changes to metacomputer are recorded here. The format follows
   words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
   every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
   byte for byte).
+- **`build --replace` asks before it deletes anything** (`scripts/build-vm.sh`; docs/commands.md). It deleted the VM and
+  its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
+  does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
+  that now. `./install.sh --replace-vm` works as before.
 
 ### Fixed
 
@@ -308,6 +312,14 @@ All notable changes to metacomputer are recorded here. The format follows
   one, so `get`, `task finish` and `recordings --sync` kept the later file in place of the first and counted both. Now
   the first stays, the other is left out and named, and the copy says it isn't whole (`get` and `recordings --sync`
   exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder.
+- **`build --replace` saves a running VM's recordings before it deletes the VM** (`scripts/build-vm.sh`,
+  `bin/metacomputer`; SECURITY.md "Recordings"). They went with it, unsaid. Now it first does what `reset` does: it
+  finishes a desktop recording, copies the recordings to this Mac and shuts the VM down, and it stops with nothing
+  deleted when that copy isn't whole (`--discard-unsynced` goes on without what's missing). `./install.sh --replace-vm`
+  copies them too. A VM that couldn't be saved, stopped or deleted keeps its keys and is reached as before.
+- **What says to rebuild a VM names that VM** (`status`, `start`, `volume create`, `secrets bind`, `claude`, `update`,
+  the event for an interrupted build). Beside other VMs, some said `metacomputer build --replace`, which is the main or
+  default VM's; now it's `metacomputer --vm NAME build --replace`.
 - **`put .` copies the folder you're in, under its name, and `put` takes names that start with `-` or `@`**
   (`lib/guest_put.py`; docs/storage.md). `put .` and `put ..` sent everything and then failed the check, and with
   `--overwrite`, from a folder with no files in it, could empty the folder in the VM instead. Each item now has one name,

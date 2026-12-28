@@ -43,6 +43,10 @@ elif a[:1] == ["get"]:
     if not d:
         sys.exit(1)
     print(json.dumps(d))
+elif a[:1] == ["delete"] and os.environ.get("FAKE_NO_DELETE") == a[1]:
+    sys.exit(1)
+elif a[:1] == ["create"] and os.environ.get("FAKE_NO_CREATE"):
+    sys.exit(1)
 elif a[:1] == ["delete"]:
     save([v for v in load() if v["name"] != a[1]])
     shutil.rmtree(os.path.join(storage, a[1]), ignore_errors=True)    # as the runner does: the VM's whole folder
@@ -414,6 +418,27 @@ def hint_words(td):
             said = [shlex.split(ln)[1:] for ln in r.stdout.splitlines() if ln[:3] in ("SH ", "PY ")]
             check(f"a hint for {what}: `{want.replace(b.root, 'DIR')}`, in bash and in Python",
                   said == [shlex.split(want)] * 2, (r.stdout[-300:], r.stderr[-300:]))
+        # What says to rebuild a VM names it: typed as shown without its name, that would replace another one.
+        put_pointer(pointer, None)
+        b.set_vms([vm("metacomputer"), vm("demo")])
+        rebuild = "metacomputer --vm demo build --replace"
+        for args, settings in ((("volume", "create", "work", "--size", "1G"), ""), (("start",), "VOLUMES=work\n"),
+                               (("status",), "VOLUMES=work\n")):
+            b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n" + settings)
+            r = b.run("--vm", "demo", *args)
+            said = r.stdout + r.stderr
+            check(f"a VM built before storage, `{' '.join(args)}`: `{rebuild}`", rebuild in said
+                  and "metacomputer build --replace" not in said
+                  and (args != ("start",) or "metacomputer --vm demo start --no-volumes" in said), said[-600:])
+        r = subprocess.run(["/bin/bash", "-c", 'MCOMP_VM_ARG=demo; . "$1/scripts/lib.sh"; export_options; cd "$1/lib"; exec '
+                            '"$PY" -B -c "import vm_claude as c; print(c.step_failure(7, {\'status\': \'exited\'}, {}, \'start\'))"',
+                            "_", b.co], env=b.env(), capture_output=True, text=True, timeout=60)
+        check("a VM without tmux, `claude`: the same", rebuild in r.stdout, (r.stdout[-300:], r.stderr[-300:]))
+        files = mac_side_files()
+        bare = [f"{f}:{n}" for f in files for n, ln in enumerate(open(os.path.join(LAB, f), errors="replace"), 1)
+                if "metacomputer build --replace" in ln and not ln.lstrip().startswith("#")]
+        check("nothing that runs on this Mac says `metacomputer build --replace` without the VM's name", len(files) > 100
+              and not bare, (len(files), bare))
     finally:
         b.close()
 

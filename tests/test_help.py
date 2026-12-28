@@ -133,6 +133,7 @@ URL = "https://example.com"
 FORMS = [
     # build, reset, restore, baseline: the VM's disk
     ([], "build", [H]), ([], "build", ["--replace", H]), ([], "build", [H, "--replace"]),
+    ([], "build", ["--replace", "--yes", H]), ([], "build", ["--replace", "--yes", "--discard-unsynced", H]),
     (["--vm", "other"], "build", [H]), (["--vm", "other"], "build", ["--replace", H]),
     ([], "reset", [H]), ([], "reset", ["--yes", H]), ([], "reset", ["--yes", "--discard-unsynced", H]),
     (["--vm", "other"], "reset", ["--yes", H]),
@@ -299,7 +300,7 @@ FORMS = [
     ([], "help", [H]), ([], "-h", []), ([], "--help", []), ([], "help", []),
     # metacomputer's own plumbing: never typed by a person, and still nothing on --help
     ([], "_health", [H]), ([], "_runinfo", [H]), ([], "_task-sync", [H]),
-    ([], "_vnc-install", [H]), ([], "_vnc-push", [H]),
+    ([], "_vnc-install", [H]), ([], "_vnc-push", [H]), ([], "_build-save", [H]), ([], "_build-save", ["--discard-unsynced", H]),
 ]
 
 # Where --help or -h is something else: a word of the guest's command, or a script's own argument after --. These

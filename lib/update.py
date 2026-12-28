@@ -60,6 +60,7 @@ HOOK_CODE = ("lib",)                 # the hub and the watcher run this checkout
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import defaultvm  # noqa: E402  (loaded now: an update replaces lib/ while this runs)
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
 
 
@@ -82,6 +83,19 @@ def clean_env(**extra):
     env["MCOMP_NO_DEFAULT_VM"] = "1"
     env.update(extra)
     return env
+
+
+def command(vm, main):
+    """The command to type for a VM of this checkout, in what's said to be left to do. The main one (vm None; MAIN: its
+    name) is named too while config/default-vm makes another computer the default, or can't be read: a command that names
+    none would reach that one (scripts/lib.sh mc_cmd, the same rule)."""
+    if vm is None:
+        try:
+            default = defaultvm.read(os.path.join(LAB, "config", "default-vm"))
+        except defaultvm.Refused:
+            default = ""
+        vm = None if default in (None, main) else main
+    return "metacomputer" + (f" --vm {vm}" if vm else "")
 
 
 def own(rel):
@@ -391,7 +405,7 @@ def after_install(restart="ask", quiet=False):
     for vm in vms:
         info = main if vm is None else runinfo(vm)
         label = info.get("vm") or vm or "main"
-        cmd = "metacomputer" + (f" --vm {vm}" if vm else "")
+        cmd = command(vm, main.get("vm"))
         if info.get("error"):
             todo.append(f"{label}: couldn't read its state ({info['error']})")
             continue
@@ -440,7 +454,7 @@ def after_install(restart="ask", quiet=False):
             pending.setdefault(label, time.time())
     for label in list(pending):
         vm = None if label == (main.get("vm") or "main") else label
-        cmd = "metacomputer" + (f" --vm {vm}" if vm else "") + " secrets bind"
+        cmd = command(vm, main.get("vm")) + " secrets bind"
         if t is not None and ask(t, f"{label}: the secrets vault pins the gateway program, which changed. Run `{cmd}` now "
                                     "(it asks you to approve)?"):
             t.close()
@@ -480,8 +494,9 @@ def after_install(restart="ask", quiet=False):
             adds = whats_new(built, "HEAD", only=r"next build|a rebuild") if built else []
             what = ("; ".join(i for _v, items in adds for i in items)[:400] if adds else
                     "what the CHANGELOG marks \"next build\" since " + (built or "it was built"))
-            print(f"  • {label}: a rebuild (metacomputer{' --vm ' + vm if vm else ''} build --replace; it replaces the "
-                  f"desktop and its apps, your volumes, recordings and vault stay) would add: {what}")
+            print(f"  • {label}: a rebuild ({command(vm, main.get('vm'))} build --replace: it asks first, copies a running "
+                  "VM's recordings to this Mac and replaces everything in the VM; your volumes and vault stay) would add: "
+                  f"{what}")
     if t is not None:
         t.close()
     return {"done": done, "todo": todo, "rebuild": [r[0] for r in rebuild], "version": st["version"],

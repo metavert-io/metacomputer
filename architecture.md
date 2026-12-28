@@ -998,7 +998,7 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    `stream`, `stop` and `status` keep their state in `/run/user/UID/metacomputer`,
    not the home folder.
 
-`metacomputer reset` (and `restore` and `baseline`) finishes a desktop recording, whether
+`metacomputer reset` (and `restore`, `baseline` and `build --replace`) finishes a desktop recording, whether
 or not the VM is still running, then syncs `~/metacomputer-runs` from the guest, before
 replacing the VM (or its baseline); `stop` does the same with a VM that's already off, and
 `record start` saves a streamed recording whose stream had ended before it starts a new one.
@@ -1011,6 +1011,7 @@ replacing the VM (or its baseline); `stop` does the same with a VM that's alread
 | `stop` | stop the hub, `lume stop` (ACPI power button → systemd poweroff; forced after 90 s), read the VM's state again (`vm_stopped_or_die`: every command does, after every stop), and only once it's stopped stop the gateway and release the storage locks |
 | `status` | Lume state, gateway + forwards, DHCP lease, SSH, `guest-status` (Xorg, XFCE, AT-SPI, resolution, active window, driver doctor), MCP probe (through the hub, as a status client), the hub (pid, clients, idle time) |
 | `reset` | finish a desktop recording → sync guest recordings (`sync_or_stop`: stop here, deleting nothing, unless the copy is whole or `--discard-unsynced`) → stop → `lume delete` working VM → `lume clone` baseline → start |
+| `build --replace` | ask, naming the VM (or `--yes`) → tools and downloads → what `reset` does up to its delete (`_build-save`: `save_and_stop`) → both VMs seen as stopped → `lume delete` the working VM and its baseline → new keys → the build ([above](#provisioning-unattended)). Until the first delete the VM's keys and `known_hosts` stay, so one that couldn't be saved, stopped or deleted is reached as before |
 | `baseline` | finish a desktop recording, sync guest recordings (`sync_or_stop`, as for `reset`) and remove them from the VM, stop it, then re-snapshot the working VM (previous baseline kept as `-prev`) |
 
 The VMs are not started at login and no LaunchAgent or daemon was added.

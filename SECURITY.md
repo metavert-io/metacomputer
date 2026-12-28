@@ -1128,7 +1128,8 @@ notice (`--say` cleaned like every event) and writes a record,
   while one is open. A recording's stream is started by `record start` itself, after its checks (there's no command
   of its own to run), and keeps `record start`'s dispatch lock until the stream is up, so no handoff opens in between
   even if `record start` is stopped on the way (a stream not up within 20 s, no bytes from it waiting either, is ended
-  before the lock goes: it never starts); the internal commands that write to the guest are metacomputer's own: `_vnc-install` only from
+  before the lock goes: it never starts); the internal commands that write to the guest, or stop it, are metacomputer's own: `_vnc-install`
+  and `_build-save` (what `build --replace` does before it deletes the VM) only from
   a build or at your own terminal, `_vnc-push` only at your terminal; and every value that reaches the recorder's
   shell in the VM is checked first (the name by the name rule, the frame rate a number from 1 to 60, the rest from
   fixed sets);
@@ -2022,8 +2023,8 @@ say which mode is.
   warning. With an event sink, the health watcher also reports a recording that
   stopped on its own (`recording_failed`) within 5 minutes. A VM that's gone (it
   crashed, or was stopped without `record stop`) doesn't strand a recording:
-  `metacomputer stop`, `reset`, `restore` and `baseline` save what was streamed whether
-  or not the VM is still running, and the next `record start` does it too.
+  `metacomputer stop`, `reset`, `restore`, `baseline` and `build --replace` save what was
+  streamed whether or not the VM is still running, and the next `record start` does it too.
 - **It still reaches a VM whose home folder was wiped.** The VM reads its SSH
   keys from root-owned files, not `~/.ssh` ([keys outside the home](#ssh-keys-outside-the-home)),
   so a wipe doesn't cut the Mac off: `record stop` ends the recording the usual
@@ -2054,8 +2055,8 @@ say which mode is.
   or one the Mac had before), and the later one is left out, named, and never counted as
   copied: the copy isn't whole, so `get`, `recordings --sync` and the test harness say so
   and fail, and `task finish` says so.
-- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore` and
-  `baseline` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
+- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore`, `baseline`
+  and `build --replace` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
   or inside it) only once that copy is whole. A folder that's missing or empty
   counts as whole, so a VM whose home was wiped resets as usual. Whole means the
   copy came through and the VM's own listing names no file this Mac doesn't have
@@ -2109,15 +2110,17 @@ say which mode is.
 - A per-task recording's video, its newest action, and whatever the driver wrote
   since the last copy are only in the VM until `task finish`. So are recordings made
   outside a task folder (an `output_dir` of your own, `web --record`), which only
-  `recordings --sync`, `task finish` or `reset` copy. For a run you don't trust,
-  record the whole desktop as well.
+  `recordings --sync`, `task finish`, or a command that replaces the VM (`reset`,
+  `restore`, `build --replace`) copies. For a run you don't trust, record the whole
+  desktop as well.
 - `recordings --sync` replaces what it copied before with what the VM has now; only
   the task copier and `task finish` keep earlier copies.
 - A VM that sends a byte now and then keeps `task finish` and `recordings --sync`
   going until you stop them (Ctrl-C); what arrived whole stays on the Mac.
-- A VM that's stopped when `reset` or `restore` runs isn't started to copy its
-  recordings: what's only inside it goes with it (the prompt says so).
-  `install.sh --replace-vm` deletes the VM without copying anything.
+- A VM that's stopped when `reset`, `restore` or `build --replace` runs isn't started to
+  copy its recordings: what's only inside it goes with it (the prompt says so). And
+  `install.sh --replace-vm` goes on without what it can't copy from a VM whose build
+  didn't finish.
 - The reservation covers metacomputer's own writers. Another program filling the
   disk at the same time isn't counted; each copy still checks the real free space
   before every stretch, and the MP4 conversion's watchdog stops it.
