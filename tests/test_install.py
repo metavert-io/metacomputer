@@ -2461,12 +2461,13 @@ def bare_commands(rel, src):
     top = open(os.path.join(LAB, "bin", "metacomputer")).read()
     free = set(re.search(r"^  (default\|[^)]*)\) MC_DEFAULT_MODE=off ;;", top, re.M)[1].split("|")) | {"vm", "list", "agents"}
     acting = {c for w in re.findall(r"^  ([a-z][a-z|-]*)\)", top[top.index('\ncase "$cmd" in\n  start)'):], re.M) for c in w.split("|")} - free
+    # ($mc is the bare command, unless a function put it together, as own_cmd does.)
+    names = "metacomputer" if re.search(r'^mc="\$\(\w+_cmd\)"$', src, re.M) else r"(?:metacomputer|\$mc)"
     out = []
     for n, line in enumerate(src.splitlines(), 1):
         if line.lstrip().startswith("#"):
             continue
         line = re.sub(r"metacomputer secrets(?=\)| won't)", "", line)       # the vault's name, not a command to run
-        names = r"metacomputer" if "own_cmd" in src else r"(?:metacomputer|\$mc)"     # (install.sh's $mc is own_cmd's)
         out += [f"{rel}:{n}: {m[0]}" for m in re.finditer(rf"(?<![\w./-]){names} ([a-z][a-z-]*)(?![a-z-]| \[)", line) if m[1] in acting]
     return out
 
