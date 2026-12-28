@@ -189,7 +189,8 @@ marker), and at a call's result after the bot check's marks.
   `DRIVER_MODE`, `COORD_GUARD`, …) is refused while anything uses the hub, and
   told what; otherwise the hub restarts with that client's settings. That's looked
   at again when the restart is made: with something using the hub by then, the
-  restart is off (never kept for later) and the client asks again.
+  restart is off (never kept for later). The client asks again every second while
+  it waits, so it's told then what uses the hub.
 - **When it ends.** After `HUB_IDLE` (10 minutes) with nothing using it, on
   `metacomputer stop`, or on `metacomputer hub stop`. What uses it (`in_use`, the
   same for idle exit, a restart for other settings and `hub stop --if-idle`): a

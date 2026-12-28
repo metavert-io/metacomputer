@@ -927,6 +927,65 @@ def own_stop_checks():
     check("…and with nothing using it, it restarts", msg is None and not r.t.is_alive(), msg)
     mcp_hub.stop_hub(r.env)
 
+    # The hub said that it restarts for a client's settings, and then something came to use it first: that client asks again
+    # while it waits, so it hears at once that the restart is off, and what keeps the hub.
+    def held_first(real):
+        def stop(why):
+            if not r.hub.capture.held_values():
+                hold(r.hub.capture)
+            return real(why)
+        return stop
+    r = Running()
+    r.server._gated_stop = held_first(r.server._gated_stop)
+    t0 = time.monotonic()
+    msg, took = refused(r), time.monotonic() - t0
+    check("a client told that the hub restarts for it, and then something uses the hub first: it hears so within seconds, "
+          "with what keeps the hub", msg and "it holds a key a site made" in msg and took < 7 and r.t.is_alive(),
+          (msg, round(took, 1)))
+    let_go(r.hub.capture)
+    r.stop()
+    mcp_hub.stop_hub(r.env)
+
+    # A hub that goes on saying so and doesn't: the client gives up after RESTART_WAIT_S, and says what's true then.
+    r = Running()
+    r.server._gated_stop = lambda why: False
+    wait0, mcomp_sdk.RESTART_WAIT_S = getattr(mcomp_sdk, "RESTART_WAIT_S", 20), 2.5
+    try:
+        msg = refused(r)
+    finally:
+        mcomp_sdk.RESTART_WAIT_S = wait0
+    check("…when it never does, the client says that the hub didn't restart (not that it's restarting)",
+          msg and "didn't restart" in msg and r.t.is_alive(), msg)
+    r.stop()
+    mcp_hub.stop_hub(r.env)
+
+    # A hub that takes its time to go, with its lock held to the end: nothing is started beside it, and a client whose
+    # question it can't answer any more waits for the next one.
+    for label, slow in (("before it stops listening", "_gated_stop"), ("after", "shutdown")):
+        r = Running()
+        of = r.server if slow == "_gated_stop" else r.hub
+        real = getattr(of, slow)
+
+        def slowly(*a, real=real):
+            time.sleep(2.5)
+            return real(*a)
+        setattr(of, slow, slowly)
+        started, popen = [], mcp_hub.subprocess.Popen
+
+        def counted(cmd, *a, **k):
+            if "serve" in cmd:
+                started.append(mcp_hub.hub_pid(r.env))
+            return popen(cmd, *a, **k)
+        mcp_hub.subprocess.Popen = counted
+        try:
+            msg = refused(r)
+        finally:
+            mcp_hub.subprocess.Popen = popen
+        r.t.join(20)
+        check(f"a hub that takes seconds to restart, {label}: the client waits for it, and starts the next hub only then",
+              msg is None and not r.t.is_alive() and started == [None], (msg, r.t.is_alive(), started))
+        mcp_hub.stop_hub(r.env)
+
     # Decided on as nothing used the hub; then something came before its turn.
     r = Running()
     h = client(r)

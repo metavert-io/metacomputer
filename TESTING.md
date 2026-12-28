@@ -2771,7 +2771,9 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   and for a `secrets capture --begin` shield, its idle time starts when that ends (the hub still knows a released
   value then), and a client with other settings is told that one of these, or a driver recording, keeps the hub; a
   restart decided on while nothing used the hub is off, not put off, once a client has connected, while a call still
-  runs or when the dispatch lock can't be had; and a look at whether it's idle that fails doesn't end the hub;
+  runs or when the dispatch lock can't be had, and the client that wanted it hears so within seconds; one whose hub
+  never restarts says that it didn't, and one whose hub takes seconds to go starts the next only once it has gone; and
+  a look at whether it's idle that fails doesn't end the hub;
 - a driver recording the driver can't be asked about: refused in the session that started it (one the driver ended),
   it's asked without a session, and the hub goes by that; an odd answer, an error, one that says nothing or none
   leaves the recording counted as running nine asks in a row, any answer that says it runs starts the count again, and
