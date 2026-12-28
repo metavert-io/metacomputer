@@ -2686,6 +2686,113 @@ def uninstall_order():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def idle_stop_use():
+    """idle-stop's own text, run with stand-ins for the programs it asks (ss, pgrep, systemctl, logger) and a /proc of its
+    own: what counts as use, as Ubuntu 24.04 shows it, and never a power-off on a look that failed."""
+    print("\nidle-stop: what counts as use")
+    td = tempfile.mkdtemp(prefix="mcid-")
+    try:
+        fake = os.path.join(td, "bin")
+        for d in (fake, os.path.join(td, "etc"), os.path.join(td, "var"), os.path.join(td, "run")):
+            os.makedirs(d)
+        with open(os.path.join(td, "etc", "fill.conf"), "w") as f:
+            f.write("desktop_user=cua\n")
+        with open(os.path.join(td, "etc", "idle-stop"), "w") as f:
+            f.write("15\n")
+        open(os.path.join(td, "var", "provisioned"), "w").close()
+        # pgrep and ss as Ubuntu 24.04's: pgrep -x is the whole name, an extended pattern, by the process's own name
+        # (what a program calls itself, tmux's server "tmux: server"), 1 when nothing matched, 2 or 3 when it couldn't look.
+        for name, text in (
+                ("pgrep", f"#!{PY}\nimport re, sys\nT = {td!r}\n"
+                          "a = sys.argv[1:]\nuser = a[a.index('-u') + 1] if '-u' in a else None\n"
+                          "rest = [x for i, x in enumerate(a) if x not in ('-u', '-x') and not (i and a[i - 1] == '-u')]\n"
+                          "if open(T + '/broken').read() == 'pgrep': sys.exit(3)\n"
+                          "hit = 0\n"
+                          "for line in open(T + '/procs'):\n"
+                          "    pid, who, comm = line.rstrip('\\n').split('\\t')\n"
+                          "    if (user is None or who == user) and (not rest or (re.fullmatch if '-x' in a else re.search)(rest[0], comm)):\n"
+                          "        print(pid); hit = 1\n"
+                          "sys.exit(0 if hit else 1)\n"),
+                ("ss", f"#!/bin/sh\n[ \"$(cat {td}/broken)\" != ss ] || exit 1\n"
+                       f"case \"$*\" in \"-Htn state established ( sport = :22 )\") cat {td}/conns ;; *) exit 64 ;; esac\n"),
+                ("stat", f"#!{PY}\nimport os, sys\nassert sys.argv[1:3] == ['-c', '%Y']\nprint(int(os.stat(sys.argv[3]).st_mtime))\n"),
+                ("systemctl", f"#!/bin/sh\necho \"systemctl $*\" >> {td}/calls\n"),
+                ("logger", f"#!/bin/sh\necho \"logger $*\" >> {td}/calls\n")):
+            with open(os.path.join(fake, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(fake, name), 0o755)
+        src = open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "idle-stop")).read()
+        src = src.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={fake}:/usr/bin:/bin")
+        for real, own in (("/etc/metacomputer", "/etc"), ("/var/lib/metacomputer", "/var"), ("/run/metacomputer", "/run"),
+                          ("/proc/", "/proc/")):
+            src = src.replace(real, td + own)
+        script = os.path.join(td, "idle-stop")
+        with open(script, "w") as f:
+            f.write(src)
+        shell = "/bin/dash" if os.path.exists("/bin/dash") else "/bin/sh"      # Ubuntu's sh is dash
+
+        def run(verb="check", procs=(), conns="", broken="", idle=20):
+            """One look: procs are (account, the name the process shows, the file it runs); the last use IDLE minutes ago."""
+            shutil.rmtree(os.path.join(td, "proc"), ignore_errors=True)
+            with open(os.path.join(td, "procs"), "w") as f:
+                for i, (who, comm, exe) in enumerate(procs):
+                    pid = 4100 + i
+                    f.write(f"{pid}\t{who}\t{comm}\n")
+                    os.makedirs(os.path.join(td, "proc", str(pid)))
+                    os.symlink(exe, os.path.join(td, "proc", str(pid), "exe"))
+            for n, text in (("conns", conns), ("broken", broken)):
+                with open(os.path.join(td, n), "w") as f:
+                    f.write(text)
+            if os.path.exists(os.path.join(td, "calls")):
+                os.remove(os.path.join(td, "calls"))
+            stamp = os.path.join(td, "run", "idle-active")
+            open(stamp, "w").close()
+            then = time.time() - idle * 60
+            os.utime(stamp, (then, then))
+            r = subprocess.run([shell, script, verb], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=60)
+            calls = open(os.path.join(td, "calls")).read() if os.path.exists(os.path.join(td, "calls")) else ""
+            return r, calls, os.stat(stamp).st_mtime > then + 60
+
+        off = "systemctl poweroff"
+        shell_ = ("cua", "bash", "/usr/bin/bash")
+        tmux = ("cua", "tmux: server", "/usr/bin/tmux")
+        r, calls, used = run(procs=[shell_])
+        check("nothing uses it for its idle minutes: it powers off", r.returncode == 0 and off in calls and not used,
+              (r.returncode, r.stderr[-300:], calls))
+        r, calls, used = run(procs=[shell_], idle=3)
+        check("...not before they're over", r.returncode == 0 and off not in calls and not used, (r.stderr[-300:], calls))
+        r, calls, used = run(procs=[shell_, tmux])
+        check("a detached tmux session of the desktop user, nobody connected (its server's name on Ubuntu 24.04 is "
+              "\"tmux: server\"): in use, never powered off, and the idle minutes start again",
+              r.returncode == 0 and off not in calls and used, (r.returncode, r.stderr[-300:], calls, used))
+        r, _, _ = run("status", procs=[tmux])
+        check("...and idle-stop status says so", r.returncode == 0 and "in use now" in r.stdout, (r.stdout, r.stderr[-300:]))
+        for what, p in (("a server that calls itself something else", ("cua", "work", "/usr/bin/tmux")),
+                        ("one whose program an upgrade replaced", ("cua", "work", "/usr/bin/tmux (deleted)")),
+                        ("a tmux of another version, kept in the home", ("cua", "tmux-3.6: serv", "/home/cua/bin/tmux-3.6")),
+                        ("one whose program file can't be told", ("cua", "tmux: server", "?")),
+                        ("a desktop recording", ("cua", "ffmpeg", "/usr/bin/ffmpeg"))):
+            r, calls, used = run(procs=[shell_, p])
+            check(f"...in use too: {what}", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
+        r, calls, used = run(procs=[shell_, ("cuaadmin", "tmux: server", "/usr/bin/tmux"),
+                                    ("cua", "python3", "/home/cua/tmux/venv/bin/python3.12")])
+        check("...not another account's, nor a program that only lives in a folder of that name",
+              r.returncode == 0 and off in calls and not used, (r.stderr[-300:], calls, used))
+        r, calls, used = run(procs=[shell_], conns="0      0      10.0.0.5:22      203.0.113.9:51234\n")
+        check("an SSH connection: in use", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
+        for what in ("ss", "pgrep"):
+            r, calls, used = run(procs=[shell_], broken=what)
+            s, _, _ = run("status", procs=[shell_], broken=what)
+            check(f"{what} can't look: what can't be told counts as use, so it stays on; the log and status say why",
+                  r.returncode == 0 and off not in calls and used and calls.count("logger ") == 1 and "couldn't" in calls
+                  and s.returncode == 0 and "couldn't" in s.stdout, (r.returncode, r.stderr[-300:], calls, used, s.stdout))
+            r, calls, used = run(procs=[shell_], broken=what)
+            check(f"...said once, not every minute ({what})", off not in calls and used and "logger" not in calls, calls)
+            run(procs=[shell_], idle=3)       # it can look again: a later failure is said again
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def credentials_children():
     """Item 2, as re-checked: no program lib/remote.py starts gets the provider's credentials (getconf for its lock
     folder, the settings resolver's bash): they leave its environment before anything runs, and go to the adapter."""
@@ -4491,6 +4598,7 @@ def main():
     proxywrap()
     guest_side()
     firewall()
+    idle_stop_use()
     oci_driver()
     vps_drivers()
     vps_journal()

@@ -54,6 +54,13 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A rented computer stays on while Claude works inside it** (the guest's `idle-stop`; docs/remote.md). Its idle stop
+  didn't see a tmux session nobody was connected to, which is what `metacomputer claude` runs Claude in there, and
+  powered the computer off after `IDLE_STOP` minutes, in the middle of the work. Any tmux session of the desktop's account
+  counts as use now, and so does a look that couldn't be made. A session left open keeps the computer on too: end it when
+  you're done (`metacomputer claude stop`). A computer you already have keeps its old idle stop: delete it and make it
+  again to get this one, or turn the old one off while Claude works in it (`metacomputer --vm NAME ssh admin 'sudo
+  metacomputer-admin idle off'`; `idle 15` turns it back on).
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell

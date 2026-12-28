@@ -137,8 +137,10 @@ is made until you agree (`vm create` shows the rate and what's kept first; `--ye
 handoff has the computer; `--override` goes ahead). `stop` asks the guest to shut down, then OCI stops the instance (a
 soft stop, which OCI turns into a hard one after 15 minutes; metacomputer waits that long and three minutes more; its
 disk stays); `stop --force` stops it at once, like pulling the power. With nothing using it for `IDLE_STOP` minutes (15 by default: no SSH
-connection, which includes the hub's, a recording or the live view's tunnel, and no inner Claude session), the guest
-powers itself off. **OCI doesn't count that as stopped**: the instance stays RUNNING, and a billed size is billed as
+connection, which includes the hub's, a recording or the live view's tunnel, and no tmux session of the desktop's
+account, which is what Claude inside it runs in), the guest
+powers itself off. A look that fails counts as use, and so does a tmux session left open: end the ones you're done with
+(`metacomputer claude stop`), or the computer stays on. **OCI doesn't count that as stopped**: the instance stays RUNNING, and a billed size is billed as
 running, until it's stopped through the API: `metacomputer stop` does that (a plain stop once the guest's console
 shows it's off). `start` of an instance that is RUNNING but doesn't answer reads its serial console first (the whole
 capture, through to its end): only when the guest's last words are its power-off (`reboot: Power down`) does it stop

@@ -3180,6 +3180,11 @@ CLAIMS = [
     ("SECURITY.md", r"one deleted and made again under the same name\s+is refused until it's bound again",
      lambda m: "readComputerID(computerIDPath(opsKey: t.binding.ops_key_path)) == want" in raw("vault/Guest.swift")
      and "computer_id: computerID" in raw("vault/Commands.swift") and '"identity", "--vm", ' not in raw("vault/Commands.swift")),
+    ("docs/remote.md", r"and no tmux session of the desktop's account, which is what Claude inside it runs in\), the guest powers itself "
+                       r"off\. A look that fails counts as use",
+     lambda m: (lambda f: "'tmux.*|ffmpeg'" in f and f.count("return 0; }") == 2 and "ss -Htn state established" in f)(
+         fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/idle-stop", "in_use"))
+     and '"$TMUX_BIN" -L "$SOCK"' in raw("lib/vm_claude_guest.sh")),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
     ("SECURITY.md", r"Vultr's firewall filters only\s+what comes in \(SSH only\): nothing outside a Vultr computer limits what it sends",
      lambda m: cloud_provider("vultr").MANIFEST["outside_egress"] == {"enforced": False, "private_ranges": False,
