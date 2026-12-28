@@ -9,7 +9,8 @@ release.sh's NO_VM_SUITES (each logs that it ran; the test makes any of them fai
 arguments and answers `pr create`, `pr list` (from a file the test writes) and `release create`. It checks:
 - the refusals, each changing nothing: a VERSION that isn't MAJOR.MINOR.PATCH or isn't newer than every tag; not
   on main; a tree that isn't clean; main behind origin; an [Unreleased] section with no entries; check-public
-  failing (then no suite runs); a suite failing; --skip-tests without --dry-run; a tag only origin has;
+  failing (then no suite runs); a suite failing (twice: it runs once more on its own); --skip-tests without --dry-run; a tag
+  only origin has;
 - the dry run: every check, the CHANGELOG change shown, nothing changed (no branch, commit, push or PR);
 - the real run: [Unreleased] moved to [VERSION] - DATE under a new empty [Unreleased], committed on
   release-vVERSION, check-public run again before the push, the branch pushed (main untouched), the PR opened
@@ -88,6 +89,8 @@ with open(os.environ["STUB_GH_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 a = sys.argv[1:]
 if a[:2] == ["pr", "create"]:
+    with open(os.environ["STUB_GH_LOG"] + ".body", "w") as f:
+        f.write(open(a[a.index("--body-file") + 1]).read())
     print("https://example.invalid/metacomputer/pull/99")
 elif a[:2] == ["pr", "list"]:
     p = os.environ.get("STUB_GH_PRS", "")
@@ -115,11 +118,22 @@ for line in sys.stdin:
 v = max(best)
 print("  would check out release v%d.%d.%d, commit %s" % (v + (best[v][:12],)))'
 """
-SUITE = """import os, sys
-name = os.path.basename(__file__)[:-3]
-with open(os.environ["STUB_SUITE_LOG"], "a") as f:
+SUITE = """import json, os, sys, time
+name, log = os.path.basename(__file__)[:-3], os.environ["STUB_SUITE_LOG"]
+def words(var):
+    return os.environ.get(var, "").split()
+def ran():
+    return open(log).read().split()
+with open(log, "a") as f:
     f.write(name + "\\n")
-sys.exit(1 if name in os.environ.get("STUB_FAIL_SUITES", "").split() else 0)
+with open(log + ".env", "a") as f:
+    f.write(json.dumps([name] + [os.environ.get(v) for v in ("MCOMP_SESSIONS_DIR", "MCOMP_CONFIG", "CLAUDECODE")]) + "\\n")
+end = time.time() + 30
+while name in words("STUB_PAIR_SUITES") and not set(words("STUB_PAIR_SUITES")) <= set(ran()):   # each waits for the other to begin
+    if time.time() > end:
+        sys.exit(1)
+    time.sleep(0.02)
+sys.exit(1 if name in words("STUB_FAIL_SUITES") or name in words("STUB_FAIL_ONCE") and ran().count(name) == 1 else 0)
 """
 GENERATOR = """import os, sys
 name = os.path.basename(__file__)[:-3]
@@ -193,7 +207,7 @@ class World:
         return r.stdout.strip()
 
     def release(self, *args, **env):
-        for p in self.logs.values():
+        for p in [*self.logs.values(), self.logs["suite"] + ".env", self.logs["gh"] + ".body"]:
             if os.path.exists(p):
                 os.remove(p)
         e = dict(self.env, **env)
@@ -261,8 +275,12 @@ def refusals(w):
           [x.split()[:2] for x in w.log("gen")] == [[os.path.basename(g)[:-3], "--check"] for g in GENERATORS]
           and all(x.split()[2] == w.work or os.path.realpath(x.split()[2]) == os.path.realpath(w.work) for x in w.log("gen"))
           and not w.log("suite"), w.log("gen"))
-    refused("a suite failing: refused, naming it", ["0.3.0"], "suite(s) failed: test_hub", STUB_FAIL_SUITES="test_hub")
-    check("…after running every suite", sorted(w.log("suite")) == sorted(SUITES), w.log("suite"))
+    r = refused("a suite failing: refused, naming it", ["0.3.0"], "suite(s) failed: test_hub", STUB_FAIL_SUITES="test_hub")
+    check("…after running every suite, and that one once more at the end", w.log("suite")[-1] == "test_hub"
+          and sorted(w.log("suite")) == sorted(SUITES + ["test_hub"]), w.log("suite"))
+    logs = re.search(r"Their logs: (\S+)", r.stdout + r.stderr)
+    check("…and keeping the logs of both runs", logs and {"test_hub.log", "test_hub-again.log"} <= set(os.listdir(logs[1])),
+          (r.stdout + r.stderr)[-300:])
     # an [Unreleased] with no entries
     empty = CHANGELOG.replace("### Added\n- A new thing.\n\n### Fixed\n- An old bug.\n\n", "")
     write(os.path.join(w.work, "CHANGELOG.md"), empty)
@@ -308,14 +326,23 @@ def prepare(w):
           and [x.split()[:2] for x in w.log("gen")] == [[os.path.basename(g)[:-3], "--check"] for g in GENERATORS]
           and sorted(w.log("suite")) == sorted(SUITES), (w.log("check"), w.log("gen"), len(w.log("suite"))))
     check("…and changed nothing (no branch, commit, push or PR)", w.state() == before and not w.log("gh"), w.log("gh"))
+    r = w.release("0.3.0", "--dry-run", STUB_PAIR_SUITES=" ".join(SUITES[:2]), MCOMP_CONFIG="/nowhere.env", CLAUDECODE="1")
+    envs = [json.loads(x) for x in open(w.logs["suite"] + ".env")]
+    check("the suites run side by side (two that each wait for the other to begin both pass)", r.returncode == 0
+          and w.log("suite").count(SUITES[0]) == 1, (r.stdout + r.stderr)[-500:])
+    check("…each with a sessions folder of its own, and without MCOMP_CONFIG and CLAUDECODE",
+          all(e[1] and e[2:] == [None, None] for e in envs) and len({e[1] for e in envs}) == len(SUITES), envs[:3])
     r = w.release("0.3.0", "--dry-run", "--skip-tests")
     check("--dry-run --skip-tests leaves out the suites", r.returncode == 0 and not w.log("suite"), r.stderr[-200:])
 
     main_before = w.git("ls-remote", w.origin, "refs/heads/main")
-    r = w.release("0.3.0")
+    r = w.release("0.3.0", STUB_FAIL_ONCE="test_hub")
     out = r.stdout + r.stderr
     check("the real run finishes and names the next step", r.returncode == 0 and "scripts/release.sh 0.3.0 --tag" in out,
           out[-600:])
+    said = "passed only on its own, after failing beside the others: test_hub"
+    check("…a suite that failed beside the others and passed on its own, last, named there and in the PR's text",
+          w.log("suite")[-1] == "test_hub" and said in out and said in open(w.logs["gh"] + ".body").read(), out[-600:])
     branch = w.git("ls-remote", w.origin, "refs/heads/release-v0.3.0")
     check("…pushes release-v0.3.0, and main on origin is untouched",
           branch and w.git("ls-remote", w.origin, "refs/heads/main") == main_before, (branch, main_before))

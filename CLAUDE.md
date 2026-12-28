@@ -743,7 +743,8 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   behind it updates its row in the same change; a weaker promise is said in the CHANGELOG.
 - Releases: `scripts/release.sh VERSION [--dry-run]` refuses unless it's on an up-to-date, clean main, the
   CHANGELOG's [Unreleased] has entries, `check-public.sh -a` passes, every generator's `--check` passes
-  (`GENERATOR_CHECKS`) and the no-VM suites pass; then it moves
+  (`GENERATOR_CHECKS`) and the no-VM suites pass (several side by side; one that fails runs once more on its own, and that
+  run decides, said in the PR); then it moves
   [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main); the same
   commit pins the MCP Bundle (`scripts/build-mcpb.py`, reproducible: stored, sorted, 1980-01-01, fixed modes) in
   server.json: its version and `packages[0]` (mcpb, the release asset's URL, its SHA-256, stdio). After
