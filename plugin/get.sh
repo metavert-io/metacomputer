@@ -222,7 +222,7 @@ vm_storage_dir() {
 }
 tildify() { case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
 check_space() {
-  local vm_store line path gb what dev free devs="" dv sum names min_free=""
+  local vm_store line path gb what dev free room devs="" dv sum names min_free=""
   local -a need=() rows=()
   pick_dir
   if is_checkout "$DIR" || [ "$NO_BUILD" = 1 ]; then
@@ -231,22 +231,24 @@ check_space() {
   fi
   vm_store="$(vm_storage_dir)" || die "couldn't tell where Lume will keep the VM (its settings didn't say, or couldn't be read)." \
       "Check 'mcomp-vm config get' (or ~/.config/lume/config.yaml), then run this again (or use --no-build for now)."
-  need=("$vm_store|$VM_FS_GB|the VM, where Lume keeps VMs" "$DIR|$CHECKOUT_FS_GB|the checkout and its downloads"
-        "$HOME|1|build caches and tools, in your home folder" "${TMPDIR:-/tmp}|1|temporary files" "/tmp|1|mcomp-vm's build")
+  # "GB FOLDER|WHAT": the number first, so nothing in a folder's name is ever read as one.
+  need=("$VM_FS_GB $vm_store|the VM, where Lume keeps VMs" "$CHECKOUT_FS_GB $DIR|the checkout and its downloads"
+        "1 $HOME|build caches and tools, in your home folder" "1 ${TMPDIR:-/tmp}|temporary files" "1 /tmp|mcomp-vm's build")
   command -v go >/dev/null 2>&1 && command -v gpg >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1 \
-    || need+=("$( (command -v brew >/dev/null 2>&1 && brew --prefix) 2>/dev/null || echo /opt/homebrew)|2|Homebrew's packages")
+    || need+=("2 $( (command -v brew >/dev/null 2>&1 && brew --prefix) 2>/dev/null || echo /opt/homebrew)|Homebrew's packages")
   for line in "${need[@]}"; do
-    path="${line%%|*}"; line="${line#*|}"; gb="${line%%|*}"; what="${line#*|}"
+    gb="${line%% *}"; line="${line#* }"; path="${line%|*}"; what="${line##*|}"
     read -r dev free <<<"$(fs_of "$path")"
     [ -n "${free:-}" ] || die "couldn't read the free space for $what ($(tildify "$path"))"
-    rows+=("$dev|$free|$gb|$what ($(tildify "$path"))")
+    rows+=("$gb $free $dev $what ($(tildify "$path"))")
     case " $devs " in *" $dev "*) ;; *) devs="$devs $dev" ;; esac
   done
   for dv in $devs; do
     sum=0; names=""; free=0
     for line in "${rows[@]}"; do
-      [ "${line%%|*}" = "$dv" ] || continue
-      line="${line#*|}"; free="${line%%|*}"; line="${line#*|}"; sum=$(( sum + ${line%%|*} )); names="${names:+$names, }${line#*|}"
+      read -r gb room dev what <<<"$line"
+      [ "$dev" = "$dv" ] || continue
+      free="$room"; sum=$(( sum + gb )); names="${names:+$names, }$what"
     done
     [ "$free" -ge "$sum" ] || die "only $free GB free on the disk that holds $names; metacomputer needs at least $sum GB there." \
         "The install uses about 6 GB (the VM and its clean snapshot share most of it), up to 4 GB more for Apple's" \

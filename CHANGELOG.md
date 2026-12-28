@@ -294,6 +294,12 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **`SSH_CERT_TTL` is read as ssh-keygen reads it** (`scripts/lib.sh`). With `SSH_AUTH=cert`, `90` (seconds) counted as
+  five minutes here, so a command's later connections could come with a certificate that had run out, and `1h30m` or
+  `08m` ended a command at its second connection. For a lifetime this can't work out (`1h30m`, `1d`) each connection now
+  gets a new certificate.
+- **`vm create --on sprites` takes Fly's command from a folder with a space in its name** (`SPRITE_CLI`,
+  `providers/sprites/cli.sh`).
 
 ### Security
 
@@ -303,6 +309,12 @@ All notable changes to metacomputer are recorded here. The format follows
   before. When it refuses, it names the line and what's wrong with it, never what the line holds. Settings files as
   install.sh writes them, with accents or spaces in quotes, go on working, and it now takes the example's newer settings
   (`REPLAY_GUARD`, `BOT_CHECK`, `UPDATE_CHECK` and the like), which it used to refuse.
+- **A setting is checked again where it's used, whoever wrote the settings file** (`scripts/lib.sh`,
+  `scripts/build-vm.sh`, `scripts/remote-build.sh`, `guests/*/build.sh`, `bin/metacomputer`). The numbers a build, a
+  recording or the live view works with (`VM_DISK_BYTES`, `MCOMP_RECORD_WAIT` and the like) have to be whole numbers, and
+  what goes into a new computer's setup (its accounts, ports, packages and versions) plain characters. One that isn't is
+  refused by name, and a build refuses before it changes anything, `build --replace` included. Setup's disk-space check
+  never reads part of a folder's name as a number either.
 
 ## [0.10.0] - 2026-12-23
 

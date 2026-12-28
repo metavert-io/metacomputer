@@ -611,10 +611,6 @@ major="$(sw_vers -productVersion | cut -d. -f1)"
 [ "$major" -ge 14 ] || die "needs macOS 14 or later (this is $(sw_vers -productVersion))" \
   "Update macOS (System Settings > General > Software Update), then run ./install.sh again."
 ok "macOS $(sw_vers -productVersion) on Apple silicon"
-# Free space, on the disks that will hold it (measured: the VM and its clean snapshot about 5 GB, which grow as
-# the VM is used; the checkout's downloads and build caches about 1 GB): VM_FS_GB where Lume keeps VMs and
-# CHECKOUT_FS_GB under this checkout; their sum when that's one disk.
-VM_FS_GB=10; CHECKOUT_FS_GB=2
 mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 ))
 ok "${mem_gb} GB of memory"
 
@@ -630,6 +626,10 @@ unset MCOMP_VM_REPO MCOMP_VM_TAG MCOMP_VM_COMMIT
 MCOMP_VM_REPO="${MCOMP_VM_REPO:-${LUME_SECURE_REPO:-$pin_repo}}"
 MCOMP_VM_TAG="${MCOMP_VM_TAG:-${LUME_SECURE_TAG:-$pin_tag}}"
 MCOMP_VM_COMMIT="${MCOMP_VM_COMMIT:-${LUME_SECURE_COMMIT:-$pin_commit}}"
+# Free space, on the disks that will hold it (measured: the VM and its clean snapshot about 5 GB, which grow as
+# the VM is used; the checkout's downloads and build caches about 1 GB): VM_FS_GB where Lume keeps VMs and
+# CHECKOUT_FS_GB under this checkout; their sum when that's one disk. After the settings: these aren't settings.
+VM_FS_GB=10; CHECKOUT_FS_GB=2
 
 # Apple's Command Line Tools, checked without running /usr/bin/git, swift or python3: without the
 # tools, those are stand-ins that open Apple's install dialog.
@@ -694,23 +694,25 @@ vm_storage_dir() {
   [ -z "$want" ] || [ -d "$path" ] || return 1
   printf '%s' "$path"
 }
-# Free space on every disk this run writes to: each "PATH GB WHAT" in SPACE_NEED, summed per disk (one disk
-# holding several needs them all). Refuses, naming the disk's folders, when one falls short.
+# Free space on every disk this run writes to: each "GB FOLDER|WHAT" in SPACE_NEED (the number first, so nothing in a
+# folder's name is ever read as one), summed per disk (one disk holding several needs them all). Refuses, naming the
+# disk's folders, when one falls short.
 space_check() {
-  local line path gb what dev free devs="" dv sum names
+  local line path gb what dev free room devs="" dv sum names
   local -a rows=()
   for line in "${SPACE_NEED[@]}"; do
-    path="${line%%|*}"; line="${line#*|}"; gb="${line%%|*}"; what="${line#*|}"
+    gb="${line%% *}"; line="${line#* }"; path="${line%|*}"; what="${line##*|}"
     read -r dev free <<<"$(fs_of "$path")"
     [ -n "${free:-}" ] || die "couldn't read the free space for $what ($(tildify "$path"))"
-    rows+=("$dev|$free|$gb|$what ($(tildify "$path"))")
+    rows+=("$gb $free $dev $what ($(tildify "$path"))")
     case " $devs " in *" $dev "*) ;; *) devs="$devs $dev" ;; esac
   done
   for dv in $devs; do
     sum=0; names=""; free=0
     for line in "${rows[@]}"; do
-      [ "${line%%|*}" = "$dv" ] || continue
-      line="${line#*|}"; free="${line%%|*}"; line="${line#*|}"; sum=$(( sum + ${line%%|*} )); names="${names:+$names, }${line#*|}"
+      read -r gb room dev what <<<"$line"
+      [ "$dev" = "$dv" ] || continue
+      free="$room"; sum=$(( sum + gb )); names="${names:+$names, }$what"
     done
     [ "$free" -ge "$sum" ] || die "only $free GB free on the disk that holds $names; this run needs $sum GB there." \
       "The VM and its clean snapshot take about 5 GB and grow as it's used; downloads, build caches and tools take a few GB more." \
@@ -848,15 +850,15 @@ SPACE_NEED=()
 if [ "$build_vm" = 1 ]; then
   vm_store="$(vm_storage_dir)" || die "couldn't tell where Lume will keep the VM (its settings didn't say, or couldn't be read); nothing was changed." \
     "Check '$([ -n "$vm_runner" ] && echo "$vm_runner" || echo mcomp-vm) config get' (or ~/.config/lume/config.yaml), then run ./install.sh again, or use --no-build for now."
-  SPACE_NEED+=("$vm_store|$VM_FS_GB|the VM, where Lume keeps VMs" "$ROOT|$CHECKOUT_FS_GB|downloads, in this checkout")
+  SPACE_NEED+=("$VM_FS_GB $vm_store|the VM, where Lume keeps VMs" "$CHECKOUT_FS_GB $ROOT|downloads, in this checkout")
 elif [ "$lume_have" = 0 ] || [ "$tools_ok" = 0 ]; then
-  SPACE_NEED+=("$ROOT|1|sources and tools built in this checkout")
+  SPACE_NEED+=("1 $ROOT|sources and tools built in this checkout")
 fi
 if [ "$build_vm" = 1 ] || [ "$lume_have" = 0 ] || [ "$vault_ok" = 1 ] || [ "$tools_ok" = 0 ]; then
-  SPACE_NEED+=("$HOME|1|build caches and tools, in your home folder" "${TMPDIR:-/tmp}|1|temporary files")
-  [ "$lume_have" = 1 ] || SPACE_NEED+=("/tmp|1|mcomp-vm's build")
+  SPACE_NEED+=("1 $HOME|build caches and tools, in your home folder" "1 ${TMPDIR:-/tmp}|temporary files")
+  [ "$lume_have" = 1 ] || SPACE_NEED+=("1 /tmp|mcomp-vm's build")
 fi
-if [ ${#need[@]} -gt 0 ]; then SPACE_NEED+=("$(brew --prefix 2>/dev/null || echo /opt/homebrew)|2|Homebrew's packages"); fi
+if [ ${#need[@]} -gt 0 ]; then SPACE_NEED+=("2 $(brew --prefix 2>/dev/null || echo /opt/homebrew)|Homebrew's packages"); fi
 [ ${#SPACE_NEED[@]} = 0 ] || space_check
 if [ ${#need[@]} -gt 0 ] || [ "$lume_have" = 0 ] || [ "$build_vm" = 1 ] || [ "$tools_ok" = 0 ]; then
   curl -fsS -m 15 -o /dev/null https://github.com 2>/dev/null || die "can't reach github.com, and this run downloads from it." \
@@ -1054,7 +1056,7 @@ if [ "$BUILD" = no ]; then
 else
   if [ "$build_vm" = 1 ]; then
     vm_store_now="$(vm_storage_dir)" || die "couldn't tell where $LUME_BIN keeps VMs ('$LUME_BIN config get'); nothing was built"
-    if [ "$vm_store_now" != "${vm_store:-}" ]; then SPACE_NEED=("$vm_store_now|$VM_FS_GB|the VM, where Lume keeps VMs"); space_check; fi
+    if [ "$vm_store_now" != "${vm_store:-}" ]; then SPACE_NEED=("$VM_FS_GB $vm_store_now|the VM, where Lume keeps VMs"); space_check; fi
   fi
   case "$vm_state:$build_vm:$vm_replace" in
     built:0:*) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;

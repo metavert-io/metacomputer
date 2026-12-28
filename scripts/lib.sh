@@ -686,6 +686,37 @@ ok()   { printf '%s\n' "  ${c_grn}✓${c_off} $*"; }
 warn() { printf '%s\n' "  ${c_yel}!${c_off} $*" >&2; }
 die()  { printf '%s\n' "${c_red}metacomputer: $*${c_off}" >&2; exit 1; }
 
+# --- a setting, checked where it's used ------------------------------------------------
+# Whoever wrote the settings file. Bash runs a command written in a text it works out (a sum's `a[$(...)]`), and a file
+# a shell reads is that shell's code. So a setting is checked as a number before a sum it's in, and as plain characters
+# before it goes into such a file. A refusal names the setting, never what's in it.
+mc_number() { # NAME VALUE [MIN [MAX]]: a statement of its own, before the sum (in $( ) it would end only that)
+  local min="${3:-0}" max="${4:-999999999999999}"
+  { [[ "$2" =~ ^(0|[1-9][0-9]{0,14})$ ]] && [ "$2" -ge "$min" ] && [ "$2" -le "$max" ]; } \
+    || die "$1 must be a whole number${4:+ from $min to $max}, in digits only: correct it where it's set (${MC_SETTINGS_LABEL:-the settings}, or the environment)"
+}
+mc_env_line() { # NAME VALUE: NAME="VALUE", a line of a file a shell reads (a computer's setup reads its as root)
+  [[ "$2" =~ ^[A-Za-z0-9_./:@%+,=\ -]*$ ]] \
+    || die "$1 can have only letters, digits, spaces and _ . / : @ % + , = - in it: correct it where it's set (${MC_SETTINGS_LABEL:-the settings}, or the environment)"
+  printf '%s="%s"\n' "$1" "$2"
+}
+# What a build gives the computer's setup, or needs only at its end, looked at before it changes anything.
+mc_build_settings_check() {
+  local k
+  for k in GUEST_USER ADMIN_USER VM_HOSTNAME; do
+    [[ "${!k:-}" =~ ^([A-Za-z0-9_][A-Za-z0-9._-]*)?$ ]] \
+      || die "$k can have only letters, digits and _ . - in it: correct it where it's set (${MC_SETTINGS_LABEL:-the settings}, or the environment)"
+  done
+  mc_number SECRETS_PROXY_PORT "${SECRETS_PROXY_PORT:-18765}" 1 65535
+  mc_number SSH_HOST_PORT "${SSH_HOST_PORT:-22}" 1 65535
+  mc_number MCOMP_KEYCHAIN_WAIT "${MCOMP_KEYCHAIN_WAIT:-20}"
+  mc_number MCOMP_VNC_PUSH_WAIT "${MCOMP_VNC_PUSH_WAIT:-120}"
+  for k in CUA_DRIVER_VERSION CUA_DRIVER_TARBALL CUA_DRIVER_SHA256 CUA_DRIVER_TARBALL_X86_64 CUA_DRIVER_SHA256_X86_64 \
+           CUA_SRC_COMMIT LUME_VERSION NET_GATEWAY_IP $(mc_guest settings); do   # (and the guest's own, its manifest's)
+    mc_env_line "$k" "${!k:-}" >/dev/null
+  done
+}
+
 # --- which VM, before acting on one ---------------------------------------------------
 # The VM names in Lume's list that are VMs of their own (not a baseline, its previous copy or a checkpoint);
 # status 1 when the list can't be had or read. EXCEPT is left out. Space-separated.
@@ -1701,7 +1732,14 @@ ensure_ca() { # the default CA is a key file made on first use; a .pub means a k
     || die "could not create the SSH CA key $CA_KEY"
 }
 CERT_ops=""; CERT_ops_at=0; CERT_mcp=""; CERT_mcp_at=0
-cert_ttl_s() { local t="${SSH_CERT_TTL:-5m}"; case "$t" in *m) echo $(( ${t%m} * 60 )) ;; *h) echo $(( ${t%h} * 3600 )) ;; *s) echo "${t%s}" ;; *) echo 300 ;; esac; }
+# A certificate's lifetime in seconds (SSH_CERT_TTL: 5m, 90s, 90, 1h); 0 for one this can't read, so it isn't used twice.
+cert_ttl_s() {
+  local n
+  [[ "${SSH_CERT_TTL:-5m}" =~ ^([0-9]{1,6})([smhSMH]?)$ ]] || { echo 0; return 0; }
+  n=$(( 10#${BASH_REMATCH[1]} ))   # (08 is eight)
+  case "${BASH_REMATCH[2]}" in m|M) n=$(( n * 60 )) ;; h|H) n=$(( n * 3600 )) ;; esac
+  echo "$n"
+}
 cert_for() { # ROLE -> sets CERT_KEY (KEY-cert.pub beside it); reused for half its lifetime in this process
   local role="$1" now dir key id agent=() opts=() cached at
   now="$(date +%s)"; eval "cached=\$CERT_$role; at=\$CERT_${role}_at"
@@ -1839,6 +1877,8 @@ sync_guest_options() { # [all]: quiet unless something changes; skips the VM in 
     fi
   fi
   if [ "${DRIVER_MODE:-standard}" = bounded ] || [ -f "$mark" ] || [ "$all" = all ]; then
+    # It goes on a command line the VM's shell reads: one of the two words, or nothing is asked.
+    case "${DRIVER_MODE:-standard}" in bounded|standard) ;; *) die "DRIVER_MODE must be standard or bounded: correct it where it's set (${MC_SETTINGS_LABEL:-the settings})" ;; esac
     have="$(guest_option driver-policy)"
     case "$have" in bounded|standard) ;; *) warn "this VM can't hold a driver policy (built by an earlier version?); bounded sessions still work, but standard ones aren't refused"; have="${DRIVER_MODE:-standard}" ;; esac
     if [ "$have" != "${DRIVER_MODE:-standard}" ]; then

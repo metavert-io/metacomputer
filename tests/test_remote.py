@@ -3840,6 +3840,31 @@ def review_resume_setup(c):
             check("past the build's own deadline (this Mac's clock, whatever the guest's says): it stops, and the setup's "
                   "downloads are closed outside (N2)", r.returncode != 0 and "may stay open 0 minutes at most" in out
                   and at("egress --vm arm1 --set internet") < at("egress --vm arm1 --set off"), (ops, out[-400:]))
+    # What the build works out or writes into the guest's setup is looked at first: nothing is asked of the provider with a
+    # setting that isn't what it's for.
+    own = os.path.join(b.co, "config", "vms", "arm1.env")
+    was, ran = open(own).read(), os.path.join(td, "ran3")
+    for k, extra, line in (("MCOMP_SETUP_DEADLINE_S", {"MCOMP_SETUP_DEADLINE_S": f"a[$(touch {ran})]"}, ""),
+                           ("SECRETS_PROXY_PORT", {}, f"SECRETS_PROXY_PORT='18765;touch {ran}'"),
+                           ("CUA_SRC_COMMIT", {}, f"CUA_SRC_COMMIT='x$(touch {ran})'"),
+                           ("SSH_HOST_PORT", {}, f"SSH_HOST_PORT='22;touch {ran}'"),
+                           ("VIRTUAL_AUDIO", {}, f"VIRTUAL_AUDIO='on;touch {ran}'"),
+                           ("BROWSER_EXTENSIONS", {}, f"BROWSER_EXTENSIONS='$(touch${{IFS}}{ran})'")):
+        if os.path.exists(oplog):
+            os.remove(oplog)
+        with open(own, "w") as f:
+            f.write(was + line + "\n")
+        r = subprocess.run([b.mc, "--vm", "arm1", "build"], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
+                           env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k",
+                                     PATH=f"{fakessh}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin", **extra))
+        ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+        check(f"a build with {k} that isn't what it's for: refused by name before the provider is asked for anything, and no "
+              "command in it runs", r.returncode != 0 and f"{k}" in r.stderr + r.stdout and not ops and not os.path.exists(ran),
+              (r.returncode, ops, os.path.exists(ran), (r.stdout + r.stderr)[-300:]))
+        if os.path.exists(ran):
+            os.remove(ran)
+    with open(own, "w") as f:
+        f.write(was)
     os.remove(os.path.join(rd, "remote.json"))
     rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
     fin = rb.index('gssh admin "sudo bash -s $ADMIN_USER')

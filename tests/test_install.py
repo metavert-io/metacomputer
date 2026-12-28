@@ -432,6 +432,13 @@ def test_get_space():
         p, _ = b.get("--dry-run", "--repo", r, "--dir", os.path.join(big2, "mc"), STUB_DF=f"{big2}|disk-two|1")
         check("space: the checkout's disk with 1 GB: refused (its downloads need 2)",
               p.returncode == 1 and "the checkout and its downloads" in p.stderr, p.stderr)
+        # A folder's name is only a name, whatever is in it: never read as the space it needs, which is worked out.
+        odd = os.path.join(b.t, f"x|a[$(touch {b.t}/ran)]|y")
+        for free, rc in (("14", 1), ("15", 0)):
+            p, _ = b.get("--dry-run", "--repo", r, "--dir", odd, STUB_FREE_GB=free)
+            check(f"space: a checkout folder with bars and a command in its name, {free} GB free: counted like any other, and nothing in its name runs",
+                  p.returncode == rc and "15 GB" in p.stdout + p.stderr and odd in (p.stdout if rc == 0 else p.stderr) and not os.path.exists(b.t + "/ran"),
+                  (p.returncode, p.stdout[-500:], p.stderr[-300:]))
         # An installed runner says where Lume keeps VMs: a big disk.
         vms = os.path.join(big, "vms")
         os.makedirs(vms)
@@ -1028,6 +1035,240 @@ def test_build_held_in_handoff():
         shutil.rmtree(t, ignore_errors=True)
 
 
+# --- settings, where they're used ----------------------------------------------------------------------
+def shell_files():
+    """The repository's shell files (bash, sh, zsh), by name or first line: the Mac's own and what goes into a computer."""
+    names = subprocess.run(["git", "-C", LAB, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True,
+                           env=dict(GENV, HOME=tempfile.gettempdir())).stdout.decode().split("\0")
+    out = []
+    for rel in sorted(set(names)):
+        p = os.path.join(LAB, rel)
+        if rel and not rel.startswith("tests/") and os.path.isfile(p) and not os.path.islink(p):
+            with open(p, "rb") as f:
+                if rel.endswith((".sh", ".zsh", ".env")) or re.match(rb"#!.*\b(?:ba|z)?sh\b", f.readline(200)):
+                    out.append(rel)
+    return out
+
+
+def setting_names():
+    """Every setting the committed files write or suggest, the providers' own too."""
+    out = set()
+    for f in ["config/defaults.env", "config/local.env.example"] + [f for f in shell_files() if f.endswith("/settings.env")]:
+        out |= set(re.findall(r"^#? ?(?:export )?([A-Z][A-Z0-9_]+)=", open(os.path.join(LAB, f), encoding="utf-8").read(), re.M))
+    return out - {"NAME"}                            # (the example's own word for a setting, in its introduction)
+
+
+def sums_of_settings(src, names):
+    """The sums in a shell file's text ($((...)), ((...)), $[...], let, declare -i) that a setting or an MCOMP_ variable is
+    worked out in, by its name or through a variable given its value: [(line number, setting, whether it was checked
+    before that)]. Checked is mc_number NAME, or a [[ "$NAME" =~ ^[0-9]... ]], earlier in the same function, or before it
+    outside any."""
+    setting = "(?:%s|MCOMP_[A-Z0-9_]+)" % "|".join(sorted(map(re.escape, names), key=len, reverse=True))
+    out, top, here = [], "", None                    # the text so far outside functions, and in this one
+    for i, line in enumerate(src.split("\n"), 1):
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*\(\) \{", line):
+            here = ""
+        code = "" if re.match(r"\s*#", line) else re.sub(r'ENVIRON\["\w+"\]', "", line)      # (awk's own)
+        for m in re.finditer(r"\(\((.*?)\)\)|\$\[(.*?)\]|\b(?:let|declare -i|local -i|typeset -i) (.*)", code):
+            before = top + (here or "") + code[:m.start()]
+            for v in sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", next(g for g in m.groups() if g is not None)))):
+                given = re.findall(r"(?<![A-Za-z0-9_])%s=\"?\$\{?(%s)(?![A-Za-z0-9_])" % (v, setting), before)
+                name = v if re.fullmatch(setting, v) else given[-1] if given else None
+                if name:
+                    ok = re.search(r"mc_number %s |\[\[ \"\$\{?(?:%s|%s)(?::-[^}]*)?\}?\" =~ \^\(?\[0-9\]" % (name, name, v), before)
+                    out.append((i, name, bool(ok)))
+        if here is None:
+            top += line + "\n"
+        else:
+            here += line + "\n"
+            if line == "}" or (here.count("\n") == 1 and re.search(r"\}(\s+#.*)?$", line)):     # its end (or all of it, on one line)
+                here = None
+    return out
+
+
+def settings_box(t, name="own"):
+    """A settings file of a VM that isn't there, and the environment that reads it."""
+    conf = os.path.join(t, name + ".env")
+    lines = f'VM_NAME=mcuse\nBASELINE_NAME=mcuse-baseline\nLUME="{t}/no-lume"\nSSH_DIR="{t}/keys"\nRUN_DIR="{t}/run"\nLOG_DIR="{t}/logs"\n'
+    write(conf, lines)
+    return conf, lines, {"HOME": os.path.join(t, "home"), "PATH": f"{os.path.dirname(os.path.realpath(PY))}:/usr/bin:/bin:/usr/sbin:/sbin",
+                         "MCOMP_CONFIG": conf, "PY": PY, "MCOMP_LOCK_DIR": os.path.join(t, "locks"), "LANG": "C.UTF-8"}
+
+
+def env_writers():
+    """What writes a settings file for a computer's setup (versions.env, which a shell reads as root there): {file: the group of
+    commands that writes it}."""
+    out = {}
+    for rel in shell_files():
+        src = open(os.path.join(LAB, rel), encoding="utf-8").read()
+        for m in re.finditer(r'\} > "\$[A-Z]+/(?:payload/)?versions\.env"\n', src):
+            out[rel] = src[src.rindex("\n{", 0, m.start()) + 1:m.end()]
+    return out
+
+
+# What the writers' groups read besides settings: the build's own.
+WRITERS_OWN = {"TS", "ARCH", "P", "SEED"}
+WRITERS_HEAD = """. "$LAB/scripts/lib.sh"
+TS=20260101-000000 ARCH=arm64 P="$OUT" SEED="$OUT"
+plan() { case "$1" in egress) echo internet ;; idle_stop) echo 15 ;; esac; }
+plan_or() { echo "$2"; }
+"""
+
+
+def test_settings_checked_where_used():
+    """A setting is checked again where bash works it out or a shell reads it later, whoever wrote the settings file: working
+    a text out runs a command in it (`a[$(...)]`), and a line of a file a shell reads is that shell's code. scripts/lib.sh
+    mc_number and mc_env_line refuse what isn't a number, or holds more than plain characters, naming the setting and
+    never showing it."""
+    t = tempfile.mkdtemp(prefix="mcomp-use-")
+    try:
+        ran = os.path.join(t, "ran")
+        conf, lines, env = settings_box(t)
+        lib = f'. "{LAB}/scripts/lib.sh"; '
+
+        def sh(script, *args, **extra):
+            return subprocess.run(["/bin/bash", "-c", script, "_", *args], env=dict(env, LAB=LAB, **extra), capture_output=True, text=True,
+                                  timeout=120, stdin=subprocess.DEVNULL)
+        # The helpers themselves.
+        good = ["0", "1", "60", "18765", "53687091200", "9" * 15]
+        bad = ["", " 5", "5 ", "-1", "+1", "1.5", "08", "0x10", "VM_CPU", "1e3", "5m", "1\n2", "5\r", "\u0665", "9" * 16, f"a[$(touch {ran})]"]
+        for locale in ("C", "en_US.UTF-8"):
+            p = sh(lib + 'for v; do ( mc_number SOME_SETTING "$v" && : $((v)) ) 2>/dev/null && printf "ok " || printf "no "; done', *good, *bad, LC_ALL=locale)
+            check(f"mc_number (LC_ALL={locale}) takes whole numbers in digits, and nothing else that bash would work out",
+                  p.stdout.split() == ["ok"] * len(good) + ["no"] * len(bad) and not os.path.exists(ran), (p.stdout, p.stderr[-300:]))
+        p = sh(lib + 'mc_number SOME_SETTING "$1" 1 65535; echo WENT-ON', bad[-1])
+        q = [sh(lib + 'mc_number SOME_SETTING "$1" 1 65535; echo WENT-ON', v) for v in ("0", "65536", "65535")]
+        check("... a refusal stops the command, naming the setting, its range and the file, never the value; the range holds",
+              p.returncode == 1 and "WENT-ON" not in p.stdout and "SOME_SETTING" in p.stderr and "1 to 65535" in p.stderr
+              and "own.env" in p.stderr and "touch" not in p.stderr and [x.returncode for x in q] == [1, 1, 0], (p.stderr, [x.returncode for x in q]))
+        plain = {ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:@%+,= -"}
+        for locale in ("C", "en_US.UTF-8"):
+            p = sh(lib + 'for c in $(seq 1 255); do v="x$(printf "\\\\$(printf %03o "$c")_")"; v="${v%_}y"\n'
+                   '( mc_env_line K "$v" ) > "$OUT" 2>/dev/null || continue; echo "$c"; ( . "$OUT"; [ "$K" = "$v" ] ) || echo "WRONG $c"; done\n'
+                   '( mc_env_line K "$1" ) >/dev/null 2>&1 && echo ACCENT', "x\u00e9y", LC_ALL=locale, OUT=os.path.join(t, "line"))
+            check(f"mc_env_line (LC_ALL={locale}) takes plain characters and spaces only, and a shell reads its line back as the value",
+                  p.stdout.split() == [str(c) for c in sorted(plain)], (p.stdout[-300:], p.stderr[-300:]))
+        # Every file a computer's setup reads as shell.
+        writers = env_writers()
+        check("what writes a computer's settings file (versions.env) was found: this Mac's guests' builds and the build elsewhere",
+              len(writers) >= 3 and "scripts/remote-build.sh" in writers, sorted(writers))
+        for rel, group in writers.items():
+            out = os.path.join(t, "out")
+            script = WRITERS_HEAD + 'rm -rf "$OUT"; mkdir -p "$OUT/payload"\n' + group
+            written = ('cd "$1"; for f in versions.env payload/versions.env; do [ -f "$f" ] || continue\n'
+                       'for n in $(sed -n "s/^\\([A-Z0-9_]*\\)=.*/\\1/p" "$f"); do . "./$f"; printf "%s=%s\\n" "$n" "${!n}"; done; done')
+            write(conf, lines + 'BROWSERS="firefox chrome"\nEXTRA_PACKAGES=" gimp\tinkscape "\nSECRETS_PROXY_PORT="18766"\n')
+            p = sh(script, OUT=out)
+            q = subprocess.run(["/bin/bash", "-c", written, "_", out], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+            got = dict(x.split("=", 1) for x in q.stdout.splitlines())
+            own = sh(lib + 'for n; do printf "%s=%s\\n" "$n" "${!n}"; done', *sorted(set(got) & (setting_names() | {"VM_NAME"})))
+            want = dict(x.split("=", 1) for x in own.stdout.splitlines())
+            want.update({k: v for k, v in (("BUILD_ID", "20260101-000000"), ("MCOMP_BROWSERS", "firefox chrome"), ("MCOMP_EXTRA_PACKAGES", "gimp inkscape"),
+                                           ("SECRETS_PROXY_PORT", "18766"), ("MCOMP_VIRTUAL_AUDIO", "off"), ("MCOMP_BROWSER_EXTENSIONS", ""),
+                                           ("MCOMP_SSH_PORT", "22"), ("MCOMP_EGRESS", "internet"), ("MCOMP_IDLE_STOP", "15"),
+                                           ("MCOMP_TARGET", "remote"), ("MCOMP_GUEST_ARCH", "arm64")) if k in got})
+            check(f"{rel}: a shell reads the file it writes for the setup as the settings' own values", p.returncode == 0 and not q.stderr
+                  and len(got) >= 8 and got == want, (p.stderr[-200:], q.stderr[-200:], {k: (got.get(k), want.get(k)) for k in set(got) | set(want) if got.get(k) != want.get(k)}))
+            read = sorted(set(re.findall(r"\$\{?([A-Z][A-Z0-9_]+)", group)) - WRITERS_OWN)
+            wrong = []
+            for k in read:
+                write(conf, lines.replace("VM_NAME=mcuse\n", "" if k == "VM_NAME" else "VM_NAME=mcuse\n", 1) + f"{k}='x$(touch {ran})'\n")
+                p = sh(script, OUT=out)
+                subprocess.run(["/bin/bash", "-c", written, "_", out], env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=60)
+                if os.path.exists(ran) or p.returncode == 0 or "touch" in p.stderr:
+                    wrong.append((k, p.returncode, "it ran" if os.path.exists(ran) else "", p.stderr[-120:]))
+                if os.path.exists(ran):
+                    os.remove(ran)
+            check(f"{rel}: a setting in it with anything a shell would run stops the build before it's written ({len(read)} settings), never shown",
+                  len(read) >= 6 and not wrong, (len(wrong), wrong[:4]))
+        # And every sum, in every shell file.
+        names, found = setting_names(), []
+        for rel in shell_files():
+            found += [(rel, *x) for x in sums_of_settings(open(os.path.join(LAB, rel), encoding="utf-8", errors="replace").read(), names)]
+        check("every sum a setting (or an MCOMP_ variable) is worked out in comes after a check that it's a number, in every shell file",
+              len(found) >= 8 and all(x[3] for x in found), [x for x in found if not x[3]])
+        self_test = [('n=$((VM_CPU * 2))', [False]), ('mc_number VM_CPU "$VM_CPU"\nn=$((VM_CPU * 2))', [True]),
+                     ('f() {\n  mc_number VM_CPU "$VM_CPU"\n}\nn=$((VM_CPU * 2))', [False]), ('f() { local t="${SSH_CERT_TTL:-5m}"; echo $(( ${t%m} * 60 )); }', [False]),
+                     ('[[ "${MCOMP_X:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_X * 2 ))', [True]), ('# $((VM_CPU))', []), ('i=$((i + 1))', [])]
+        check("... (the search itself finds one that isn't)", [[y[2] for y in sums_of_settings(x, names)] for x, _ in self_test] == [y for _, y in self_test],
+              [(x, sums_of_settings(x, names)) for x, _ in self_test])
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def test_build_settings_first():
+    """A build looks at every setting it will work out, write into the guest's setup or need at its end before it changes
+    anything: one a shell would run a command from, or that can't be what it's for, is refused by name (its value isn't
+    shown) with the VM there, its keys and its snapshot left alone, --replace or not. The settings people have go on."""
+    t = tempfile.mkdtemp(prefix="mcomp-install-")
+    try:
+        root, runner = build_root(t)
+
+        def build(n, settings, guest=None):
+            """One build --replace of a VM that's there, with these lines in its settings: (what it said, the runner's calls,
+            whether a command in a setting ran, whether anything of the VM's was made or changed here)."""
+            d = os.path.join(t, f"b{n}")
+            name, state = f"mcset{n}", os.path.join(d, "vms.json")
+            write(state, json.dumps([name, name + "-baseline"]))
+            lines = f'LUME="{runner}"\nSSH_PORT={3100 + n}\n' + settings.replace("RAN", f"{d}/ran") + "\n"
+            env = {"HOME": os.path.join(d, "home"), "PATH": f"{os.path.dirname(os.path.realpath(PY))}:/usr/bin:/bin:/usr/sbin:/sbin", "PY": PY,
+                   "MCOMP_LOCK_DIR": os.path.join(d, "locks"), "MCOMP_LOCK_WAIT": "1", "STUB_RUNNER_STATE": state, "LANG": "C.UTF-8"}
+            if guest:       # a VM of its own (config/vms/), which another guest's always is
+                write(os.path.join(root, "config", "vms", name + ".env"), f"VM_NAME={name}\nGUEST={guest}\nVNC_PORT={4100 + n}\n" + lines)
+                env["MCOMP_VM"] = name
+                made = [os.path.join(root, ".run-vms", name, f"build-unfinished-{name}"), os.path.join(d, "home", ".ssh", f"metacomputer-{name}")]
+            else:
+                write(os.path.join(d, "own.env"), f'VM_NAME={name}\nBASELINE_NAME={name}-baseline\nSSH_DIR="{d}/keys"\nRUN_DIR="{d}/run"\nLOG_DIR="{d}/logs"\n' + lines)
+                env["MCOMP_CONFIG"] = os.path.join(d, "own.env")
+                made = [os.path.join(d, "run", f"build-unfinished-{name}"), os.path.join(d, "keys")]
+            p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=env, capture_output=True, text=True,
+                               timeout=180, stdin=subprocess.DEVNULL, cwd=d)
+            log = open(state + ".log").read().splitlines() if os.path.exists(state + ".log") else []
+            return p.stdout + p.stderr, [c for c in log if c.split()[0] in ("stop", "delete", "create", "clone", "set")], \
+                os.path.exists(os.path.join(d, "ran")), [m for m in made if os.path.exists(m)]
+        runs, name = "'a[$(touch RAN)]'", "'x$(touch RAN)'"
+        guests = open(os.path.join(LAB, "lib", "guestkit", "guests.sh")).read()
+        default = re.search(r"^MC_GUEST_DEFAULT='(\w+)'", guests, re.M)[1]
+        others = [g for g in re.search(r"^MC_GUESTS='([^']*)'", guests, re.M)[1].split() if g != default]
+        cases = [("a disk size bash would run a command from", f"VM_DISK_BYTES={runs}", None, "VM_DISK_BYTES"),
+                 ("a disk size that's a sum of its own", "VM_DISK_BYTES=VM_CPU*1073741824", None, "VM_DISK_BYTES"),
+                 ("an empty disk size", "VM_DISK_BYTES=", None, "VM_DISK_BYTES"),
+                 ("a port the guest's setup would run a command from", "SECRETS_PROXY_PORT='18765;touch RAN'", None, "SECRETS_PROXY_PORT"),
+                 ("a port that isn't one", "SECRETS_PROXY_PORT=70000", None, "SECRETS_PROXY_PORT"),
+                 ("a desktop account's name with a command in it", f"GUEST_USER={name}", None, "GUEST_USER"),
+                 ("a maintenance account's name with a space", 'ADMIN_USER="cua admin"', None, "ADMIN_USER"),
+                 ("a host name with a line of its own", "VM_HOSTNAME='mc\nruncmd: [touch RAN]'", None, "VM_HOSTNAME"),
+                 ("a wait for the live view's password that's a command", f"MCOMP_VNC_PUSH_WAIT={runs}", None, "MCOMP_VNC_PUSH_WAIT")]
+        cases += [("another guest's disk size", f"VM_DISK_BYTES={runs}", g, "VM_DISK_BYTES") for g in others]
+        rows = [(what, build(n, s, g), k) for n, (what, s, g, k) in enumerate(cases)]
+        bad = [(what, said[-250:], calls, ran, made) for what, (said, calls, ran, made), k in rows
+               if ran or calls or made or f"{k} " not in said or "touch" in said]
+        check(f"build --replace: {len(rows)} settings that aren't what they're for (a size, a port, a name, a wait) are each refused by name before "
+              "anything of the VM's is stopped, deleted or written; no command in one runs, and none is shown", not bad, (len(bad), bad[:3]))
+        # Every setting a build writes into a file the guest's setup reads as shell: the same.
+        conf, lines, env = settings_box(t)
+        ran, missed, n = os.path.join(t, "ran"), [], 0
+        script = f'. "{root}/scripts/lib.sh"; MC_GUEST="$G"; for k; do ( printf -v "$k" "%s" "$WITH"; mc_build_settings_check ) >/dev/null 2>"$OUT"\n' \
+                 'if [ $? != 1 ] || ! grep -q "$k " "$OUT" || grep -q touch "$OUT"; then echo "$k"; fi; done'
+        lists = {"BROWSERS", "EXTRA_PACKAGES", "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO"}       # (each word checked by the build itself)
+        for rel, group in env_writers().items():
+            read = sorted(set(re.findall(r"\$\{?([A-Z][A-Z0-9_]+)", group)) - WRITERS_OWN - lists - {"VM_NAME"})
+            p = subprocess.run(["/bin/bash", "-c", script, "_", *read], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                               env=dict(env, G=rel.split("/")[1] if rel.startswith("guests/") else default, WITH=f"x$(touch {ran})", OUT=os.path.join(t, "said")))
+            missed += [(rel, k) for k in p.stdout.split()] + ([(rel, p.returncode, p.stderr[-300:])] if p.returncode else [])
+            n += len(read)
+        check(f"... and so is every other setting that goes into a guest's setup, by each of the builds that write one ({n})",
+              n >= 15 and not missed and not os.path.exists(ran), missed)
+        # What people have goes on: the defaults, and settings of the shapes a local.env has.
+        for n, g, s in ((20, None, ""), (21, None, 'VM_DISK_BYTES="85899345920"\nSECRETS_PROXY_PORT=18999\nGUEST_USER=dev_1\nVM_HOSTNAME=my-mc.local\n'
+                                                   "EXTRA_PACKAGES='gimp  inkscape'\nBROWSER_EXTENSIONS=ublock\n"), *((22 + i, g, "VM_DISK_BYTES=85899345920") for i, g in enumerate(others))):
+            said, calls, ran_, made = build(n, s, g)
+            check(f"build --replace with {'the default settings' if not s else 'settings of its own'}{' for another guest' if g else ''}: goes on to make the VM",
+                  any(c.startswith("create ") for c in calls) and not ran_, (said[-300:], calls))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def test_build_tools_stamps():
     """scripts/build-tools.sh rebuilds a host tool whenever its binary is missing, its pinned source changed or
     the binary isn't the one that was built; --check builds and changes nothing; --rebuild --fresh-source builds
@@ -1142,6 +1383,23 @@ def test_install_tools_and_space():
         check("--no-build with the runner and tools to build: the checkout's disk is checked (0 GB: refused before any change)",
               p.returncode == 1 and "sources and tools built in this checkout" in p.stderr and not os.path.exists(os.path.join(b.t, "tools.log")),
               (p.returncode, p.stderr[-400:]))
+        # The same from a folder with bars and a command in its name: a name is never read as the space it needs, which is worked out.
+        odd = os.path.join(b.t, f"x|a[$(touch {b.t}/ran)]|y")
+        os.makedirs(odd)
+        os.rename(root, os.path.join(odd, "mc"))
+        p, _ = b.run([os.path.join(odd, "mc", "install.sh"), "--yes", "--no-claude", "--no-build"], STUB_FREE_GB="3")
+        check("... from a checkout with bars and a command in its folder's name: its space counted like any other, and nothing in the name runs",
+              p.returncode == 1 and "this run needs 4 GB there" in p.stderr and not os.path.exists(b.t + "/ran"), (p.returncode, p.stderr[-400:]))
+    finally:
+        b.close()
+    # Nor is a settings file's word for it: what a build needs is this script's own.
+    b, root = vm_box("")
+    try:
+        with open(b.env["MCOMP_CONFIG"], "a") as f:
+            f.write(f"VM_FS_GB='a[$(touch {b.t}/ran)]'\nCHECKOUT_FS_GB=0\n")
+        p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"], STUB_FREE_GB="13")
+        check("the space a build needs is never taken from the settings file (nor a command there run)", p.returncode == 1
+              and "this run needs 14 GB there" in p.stderr and not os.path.exists(b.t + "/ran"), (p.returncode, p.stderr[-400:]))
     finally:
         b.close()
 
@@ -1920,6 +2178,15 @@ def test_vnc_password():
                     except OSError:
                         pass
                 check("keychain: the hung `security` is killed (TERM, then KILL), not left behind", pid and not alive, pid)
+        # The two waits are worked out: one that isn't a number is refused by name, before anything reaches the VM.
+        for k, argv, typed in (("MCOMP_KEYCHAIN_WAIT", "_vnc-install", None), ("MCOMP_VNC_PUSH_WAIT", "_vnc-push", "Abcd1234\n")):
+            if os.path.exists(v.file):
+                os.remove(v.file)
+            p, s = v.run(argv, stdin=typed, **{k: f"a[$(touch {v.t}/ran)]"})
+            check(f"{argv} with {k} that isn't a number: refused by name, no command in it runs, nothing sent to the VM",
+                  p.returncode == 1 and k in p.stderr and "touch" not in p.stderr and not s["pw"] and not os.path.exists(v.t + "/ran"),
+                  (p.returncode, p.stderr[-300:], s["pw"]))
+        p, s = v.run("_vnc-install", STUB_NO_KEYCHAIN="1")
         os.chmod(v.file, 0o644)
         kept = open(v.file).read()
         p, s = v.run("_vnc-install")
@@ -2561,6 +2828,8 @@ test_build_vm_locks()
 test_lock_lifetime()
 test_vm_mutation_locks()
 test_build_held_in_handoff()
+test_settings_checked_where_used()
+test_build_settings_first()
 test_build_tools_stamps()
 test_install_existing()
 test_install_tools_and_space()

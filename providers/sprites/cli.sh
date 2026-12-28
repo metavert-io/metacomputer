@@ -19,7 +19,7 @@ try: sprites.org_of({"SPRITE_ORG": sys.argv[2]}); print(sprites.sprite_of({"SPRI
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$opt_org" "$opt_sprite")" || die "$a"
   remote_can_ask_for sprites || die "Fly's sprite command isn't installed: install it and sign in (sprite login), then run this again (docs/sprites.md)"
   rlines=("SPRITE_ORG=$opt_org" "SPRITE_NAME=$opt_sprite" "IDLE_STOP=off")
-  [ -z "${SPRITE_CLI:-}" ] || rlines+=("SPRITE_CLI=$(pv_sprites_cli_path)")
+  [ -z "${SPRITE_CLI:-}" ] || rlines+=("$(vm_q SPRITE_CLI "$(pv_sprites_cli_path)")")   # a path: quoted, whatever is in it
 }
 pv_sprites_vm_said() { echo "Fly Sprites, the Sprite $opt_sprite in $opt_org"; }
 pv_sprites_vm_billing() {

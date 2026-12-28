@@ -720,7 +720,17 @@ def misc_checks():
             check("vm create --os macos says the 2-running limit up front (and the download, and the owner's step)",
                   r.returncode == 0 and "macOS allows at most 2 macOS VMs running on a Mac at once" in r.stderr
                   and "metacomputer --vm NAME macos approve" in r.stderr, r.stderr[-400:])
+            check("...with the restore image's size and about how long it takes (MACOS_IPSW_GB)",
+                  "about 26 GB the first time" in r.stderr and "about 21 minutes at 20 MB/s" in r.stderr, r.stderr[-400:])
             os.unlink(os.path.join(b.co, "config", "vms", "macx.env"))
+            ran = os.path.join(TD, "ran")
+            b.settings("config/local.env", f"VM_NAME=mainvm\nMACOS_IPSW_GB='a[$(touch {ran})]'\n")
+            r = b.run("vm", "create", "macx", "--os", "macos", "--no-build", "--yes")
+            b.settings("config/local.env", "VM_NAME=mainvm\n")
+            check("vm create --os macos with a size that isn't a number in the settings: refused by name, nothing written, "
+                  "and nothing in it runs", r.returncode == 1 and "MACOS_IPSW_GB" in r.stderr and "touch" not in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "macx.env")) and not os.path.exists(ran),
+                  (r.returncode, r.stderr[-300:]))
         for args in (["--setup-help", "type"], ["--after-setup", "keep"], ["--approve", "later"], ["--from", "mac1"]):
             r = b.run("vm", "create", "ubux", *args, "--no-build", "--yes")
             check(f"vm create (Ubuntu) {' '.join(args)}: refused, it's macOS's", r.returncode == 1

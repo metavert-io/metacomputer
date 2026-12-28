@@ -47,6 +47,8 @@ done
 case "${VIRTUAL_AUDIO:-off}" in on|off) ;; *) die "VIRTUAL_AUDIO must be on or off" ;; esac
 for b in $BROWSERS; do case "$b" in firefox|chrome|webkit) ;; *) die "BROWSERS: '$b' isn't firefox, chrome or webkit" ;; esac; done
 for e in ${BROWSER_EXTENSIONS:-}; do case "$e" in ublock|consent-o-matic) ;; *) die "BROWSER_EXTENSIONS: '$e' isn't ublock or consent-o-matic" ;; esac; done
+mc_number VM_DISK_BYTES "$VM_DISK_BYTES"   # worked out for the create, once the old VM is gone
+mc_build_settings_check
 # One build of a VM at a time, across checkouts and homes: this lock is held from before the first look at
 # the VM until the build ends, so another build can't create or delete it in between.
 lock_rc=0; lock_hold "$(vm_lock_name "$VM_NAME")" "${MCOMP_LOCK_WAIT:-10}" "a build of $VM_NAME" || lock_rc=$?
