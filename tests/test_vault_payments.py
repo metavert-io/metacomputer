@@ -674,6 +674,7 @@ def offline_masks(td, cardmask, M):
     # JSON sent as text: what the names of its fields don't say, its words can (a code in the value after its name, a number
     # in parts that stand apart).
     said = [{"expiry": {"month": "11"}, "rows": ["Security code", "123"]}, {"card_expiry": "11/30", "cvc": "Code 123"},
+            {"rows": ["Security code", "123"]},
             {"exp": "11/30", "a": "4242", "m": {"id": 1}, "b": "4242", "n": {"id": 2}, "c": "4242", "o": {"id": 3}, "d": "4242"}]
     left = [t for t in (cardmask.mask_value({"text": json.dumps(v)}, act)[0]["text"] for v in said) if re.search('123|"11|4242', t)]
     check("JSON sent as text is masked by its fields' names and as text too, not as one or the other", not left, left)
@@ -681,6 +682,20 @@ def offline_masks(td, cardmask, M):
     got = cardmask.mask_value({"text": json.dumps(seen)}, act)[0]["text"]
     check("...its numbers, the driver's own ids and an image's bytes in it stay, and it's still JSON",
           json.loads(got) == dict(seen, a=dict(seen["a"], value=cardmask.CVC_MASK)), got[:400])
+    # (an index right after the name of an empty field)
+    quiet = {"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": seen["b"], "c": shot}
+    texts = [json.dumps(quiet), json.dumps(quiet, indent=1), json.dumps({"page": json.dumps(quiet)})]
+    changed = [t for t in texts if cardmask.mask_value({"text": t}, act) != ({"text": t}, 0)]
+    both = json.loads(cardmask.mask_value({"text": json.dumps({"page": texts[0], "expiry": "11/30"})}, act)[0]["text"])
+    check("...JSON text with nothing to hide in it comes back as it was, and so does such a text inside another",
+          not changed and both == {"page": texts[0], "expiry": cardmask.EXP_MASK}, (changed, both))
+    left = [t for t in (cardmask.mask_value({"text": t}, act)[0]["text"] for t in (
+        '{"note": "4242 4242 4242 4242", "note": "x"}', '{"cvc": 123, "cvc": 0}', '{"n": 17.4242424242424242}')) if re.search("4242|123", t)]
+    check("...but not one that JSON reads as less than it says (a field written twice, a number with more digits than it keeps)",
+          not left, left)
+    icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
+    got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]
+    check("...and its other characters stay what they are", json.loads(got) == dict(icons, rows=["Security code", cardmask.CVC_MASK]), got)
     # The letters JSON writes a line break or a character with aren't the text's: no mask starts in one, and none is missed
     # right after one.
     lettered = [{"cvc_len": 3, "exp": True, "zip_shape": z} for z in ("A9 9AA", "A9A 9A9")]
@@ -700,6 +715,25 @@ def offline_masks(td, cardmask, M):
              (json.dumps({"rows": ["Security code", "\n123"], "expiry": "11/30"}), act), (json.dumps(["Expires", "\n11/30"]), act)]
     left = [t for t in (cardmask.mask_value(t, a)[0] for t, a in after) if re.search("4242|123|11/30", t)]
     check("...and a card detail right after one (or after a terminal's colour code) is masked", not left, left)
+    cut = []
+    for n in ("1234567890", "4242424242424242"):
+        for colour in (*range(30, 38), *range(90, 98), "1;32", "38;5;208"):
+            for a in ((), act):
+                t = cardmask.mask(f"\x1b[{colour}m{n}\x1b[0m", a)[0]
+                if t != f"\x1b[{colour}m{n if len(n) < 12 else M}\x1b[0m":
+                    cut.append((a, t))
+    check("a terminal's colour code stays whole, and its numbers aren't read as part of the number after it", not cut, cut)
+    split = ["4242 4242\x1b[0m 4242\x1b[1;32m4242", "42424242\x1b[32m42424242", "\ufdd0".join(["4242"] * 4), json.dumps({"a": "4242\u00a04242\u00a04242\u00a04242"})]
+    left = [t for t in (cardmask.mask(t, a)[0] for t in split for a in ((), act)) if "4242" in t]
+    check("...a card number with one in the middle, or a space written as a code, is still found", not left, left)
+    # A backslash can be the text's own: then the letters and digits after it are, too.
+    paths = [f"C:{before}{n}" for before in ("\\", "\\\\", "\\n", "\\u", "\\x", "\\\\u", "\\u0041", "\\\\n")
+             for n in ("4242424242424242", "4242 4242 4242 4242")]
+    paths += ["\x1b[4242424242424242m"]          # (no colour has a number that long)
+    left = [t for v in paths for t in (cardmask.mask_value(v, act)[0], cardmask.mask_value(json.dumps({"a": v}), act)[0])
+            if "4242" in t]
+    check("...and one after a backslash is masked whole while a purchase is open, whether its digits could be a code's or not",
+          not left, left)
     png = b64.b64encode(b"\x89PNG" + b"\x00" * 40 + b"123 4242424242424242 11/30 94107").decode()
     ordinary = {"url": "https://shop.example:443/checkout/123", "ref": '[123] button "Place order"', "word": "abc123xyz",
                 "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "pid": 45663, "price": "Total $12.34",

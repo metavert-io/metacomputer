@@ -427,8 +427,12 @@ def card_digits_by_chance():
 
 def card_json_text():
     """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
-    name marks and a driver's id stay."""
+    name marks and a driver's id stay, and so does all of a text with nothing to hide."""
     import cardmask
+    quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
+    twice = '{"note": "4242 4242 4242 4242", "note": ""}'
+    if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
+        return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
     got = json.loads(cardmask.mask_value({"text": json.dumps(said)}, CARD_HINTS)[0]["text"])
@@ -442,7 +446,13 @@ def card_after_code():
     said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "rows": ["Security code", "\n123"]}
     got = json.loads(cardmask.mask_value(json.dumps(said), uk)[0])
     return (got == dict(said, expiry=cardmask.EXP_MASK, rows=["Security code", "\n" + cardmask.CVC_MASK])
-            and cardmask.mask("\x1b[32m4242424242424242\x1b[0m")[1] == 1)
+            and cardmask.mask("\x1b[32m4242424242424242\x1b[0m") == (f"\x1b[32m{cardmask.CARD_MASK}\x1b[0m", 1))
+
+
+def card_both_ways():
+    """In text that isn't JSON, digits that a code may own go with the number they start; a number after a code is found."""
+    import cardmask
+    return all("4242" not in cardmask.mask(t, CARD_HINTS)[0] for t in ("C:\\u4242424242424242", "C:\\n4242 4242 4242 4242"))
 
 
 def card_part_names():
@@ -4546,12 +4556,14 @@ CLAIMS = [
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"Text that is JSON, and a resource's JSON blob,\s+are masked as JSON, so their fields' names count, and as "
-                    r"text too \(a code can stand in the value after its name\)\. When\s+the first finds something, the second "
-                    r"leaves the numbers in them that no name marks, and the driver's own ids",
+                    r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
+                    r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. \(Where a field is "
+                    r"written twice and the first finds nothing, all of it is masked as plain text\.\)",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
-                    r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON",
-     lambda m: card_after_code()),
+                    r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON\. In other text the "
+                    r"digits after a backslash can be its own,\s+so a detail is looked for with them and without them",
+     lambda m: card_after_code() and card_both_ways()),
     ("SECURITY.md", r"never touches an\s+image's or a sound's bytes \(base64 or a data: URL\), told by those bytes and never by a "
                     r"field's name or a type beside it\.\s+Text sent as base64 \(a string that is base64 as a whole, a "
                     r"resource's blob among them, whatever type it says it is\) is\s+decoded, masked and encoded again, or left "
@@ -4851,7 +4863,7 @@ CLAIMS = [
      and '"sha256": hashlib.sha256(canonical(res))' not in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub then masks aggressively in that VM's results: any run of 12 or more digits",
      lambda m: "if sum(len(g[2]) for g in run) >= 12:" in raw("lib/cardmask.py")
-     and "hide(_active_card_spans(look, _groups(look)), CARD_MASK)" in raw("lib/cardmask.py")),
+     and "    if active:\n        hide(found(_in_groups, _active_card_spans), CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
      and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
@@ -7259,13 +7271,16 @@ def address_judged():
 
 def codes_left_out():
     """A key or a label right after a character written as a code is found, without the code's letters, and JSON stays JSON;
-    the value after password= goes on past what ends a random string, up to a space."""
+    after a backslash that may be the text's own, with them, or as the known format it has; the value after password= goes on
+    past what ends a random string, up to a space."""
     import secretmask
     word = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6U"
     pat = "gh" + "p_" + (word * 2)[:36]
     texts = [(json.dumps(f"x\n{pat}\ny"), pat), (json.dumps(f"\u201c{pat}\u201d"), pat), (f"?a=%3Fv%3D{pat}%26b", pat),
              (f"\x1b[32m{pat}\x1b[0m", pat), (json.dumps(f"x\npassword: {word}\ty"), word), (f"?a=%3Ftoken%3D{word}%26b", word),
-             (json.dumps(f'"password={word}!x.y"'), word + "!x.y"), (f"API key:\nDB_PASSWORD={word}!x.y z", word + "!x.y")]
+             (json.dumps(f'"password={word}!x.y"'), word + "!x.y"), (f"API key:\nDB_PASSWORD={word}!x.y z", word + "!x.y"),
+             (f"key: C:\\n{word}", "n" + word), (json.dumps({"key": f"C:\\n{word}"}), "n" + word), (f"C:\\n{pat}", pat),
+             ("C:\\np" + f"m_{word * 2}"[:38], "np" + f"m_{word * 2}"[:38])]
     return all(list(secretmask.find_values([t])) == [v] and secretmask.mask_text(t) == t.replace(v, secretmask.MASK) for t, v in texts)
 
 
@@ -7310,7 +7325,7 @@ def capture_claims():
          lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
          and '"blob"' not in sm.split("def media_fields")[1].split("def ")[0]
          and "return bool(DRIVER_ID.match(t)) or any(" in sm
-         and "            if an_id(tok, start):\n                continue\n" in sm and "ID_KEYS" not in sm),
+         and "            if tok.isdigit() or an_id(tok, start):\n                return ()\n" in sm and "ID_KEYS" not in sm),
         ("SECURITY.md", r"nor of a label that a call to this hub gave its session or its\s+cursor \(the last (\d+), by their exact words",
          lambda m: secretmask.MAX_LABELS == int(m[1]) and own_labels_kept()
          and "self.capture.know_labels(labels_of(call.args))" in hub
@@ -7670,7 +7685,7 @@ def capture_claims():
          and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)" in sm),
         ("SECURITY.md", r"A\s+guess is never made from the driver's own ids \(told by their exact shape\), from an agent's own labels for its session\s+or cursor \(above\), from the host of an address \(`https://host/\.\.\.`; the rest of the address is judged like any text,\s+and so is all that comes before an `@` in it, a user's name\) or from the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "return host.end()" in sm and address_judged()),
-        ("SECURITY.md", r"A character written as a code \(`\\n` or `\\u201c` in\s+JSON text, `%3D` in an address, a terminal's colour\) isn't part of what follows it: a key, or a label, right after\s+one is found as after a space, the handle leaves the code's letters out, and no mask cuts a code in two\. The value\s+after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string\s+can't have \(`!`, a dot\)",
+        ("SECURITY.md", r"A character written as a code \(`\\n` or `\\u201c` in\s+JSON text, `%3D` in an address, a terminal's colour\) isn't part of what follows it: a key, or a label, right after\s+one is found as after a space, the handle leaves the code's letters out, and no mask cuts such a code in two\. Where the\s+text can't say whether a backslash starts a code or is its own \(`C:\\new` in text that isn't JSON, one written twice in\s+JSON\), a key is looked for both ways: one in a known format is masked as that, any other with those letters\. The value\s+after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string\s+can't have \(`!`, a dot\)",
          lambda m: codes_left_out() and r'''(?P<v>[^\\s;&\"'<>]{8,})''' in raw("lib/secret_formats.json")),
         ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone, a driver's id or\s+such a label, and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
          lambda m: "if val.isdigit() or an_id(val, start + nv.end()):" in sm and "for t, at, random_ok in cands:" in sm

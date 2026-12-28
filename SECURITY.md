@@ -4534,7 +4534,9 @@ no client connected, no call running, no recording, nothing held or shown.
   known format that covers only the start of the value leaves the rest to be judged too); digits alone are never a
   labelled secret, and a known format is still masked everywhere. A character written as a code (`\n` or `\u201c` in
   JSON text, `%3D` in an address, a terminal's colour) isn't part of what follows it: a key, or a label, right after
-  one is found as after a space, the handle leaves the code's letters out, and no mask cuts a code in two. The value
+  one is found as after a space, the handle leaves the code's letters out, and no mask cuts such a code in two. Where the
+  text can't say whether a backslash starts a code or is its own (`C:\new` in text that isn't JSON, one written twice in
+  JSON), a key is looked for both ways: one in a known format is masked as that, any other with those letters. The value
   after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string
   can't have (`!`, a dot); in JSON text that can take in the lines after it. In a command's output outside the hub (`sh`,
   `inspect`, `claude`, `task verify`) while a value is held or shown, every long random string leaves out a run of
@@ -5017,10 +5019,12 @@ words (initials and punctuation between them don't matter). A name counts howeve
 `security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
 named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
 object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
-are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). When
-the first finds something, the second leaves the numbers in them that no name marks, and the driver's own ids. A line
+are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
+second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
+it was. (Where a field is written twice and the first finds nothing, all of it is masked as plain text.) A line
 break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
-a detail right after one is masked, and the text stays JSON. The hub
+a detail right after one is masked, and the text stays JSON. In other text the digits after a backslash can be its own,
+so a detail is looked for with them and without them. The hub
 leaves identifiers alone (element references, ports, words with digits in them) and never touches an
 image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it.
 Text sent as base64 (a string that is base64 as a whole, a resource's blob among them, whatever type it says it is) is

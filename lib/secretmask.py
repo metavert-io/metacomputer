@@ -44,6 +44,7 @@ import bisect
 import collections
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -167,16 +168,24 @@ _SCHEME = re.compile(r"(?:(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}|(?<![_+.-])ht
 _HOST = re.compile(r"//[a-z0-9-]{0,63}(?:/|\Z)")
 _AUTHORITY_MAX = 256                      # (a host has at most 253 characters)
 _AUTHORITY = re.compile(r"[^\s/?#\"'<>\\]{0,%d}" % _AUTHORITY_MAX)
-# A character written as a code, whose letters and digits aren't the text's: a terminal's colour code; \n, \u201c or \x9c, as
-# JSON text and a program's own printing have them; %3D, as an address has it. A word ends before one, and one starts right
-# after it. Each with what stands in for it, as long as it is (a character that is no letter, digit or space). Only the
-# backslash next to the letters is looked at, however many come before it: a pattern that took them all would need the
-# square of their number in steps.
-_BLANK = "\ufdd0"
-_CODES = [(re.compile(r"((?:\x1b|\\(?:u001[bB]|x1[bB]|033|e))\[[0-9;]*)[A-Za-z]"), r"\1" + _BLANK),
-          (re.compile(r"\\u[0-9A-Fa-f]{4}"), r"\\" + _BLANK * 5), (re.compile(r"\\x[0-9A-Fa-f]{2}"), r"\\" + _BLANK * 3),
-          (re.compile(r"\\[bfnrt]"), r"\\" + _BLANK)]
+# A character written as a code, whose letters and digits aren't the text's: a terminal's colour; \n, \u201c or \x9c, as JSON
+# text and a program's own printing have them; %3D, as an address has it. A word ends before one, and one starts right after
+# it. All of a code but its first character is blanked in what's looked at, one for one, with a character that is no letter,
+# digit or space. (A colour's numbers have three digits at most: a longer one is the text's own.)
+BLANK = "\ufdd0"
+_COLOUR = r"\[[0-9]{0,3}(?:;[0-9]{0,3}){0,15}[A-Za-z]"
+_PAINT = re.compile("\x1b" + _COLOUR)
 _ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
+# After a backslash: in most texts it can be a code's or the text's own (C:\new), so every one that may start a code is
+# looked at both ways (only the one next to the letters counts, however many come before it: a pattern that took them all
+# would need the square of their number in steps). What JSON wrote leaves no doubt: there, backslashes go in pairs.
+_LETTERS = r"(?:u001[bB]|x1[bB]|033|e)" + _COLOUR + r"|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[bfnrt]"
+_CODES = re.compile(r"\\(?:" + _LETTERS + ")")
+_ESCAPES = re.compile(r"\\(?:(" + _LETTERS + r")|[\s\S])")
+# Where JSON wrote a part of a text: an object or a list, or a row of the driver's tree (its strings are written as JSON's).
+_WRITTEN = re.compile(r'^ *- \[\d{1,7}\] [a-z][a-z ]{0,40}? "(?P<row>.*)|[\[{](?=\s*["\[{])', re.M)
+_DECODE = json.JSONDecoder().raw_decode
+JSON_TRIES = 16                           # (how many parts that look like JSON and aren't, before a text's others aren't tried)
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
 # What image and sound files start with: a field is passed over only when its bytes are one of these.
@@ -197,18 +206,64 @@ def own_names(labels):
     return out
 
 
+def _blanked(m):
+    return m[0][0] + BLANK * (len(m[0]) - 1)
+
+
+def uncoloured(text):
+    """text to look in: a terminal's colours in it blanked, one for one, so every place in it stays the same. The same
+    object when it has none."""
+    return _PAINT.sub(_blanked, text) if "\x1b" in text else text
+
+
 def apart(text):
-    """text to look in: the letters and digits of its codes (_CODES) blanked, one for one, so every place in it stays the
-    same. The same object when it has none."""
-    if "\\" in text or "\x1b" in text:
-        for rx, blanked in _CODES:
-            text = rx.sub(blanked, text)
-    return text
+    """The same, with the letters of all that may be a code after a backslash blanked too."""
+    return uncoloured(_CODES.sub(_blanked, text) if "\\" in text else text)
+
+
+def apart_json(text):
+    """The same for text that JSON wrote: only what is a code there, and the backslash of a quote."""
+    return _ESCAPES.sub(lambda m: _blanked(m) if m[1] else BLANK + '"' if m[0] == '\\"' else m[0], text)
 
 
 def _apart_too(text):
-    """The same, with an address's codes (%3D) blanked too."""
-    return _ENCODED.sub("%" + _BLANK * 2, apart(text)) if "%" in text else apart(text)
+    """apart, with an address's codes (%3D) blanked too."""
+    return _ENCODED.sub(_blanked, apart(text)) if "%" in text else apart(text)
+
+
+def _json_parts(text):
+    """[start, end) of each part of text that JSON wrote: all of it, or what _WRITTEN looks for."""
+    if text.lstrip()[:1] == '"':
+        with contextlib.suppress(ValueError, RecursionError):
+            json.loads(text)
+            yield 0, len(text)
+            return
+    at = failed = 0
+    while failed < JSON_TRIES and (m := _WRITTEN.search(text, at)):
+        s, at = m.span()
+        if m["row"] is None:
+            try:
+                at = _DECODE(text, s)[1]
+            except (ValueError, RecursionError):
+                failed += 1
+                continue
+        yield s, at
+
+
+class _Codes:
+    """The codes in a text. look: the text with all that may be a code's letters blanked. sure: with only those that can't
+    be the text's own, and the backslash of a quote in what JSON wrote."""
+
+    def __init__(self, text):
+        self.text, self.look = text, _apart_too(text)
+
+    @functools.cached_property
+    def sure(self):
+        text, out, at = self.text, [], 0
+        for s, e in _json_parts(text) if "\\" in text else ():
+            out += text[at:s], apart_json(text[s:e])
+            at = e
+        return _ENCODED.sub(_blanked, uncoloured("".join(out) + text[at:]))
 
 
 def _last_lines(text):
@@ -223,20 +278,23 @@ class Detector:
         self.labelled = (int(data["labelled"]["min_len"]), float(data["labelled"]["min_bits"]))
         self.site_wide = (int(data["site_wide"]["min_len"]), float(data["site_wide"]["min_bits"]))
 
-    def known(self, text):
-        """[(start, end, kind)] of the known formats in text, right after a code (apart, %3D) too. None starts in a code's
-        own letters, or ends with the backslash of a quote after it."""
-        look = _apart_too(text)
-        out = self._known(look)
+    def known(self, text, codes=None):
+        """[(start, end, kind)] of the known formats in text, as it stands and right after a code. None starts in letters
+        that can only be a code's, or ends with the backslash of a quote after it; what may start in the text's own letters
+        (C:\\npm_...) starts there. codes: the text's _Codes."""
+        codes = codes or _Codes(text)
+        look, raw = codes.look, self._known(text)
         if "\\" not in text and look == text:
-            return out
+            return raw
 
         def whole(s, e):
-            while s < e and look[s] == _BLANK:
-                s += 1
-            return s, s + len(text[s:e].rstrip("\\")) if text[e:e + 1] in ("'", '"', "\\") else e
-        return list(dict.fromkeys((*whole(s, e), kind) for s, e, kind in
-                                  (out if look == text else out + self._known(text))))
+            if look[s] == BLANK or text[e - 1] == "\\":
+                while s < e and codes.sure[s] == BLANK:
+                    s += 1
+                e -= text[e - 1] == "\\" and codes.sure[e - 1] == BLANK
+            return s, e
+        out = raw if look == text else raw + self._known(look)
+        return list(dict.fromkeys((*whole(s, e), kind) for s, e, kind in out))
 
     def _known(self, text):
         out = []
@@ -269,8 +327,11 @@ class Detector:
         qualifies (the value alone when it does), and passed over only when its value is digits alone, a driver id or one
         of names (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or
         whose value it covers whole) is the known format's; one it covers only in part is still judged. names: the
-        agent's own labels (own_names), whole, are passed over as the driver's ids are."""
-        out = self.known(text)
+        agent's own labels (own_names), whole, are passed over as the driver's ids are. A code's letters aren't a token's:
+        what follows them is judged. Where they may be the text's own, it's judged both ways, and the longer one counts."""
+        codes = _Codes(text)
+        look = codes.look
+        out = self.known(text, codes)
         names = names or {}
         # The known spans by start, with the furthest end reached so far: whether one covers [a, b) is a bisect.
         known = sorted((s, e) for s, e, _k in out)
@@ -298,32 +359,55 @@ class Detector:
             """Whether t (at in text) is one of the driver's ids, or stands in a label the agent chose itself."""
             return bool(DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
                                                     for label, n in names.get(t, ()))
-        for m in _TOKEN.finditer(apart(text)):
-            tok, start = m.group(), m.start()
+
+        def judged(tok, start):
+            """(start, end, kind) of what a guess hides of a token; () when it's passed over, None when it's no key's."""
             if tok.startswith("//"):
                 n = self._address(text, tok, start)
                 tok, start = tok[n:], start + n
             # (DB_PASSWORD=value!more: the value a known format covers is masked whole, so only what's before it is judged)
-            tok = tok[:before_known(start, start + len(tok)) - start]
-            if an_id(tok, start):
-                continue
+            whole, tok = tok, tok[:before_known(start, start + len(tok)) - start]
+            if tok.isdigit() or an_id(tok, start):
+                return ()
             nv = _NAME_EQ.match(tok)
             cands = [(tok, start, True)]
             if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
                 val = tok[nv.end():]
                 if val.isdigit() or an_id(val, start + nv.end()):
-                    continue            # the driver's name=number or name=id (window_id=12345678): no guess
+                    return ()           # the driver's name=number or name=id (window_id=12345678): no guess
                 # The value alone first, then the whole token; the whole token is never a random string when the value
                 # is a run of words in a command's output (the name before it doesn't make it random), but it's still
                 # a labelled secret next to a label.
                 cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]
             if any(covered(at, at + len(t)) for t, at, _r in cands):
-                continue                # (a known format already masks it, or its whole value)
+                return ()               # (a known format already masks it, or its whole value)
             for t, at, random_ok in cands:
                 kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)
-                if kind:                # (from after an address's code: its two characters count in the guess, not in the key)
-                    out.append((at + 2 if _ENCODED.match(text, at - 1) else at, at + len(t), kind))
-                    break
+                if kind:
+                    return at, at + len(t), kind
+            if len(tok) < len(whole) and entropic(tok, *self.labelled):     # (long enough with what's after it: <a key>=postgres://)
+                kind = self._guess(text, whole, start, strong, cue, words_ok, memo, cues)
+                return kind and (start, start + len(tok), kind)
+            return None
+        for m in _TOKEN.finditer(text):
+            tok, start = m.group(), m.start()
+            own = tok if look is text else look[start:m.end()].lstrip(BLANK)
+            after = m.end() - len(own)      # (a token starts with a code's letters, or has none)
+            if after == start:
+                got = judged(tok, start)
+            elif codes.sure[start] == BLANK:
+                # What's too short for a key without the code's letters is judged with them, and masked from after them.
+                got = judged(tok[after - start:], after)
+                if got is None and (got := judged(tok, start)):
+                    got = max(after, got[0]), *got[1:]
+            elif covered(after, m.end()):
+                continue                    # (a known format right after a code)
+            else:
+                got = judged(tok, start)
+                if got is None and (got := judged(tok[after - start:], after)) and got[0] == after:
+                    got = start, *got[1:]
+            if got:
+                out.append(got)
         return out
 
     def _address(self, text, tok, start):

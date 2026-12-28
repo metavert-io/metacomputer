@@ -54,7 +54,8 @@ import string
 import threading
 import time
 
-from secretmask import CUE_KEYS, DRIVER_ID, VALUE_KEYS, apart, field_name, media_bytes, media_fields
+from secretmask import (BLANK, CUE_KEYS, DRIVER_ID, VALUE_KEYS, apart, apart_json, field_name, media_bytes, media_fields,
+                        uncoloured)
 
 CARD_MASK = "[card number hidden by metacomputer]"
 EXP_MASK = "[card expiry hidden by metacomputer]"
@@ -123,7 +124,9 @@ def _groups(text):
 
 
 def _joinable(gap):
-    """Up to three characters between two digit groups that keep them one number: anything but letters and digits."""
+    """Up to three characters between two digit groups that keep them one number: anything but letters and digits (one
+    written as a code, or a terminal's colour, is one character)."""
+    gap = gap.replace(BLANK, "") or gap
     return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)
 
 
@@ -282,35 +285,47 @@ def _cvc_rx(n):
     return re.compile(r"(?<![0-9A-Za-z\[/#.,?&%\-])[0-9]{" + str(n) + r"}(?![0-9A-Za-z\]%]|[.,][0-9])")
 
 
-def mask(text, active=()):
+def _in_groups(text, find):
+    return find(text, _groups(text))
+
+
+def mask(text, active=(), as_json=False):
     """(text with card details masked, how many). Looked for with the letters of its codes (a line break in JSON text, a
-    colour) set apart: a detail can start right after one, and no mask cuts one in two."""
+    colour) set apart: a detail can start right after one. In what JSON wrote (as_json) no mask cuts one in two; in other
+    text a backslash's letters can be the text's own, so what's found with them or without them is masked."""
     if not isinstance(text, str) or not text:
         return text, 0
-    look, total = apart(text), 0
+    looks = [apart_json(text)] if as_json else list(dict.fromkeys((apart(text), uncoloured(text))))
+    total = 0
+
+    def found(find, *how):
+        return [s for look in looks for s in find(look, *how)]
 
     def hide(spans, as_what):
-        nonlocal text, look, total
-        plain = look is text
-        text, n = _replace(text, spans, as_what)
-        look = text if plain else _replace(look, spans, as_what)[0]
-        total += n
-    hide(_card_spans(look, _groups(look)), CARD_MASK)
+        nonlocal text, looks, total
+        if spans:
+            looks = [_replace(look, spans, as_what)[0] for look in looks]
+            text, n = _replace(text, spans, as_what)
+            total += n
+    if active and len(looks) > 1:               # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
+        coded, own = looks
+        hide([(s, e) for s, e in _in_groups(own, _active_card_spans) if own[s:e] != coded[s:e]], CARD_MASK)
+    hide(found(_in_groups, _card_spans), CARD_MASK)
     if active:
-        hide(_active_card_spans(look, _groups(look)), CARD_MASK)
+        hide(found(_in_groups, _active_card_spans), CARD_MASK)
     for hint in active:
-        hide(_split_card_spans(look, _groups(look)), CARD_MASK)
+        hide(found(_in_groups, _split_card_spans), CARD_MASK)
         if hint.get("exp"):
-            hide(_shape_spans(look, _EXP, _EXP_CUE), EXP_MASK)
+            hide(found(_shape_spans, _EXP, _EXP_CUE), EXP_MASK)
         if isinstance(hint.get("name"), dict):
-            hide(_name_spans(look, hint["name"]), NAME_MASK)
+            hide(found(_name_spans, hint["name"]), NAME_MASK)
         shape = hint.get("zip_shape")
         if isinstance(shape, str) and shape and re.fullmatch(r"[9A -]{2,12}", shape):
-            hide(_shape_spans(look, _zip_regex(shape), _ZIP_CUE) if "A" in shape
-                 else _cue_spans(look, _zip_regex(shape, loose=True), _ZIP_CUE), ZIP_MASK)
+            hide(found(_shape_spans, _zip_regex(shape), _ZIP_CUE) if "A" in shape
+                 else found(_cue_spans, _zip_regex(shape, loose=True), _ZIP_CUE), ZIP_MASK)
         cl = hint.get("cvc_len")
         if cl in (3, 4):
-            hide(_cue_spans(look, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
+            hide(found(_cue_spans, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
     return text, total
 
 
@@ -351,34 +366,51 @@ def _object_kinds(d):
 _JSON_PIECES = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
 _ASIDE = {ord(d): 0xE000 + i for i, d in enumerate(string.digits)}
 _BACK = {v: k for k, v in _ASIDE.items()}
+_ASIDE_CHARS = re.compile("[\ue000-\ue009]")
+
+
+def _parsed(s, fields=None):
+    """The object or list that a text is as JSON; None for any other text. fields: makes an object of its fields."""
+    if s.lstrip()[:1] not in ("{", "[") or len(s) > (4 << 20):
+        return None
+    try:
+        return json.loads(s, object_pairs_hook=fields)
+    except ValueError:
+        return None
 
 
 def _set_aside(m):
-    """A piece of JSON for the masks of text: a string as it is, but for one of the driver's own ids and an image's bytes;
-    the digits of these and of a number (an index, a position) set aside."""
+    """A piece of JSON for the masks of text: a string as it is, but for one of the driver's own ids, an image's bytes and
+    JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside."""
     s = m.group()
-    text = s[0] == '"' and not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
-    return s if text else s.translate(_ASIDE)
+    if s[0] == '"':
+        stays = (not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
+                 and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
+    else:
+        stays = is_card(s)                  # (a part of a longer number: a card number of its own is masked as JSON)
+    return s if stays else s.translate(_ASIDE)
 
 
 def _json_text(s, active, kinds):
     """While a purchase is open: text that is a JSON object or list, masked as JSON (its fields' names count, and kinds, the
     card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
-    its name); (text, how many) or None when it isn't JSON."""
-    t = s.lstrip()
-    if not active or not t[:1] in ("{", "[") or len(s) > (4 << 20):
-        return None
-    try:
-        obj = json.loads(s)
-    except ValueError:
-        return None
-    if not isinstance(obj, (dict, list)):
+    its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON."""
+    twice = []
+
+    def fields(pairs):
+        out = dict(pairs)
+        if len(out) < len(pairs):
+            twice.append(True)
+        return out
+    obj = _parsed(s, fields) if active else None
+    if obj is None:
         return None
     obj, n = mask_value(obj, active, kinds)
-    if not n:
-        return s, 0
-    out, more = mask(_JSON_PIECES.sub(_set_aside, json.dumps(obj)), active)
-    return out.translate(_BACK), n + more
+    if twice and not n:
+        return None                         # (JSON keeps one of two fields with one name, the text has both)
+    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
+    out, more = mask(_JSON_PIECES.sub(_set_aside, text), active, as_json=True)
+    return (out.translate(_BACK), n + more) if n + more else (s, 0)
 
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
@@ -403,11 +435,10 @@ def _encoded_text(s, active, kinds):
 
 def _mask_string(s, active, kinds=()):
     """(a string masked, how many): as JSON when it is JSON (its fields' names count, and its words), as the text it encodes
-    when it's base64 of one, and as text when it's neither or when that found nothing. kinds: the card parts named above
-    it."""
+    when it's base64 of one with something to mask, and else as text. kinds: the card parts named above it."""
     for how in (_json_text, _encoded_text):
         got = how(s, active, kinds)
-        if got is not None and got[1]:
+        if got is not None:
             return got
     return mask(s, active)
 

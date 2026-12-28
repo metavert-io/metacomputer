@@ -396,10 +396,15 @@ def handle_in(text, near=None):
 # --- the detectors, alone -------------------------------------------------------------------------------------------
 # What must be masked: known formats, anywhere in any text (detector_checks).
 MUST_MASK = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLIVE, "a secret API key"),
+             ("rk" + SKLIVE[2:], "a secret API key"), ("np" + "m_" + GHP[4:40], "an API token"),
              ("wh" + "sec_" + "DummySigningSecretForTests12345", "a signing secret"),
              ("xo" + "xb-" + "1234567890-dummybottoken", "a chat app token"),
              ("sk-" + "ant-" + "dummyAnthropicStyleKey0123456789abcdefXYZ", "an AI API key"),
              ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterialForTestsOnly1234567890\n-----END PRIVATE KEY-----", "a private key (PEM)"),
+             ("AI" + "za" + "DummyCloudKeyForTests0123456789abcd", "a cloud API key"),
+             ("S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi", "a mail API key"),
+             ("Fly" + "V1 fm2_" + "DummyDeployTokenForTests0123456789", "a deploy token"),
+             ("ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiJkdW1teSJ9" + ".DummySignatureForTests0123", "a signed token (JWT)"),
              ("postgres://app:" + "dummyPassw0rd9@db.example.com:5432/app", "a connection string")]
 # ...and what the guesses must still mask (false_positive_checks): (what, the message, the value, the modes it's masked
 # in: "normal" (a label nearby), "strong" (the hub's reads on a capture rule's site or in a --begin shield), "output"
@@ -410,6 +415,7 @@ MIXED = "QwErTyUiOpAsDfGh" + "JkLzXcVbNmRaStUv"
 SHORT22 = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6U"
 LOWER = "xkqzvbnmwr" + "tplkjhgfdsq"
 R20 = "Q7xLm2Pz9W" + "k4Rt8Yh5Nc"
+LOWBITS = "d4b18005387a" + "3fc4cba200cf"          # random enough for a guess, but not with "u0000" before it
 R15 = "Ab3dE5fG" + "7hJ9kLm"
 TAIL31 = "wJalrXUtnF" + "EMI_K7MDENG_bPxRfiCY"
 TAIL20 = "MyExtraSe" + "cretPart99x"
@@ -500,7 +506,11 @@ MUST_MASK_GUESSES = [
     ("...and a labelled key there", f"https://a.example/?next=%2Fcb%3Ftoken%3D{SHORT22}%26x%3D1", SHORT22, ("normal", "strong", "output")),
     ("a label that starts a line in JSON text", json.dumps({"a": f"A=1\nTOKEN: {SHORT22}\nB=2"}), SHORT22, ("normal", "strong", "output")),
     ("...and one after a backslash (no line break's letter)", f"C:\\token {SHORT22}", SHORT22, ("normal", "strong", "output")),
-    ("...a known format after a backslash", "C:\\np" + "m_" + GHP[4:40], GHP[4:40], ("normal", "strong", "output")),
+    ("...a known format after a backslash", "C:\\np" + "m_" + GHP[4:40], "np" + "m_" + GHP[4:40], ("normal", "strong", "output")),
+    ("a key that's long enough only with the letters of an address's code before it", f"API key: x%2F{R15}", R15,
+     ("normal", "strong", "output")),
+    ("...only without a code's letters, which could be the text's own", "x C:\\u0000" + LOWBITS, LOWBITS, ("strong", "output")),
+    ("...only with the known format after it", f"{SHORT22}=postgres://app:{BR9}@db.example.com/app", SHORT22, ("strong", "output")),
     ("a password's rest, when a guess covers its name and its start (a label on the line before)",
      f"API_KEY=1\nDB_PASSWORD={SHORT22}!tail99\nX=1", "tail99", ("normal", "strong", "output")),
     ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
@@ -575,12 +585,61 @@ MUST_NOT_MASK = [
      json.dumps({"a": f"Notes\nKeys are kept here\none\ntwo\ncommit {HEX40}"}), ("normal",)),
     ("...each on a line of its own in JSON text", json.dumps({"note": "Ids:\n" + "\n".join(DRIVER_IDS.values())}),
      ("normal", "strong", "output")),
+    ("...right after an address's code, below a label, with digits alone and a name=number pair",
+     f"API keys: https://a.example/?a=%3Dtab-{UUID}&b=%2F123456789012345&c=%3Fwindow_id=12345678901",
+     ("normal", "strong", "output")),
 ]
 # The fields whose values are the driver's ids, modes and codes: judged by what's in them, never by these names (a
 # script's result and a page's fields can have any name).
 ID_FIELDS = ("id", "code", "status", "ref", "node", "session", "snapshot", "snapshot_id", "element_token", "tab_id", "target_id",
              "capture_id", "continuation", "frame", "mode", "role", "type", "app_name", "bundle_id", "tree_format", "mimeType",
              "invalidated_snapshot_ids")
+
+
+# What can stand right before a key: backslashes of the text's own (a path's), characters that JSON or an address writes as
+# a code, and a code written out.
+OWN_BACKSLASHES = ("\\", "\\\\", "\\\\\\")
+WRITTEN_AS_CODES = ("\n", "\t", "\u201c", "%2F", "%0a", "\x1b[32m")
+CODES_WRITTEN_OUT = ("\\n", "\\\\n", "\\r", "\\u0041", "\\\\u0041", "\\x41", "\\x1b[1;32m", "\\u001b[32m")
+
+
+def after_code_checks():
+    print("# a key right after a backslash, a line break or a code: the key's own letters, or the code's")
+    kinds = {k for k, _rx in secretmask.detector().formats}
+    check("each known format has an example here", kinds - {k for _v, k in MUST_MASK} == {"a key in a connection string"},
+          kinds ^ {k for _v, k in MUST_MASK})
+    # (what comes first, what's between that and the key, the key, whether what's found is always the key alone)
+    keys = [("see C:", "", v, k != "a connection string") for v, k in MUST_MASK] + [("see C:", "password=", SHORT22, False)]
+    keys += [("API key: C:", "", v + SHORT22, False) for v in ("", "n", "r", "t", "b", "f", "u1a2b", "x9c")]
+
+    def written(s):
+        return json.dumps(s)[1:-1]
+    shown, wrong, broken = [], [], []
+    for lead, glue, key, alone in keys:
+        for before in (*OWN_BACKSLASHES, *WRITTEN_AS_CODES, *CODES_WRITTEN_OUT):
+            said = f"{lead}{before}{glue}{key} and more"
+            once = written(key)             # (in JSON text, all of it or a part, and in a row of the driver's tree)
+            for deep, t, w in ((0, said, key), (1, json.dumps({"a": said}), once), (1, json.dumps(said), once),
+                               (1, f"done: {json.dumps([said])} (1 row)", once), (1, f"- [12] text {json.dumps(said)}", once),
+                               (2, json.dumps([json.dumps([said])]), written(once))):
+                for strong in (False, True):
+                    found = list(secretmask.find_values([t], strong=strong))
+                    if not any(w in v for v in found):
+                        shown.append((t, w, found))
+                    elif found != [w] and (alone or deep < 2 and before not in CODES_WRITTEN_OUT):
+                        wrong.append((t, w, found))
+                if t[0] in '{["':
+                    box = [t]
+                    secretmask.mask_value(box)
+                    try:
+                        json.loads(box[0])
+                    except ValueError:
+                        broken.append(box[0])
+    check("in plain text, in JSON text and in JSON inside it, every known format and a labelled value is masked whole, whether "
+          "its first letters could be a code's or a code stands before it", not shown, (len(shown), shown[:3]))
+    check("...what's found is the key alone: with the letter after a path's backslash, without a code's (where the text can't "
+          "say which, the longer of the two)", not wrong, (len(wrong), wrong[:3]))
+    check("...and text that was JSON still is", not broken, (len(broken), broken[:3]))
 
 
 def false_positive_checks():
@@ -612,8 +671,10 @@ def false_positive_checks():
           "no backslash of a quote after it), and the masked text is still JSON", not wrong, wrong)
     began = time.process_time()
     secretmask.mask_value(["\\" * 20_000 + "n"], strong=True)
+    secretmask.mask_value(['{"a": [' * 20_000 + "\\n" + UNLABELLED], strong=True)
     took = time.process_time() - began
-    check("a long run of backslashes costs what its length does, not its square (a page can send one)", took < 1, f"{took:.2f} s")
+    check("a long run of backslashes, or of what looks like JSON and isn't, costs what its length does, not its square (a page can "
+          "send one)", took < 2, f"{took:.2f} s")
     missed = [k for k in ID_FIELDS if UNLABELLED not in secretmask.find_values({"result": {k: UNLABELLED}}, strong=True)]
     check("a random string in a field named like the driver's ids is masked on a rule's site and in a shield (its shape says "
           "whether it's an id, never its field's name)", not missed, missed)
@@ -7745,7 +7806,7 @@ def own_label_checks():
     def found(msg, names=names, **how):
         return secretmask.find_values(msg, strong=True, names=names, **how)
     said = [({"session": x, "state": "active"}, f"session '{x}' has ended", f"session={x} state=ending",
-             f"Secret key\n{x}") for x in OWN_LABELS]
+             f"Secret key\n{x}", f"https://a.example/?s=%3D{x}") for x in OWN_LABELS]
     check("a label the hub was told of isn't a long random string, nor a labelled secret, wherever an answer repeats it "
           "(without being told, each is one)", not any(found(m, words_ok=w) for ms in said for m in ms for w in (False, True))
           and all(found(m, names=None) for ms in said for m in ms), [found(m) for ms in said for m in ms])
@@ -7818,6 +7879,7 @@ def main():
     try:
         detector_checks()
         safe("what must be masked and what must not", false_positive_checks)
+        safe("a key after a backslash or a code", after_code_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")

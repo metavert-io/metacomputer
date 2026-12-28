@@ -3780,7 +3780,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (772 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (792 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3795,7 +3795,9 @@ in the test, so no file holds one whole.
   anywhere, a labelled value (written `name=value` too, whole or its value; a random or non-word name is never taken
   for a name; a known format covering only the start of a value), a known format in the driver's hint or an id field,
   a labelled value nested in a driver's field, a key or a label right after a character written as a code (a line break
-  in JSON text, `%3D` in an address, a terminal's colour), and with every long random string a random string, a hex id, a UUID,
+  in JSON text, `%3D` in an address, a terminal's colour), a key of every format and a labelled one after a backslash that
+  may be the text's own or a code's, in plain text, JSON text and JSON inside it (whole, and the text still JSON), and
+  with every long random string a random string, a hex id, a UUID,
   base64, a key's shape, a code in groups, a pronounceable body and words each with a number; never the driver's
   follow-up and `name=number` pairs below a label, its element and snapshot ids, research files' names and paths (also
   after a `name=`), slugs, versions, a snake_case name, dates and times in a command's output, nor a sha256 prefix, a
@@ -3977,7 +3979,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (271 checks, 272 with the AP2 SDK, 273 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (277 checks, 278 with the AP2 SDK, 279 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
