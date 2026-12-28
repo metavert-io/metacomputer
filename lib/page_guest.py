@@ -510,28 +510,70 @@ GPU_PROBE = r"""(async () => {
   return out;
 })()"""
 
+# The page's text as a person sees it, in reading order and each piece once: what stands right in a div, a section, a span or
+# an element of the page's own as well as in paragraphs, headings, lists and tables; what's in a form; and what's in an open
+# shadow root, with what's put in its slots where it shows. Text that runs on in one line stays together. Left out: what's
+# hidden, menus, the page's own header, footer and side columns (an article's or a section's are its text), buttons, and
+# what's in fields.
 READ_JS = r"""((max) => {
-  const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','NAV','FOOTER','HEADER','ASIDE','FORM','SVG','IFRAME','BUTTON']);
+  const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|NAV|BUTTON|SELECT|TEXTAREA|DATALIST)$/;
+  const PHRASE = /^(A|ABBR|B|BDI|BDO|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|OUTPUT|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|U|VAR)$/;
+  const tag = el => el.tagName.toUpperCase(), role = el => el.getAttribute('role') || '';
+  const tidy = t => String(t || '').trim().replace(/\s+/g, ' ');
   const score = el => { let t = 0; for (const p of el.querySelectorAll('p')) t += (p.innerText || '').length; return t; };
-  let root = document.querySelector('article') || document.querySelector('main') || document.querySelector('[role=main]');
-  if (!root) { let best = document.body, bs = 0;
-    for (const el of document.querySelectorAll('div,section')) { const s = score(el); if (s > bs) { bs = s; best = el; } }
-    root = best; }
-  const out = []; let n = 0;
-  const walk = el => {
-    if (n > max) return;
-    for (const c of el.children) {
-      if (skip.has(c.tagName) || c.hidden || c.getAttribute('aria-hidden') === 'true') continue;
-      const st = getComputedStyle(c); if (st.display === 'none' || st.visibility === 'hidden') continue;
-      const tag = c.tagName; const txt = (c.innerText || '').trim().replace(/\s+/g, ' ');
-      if (/^H[1-6]$/.test(tag)) { if (txt) { out.push('#'.repeat(+tag[1]) + ' ' + txt); n += txt.length; } }
-      else if (tag === 'P' || tag === 'BLOCKQUOTE' || tag === 'PRE' || tag === 'FIGCAPTION') { if (txt) { out.push((tag === 'BLOCKQUOTE' ? '> ' : '') + txt); n += txt.length; } }
-      else if (tag === 'LI') { if (txt) { out.push('- ' + txt); n += txt.length; } }
-      else if (tag === 'TABLE') { for (const r of c.querySelectorAll('tr')) { const cells = Array.from(r.children).map(x => (x.innerText || '').trim().replace(/\s+/g, ' ')); out.push('| ' + cells.join(' | ') + ' |'); n += cells.join('').length; } }
-      else walk(c);
+  let main = Array.from(document.querySelectorAll('article,main,[role=main]'));        // the page's main part
+  if (!main.length) { let bs = 0;
+    for (const el of document.querySelectorAll('div,section')) { const s = score(el); if (s > bs) { bs = s; main = [el]; } } }
+  const bulk = Math.max(0, ...main.map(el => (el.innerText || '').length));
+  const shadows = Array.from(document.querySelectorAll('*')).some(el => el.shadowRoot);
+  let out = [], run = '', n = 0;
+  const put = t => { if (t) { out.push(t); n += t.length; } };
+  const flush = () => { const t = run.replace(/ *\n */g, '\n').replace(/ +/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); run = ''; put(t); };
+  const hidden = (el, st) => el.hidden || el.getAttribute('aria-hidden') === 'true' || st.display === 'none' || st.contentVisibility === 'hidden';
+  const kids = el => el.shadowRoot ? el.shadowRoot.childNodes : tag(el) === 'SLOT' && el.assignedNodes().length ? el.assignedNodes() : el.childNodes;
+  const words = el => {         // all of an element's text as one piece; innerText leaves out what's in shadow roots and slots
+    if (!shadows || !(el.shadowRoot || Array.from(el.querySelectorAll('*')).some(x => x.shadowRoot || tag(x) === 'SLOT'))) return tidy(el.innerText);
+    const kept = [out, run, n]; out = []; run = ''; walk(el, true); flush(); const t = out.join(' '); [out, run, n] = kept; return tidy(t); };
+  const links = el => {         // a block of nothing but links, beside a longer main part: a menu
+    const l = el.querySelectorAll('a[href]'); let t = tidy(el.innerText); if (l.length < 3 || t.length >= bulk) return false;
+    for (const a of l) t = t.replace(tidy(a.innerText), ''); return !/[\p{L}\p{N}]/u.test(t); };
+  const table = (el, within) => { const seen = x => !hidden(x, getComputedStyle(x));
+    if (el.caption && seen(el.caption)) put(words(el.caption));
+    for (const r of el.rows) { if (n > max) return; const cells = seen(r) ? Array.from(r.cells).filter(seen) : [];
+      if (el.querySelector('table')) { for (const c of cells) { walk(c, within); flush(); } }        // a layout: its cells are read in turn
+      else if (cells.length) put('| ' + cells.map(words).join(' | ') + ' |'); } };
+  const walk = (el, within) => {
+    const own = getComputedStyle(el), box = /flex|grid/.test(own.display);
+    for (const c of kids(el)) {
+      if (n + run.length > max) return;
+      if (c.nodeType === 3) {
+        if (!c.data.trim()) { run += ' '; continue; }
+        const r = document.createRange(); r.selectNodeContents(c);
+        if (own.visibility === 'visible' && r.getClientRects().length) run += c.data.replace(/^pre|break-spaces/.test(own.whiteSpace) ? /[^\S\n]+/g : /\s+/g, ' ');
+        continue; }
+      if (c.nodeType !== 1) continue;
+      const t = tag(c), st = getComputedStyle(c);
+      if (t === 'BR') { run += '\n'; continue; }
+      if (hidden(c, st)) continue;
+      if (SKIP.test(t) || role(c) === 'button') { run += ' '; continue; }
+      if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) || /^(banner|navigation|complementary|contentinfo)$/.test(role(c)))) continue;
+      const inside = within || main.includes(c) || t === 'SECTION';
+      const typed = /^(H[1-6]|P|BLOCKQUOTE|PRE|FIGCAPTION|LI|TABLE)$/.test(t), beside = st.display === 'table-cell' || (box && PHRASE.test(t));
+      if (!typed && (beside || /^(inline|contents|ruby)|math/.test(st.display))) {
+        if (beside) run += ' ';
+        walk(c, inside);
+        if (beside) run += ' ';
+        continue; }
+      if (!inside && links(c)) continue;
+      flush();
+      if (t === 'TABLE') table(c, inside);
+      else if (typed) { const w = words(c); if (w) put((/^H/.test(t) ? '#'.repeat(+t[1]) + ' ' : t === 'BLOCKQUOTE' ? '> ' : t === 'LI' ? '- ' : '') + w); }
+      else if (t === 'DETAILS' && !c.open) { const s = Array.from(c.children).find(x => tag(x) === 'SUMMARY'); if (s) walk(s, inside); }
+      else walk(c, inside);
+      flush();
     }
   };
-  walk(root);
+  walk(document.body || document.documentElement, false); flush();
   const text = out.join('\n\n');
   return {title: document.title, url: location.href, lang: document.documentElement.lang || '',
           text: text.slice(0, max), chars: text.length, links: document.links.length,

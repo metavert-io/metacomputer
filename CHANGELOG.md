@@ -301,6 +301,13 @@ All notable changes to metacomputer are recorded here. The format follows
   no element or more than one has it, or when that element is hidden or isn't what was read any more (its kind, its name,
   a submit button's words). A page kept open by an earlier version works on after one new read. Tests:
   `tests/test_page_guest.py` (the page's side in a real headless Chromium, when one is found).
+- **`web read` gives all the text a page shows** (`lib/page_guest.py`; docs/commands.md). It read headings, paragraphs,
+  lists and tables only, in the page's main part: words right in a `div`, a section, a definition list or an element of
+  the page's own were left out, and so was everything in a form, and nothing said so. It now goes through the page as
+  it's shown, in reading order and each piece once, open shadow roots included, inside the same limits (`web page read
+  --text` too). Hidden text, menus, the page's own header, footer and side columns, buttons and what's in fields stay
+  out as before; an article's own header, notes and footer are read now, as is text beside the main part. Tests:
+  `tests/test_page_guest.py`.
 
 ## [0.10.0] - 2026-12-23
 

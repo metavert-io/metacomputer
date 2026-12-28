@@ -4013,6 +4013,12 @@ CLAIMS = [
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),
+    ("docs/commands.md", r"all that shows, whatever holds it, forms and tables too\. Left out: hidden text, menus, the page's own header, footer and "
+     r"side columns, buttons, and what's in fields",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|NAV|BUTTON|SELECT|TEXTAREA|DATALIST)$/;",
+         "if (hidden(c, st)) continue;", "if (SKIP.test(t) || role(c) === 'button') { run += ' '; continue; }",
+         "if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) ||", "walk(document.body || document.documentElement, false); flush();"))),
     # Updates (lib/update.py, metacomputer update/version, install.sh's last step)
     ("docs/install.md", r"main moves forward only",
      lambda m: '"merge", "-q", "--ff-only", tcommit' in raw("lib/update.py") and '"reset", "--hard"' not in raw("lib/update.py")),

@@ -3,9 +3,9 @@
 server (masking, long frames, ping, close, the handshake check), its cutting of page text and query strings, the
 Mac's reading of its answer through `metacomputer sh` (lib/browser_tools.py: refusals, a cut-short answer, a
 malformed one, screenshots only from the VM's own folder), and `metacomputer each` (lib/each.py). What its scripts
-do in a page (`web page`'s numbering, clicks and fills) is tried in a real headless Chromium when one is found
-(MCOMP_TEST_CHROME=/path/to/chrome, Google Chrome, or Playwright's copy), on pages of its own; skipped otherwise. The
-VM's browsers are tried in tests/test_web_vm.py (a test VM)."""
+do in a page (`web read`'s text, `web page`'s numbering, clicks and fills) is tried in a real headless Chromium when one
+is found (MCOMP_TEST_CHROME=/path/to/chrome, Google Chrome, or Playwright's copy), on pages of its own; skipped
+otherwise. The VM's browsers are tried in tests/test_web_vm.py (a test VM)."""
 import base64
 import hashlib
 import json
@@ -352,6 +352,80 @@ def page_checks(k):
           and k.evaluate("clicked") == ["delete"], (out, after))
 
 
+SHADOW = """<script>const shadow = (name, html) => customElements.define(name, class extends HTMLElement {
+  constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = html; } });
+shadow('x-card', '<style>p{margin:0}</style><h2>Card</h2><slot></slot><div>Its own text</div><slot name="end">No footer</slot>');
+shadow('x-price', '<span>$4</span>');</script>"""
+LONG = "The article's own words, long enough to be the page's main part. " * 6
+READS = {   # what's tried: (the page's body, the text web read gives)
+    "text placed right in a div": ("<main><div>Your order ships Monday.</div></main>", ["Your order ships Monday."]),
+    "...in a section, a span, a definition list and a custom element":
+        ("<main><section>In a section</section><span>In a span</span><dl><dt>Size</dt><dd>Large</dd></dl><x-note>In an element of its own</x-note></main>",
+         ["In a section", "In a span", "Size", "Large", "In an element of its own"]),
+    "a page whose content is all in a form, with its table; what's typed or chosen in the fields and the buttons stay out":
+        ("<form><h1>Checkout</h1><div>Ship to <b>Ada</b><br>12 High St</div><label>Email <input value='typed@example.com'></label>"
+         "<textarea>typed note</textarea><select><option>Red</option></select><table><tr><th>Item</th><th>Price</th></tr>"
+         "<tr><td>Tea</td><td>$4</td></tr></table><button>Pay</button><div role='button'>Pay later</div><input type='submit' value='Send'></form>",
+         ["# Checkout", "Ship to Ada\n12 High St", "Email", "| Item | Price |", "| Tea | $4 |"]),
+    "a page of one giant div: inline tags stay in their line, a <br> ends it":
+        ("<div>One <b>two</b> <i><a href='#'>three</a></i>, four.<br>Five<br><br>\n  Six <!-- not this --> and<span> seven</span></div>",
+         ["One two three, four.\nFive", "Six and seven"]),
+    "text before, between and after blocks, in reading order, each once":
+        ("<main>First <p>second</p> third <b>and more</b><div>fourth<div>fifth</div>sixth</div>last</main>",
+         ["First", "second", "third and more", "fourth", "fifth", "sixth", "last"]),
+    "what's hidden stays out, wherever it is":
+        ("<main><div>Shown<span hidden> H1</span><span aria-hidden='true'> H2</span><span style='display:none'> H3</span>"
+         "<span style='visibility:hidden'> H4</span></div><div hidden>H5</div>"
+         "<p style='display:none'>H6</p><details><summary>More</summary>H7<p>H8</p></details><form hidden>H9</form><template>H10</template></main>",
+         ["Shown", "More"]),
+    "a menu, a header, a footer, a side column, a button and a script stay out":
+        ("<header>Site <p>banner</p></header><nav>Menu</nav><aside>Side</aside><main>Text<button>Buy</button><nav>On this page</nav>"
+         "<svg><text>drawn</text></svg><script>var x = 'code'</script><style>p{}</style></main><footer>Legal <p>small print</p></footer>", ["Text"]),
+    "...but an article's own header, note and footer are its text":
+        ("<article><header><h1>Tea</h1><p>By Ada</p></header><p>Boil it.</p><aside>Careful: hot.</aside><footer>More next week</footer></article>",
+         ["# Tea", "By Ada", "Boil it.", "Careful: hot.", "More next week"]),
+    "tables in tables: a layout's cells are read in turn, a table of data by rows, its caption too, hidden rows not, nothing twice":
+        ("<form><table><tr><td><h2>Order</h2><table><caption>Items</caption><tr><td>Tea</td><td>$4</td></tr>"
+         "<tr style='display:none'><td>gone</td></tr><tr><td hidden>x</td><td>Cup</td><td>$9</td></tr></table></td><td>Thanks!</td></tr></table></form>",
+         ["## Order", "Items", "| Tea | $4 |", "| Cup | $9 |", "Thanks!"]),
+    "several articles, and the text beside them":
+        ("<div>Latest news</div><article><p>One</p></article><article><p>Two</p></article><div>That's all.</div>",
+         ["Latest news", "One", "Two", "That's all."]),
+    "text beside the part with the most paragraphs": (f"<div><p>{LONG}</p></div><div>Your order ships Monday.</div>",
+                                                       [LONG.strip(), "Your order ships Monday."]),
+    "...but a row of links beside it is a menu":
+        (f"<div><a href='#'>Home</a> <a href='#'>Shop</a> | <a href='#'>Help</a></div><main><p>{LONG}</p><ul><li><a href='#'>One</a></li>"
+         "<li><a href='#'>Two</a></li><li><a href='#'>Three</a></li></ul></main><div>Prices include tax. <a href='#'>How</a></div>",
+         [LONG.strip(), "- One", "- Two", "- Three", "Prices include tax. How"]),
+    "open shadow roots, with what's put in their slots where it shows":
+        ("<main><x-card>Put in it<b slot='end'>The end</b></x-card><p>It costs <x-price></x-price> now</p></main>" + SHADOW,
+         ["## Card", "Put in it", "Its own text", "The end", "It costs $4 now"]),
+}
+
+
+def read_checks(k, site_dir, base):
+    """web read's text, page by page."""
+    pages = []
+
+    def read(body, limit=20000):
+        open(os.path.join(site_dir, "read.html"), "w").write('<!doctype html><meta charset="utf-8"><title>Read</title>\n' + body)
+        k.sess.events.clear()
+        pages.append(body)
+        k.navigate(f"{base}/read.html?{len(pages)}", 0)         # a page of its own, never the browser's copy of the last one
+        return k.evaluate(f"({pg.READ_JS})({limit})")
+    for what, (body, want) in READS.items():
+        got = read(body)
+        check(f"web read: {what}", got["text"] == "\n\n".join(want) and got["chars"] == len(got["text"]), got["text"])
+    got = read("<main>" + "<div>A line of text on its own.</div>" * 3000 + "</main>", 1000)
+    one = read("<div>" + "word " * 60000 + "</div>", 1000)
+    check("web read stays inside its limit, in many small pieces of text or one long one", len(got["text"]) == 1000 == len(one["text"])
+          and got["text"].startswith("A line of text on its own.\n\nA line") and one["text"].startswith("word word"),
+          (len(got["text"]), len(one["text"]), got["text"][:60]))
+    got = attempt("read", url=base + "/read.html", max_chars=300)
+    check("...and the command itself opens the page, reads it and closes its browser", isinstance(got, dict) and len(got.get("text") or "") == 300
+          and got.get("title") == "Read" and got.get("engine") == "chrome", str(got)[:200])
+
+
 from test_secret_fill import find_chrome, serve  # noqa: E402
 chrome = find_chrome()
 if chrome:
@@ -371,6 +445,7 @@ if chrome:
               and [e["name"] for e in out["elements"]][:2] == ["Accept", "Email for news"], out)
         k = pg.Kept(pg.load_page("t"))
         page_checks(k)
+        read_checks(k, site_dir, site)
         pg.end_session(k)
     finally:
         if os.path.exists(pg.state_path("t")):
