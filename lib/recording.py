@@ -120,7 +120,7 @@ def describe(args):
         if v is None or v == "":
             continue
         if isinstance(v, dict) and v.get("redacted"):
-            v = f"<{v.get('chars', '?')} chars>"
+            v = f"<{v['count']} items>" if "count" in v and "chars" not in v else f"<{v.get('chars', '?')} chars>"
         v = str(v).replace("\n", " ")
         parts.append(f"{k}={v[:60] + '…' if len(v) > 60 else v}")
     for k in STEP_LIST:

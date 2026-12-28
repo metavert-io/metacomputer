@@ -14,9 +14,9 @@ The agent explores a flow once, with judgement; the export replays it determinis
 is a draft to review: pixel clicks stay coordinates (marked), steps in apps other than the browsers are left out
 (counted), and sign-ins done through `metacomputer secrets` never pass through the hub, so they aren't in it.
 
-The trace (RUN_DIR/traces/NAME.jsonl, 0600, at most 20 MB) holds what the calls said, typed text included, and
-names read from pages. Page text is untrusted: in the exported code it appears only inside JSON-escaped string
-literals, never in comments or code, so a page can't put code into the test.
+The trace (RUN_DIR/traces/NAME.jsonl, 0600, at most 20 MB) holds what the calls said, typed text included (but never
+the values a recording is told to hide), and names read from pages. Page text is untrusted: in the exported code it
+appears only inside JSON-escaped string literals, never in comments or code, so a page can't put code into the test.
 """
 import argparse
 import ipaddress
@@ -157,8 +157,9 @@ class Recorder:
 
     def call(self, tool, args, session, app):
         if self.wants(session):
+            import actionlog                # (what a recording is told to hide stays out of here too)
             self.write({"t": round(time.time(), 3), "kind": "call", "tool": str(tool)[:60], "session": session,
-                        "app": (app or "")[:80], "args": args})
+                        "app": (app or "")[:80], "args": actionlog.redact(args, keep=True)})
 
     def result(self, tool, res, session, args=None):
         """A read's element rows (for tokens), whether it lists the whole window, and whether an acting call failed."""

@@ -50,6 +50,14 @@ lines = open(os.path.join(TD, "traces", "shop.jsonl")).read().splitlines()
 check("while it is: calls and the rows of reads go into the trace", len(lines) == 2
       and json.loads(lines[1])["rows"]["3"] == ["push button", "Buy now"], lines)
 check("…written private (0600)", os.stat(os.path.join(TD, "traces", "shop.jsonl")).st_mode & 0o777 == 0o600)
+rc, out = cli("start", "typed")
+rec = traces.Recorder(TD)
+rec.call("type_text", {"pid": 9, "text": "typed for the test"}, "s1", "Firefox")
+rec.call("start_recording", {"output_dir": "/tmp/made-up", "redact_values": ["made-up words"]}, "s1", "")
+typed = [json.loads(x)["args"] for x in open(os.path.join(TD, "traces", "typed.jsonl")).read().splitlines()]
+check("a trace has the text a call typed (the test it becomes types it again), never what a recording is told to hide",
+      typed == [{"pid": 9, "text": "typed for the test"},
+                {"output_dir": "/tmp/made-up", "redact_values": {"redacted": True, "count": 1}}], typed)
 rc, out = cli("start", "one", "--session", "s2")
 rec = traces.Recorder(TD)
 rec.call("click", {"x": 1, "y": 1}, "s1", "Firefox")

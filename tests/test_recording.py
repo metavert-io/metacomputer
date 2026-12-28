@@ -1246,6 +1246,7 @@ def main():
             (ts(started + 7), "call", "type_text", {"text": {"redacted": True, "chars": 12}}),
             (ts(started + 9), "refused", "set_value", {"value": "x"}),
             (ts(started + 11), "call", "run_steps", {"steps": [{}, {}, {}]}),
+            (ts(started + 13), "call", "vm_claude", {"action": "keys", "keys": {"redacted": True, "count": 3}}),
             (ts(ended + 60), "call", "list_windows", {}),                         # after: left out
         ])
         write_log(os.path.join(actions, day, "100001-2.jsonl"), "othervm", [
@@ -1262,10 +1263,10 @@ def main():
         check("size and sha256", side["bytes"] == os.path.getsize(mp4) and len(side["sha256"]) == 64)
         ms = side["moments"]
         check("only this VM's calls inside the recording", [m["tool"] for m in ms] ==
-              ["launch_app", "type_text", "set_value", "run_steps"], [m["tool"] for m in ms])
-        check("times are offsets into the video", [m["t"] for m in ms] == [2.0, 7.0, 9.0, 11.0], [m["t"] for m in ms])
+              ["launch_app", "type_text", "set_value", "run_steps", "vm_claude"], [m["tool"] for m in ms])
+        check("times are offsets into the video", [m["t"] for m in ms] == [2.0, 7.0, 9.0, 11.0, 13.0], [m["t"] for m in ms])
         check("summaries", ms[0]["what"] == "name=inkscape" and ms[1]["what"] == "text=<12 chars>"
-              and ms[3]["what"] == "3 steps", [m["what"] for m in ms])
+              and ms[3]["what"] == "3 steps" and "keys=<3 items>" in ms[4]["what"], [m["what"] for m in ms])
         check("refused calls are marked", ms[2].get("refused") is True)
         check("log file listed for verification", side["action_log"]["files"] == [f"{day}/100000-1.jsonl"])
         listing = subprocess.run([sys.executable, REC, "moments", os.path.join(tmp, "clip.json")],

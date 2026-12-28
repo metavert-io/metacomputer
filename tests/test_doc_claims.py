@@ -371,6 +371,18 @@ def token_on_a_screen():
             and secretmask.mask_text(made_up) == made_up and '"token_id": tok["token_id"]' in vc_fn("do_start"))
 
 
+def typed_as_sizes():
+    """What a call types is recorded as a size, whatever it's sent as; what it acts on as it came; keep keeps both, but
+    not what a recording is told to hide."""
+    told = [{"prompt_text": "made-up"}, {"expect": [{"element": {"value_equals": "made-up"}}]}, {"text": ["made-up"]},
+            {"steps": [{"type_text": "made-up"}]}, {"steps": '[{"args": {"text": "made-up"}}]'}, {"value": {"x": "made-up"}}]
+    acts_on = {"app": "Notes", "window": "a", "path": ["File"], "query": "b", "key": "Return", "unknown": "c"}
+    hide = [{"redact_values": ["made-up"]}, {"steps": '[{"args": {"redact_values": ["made-up"]}}]'}]
+    return (not any("made-up" in json.dumps(actionlog.redact(a)) for a in told + hide) and actionlog.redact(acts_on) == acts_on
+            and all(actionlog.redact(a, keep=True) == a for a in told)
+            and not any("made-up" in json.dumps(actionlog.redact(a, keep=True)) for a in hide)
+            and raw("lib/actionlog.py").count('"args": redact(args, self.keep_text)') == 2
+            and "held in memory only" in raw("config/driver-mcp-cache.json"))
 
 
 def card_media_by_bytes():
@@ -1686,6 +1698,17 @@ CLAIMS = [
      and "StderrTail" not in raw("lib/mcp_client.py")
      and "errs = wirelimits.StderrCounter(p.stderr) if capture_err else None" in raw("lib/input_reset.py")
      and "errtext" not in raw("lib/input_reset.py")),
+    # What the action log keeps of a call's arguments (lib/actionlog.py redact), and a trace (lib/traces.py)
+    ("SECURITY.md", r"Typed text, values and scripts are recorded as their length only, in whatever\s+form they're sent: the "
+                    r"answer to a page's dialog, the value a check compares, a\s+number, a list, a step written short or JSON "
+                    r"in one string\. What a call says it\s+acts on stays readable: an app, a window, a menu, a search, a "
+                    r"path, the name of a\s+key \(`press_key`\); so does an argument whose name Cua Driver doesn't know\.",
+     lambda m: typed_as_sizes()),
+    ("SECURITY.md", r"What a recording is told to\s+hide \(`redact_values`\) is never recorded, `keep` or not: Cua Driver "
+                    r"holds it in\s+memory only\. The same words typed are typed text, though, and `keep` keeps them\.",
+     lambda m: typed_as_sizes() and actionlog.MEMORY_KEYS == {"redact_values"}),
+    ("SECURITY.md", r"and neither is what a recording is told to hide \(`redact_values`\)",
+     lambda m: '"args": actionlog.redact(args, keep=True)})' in raw("lib/traces.py")),
     ("SECURITY.md", r"Past the activity window \((\d+) min, `MCOMP_ACTIVE_S`\)",
      lambda m: int(m[1]) * 60 == owners.ACTIVE_S == mcp_hub.LEASE_MAX_S),
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",

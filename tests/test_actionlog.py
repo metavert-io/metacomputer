@@ -626,6 +626,130 @@ def half_characters():
               and b"\\ud83d" in shown[0].stdout and shown[3].stdout.startswith(b"OK "), shown)
 
 
+WORDS, NUMBER = "made-up words", 90417263     # what the calls below type, or hand over to be hidden
+
+
+def kept_arguments(td):
+    """What a record keeps of a call's arguments: of what's typed the size only, whatever it's sent as, unless the log
+    keeps text; and never the values a recording is told to hide."""
+    print("# what a record keeps of a call's arguments")
+    cfg = {"on": True, "key": os.path.join(td, "keys", "action-log")}
+
+    def recorded(calls, keep=False):
+        log = actionlog.ActionLog({"bridge_pid": 333, "cwd": "/example/project"},
+                                  dict(cfg, keep_text=keep, dir=tempfile.mkdtemp(prefix="kept-", dir=td)))
+        for i, (tool, args) in enumerate(calls):
+            log.call(i, tool, args)
+            log.refused(tool, args, "refused for the test")
+        log.close()
+        recs = [json.loads(x) for x in lines(log.path)]
+        return [[r["args"] for r in recs if r["type"] == t] for t in ("call", "refused")]
+
+    def shows(args):
+        return WORDS in json.dumps(args) or str(NUMBER) in json.dumps(args)
+
+    def step(tool, **args):
+        return {"tool": tool, "args": args}
+    typed = {
+        "text": lambda v: ("type_text", {"pid": 42, "text": v}),
+        "value": lambda v: ("set_value", {"pid": 42, "value": v}),
+        "script": lambda v: ("run_script", {"pid": 42, "script": v}),
+        "a dialog's answer": lambda v: ("browser_dialog", {"pid": 42, "action": "accept", "prompt_text": v}),
+        "a value to compare": lambda v: ("verify_state", {"pid": 42, "expect": [
+            {"element": {"selector": {"role": "text"}, "value_equals": v}}]}),
+        "a step's text": lambda v: ("run_steps", {"pid": 42, "steps": [step("type_text", text=v)]}),
+        "a step's check": lambda v: ("run_steps", {"pid": 42, "steps": [dict(step("click", x=1), expect=[
+            {"value_contains": v}])]})}
+    hidden = {
+        "to hide": lambda v: ("start_recording", {"pid": 42, "redact_values": v}),
+        "to hide, in a step": lambda v: ("run_steps", {"pid": 42, "steps": [step("start_recording", redact_values=v)]})}
+    sent_as = {"words": WORDS, "a number": NUMBER, "a list": [WORDS, [NUMBER]], "an object": {"x": WORDS, WORDS: NUMBER}}
+    rows = [(f"{name}, sent as {kind}", *make(v)) for name, make in {**typed, **hidden}.items() for kind, v in sent_as.items()]
+    calls, refused = recorded([r[1:] for r in rows])
+    check("what's typed, a script, a dialog's answer, a value to compare and what a recording is told to hide: recorded as "
+          "their size, whatever they're sent as", not any(shows(a) for a in calls),
+          [r[0] for r, a in zip(rows, calls) if shows(a)])
+    check("...in a call the hub refused too", not any(shows(a) for a in refused),
+          [r[0] for r, a in zip(rows, refused) if shows(a)])
+    check("...beside the call's other arguments", all(a.get("pid") == 42 for a in calls)
+          and calls[0]["text"] == {"redacted": True, "chars": len(WORDS)}
+          and calls[-2] == {"pid": 42, "steps": [step("start_recording", redact_values={"redacted": True, "count": 2})]},
+          (calls[0], calls[-2]))
+
+    # Words where the driver takes arguments (it refuses the call, which is recorded all the same).
+    text, hide = step("type_text", text=WORDS), step("start_recording", redact_values=[WORDS])
+    unread = {
+        "the steps as one string": {"steps": json.dumps([text])}, "...cut short": {"steps": json.dumps([text])[:-3]},
+        "a step as a string": {"steps": [json.dumps(text)]}, "a step's arguments as a string":
+        {"steps": [{"tool": "type_text", "args": json.dumps({"text": WORDS})}]},
+        "every argument in one string": json.dumps({"text": WORDS}), "a list of words": [WORDS],
+        "a step written short": {"steps": [{"type_text": WORDS}]}, "...by its other name": {"steps": [{"type": WORDS}]},
+        "...a number": {"steps": [{"type": NUMBER}]}, "...a list": {"steps": [{"set_value": [WORDS]}]},
+        "a check as a string": {"steps": [dict(step("click"), expect=[json.dumps({"value": WORDS})])]}}
+    calls, _ = recorded([("run_steps", a) for a in unread.values()])
+    check("...and where words stand in place of the arguments (JSON in one string, a step written short)",
+          not any(shows(a) for a in calls), [k for k, a in zip(unread, calls) if shows(a)])
+    deep = {"text": WORDS}
+    for _ in range(60):
+        deep = {"steps": [deep]}
+    made_up = [{"text": {"redacted": True, "chars": WORDS}}, {"text": {"redacted": True, "chars": 5, "x": WORDS}},
+               {"text": {"redacted": WORDS}}]
+    calls, _ = recorded([("run_steps", a) for a in [deep, *made_up]])
+    check("...however deep it is, and when what was sent looks like a size", not any(shows(a) for a in calls), calls)
+
+    plain = {"pid": 42, "element_token": "s0000001a:24", "key": "Return", "keys": ["ctrl", "a"], "path": ["File", "Save"],
+             "query": "Save", "url": "https://shop.example/", "x": 1.5, "steps": 20, "include_screenshot": False, "text": None,
+             "script": {"redacted": True, "chars": 9}, "script_args": {"redacted": True, "count": 2, "chars": 7}}
+    calls, _ = recorded([("click", plain)])
+    check("the arguments that aren't typed text stay as they came, and so do the sizes a program recorded instead of the "
+          "text", calls == [plain], calls)
+
+    rows = [(f"{name}, sent as {kind}", *make(v)) for name, make in typed.items() for kind, v in sent_as.items()]
+    rows += [(k, "run_steps", a) for k, a in unread.items()] + [("deep", "run_steps", deep), ("plain", "click", plain)]
+    calls, _ = recorded([r[1:] for r in rows], keep=True)
+    check("ACTION_LOG_TEXT=keep: what's typed is recorded as it was sent", calls == [r[2] for r in rows],
+          [r[0] for r, a in zip(rows, calls) if a != r[2]])
+    rows = [(f"{name}, sent as {kind}", *make(v)) for name, make in hidden.items() for kind, v in sent_as.items()]
+    rows += [("the steps as one string", "run_steps", {"steps": json.dumps([hide])}),
+             ("a step as a string", "run_steps", {"steps": [json.dumps(hide)]}),
+             ("every argument in one string", "start_recording", json.dumps(hide["args"])[:-1])]
+    calls, refused = recorded([r[1:] for r in rows], keep=True)
+    check("...and what a recording is told to hide still only as its size: the driver keeps it in memory, and nothing else "
+          "may keep it", not any(shows(a) for a in calls + refused), [r[0] for r, a in zip(rows, calls) if shows(a)])
+    with Relay(MCOMP_ACTION_LOG_TEXT="keep") as r:
+        r.call("start_recording", args={"output_dir": "/tmp/made-up", "redact_values": [WORDS]})
+        r.call("type_text", args={"text": "typed for the test"})
+        got = [x["args"] for x in r.records() if x["type"] == "call"]
+        check("...so too in the log of a connection", got == [{"output_dir": "/tmp/made-up", "redact_values": {
+            "redacted": True, "count": 1}}, {"text": "typed for the test"}], got)
+
+    # The driver's own list of its tools says which arguments are typed or secret: a new one fails here first.
+    told, typing = {}, set()
+
+    def fields(schema, tool, top=False):
+        if isinstance(schema, list):
+            for s in schema:
+                fields(s, tool)
+        elif isinstance(schema, dict):
+            for k, v in (schema.get("properties") or {}).items():
+                if top and k in actionlog.TEXT_KEYS:
+                    typing.add(tool)
+                if v.get("type") != "boolean":
+                    told[k] = told.get(k, "") + " " + (v.get("description") or "")
+                fields(v, tool)
+            for k in ("items", "anyOf", "oneOf", "allOf"):
+                fields(schema.get(k), tool)
+    for t in json.load(open(os.path.join(LAB, "config", "driver-mcp-cache.json")))["tools"]["tools"]:
+        fields(t["inputSchema"], t["name"], top=True)
+    secret = {k for k, d in told.items() if re.search(r"\b(sensitive|secret|passwords?)\b|\btext to (type|place)\b", d, re.I)}
+    memory = {k for k, d in told.items() if re.search(r"\bin memory\b|\bnever be written\b", d, re.I)}
+    check("every argument the driver's list of tools calls typed, sensitive or secret is one of these",
+          {"text", "prompt_text", "redact_values"} <= secret <= actionlog.TEXT_KEYS | actionlog.MEMORY_KEYS
+          and memory == actionlog.MEMORY_KEYS, (secret, memory))
+    check("...and every tool that takes one is known when a step is written short",
+          {"type_text", "set_value", "run_script"} <= typing <= actionlog.TYPING_TOOLS, typing)
+
+
 def unfinished(cfg, pid, last=None, records=3):
     """A log whose writer went without closing it: its path, and what it announced."""
     r, w = os.pipe()
@@ -1014,6 +1138,7 @@ def main():
         made_up_answers()
         unread_messages()
         half_characters()
+        kept_arguments(td)
         changed_logs(td)
         follower_checks(td)
     finally:
