@@ -693,6 +693,10 @@ def session_checks(td):
     check("the action log has the start (tool vm_claude: secret, token id, auth) and no token",
           '"vm_claude"' in alog and "claude-sub" in alog and '"auth":"oauth"' in alog.replace(" ", "") and TOKEN not in alog,
           alog[:600])
+    r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "verify", "--all"], env=env_for(td),
+                       capture_output=True, text=True)
+    check("...in a file for each of its steps, though one process writes them within seconds, and every one verifies",
+          r.returncode == 0 and len(actions) >= 2 and r.stdout.count("OK") == len(actions), r.stdout + r.stderr)
     for where, text in leaks:
         check(f"no token in {where}", TOKEN not in text)
 

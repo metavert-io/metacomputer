@@ -45,6 +45,7 @@ import collections
 import copy
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -341,6 +342,18 @@ def _unanswered(calls, rec, at=None):
         calls.pop(json.dumps(rec["id"]), None)
 
 
+def _new_file(base, stem):
+    """A file no other log has, made now: STEM.jsonl under base, or STEM_2.jsonl, STEM_3.jsonl, ... when there's one of that
+    name (this process's own from the same second, or anyone's when the clock was set back). Its descriptor, opened to
+    append, and its name. (A name with _2 is after the one without it however names are sorted: _order, or as text.)"""
+    for n in itertools.count(1):
+        name = f"{stem}{f'_{n}' if n > 1 else ''}.jsonl"
+        try:
+            return os.open(os.path.join(base, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600), name
+        except FileExistsError:
+            pass
+
+
 class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
@@ -349,12 +362,11 @@ class ActionLog:
         cfg = cfg or settings()
         self.keep_text = cfg["keep_text"]
         ensure_key(cfg["key"])
-        day = time.strftime("%Y-%m-%d")
-        d = os.path.join(cfg["dir"], day)
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        name = f"{day}/{time.strftime('%H%M%S')}-{session.get('bridge_pid', os.getpid())}.jsonl"
-        path = os.path.join(cfg["dir"], name)
-        self._begin(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), path, name, cfg["key"])
+        now = time.localtime()                  # (looked at once: the folder's day and the name's time are one moment)
+        day = time.strftime("%Y-%m-%d", now)
+        os.makedirs(os.path.join(cfg["dir"], day), mode=0o700, exist_ok=True)
+        fd, name = _new_file(cfg["dir"], f"{day}/{time.strftime('%H%M%S', now)}-{session.get('bridge_pid', os.getpid())}")
+        self._begin(fd, os.path.join(cfg["dir"], name), name, cfg["key"])
         if followed:
             self.follower, self.tell = _start_follower(self.path, self.key)
             if self.tell is None:
@@ -680,11 +692,12 @@ def files(base, days=None):
 
 
 def _order(name):
-    """Files are TIME-PID.jsonl: order by time, then by the PID as a number, so a
-    5-digit PID started in the same second as a 4-digit one sorts after it."""
+    """Files are TIME-PID.jsonl, and TIME-PID_2.jsonl, ... (_new_file): order by time, then by the PID as a number, so a
+    5-digit PID started in the same second as a 4-digit one sorts after it, then by that last number."""
     stem = name[:-6] if name.endswith(".jsonl") else name
     t, _, pid = stem.partition("-")
-    return (t, 0, int(pid), name) if pid.isdigit() else (t, 1, 0, name)
+    m = re.fullmatch(r"([0-9]+)(?:_([0-9]+))?", pid)
+    return (t, 0, int(m[1]), int(m[2] or 1), name) if m else (t, 1, 0, 0, name)
 
 
 def load(path, strict=False):
@@ -730,7 +743,7 @@ def verify_sig(pub, message, sig):
 def verify_file(path, base, pub):
     """Returns a dict: ok (no tampering found), problems, signed_through, unsigned, final, calls."""
     recs, bad = load(path)
-    # Signatures name the file as it was written (DAY/TIME-PID.jsonl), so a copy
+    # Signatures name the file as it was written (its start record's), so a copy
     # (e.g. in a task folder) still verifies; the chain ties the name to the rest.
     start = recs[0] if recs and recs[0].get("type") == "start" else {}
     name = start.get("file") or os.path.relpath(path, base)
@@ -825,9 +838,8 @@ def record_event(kind, data, cfg=None):
 
 
 def record_events(kind, items, cfg=None):
-    """What one command did, an event each, in one signed file: a file is one signed chain (named by the second and the
-    process), so a second one started in it would read as tampering. Returns its path (None: the log is off, or
-    nothing to record)."""
+    """What one command did, an event each, in one signed file. Returns its path (None: the log is off, or nothing to
+    record)."""
     cfg = cfg or settings()
     if not cfg["on"] or not items:
         return None

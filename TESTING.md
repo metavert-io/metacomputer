@@ -1662,7 +1662,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (101 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (109 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1674,6 +1674,11 @@ They use what they're given in either form (`--key PUB` and `--key=PUB`, `--days
 likewise, a file named after `--`): a log signed with another key fails with this
 Mac's own and passes with that one, and a key that isn't there, can't be read or
 isn't one is an error.
+Logs that would have one name (a process's own in the same second, or after its
+clock was set back; six processes' at once) get a file each: each verifies, and
+`list`, `show`, `verify --all`, a recording's key moments, learn's report and a
+task's evidence have them all, in the order they were made. A log begun as the day
+ends is in the folder of that moment's day.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
@@ -1803,7 +1808,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (144 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (145 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -1836,6 +1841,7 @@ checks:
 - the token is in no command line (`ps`, tmux's arguments), no file but the fake
   vault's (the signed action log with `ACTION_LOG_TEXT=keep` included), no output, and
   not in the environment of the `rm` the launcher runs (a recording `rm`);
+- the signed action log: each step of a start in a file of its own, and every one verifies;
 - the VM's fields: each takes only its own shape, and `workdir` isn't read at all (the
   Mac's record holds the folder asked for);
 - the keeper: a live process with an owners claim of kind `inner` that another session

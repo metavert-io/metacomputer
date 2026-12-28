@@ -69,7 +69,8 @@ scripts, and also `web` and the tests. The hub's connection is one log file,
 and each call in it names the client that made it (kind, pid, Claude Code
 process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
-`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
+`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600; `TIME-PID_2.jsonl` and
+so on where there's a file of that name: two logs never share one). The file holds:
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
   more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's

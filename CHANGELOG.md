@@ -75,6 +75,13 @@ All notable changes to metacomputer are recorded here. The format follows
   before the files after it, and before its event); now `verify` says the file was changed and goes on. An error's text
   in a log comes from the VM, and `show` printed its control characters as they were, which could rewrite what's on the
   screen or set the clipboard: they're escaped, and each record stays on one line.
+- **Two action logs never share a file** (`lib/actionlog.py`; SECURITY.md "Signed action log"). A log's file was named by
+  the second and the process, so a command that wrote two within a second (`metacomputer claude start`: one for each
+  step) put both in one, and `actions verify` said that file was changed though nobody had touched it. The next log of a
+  name now gets `TIME-PID_2.jsonl`, then `_3`, whatever the process or the clock; and the day's folder and the time in
+  the name are one look at the clock, so a log begun at midnight is where its name says. `actions list`, `show` and
+  `verify`, and what else reads the logs, take both forms. A file that two logs share already still reads as changed: its
+  second log's records look like ones added later.
 - **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
   call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
   the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection

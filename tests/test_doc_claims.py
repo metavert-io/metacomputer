@@ -1052,6 +1052,18 @@ def nothing_cut_read_as_whole():
             and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
 
 
+def logs_of_one_name(n):
+    """What n action logs that would have the same name get, in the order they're begun: each file's name and access."""
+    import tempfile
+    made = []
+    with tempfile.TemporaryDirectory() as td:
+        for _ in range(n):
+            fd, name = actionlog._new_file(td, "TIME-PID")
+            made.append((name, f"0{os.fstat(fd).st_mode & 0o777:o}"))
+            os.close(fd)
+    return made
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -1695,6 +1707,10 @@ CLAIMS = [
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
      and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
+    ("SECURITY.md", r"`logs/actions/DAY/(TIME-PID\.jsonl)` \(private to you, (\d+); `(TIME-PID_2\.jsonl)` and\s+so on where there's a "
+     r"file of that name: two logs never share one\)",
+     lambda m: logs_of_one_name(2) == [(m[1], m[2]), (m[3], m[2])]
+     and "fd, name = _new_file(cfg[\"dir\"], " in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The file\s+is then checked with that key alone: one that isn't there or can't be read is an\s+error \(exit (\d+)\), "
      r"never this Mac's own in its place\.",
      lambda m: "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
