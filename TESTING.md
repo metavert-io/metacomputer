@@ -3687,7 +3687,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (about 115 checks, about 3 minutes) covers the imports with
+`python3 tests/test_vault_import.py` (about 115 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
