@@ -37,6 +37,7 @@ import json
 import math
 import os
 import re
+import select
 import selectors
 import signal
 import subprocess
@@ -79,8 +80,8 @@ REMOTE_SHOWN = 400      # how much of the VM's diagnostics a terminal shows
 
 # This command's exit codes when the script's own can't be given.
 EXIT_USAGE, EXIT_TIMEOUT, EXIT_REFUSED, EXIT_FAILED, EXIT_INTERRUPTED = 2, 124, 125, 255, 130
-# The VM runner said "stopped" while the VM's own run process runs (scripts/lib.sh vm_status: "unknown").
-VM_UNKNOWN = ("can't tell whether the virtual computer is running: the VM runner says it is stopped, "
+# The VM runner doesn't say it runs while the VM's own run process does (scripts/lib.sh vm_status: "unknown").
+VM_UNKNOWN = ("can't tell whether the virtual computer is running: the VM runner doesn't see it run, "
               "but its run process is still there (metacomputer status)")
 
 USAGE = """usage: metacomputer sh -c 'COMMANDS' | --file SCRIPT | -   [options] [-- ARGS...]
@@ -641,6 +642,24 @@ class Log:
 
 
 # --- the connection --------------------------------------------------------------
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def give_back(handlers):
+    """Each signal of handlers (signal.getsignal's answers) at the handler it had. None is one Python didn't set, which
+    it can't put back: the system's default."""
+    for sig, handler in handlers.items():
+        signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+
+
+def stop_like_ctrl_c():
+    """SIGTERM (an agent's time limit) and SIGHUP (a closed terminal) end a command as Ctrl-C does: a KeyboardInterrupt,
+    wherever it is. One that's ignored, as under nohup, stays ignored."""
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, signal.default_int_handler)
+
+
 @contextlib.contextmanager
 def deferred_signals():
     """While cleanup runs, SIGINT, SIGTERM and SIGHUP are only noted (the list it
@@ -650,12 +669,13 @@ def deferred_signals():
     def note(signum, _frame):
         late.append(signum)
 
-    old = {sig: signal.signal(sig, note) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    old = {sig: signal.getsignal(sig) for sig in STOPS}
     try:
+        for sig in STOPS:
+            signal.signal(sig, note)
         yield late
     finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
+        give_back(old)
 
 
 def run_remote(transport, payload, deadline, limits, on_tick=None, gate=None):
@@ -915,6 +935,7 @@ def finish(o, res, exit_code):
     remote = (res.get("_remote") or b"")[-2000:].decode("utf-8", "replace")
     shown, hid = masked_streams(o, streams)
     if o.get("json"):
+        # (_streams, _remote, _late: this program's own, never shown)
         out = {k: v for k, v in res.items() if not k.startswith("_")}
         out["exit"] = exit_code
         if remote:
@@ -928,7 +949,8 @@ def finish(o, res, exit_code):
                 out[k + "_bytes"], out[k + "_sha256"], out[k + "_truncated"] = st["bytes"], st["sha256"], st["truncated"]
         if hid:
             out["secrets_hidden"] = hid
-        print(json.dumps(out, indent=1, ensure_ascii=sys.stdout.isatty()))
+        o["showing"] = True
+        print(json.dumps(out, indent=1, ensure_ascii=sys.stdout.isatty()), flush=True)
         return exit_code
     for k, f in (("stdout", sys.stdout), ("stderr", sys.stderr)):
         if k in shown:
@@ -955,6 +977,37 @@ def finish(o, res, exit_code):
     return exit_code
 
 
+def interrupted(o, res):
+    """Say what a stop (Ctrl-C, SIGTERM, SIGHUP) ended here: the command before its script was sent (RES None), or the
+    showing of its result, RES. run_guarded answers one that comes in between. Nothing here waits for whoever reads the
+    output: what's left of it is dropped, and another stop ends the command at once."""
+    for sig in STOPS:
+        if signal.getsignal(sig) == signal.default_int_handler:
+            signal.signal(sig, signal.SIG_DFL)
+    status = (res or {}).get("status")
+    if not o.get("started") or status == "refused":
+        msg = "interrupted; the script wasn't run"
+    elif status == "exited":
+        msg = "interrupted before all of its output was shown; the script had already ended"
+    elif status == "cancelled":          # the run was stopped, and this is another stop as that was said
+        msg = res["message"]
+    else:
+        msg = "interrupted before its result was shown; the run was already over"
+    f, line = sys.stderr, f"metacomputer sh: {msg}"
+    if o.get("json") and not o.get("showing"):
+        f, line = sys.stdout, json.dumps({"status": "cancelled", "kind": "interrupted", "exit": EXIT_INTERRUPTED,
+                                          "message": msg})
+    try:
+        if select.select([], [f], [], 1)[1]:
+            os.write(f.fileno(), line.encode() + b"\n")
+    except (OSError, ValueError, TypeError):     # a terminal that's gone, or an output that was closed
+        pass
+    null = os.open(os.devnull, os.O_WRONLY)      # where the exit flushes what its buffers still hold
+    for fd in (1, 2):
+        os.dup2(null, fd)
+    return EXIT_INTERRUPTED
+
+
 # --- main ----------------------------------------------------------------------------
 def main(argv):
     transport = []
@@ -968,7 +1021,8 @@ def main(argv):
         if any(w in ("-h", "--help") for w in transport):     # never a word of the command that reaches the VM
             print(USAGE)
             return 0
-    want_json = "--json" in argv
+    o = {}
+    stop_like_ctrl_c()
     try:
         o = parse(argv)
         if o["help"]:
@@ -977,16 +1031,22 @@ def main(argv):
         _parsed_end(argv)
         script = read_script(o)
     except Usage as e:
-        if want_json:
+        if o.get("json", "--json" in argv):      # (the word anywhere in a command line that isn't understood)
             print(json.dumps({"status": "usage", "exit": EXIT_USAGE, "message": str(e)}))
         else:
             print(f"metacomputer sh: {clean(str(e))}\n\n{USAGE}", file=sys.stderr)
         return EXIT_USAGE
+    except KeyboardInterrupt:        # while it read the script
+        return interrupted({"json": o.get("json")}, None)
     if not transport:
         return finish(o, {"status": "error", "message": "no way to reach the VM (run it as metacomputer sh)"}, EXIT_FAILED)
 
-    res, code = run_guarded(o, transport, script, user_script=True)
-    return finish(o, res, code)
+    res = None
+    try:
+        res, code = run_guarded(o, transport, script, user_script=True)
+        return finish(o, res, code)
+    except KeyboardInterrupt:        # before it was sent, or while its output was checked for secrets (up to a minute) or printed
+        return interrupted(o, res)
 
 
 UNCONFINED_WAITS = (" A --read-only script waits too on this computer: its --read-only isn't confined (its guest has no "
@@ -1024,7 +1084,10 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
       (vm_claude.py's read and status): then a --read-only run is confined where the guest confines it
       (read_only_confine) and goes ahead during a handoff; on a guest that doesn't, it waits during a handoff too,
       unless the person runs it at their own terminal, since it runs as the desktop user and nothing keeps it off the
-      desktop."""
+      desktop.
+    SIGINT, SIGTERM and SIGHUP stop the run (a "cancelled" result); the caller's own handlers are back when this returns.
+    One that comes after the run, while its result is logged, is named in the result's _late: a caller with more to do
+    ends there instead of going on."""
     s = settings()
     user = os.environ.get("MCOMP_GUEST_USER") or "cua"
     cwd = guest_cwd(o["cwd"], user)
@@ -1160,12 +1223,13 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
     deadline = t0 + o["timeout"] + GRACE_S    # starts before ssh does
 
     # Interrupts (Ctrl-C, SIGTERM, SIGHUP) stop the run while it's in flight; from the moment
-    # it ends they're only noted, so logging, signing and printing the result always finish.
-    sig_state = {"defer": False}
+    # it ends they're only noted, so logging and signing the result always finish.
+    sig_state, late = {"defer": False}, []
 
-    def on_signal(_signum, _frame):
+    def on_signal(signum, _frame):
         if not sig_state["defer"]:
             raise KeyboardInterrupt
+        late.append(int(signum))
 
     @contextlib.contextmanager
     def gate():
@@ -1178,11 +1242,13 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
         except (OSError, TimeoutError) as e:
             raise owners.HandoffOpen(None) from e
 
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, on_signal)
+    callers = {sig: signal.getsignal(sig) for sig in STOPS}
     res, code = None, EXIT_FAILED
     try:
         try:
+            o["started"] = True      # from here a stop is answered below, or comes once the run is over (interrupted, above)
+            for sig in STOPS:
+                signal.signal(sig, on_signal)
             res, code = execute(o, transport, header, script, deadline, base,
                                 None if o["read_only"] else refresh,
                                 gate if (not o["read_only"] or (agent_read and confine is None)) else None,
@@ -1207,21 +1273,27 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
                      "message": f"metacomputer sh failed on the Mac ({type(e).__name__})"}, EXIT_FAILED
     finally:
         sig_state["defer"] = True   # the result is logged and signed whatever arrives meanwhile
-        if res is None:
-            res = {**base, "status": "error", "kind": "internal", "exit_code": None,
-                   "message": "metacomputer sh stopped unexpectedly"}
-        if log.log:
-            log.result(int((time.monotonic() - t0) * 1000), result_fields(res, log.keep, mac_key))
-            if not log.close():
-                res = {**res, "status": "error", "kind": "log", "message":
-                       (f"the script ended ({res.get('status')}, exit code {res.get('exit_code')}) but its "
-                        "action-log record couldn't be signed (ACTION_LOG_KEY); treat this run as unlogged")}
-                code = EXIT_FAILED
-    if not o["read_only"]:
-        refresh()
+        try:
+            if res is None:
+                res = {**base, "status": "error", "kind": "internal", "exit_code": None,
+                       "message": "metacomputer sh stopped unexpectedly"}
+            if log.log:
+                log.result(int((time.monotonic() - t0) * 1000), result_fields(res, log.keep, mac_key))
+                if not log.close():
+                    res = {**res, "status": "error", "kind": "log", "message":
+                           (f"the script ended ({res.get('status')}, exit code {res.get('exit_code')}) but its "
+                            "action-log record couldn't be signed (ACTION_LOG_KEY); treat this run as unlogged")}
+                    code = EXIT_FAILED
+            if not o["read_only"]:
+                refresh()
+        finally:
+            give_back(callers)
     if warnings:
         res["warnings"] = warnings
+    if late:
+        res["_late"] = late
     return res, code
+
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

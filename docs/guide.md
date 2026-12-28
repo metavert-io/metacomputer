@@ -488,6 +488,9 @@ metacomputer claude stop --revoke                  # end it and its token
   - It runs in a tmux session, in `~/claude-work` (`--cwd DIR`). `--model M`,
     `--skip-permissions`, `--session NAME` (several at once) and `-- ARGS` (Claude Code's
     own, such as `-- --continue`) are there when you need them.
+  - Stopped while the vault waits for you (Ctrl-C, an agent's time limit, a closed
+    terminal), it ends there and withdraws the request: an approval given later starts
+    nothing. `renew` does the same.
 - **The header decides how Claude Code is signed in.** With `Authorization: Bearer` (the
   default, for a subscription token) the token goes in `CLAUDE_CODE_OAUTH_TOKEN`; with
   `x-api-key` it goes in `ANTHROPIC_API_KEY`. Either way `ANTHROPIC_BASE_URL` points at the
@@ -970,7 +973,7 @@ relay, a Collector configuration and an OCSF mapping.
 - `reset` replaces the working VM with a fresh copy of the baseline. It copies the VM's task runs to the Mac first; recordings and results on the Mac are kept.
 - Checkpoints are taken while the VM is stopped. `metacomputer checkpoints` lists them; `checkpoint NAME --replace` overwrites one; `checkpoint --delete NAME` deletes one.
 - `baseline` keeps the previous baseline as `<BASELINE_NAME>-prev`.
-- `reset`, `restore`, `baseline` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
+- `reset`, `restore`, `baseline`, `build --replace` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
 
 ### Add apps
 
@@ -994,11 +997,11 @@ EXTRA_PACKAGES="inkscape audacity"
 ```
 
 ```bash
-metacomputer build --replace     # rebuilds the VM AND its baseline; everything in the VM is lost
+metacomputer build --replace     # asks, then rebuilds the VM AND its baseline; everything in the VM is lost
 ```
 
 Volumes, folder volumes and reference disks live outside the VM, so a rebuild
-keeps them.
+keeps them. A running VM's recordings are copied to the Mac first, as `reset` does.
 
 A rebuild gives the VM a new host key. If you use the secrets vault, run
 `metacomputer secrets bind` again in your own terminal afterwards: until you
@@ -1196,9 +1199,10 @@ bench/bench.py run --run-id baseline       # all 20 tasks
 bench/bench.py compare baseline shell-forbid-1
 ```
 
-It refuses to run without `MCOMP_CONFIG`, and refuses the VM named
-`metacomputer` unless you pass `--allow-main-vm`. Each run spends Claude usage,
-within per-task and per-run budget caps, and a full run takes about 25 to 35
+It refuses to run without `MCOMP_CONFIG`. Unless you pass `--allow-main-vm`, it
+also refuses the VMs you use: your main VM (the one your `config/local.env` names,
+or the one named `metacomputer`) and your default computers. Each run spends Claude
+usage, within per-task and per-run budget caps, and a full run takes about 25 to 35
 minutes. Every run cited in these docs has its per-task results in
 [bench/runs/](../bench/runs/).
 

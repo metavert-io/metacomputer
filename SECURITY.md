@@ -1148,7 +1148,8 @@ notice (`--say` cleaned like every event) and writes a record,
   while one is open. A recording's stream is started by `record start` itself, after its checks (there's no command
   of its own to run), and keeps `record start`'s dispatch lock until the stream is up, so no handoff opens in between
   even if `record start` is stopped on the way (a stream not up within 20 s, no bytes from it waiting either, is ended
-  before the lock goes: it never starts); the internal commands that write to the guest are metacomputer's own: `_vnc-install` only from
+  before the lock goes: it never starts); the internal commands that write to the guest, or stop it, are metacomputer's own: `_vnc-install`
+  and `_build-save` (what `build --replace` does before it deletes the VM) only from
   a build or at your own terminal, `_vnc-push` only at your terminal; and every value that reaches the recorder's
   shell in the VM is checked first (the name by the name rule, the frame rate a number from 1 to 60, the rest from
   fixed sets);
@@ -2063,8 +2064,8 @@ say which mode is.
   warning. With an event sink, the health watcher also reports a recording that
   stopped on its own (`recording_failed`) within 5 minutes. A VM that's gone (it
   crashed, or was stopped without `record stop`) doesn't strand a recording:
-  `metacomputer stop`, `reset` and `restore` save what was streamed whether or not
-  the VM is still running, and the next `record start` does it too.
+  `metacomputer stop`, `reset`, `restore`, `baseline` and `build --replace` save what was
+  streamed whether or not the VM is still running, and the next `record start` does it too.
 - **It still reaches a VM whose home folder was wiped.** The VM reads its SSH
   keys from root-owned files, not `~/.ssh` ([keys outside the home](#ssh-keys-outside-the-home)),
   so a wipe doesn't cut the Mac off: `record stop` ends the recording the usual
@@ -2089,19 +2090,29 @@ say which mode is.
   which is then a warning. All of it goes through the importer every copy from the
   VM uses (plain files and folders, never written through a link, within the disk
   reserve), and each copy has a deadline (below).
-- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore` and
-  `baseline` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
+- **Two files in the VM stay two files.** The VM's disk keeps `Report.txt` and
+  `report.txt` apart; a Mac's usual one doesn't, nor two ways to write an accent. When
+  a file's name is taken on the Mac by another file, that one stays (the first to come,
+  or one the Mac had before), and the later one is left out, named, and never counted as
+  copied: the copy isn't whole, so `get`, `recordings --sync` and the test harness say so
+  and fail, and `task finish` says so. A file the Mac has under another spelling of the
+  path (in `demo`, which is `Demo` in the VM by now) is the VM's own, copied before, when
+  its contents are the same: it stays and counts. With other contents it's another file.
+- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore`, `baseline`
+  and `build --replace` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
   or inside it) only once that copy is whole. A folder that's missing or empty
   counts as whole, so a VM whose home was wiped resets as usual. Whole means the
   copy came through and the VM's own listing names no file this Mac doesn't have
-  at that size; both are checked every time, and a listing that can't be had (the
+  at that path and that size (however the Mac spells the path, and a file here
+  counts for one of the VM's only); both are checked every time, and a listing that can't be had (the
   VM can't be reached, or it's over 4 MB) is never whole. When the copy stops
   short (the VM went quiet or can't be reached, the disk reached its reserve, a
   file came through cut off or was left out), they stop before deleting anything,
   list what the
   VM holds that this Mac doesn't (from the VM's own listing), and go on only with
   `--discard-unsynced`, or when you type `discard` at the prompt that names the
-  loss. `--yes` never does.
+  loss. `--yes` never does. (Rebuilding a VM whose build didn't finish is the one
+  exception, below.)
 - **It keeps its reserve while it converts.** The MP4 is made only if a copy of the
   stream fits above `IMPORT_MIN_FREE_GB`, and that space is claimed while ffmpeg
   writes it: every copy from the VM (the task copier's included), every stream
@@ -2144,15 +2155,18 @@ say which mode is.
 - A per-task recording's video, its newest action, and whatever the driver wrote
   since the last copy are only in the VM until `task finish`. So are recordings made
   outside a task folder (an `output_dir` of your own, `web --record`), which only
-  `recordings --sync`, `task finish` or `reset` copy. For a run you don't trust,
-  record the whole desktop as well.
+  `recordings --sync`, `task finish`, or a command that replaces the VM (`reset`,
+  `restore`, `build --replace`) copies. For a run you don't trust, record the whole
+  desktop as well.
 - `recordings --sync` replaces what it copied before with what the VM has now; only
   the task copier and `task finish` keep earlier copies.
 - A VM that sends a byte now and then keeps `task finish` and `recordings --sync`
   going until you stop them (Ctrl-C); what arrived whole stays on the Mac.
-- A VM that's stopped when `reset` or `restore` runs isn't started to copy its
-  recordings: what's only inside it goes with it (the prompt says so).
-  `install.sh --replace-vm` deletes the VM without copying anything.
+- A VM that's stopped when `reset`, `restore` or `build --replace` runs isn't started to
+  copy its recordings: what's only inside it goes with it (the prompt says so). And
+  `build --replace` (so `install.sh --replace-vm`) goes on without what it can't copy
+  from a VM whose build didn't finish, which often can't be reached: one that has no
+  baseline and that its build never called finished. The prompt says that too.
 - The reservation covers metacomputer's own writers. Another program filling the
   disk at the same time isn't counted; each copy still checks the real free space
   before every stretch, and the MP4 conversion's watchdog stops it.
@@ -2385,6 +2399,18 @@ another VM:
   (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
   refused while any copy of the VM runs, wherever the runner has it, or its state can't be
   told, and for a VM this Mac keeps for a controlling Mac.
+- **A stop is checked, not assumed.** After every stop, and before a VM, its baseline or a
+  checkpoint is deleted, copied or replaced, its state is read again, and the command goes on
+  only when the runner says it's stopped and the VM's own run process is gone. When it still
+  runs, or that can't be told, the command ends there and says so: nothing of it is deleted,
+  copied or replaced, and its storage locks, folder watcher and network gateway stay with it.
+  The stop goes by that word too: a VM the runner gives any other answer about, or none, is
+  asked to shut down, waited for, and powered off at the deadline, as one that runs. A runner
+  on a busy Mac can call a running VM stopped. So of a VM whose run process the stop didn't
+  see (a copy, or one started by hand) it must say so twice, a second apart, before that VM
+  is deleted, copied or replaced.
+  For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host,
+  says it did.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders
   you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by
   `start`, `stop`, `status` and the other commands that delete nothing, as before there was
@@ -5674,7 +5700,9 @@ something waits for you:
   - **Pose as the VM.** The gateway pin can't tell a copy of the real gateway,
     started by the agent on the VM's port, from the VM's own. Only the pinned host key
     then stops a fill, and the private half of that key exists only in the VM:
-    - builds delete the Mac's copy, `$SSH_DIR/hostkey`;
+    - builds delete the Mac's copy, `$SSH_DIR/hostkey`, and, once the VM has stopped, the seed disk that gave it to the
+      VM (`RUN_DIR/seed.iso`, 0600). A build that ends saying the VM's baseline wasn't made leaves that disk, and
+      `metacomputer baseline` deletes it;
     - for a VM built earlier, delete it yourself (`metacomputer secrets bind` reminds
       you);
     - an agent that reads the key out of the VM's disk image can still pose as the VM,

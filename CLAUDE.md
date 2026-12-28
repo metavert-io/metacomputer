@@ -280,8 +280,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   reaches a shell in the guest is checked first (`record_args_ok`), and file names go after `--`; a recording's
   stream is started by `record start` itself (`record_stream_start`: no internal command for it), keeping its
   dispatch lock until the stream is up (`daemonize --keep-fd 6`, `recording.py save --hold-fd 6`); the internal
-  underscore commands that write to the guest check their caller (`owners.py internal-caller`: `_vnc-install` from a
-  build or the user's terminal, `_vnc-push` from the user's terminal). Anything new that acts on the VM or holds it for
+  underscore commands that write to the guest, or stop it, check their caller (`owners.py internal-caller`:
+  `_vnc-install` and `_build-save` from a build or the user's terminal, `_vnc-push` from the user's terminal). Anything new that acts on the VM or holds it for
   Claude (a hub cleanup or teardown, a raw SSH mutation, a CLI command, a claim renewal) looks again right before it leaves the Mac
   under `owners.acting()` (bash: `handoff_hold`), the dispatch lock that opening a handoff
   takes exclusively; never act between a check and a dispatch. Every input reset (`lib/input_reset.py` reset_now:
@@ -687,14 +687,29 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `--confirm` and an allowlist of options; never let a variable or option pick another script or repository (with
   `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
 - Installers never delete a VM on their own: a VM without its baseline is replaced only
-  with `install.sh --replace-vm` (never implied by `--yes`); lookups that fail (the VM
+  with `install.sh --replace-vm` (never implied by `--yes`; it runs `build --replace --yes`, since its own plan said
+  what goes). `build --replace` asks, naming the VM, and deletes only after what `reset` does first (bin/metacomputer
+  `save_and_stop`, through `_build-save`; from the VM of a build that didn't finish, marked, never called built and
+  without a baseline, it goes on without what can't be copied); the VM's keys and `known_hosts` change only after that. What says to build, reset,
+  restore or re-baseline a VM names it (`mc_cmd`, `handoff.cli_words()`; install.sh's `vm_cmd`), never a bare
+  `metacomputer build --replace`. What the Mac keeps of a
+  finished VM is written before the build stops it for its baseline (scripts/build-vm.sh section 7): a VM that doesn't
+  stop is a finished one, and `metacomputer baseline` ends that build (`build_over`). Lookups that fail (the VM
   listing, `vm_dir`, release tags, where Lume keeps VMs) stop instead of guessing. One
   install per user and one change per VM run at a time: every command that deletes,
   replaces, restores or snapshots a VM, its baseline or checkpoints calls
   `vm_lock_or_die` (`scripts/lib.sh`), the lock build-vm.sh holds (`vm delete` too: it
   runs with the target's own settings, wants the name typed or `--confirm NAME`, never
   `--yes`, and needs `--force` for the VM in use); install.sh and get.sh
-  take `install_lock`. Locks are flocks on descriptors 7/8 that children inherit (so
+  take `install_lock`. After every stop, and before a VM or a copy of one is deleted or
+  copied, its state is read again and must say `stopped` (`vm_stopped_or_die`): one that
+  still runs, or can't be told, ends the command, and its storage locks, folder watcher and
+  gateway stay with it (`tests/test_vm_runner.py` finds a stop that nothing checks).
+  `vm_running`'s no isn't "stopped" (a busy runner may give no answer): what stops a VM, or
+  goes on without stopping it, asks `vm_may_run`, or goes by the one answer
+  `vm_known_or_die` passed with (`MC_VM_STATE`). A command that only does different things by
+  it asks `vm_state_word` once and goes by that answer.
+  Locks are flocks on descriptors 7/8 that children inherit (so
   they last as long as the work); `daemonize` closes them, so daemons never keep one.
   `get.sh --confirm` never deletes anything in a checkout: it refuses instead. Anything that names the tools
   (skill, bench, tests, scripts) must accept both prefixes. No `version` in

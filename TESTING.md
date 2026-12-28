@@ -53,7 +53,7 @@ its own, so a second run in the same hub isn't refused as an ended session.
 
 ## The VM runner: `tests/test_vm_runner.py`
 
-`python3 tests/test_vm_runner.py` (42 checks) needs no VM: fake runners in a
+`python3 tests/test_vm_runner.py` (132 checks) needs no VM: fake runners in a
 temporary home, and `install.sh` run from a temporary copy of the checkout with
 a fake `git`.
 - `scripts/lib.sh` picks `~/.local/bin/mcomp-vm` by default. While the configured
@@ -76,10 +76,24 @@ a fake `git`.
 - `install.sh --uninstall` names the runner in use (mcomp-vm, lume-secure when
   that's the one installed, or standard Lume) and how to remove it, and mentions a
   lume-secure left beside mcomp-vm.
+- What the runner says of a VM: its "stopped" while the VM's own run process still runs is "unknown", and that, no
+  answer, or a word it doesn't know is never taken for stopped by what deletes, copies, replaces or stops the VM, or
+  starts it again (each refuses, and leaves its gateway and storage alone). A stop that doesn't work ends `stop`,
+  `reset`, `restore`, `baseline`, a checkpoint and a delete there, and every stop in the scripts is followed by a look
+  at the state. One look that gets no answer, whichever of a command's looks it is, changes nothing about what it does
+  for a running VM, or ends it.
+
+`python3 tests/test_vm_stop.py` (81 checks) runs `vm_stop`, `vm_force_stop` and `vm_kill` alone, with stand-ins for
+the runner and the guest, under the build's strict shell settings: a helper that has already ended or fails isn't a
+failed step; a guest that keeps the connection open is forced at the deadline; an answer that isn't "stopped" at the
+first look, during the wait or right after it doesn't leave the guest unasked, cut its request off or let its gateway
+go; a VM that isn't there, or a runner that isn't installed, isn't waited for. A running VM whose run process nothing
+here knows (a copy, one started by hand) isn't taken for stopped on one "stopped" of a runner too busy to look; one whose
+run process the stop saw end needs no second look.
 
 ## More than one VM: `tests/test_multi_vm.py`
 
-`python3 tests/test_multi_vm.py` (411 checks) needs no VM: a copy of the checkout
+`python3 tests/test_multi_vm.py` (534 checks) needs no VM: a copy of the checkout
 in a temporary folder (never this Mac's `config/local.env`, `config/vms/` or `config/default-vm`), a fake
 runner in a temporary HOME that logs every delete, a stand-in for the vault, and
 private folders for locks, events and per-VM vaults (`MCOMP_VMS_APP_DIR`). The fake runner keeps its VMs'
@@ -1323,7 +1337,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (278 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (298 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -1364,8 +1378,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
 - Locks: killing the install that holds the lock while its child works doesn't free
   it, and it's free once everything has exited; a daemon started under a lock doesn't
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save
-  and delete), `baseline`, `build --replace` and `_vnc-install` (run as the user at a
-  pseudo-terminal: from a program that isn't a build it's refused anyway) each refuse while the
+  and delete), `baseline`, `build --replace`, `_vnc-install` and `_build-save` (these two run as the user at a
+  pseudo-terminal: from a program that isn't a build they're refused anyway) each refuse while the
   VM's lock is held, touching nothing, and a restore racing a build refuses. `scripts/build-vm.sh --replace`, and a
   fresh `scripts/build-vm.sh`, run on its own while a handoff is open is held (exit 4) with nothing stopped, created,
   deleted or written; at the user's terminal it goes ahead.
@@ -1390,7 +1404,10 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   built one is left alone, a missing one is built; one without its snapshot (an
   interrupted build or not) or a snapshot without its VM stops the run, and is
   replaced only with `--replace-vm`; with `--no-build`, any of these is reported and
-  the run succeeds.
+  the run succeeds. One whose build only couldn't take its snapshot isn't called
+  interrupted: the run, like that build's own advice, says `metacomputer baseline`. In each
+  of these states, and in its last lines, what it says to run names its VM while another
+  computer is the default one, or which one is can't be read.
 - `scripts/lib.sh` `vm_dir` and `vm_dir_is`: the folder comes from the storage location
   of a `lume get` that succeeded and described this VM, matched literally in `lume
   config get` exactly once, absolute and existing; a VM's folder needs a real
@@ -1452,7 +1469,8 @@ VM, and checks:
 - the copy before `reset`, `restore` and `baseline`, with a stand-in VM: a copy cut off (the VM goes quiet) and an
   unreachable VM stop `reset` before anything is deleted and list what wasn't copied, and so does a copy that came
   through but left out a file (a name the importer refuses, shown escaped); `--yes` doesn't go on,
-  `--discard-unsynced` does; a wiped home (no folder) and an empty folder go on with no flag; a copy that keeps
+  `--discard-unsynced` does; a wiped home (no folder) and an empty folder go on with no flag, and so do recordings in
+  a folder this Mac has in another case, unless one of them is another file than the Mac's; a copy that keeps
   moving, with pauses under the idle limit, is never cut off; `baseline` deletes the VM's recordings only after a
   whole copy. Two copies with room for one stretch: the first claims it, the second stops until it's released; a
   real copy holds its 65 MiB claim while it writes and none after;
@@ -1741,7 +1759,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (128 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (144 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1760,6 +1778,12 @@ the rest. It checks:
   SIGTERM handling), a flooding command is cut off, an interrupted command
   stops the script, and a FIFO or `/dev/zero` link planted in the run folder
   changes nothing;
+- SIGINT, SIGTERM and SIGHUP are the caller's again after a run, also when its log
+  fails at the end; one that comes while the result is logged is passed on to the
+  caller. Each of them ends the command with 130 (`--json`: `cancelled`) before the
+  script is sent and while its output is checked for secrets, and it says whether the
+  script had run; one that's ignored (`nohup`) changes nothing then. A stop waits for
+  nobody to read the output: a full pipe, a terminal that's gone;
 - the hostile VM: endless stdout, endless stderr and one endless line are cut
   off at the wire limit; a VM that stops reading stdin or never answers is
   given up at the deadline; 29 malformed answers (wrong types, exit code 256,
@@ -1817,7 +1841,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (145 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (153 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -1844,6 +1868,11 @@ checks:
 - `renew`: `secrets token renew ID [--ttl]` for the session's token and its new expiry
   recorded, a refused renewal (125, the vault's reason and the token's id, the expiry kept), no renewal after `stop` (6), and the
   warning on `send` and `status` when fewer than 10 minutes are left;
+- a stop while the user is asked for the token ends `start` (SIGINT, SIGTERM, SIGHUP) and
+  `renew` (SIGTERM) with 130, and an approval given later makes or renews nothing; one
+  while Claude Code is being installed revokes the token; one as the session's record is
+  written leaves the record, with which `stop --revoke` ends both; one as the command says
+  what it did doesn't cut that short;
 - the VM's text: field-like lines in a screen stay text, and a VM whose tmux hands
   back OSC 52, a screen clear or a bidi override has them shown escaped, plain and
   `--json`;
@@ -2029,7 +2058,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `--profile=DIR`, another spelling of the path or a relative path from its own working folder, and Chrome with
   `--user-data-dir`, block the delete; bad names
   are refused; a delete removes the profile without following a link inside it.
-- `python3 tests/test_guest_import.py` (54 checks; needs ffmpeg): files copied from the
+- `python3 tests/test_guest_import.py` (102 checks; needs ffmpeg): files copied from the
   VM (`lib/guest_import.py`). A fake `ssh` and Lume stand in for a hostile VM whose tar
   stream holds a link named `x-contact.png` pointing at a Mac file, a FIFO, a hard link,
   a device, a folder link with a file behind it, absolute and `..` names and names with
@@ -2038,6 +2067,13 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   finish` (which builds contact sheets), `get` and `recordings --sync`. A link already on
   the Mac where a file arrives is replaced, not written through; a stream cut off
   part-way keeps only whole files; `contact-sheet` refuses an output that's a link.
+  Two names the Mac's disk takes for one (another case, an accent written another way, a
+  file and a folder, one that's already on the Mac): the first stays, the other is left
+  out, named and not counted, and `get`, `recordings --sync` and a task's evidence say
+  that the copy isn't whole. The copy and what `reset` asks after it (`recording.py
+  unsynced`) are checked together, on paths the Mac spells another way than the VM: a file
+  with the same contents there is copied, one with others isn't, in either order of the
+  stream; and 450 copies of random names are held against the files themselves.
   Limits against a hostile stream: the size, free-space and entry limits; a GNU
   long-name or pax header claiming 100 MB is refused before its payload is read; a
   chain of extension headers, global pax headers past their cap and GNU sparse
@@ -2069,9 +2105,23 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (63 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
-  key and `known_hosts` byte for byte unchanged and deletes nothing.
+  key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
+  with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
+  without a terminal and `--yes`; anything but `y` changes nothing), for a VM that's stopped, whose build didn't
+  finish, or of which only the baseline is there too. Before it deletes anything a running recording is finished, the
+  VM's recordings are copied, and it's shut down; when they can't be copied (`--discard-unsynced`, or `discard` typed
+  at the terminal, goes on), when it doesn't stop, and when the runner doesn't delete it, the VM, its keys,
+  `known_hosts` and features file are as they were. From the VM of a build that didn't finish it copies what it can and
+  goes on, with no second question, and the first one says so; a finished VM behind the mark of such a build is saved like
+  any other. A baseline that appears during the downloads, which nobody was
+  asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM. The build's end, with a
+  VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
+  and what makes it, but what the Mac keeps of a finished VM is there (its features file, which version built it) and its
+  private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
+  fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
+  a VM made again from a baseline (`reset`) is no build in progress.
 - `python3 tests/test_handoff.py` (433 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
@@ -2212,8 +2262,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   suspending itself in an interactive shell at a pseudo-terminal giving the prompt back, `fg` carrying on; with `record start` killed while
   the stream's Mac half is on its way (a Python that waits 3 s), a handoff opens only after the stream has started;
   `get` of a file named like an
-  option (`--version`, `--files-from=-`) passes it to the VM's tar after `--`; `_vnc-install` and `_vnc-push` from a
-  program refused; `owners.internal_caller` counting only this
+  option (`--version`, `--files-from=-`) passes it to the VM's tar after `--`; `_vnc-install`, `_vnc-push` and
+  `_build-save` from a program refused; `owners.internal_caller` counting only this
   checkout's `bin/metacomputer` running that command (after `--vm`/`--on`) or its build script, by real path; `record
   start`, `record stop`, `build --replace` and `volume sync` from an agent session during a handoff held (exit 4)
   with the guest not reached, the user's at their terminal going on. And the pending reset and the Hand back panel. The reset opening a handoff left pending
@@ -2406,7 +2456,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
-- `python3 tests/test_bench_workdir.py` (70 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
@@ -2421,7 +2471,17 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   Claude's (names, Bash for their shells, errors, tokens with no cost). The session's `metacomputer` and `mcomp`
   launchers run this checkout's command with your HOME, and the skill names them. `--key-guard`: `off` by default,
   passed to the session's bridge as `MCOMP_KEY_GUARD` (`off` for a switches record without it), and shown in the
-  report's header (a run from before the switch as `off (not recorded)`) and its public summary.
+  report's header (a run from before the switch as `off (not recorded)`) and its public summary. Which VM a run takes,
+  asked of the benchmark and of `learn bench` in a copy of the checkout with settings of its own: a test VM is taken; the
+  one `config/local.env` names is refused with and without a default computer, and with another protected VM handed over;
+  so are the default computer and an operating system's; while one of these can't be read, every VM is; and a settings file
+  that isn't there, or another computer chosen beside it, is refused in words. However a session ends (stand-ins for the
+  agent and for metacomputer's command): Ctrl-C to the run's process group, SIGTERM, SIGHUP with its output gone, a time
+  limit with a helper that ignores SIGTERM, an end that leaves a helper behind, an error of the benchmark's own. Every
+  process of the session is gone before anything else is asked of the VM, what the launcher changed is put back, no work
+  folder is left and the VM is stopped. A stop during a reset, a Ctrl-C to every program at the terminal too, waits for it
+  and says so; a second Ctrl-C leaves the VM's stop alone; no metacomputer command has the run's terminal on its input; and
+  `learn bench` ends only after the benchmark has, without its second run.
 - `python3 tests/test_bench_checks.py` (96 checks, a few seconds): the benchmark's check
   readers on made-up ODF and OOXML files (what shows in bold, sheets by name, a chart
   frame's size from LibreOffice's inches, a chart object that doesn't parse, `.xlsx`
@@ -2517,7 +2577,10 @@ results, window titles, app names, typed text, errors and the model's own text.
 ## Storage: `tests/test_storage.py`, `tests/test_storage_vm.py`
 
 `python3 tests/test_storage.py` needs no VM (about 10 s). It works in a temporary
-registry and data folder and checks: `VOLUMES` / `REFDISKS` parsing (default and custom
+registry and data folder and checks: the names `put` gives its items (`.`, `..`, a path
+that ends in `/`, a name that starts with `-` or `@`, a folder with no files, with and
+without `--overwrite`), with the VM's half refusing one that isn't an item's plain name (its
+deletes only written down there, in a sandbox that forbids them); `VOLUMES` / `REFDISKS` parsing (default and custom
 mount points; system folders, dot-folders and the home folder refused) and that the VM's
 helper agrees on every mount point; the folders that may never go into the VM (personal
 folders and their parents, Library and iCloud Drive, dot-folders, `SSH_DIR`, the checkout,
@@ -3403,7 +3466,7 @@ update the row with the doc's new wording. What it pins:
   finalize's space claim and watchdog (512 MiB, five times a second) and every copy
   counting claims and each copy claiming its next stretch; the deadlines SECURITY.md lists
   (guest-mode start, status and copy, the copier, the 120 s idle limit of `task finish` and
-  `recordings --sync`) and the stream without one; `reset`, `restore` and `baseline`
+  `recordings --sync`) and the stream without one; `reset`, `restore`, `baseline` and `build --replace`
   stopping before they delete an incomplete copy (`--discard-unsynced`, never `--yes`);
   the task copier every `TASK_SYNC_INTERVAL` (15) seconds, every turn but the newest,
   once, taking only the folders it asked for and keeping what the Mac has; `task

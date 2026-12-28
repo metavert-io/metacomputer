@@ -94,8 +94,14 @@ and `/var/lib/metacomputer/package-versions.txt` (copied to `logs/` at build).
 6. The host waits for the XFCE session, installs the VNC password, checks
    readiness (`guest-status`), runs `finalize.sh` (narrow sudo,
    cloud-init disabled, cached user-data removed, cloud-init's key copies
-   removed from the homes once `sshd -T` shows the lists in use), stops the VM and clones
-   the baseline (`BASELINE_NAME`, default `metacomputer-baseline`).
+   removed from the homes once `sshd -T` shows the lists in use). The VM is finished
+   then, and what the Mac keeps of it is written: what it can do (`SSH_DIR/guest-features`)
+   and which version built it (`RUN_DIR/vm-build.json`). The host key's private half is
+   deleted from the Mac.
+7. It stops the VM and clones the baseline (`BASELINE_NAME`, default
+   `metacomputer-baseline`). A VM that doesn't stop, or can't be copied, is a finished one
+   without a baseline: the build's marker (`RUN_DIR/build-unfinished-NAME`, with a line
+   `built=`) stays, and `metacomputer baseline` makes the baseline and removes the marker.
 
 ## Desktop-control transport
 
@@ -696,7 +702,7 @@ windows through X11/EWMH (+ XRes for pids) and trees through AT-SPI.
 | `$SSH_DIR/admin` | host, 0600 | `cuaadmin@guest`; after build `sudo` only `/usr/local/sbin/metacomputer-admin` (fixed verbs) |
 | `$SSH_DIR/fill` | host, 0600; used by the secrets vault | `mcfill@guest`, the fill account: forced command `/opt/metacomputer/bin/secret-fill`, no TTY, no forwarding; key list root-owned in `/etc/ssh/metacomputer-fill/` |
 | `$SSH_DIR/proxy` | host, 0600; used by the secrets vault | `mcproxy@guest`, the proxy account: one reverse forward to the guest's `127.0.0.1:SECRETS_PROXY_PORT` (18765) and nothing else (`nologin`, no TTY, no local forwarding); key list root-owned in `/etc/ssh/metacomputer-proxy/` with `restrict,port-forwarding,permitlisten=...` |
-| `$SSH_DIR/hostkey` | host, 0600, during the build only | the guest's SSH host key, generated on the host and pinned in `known_hosts` (strict checking from the first connection); a finished build deletes the private half from the Mac (`hostkey.pub` stays), and a rebuild makes a new key |
+| `$SSH_DIR/hostkey` | host, 0600, during the build only | the guest's SSH host key, generated on the host and pinned in `known_hosts` (strict checking from the first connection); a build deletes the private half from the Mac once the VM is finished (`hostkey.pub` stays), and the seed ISO, which has it too, once the VM has stopped; a rebuild makes a new key |
 | VNC password | `$SSH_DIR/vnc-pass` (0600), or your own secret store (`VNC_PASSWORD_STORE=command`); guest `~cua/.config/metacomputer/vnc-pass` 0600 | live view / takeover |
 
 With `SSH_AUTH=cert` (optional; [SECURITY.md](SECURITY.md)), `ops` and `mcp` sign in with a fresh key and a short-lived
@@ -804,8 +810,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
 
 - **`start`** runs `storage.py prepare` before `lume run`: it reads `VOLUMES` and
   `REFDISKS`, refuses missing images, unknown names, disallowed or overlapping mount
-  points and a VM without storage support (`SSH_DIR/guest-features`, written by a
-  finished build), leaves out what a bounded manifest doesn't list, takes a lock per
+  points and a VM without storage support (`SSH_DIR/guest-features`, written once a
+  build's VM is finished), leaves out what a bounded manifest doesn't list, takes a lock per
   read-write volume (held by the start command, then by the `lume run` process, each
   named by its pid and the kernel's start time: `procinfo.whether`), and
   writes the extra `lume run` arguments and the VM's plan to `RUN_DIR`.
@@ -904,7 +910,9 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   the VM from the Mac: `vm_kill` runs `storage.py kill-vm` (the `lume run` pid from
   `RUN_DIR/lume.pid`, checked by its command line; SIGTERM, then SIGKILL) and then Lume's
   stop, each with a host deadline; the guest is never asked. An ordinary `vm_stop` sends the
-  guest's poweroff in the background, so its 90 s deadline holds.
+  guest's poweroff in the background, so its 90 s deadline holds. Before, during and after that wait only the
+  runner's `stopped` counts as stopped (`vm_may_run`, `vm_wait_stopped`): a look a busy runner can't answer leaves no
+  running VM unasked, and doesn't cut its request off.
 - **`stop`**, `reset`, `restore` and `baseline` stop the watcher, sync S3 volumes a last
   time and release the locks once the VM is off.
   `restore NAME` of a checkpoint taken `--with-volumes` first puts back each volume
@@ -1031,20 +1039,21 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    `stream`, `stop` and `status` keep their state in `/run/user/UID/metacomputer`,
    not the home folder.
 
-`metacomputer reset` (and `restore`) finishes a desktop recording, whether or not the
-VM is still running, then syncs `~/metacomputer-runs` from the guest, before replacing
-the VM; `stop` does the same with a VM that's already off, and `record start` saves a
-streamed recording whose stream had ended before it starts a new one.
+`metacomputer reset` (and `restore`, `baseline` and `build --replace`) finishes a desktop recording, whether
+or not the VM is still running, then syncs `~/metacomputer-runs` from the guest, before
+replacing the VM (or its baseline); `stop` does the same with a VM that's already off, and
+`record start` saves a streamed recording whose stream had ended before it starts a new one.
 
 ## Lifecycle
 
 | Command | Implementation |
 | --- | --- |
 | `start` | check and lock the storage (`VOLUMES`, `REFDISKS`; none with `--no-volumes`), start mcomp-netgw (fresh per run: a gateway serves one VM process), `lume run --display none --vnc disabled --network gateway:…` plus `--no-share-*` for each `SHARE_*` that isn't `on` (when the Lume has the flags) and the storage's `--disk`/`--mount`/`--usb-storage`, wait for SSH, mount the storage, wait for the XFCE session and an MCP handshake |
-| `stop` | stop the hub, `lume stop` (ACPI power button → systemd poweroff; forced after 90 s), stop the gateway, release the storage locks |
+| `stop` | stop the hub, `lume stop` (ACPI power button → systemd poweroff; forced after 90 s), read the VM's state again (`vm_stopped_or_die`: every command does, after every stop), and only once it's stopped stop the gateway and release the storage locks |
 | `status` | Lume state, gateway + forwards, DHCP lease, SSH, `guest-status` (Xorg, XFCE, AT-SPI, resolution, active window, driver doctor), MCP probe (through the hub, as a status client), the hub (pid, clients, idle time) |
 | `reset` | finish a desktop recording → sync guest recordings (`sync_or_stop`: stop here, deleting nothing, unless the copy is whole or `--discard-unsynced`) → stop → `lume delete` working VM → `lume clone` baseline → start |
-| `baseline` | sync guest recordings (`sync_or_stop`, as for `reset`) and remove them from the VM, then re-snapshot the working VM (previous baseline kept as `-prev`) |
+| `build --replace` | ask, naming the VM (or `--yes`) → tools and downloads → what `reset` does up to its delete (`_build-save`: `save_and_stop`) → both VMs seen as stopped → `lume delete` the working VM and its baseline → new keys → the build ([above](#provisioning-unattended)). Until the first delete the VM's keys and `known_hosts` stay, so one that couldn't be saved, stopped or deleted is reached as before |
+| `baseline` | finish a desktop recording, sync guest recordings (`sync_or_stop`, as for `reset`) and remove them from the VM, stop it, then re-snapshot the working VM (previous baseline kept as `-prev`) |
 
 The VMs are not started at login and no LaunchAgent or daemon was added.
 With an event sink configured (or a sink-change announcement still waiting),

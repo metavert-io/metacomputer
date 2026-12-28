@@ -668,6 +668,7 @@ for f in vm_lock_or_die mc_own_name netgw_start netgw_stop runner_vnc_args host_
 done
 mc_storage_need() { :; }; vm_settled_status() { echo stopped; }; vm_running_limit_ok() { return 0; }; vm_mac() { echo aa; }
 vm_run_pid() { return 1; }; proc_field() { ps -o "$1=" -p "$2"; }; vm_dir() { echo "$RUN_DIR"; }
+vm_known_or_die() { MC_VM_STATE="$(vm_settled_status "$1")"; }
 vm_running() { [ -s "$LOG.vm" ] && kill -0 "$(cat "$LOG.vm")" 2>/dev/null; }
 daemonize() { sleep 300 >/dev/null 2>&1 & echo "$!" > "$LOG.vm"; kill -"$SIGNAL" $$; }
 vm_stop() { echo "stopped while $(held)" >> "$LOG"; kill "$(cat "$LOG.vm")"; wait "$(cat "$LOG.vm")" 2>/dev/null || true; }

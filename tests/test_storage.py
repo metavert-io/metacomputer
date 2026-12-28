@@ -1098,7 +1098,7 @@ def test_put():
     open(os.path.join(d, "a.txt"), "w").write("a")
     open(os.path.join(d, "sub", "b.txt"), "w").write("b")
     os.symlink("a.txt", os.path.join(d, "link"))
-    h = guest_put.host_hashes(d)
+    h = guest_put.host_hashes(TMP, "puttree")
     check("put hashes every regular file under the folder (links travel as links, unhashed)",
           sorted(h) == ["puttree/a.txt", "puttree/sub/b.txt"], h)
     check("matching hashes: no problems", guest_put.compare(h, dict(h)) == [])
@@ -1119,6 +1119,89 @@ def test_put():
     except guest_put.PutError:
         ok = True
     check("put refuses shell characters in the guest folder", ok)
+
+
+def test_put_names():
+    """However an item is named on the command line (`.`, `..`, a path ending in / or in one of them, a name that starts
+    with - or @), put sends it under the one name it has in its own folder, and the move in the VM takes such a name only."""
+    # The VM's half by itself, its delete a stand-in that only writes down what it was asked (nothing is removed).
+    base = os.path.realpath(tempfile.mkdtemp(prefix="putnames-", dir=TMP))
+    asked = []
+    ns = {}
+    exec(guest_put.MOVE_SCRIPT.split('if __name__ == "__main__":')[0], ns)
+    ns["shutil"] = types.SimpleNamespace(rmtree=lambda p, **kw: asked.append(p))
+    for i, name in enumerate((".", "..", "", "sub/a.txt")):
+        box = os.path.join(base, "move", str(i), "Inbox")
+        tmp = os.path.join(box, ".mcomp-put.aaaaaa")
+        os.makedirs(tmp)
+        for p, text in ((os.path.join(box, "a.txt"), "theirs"), (os.path.join(tmp, "a.txt"), "new")):
+            with open(p, "w") as f:
+                f.write(text)
+        asked.clear()
+        try:
+            said = ns["put"](tmp, box, True, ["a.txt", name])
+        except OSError as e:
+            said = str(e)
+        with open(os.path.join(box, "a.txt")) as f:
+            now = f.read()
+        check(f"the move in the VM, given {name!r} as a name: refused before anything is moved or deleted",
+              "not an item's name" in str(said) and not asked and now == "theirs", (said, asked, now))
+
+    # A whole put. The VM is a shell on this Mac that can write in one temporary folder and nowhere else (macOS's
+    # sandbox); without that sandbox, this isn't run.
+    sandbox = "/usr/bin/sandbox-exec"
+    if not os.path.exists(sandbox):
+        print("SKIP put's names, whole: no sandbox-exec to hold the stand-in VM to its folder")
+        return
+    proj, vm = os.path.join(base, "proj"), os.path.join(base, "vm")
+    dest = os.path.join(vm, "home", "Inbox")
+    shell = [sandbox, "-p", f'(version 1)(allow default)(deny file-write*)(allow file-write* (subpath "{vm}") '
+             '(literal "/dev/null"))', "/bin/sh", "-c"]
+    for p, text in (("a.txt", "a"), ("sub/b.txt", "b"), ("-v.txt", "dash"), ("@types/index.d.ts", "at"), ("empty/x", None)):
+        os.makedirs(os.path.dirname(os.path.join(proj, p)), exist_ok=True)
+        if text is not None:
+            with open(os.path.join(proj, p), "w") as f:
+                f.write(text)
+    os.symlink(os.path.join(proj, "sub"), os.path.join(base, "to-sub"))
+    whole = ["-v.txt", "@types/index.d.ts", "a.txt", "sub/b.txt"]
+
+    def put(cwd, *files, overwrite=False):
+        shutil.rmtree(vm, ignore_errors=True)
+        os.makedirs(dest)
+        with open(os.path.join(dest, "theirs.txt"), "w") as f:
+            f.write("the VM's own")
+        here = os.getcwd()
+        os.chdir(cwd)
+        try:
+            items, _ = guest_put.put(shell, list(files), dest, overwrite, "cua")
+            said = [os.path.relpath(i["dest"], dest) for i in items]
+        except guest_put.PutError as e:
+            said = str(e)
+        finally:
+            os.chdir(here)
+        return said, sorted(os.path.relpath(os.path.join(d, f), dest) for d, _, fs in os.walk(dest) for f in fs)
+
+    for cwd, typed, name, files in (
+            (proj, ".", "proj", whole), (os.path.join(proj, "sub"), "..", "proj", whole),
+            (base, "proj/", "proj", whole), (base, "proj/sub/..", "proj", whole), (proj, "sub/.", "sub", ["b.txt"]),
+            (base, "to-sub/", "sub", ["b.txt"]), (proj, "@types", "@types", ["index.d.ts"]), (proj, "./-v.txt", "-v.txt", None)):
+        want = sorted([f"{name}/{f}" for f in files] if files else [name]) + ["theirs.txt"]
+        for over in (False, True):
+            said, there = put(cwd, typed, overwrite=over)
+            check(f"put {typed}{' --overwrite' if over else ''}: it lands as {name}, whole, beside what was there",
+                  said == [name] and there == sorted(want), (said, there))
+    said, there = put(os.path.join(proj, "empty"), ".", overwrite=True)
+    check("put . --overwrite in a folder with no files: the VM's folder keeps what it had, and the empty one lands in it",
+          said == ["empty"] and there == ["theirs.txt"] and os.path.isdir(os.path.join(dest, "empty")), (said, there))
+    said, there = put(proj, ".", "../proj")
+    check("put . ../proj: one name twice, refused before anything is sent", "two items named proj" in said
+          and there == ["theirs.txt"], (said, there))
+    name_of = getattr(guest_put, "source", None)
+    try:
+        said = name_of("/") if name_of else "no guest_put.source"
+    except guest_put.PutError as e:
+        said = str(e)
+    check("the whole disk (/) has no name to land under: refused", "has no name" in said, said)
 
 
 # --- fixes from the storage audit (local/audits/storage-2026-11-18) ---------------------------------
@@ -2749,7 +2832,7 @@ def test_host_side_stop():
         os.chmod(lume, 0o755)
         act = "storage_abort" if what == "abort" else "MCOMP_STOP_DEADLINE=3 vm_stop stoptest"
         script = (f'. "{LAB}/scripts/lib.sh"\ndie() {{ exit 1; }}\nLUME="{lume}"\n'
-                  f'vm_running() {{ kill -0 {vmpid} 2>/dev/null; }}\n'
+                  f'vm_status() {{ if kill -0 {vmpid} 2>/dev/null; then echo running; else echo stopped; fi; }}\n'
                   f'gssh() {{ echo gssh >> "{calls}"; sleep 600; }}\nnetgw_stop() {{ :; }}\nstorage_release() {{ :; }}\n'
                   f'eval "$(sed -n \'/^storage_abort()/,/^}}/p\' "{LAB}/bin/metacomputer")"\n{act}\necho done >> "{calls}"\n')
         open(calls, "w").close()
@@ -3122,8 +3205,9 @@ def test_start_cant_look():
                   + 'vm_status() { [ -n "${ANSWERS:-}" ] || [ ! -e "$RUN_DIR/told" ] || return 0; real_vm_status "$@"; }\n'
                   + real % "vm_start" + 'vm_start() { echo "STARTING $1"; real_vm_start "$@"; }\n'
                   'vm_stop() { : > "$RUN_DIR/told"; }\ndo_start')
-        for answers, what, says in (("1", "still runs once it's told to stop", "still runs"),
-                                    ("", "can't be told about once it's told to stop", "was told to stop")):
+        for answers, what, says in (("1", "still runs once it's told to stop", "is still running"),
+                                    ("", "can't be told about once it's told to stop",
+                                     "can't tell whether the virtual computer lookbox is running")):
             pid = box.up()
             items, w = box.state().get("items"), watcher()
             rc, out = box.run(script, real=("netgw_gone",), ANSWERS=answers)
@@ -4233,6 +4317,7 @@ def main():
         test_sizes_names()
         test_copies_and_checkpoints()
         test_put()
+        test_put_names()
         test_case_aliases()
         test_refdisk_swap()
         test_bounded_replies()

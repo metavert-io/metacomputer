@@ -19,6 +19,14 @@ folders under DEST. The VM is untrusted, so:
   entered through a link; a folder on the Mac is never replaced by a file;
 - what was left out is reported on stderr (escaped), so later writers (the
   contact sheet, a re-sync) never meet a link the VM made;
+- two files the VM keeps apart never become one here without a word: macOS's default filesystem
+  takes `Makefile` and `makefile` for one name, and two ways to write an accent too. The file that
+  has the name stays, whether it came in the same stream or was on the Mac before; the other is left
+  out, named and not counted, and the copy isn't whole (exit 1). The same path again is the same
+  file: the later copy is the one kept. A file whose path the Mac spells another way (its folder came
+  in another case, say) and which holds the same bytes there is that file, copied before: it counts,
+  and the Mac's copy stays. What asks later whether the Mac has it all (lib/recording.py unsynced)
+  finds files the same way (Names);
 - with `--keep-existing PREFIX`, a file under PREFIX (a path relative to DEST)
   that the Mac already has as a regular file is kept, not replaced, and not by a
   folder of the same name either: evidence copied earlier (`task finish` and the
@@ -55,8 +63,8 @@ folders under DEST. The VM is untrusted, so:
   media_in_spans, deleted through lib/safedelete.py); when that can't be told (the hub runs and doesn't answer, the
   shields' record can't be read), nothing lands and the copy fails.
 
-Exit 0 when the stream was read (even with items left out), 1 when nothing could
-be read (no stream, not a tar stream) or the copy failed.
+Exit 0 when the stream was read (even with links and special files left out), 1 when nothing
+could be read (no stream, not a tar stream), the copy failed, or a file was left out for its name.
 """
 import json
 import os
@@ -216,11 +224,19 @@ class Report:
         self.kept_changed = [] # ...of those, the first MAX_DROPPED_KEPT whose copy in the VM differs now
         self.kept_changed_count = 0
         self.media_left_out = 0  # --sweep-media: pictures and videos left out (made while a window showed a secret)
+        self.clashed = []      # (name, what has that name on the Mac), the first MAX_DROPPED_KEPT left out for it
+        self.clashed_count = 0
+        self.vm_paths = {}     # {fold(path in the staging folder): path in the VM}, of what's in a folder that came in two spellings
 
     def drop(self, name, why):
         self.dropped_count += 1
         if len(self.dropped) < MAX_DROPPED_KEPT:
             self.dropped.append((name, why))
+
+    def clash(self, name, there):
+        self.clashed_count += 1
+        if len(self.clashed) < MAX_DROPPED_KEPT:
+            self.clashed.append((name, there))
 
 
 def parts_of(name):
@@ -233,19 +249,23 @@ def parts_of(name):
     return parts
 
 
-def open_dir(parent_fd, parts, create, made=None):
+def open_dir(parent_fd, parts, create, made=None, folders=None, vm_paths=None):
     """A descriptor for parent/parts..., never through a link; folders made (0755 less the
-    umask) when create is true, each one counted by made() (which may raise ImportLimit).
+    umask) when create is true, each one counted by made() (which may raise ImportLimit) and
+    added to folders ({inode: its path under parent, ending in /}), and to vm_paths (Report's)
+    while the VM has no folder of that very path.
     Raises OSError when a component isn't a real folder."""
     fd = os.dup(parent_fd)
     try:
-        for p in parts:
+        for i, p in enumerate(parts, 1):
+            new = False
             if create:
                 try:
                     os.mkdir(p, 0o755, dir_fd=fd)
                 except FileExistsError:
                     pass
                 else:
+                    new = True
                     if made is not None:
                         try:
                             made()
@@ -256,6 +276,15 @@ def open_dir(parent_fd, parts, create, made=None):
                                 pass
                             raise
             nfd = os.open(p, DIR_FLAGS, dir_fd=fd)
+            if folders is not None:
+                ino, path = os.fstat(nfd).st_ino, "/".join(parts[:i])
+                if new:
+                    folders[ino] = folders.get(os.fstat(fd).st_ino, "") + p + "/"
+                here = folders.get(ino, "")[:-1]
+                if vm_paths is not None and new and here != path:
+                    vm_paths[fold(here)] = path
+                elif vm_paths and here == path:
+                    vm_paths.pop(fold(here), None)
             os.close(fd)
             fd = nfd
         return fd
@@ -329,6 +358,8 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
     MAX_MEMBERS or MAX_OBJECTS, or when the next stretch wouldn't fit above min_free (with a ChunkClaim, beside
     what other operations hold; the claim then covers that stretch)."""
     members = 0
+    came_as = {}          # inode of each file made here: its path as the stream spelled it
+    folders = {}          # ...and of each folder: its path here, as the entries that made it spelled it
     budget = {"since_check": FREE_CHECK_EVERY}       # check before the first byte or folder
 
     def spend(n):
@@ -352,6 +383,17 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
             raise ImportLimit(f"more than {MAX_OBJECTS:,} files and folders")
         spend(OBJECT_COST)
 
+    def file_in_way(parts):
+        """The path, as it came, of the file that is where the folder parts (or one it's in) would be, or None."""
+        for i in range(1, len(parts) + 1):
+            try:
+                st = os.stat("/".join(parts[:i]), dir_fd=stage_fd, follow_symlinks=False)
+            except OSError:
+                return None
+            if stat.S_ISREG(st.st_mode):
+                return came_as.get(st.st_ino, "/".join(parts[:i]))
+        return None
+
     with _open_stream(stream) as tf:
         for m in tf:
             del tf.members[:]            # nothing per member stays in memory (a stream reads each once)
@@ -369,7 +411,7 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
                 continue
             if m.isdir():
                 try:
-                    os.close(open_dir(stage_fd, parts, True, made))
+                    os.close(open_dir(stage_fd, parts, True, made, folders, report.vm_paths))
                     report.dirs += 1
                 except OSError as e:
                     report.drop(m.name, f"folder not made ({e.strerror})")
@@ -378,21 +420,31 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
                 report.drop(m.name, KINDS.get(m.type, "not a regular file"))
                 continue
             try:
-                dfd = open_dir(stage_fd, parts[:-1], True, made)
+                dfd = open_dir(stage_fd, parts[:-1], True, made, folders, report.vm_paths)
             except OSError as e:
-                report.drop(m.name, f"its folder couldn't be made ({e.strerror})")
+                there = file_in_way(parts[:-1])
+                if there is not None:
+                    report.clash(m.name, there)
+                else:
+                    report.drop(m.name, f"its folder couldn't be made ({e.strerror})")
                 continue
             mode = 0o755 if m.mode & 0o111 else 0o644
-            ffd = None
+            path, ffd = "/".join(parts), None
             try:
                 made()                   # before the file exists: a limit leaves no empty file behind
                 try:
                     ffd = os.open(parts[-1], WRITE_FLAGS, mode, dir_fd=dfd)
                 except FileExistsError:
-                    if stat.S_ISDIR(os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False).st_mode):
-                        report.drop(m.name, "a folder of the same name came first")
+                    st = os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
+                    if stat.S_ISDIR(st.st_mode):
+                        report.clash(m.name, path + "/")
+                        continue
+                    there = came_as.get(st.st_ino)
+                    if there != path:          # another file of the VM's, whose name the disk takes for this one's
+                        report.clash(m.name, there or path)
                         continue
                     os.unlink(parts[-1], dir_fd=dfd)      # named twice in the stream: the later copy wins, as with tar
+                    report.files -= 1
                     ffd = os.open(parts[-1], WRITE_FLAGS, mode, dir_fd=dfd)
                 done = False
                 try:
@@ -413,6 +465,10 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
                         pass
                     done = True
                     report.files += 1
+                    came_as[os.fstat(ffd).st_ino] = path      # (once it's written: FAT numbers a file by where its data is)
+                    here = folders.get(os.fstat(dfd).st_ino, "") + parts[-1]
+                    if here != path:
+                        report.vm_paths[fold(here)] = path
                 finally:
                     if not done:       # cut off part-way: no half file is kept
                         try:
@@ -467,6 +523,26 @@ def fold(path):
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
 
 
+class Names:
+    """The names in a folder on the Mac, as its disk spells them. macOS's default filesystem finds a file by another
+    spelling of its name too: in another case, or with an accent written another way."""
+
+    def __init__(self, folder):              # an open folder, or its path
+        with os.scandir(folder) as entries:
+            self.inodes = {e.name: e.inode() for e in entries}
+        self.by_inode = {inode: n for n, inode in self.inodes.items()}
+        self.by_fold = {fold(n): n for n in self.inodes}
+
+    def spelled(self, name, st):
+        """How the disk spells the entry it found as name (st: its lstat), or None when that can't be told."""
+        if name in self.inodes:
+            return name
+        n = self.by_fold.get(fold(name))
+        if n is None or self.inodes[n] != st.st_ino:       # (FAT lists an empty file under a number of its own)
+            n = self.by_inode.get(st.st_ino, n)
+        return n
+
+
 def protected(rel_path, keep):
     return bool(keep) and fold(rel_path).startswith(fold(keep))
 
@@ -485,12 +561,26 @@ def keep_existing(src_fd, dst_fd, name, rel_path, report):
             report.kept_changed.append(rel_path)
 
 
-def merge(src_fd, dst_fd, rel, report, skip=None, keep=None):
+def files_in(fd, name, rel):
+    """The files in the staged entry name of the open folder fd (itself, if it's a file), as paths under rel."""
+    if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+        return [rel + name]
+    sub = os.open(name, DIR_FLAGS, dir_fd=fd)
+    try:
+        return [p for n in sorted(os.listdir(sub)) for p in files_in(sub, n, rel + name + "/")]
+    finally:
+        os.close(sub)
+
+
+def merge(src_fd, dst_fd, rel, report, skip=None, keep=None, mac_rel=""):
     """Move everything under src_fd into dst_fd with rename(2): a link or a file in the way
     is replaced, never followed or written through; a folder is entered only if it's a
     real folder; a folder on the Mac isn't replaced by a file. A regular file on the Mac whose
     path starts with keep (relative to DEST, compared as the filesystem does) stays as it is,
-    whatever the VM sends in its place: a file or a folder."""
+    whatever the VM sends in its place: a file or a folder. So does one whose path the Mac spells
+    another way than the VM (mac_rel: this folder's there): with the same contents it's this file,
+    copied before; with others it's another file, not an earlier copy of this one."""
+    on_mac = Names(dst_fd)
     for name in sorted(os.listdir(src_fd)):
         if name == skip:
             continue
@@ -499,13 +589,16 @@ def merge(src_fd, dst_fd, rel, report, skip=None, keep=None):
             dt = os.stat(name, dir_fd=dst_fd, follow_symlinks=False)
         except FileNotFoundError:
             dt = None
+        path = report.vm_paths.get(fold(rel + name), rel + name)       # in the VM
+        there = dt and mac_rel + (on_mac.spelled(name, dt) or f"another spelling of {name}")
+        other = there if there != path else None           # what's there, when the Mac spells its path another way
         if stat.S_ISDIR(st.st_mode):
             if dt is not None and stat.S_ISDIR(dt.st_mode):
                 s2 = os.open(name, DIR_FLAGS, dir_fd=src_fd)
                 try:
                     d2 = os.open(name, DIR_FLAGS, dir_fd=dst_fd)
                     try:
-                        merge(s2, d2, rel + name + "/", report, keep=keep)
+                        merge(s2, d2, rel + name + "/", report, keep=keep, mac_rel=there + "/")
                     finally:
                         os.close(d2)
                 finally:
@@ -514,16 +607,30 @@ def merge(src_fd, dst_fd, rel, report, skip=None, keep=None):
             if dt is not None and stat.S_ISREG(dt.st_mode) and protected(rel + name, keep):
                 keep_existing(src_fd, dst_fd, name, rel + name, report)     # a folder doesn't replace a kept file
                 continue
+            if other and stat.S_ISREG(dt.st_mode):
+                left = files_in(src_fd, name, rel)
+                for f in left:
+                    report.clash(report.vm_paths.get(fold(f), f), other)
+                report.files -= len(left)
+                if not left:
+                    report.drop(path, "a file of that name is already on the Mac")
+                continue
             if dt is not None:
                 os.unlink(name, dir_fd=dst_fd)     # a file or link where the VM has a folder: the entry goes, never its target
             os.rename(name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
         else:
             if dt is not None and stat.S_ISDIR(dt.st_mode):
-                report.drop(rel + name, "a folder of that name is already on the Mac")
+                report.clash(path, there + "/")
+                report.files -= 1
                 continue
             if dt is not None and stat.S_ISREG(dt.st_mode) and protected(rel + name, keep):
                 keep_existing(src_fd, dst_fd, name, rel + name, report)
                 continue                 # the staged copy goes with the staging folder
+            if other and stat.S_ISREG(dt.st_mode):
+                if not same_content(src_fd, dst_fd, name):
+                    report.clash(path, other)
+                    report.files -= 1
+                continue                 # with the same contents, the Mac's copy is this file's
             os.rename(name, name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
 
 
@@ -753,6 +860,15 @@ def main(argv):
             print(f"  {escape_for_terminal(n)} ({why})", file=sys.stderr)
         if report.dropped_count > 20:
             print(f"  ... and {report.dropped_count - 20} more", file=sys.stderr)
+    if report.clashed_count:
+        rc = 1                       # the Mac hasn't got what the VM has
+        print(f"metacomputer: left out {report.clashed_count} file(s), since another file already has their name on this Mac "
+              "(its disk doesn't usually tell upper and lower case apart, nor two ways to write an accent). To have one too, "
+              "copy it on its own into another folder:", file=sys.stderr)
+        for n, there in report.clashed[:20]:
+            print(f"  {escape_for_terminal(n)} ({escape_for_terminal(there)} has the name)", file=sys.stderr)
+        if report.clashed_count > 20:
+            print(f"  ... and {report.clashed_count - 20} more", file=sys.stderr)
     if report.kept_changed_count:
         # Copied earlier, kept as they were then; the VM's copies have changed since.
         print(f"metacomputer: kept {report.kept} file(s) the Mac already had; {report.kept_changed_count} of them "

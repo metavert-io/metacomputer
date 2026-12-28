@@ -263,7 +263,8 @@ def _first(args):
 BIN = {
     "start": lambda a, remote=False: LIFECYCLE if remote else ACTS,
     "put": ACTS, "rename": ACTS, "ssh": ACTS,
-    "_vnc-install": USER, "_vnc-push": USER,     # metacomputer's own: from a build, or at the user's own terminal
+    # metacomputer's own: from a build, or at the user's own terminal
+    "_vnc-install": USER, "_vnc-push": USER, "_build-save": USER,
     "stop": LIFECYCLE, "restart": LIFECYCLE, "reset": LIFECYCLE, "restore": LIFECYCLE, "baseline": LIFECYCLE,
     "checkpoint": LIFECYCLE, "desktop-restart": LIFECYCLE, "test": LIFECYCLE,
     "build": ACTS,                                          # scripts/build-vm.sh, scripts/remote-build.sh

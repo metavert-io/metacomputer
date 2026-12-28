@@ -559,7 +559,9 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
 `metacomputer put HOST_PATH... [--to GUEST_DIR] [--overwrite]` copies files and
 folders into the VM (default `~/Inbox`) over the same tar-over-SSH transport as
 before (no Mac metadata or extended attributes; files owned by the desktop user):
-- each item lands first in a hidden folder inside `GUEST_DIR`;
+- each item lands under the name it has in its own folder. `put .`, `put ..` and a path
+  that ends in `/` copy the folder they reach, under that folder's own name;
+- it lands first in a hidden folder inside `GUEST_DIR`;
 - every regular file is hashed (SHA-256) on the Mac before it's sent and again in the
   VM; any difference, missing file or extra file, and nothing is put in place;
 - a name that's already taken is never overwritten: the copy lands as `name (1).ext`,
@@ -575,8 +577,8 @@ only a build installs. With `VOLUMES` or `REFDISKS` set, a VM built before it re
 to start, before it boots, and says to rebuild it (`metacomputer build --replace`:
 volumes and reference disks are outside the VM and are kept) or to start it with
 `--no-volumes`. `metacomputer status` says so too. The Mac knows from
-`SSH_DIR/guest-features`, which a build writes when it finishes, and the VM's helper
-is asked again before anything is mounted.
+`SSH_DIR/guest-features`, which a build writes once the VM is finished, and the VM's
+helper is asked again before anything is mounted.
 
 ## Seeing what's attached
 

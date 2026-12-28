@@ -254,6 +254,8 @@ if a[:1] == ["--vm"] and a[2:3] == ["build"]:
     open(os.path.join(vd, "disk.img"), "w").write("x"); json.dump({"macAddress": mac}, open(os.path.join(vd, "config.json"), "w"))
     save(load() + [{"name": n, "status": "stopped", "os": "macOS" if g == "macos" else "linux", "macAddress": mac}])
     print(f"built {n}"); sys.exit(0)
+if a[:1] == ["--vm"] and a[2:3] == ["stop"] and os.path.exists(os.path.join(LAB, "stub-stays")):
+    print("stopped"); sys.exit(0)       # says so, and the VM runs on (its state is what's read after)
 if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
     n = a[1]; d = load()
     for v in d:
@@ -1662,6 +1664,11 @@ def _controller_and_sshd(td, host, sd):
     check("view --tunnel twice within its 20 s: the second uses the relay the first opened (one listener, the same "
           "process)", rc1 == 0 and rc2 == 0 and "the one open already" in (out2 + err2) and pid and lsn == [str(pid)]
           and int(open(rp).read()) == pid, (rc1, out1[-300:], err1[-300:], rc2, out2[-300:], err2[-300:], lsn, pid))
+    write(os.path.join(host.co, "stub-stays"), "")
+    rc, out, err = c.run("--vm", "hv", "stop")
+    check("a hosted computer still running after its stop: stop fails and says so, never \"stopped\"",
+          rc != 0 and "still running" in err and "stopped" not in out, (rc, out[-300:], err[-400:]))
+    os.remove(os.path.join(host.co, "stub-stays"))
     rc, out, err = c.run("--vm", "hv", "stop")
     time.sleep(0.5)
     try:

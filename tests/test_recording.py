@@ -162,7 +162,9 @@ ok() { echo "OK $*"; }
 say() { echo "SAY $*"; }
 die() { echo "DIE $*" >&2; exit 9; }
 need_running() { :; }
-vm_known_or_die() { :; }   # its state is known here (an unknown one refuses: tests/test_vm_runner.py)
+# Its state is known here, and a stop stops it (any other answer refuses: tests/test_vm_runner.py).
+vm_known_or_die() { MC_VM_STATE=stopped; if vm_running "$1"; then MC_VM_STATE=running; fi; }
+vm_may_run() { vm_running "$1"; }; vm_stopped_or_die() { :; }; vm_absent() { return 1; }
 handoff_hold_unless_user() { HANDOFF_HELD=1; }   # the handoff hold: tests/test_handoff.py
 ssh_base() { SSH_ARGS=(-F /dev/null); }
 export_options() { :; }
@@ -601,7 +603,8 @@ def sync_guard_checks():
                  f'LUME="{bindir}/lume"\n')
         funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "capture_gate",
                                   "capture_excludes", "capture_sweep", "capture_sweep_flag", "do_recordings", "sync_or_stop",
-                                  "unsynced_note", "parse_flags", "confirm", "restore_from", "do_baseline") if have(f))
+                                  "unsynced_note", "parse_flags", "confirm", "finish_recording", "stopped_or_die",
+                                  "save_and_stop", "restore_from", "do_baseline") if have(f))
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_HOME": home, "MCOMP_SYNC_IDLE": "1",
                "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 
@@ -616,11 +619,16 @@ def sync_guard_checks():
                     with open(os.path.join(runs, name), "wb") as f:
                         f.write(os.urandom(size))
 
-        def reset(mode, extra="", body="restore_from base baseline reset"):
+        def reset(mode, extra="", body="restore_from base baseline reset", mac=None):
             for f in (calls,):
                 if os.path.exists(f):
                     os.remove(f)
-            shutil.rmtree(os.path.join(td, "lab", "recordings", "guest-runs"), ignore_errors=True)
+            here = os.path.join(td, "lab", "recordings", "guest-runs")
+            shutil.rmtree(here, ignore_errors=True)
+            for name, data in (mac or {}).items():       # what the Mac has already
+                os.makedirs(os.path.dirname(os.path.join(here, name)), exist_ok=True)
+                with open(os.path.join(here, name), "wb") as f:
+                    f.write(data)
             t0 = time.time()
             r = run_bash(cli_script(td, funcs, stubs + extra + body), dict(env, FAKE_SSH_MODE=mode), timeout=120)
             log = open(calls).read() if os.path.exists(calls) else ""
@@ -668,6 +676,17 @@ def sync_guard_checks():
         check("a copy that keeps moving is never cut off by the idle limit (pauses under it, longer than it in all)",
               r.returncode == 0 and "LUME delete" in log and os.path.isfile(got) and os.path.getsize(got) == 400_000
               and took > 2, (r.returncode, round(took, 1), r.stderr[-300:]))
+        # Folders this Mac has in another case, from an earlier VM: a new file in one, and a file copied before.
+        vm_runs({"Demo/new.mp4": 1000, "Demo/Sub/old.mp4": 500})
+        with open(os.path.join(home, "metacomputer-runs", "Demo", "Sub", "old.mp4"), "rb") as f:
+            old = f.read()
+        r, log, _ = reset("home", mac={"demo/sub/old.mp4": old, "demo/its.mp4": b"another VM's"})
+        check("recordings in a folder this Mac has in another case are whole once they're copied: reset goes on",
+              r.returncode == 0 and "LUME delete" in log and "not on this Mac" not in r.stderr, (r.returncode, log, r.stderr[-400:]))
+        r, log, _ = reset("home", mac={"demo/sub/old.mp4": b"x" * 500})
+        check("...and it stops when one of them is another file than the Mac's, of the same size, naming it", r.returncode != 0
+              and "LUME delete" not in log and "Demo/Sub/old.mp4 (demo/sub/old.mp4 has the name)" in r.stderr
+              and "nothing was deleted" in r.stderr, (r.returncode, log, r.stderr[-600:]))
         # baseline: the recordings are deleted in the VM only after a whole copy.
         vm_runs({"demo-3/recording.mp4": 300_000})
         r, log, _ = reset("stall", body="ASSUME_YES=1\ndo_baseline")
@@ -895,7 +914,8 @@ def record_cli_checks():
             dead.wait()
             mkv(f"gone-{caller}")
             host_state(f"gone-{caller}", dead.pid)
-            r = run_bash(cli_script(td, funcs + (caller,), stubs + body), dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
+            r = run_bash(cli_script(td, funcs + ("finish_recording", "save_and_stop", "stopped_or_die", caller), stubs + body),
+                         dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
             check(f"{caller} with the VM already down still saves the recording it was streaming",
                   os.path.isfile(os.path.join(rec, f"gone-{caller}.mp4")) and not os.path.exists(state),
                   (r.returncode, r.stderr[-400:]))
@@ -1095,7 +1115,7 @@ def task_sync_checks():
         logs = os.path.join(td, "evlogs")
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_gate", "capture_excludes",
                                      "capture_sweep", "capture_sweep_flag", "do_task"),
-                                'vm_running() { return 1; }\ndo_contact_sheet() { :; }\n'
+                                'vm_state_word() { echo off; }\ndo_contact_sheet() { :; }\n'
                                 f'do_task finish {tname}'),
                      {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
         evs = [json.loads(x) for x in open(os.path.join(logs, "events.jsonl"))] \

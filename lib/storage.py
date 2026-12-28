@@ -1363,8 +1363,14 @@ def guest_features():
 
 
 REBUILD = ("VM '{vm}' was built before storage support, so it can't mount volumes or reference disks. "
-           "Rebuild it (metacomputer build --replace: the VM and its baseline are rebuilt; volumes, reference "
-           "disks and their files are kept), or start without storage: metacomputer start --no-volumes")
+           "Rebuild it ({cmd} build --replace: the VM and its baseline are rebuilt; volumes, reference "
+           "disks and their files are kept), or start without storage: {cmd} start --no-volumes")
+
+
+def cli_words():
+    """The command to type for this VM, in what's said here: a bare `metacomputer` can reach another one."""
+    import handoff
+    return handoff.cli_words()
 
 
 def label_for(rec):
@@ -1421,7 +1427,7 @@ def build_plan(no_volumes=False):
         notes.append(f"bounded mode: {it['kind']} '{it['name']}' isn't attached: the driver's manifest doesn't list "
                      f"{it['mount']} ({'write' if it['rw'] else 'read'})")
     if items and guest_features().get("storage") != "1":
-        problems.append(REBUILD.format(vm=vm_name()))
+        problems.append(REBUILD.format(vm=vm_name(), cmd=cli_words()))
     return items, problems, notes
 
 
@@ -2319,8 +2325,8 @@ def create_folder(a):
 
 def note_rebuild():
     if guest_features().get("storage") != "1":
-        print(f"  ! {REBUILD.format(vm=vm_name()).split('. Rebuild')[0]}: rebuild it before attaching "
-              "(metacomputer build --replace)")
+        print(f"  ! {REBUILD.format(vm=vm_name(), cmd='').split('. Rebuild')[0]}: rebuild it before attaching "
+              f"({cli_words()} build --replace)")
 
 
 def volume_state(rec):
@@ -5195,7 +5201,7 @@ def describe_status(host, guest, running):
         return lines
     if not supported:
         lines.append("storage       \033[33mthis VM was built before storage support\033[0m: VOLUMES and REFDISKS need a "
-                     "rebuild (metacomputer build --replace; volumes are kept)")
+                     f"rebuild ({cli_words()} build --replace; volumes are kept)")
         return lines
     if not host.get("items"):
         lines.append("storage       nothing attached" + (" (started with --no-volumes, or before it was configured; "

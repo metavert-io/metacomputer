@@ -827,7 +827,7 @@ they're here for when you want to yourself.
 | `agents`, `update [--check]` | Which coding agents are set up; move to the latest release |
 | `test`, `help` | Six recorded GUI checks; every command |
 
-`reset`, `restore`, `baseline` and deleting a checkpoint ask first, `vm delete`
+`reset`, `restore`, `baseline`, `build --replace` and deleting a checkpoint ask first, `vm delete`
 wants the VM's name typed, and the agent runs them only with your OK. [docs/commands.md](docs/commands.md) has every
 command and option.
 

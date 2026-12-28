@@ -2533,6 +2533,17 @@ def main():
         check("build-vm.sh's exit trap: done; failed (error); nothing for 'exists'; interrupted is info",
               btrap and rcs == [0, 1, 1, 130] and [(e["type"], e["severity"]) for e in new]
               == [("build_done", "info"), ("build_failed", "error"), ("build_failed", "info")], (rcs, new))
+        named = f"MCOMP_CONFIG={os.path.realpath(cfgf)} metacomputer"
+        check("...and what it says to run names that VM: a bare command would build, and delete, another one",
+              [e.get("action") for e in new][::2] == [f"{named} start", f"{named} build --replace to start again"],
+              [e.get("action") for e in new])
+        n0 = len(local_log())
+        subprocess.run(["bash", "-c", f'. "{LAB}/scripts/lib.sh"; set -Eeuo pipefail; BUILD_QUIET_EXIT=0; {btrap.group(0)}\n'
+                        'BUILD_NEXT="baseline to finish it"; exit 130'], capture_output=True, text=True, env=menv, timeout=60,
+                       stdin=subprocess.DEVNULL)
+        new = local_log()[n0:]
+        check("...while one interrupted when only its VM's baseline was missing says how to finish it, not to start again",
+              [e.get("action") for e in new] == [f"{named} baseline to finish it"], new)
         shell_sends(menv)
         r = subprocess.run([mc, "events", "watcher", "start"], capture_output=True, text=True, env=menv, timeout=60)
         pid = events.watcher_pid()

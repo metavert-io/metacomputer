@@ -51,6 +51,10 @@ All notable changes to metacomputer are recorded here. The format follows
   words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
   every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
   byte for byte).
+- **`build --replace` asks before it deletes anything** (`scripts/build-vm.sh`; docs/commands.md). It deleted the VM and
+  its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
+  does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
+  that now. `./install.sh --replace-vm` works as before.
 
 ### Fixed
 
@@ -329,6 +333,69 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A computer is called stopped only once it has stopped** (`scripts/lib.sh` vm_stopped_or_die, `lib/remote.py`;
+  SECURITY.md "More than one VM"). `stop` could say `stopped`, and let the VM's storage go, while the VM ran on or its
+  state couldn't be read; `reset`, `restore`, `baseline`, `vm delete` and `build --replace` could then go on with it
+  running. Now each reads the state again after a stop. When the VM still runs, or that can't be told, the command ends
+  there and says what to do: nothing is deleted, copied or replaced, and the VM keeps its storage, folder watcher and
+  network gateway. A computer elsewhere has stopped only when its provider, or its Mac host, says so.
+- **A running VM is always asked to shut down before it's stopped, even when the VM runner is too busy to answer**
+  (`scripts/lib.sh` vm_stop, vm_kill). On a busy Mac the runner sometimes calls a running VM stopped, or says nothing
+  about it. A stop took that for "not running": it never asked the VM, or cut its shutdown short and pulled the plug, and
+  a `build` could end at its last step because of it. Now a VM is stopped only when the runner says so and the VM's own
+  process is gone (for one started by hand: when the runner says so twice). A command that needs the VM running (`sh`,
+  `put`, `record`, `handoff` and others) asks such a runner again for 3 s before it gives up, and the message for one
+  that couldn't look says to try again in a moment. `view --open` opens even then, and `task finish` stops there: it no
+  longer says the VM is off and goes on with nothing copied from it.
+- **`baseline` needs a VM to copy, and saves a running desktop recording first** (`bin/metacomputer`). With no working VM
+  it moved the baseline aside and then failed; now it refuses and changes nothing. A desktop recording that's running is
+  finished and saved before the VM is copied, as `reset` and `restore` already did.
+- **Two files in the VM whose names differ only in case, or in how an accent is written, no longer become one on the
+  Mac** (`lib/guest_import.py`, `lib/recording.py`; SECURITY.md "Recordings"). A Mac's usual disk takes such names for
+  one, so `get`, `task finish` and `recordings --sync` kept the later file in place of the first and counted both. Now
+  the first stays, the other is left out and named, and the copy says it isn't whole (`get` and `recordings --sync`
+  exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder. A file
+  that was copied before and whose folder or name is in another case since is still that file, as long as its contents
+  are the same.
+- **`build --replace` saves a running VM's recordings before it deletes the VM** (`scripts/build-vm.sh`,
+  `bin/metacomputer`; SECURITY.md "Recordings"). They went with it, unsaid. Now it first does what `reset` does: it
+  finishes a desktop recording, copies the recordings to this Mac and shuts the VM down, and it stops with nothing
+  deleted when that copy isn't whole (`--discard-unsynced` goes on without what's missing). `./install.sh --replace-vm`
+  copies them too. From the VM of a build that didn't finish, which often can't be reached, both copy what they can and
+  go on. A VM that couldn't be saved, stopped or deleted keeps its keys and is reached as before.
+- **A `build` that couldn't make the baseline leaves a finished VM, and `metacomputer baseline` finishes the build**
+  (`scripts/build-vm.sh`, `bin/metacomputer`, `install.sh`; docs/commands.md). When the VM didn't stop at the build's end,
+  or couldn't be copied, the VM was fine, but `start` refused its volumes and reference disks ("built before storage
+  support"), `version` and `list` couldn't tell what built it, its private host key stayed on the Mac, and the installer
+  took it for an interrupted build. Now what the Mac keeps of a VM is settled as soon as the VM is finished, the build
+  says that only the baseline is missing, and `metacomputer baseline` makes it once the VM has stopped. A build that
+  fails before that claims nothing of the VM, nor keeps an earlier VM's record.
+- **A benchmark never takes a VM you use for its test VM** (`bench/bench.py`, `lib/learn.py`; bench/README.md). Every
+  task resets the VM, so `bench/bench.py` and `learn bench` refuse your main one. But with a default computer chosen
+  (`metacomputer default`) they took that one for it, and the VM your `config/local.env` names could be reset. Now that VM
+  is refused whichever computer is the default, and so are your default computer and an operating system's; while it can't
+  be told which those are, every VM is. `--allow-main-vm` still lets `bench/bench.py` use one of them.
+- **Stopping a benchmark ends the agent's session too** (`bench/bench.py`, `lib/learn.py`; bench/README.md). After Ctrl-C
+  the headless session went on by itself: it spent until its budget was used up, and what its launcher had changed in
+  Codex's settings stayed. Now Ctrl-C, `kill` and a closed terminal end the session first, with the programs it started,
+  then put those settings back and stop the VM, and `learn bench` waits for all of it. A `metacomputer` command under way,
+  such as a reset, isn't cut off by a Ctrl-C at the terminal any more: it ends first, and the run says that it's waiting.
+  What a session leaves running when it ends by itself, or at its time limit, is ended before its task is checked.
+  `run.json` says when a run was interrupted.
+- **What says to rebuild or restore a VM names that VM** (`status`, `start`, `checkpoint`, `volume create`,
+  `secrets bind`, `claude`, `update`, the event for an interrupted build). Beside other VMs, some said
+  `metacomputer build --replace`, which is the main or default VM's; now it's `metacomputer --vm NAME build --replace`.
+  So does the installer, in all it says to run for its VM (`baseline`, `reset`, `build`, `ssh admin`, `start`), while
+  another VM is your default computer.
+- **`put .` copies the folder you're in, under its name, and `put` takes names that start with `-` or `@`**
+  (`lib/guest_put.py`; docs/storage.md). `put .` and `put ..` sent everything and then failed the check, and with
+  `--overwrite`, from a folder with no files in it, could empty the folder in the VM instead. Each item now has one name,
+  used for the check, the copy and the move, and the VM's half moves nothing else.
+- **Stopping `metacomputer claude` while you're asked for its token really stops it** (`lib/vm_claude.py`,
+  `lib/vm_shell.py`; docs/guide.md). After its first look at the VM it no longer noticed Ctrl-C, an agent's time limit or
+  a closed terminal, so an approval given later still made the token and started Claude Code (or renewed it). Now the
+  command ends there, and nothing starts. `metacomputer sh` ends the same way, for any of the three, before its script is
+  sent and while its output is checked or shown: exit 130, saying whether the script had run (`--json`: `cancelled`).
 - **A one-time code or a payment asked for while the vault is locked no longer reads as a changed audit log**
   (`vault/Sinks.swift`, `vault/PaymentRails.swift`; SECURITY.md "The audit log, and sending it off this Mac"). `secrets ask`,
   `code`, `relay`, `pay`, `ap2 sign`, `shop-complete` and `shop-card` record their refusal then without the vault's key, as
