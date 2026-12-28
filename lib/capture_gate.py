@@ -319,13 +319,15 @@ def _one_picture(f):
 
     def block():                        # its first piece; all of them passed over, to the empty one
         nonlocal pieces
-        first = piece = take(take(1)[0])
-        while piece:
-            pieces += 1
+        first = None
+        while True:
+            pieces += 1                 # (the empty one too: a file can be made of nothing but those)
             if pieces > GIF_PIECES:
                 raise ValueError("too long")
             piece = take(take(1)[0])
-        return first
+            first = piece if first is None else first
+            if not piece:
+                return first
     f.seek(0)
     try:
         colours(take(13)[10])

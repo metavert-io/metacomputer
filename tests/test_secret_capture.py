@@ -8386,15 +8386,18 @@ def copied_media_checks():
                     "wav": None, "gif": pic, "gif shown for no time": pic, "gif without an end": pic,
                     "gif shown for a while": "gif", "gif moving": "gif", "gif cut short": "gif", "gif of no picture": "gif",
                     "gif with what nobody knows": "gif"}, kinds)
-    with open(os.path.join(top, "k"), "wb") as f:
-        f.write(gif(1, end=b"\x21\xfe" + b"\x01x" * 40 + b"\0\x3b"))
-    saved, capture_gate.GIF_PIECES = capture_gate.GIF_PIECES, 40
-    try:
-        got = capture_gate.media_kind(f.name)
-    finally:
-        capture_gate.GIF_PIECES = saved
-    check("...a GIF is gone through only so far", (got, capture_gate.media_kind(f.name)) == ("gif", pic), got)
-    os.unlink(f.name)
+    got = {}
+    for name, more in (("one long block", b"\x21\xfe" + b"\x01x" * 40 + b"\0"), ("many empty blocks", b"\x21\xfe\0" * 40)):
+        with open(os.path.join(top, "k"), "wb") as f:
+            f.write(gif(1, end=more + b"\x3b"))
+        saved, capture_gate.GIF_PIECES = capture_gate.GIF_PIECES, 40
+        try:
+            got[name] = [capture_gate.media_kind(f.name)]
+        finally:
+            capture_gate.GIF_PIECES = saved
+        got[name].append(capture_gate.media_kind(f.name))
+        os.unlink(f.name)
+    check("...a GIF is gone through only so far, whatever its blocks hold", all(x == ["gif", pic] for x in got.values()), got)
     shown((140, 130))
     got = {}
     for name, data, ended in (("one.gif", gif(1), 100), ("then.gif", gif(1), 135), ("moves.gif", gif(2), 100)):
