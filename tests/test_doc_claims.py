@@ -224,6 +224,62 @@ def vps_class():
     return c[i:j if j > 0 else len(c)]
 
 
+def made_files_told():
+    """lib/storage.py: what a record's file is known by (made_at: its inode number and the drive's own UUID) is what's
+    compared (is_made) wherever a recorded image, or an S3 volume's local copy, is opened, planned, synced or deleted."""
+    st = lambda n: py_top_fn("lib/storage.py", n)  # noqa: E731
+    made, numbers = st("is_made"), st("by_numbers")
+    return ("attr(ATTR_VOL_UUID, 16)" in st("drive_of") and '{"drive": name}' in st("made_at")
+            and 'here == rec["drive"] if rec.get("drive") else st.st_dev == dev' in numbers
+            and "return False if st.st_ino != ino and keeps else None" in numbers
+            and "made = by_numbers(rec, os.fstat(fd), drive_of(fd))" in made
+            and "return made if made is not None else says_whose(rec, fd) or None" in made
+            and all("is_made(rec, " in st(f) for f in ("open_image", "unlink_walked", "open_copy_root", "plan_folder", "is_stage"))
+            and all("open_image(rec" in st(f) for f in ("build_plan", "plan_volume", "resize_volume", "save_checkpoint", "cmd_prepare"))
+            and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
+
+
+def guest_mounts_held():
+    """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
+    descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
+    point twice or unmounts one by its path, and one that isn't where the plan has it (told by the mount's id, not by a mount
+    being there) fails the attach."""
+    h = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper"
+    put, att = py_top_fn(h, "put_mount"), py_top_fn(h, "attach")
+    kinds = [py_top_fn(h, f) for f in ("attach_disk", "attach_refdisk", "attach_folder")]
+    return ("os.makedirs(d, mode=0o700" in put and "for d in (STAGE_DIR, STAGE):" in put and 'STAGE = STAGE_DIR + "/mount"' in raw(h)
+            and 0 < put.find("make(STAGE)") < put.find("open_tree(AT_FDCWD, b(STAGE), OPEN_TREE_CLONE") < put.find('move_mount(mfd, b"", fd, b""')
+            and all(f.count("open_mountpoint(") == 1 and f.count("put_mount(fd, ") == 1 for f in kinds)
+            and all("MS_NODEV" in f and "MS_NOSUID" in f and "umount" not in f for f in kinds)
+            and 'sys_umount(f"/proc/self/fd/{mfd}", MNT_DETACH)' in att and raw(h).count("sys_umount(") == 3
+            and 0 < att.find('if mount_id_at(it["mount"]) != mount_id_of(mfd):') < att.find("stuck = undo()") < att.find("still mounted"))
+
+
+def left_running_held():
+    """bin/metacomputer's start on a computer that was running already (told once, by vm_known_or_die; the same run process
+    before and after vm_start): what's wrong with its storage, or keeps it from being looked at, never reaches
+    storage_abort, which powers it off, but for `storage.py started`'s exit 6. That's given only when the folder watcher
+    doesn't start, whatever kept it from starting, and before anything else there can fail. One without its gateway is told
+    to stop, and its storage is let go only once it's known to have."""
+    do, st, at = (fn_src("bin/metacomputer", f) for f in ("do_start", "storage_started", "storage_attach"))
+    began = py_top_fn("lib/storage.py", "cmd_started")
+    return (0 < do.find('vm_known_or_die "$VM_NAME"') < do.find('[ "$MC_VM_STATE" = running ] && netgw_gone; then')
+            < do.find('vm_stop "$VM_NAME" --force\n') < do.rfind('\n    vm_known_or_die "$VM_NAME"')
+            < do.find('[ "$MC_VM_STATE" = stopped ] || die "') < do.find("storage_release") == do.rfind("storage_release")
+            < do.find('was=1; run="$(cat "$RUN_DIR/lume.pid"') < do.find('vm_start "$VM_NAME"') < do.find('= "$run" ] || was=0')
+            < do.find('storage_started "$was"') < do.find('[ "$was" = 0 ] || die "') < do.find("storage_abort") < do.find('storage_attach "$was"')
+            and "vm_running" not in do and 'MC_VM_STATE="$st"' in fn_src("scripts/lib.sh", "vm_known_or_die")
+            and 0 < st.find("again=(--running)") < st.find("    0:*|*:6) ;;") < st.find("    *:5) storage_left_running")
+            < st.find("    *) storage_left_running") < st.find("storage_abort")
+            and 0 < at.find("again=(--running)") < at.find("|| storage_left_running") < at.find("storage_abort")
+            and '  die "' in fn_src("bin/metacomputer", "storage_left_running")
+            and "\nNO_WATCHER = 6 " in raw("lib/storage.py") and began.count("return NO_WATCHER") == 1
+            and 0 < began.find("pid = watcher_start()") < began.find("        except Exception as e:")
+            < began.find("guards = any(map(writable_folder, items))") < began.find("        elif guards:")
+            < began.find("return NO_WATCHER")
+            < began.find("update_holder(") < began.find("if wrong and not a.running:") < began.find("return 1") < began.find("return 5"))
+
+
 def py_top_fn(rel, name):
     """One top-level function of a Python file, as written (to the next top-level def)."""
     c = raw(rel)
@@ -2951,6 +3007,16 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
+                    r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
+                    r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
+     lambda m: (lambda f: 0 < f.find("gs_macos_setup_open") < f.find("vm_stop") < f.find("vm_kill") < f.find('warn "couldn\'t stop')
+                < f.find("return 0\n    fi") < f.find("gs_macos_sitting_end"))(sh_function("guests/macos/cli.sh", "gs_macos_sitting_leave"))
+     and all(f"trap 'gs_macos_sitting_{how}' {sig}" in sh_function("guests/macos/cli.sh", "gs_macos_sitting_begin")
+             for how, sig in (("leave", "EXIT"), ("signal 129", "HUP"), ("signal 130", "INT"), ("signal 143", "TERM")))
+     and "GS_MACOS_OPENING=1; MC_RUN_STARTED=gs_macos_sitting_run" in sh_function("guests/macos/cli.sh", "gs_macos_start_window")
+     and '[ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"' in sh_function("scripts/lib.sh", "vm_start")
+     and "if run != procinfo.GONE:" in py_top_fn("lib/owners.py", "open_sitting")),
     ("docs/hosts.md", r"or, for a macOS VM's live view, of its own runner \(checked the same way: its pid file,\s+`RUN_DIR/lume\.pid`, its "
                       r"command line, `run ID-NAME` with `--vnc loopback --vnc-port` that port, and its socket",
      lambda m: (lambda f: "owner_hold(hname)" in f and '"lume.pid"' in f and 'f" run {hname} "' in f and '" --vnc loopback "' in f
@@ -5323,10 +5389,83 @@ CLAIMS = [
     ("SECURITY.md", r"Some changes reach several computers, and wait for each that can be told,\s+in one order: `volume "
                     r"sync` for every computer that the holder records show with the volume, or a folder inside or\s+"
                     r"around its copy, attached \(records that are there and can't be read refuse, and so does a holder "
-                    r"whose process can't\s+be told alive or gone: no valid pid or start time, or `ps` can't say; who "
+                    r"whose process can't\s+be told alive or gone: no valid pid, or a process that's there and can't be told from the "
+                    r"one recorded; who "
                     r"they are is read again under the\s+sync's own lock before each exchange with the copy, and one that "
                     r"attached meanwhile stops it with exit 4",
      lambda m: volume_users_strict() and holder_liveness_strict()),
+    ("docs/storage.md", r"with when the kernel says it started, the same in every language and time zone, so a reused pid doesn't count; "
+                        r"one whose start time can't be read isn't written: that `start` refuses",
+     lambda m: '"kernel_start": start' in py_top_fn("lib/storage.py", "process_mark")
+     and "process_mark(" in py_top_fn("lib/storage.py", "acquire") and "raise StorageError" in py_top_fn("lib/storage.py", "acquire")),
+    ("docs/storage.md", r"together with its inode number and the drive it's on \(the UUID the drive itself holds; for a network drive "
+                        r"without one, its type and what it's mounted from\)\. Those stay the same when a drive is connected again or "
+                        r"the Mac restarts, as the device number macOS gives a drive each time doesn't",
+     lambda m: made_files_told()),
+    ("docs/storage.md", r"When one of them is another one now, the image itself says whose it is: a disk volume by the UUID of the "
+                        r"filesystem on it, a reference disk by its label\. Where files keep their inode numbers for good \(APFS, "
+                        r"HFS\+\), one with another number is another file, whatever is in it",
+     lambda m: made_files_told()
+     and (lambda f: 'sb[56:58] == b"\\x53\\xef" and sb[104:120] == uuid.UUID(rec["uuid"]).bytes' in f and "== label_for(rec).encode()" in f)(
+         py_top_fn("lib/storage.py", "says_whose"))),
+    ("docs/storage.md", r"When the number is another one by then, what's in the image decides, as above\. An image nothing was ever "
+                        r"saved on can't be told that way: it's refused, with what to do",
+     lambda m: made_files_told() and "if made is None:" in py_top_fn("lib/storage.py", "not_made_msg")),
+    ("SECURITY.md", r"images are bound to the file that was made: by its inode number and the UUID its drive holds, or, when one of "
+                    r"them isn't the recorded one, by what's in it \(the filesystem's UUID, a reference disk's label\), except where "
+                    r"files keep their numbers for good \(APFS, HFS\+\): there, one with another number is another file\. There's no "
+                    r"re-binding in place",
+     lambda m: made_files_told()),
+    ("docs/storage.md", r"All of them, the lock file beside the image and the records of them are looked at before anything goes: where "
+                        r"one is locked, or the image can't be told to be the volume's, nothing is deleted",
+     lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
+     and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
+     and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
+          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
+          < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
+          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
+         py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
+                        r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
+                        r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "
+                        r"storage locks on the Mac that can't be read\), is refused, saying so, and the computer is left running",
+     lambda m: left_running_held()
+     and (lambda f: 0 < f.find("if a.running:\n        rc = mounted_already(ssh)\n        if rc is not None:\n            return rc")
+          < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))
+     and (lambda f: f.count("guest_call(") == 1 and 'guest_call(ssh, "status"' in f and "if not there:\n        return None" in f
+          and 'g.get("mounted") is False' in f)(py_top_fn("lib/storage.py", "mounted_already"))),
+    ("docs/storage.md", r"For one attached read-only the watcher only syncs\. When it can't go on, the computer runs on, "
+                        r"`task\.s3_sync_failed` says so, and nothing syncs the volume until `stop`, or until you run `metacomputer "
+                        r"start` again",
+     lambda m: (lambda f: "folders = [it for it in st.get(\"items\", []) if writable_folder(it)]" in f
+                and "        if folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
+                and f.count("fail_closed(") == 1)(py_top_fn("lib/storage.py", "cmd_watch"))
+     and '"s3_sync_failed"' in py_top_fn("lib/storage.py", "sync_ended")
+     and "stop_vm(" not in py_top_fn("lib/storage.py", "sync_ended")
+     and "return any(writable_folder(it) for it in items) or bool(synced_volumes(items))" in py_top_fn("lib/storage.py", "needs_watcher")),
+    ("docs/storage.md", r"A computer that runs without its network gateway is stopped by `start` and started anew\. Its storage stays "
+                        r"locked to it, and its folders watched, until it has stopped: when it doesn't, or the VM runner can't say, "
+                        r"`start` refuses",
+     lambda m: left_running_held()),
+    ("SECURITY.md", r"Each mount goes onto the folder that was opened with its flags \(`nosuid`, `nodev`, read-only\) already set, "
+                    r"and an attach that fails takes its own mounts off by the mounts, not their paths",
+     lambda m: guest_mounts_held()),
+    ("docs/storage.md", r"Each mount is made in a folder only root gets into, its flags set there, and goes finished onto the folder "
+                        r"opened for it \(no link followed\), so moving the folders above it meanwhile changes neither what's mounted "
+                        r"nor how\. If one item fails, or isn't where the plan has it in the end, the rest are taken off again by the "
+                        r"mounts themselves, not by their paths",
+     lambda m: guest_mounts_held()),
+    ("SECURITY.md", r"On a computer that's running already, `start` refuses and leaves it running: only a read-write folder whose "
+                    r"watcher can't run still stops it",
+     lambda m: left_running_held()),
+    ("docs/storage.md", r"What a program in the VM removes or replaces while a pass is under way is no error: the next pass takes what's there then",
+     lambda m: (lambda f: "_readlink_at(dfd, n, st)" in f and f.count("_remove_at(dfd, n, st)") == 2 and f.count("_open_at(dfd, n, st,") == 2
+                and "os.unlink(" not in f and "os.readlink(" not in f)(py_top_fn("lib/storage.py", "protect_fd"))
+     and (lambda f: 0 < f.find("except OSError") < f.find("if not _as_listed(dfd, name, st):\n                return None") < f.find("raise"))(
+         py_top_fn("lib/storage.py", "_on_entry"))),
+    ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
+     lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
      lambda m: shared_gated()),
     ("SECURITY.md", r"looks once when it starts, then closes every descriptor it has on that lock file,\s+so neither it "
@@ -5594,12 +5733,15 @@ def held_read_strictly():
 
 
 def holder_liveness_strict():
-    """volume_users leaves out only a holder whose process is certainly gone (holder_state "dead"); "unknown" (no valid
-    pid or start time, or ps can't say for a pid that's there) raises HoldersUnknown."""
+    """volume_users leaves out only a holder whose process is certainly gone (holder_state "dead", procinfo.whether
+    "gone": no such process, or one that started at another time); "unknown" raises HoldersUnknown."""
     hs, vu = py_top_fn("lib/storage.py", "holder_state"), py_top_fn("lib/storage.py", "volume_users")
-    return ("except ProcessLookupError:\n            return \"dead\"" in hs and 'return "unknown"' in hs
-            and "type(pid) is not int" in hs and 'if state == "unknown":\n            raise HoldersUnknown' in vu
-            and "holder_alive(" not in vu)
+    wh, np = py_top_fn("lib/procinfo.py", "whether"), py_top_fn("lib/procinfo.py", "no_process")
+    return ('.get(state, "unknown")' in hs and 'procinfo.GONE: "dead"' in hs and "procinfo.whether(" in hs
+            and "if type(pid) is not int or pid <= 0:\n        return UNKNOWN" in wh
+            and "return GONE if no_process(pid) else UNKNOWN" in wh and "return SAME if words == now else GONE" in wh
+            and "except ProcessLookupError:\n        return True" in np and np.count("return True") == 1
+            and 'if state == "unknown":\n            raise HoldersUnknown' in vu and "lstart" not in hs + vu)
 
 
 def shared_gated():

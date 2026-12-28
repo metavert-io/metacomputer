@@ -870,9 +870,10 @@ vm_settled_status() {
 }
 # NAME WHAT [DONE]: refuse (die) while NAME's state can't be told (vm_settled_status "unknown"): it may be running, so it
 # is never taken for stopped (deleted, copied, replaced, or its gateway and storage let go). WHAT says what was about
-# to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
+# to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing). MC_VM_STATE is the state
+# it was told, for a caller that goes by it more than once.
 vm_known_or_die() {
-  local st; st="$(vm_settled_status "$1")"
+  local st; st="$(vm_settled_status "$1")"; MC_VM_STATE="$st"
   case "$st" in running|stopped) return 0 ;; esac
   if [ "$st" != unknown ]; then
     # No answer, or one it doesn't know: only a VM the runner's list says isn't there goes ahead (its caller says so);
@@ -1320,6 +1321,15 @@ netgw_pid() {
   return 0
 }
 netgw_alive() { local p; p="$(netgw_pid)"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+# Whether this VM's gateway is certainly gone: no pid kept for it, no process under that pid, or another program by now.
+# One that's there and can't be told (a ps that fails) isn't: `start` powers a running VM off for a gateway that's gone.
+netgw_gone() {
+  local p=""
+  if [ -s "$RUN_DIR/netgw.pid" ]; then p="$(head -1 "$RUN_DIR/netgw.pid" 2>/dev/null | tr -cd '0-9')" || p=""; fi
+  { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || return 0
+  case "$(proc_field command "$p")" in ""|*" -config $RUN_DIR/gw.json"*) return 1 ;; esac
+  return 0
+}
 netgw_stop() {
   local p; p="$(netgw_pid)"
   if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
@@ -1556,8 +1566,9 @@ runner_vnc_args() {
 STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/metacomputer storage_prepare)
 # How a run shows the VM, and what more it's given (a macOS setup run, guests/macos/: its window on this Mac's screen,
 # with its setup help): MC_RUN_DISPLAY (none: headless, the default) and MC_RUN_ARGS, set only by the caller that wants
-# them, for that one start. The network is always the gateway's, whatever they say.
-MC_RUN_DISPLAY=none; MC_RUN_ARGS=()   # never from the environment
+# them, for that one start. The network is always the gateway's, whatever they say. MC_RUN_STARTED: a function of the
+# caller's that gets the run process's pid as soon as there is one.
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""   # never from the environment
 vm_start() { # NAME [seed.iso]
   local name="$1" seed="${2:-}" mac st
   # Its storage location (VM_STORAGE), checked again now: a drive that isn't there refuses, saying so.
@@ -1565,6 +1576,7 @@ vm_start() { # NAME [seed.iso]
   st="$(vm_settled_status "$name")"     # a run process that is finishing (a stop just now) gets 10 s to go
   [ "$st" = running ] && { ok "$name already running"; return 0; }
   [ "$st" != unknown ] || die "$(vm_unknown_says "$name"); not starting it again"
+  [ -n "$st" ] || die "the VM runner didn't say whether $name is running, so nothing was started: check the runner (metacomputer status), then run this again"
   vm_running_limit_ok "$name" || die "not starting $name: $MC_REFUSAL"
   mac="$(vm_mac "$name")"; [ -n "$mac" ] || die "cannot read $name's MAC address from lume"
   case "$MC_RUN_DISPLAY" in none|native) ;; *) die "MC_RUN_DISPLAY: none or native" ;; esac
@@ -1578,6 +1590,7 @@ vm_start() { # NAME [seed.iso]
   daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_SA[@]+"${MC_SA[@]}"} "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
+  [ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"
   local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
   vm_running "$name" || { tail -5 "$LOG_DIR/lume-$name.log" >&2; netgw_stop; die "VM $name did not start"; }
 }
@@ -1875,4 +1888,5 @@ if [ "${MC_REMOTE:-0}" = 1 ]; then
   vm_exists() { [ "$1" = "$VM_NAME" ] && grep -q "^mcomp-$VM_NAME " "$KNOWN_HOSTS" 2>/dev/null; }
   vm_lookup() { echo "metacomputer: $VM_NAME is a computer reached over SSH, not one of the runner's VMs" >&2; return 1; }
   netgw_alive() { return 0; }    # no gateway on this Mac: its own firewall is the boundary
+  netgw_gone() { return 1; }
 fi

@@ -288,7 +288,7 @@ class ChunkClaim:
 
     def __init__(self, path, what="copy"):
         self.path, self.what = path, what
-        self.file, self.held, self.pool, self.pstart = None, 0, None, ""
+        self.file, self.held, self.pool, self.mark = None, 0, None, {}
 
     def take(self, nbytes, reserve, free):
         """free() -> bytes free now. Returns (fits, bytes others hold); when it fits, nbytes are this copy's."""
@@ -306,9 +306,9 @@ class ChunkClaim:
                     import uuid
                     self.file = os.path.join(storage.space_dir(),
                                              f"{self.what}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json")
-                    self.pstart = storage.proc_start(os.getpid())
-                storage.atomic_json(self.file, {"pool": self.pool, "bytes": int(nbytes), "pid": os.getpid(),
-                                                "pstart": self.pstart, "what": self.what, "since": storage.now()})
+                    self.mark = storage.own_mark()
+                storage.atomic_json(self.file, {"pool": self.pool, "bytes": int(nbytes), **self.mark,
+                                                "what": self.what, "since": storage.now()})
                 self.held = nbytes
                 return True, others
         except Exception:  # noqa: BLE001 - without the claims, the reserve alone

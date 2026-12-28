@@ -1165,7 +1165,7 @@ notice (`--say` cleaned like every event) and writes a record,
   so neither it nor what it forks keeps one). Some changes reach several computers, and wait for each that can be told,
   in one order: `volume sync` for every computer that the holder records show with the volume, or a folder inside or
   around its copy, attached (records that are there and can't be read refuse, and so does a holder whose process can't
-  be told alive or gone: no valid pid or start time, or `ps` can't say; who they are is read again under the
+  be told alive or gone: no valid pid, or a process that's there and can't be told from the one recorded; who they are is read again under the
   sync's own lock before each exchange with the copy, and one that attached meanwhile stops it with exit 4: a computer
   that attaches during that last exchange isn't seen), `volume delete` for every computer of this checkout's whose
   checkpoints keep it (one of another checkout's refuses), and a provider whose setup and creates rewrite a network its
@@ -2197,10 +2197,15 @@ Common to every kind:
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
   desktop user plants can't make root mount a volume over `/etc`, `~/.ssh` or another
-  system path. The helper takes its plan only from the maintenance account's fixed verb
-  (`sudo metacomputer-admin storage attach`).
+  system path. Each mount goes onto the folder that was opened with its flags (`nosuid`,
+  `nodev`, read-only) already set, and an attach that fails takes its own mounts off by
+  the mounts, not their paths, so folders moved or replaced meanwhile change neither (a VM
+  has this once it's rebuilt: `metacomputer build --replace`). The helper takes its plan
+  only from the maintenance account's fixed verb (`sudo metacomputer-admin storage attach`).
 - **Nothing half-attached:** problems found before boot refuse the start; a mount that
-  fails after boot stops the VM again.
+  fails after boot stops the VM again. On a computer that's running already, `start`
+  refuses and leaves it running: only a read-write folder whose watcher can't run still
+  stops it.
 - **The VM's answers are data.** What the helper reports back is read with a size cap and a
   deadline (a VM that floods or stalls is cut off, and the VM is stopped), checked and escaped
   before it reaches your terminal; it decides nothing on the Mac. `put` reads the VM's answers
@@ -2210,8 +2215,10 @@ Common to every kind:
   folder is refused. Reference disks are packed through descriptors that never follow a link
   (sparse-aware, bounded to the size checked and to the space above the reserve). Registered
   paths are recorded in the kernel's own spelling (no firmlink, case or Unicode alias) and
-  walked from `/` one folder at a time without following any link, images are bound to the
-  device and inode recorded when they were made (no re-binding in place), the folders holding images
+  walked from `/` one folder at a time without following any link, and images are bound to the
+  file that was made: by its inode number and the UUID its drive holds, or, when one of them isn't the recorded one,
+  by what's in it (the filesystem's UUID, a reference disk's label), except where files keep their numbers for good
+  (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
   through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
@@ -2428,7 +2435,11 @@ macOS needs:
   password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
   under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
   the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
-  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends on any path. Nothing checks that the frontmost window is macOS's password
+  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends. Left
+  early in any way (`q`, an error, Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing
+  channel and the shared clipboard with it, and only then lets go. A setup run that can't be shut down, or whose
+  `macos approve` was killed outright, keeps the computer held for as long as it runs: `metacomputer stop --force` in
+  your own terminal ends it. Nothing checks that the frontmost window is macOS's password
   prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
   the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM

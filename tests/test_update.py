@@ -378,6 +378,25 @@ check("two updates of one checkout at once: the second is refused (nothing moved
 check("a VM another session is using (stop refuses): not restarted, and that's reported, with what to run later",
       any("not restarted" in t and "stop && metacomputer start" in t for t in res.get("todo", [])), res)
 
+# When a running program started (to tell whether it runs older code), for people whose Mac writes dates another way.
+wco = fresh("0.3.0")
+shutil.copy(os.path.join(LAB, "lib", "procinfo.py"), os.path.join(wco, "lib", "procinfo.py"))
+prog = subprocess.Popen(["sleep", "120"])
+try:
+    since = {}
+    for loc in ("C", "en_GB.UTF-8", "fr_FR.UTF-8"):
+        _, out, _ = upd(wco, "_runinfo-json", "main", "running", os.path.join(TD, "run-main"), NETGW, "", "", str(prog.pid),
+                        "", "", LC_ALL=loc)
+        try:
+            since[loc] = json.loads(out.strip().splitlines()[-1])["watcher"]["started"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            since[loc] = out[-300:]
+finally:
+    prog.kill()
+    prog.wait()
+check("when a running program started is read the same whatever language the Mac writes dates in",
+      all(isinstance(v, float) and abs(time.time() - v) < 60 for v in since.values()), since)
+
 # --- status's update line ----------------------------------------------------------------------------------------
 SL = r'''
 import sys, subprocess

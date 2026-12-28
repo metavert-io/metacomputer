@@ -315,8 +315,8 @@ def space_claim(path, nbytes, reserve, what):
         with storage.GlobalLock():
             if free_bytes(path) - reserve - storage.claims_on(pool) >= nbytes:
                 f = os.path.join(storage.space_dir(), f"{what}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json")
-                storage.atomic_json(f, {"pool": pool, "bytes": int(nbytes), "pid": os.getpid(),
-                                        "pstart": storage.proc_start(os.getpid()), "what": what, "since": storage.now()})
+                storage.atomic_json(f, {"pool": pool, "bytes": int(nbytes), **storage.own_mark(), "what": what,
+                                        "since": storage.now()})
         yield f is not None
     finally:
         if f:

@@ -790,14 +790,20 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   `REFDISKS`, refuses missing images, unknown names, disallowed or overlapping mount
   points and a VM without storage support (`SSH_DIR/guest-features`, written by a
   finished build), leaves out what a bounded manifest doesn't list, takes a lock per
-  read-write volume (held by the start command, then by the `lume run` process), and
+  read-write volume (held by the start command, then by the `lume run` process, each
+  named by its pid and the kernel's start time: `procinfo.whether`), and
   writes the extra `lume run` arguments and the VM's plan to `RUN_DIR`.
 - Once SSH is up, the plan goes to `sudo metacomputer-admin storage attach`. The
   helper finds each volume among the extra read-write virtio disks in order and checks
   its size, formats only a blank disk (ext4 with the volume's UUID), runs `e2fsck -p`,
   grows the filesystem after `volume resize`, finds reference disks by volume label,
-  and mounts through descriptors opened without following links. It mounts all of it
-  or nothing; on failure, `start` stops the VM again.
+  and mounts on descriptors opened without following links: each mount is made under
+  `/run/metacomputer/stage` (0700), its flags set there, and goes onto the opened folder whole
+  (`put_mount`: `open_tree`, `move_mount`). It mounts all of it
+  or nothing; on failure, `start` stops the VM again. On a VM that was running already it asks
+  the helper's `status` first (`mounted_already`): with everything mounted as planned nothing
+  changes, with nothing mounted (its system was restarted from inside) the plan is attached
+  again, and anything else is refused, the VM left running.
 - **Folder volumes** go to `lume run --shared-dir PATH:ro|rw`. Lume puts every shared
   folder in one virtiofs device (tag `com.apple.virtio-fs.automount`), a subfolder each,
   named after its last path component; the helper mounts it at `/run/metacomputer/vfs`
@@ -818,7 +824,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   process is gone.
 - **S3 volumes** are folder volumes over a local copy (the shared copy). `start` takes a
   per-volume sync lock (one VM syncs a volume), syncs once before the VM boots, and the
-  watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own; `stop` syncs once more after
+  watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own (with nothing else to do, for
+  volumes attached read-only, it never ends the VM's process); `stop` syncs once more after
   the VM is off. A sync (`s3_sync`), serialized per volume by an flock: reserve the shared copy
   (a lock record, so no read-write folder around it can be attached meanwhile), open it after
   checking it's still shareable and still the folder recorded at creation (path, device,
@@ -855,10 +862,17 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   each `openat(..., O_NOFOLLOW | O_DIRECTORY)` relative to the last, so no link anywhere in a
   path is followed. Paths are registered as the kernel spells them (`fd_path` of the checked
   descriptor), and a record in any other spelling is refused. Images (disk volumes, reference
-  disks), S3 local copies and their staging folders record their device and inode when made
-  (there's no re-binding: an item without one is deleted and created again), and
-  `open_image` checks them at every start, checkpoint, restore, resize and delete. A staging
-  folder is a `stage` item for the lock rules: no folder record of any VM may overlap it, while
+  disks) and S3 local copies record their device and inode number when made (`made_at`; there's
+  no re-binding: an item without them is deleted and created again), and their drive (`drive_of`:
+  the UUID its filesystem holds; for a network drive without one, its type and what it's mounted
+  from), as macOS may give a drive another device number each time it's connected. `is_made`
+  compares the drive and the inode number (for a record without a drive, the device number) at
+  every start, checkpoint, restore, resize, delete and sync. Where one of them differs, what the
+  item holds decides (`says_whose`: the filesystem's UUID, a reference disk's label, a file of an
+  S3 copy that's as the last sync left it), except that on a filesystem whose files keep their
+  numbers another number is another file. The record is brought up to date once the item is held
+  (`remember`). A staging folder records its device and inode number (`is_stage`), and is a
+  `stage` item for the lock rules: no folder record of any VM may overlap it, while
   a create or a sync holds it. Its temporary names carry a session prefix recorded in
   `storage/s3/NAME/stage-sessions.json` before use; cleanup removes only those. A new
   item's folder (`destination`: `--dir` or `STORAGE_DIR`, resolved once, then walked) is
@@ -869,7 +883,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   has, or hold an image anything uses (reference disks take shared records). Operations
   (checkpoint save, restore and delete, resize, delete, S3 sync) take records too, held until
   their last change. The folders holding images are refused as shares outright.
-- **A storage failure after `lume run`** (a changed path, no watcher, a failed mount) ends
+- **A storage failure after `lume run`** (a changed path, no watcher, a failed mount; on a VM
+  that was running already, only no watcher over a folder it can write to) ends
   the VM from the Mac: `vm_kill` runs `storage.py kill-vm` (the `lume run` pid from
   `RUN_DIR/lume.pid`, checked by its command line; SIGTERM, then SIGKILL) and then Lume's
   stop, each with a host deadline; the guest is never asked. An ordinary `vm_stop` sends the

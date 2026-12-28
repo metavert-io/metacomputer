@@ -329,9 +329,53 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A computer's volumes stay its own whatever language or time zone your programs run in** (`lib/procinfo.py`,
+  `lib/storage.py`; docs/storage.md). Whether a volume was in use was told by its computer's start time as `ps` words it,
+  which reads differently in another language or time zone, or not at all when `ps` fails for a moment: a volume in use
+  could then look free, and another computer attach it, and the watcher over a shared folder could take a running
+  computer for one that had stopped. It goes by the kernel's own start time now, and what can't be told counts as in
+  use. Records from earlier versions are still read. A start whose locks can't be handed to the computer stops it again
+  and says so.
+- **So do the disk space set aside for a copy or a recording, a session's claim, and `metacomputer update`**
+  (`lib/storage.py`, `lib/owners.py`, `lib/update.py`). Space in use no longer looks free again when `ps` fails, a claim
+  whose session can't be signalled from here still counts, and `update` tells which running programs are older in every
+  language.
+- **A volume, a reference disk or an S3 volume on an external or network drive goes on working when the drive is
+  connected again or the Mac restarts** (`lib/storage.py`; docs/storage.md). macOS may give the drive another number
+  then, and every start, sync, checkpoint, resize and delete refused what was on it ("it was replaced"). They're known by
+  the drive's own UUID now. There's nothing to do: what an earlier version made is recognised by what's on it, and its
+  record brought up to date at the next start (an S3 volume's at its next sync). Something nothing was ever saved on may
+  not be recognised; the refusal now says what to do then. A `volume delete` that refuses, or can't delete one of the
+  volume's files (it's locked, say), no longer deletes the others first.
+- **`metacomputer start` on a computer that's already running no longer powers it off when it has a volume, a shared
+  folder or a reference disk** (`bin/metacomputer`, `lib/storage.py`; docs/storage.md). `start` took what was mounted
+  already for a failure and stopped the computer, with whatever was open in it. With everything attached as it started,
+  nothing changes now; if something isn't, or it can't be checked (the computer doesn't answer, the Mac's storage locks
+  can't be read), `start` says so and leaves it running: `metacomputer restart` attaches its storage again. Only a
+  read-write folder whose watcher can't run still stops it. With only S3 volumes attached read-only there's nothing to
+  protect: `start` says when nothing keeps them in sync, and a watcher that fails later no longer powers the computer
+  off. After a restart from inside the computer, `start` still mounts its storage again. A `ps` or a VM runner that gives
+  no answer for a moment no longer makes a running computer look stopped, or its network gateway look gone, which
+  restarts it. When one whose gateway is gone doesn't stop, `start` now says so, and leaves its storage locked to it and
+  its folders watched.
+- **A program that makes and removes files in a shared folder no longer gets the computer powered off** (`lib/storage.py`;
+  docs/storage.md). A lock link, a socket or a scratch file (an editor's, a browser's, a build's) that vanished while the
+  watcher over a read-write folder was looking at it counted as a failure of the watcher, which stops the computer. It's
+  left to the next look, two seconds later, and a file that took its name meanwhile is left alone. In a folder the
+  computer made read-only, a link out of the shared folder, a FIFO or a socket is now taken out like any other.
 
 ### Security
 
+- **A macOS computer's approval holds it until its setup run is closed** (`guests/macos/cli.sh`, `lib/owners.py`,
+  `bin/metacomputer`; SECURITY.md, docs/macos.md). Leaving `metacomputer macos approve` early (`q`, Ctrl-C, closing the
+  terminal, an error) now shuts the computer down before agents can reach it again, and says so; start it again with
+  `metacomputer --vm NAME start`. If it can't be shut down it stays held for you, and the command names what ends it. (With
+  `--setup-help none` there's nothing to close, and it goes on running.) The hold doesn't depend on the language or time
+  zone the programs run in, and a check of it that fails refuses the agent's command.
+- **In the VM, storage goes onto the folder opened for it, its flags already set** (the guest's `storage-helper`;
+  SECURITY.md, docs/storage.md). Folders moved in the VM while its storage is being attached change neither a mount's
+  flags nor which mounts are taken off again when an attach fails, and a mount that isn't where it belongs in the end
+  fails it. A computer has this once it's rebuilt: `metacomputer build --replace` (its volumes are kept).
 - **Every record of the signed action log reaches a sink for `actions`** (`lib/actionlog.py`, `lib/events.py`;
   docs/events.md). Only the driver's connections' did: the records of `metacomputer sh`, `claude` and `secrets`, and of a
   refusal outside the hub, were in the log on this Mac and never sent, though the page said each record was. Each is now

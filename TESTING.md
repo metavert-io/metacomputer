@@ -808,6 +808,12 @@ or Keychain is read or touched.
   off it's refused naming `start`. On an Ubuntu computer it's refused (and `macos consents`) from an agent and from the
   owner's terminal, as it is with no VM or no settings; a word after it, or an unknown `macos` command, is a usage
   error.
+- `macos approve` left early at the owner's terminal (`q`, Ctrl-C, the terminal closed, a kill): its setup run ends
+  first, with the computer still held for an agent, then it's let go, and the command says that it's off and how to go
+  on or start it. A setup run that can't be ended keeps it held, the command saying what to do (`stop --force` there
+  ends both). So does one left open by a command killed outright: the next `macos approve` goes on in it, and closes it
+  when it's left early too. With no setup help there's nothing to close, and the computer goes on running.
+  (test_guests.py: a signal right as the setup run is started ends that run too.)
 - `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
   `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
   0 only when all three are on; the text form names each and the owner's step; with the VM off it's refused.
@@ -2268,6 +2274,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   sessions however they're installed (Codex's node launcher and look-alikes aren't), the
   nearest one counts, and `at-terminal` end to end with real processes: a terminal with no
   agent above it is the user's, one under a process named `codex` isn't, nor is no terminal.
+  A process a record names is told by its pid and the kernel's start time (`procinfo.whether`:
+  the same, gone, or it can't be told), whatever language and time zone the reader, or an earlier
+  version's record, is in. The owner's sitting holds the computer by that: also where `ps` can't
+  start, while its process can't be told about and while its setup run is still open; a record
+  that isn't one holds for two hours from its last change.
 - `python3 tests/test_agents.py`: `metacomputer agents` reports each agent (not installed, set up, or left alone
   by a remembered `--no-codex`), and for Claude Code (a stand-in `claude`) where the skills and the tools come from:
   the plugin and the user-scope server, a skill link and the server, the plugin with no server (no tools, and this
@@ -2617,11 +2628,58 @@ has that folder or the staging folder itself; cleanup removes only a recorded se
 names, never another file in the staging folder or a file of the VM's in the shared copy, and a
 staging folder replaced by another is refused with nothing in it touched.
 
+And in the same suite:
+
+- **Which process a record stands for**, by the kernel's start time: a running VM's disk stays its own
+  for a `start` in another language or time zone, and while its process can't be told about; so does a
+  running operation's space claim, also where `ps` fails; records in earlier versions' form (`ps`'s
+  words) are read. The folder watcher goes on where `ps` fails and while the VM's process can't be told
+  about; a protection failure still ends that process, never another that has its pid by now; a start
+  whose locks can't be handed to the VM's process fails.
+- **What a program in the VM removes or replaces under the watcher's pass** (a link before and after it's
+  read, a socket, an unreadable file; and things made and removed all the time): the pass goes on,
+  handles the rest and leaves what's there by then. In a subfolder the VM made read-only, a link out of
+  the folder and a FIFO still go.
+- **A drive connected again** under another device number (an APFS disk image, detached and attached),
+  with what this version recorded on it and what earlier ones did: volumes, reference disks and S3
+  copies are known, their records are brought up to date, and a volume there is grown, checkpointed,
+  rolled back and deleted. One that can't be told (nothing saved on it yet) is refused with what to do,
+  its file left alone. Another drive's file with the same inode number is refused, and so is a copy in
+  the image's place, before a delete touches the volume's checkpoints. The WebDAV share mounted again,
+  its files under other numbers: a volume a VM formatted is known.
+- **A volume's delete that can't go through** (its image, its checkpoint's snapshot, its lock file or a record
+  of them locked, with `--keep-image` too, their folder not writable, an image that only what's in it could
+  tell and that can't be read, a link in its place by the time the question is answered) leaves all of it
+  there, the checkpoint's list as it was. An image its owner has no permission to read still
+  goes, and one that's gone by then is no error.
+- **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
+  with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
+  changes. With only part of it, something else in its place, an answer that can't be used or none, or
+  an image replaced meanwhile, it's refused, and the VM is left running with its locks. So it is when the
+  look itself fails: whatever the check ends with but its one answer for a folder without a watcher, and
+  where its locks can't be read or handed over. A `ps` that can't tell its gateway doesn't have it
+  restarted, nor does a VM runner that gives no answer after its first have it taken for a stopped one.
+  One whose gateway is gone, and that's still running or can't be told about once it's told to stop, keeps
+  its locks, its record, its plan and its watcher, and nothing is started.
+  Once its system was restarted from inside, its storage is attached again. A watcher that's gone is
+  started again, before anything else that can fail; where it can't be started or can't protect the folder
+  the VM is stopped. A start that boots the VM and can't attach stops it again, also when it comes just as
+  the last run is ending.
+- **An S3 volume's watcher that can't run**: with the volume attached read-only, a computer that was running
+  goes on, and `started` or the watcher's own event says that the volume isn't kept in sync, also with the
+  Mac's disk full; one that was just started is stopped again. Attached read-write, it's stopped like for any
+  read-write folder.
+- **The VM's `storage-helper`** on a stand-in for the kernel's mounts (real folders, told by device and
+  inode): each mount has its flags before the desktop user can get to it, whatever they move or swap
+  meanwhile; an attach whose mount isn't where the plan has it is refused, also when another of its own
+  is there instead; one that fails takes off its own mounts and no others, and names any it couldn't.
+
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and
 registry live in a temporary folder):
 - **V** disk volumes: formatted on first use, writable by the desktop user, `nodev,nosuid`;
-  kept across `reset`; a custom mount point (`/volume`); `--no-volumes`; another VM refused
+  left as they are by a second `start`; kept across `reset`; a custom mount point (`/volume`);
+  `--no-volumes`; another VM refused
   while one holds the volume; a missing image refuses the start; a VM without storage
   support is refused before it boots; `checkpoint --with-volumes` and `restore`; `volume
   resize` and the filesystem growing at the next start.

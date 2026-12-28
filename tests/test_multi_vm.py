@@ -1895,6 +1895,19 @@ def sitting_gate(td):
         r = b.run("sh", "--read-only", "-c", "true")
         check("...and a record whose process is gone holds nothing", "approving it at their own terminal" not in r.stderr,
               (r.returncode, r.stderr[-200:]))
+        # The gate alone, its check standing in for one that fails (Python exits 1 for any error of its own), for one
+        # that finds no sitting and for one that does.
+        gate = ('eval "$(sed -n \'/^mc_sitting_gate() {/,/^}/p\' "$1/bin/metacomputer")"; user_tty() { return 1; }; '
+                'export_options() { :; }; RUN_DIR="$2"; LAB_ROOT="$1"; cmd=sh; PY=stub; stub() { [ "$3" != sitting ] || :; '
+                'echo "$WORDS"; return "$CODE"; }; mc_sitting_gate --read-only; echo went on')
+        got = {}
+        for code in (1, 2, 5, 0, 127):
+            r = subprocess.run(["/bin/bash", "-c", gate, "_", b.co, os.path.join(b.co, ".run")], capture_output=True, text=True,
+                               timeout=30, env={**b.env(), "CODE": str(code), "WORDS": "held" if code == 0 else ""})
+            got[code] = (r.returncode, "went on" in r.stdout, r.stderr[-200:])
+        check("...a check that fails refuses (exit 4, nothing done); only its answer that there's no sitting lets a command on",
+              all(got[c][0] == 4 and not got[c][1] and "couldn't check whether" in got[c][2] for c in (1, 2, 127))
+              and got[0][0] == 4 and "held" in got[0][2] and got[5][:2] == (0, True), got)
     finally:
         holder.kill()
         holder.wait()
@@ -3311,9 +3324,6 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/storage.py", "update_holder"): ("rewrites this VM's own lock records: lock names only (LOCK_NAME) that name "
                                           "this VM and checkout",
                                           ['same_holder(rec, vm, lab) and LOCK_NAME.fullmatch(rec["_file"])']),
-    ("lib/storage.py", "protect_fd"): ("a read-write folder shared with the VM, by descriptor: only links that lead "
-                                       "out of it and special files, never a file or a folder",
-                                       ["link_escapes(r, target, rootcanon)", "os.unlink(n, dir_fd=dfd)"]),
     ("lib/storage.py", "stage_scan"): ("a staging folder this program made: only plain files with its own session "
                                        "prefixes, by descriptor", ["n.startswith(cleanup) and stat.S_ISREG(st.st_mode)"]),
     ("lib/storage.py", "clear_state"): ("storage's own fixed names only (its state files, storage-snap-*, "
@@ -3671,6 +3681,25 @@ def delete_inventory(td):
           "markers, this VM's storage locks) go through safedelete.remove_records", not missing and "remove_records(admin_dir(), broken, ADMIN_NAME)"
           in open(os.path.join(LAB, "lib", "events.py")).read() and "QUARANTINED)" in open(os.path.join(LAB, "lib", "events.py")).read(),
           missing)
+    # The folder watcher lists a shared folder in one function (protect_fd) and removes entries from it in another
+    # (_remove_at), so the list above, of functions that do both, has neither. What keeps files and folders where they are:
+    text = open(os.path.join(LAB, "lib", "storage.py")).read()
+    module = ast.parse(text)
+    fn = {n.name: n for n in module.body if isinstance(n, ast.FunctionDef)}
+    visit = [n for n in ast.walk(fn["protect_fd"]) if isinstance(n, ast.FunctionDef) and n.name == "visit"][0]
+    removes = "not _remove_at(dfd, n, st)"
+    kinds = [(ast.unparse(n.test), isinstance(n.body[-1], ast.Return)) for n in visit.body if isinstance(n, ast.If)]
+    link_if = [ast.unparse(n.test) for n in ast.walk(visit) if isinstance(n, ast.If)
+               and any(isinstance(b, ast.If) and ast.unparse(b.test) == removes for b in n.body)]
+    calls = sum(isinstance(n, ast.Call) and ast.unparse(n.func) == "_remove_at" for n in ast.walk(module))
+    check("the folder watcher takes only links that lead out of the folder, and special files, out of it: never a file "
+          "or a folder", calls == 2 and link_if == ["link_escapes(r, target, rootcanon)"]
+          and kinds == [(f"t == stat.S_IF{k}", True) for k in ("LNK", "DIR", "REG")] + [(removes, True)],
+          (calls, link_if, kinds))
+    take = ast.get_source_segment(text, fn["_remove_at"])
+    check("...by the folder's descriptor, and only while the name is still the entry it listed",
+          change_calls(fn["_remove_at"]) & DELETE_CALLS == {"unlink"} and take.count("os.unlink(") == 1
+          and "if not _as_listed(dfd, name, st):\n            return False\n        os.unlink(name, dir_fd=dfd)" in take, take)
     check("no shell tree delete (find -delete, -exec rm, xargs rm, rsync --delete, tar --remove-files, ditto, rm of a "
           "glob), but the listed ones", not shell, "\n".join(shell))
     check("...and every listed one is still in the code", set(TREE_SHELL_EXCEPTIONS) == shell_used,

@@ -95,6 +95,11 @@ help, below). `metacomputer --vm NAME macos approve` walks you through them at y
   never asks again), turns the setup help off and starts the VM the usual way. (`q` and Return there stops before the
   baseline; the approvals stay on, and `macos approve` takes it later.)
 
+Stop earlier whenever you like (`q` and Return, Ctrl-C, or close the terminal): it shuts the VM down first, so the
+typing channel and the shared clipboard are gone before an agent can reach the computer again. The VM stays off
+(`metacomputer --vm NAME start`); switches you've already turned on stay on, and `macos approve` goes on from there. If
+the VM can't be shut down it stays held for you, and the command says so: `metacomputer --vm NAME stop --force` ends it.
+
 From an agent, `macos approve` opens a handoff (`metacomputer handoff`) that asks you to run it in your terminal, and
 waits for it. `metacomputer --vm NAME macos consents` shows the three as Cua Driver sees them. macOS may show its
 notice again on a schedule of its own. If Cua Driver then refuses screenshots (`direct_capture_consent_required`), the
