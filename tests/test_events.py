@@ -454,6 +454,128 @@ def sink_packages():
     check("...and every allowance is still needed", not stale, stale)
 
 
+# --- the logs of commands that are over in a moment ------------------------------------------------
+# What an event for an action-log record may hold (docs/events.md, the `actions` row).
+RECORD_DATA = {"record_type", "record_seq", "hash", "prev", "file", "tool", "error", "ms", "refused", "covers_seq", "final"}
+
+
+def command_logs(act):
+    """`metacomputer sh`, `claude` and `secrets` and a refusal outside the hub write a signed log of their own each: its
+    records' events reach the sinks as a connection's do, and the command never waits for a sink. act: the receiver of a
+    sink for `actions`."""
+    print("the actions events of the logs commands write themselves")
+    import actionlog
+    import test_vm_shell
+    from test_actionlog import followers, until
+    td, lib = os.path.join(TD, "commands"), os.path.join(LAB, "lib")
+    for d in ("work", "home"):
+        os.makedirs(os.path.join(td, d))
+    logs = os.path.join(td, "actions")
+    env = dict(test_vm_shell.env_for(td, MCOMP_ACTION_LOG="on", HOME=os.path.join(td, "home")),
+               **{k: ENV[k] for k in ("MCOMP_EVENTS_DIR", "MCOMP_EVENTS_SPOOL", "MCOMP_LOG_DIR")})
+    vm = ["--transport", "2", "bash", "-c"]             # (this Mac's bash stands in for the VM's)
+    script = [*vm, "--cwd", os.path.join(td, "work"), "-c", "echo out-mark", "--", "arg-mark"]
+    sh = [os.path.join(lib, "vm_shell.py"), *script]
+    # ...and one that can't start the process that sends its records' events.
+    alone = os.path.join(td, "alone.py")
+    open(alone, "w").write("import sys\nsys.path.insert(0, sys.argv[1])\nimport actionlog, vm_shell\n"
+                           "actionlog._start_follower = lambda *_: (None, None)\nsys.exit(vm_shell.main(sys.argv[2:]))\n")
+    fill = json.dumps({"ok": True, "name": "name-mark", "field": "password", "origin": "https://site-mark.example", "chars": 12})
+    refusal = ("import sys; sys.path.insert(0, sys.argv[1]); import capture_gate; "
+               "capture_gate.record_refusal('what-mark', True, False, 'why-mark')")
+    off, run = {"MCOMP_VM_SHELL": "off"}, ["start", "call", "checkpoint", "result", "end", "checkpoint"]
+
+    def one(args, text=None, **more):
+        return subprocess.run([PY, *args], input=text or "", capture_output=True, text=True, timeout=120, env=dict(env, **more))
+
+    for what, args, text, more, types in (
+            ("sh", sh, None, {}, run),
+            ("sh, refused", sh, None, off, ["start", "refused", "end", "checkpoint"]),
+            ("sh, sending them itself", [alone, lib, *script], None, {}, run),
+            ("claude, refused", [os.path.join(lib, "vm_claude.py"), *vm, "status"], None, off,
+             ["start", "refused", "end", "checkpoint"]),
+            ("secrets", [os.path.join(lib, "actionlog.py"), "event", "secrets_fill"], fill, {},
+             ["start", "secrets_fill", "end", "checkpoint"]),
+            ("a refusal outside the hub", ["-c", refusal, lib], None, {}, ["start", "capture_refused", "end", "checkpoint"])):
+        refill()
+        base, had = len(act.reqs), set(actionlog.files(logs))
+        r = one(args, text, **more)
+        until(lambda: not followers(td))
+        cli("drain", "--now")
+        wrote = [(os.path.basename(p), x["seq"], x["type"], x["hash"])
+                 for p in actionlog.files(logs) if p not in had for x in map(json.loads, open(p))]
+        got = act.events(base)
+        sent = [(d["data"].get("file"), d["data"].get("record_seq"), d["type"], d["data"].get("hash")) for d in got]
+        check(f"each record of a command's log is an event, once, with what docs/events.md says one holds and no more ({what})",
+              [t for _f, _n, t, _h in wrote] == types and sorted(sent) == wrote
+              and all(set(d["data"]) <= RECORD_DATA for d in got) and "-mark" not in json.dumps(got),
+              (r.returncode, r.stderr[-200:], wrote, got))
+
+    # A sink that takes the connection and never answers: one try for it takes 3 s (events.TIMEOUT).
+    held, mine = HTTPRx(), {"MCOMP_EVENTS_DIR": os.path.join(td, "held")}
+    held.delay = 3600
+    sink_add("held", "--kind", "webhook", "--url", held.url(), "--families", "all,actions", env=mine)
+    for what, args in (("the log's follower sends them", sh), ("it has none", [alone, lib, *script])):
+        had, tries = set(actionlog.files(logs)), []
+        while len(tries) < 5 and min(tries, default=99) >= events.TIMEOUT:      # (one quick run is enough: a busy Mac)
+            t = time.monotonic()
+            one(args, **mine)
+            tries.append(time.monotonic() - t)
+        until(lambda: not followers(td))
+        records = sum(len(open(p).readlines()) for p in actionlog.files(logs) if p not in had)
+        waiting = json.loads(cli("status", "--json", env=mine).stdout)["backlog"]
+        check(f"a sink that never answers doesn't hold a command up, and its records' events wait for it ({what})",
+              min(tries) < events.TIMEOUT and records == 6 * len(tries) and waiting >= records, (tries, records, waiting))
+    held.close()
+
+    # No sinks, one that takes every family but `actions`, and one for it in the account's own folder (HOME's).
+    log = ("import sys; sys.path.insert(0, sys.argv[1]); import actionlog; log = actionlog.ActionLog({}); log.close(); "
+           "print(log.follower is not None, 'events' in sys.modules)")
+    said = []
+    for name, families, folder in (("none", None, None), ("rest", "all", None),
+                                   ("own", "actions", os.path.join(td, "home", ".config", "metacomputer"))):
+        mine = {"MCOMP_EVENTS_DIR": folder or os.path.join(td, name)}
+        if families:
+            sink_add(name, "--kind", "webhook", "--url", "http://127.0.0.1:9/", "--families", families, env=mine)
+        said.append(one(["-c", log, lib], **({"MCOMP_EVENTS_DIR": ""} if folder else mine)).stdout.strip())
+    until(lambda: not followers(td))
+    check("a command's log starts a process for its events only when a sink takes them, and loads nothing for them itself",
+          said == ["False False", "False False", "True False"], said)
+
+
+def late_sink(relays, fake, env):
+    """A sink for `actions` added while a connection is open gets the connection's records from then on. relays: who sends
+    them -> how that relay is run; fake: the stand-in server."""
+    import actionlog
+    from test_actionlog import followers, until
+    for n, (who, relay) in enumerate(relays.items()):
+        rx, mine = HTTPRx(), {"MCOMP_EVENTS_DIR": os.path.join(TD, f"late-{n}")}
+        k = subprocess.Popen([PY, *relay, PY, fake], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, env=dict(env, **mine))
+
+        def calls(ids, k=k):
+            for i in ids:
+                k.stdin.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                           "params": {"name": "click", "arguments": {}}}) + "\n").encode())
+                k.stdin.flush()
+                k.stdout.readline()
+        calls(range(3))
+        r = sink_add("late", "--kind", "webhook", "--url", rx.url(), "--families", "actions", env=mine)
+        f = next(p for p in actionlog.files(env["MCOMP_ACTION_LOG_DIR"]) if p.endswith(f"-{k.pid}.jsonl"))
+        before = len(open(f).readlines())
+        calls(range(3, 6))
+        k.stdin.close()
+        k.wait(60)
+        until(lambda: not followers(TD))
+        cli("drain", "--now", env=mine)
+        sent = [(d["data"].get("record_seq"), d["type"]) for d in rx.events()]
+        wrote = [(x["seq"], x["type"]) for x in map(json.loads, open(f))]
+        check(f"a sink for actions added while a connection is open gets each of its records from then on, once ({who} "
+              "sends them)", r.returncode == 0 and len(wrote) >= before + 8 and len(sent) >= len(wrote) - before
+              and sent == wrote[-len(sent):], (before, sent, wrote))
+        rx.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -1049,6 +1171,9 @@ def main():
             check(f"...a relay whose follower {how} sends its records' events itself, each once",
                   [x for x in sent if x[0] >= before] == wrote[before:] and len(wrote) > before + 24
                   and wrote[-1][1] == "checkpoint" and len(set(sent)) == len(sent), (before, sent, wrote))
+        late_sink({"its follower": [os.path.join(LAB, "lib", "mcp_relay.py")],
+                   "the relay, which has none,": [alone, os.path.join(LAB, "lib")]}, fake, aenv)
+        command_logs(act)
         alog = actionlog.files(os.path.join(TD, "actions"))[-1]
         lines = open(alog).read().splitlines()
         rec = json.loads(lines[1])

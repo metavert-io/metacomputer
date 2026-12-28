@@ -1570,7 +1570,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (250 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (261 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1605,7 +1605,8 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
 - a receiver that fails, then the backlog arriving in order once it's back; a sink that never answers costs at most about 3 s; the backoff;
 - eight processes emitting at once; debounce; `notify`;
 - the watcher's pieces (the first blocked connection after a quiet spell sent at once, also by a running watcher within seconds, even while its cycle is busy with a 20 s health probe, and at once when the cycle reads it itself, the follow-ups batched a minute at a time, floods and repeated quiet-spell reports still limited; health changes), `events watcher start|stop`, and the bridge's hooks, now in the hub (VM in use, the Chrome guard, repeated bounded-mode refusals, controllers);
-- the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too), a failed `actions verify`, and `web open-untrusted` findings by origin only;
+- the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too; a sink added while a connection is open gets each from then on), a failed `actions verify`, and `web open-untrusted` findings by origin only;
+- the logs that commands write themselves (`sh`, `claude`, `secrets`, a refusal outside the hub, with this Mac's bash as the VM's): each record an event, once, holding only what docs/events.md says; a command doesn't wait for a sink that never answers, also when the process that sends them can't be started; with no sink for `actions`, no such process;
 - the bash helper, including a broken config that must not fail the command, and the exit hooks for `metacomputer secrets` ("vault locked") and builds;
 - the review's fixes, one or more checks each:
   - malformed addresses in `open-untrusted`;

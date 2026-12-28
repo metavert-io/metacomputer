@@ -149,7 +149,7 @@ you about changes:
 | `lifecycle` | `health` | warn or error; info when it clears | The watcher's probe every 5 min, one event per change. A condition that comes back within 30 min of being announced stays quiet (and so does its recovery), so a flapping one doesn't ping you every probe. Nothing from inside the VM reaches the message or data, not even a number: the VM's report becomes fixed categories (the doctor's check failing or not reporting a result, under 3 GB free), since a VM could spell a value it was given in an "exit code" or a disk size | `condition`: `vm_off`, `gateway`, `ssh`, `not_ready`, `doctor`, `disk_low` (under 3 GB), `recording_failed`; `state`: `problem` or `ok` |
 | any | `suppressed` | info | The family limit held events back (below); sent before the next one that goes through, or by the watcher | how many, the limit |
 | `lifecycle` | `test` | info | `events sink test` | |
-| `actions` | `start`, `call`, `result`, `refused`, `withheld`, `protocol_error` (a message over a limit, or one the log can't record, or an answer that nothing waited for), `checkpoint`, `end`, `sign_failed`, `uncertain_outcome`, `replay_refused` (the hub's replay guard, SECURITY.md "Uncertain outcomes") | info (refused, sign_failed: warn) | Each record of the signed action log as it's written (`ACTION_LOG=on`) | record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken. Never arguments or typed text. |
+| `actions` | `start`, `call`, `result`, `refused`, `withheld`, `protocol_error` (a message over a limit, or one the log can't record, or an answer that nothing waited for), `checkpoint`, `end`, `sign_failed`, `uncertain_outcome`, `replay_refused` (the hub's replay guard, SECURITY.md "Uncertain outcomes"), `capture_refused` (a command outside the hub refused while a key a site made may show, SECURITY.md "Keys a site makes (capture)"), `secrets_fill`, `secrets_token` and the other `secrets_…` (what a `metacomputer secrets` command did) | info (refused, sign_failed: warn) | Each record of the signed action log as it's written (`ACTION_LOG=on`), whichever command writes it: the driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub | record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a signature, the record it covers and whether it's the last. Never arguments, typed text or output, nor which secret or site. |
 
 `actions` is for teams who want every tool call in their SIEM; send it to an
 OTLP or syslog sink, which batch. These events skip the local log, since the
@@ -423,7 +423,10 @@ every sink whose filters it passes.
   tries each matching sink right away, in parallel, with a 3-second timeout.
   The hub (and `mcp-lazy` with `MCP_HUB=off`) does this on a background thread, and the `actions` events come from a
   process beside the connection (SECURITY.md, "Signed action log"; when it's gone, from the connection's relay, on a
-  background thread too), so a tool call never waits.
+  background thread too), so a tool call never waits. A command with an action log of its own (`metacomputer sh`,
+  `claude`, `secrets`) starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either.
+  A sink for `actions` added while a connection is open gets its records from then on; `metacomputer actions list` has
+  them all.
 - **Then a backlog.** An event that couldn't be delivered stays in that
   sink's backlog on disk (0600), and the next events queue behind it, so each
   sink receives events in order. A failing sink is retried after 15 s, then 30
@@ -606,7 +609,7 @@ io.metavert.metacomputer.lifecycle.{started,stopped,reset,restored,checkpoint,ba
                                     vm_created,vm_deleted,vm_moved,controller_connected,controller_released,health,test,storage_attached,
                                     handoff_opened,handoff_done,handoff_cancelled,handoff_timed_out}
 io.metavert.metacomputer.actions.{start,call,result,refused,withheld,protocol_error,checkpoint,end,sign_failed,
-                                  uncertain_outcome,replay_refused}
+                                  uncertain_outcome,replay_refused,capture_refused,secrets_*}
 ```
 
 Spool producers may add types of their own (lowercase letters, digits and

@@ -304,6 +304,13 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **Every record of the signed action log reaches a sink for `actions`** (`lib/actionlog.py`, `lib/events.py`;
+  docs/events.md). Only the driver's connections' did: the records of `metacomputer sh`, `claude` and `secrets`, and of a
+  refusal outside the hub, were in the log on this Mac and never sent, though the page said each record was. Each is now
+  an event, once, holding what the others hold (never arguments, output, or which secret or site), sent by a process
+  beside the command, so the command doesn't wait for a sink. A sink added while a connection is open gets its records
+  from then on (they began with the next connection). Nothing sends the earlier ones: `metacomputer actions list` has them.
+  Only with `ACTION_LOG=on` and a sink added with `--families all,actions` (or `actions`).
 - **`metacomputer actions verify` checks a log with the key it's given, however the option is written**
   (`lib/actionlog.py`; SECURITY.md "Signed action log"). Written as `--key=PUB`, the key was taken and then not used: the
   log was checked with this Mac's own key, and could be reported OK though the key named never signed it. `--key PUB`

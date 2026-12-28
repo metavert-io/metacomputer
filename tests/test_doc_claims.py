@@ -1052,6 +1052,18 @@ def nothing_cut_read_as_whole():
             and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
 
 
+def actions_events_hold_no_more():
+    """An `actions` event for every kind of record, each field of it a mark: what comes out is the fixed names, numbers and
+    hashes, and the tool's name."""
+    had = {k: "mark" for k in ("args", "client", "script", "stdout", "text", "name", "origin", "site", "field", "why", "reason",
+                               "what", "message", "sig", "session", "result", "rpc_error")}
+    got = [events.action_record_event(dict(had, type=t, tool="sh", seq=3, hash="h", prev="p", ms=5, covers_seq=2, final=True,
+                                           result={"error": False, "text": "mark"}), "/x/DAY/TIME-PID.jsonl")
+           for t in ("start", "call", "result", "refused", "checkpoint", "end", "capture_refused", "secrets_fill")]
+    return "mark" not in json.dumps(got) and set().union(*(e["data"] for e in got)) == {
+        "record_type", "record_seq", "hash", "prev", "file", "tool", "error", "ms", "refused", "covers_seq", "final"}
+
+
 def logs_of_one_name(n):
     """What n action logs that would have the same name get, in the order they're begun: each file's name and access."""
     import tempfile
@@ -1886,6 +1898,19 @@ CLAIMS = [
     ("SECURITY.md", r"the tool, and the site's host when that result itself shows the address .{0,300}?else none, and "
                     r"never page text", lambda m: hidden_event_has_no_text()),
     ("docs/events.md", r"`complete`\. Never page text\.", lambda m: hidden_event_has_no_text()),
+    # The actions family: every log's records, sent by the log's own process, with nothing of what they're about
+    ("docs/events.md", r"Each record of the signed action log as it's written \(`ACTION_LOG=on`\), whichever command writes it: the "
+                       r"driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub",
+     lambda m: "        if followed or _actions_sink():\n            self.follower, self.tell = _start_follower(self.path, self.key)\n"
+     "            if self.tell is None:\n                self.listener, self.events = _record_events()\n" in raw("lib/actionlog.py")
+     and "each record of a command's log is an event, once, with what docs/events.md says one holds and no more" in raw("tests/test_events.py")),
+    ("docs/events.md", r"record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a "
+                       r"signature, the record it covers and whether it's the last\. Never arguments, typed text or output, nor which "
+                       r"secret or site\.", lambda m: actions_events_hold_no_more()),
+    ("docs/events.md", r"starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either\.\s+A sink for "
+                       r"`actions` added while a connection is open gets its records from then on",
+     lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
+     and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),

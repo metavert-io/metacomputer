@@ -24,7 +24,8 @@ result summary and timing, and the calls the hub refused.
   a file without a final checkpoint ended abnormally or was cut short.
 - A connection's log is finished however its relay ends (killed, too): a process of its own, the follower, waits for that
   and then adds what's missing (follow): a result for each call still without one, the end (cut_off) and the final
-  checkpoint.
+  checkpoint. It also sends the events of a log's records to a sink that takes them (docs/events.md, `actions`): while there
+  is one, a command's own log has a follower too, so no command waits for a sink.
 - Typed text, values and scripts are replaced by their length unless
   ACTION_LOG_TEXT=keep. Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
@@ -358,7 +359,9 @@ class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
     def __init__(self, session, cfg=None, followed=False):
-        """followed: a process of its own finishes the log if this one ends without closing it (_start_follower)."""
+        """followed: a process of its own finishes the log if this one ends without closing it (_start_follower). A log
+        whose events a sink takes has one whatever followed says: it sends them, so a command that's over in a moment
+        never waits for a sink."""
         cfg = cfg or settings()
         self.keep_text = cfg["keep_text"]
         ensure_key(cfg["key"])
@@ -367,7 +370,8 @@ class ActionLog:
         os.makedirs(os.path.join(cfg["dir"], day), mode=0o700, exist_ok=True)
         fd, name = _new_file(cfg["dir"], f"{day}/{time.strftime('%H%M%S', now)}-{session.get('bridge_pid', os.getpid())}")
         self._begin(fd, os.path.join(cfg["dir"], name), name, cfg["key"])
-        if followed:
+        self.followed = followed
+        if followed or _actions_sink():
             self.follower, self.tell = _start_follower(self.path, self.key)
             if self.tell is None:
                 self.listener, self.events = _record_events()
@@ -555,8 +559,8 @@ class ActionLog:
             self.closed = True
             self.f.close()
             self._hang_up()
-        if self.events is not None:
-            self.events.flush_async(3.0)
+        if self.events is not None:             # (what isn't sent yet waits on disk: a command goes on at once)
+            self.events.flush_async(3.0 if self.followed else 0)
 
 
 # --- the follower: finishes a log whose writer is gone ----------------------------------------------------------------
@@ -584,19 +588,30 @@ def _start_follower(path, key):
         os.close(r)
 
 
+def _actions_sink():
+    """Whether a sink takes the opt-in `actions` family now, by a look at its file alone: events.py takes a command that's
+    over in a moment too long to load, and _record_events, in the follower, asks it for each record."""
+    folder = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer")
+    try:
+        with open(os.path.join(folder, "events.json"), encoding="utf-8") as f:
+            return any("actions" in (s.get("families") or ()) for s in json.load(f)["sinks"].values())
+    except Exception:                   # (none, or a file events.py can't read either)
+        return False
+
+
 def _record_events():
-    """With a sink subscribed to the opt-in `actions` family: what sends one event for a record (tool, hashes; never
-    arguments or typed text), and the events module; else (None, None)."""
+    """What sends one event for a record (tool, hashes; never arguments or typed text) when a sink takes the opt-in
+    `actions` family then, one added while the log is open too, and the events module; (None, None) without it."""
     try:
         import events                   # the optional event stream (docs/events.md)
-        if not events.wants(events.load_config(), "actions"):
-            return None, None
         cwd = os.getcwd()
     except Exception:                   # never let it stop the log
         return None, None
 
     def tell(rec, path):
         try:
+            if not events.wants(events.config_for_reading(), "actions"):
+                return
             e = events.action_record_event(rec, path)
             events.emit_async(e["family"], e["type"], e["message"], e["severity"], None, e["data"], project=cwd,
                               origin="bridge", exempt=True)      # every tool call: the family limit doesn't apply

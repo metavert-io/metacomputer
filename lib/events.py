@@ -2318,7 +2318,7 @@ def action_record_event(rec, path=None):
         msg = f"{tool} {'failed' if data['error'] else 'returned'}"
     elif t == "refused":
         data["refused"] = True
-        msg = f"{tool} refused by the bridge"
+        msg = f"{tool} refused"
     elif t == "call":
         msg = f"{tool} called"
     elif t == "checkpoint":
