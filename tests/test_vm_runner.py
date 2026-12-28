@@ -518,7 +518,8 @@ def lifecycle_cases(td):
     # section); and after every stop of a VM, that check is what comes next: before its gateway or storage is let go, and
     # before anything of its is deleted, copied or started.
     sites, stops = [], []
-    checked = r"\b(?:vm_)?stopped_or_die\b"
+    # (gs_macos_setup_open: the setup run itself, by its pid and start time; only a certain "gone" is a no.)
+    checked = r"\b(?:vm_)?stopped_or_die\b|\bif gs_macos_setup_open\b"
     goes_on = (r'\bnetgw_stop\b|\bstorage_release\b|storage\.py" release|\brunner_delete\b|"\$LUME" (?:clone|delete)'
                r'|\bvm_start\b|\bdo_start\b|\bdo_baseline\b')
     guests = sorted(os.path.relpath(f, LAB) for f in glob.glob(os.path.join(LAB, "guests", "*", "*.sh")))

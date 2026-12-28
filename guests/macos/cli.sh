@@ -459,11 +459,11 @@ gs_macos_sitting_leave() {
     vm_stop "$VM_NAME"
     vm_settled_status "$VM_NAME" >/dev/null       # its run process may take a moment more to end
     if gs_macos_setup_open; then vm_kill "$VM_NAME"; vm_settled_status "$VM_NAME" >/dev/null; fi
-    storage_release --quiet
-    if gs_macos_setup_open; then
+    if gs_macos_setup_open; then                  # (it may still run: its storage stays locked to it)
       warn "couldn't stop $VM_NAME, so it stays held for you: nothing of an agent's reaches it while its setup run is open. In your own terminal: metacomputer --vm $VM_NAME stop --force ends it, or metacomputer --vm $VM_NAME macos approve goes on with the approval"
       return 0
     fi
+    storage_release --quiet
     ok "$VM_NAME is off, and no longer held for you (metacomputer --vm $VM_NAME start)"
   fi
   gs_macos_sitting_end

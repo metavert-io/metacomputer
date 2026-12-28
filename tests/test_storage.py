@@ -3205,8 +3205,9 @@ def test_start_cant_look():
                   + 'vm_status() { [ -n "${ANSWERS:-}" ] || [ ! -e "$RUN_DIR/told" ] || return 0; real_vm_status "$@"; }\n'
                   + real % "vm_start" + 'vm_start() { echo "STARTING $1"; real_vm_start "$@"; }\n'
                   'vm_stop() { : > "$RUN_DIR/told"; }\ndo_start')
-        for answers, what, says in (("1", "still runs once it's told to stop", "still runs"),
-                                    ("", "can't be told about once it's told to stop", "was told to stop")):
+        for answers, what, says in (("1", "still runs once it's told to stop", "is still running"),
+                                    ("", "can't be told about once it's told to stop",
+                                     "can't tell whether the virtual computer lookbox is running")):
             pid = box.up()
             items, w = box.state().get("items"), watcher()
             rc, out = box.run(script, real=("netgw_gone",), ANSWERS=answers)
