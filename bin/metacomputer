@@ -2638,7 +2638,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
     "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
     die "refused: $src holds a picture or a video made while a window showed a secret a site made (or that can't be told); it stays in the computer (you can copy it at your own terminal)"
   fi
-  local e
+  local e got=0
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/${e##*/} already exists"; fi
@@ -2646,8 +2646,10 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     mv "$e" "$dest/" || { "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "could not move the copy into $dest"; }
+    got=1
   done
   rmdir "$stage" 2>/dev/null || "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
+  [ "$irc" = 0 ] || [ "$got" = 0 ] || die "not everything in $src could be copied (above); what could is in $dest"
   [ "$irc" = 0 ] || die "could not copy $src from the guest"
   echo "$dest/$(basename "$src")"
 }

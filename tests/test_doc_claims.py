@@ -477,6 +477,19 @@ def kept_any_spelling():
             and src.count("keep_existing(src_fd, dst_fd, name, rel + name, report)") == 2)
 
 
+def two_files_stay_two():
+    """A file whose name another has on the Mac's disk is left out, named and never counted as copied: in a stream, onto
+    what the Mac had, in the harness's copy, and in what `reset` asks before it deletes (tests/test_guest_import.py)."""
+    gi, har = raw("lib/guest_import.py"), raw("lib/harness.py")
+    unsynced = py_top_fn("lib/recording.py", "cmd_unsynced")
+    return ('there = came_as.get(st.st_ino)\n                    if there != "/".join(parts):' in gi
+            and gi.count("if other and stat.S_ISREG(dt.st_mode):") == 2
+            and "if report.clashed_count:\n        rc = 1" in gi
+            and "rep.failure is None and not rep.clashed_count" in har
+            and "spelled_by_disk(root, rel, seen)" in unsynced and "there != rel and there in names" in unsynced
+            and '[ "$irc" = 0 ] || die "could not copy' in function_text("do_get"))
+
+
 def recording_events_fixed():
     """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration and a
     size bound; task.finished: count classes. A sidecar spelling a value in its numbers doesn't reach the event."""
@@ -1552,6 +1565,11 @@ CLAIMS = [
     ("SECURITY.md", r"`reset`, `restore` and `baseline` copy the VM's `~/metacomputer-runs` first, and delete it \(with the "
                     r"VM, or inside it\) only once that copy is whole\. A folder that's missing or empty counts as whole",
      lambda m: sync_before_delete()),
+    ("SECURITY.md", r"that one stays \(the first to come, or one the Mac had before\), and the later one is left out, named, and "
+                    r"never counted as copied: the copy isn't whole", lambda m: two_files_stay_two()),
+    ("SECURITY.md", r"names no file this Mac doesn't have under that name, at that size", lambda m: two_files_stay_two()),
+    ("docs/commands.md", r"the first is copied, the other is named and the command fails: copy that one on its own into another "
+                         r"folder", lambda m: two_files_stay_two()),
     ("SECURITY.md", r"and go on only with `--discard-unsynced`, or when you type `discard` at the prompt that names the "
                     r"loss\. `--yes` never does",
      lambda m: sync_before_delete()),

@@ -19,7 +19,11 @@ It checks that:
 - `recordings --sync` goes through the same importer, and the listing escapes what
   it prints;
 - `--keep-existing PREFIX` (task finish) keeps files the Mac already has under PREFIX,
-  names and counts the ones the VM has changed since, and still replaces a link.
+  names and counts the ones the VM has changed since, and still replaces a link;
+- two names this Mac's disk takes for one (they differ only in case, or in how an accent is
+  written) never leave one file where the VM had two without a word: the first stays, the other
+  is left out, named, not counted, and the copy isn't whole; nor is it for `recordings --sync`'s
+  check of what the Mac doesn't have.
 """
 import io
 import json
@@ -31,6 +35,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -323,9 +328,126 @@ def run(td):
     hostile_metadata_checks(td)
     command_checks(td)
     keep_checks(td)
+    same_name_checks(td)
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
     return 1 if FAILS else 0
+
+
+def files_under(root):
+    """{path under root, as its folders spell it: its content}."""
+    return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f), "rb").read()
+            for d, _, fs in os.walk(root) for f in fs}
+
+
+def tar_of(*entries):
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        for name, data in entries:
+            add_file(tf, name, data)
+    return b.getvalue()
+
+
+def same_name_checks(td):
+    # 12. names this Mac's disk takes for one: the VM's disk (Ubuntu's) keeps them apart
+    nfc, nfd = "caf\u00e9.txt", unicodedata.normalize("NFD", "caf\u00e9.txt")
+    probe = os.path.join(td, "Case-Probe")
+    open(probe, "w").close()
+    if not (os.path.exists(os.path.join(td, "case-probe"))):
+        print("SKIP: this disk keeps names that differ only in case apart")
+        return
+    entries = [("Report.txt", b"the first"), ("report.txt", b"the second, longer"), (nfc, b"composed"), (nfd, b"decomposed"),
+               ("Data/a.txt", b"upper a"), ("data/a.txt", b"lower a"), ("data/b.txt", b"lower b"),
+               ("again.txt", b"named twice, earlier"), ("again.txt", b"named twice, later"), ("plain.txt", b"plain")]
+    d = os.path.join(td, "names")
+    rep = guest_import.import_tar(io.BytesIO(tar_of(*entries)), d)
+    got = files_under(d)
+    left = sorted(n for n, _ in getattr(rep, "clashed", []))
+    check("two names the Mac's disk takes for one: the first stays as it came, and the other is named as left out (case, "
+          "how an accent is written, and a folder's name)", got.get("Report.txt") == b"the first" and got.get(nfc) == b"composed"
+          and got.get("Data/a.txt") == b"upper a" and left == sorted(["report.txt", nfd, "data/a.txt"]), (sorted(got), left))
+    check("...every file the VM sent is on the Mac under its own name's content, or named: none is lost without a word",
+          all(n in left or data in got.values() for n, data in entries if data != b"named twice, earlier"), (got, left))
+    check("...a name the stream has twice is still the later one's, counted once: the count is the files that are there",
+          got.get("again.txt") == b"named twice, later" and rep.files == len(got), (rep.files, len(got), got.get("again.txt")))
+    r = subprocess.run([sys.executable, IMPORT, os.path.join(td, "names-cli")], input=tar_of(*entries), capture_output=True)
+    err = r.stderr.decode()
+    check("...the command says how many it left out, each beside the name it was taken for, and the copy isn't whole (exit 1)",
+          r.returncode == 1 and "left out 3 file(s)" in err and "report.txt (Report.txt" in err and "data/a.txt (Data/a.txt" in err,
+          (r.returncode, err))
+    for i, (first, second, left_out, has) in enumerate((("Work", "work/x.txt", "work/x.txt", "Work"),
+                                                        ("Work/x.txt", "work", "work", "work/"))):
+        d = os.path.join(td, f"names-kind{i}")
+        rep = guest_import.import_tar(io.BytesIO(tar_of((first, b"came first"), (second, b"came later"))), d)
+        check(f"a file and a folder of one name ({first}, then {second}): the first stays, and the other is named",
+              files_under(d) == {first: b"came first"} and getattr(rep, "clashed", None) == [(left_out, has)] and rep.files == 1,
+              (files_under(d), getattr(rep, "clashed", None), rep.files))
+    # Onto a folder the Mac already has: another file there is another file, whichever way its name is written.
+    d = os.path.join(td, "names-there")
+    os.makedirs(os.path.join(d, "Kept"))
+    for n, data in (("Notes.txt", b"the Mac's"), ("Logs", b"a file of the Mac's"), ("Kept/x.txt", b"the Mac's x"),
+                    ("same.txt", b"an earlier copy")):
+        with open(os.path.join(d, n), "wb") as f:
+            f.write(data)
+    rep = guest_import.import_tar(io.BytesIO(tar_of(("notes.txt", b"the VM's"), ("logs/today.txt", b"a log"),
+                                                    ("kept/x.txt", b"the VM's x"), ("kept/y.txt", b"new in it"),
+                                                    ("same.txt", b"a newer copy"))), d)
+    got = files_under(d)
+    check("a file already on the Mac under a name its disk takes for the VM's isn't replaced: it stays, and the VM's is named",
+          got.get("Notes.txt") == b"the Mac's" and got.get("Logs") == b"a file of the Mac's" and got.get("Kept/x.txt") == b"the Mac's x"
+          and sorted(getattr(rep, "clashed", [])) == [("kept/x.txt", "Kept/x.txt"), ("logs/today.txt", "Logs"), ("notes.txt", "Notes.txt")],
+          (got, getattr(rep, "clashed", None)))
+    check("...while the same name is copied again as before, a new file lands, and only those are counted",
+          got.get("same.txt") == b"a newer copy" and got.get("Kept/y.txt") == b"new in it" and rep.files == 2, (got, rep.files))
+    # What `reset` asks before it deletes the VM's recordings: a file of the same size under another name isn't its copy.
+    d = os.path.join(td, "names-unsynced")
+    rep = guest_import.import_tar(io.BytesIO(tar_of(("run/Clip.mp4", b"12345"), ("run/clip.mp4", b"54321"), (nfc, b"123"),
+                                                    (nfd, b"321"), ("run/plain.mp4", b"1"))), d)
+
+    def unsynced(*listed):
+        lst = os.path.join(td, "names.listing")
+        with open(lst, "wb") as f:
+            f.write(b"".join(b"%d\t%s\0" % (size, n.encode()) for n, size in listed))
+        return subprocess.run([sys.executable, os.path.join(LAB, "lib", "recording.py"), "unsynced", d, lst],
+                              capture_output=True, text=True)
+    r = unsynced(("run/Clip.mp4", 5), ("run/clip.mp4", 5), (nfc, 3), (nfd, 3), ("run/plain.mp4", 1))
+    check("recording.py unsynced: a file left out for its name isn't taken for copied because the other has its size",
+          r.returncode == 1 and "2 file(s)" in r.stderr and "run/clip.mp4" in r.stderr and "run/Clip.mp4" not in r.stderr
+          and "plain" not in r.stderr, (r.returncode, r.stderr))
+    r = unsynced(("run/clip.mp4", 5))
+    check("...nor when the VM has only that one now", r.returncode == 1 and "run/clip.mp4" in r.stderr, (r.returncode, r.stderr))
+    r = unsynced(("run/Clip.mp4", 5), (nfc, 3), ("run/plain.mp4", 1))
+    check("...while names that are there as the VM writes them are whole", r.returncode == 0, (r.returncode, r.stderr))
+    # The test harness's copy of a run isn't whole either, and `get` says that something came and something didn't.
+    import harness
+    import test_recording as tr
+    box = os.path.join(td, "names-get")
+    os.makedirs(os.path.join(box, "lab"))
+    for part in ("scripts", "config"):       # what the delete of the copy's own temporary folder reads (lib/safedelete.py)
+        os.symlink(os.path.join(LAB, part), os.path.join(box, "lab", part))
+    for stream, data in (("whole", tar_of(("notes/a.txt", b"one"))), ("none", b""),
+                         ("two", tar_of(("notes/A.txt", b"one"), ("notes/a.txt", b"two")))):
+        with open(os.path.join(box, stream), "wb") as f:
+            f.write(data)
+    ok, probs = harness.collect_guest(["/bin/cat", os.path.join(box, "two")], os.path.join(td, "names-run"), (10_000_000, 0))
+    check("collection: a file left out for its name is reported, and the evidence isn't complete",
+          not ok and any("left out 1 file(s)" in p for p in probs), (ok, probs))
+
+    def get(stream):
+        r = tr.run_bash(tr.cli_script(box, ["abs_host_path", "dest_mkdir", "guest_import", "do_get"],
+                                      'guest_path() { printf "%s" "$1"; }; capture_gate() { return 0; }\n'
+                                      'gssh() { cat "$TD/$STREAM"; }\ndo_get /home/u/notes "$TD/got/$STREAM"'), {"STREAM": stream})
+        return r, files_under(os.path.join(box, "got", stream))
+    r, got = get("two")
+    check("get: with one of them left out it fails, saying what it did copy and where",
+          r.returncode == 9 and "left out 1 file(s)" in r.stderr and "not everything in /home/u/notes could be copied" in r.stderr
+          and os.path.join(box, "got", "two") in r.stderr and got == {"notes/A.txt": b"one"}, (r.returncode, r.stderr[-600:], got))
+    r, got = get("none")
+    check("...with nothing copied, that nothing was", r.returncode == 9 and "could not copy /home/u/notes" in r.stderr and got == {},
+          (r.returncode, r.stderr[-300:], got))
+    r, got = get("whole")
+    check("...and a whole copy prints where it is", r.returncode == 0 and got == {"notes/a.txt": b"one"}
+          and r.stdout.strip() == os.path.join(box, "got", "whole", "notes"), (r.returncode, r.stdout, r.stderr[-300:]))
 
 
 class Counting:

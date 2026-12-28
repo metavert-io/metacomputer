@@ -57,6 +57,7 @@ import signal
 import subprocess
 import sys
 import time
+import unicodedata
 
 GIB = 1 << 30
 SAVE_CHECK_EVERY = 64 << 20     # bytes saved between free-space checks (and one before the first)
@@ -725,11 +726,33 @@ def cmd_moments(a):
         print(esc(f"{fmt_t(m['t']):>8}  {m['tool']}{how}  {m.get('what', '')}".rstrip()))
 
 
+def spelled_by_disk(root, rel, seen):
+    """The path under root that rel names, as the Mac's disk spells it, or None when nothing there has that name. The
+    disk finds a file by a name in another case too, but that's another file of the VM's; how an accent is written may
+    differ (some disks write it their own way). seen: what each folder looked at so far holds."""
+    nfd, out = lambda n: unicodedata.normalize("NFD", n), []
+    for part in rel.split("/"):
+        folder = os.path.join(root, *out)
+        if folder not in seen:
+            try:
+                seen[folder] = os.listdir(folder)
+            except OSError:
+                seen[folder] = []
+            seen[folder] = set(seen[folder]), {nfd(n): n for n in seen[folder]}
+        exact, by_form = seen[folder]
+        name = part if part in exact else by_form.get(nfd(part))
+        if name is None:
+            return None
+        out.append(name)
+    return "/".join(out)
+
+
 def cmd_unsynced(a):
     """What the VM's ~/metacomputer-runs holds that DEST doesn't have whole, from the VM's own listing in a.listing
     ("SIZE\tPATH" records ending in NUL, as `find . -type f -printf '%s\t%P\0'` writes them; empty: no such folder
-    or nothing in it). Prints a count and up to 20 names, escaped (the names are the VM's). Exit 0: everything is
-    on the Mac; 1: something isn't, or the listing couldn't be had (a.listing missing)."""
+    or nothing in it). A file on the Mac counts for one path of the VM's, the one it has the name of: two names the
+    Mac's disk takes for one are two files. Prints a count and up to 20 names, escaped (the names are the VM's).
+    Exit 0: everything is on the Mac; 1: something isn't, or the listing couldn't be had (a.listing missing)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from termsafe import escape_for_terminal as esc
     try:
@@ -740,7 +763,7 @@ def cmd_unsynced(a):
               "was over 4 MB): treat everything in it as not copied", file=sys.stderr)
         return 1
     root = os.path.realpath(a.dest)
-    missing, size = [], 0
+    listed, missing, size = [], [], 0
     for rec in data.split(b"\0"):
         if not rec:
             continue
@@ -749,15 +772,21 @@ def cmd_unsynced(a):
             want = int(n)
         except ValueError:
             want = -1
-        rel = name.decode("utf-8", "surrogateescape")
+        listed.append((want, name.decode("utf-8", "surrogateescape")))
+    names, seen, counted = {rel for _, rel in listed}, {}, set()
+    for want, rel in listed:
         path = os.path.normpath(os.path.join(root, rel))
         try:
             st = os.lstat(path) if path.startswith(root + os.sep) else None
         except OSError:
             st = None
-        if st is None or not os.path.isfile(path) or os.path.islink(path) or st.st_size != want:
+        there = spelled_by_disk(root, rel, seen) if st is not None else None
+        if there is None or (there != rel and there in names) or there in counted \
+                or not os.path.isfile(path) or os.path.islink(path) or st.st_size != want:
             missing.append(rel)
             size += max(0, want)
+        else:
+            counted.add(there)
     if not missing:
         return 0
     amount = f"{size / GIB:.1f} GiB" if size >= GIB else f"{size / (1 << 20):.1f} MiB"

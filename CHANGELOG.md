@@ -303,6 +303,11 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`baseline` needs a VM to copy, and saves a running desktop recording first** (`bin/metacomputer`). With no working VM
   it moved the baseline aside and then failed; now it refuses and changes nothing. A desktop recording that's running is
   finished and saved before the VM is copied, as `reset` and `restore` already did.
+- **Two files in the VM whose names differ only in case, or in how an accent is written, no longer become one on the
+  Mac** (`lib/guest_import.py`, `lib/recording.py`; SECURITY.md "Recordings"). A Mac's usual disk takes such names for
+  one, so `get`, `task finish` and `recordings --sync` kept the later file in place of the first and counted both. Now
+  the first stays, the other is left out and named, and the copy says it isn't whole (`get` and `recordings --sync`
+  exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder.
 
 ## [0.10.0] - 2026-12-23
 

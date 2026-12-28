@@ -2048,12 +2048,18 @@ say which mode is.
   which is then a warning. All of it goes through the importer every copy from the
   VM uses (plain files and folders, never written through a link, within the disk
   reserve), and each copy has a deadline (below).
+- **Two files in the VM stay two files.** The VM's disk keeps `Report.txt` and
+  `report.txt` apart; a Mac's usual one doesn't, nor two ways to write an accent. When
+  a file's name is taken on the Mac by another file, that one stays (the first to come,
+  or one the Mac had before), and the later one is left out, named, and never counted as
+  copied: the copy isn't whole, so `get`, `recordings --sync` and the test harness say so
+  and fail, and `task finish` says so.
 - **It deletes nothing in the VM that wasn't copied.** `reset`, `restore` and
   `baseline` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
   or inside it) only once that copy is whole. A folder that's missing or empty
   counts as whole, so a VM whose home was wiped resets as usual. Whole means the
   copy came through and the VM's own listing names no file this Mac doesn't have
-  at that size; both are checked every time, and a listing that can't be had (the
+  under that name, at that size; both are checked every time, and a listing that can't be had (the
   VM can't be reached, or it's over 4 MB) is never whole. When the copy stops
   short (the VM went quiet or can't be reached, the disk reached its reserve, a
   file came through cut off or was left out), they stop before deleting anything,
