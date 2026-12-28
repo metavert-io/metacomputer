@@ -914,8 +914,8 @@ def default_computer(td):
         check("list --on mac: the same computers", json_of(b.run("list", "--on", "mac", "--json")).get("vms") == d.get("vms"))
         check("list --on local (this Mac's place, mac its former name): the same computers",
               json_of(b.run("list", "--on", "local", "--json")).get("vms") == d.get("vms"))
-        # Every computer is on this Mac: cloud has none, a provider's place has none yet, and a word that's no place
-        # is said to be none (the providers are your own server and Oracle Cloud).
+        # This checkout's computers are all on this Mac: cloud has none, a provider's place has none yet, and a word
+        # that's no place is said to be none.
         said = {"cloud": "has no cloud computers set up", "oci": "no computer on Oracle Cloud yet",
                 "server": "no computer on your own server yet", "fly": "no place called 'fly'",
                 "azure": "no place called 'azure'", "cloudflare": "no computer on Cloudflare Containers yet"}

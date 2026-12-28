@@ -452,6 +452,7 @@ def orphan(argv, env, timeout=120):
 
 def main():
     td = tempfile.mkdtemp(prefix="mcvp-", dir="/tmp")
+    os.environ["MCOMP_EVENTS_DIR"] = os.path.join(td, "events-cfg")     # never the user's own event sinks
     procs = []
     try:
         offline_checks(td)

@@ -445,8 +445,10 @@ against 20.2 turns, no refusals; per-task records in
   `lib/actionlog.py`), a process of its own that waits on a pipe the relay
   announces each record on, and sends the `actions` events. Only with no
   follower does the relay close it when the VM's side closes too, and send them
-  itself. The log keeps which calls have no result yet, and gives them one under
-  the same lock as its end, so another thread's record never comes in between.
+  itself. A command with a log of its own (`sh`, `claude`, `secrets`, a refusal
+  outside the hub) closes it, and gives it a follower only while a sink takes
+  those events. The log keeps which calls have no result yet, and gives them one
+  under the same lock as its end, so another thread's record never comes in between.
 - **Events** (docs/events.md): `in_use`, `chrome_input_refused`, `refused`
   (bounded) and the controller events, with the client's own folder.
 
@@ -1149,7 +1151,9 @@ otherwise).
   the computer's record (`RUN_DIR/remote.json`, 0600: the instance and the address it was
   given, and a launch in progress, by its operation tag, so a lost one is found again, and what that operation
   found there, so a failed build's `abort --op` deletes only what it made) and
-  identity (`computer-id`, which the vault's binding names);
+  identity (`computer-id`, which the vault's binding names). Where the provider holds a network
+  allowlist, `RUN_DIR/net-told.json` (0600) is what the event stream was last told of it
+  (`lib/netpolicy.py` Elsewhere);
   `scripts/remote-build.sh` sets it up the same way wherever it is: a provider's computer
   boots with cloud-init user-data (`guests/ubuntu/guest.py`: the host key made here, no default
   account, `guests/ubuntu/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over
@@ -1215,8 +1219,9 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
 
 - **Where it runs.** In the process that emits: commands emit before they
   return (at most about 3 s, sinks in parallel); the hub emits on a background
-  thread, and the action log's follower is a process beside the connection, so a
-  tool call never waits. A sink in its backoff isn't tried at all.
+  thread, and the action log's follower is a process beside the connection, or
+  beside a command with a log of its own (`sh`, `claude`, `secrets`), so neither a
+  tool call nor such a command waits. A sink in its backoff isn't tried at all.
 - **Kinds.** Each kind of sink is a folder, `sinks/<kind>/` (sinks/README.md,
   [docs/sinks.md](docs/sinks.md)): its manifest says what shared code needs (its
   words, settings, batch, whether it's signed or reaches a phone, the format the

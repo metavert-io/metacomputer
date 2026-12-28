@@ -77,6 +77,8 @@ import procinfo  # noqa: E402
 import storage  # noqa: E402
 H = storage.guest_home()   # the desktop user's home in the VM
 import guest_put  # noqa: E402
+sys.path.insert(0, os.path.join(LAB, "tests"))
+from waits import until  # noqa: E402
 
 
 def check(name, cond, detail=""):
@@ -2632,8 +2634,8 @@ def test_fail_closed():
             env = dict(os.environ, MCOMP_WATCH_STALL_MAX="2")
             w = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "storage.py"), "watch"], env=env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(2)
-            check(f"(the watcher is running before it's {how})", w.poll() is None)
+            up = until(lambda: (storage.read_json(storage.watch_stats_path()) or {}).get("pid") == w.pid)   # its first pass
+            check(f"(the watcher is running before it's {how})", up and w.poll() is None, up)
             w.send_signal(signal.SIGKILL if how == "killed" else signal.SIGSTOP)
             check(f"a watcher that's {how} is caught by its supervisor, which stops the VM",
                   vm_ends(vm, 20))

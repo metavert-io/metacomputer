@@ -69,7 +69,8 @@ scripts, and also `web` and the tests. The hub's connection is one log file,
 and each call in it names the client that made it (kind, pid, Claude Code
 process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
-`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
+`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600; `TIME-PID_2.jsonl` and
+so on where there's a file of that name: two logs never share one). The file holds:
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
   more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
@@ -150,7 +151,10 @@ each open file stood; check the files themselves with `actions verify`.
 
 To verify on another machine, use the public key:
 `metacomputer actions verify FILE --key action-log.pub`, or plain
-`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`.
+`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`. The log is
+then checked with that key alone: a key file that isn't there, can't be read or
+holds anything but one public key (comments aside) is an error (exit 2), and
+this Mac's own key is never used in its place.
 
 ## Event stream (`metacomputer events`, optional)
 
@@ -375,7 +379,10 @@ those names for that long:
 - **It ends on time.** The length is fixed when the list starts (1 minute to 24 hours,
   2 hours by default), and a small timer on this Mac lifts it then (or the next start,
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
-  and `net_allowlist_lifted` carry counts and minutes, never the names.
+  and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
+  computer elsewhere has at its provider sends the same events when it changes, once
+  each; a change whose answer was lost, or that was made at the provider, at the latest
+  with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
@@ -5660,9 +5667,10 @@ something waits for you:
   `MCOMP_VAULT_LOCAL_AUTH=noninteractive` keeps it from appearing at all.
 - **On the screen.** Password fields show dots. Usernames, one-time codes and text
   values are visible on the VM's screen, in screenshots and in recordings.
-- **Page-mode Chrome only.** Fills need Chrome that the driver started with
-  `browser_prepare`, which has a DevTools port. Firefox and Chrome in human mode
-  (the normal profile) aren't supported.
+- **Two kinds of browser.** A fill goes into page-mode Chrome, which the driver started
+  with `browser_prepare` and which has a DevTools port, or, with `--human`, into the
+  focused field of the VM's Firefox or of a Chrome started normally ("Human-mode fills"
+  above). `login`, a relay, a sign-in link and a `text` secret need page-mode Chrome.
 - **Telling profiles apart is self-reported.** With `--profile P`, the fill account
   asks each DevTools for its browser's command line and reads `--user-data-dir` from
   it. It uses `SystemInfo.getInfo` first, then the browser's process id with
@@ -5670,11 +5678,12 @@ something waits for you:
   route answered. Without a profile (or `--browser-pid`), it matches tabs by site only,
   across every Chrome. Wherever it looks, two or more tabs on the site are refused, never
   chosen between by which one is focused or visible.
-- **`SSH_AUTH=cert`.** Fills and API tokens use their own accounts and work. Sealed sessions sign in
-  with the static `ops` key, which a VM on certificates refuses, so for now they need
-  `SSH_AUTH=key`: `metacomputer secrets session save|load` refuses at once under `cert`
-  (before anyone is asked to approve), and the vault names the cause if the VM refuses
-  the key anyway (a VM still on certificates after the setting changed back).
+- **`SSH_AUTH=cert`.** Page-mode fills and API tokens use their own accounts and work. Sealed
+  sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates
+  refuses, so for now they need `SSH_AUTH=key`: `metacomputer secrets session save|load`
+  refuses at once under `cert`, a human-mode fill at its check in the VM (both before anyone
+  is asked to approve), and the vault names the cause when the VM refuses the key (a VM still
+  on certificates after the setting changed back, too).
   Getting a short-lived certificate for the vault, as `bin/metacomputer` does, is the
   way to lift this later.
 - **The local audit log isn't secret, and only partly tamper-evident.** It names your

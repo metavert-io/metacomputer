@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pty
+import selectors
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ import vm_shell_guest  # noqa: E402
 from guestkit import manifests as guest_manifests, registry as guest_registry  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import runports  # noqa: E402  (this run's own port numbers)
+from waits import until, written  # noqa: E402
 SSH_PORT, RELAY_PORT = runports.port(), runports.port()
 # The long sleeps the lifecycle checks look for with pgrep (and pkill) carry this run's own digits, so a
 # second run at the same time is never found, nor killed, for this one's (sleep 31.7 -> 31.7NNNNN s).
@@ -75,6 +77,7 @@ try:
         import signal
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        open(os.environ["FAKE_PIDFILE"] + ".deaf", "w").write("1")
         time.sleep(3600)
     elif mode == "silent":
         read_request(); time.sleep(3600)
@@ -361,7 +364,8 @@ def env_for(td, **extra):
                MCOMP_ACTION_LOG_KEY=os.path.join(td, "keys", "action-log"), MCOMP_VM_NAME="testvm",
                MCOMP_GUEST_USER="cua", XDG_RUNTIME_DIR=os.path.join(td, "xdg"),
                MCOMP_SSH_PORT=str(SSH_PORT),   # this run's own: no other run's (or real) connection is this "VM"'s
-               MCOMP_SESSIONS_DIR=os.path.join(td, "sessions"))   # lib/sessionvm.py's records: never the account's
+               MCOMP_SESSIONS_DIR=os.path.join(td, "sessions"),   # lib/sessionvm.py's records: never the account's
+               MCOMP_EVENTS_DIR=os.path.join(td, "events"))       # ...nor its event sinks
     env.pop("DISPLAY", None)
     env.update({k: str(v) for k, v in extra.items()})
     return env
@@ -504,14 +508,14 @@ def run_checks(td):
                                        "while :; do sleep 0.1; done) & wait")
     check("SIGTERM grace lasts until the whole group is gone, not just bash", r.returncode == 124 and os.path.exists(marker),
           r.stderr[-200:])
-    p = subprocess.Popen(cmd(td, ["-c", f"sleep 33.4{T}; echo never"]), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=env_for(td))
-    time.sleep(1.5)
+    up = os.path.join(td, "script-up")
+    p = subprocess.Popen(cmd(td, ["-c", f"echo up > {up}; sleep 33.4{T}; echo never"]), stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env_for(td))
+    began = written(up)
     p.send_signal(signal.SIGTERM)
-    p.communicate(timeout=20)
-    time.sleep(0.5)
-    check("interrupted on the Mac: exit 130, the script is stopped too", p.returncode == 130 and not pgrep(f"sleep 33.4{T}"),
-          p.returncode)
+    p.communicate(timeout=60)
+    check("interrupted on the Mac: exit 130, the script is stopped too", began and p.returncode == 130
+          and until(lambda: not pgrep(f"sleep 33.4{T}"), 10), (began, p.returncode))
 
     # settings
     marker = os.path.join(td, "ran")
@@ -555,13 +559,14 @@ def hostile_checks(td):
         j, el = js(r), time.monotonic() - t
         check(f"hostile VM {what}: given up at the deadline (124), the connection closed",
               r.returncode == 124 and j.get("status") == "timeout" and 2.5 < el < 9 and gone(pidfile), (r.returncode, el))
+    os.remove(pidfile)
     p = subprocess.Popen(cmd(td, ["--file", big], fake="deaf"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          env=env_for(td, FAKE_PIDFILE=pidfile))
-    time.sleep(1.5)
+    began = written(pidfile)
     p.send_signal(signal.SIGTERM)
-    p.communicate(timeout=20)
-    check("interrupted while the VM won't read: exit 130, the connection closed", p.returncode == 130 and gone(pidfile),
-          p.returncode)
+    p.communicate(timeout=60)
+    check("interrupted while the VM won't read: exit 130, the connection closed", began and p.returncode == 130
+          and gone(pidfile), (began, p.returncode))
 
     def fake_reply(raw, *args, **env):
         path = os.path.join(td, "reply.bin")
@@ -1087,16 +1092,17 @@ def lifecycle_checks(td):
     check("output is still read during the SIGTERM grace: a handler printing 300 KB finishes",
           r.returncode == 124 and os.path.exists(marker) and j.get("stdout_bytes", 0) >= 300000, (r.returncode, j.get("stdout_bytes")))
 
-    p = subprocess.Popen(cmd(td, ["-c", f"(trap '' TERM; sleep 35.1{T}) & wait"]), stdout=subprocess.PIPE,
+    up = os.path.join(td, "child-deaf")
+    p = subprocess.Popen(cmd(td, ["-c", f"(trap '' TERM; echo up > {up}; sleep 35.1{T}) & wait"]), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env_for(td))
-    time.sleep(1.5)
+    began = written(up)
     t = time.monotonic()
     p.send_signal(signal.SIGTERM)
-    p.communicate(timeout=30)
+    p.communicate(timeout=60)
     el = time.monotonic() - t
     left = pgrep(f"sleep 35.1{T}")
-    check("cancelled: a child that ignores SIGTERM is killed before the VM half exits", p.returncode == 130 and not left
-          and el >= 2.5, (p.returncode, left, el))
+    check("cancelled: a child that ignores SIGTERM is killed before the VM half exits", began and p.returncode == 130
+          and not left and el >= 2.5, (began, p.returncode, left, el))
     for pid in left:
         subprocess.run(["kill", "-9", pid])
 
@@ -1106,7 +1112,7 @@ def signal_checks(td):
     pidfile = os.path.join(td, "stubborn.pid")
     p = subprocess.Popen(cmd(td, ["-c", "true"], "stubborn"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          env=env_for(td, FAKE_PIDFILE=pidfile))
-    time.sleep(1.0)
+    deaf = written(pidfile + ".deaf")
     t = time.monotonic()
     while p.poll() is None and time.monotonic() - t < 20:
         p.send_signal(signal.SIGTERM if int((time.monotonic() - t) * 4) % 2 else signal.SIGINT)
@@ -1114,7 +1120,7 @@ def signal_checks(td):
     p.communicate(timeout=30)
     el = time.monotonic() - t
     check("interrupts arriving all through cleanup: the transport is still killed and reaped (130)",
-          p.returncode == 130 and gone(pidfile) and el < 15, (p.returncode, gone(pidfile), el))
+          deaf and p.returncode == 130 and gone(pidfile) and el < 15, (deaf, p.returncode, gone(pidfile), el))
 
 
 def signer_checks(td):
@@ -1191,19 +1197,37 @@ def refresh_checks(td):
         owners.ps_table = real_ps
         os.environ.pop("MCOMP_RUN_DIR", None)
         importlib.reload(owners)
-    old = vm_shell.CLAIM_EVERY_S
-    vm_shell.CLAIM_EVERY_S = 0.2
-    ticks = []
+    ticks, waits = [], []       # refreshes; the waits for output that began after one
+
+    class Clock:
+        """The time as vm_shell sees it: a refresh can take 100 s without anyone waiting for it."""
+        late = 0
+
+        def monotonic(self):
+            return time.monotonic() + self.late
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    class Selector(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            if ticks:
+                waits.append(timeout)
+            return super().select(timeout)
+
+    clock, old, real = Clock(), vm_shell.CLAIM_EVERY_S, selectors.DefaultSelector
+
+    def slow_refresh():
+        ticks.append(1)
+        clock.late += 100
+    vm_shell.CLAIM_EVERY_S, vm_shell.time, selectors.DefaultSelector = 0.2, clock, Selector
     try:
-        t = time.monotonic()
         _, _, problem = vm_shell.run_remote([sys.executable, os.path.join(td, "fake_vm.py"), "deaf"], b"x" * 10,
-                                            t + 1.0, {"stdout": 1000, "stderr": 1000},
-                                            lambda: (ticks.append(time.monotonic() - t), time.sleep(1.5)))
-        el = time.monotonic() - t
-        check("the deadline is checked again right after a slow refresh", problem == "timeout" and len(ticks) == 1
-              and ticks[0] < 0.5 and 1.5 < el < 2.7, (problem, ticks, el))
+                                            clock.monotonic() + 60, {"stdout": 1000, "stderr": 1000}, slow_refresh)
+        check("the deadline is checked again right after a slow refresh, before any more waiting",
+              problem == "timeout" and ticks == [1] and not waits, (problem, ticks, waits))
     finally:
-        vm_shell.CLAIM_EVERY_S = old
+        vm_shell.CLAIM_EVERY_S, vm_shell.time, selectors.DefaultSelector = old, time, real
 
 
 def relay_owner_checks(td):
@@ -1243,6 +1267,7 @@ def relay_owner_checks(td):
 
 def main():
     td = tempfile.mkdtemp(prefix="mcomp-sh-")
+    os.environ["MCOMP_EVENTS_DIR"] = os.path.join(td, "events")    # (the logs written here: never the account's event sinks)
     try:
         unit_checks()
         run_checks(td)

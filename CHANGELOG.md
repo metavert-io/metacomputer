@@ -54,6 +54,21 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **What the skill and the docs say about sign-ins and cloud computers is true again** (the skill's SKILL.md and SECRETS.md,
+  README.md, SECURITY.md, docs/guide.md, docs/commands.md, docs/moving-from-spaces.md). The skill told agents that every
+  computer is on this Mac and that there's none in the cloud: it now says how to pick the one there. The
+  sign-in steps said a saved login can be filled only in page-mode Chrome: they start with human mode now (`metacomputer
+  secrets fill NAME --field password --human`, in the VM's Firefox), as the rest of the skill does, with page mode as the
+  other way, and say what each can't do (human-mode fills need `SSH_AUTH=key`, and take no `text` secret). A fill that
+  finds no page-mode Chrome says to add `--human`, where it can be. The page for people coming from Cua Spaces no longer promises MCP
+  tools. `tests/test_doc_claims.py` fails when a page says any of this again.
+- **The Claude desktop extension takes the signals that end it before it starts metacomputer's command**
+  (`coding-agents/claude-code/mcpb/index.cjs`). One that came in the instant the command started ended the extension's own
+  process and left the command running. `tests/test_mcpb.py` sends it one right then.
+- **Tests that failed by chance on a busy Mac wait for what they need** (`tests/waits.py`). Those that started a program,
+  slept for a second or so and sent it a signal now wait until it says it's up; those that say a command returns at once
+  give it far longer than it needs, and far less than what it mustn't wait for; and the suites that commit and then clone
+  turn git's background maintenance off in their own repositories.
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell
@@ -75,6 +90,26 @@ All notable changes to metacomputer are recorded here. The format follows
   before the files after it, and before its event); now `verify` says the file was changed and goes on. An error's text
   in a log comes from the VM, and `show` printed its control characters as they were, which could rewrite what's on the
   screen or set the clipboard: they're escaped, and each record stays on one line.
+- **Two action logs never share a file** (`lib/actionlog.py`; SECURITY.md "Signed action log"). A log's file was named by
+  the second and the process, so a command that wrote two within a second (`metacomputer claude start`: one for each
+  step) put both in one, and `actions verify` said that file was changed though nobody had touched it. The next log of a
+  name now gets `TIME-PID_2.jsonl`, then `_3`, whatever the process or the clock; and the day's folder and the time in
+  the name are one look at the clock, so a log begun at midnight is where its name says. `actions list`, `show` and
+  `verify`, and what else reads the logs, take both forms. A file that two logs share already still reads as changed: its
+  second log's records look like ones added later.
+- **Changing a network allowlist that a computer's provider holds sends its events** (`lib/netpolicy.py`,
+  `lib/remote.py`; docs/events.md). `net allow`, `net remove` and `net clear` sent none on Vercel Sandbox, Cloudflare
+  Containers and Fly Sprites: the one they tried was refused, and nothing said so. They send what a VM on this Mac
+  sends (`security.net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted`: counts, never the names; a
+  warning when more is let out), only when the list changed, and `net egress` sends the last one when it ends a list. A
+  change whose answer from the provider got lost, or that was made at the provider, is sent too, at the latest with the
+  next `net` command that reads the list (`net status`, say).
+- **A stopped Fly Sprites computer that something still keeps awake, and billing, sends its warning** (`lifecycle.stopped`).
+  That event was refused too. An event that a command couldn't send is now a line of `metacomputer events status`.
+- **`metacomputer learn`: a session format that fails leaves nothing behind in another agent's session**
+  (`lib/transcripts.py`). Each agent's format is tried on every session file; one that had changed what was read so far and
+  then failed left that in, so the session could be counted under the wrong agent. The file is now read again without that
+  format, and the report still names the agent whose sessions weren't read.
 - **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
   call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
   the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection
@@ -341,6 +376,20 @@ All notable changes to metacomputer are recorded here. The format follows
   SECURITY.md, docs/storage.md). Folders moved in the VM while its storage is being attached change neither a mount's
   flags nor which mounts are taken off again when an attach fails, and a mount that isn't where it belongs in the end
   fails it. A computer has this once it's rebuilt: `metacomputer build --replace` (its volumes are kept).
+- **Every record of the signed action log reaches a sink for `actions`** (`lib/actionlog.py`, `lib/events.py`;
+  docs/events.md). Only the driver's connections' did: the records of `metacomputer sh`, `claude` and `secrets`, and of a
+  refusal outside the hub, were in the log on this Mac and never sent, though the page said each record was. Each is now
+  an event, once, holding what the others hold (never arguments, output, or which secret or site), sent by a process
+  beside the command, so the command doesn't wait for a sink. A sink added while a connection is open gets its records
+  from then on (they began with the next connection). Nothing sends the earlier ones: `metacomputer actions list` has them.
+  Only with `ACTION_LOG=on` and a sink added with `--families all,actions` (or `actions`).
+- **`metacomputer actions verify` checks a log with the key it's given, however the option is written**
+  (`lib/actionlog.py`; SECURITY.md "Signed action log"). Written as `--key=PUB`, the key was taken and then not used: the
+  log was checked with this Mac's own key, and could be reported OK though the key named never signed it. `--key PUB`
+  always worked. If you've relied on a check written with `--key=`, run it again. The key is now the one public key in its
+  file, whatever comments are around it; a file with none, or that isn't there or can't be read, is an error (exit 2) and
+  nothing is checked. A private key saved as `.pub`, or a comment above the key, made a log nobody had touched read as
+  changed. `actions list --days=N` goes back N days, not always 7, and `show` and `verify` read a file named after `--`.
 
 ## [0.10.0] - 2026-12-23
 

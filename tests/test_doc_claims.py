@@ -10,7 +10,8 @@ An independent review once found SECURITY.md, the README and the CHANGELOG promi
   setting that keeps it. Numbers the phrase captures are compared with the code's.
 - Broader checks below it: every settings table against config/defaults.env, the code's own fallbacks for the
   security settings, the gateway's refusal list both ways, the mcomp-vm flags, pinned versions and digests,
-  what the docs say about recordings, the tests release.sh runs, and absolute claims no doc may make.
+  what the docs say about recordings, the tests release.sh runs, absolute claims no doc may make, and sentences the
+  code has outgrown.
 
 When a row fails, the doc or the code changed without the other. Make them agree again; if the promise got
 weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses its row in the same change.
@@ -124,6 +125,7 @@ with clean_env():
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
+    import placement  # noqa: E402
     import vm_claude  # noqa: E402
     import vm_shell  # noqa: E402
     import wirelimits  # noqa: E402
@@ -139,6 +141,29 @@ CODES, HUMAN = "vault/Codes.swift", "vault/Human.swift"
 
 def human_script():
     return re.search(r'let humanFillScript = #"""\n(.*?)\n"""#', raw(HUMAN), re.S).group(1)
+
+
+def human_fills():
+    """The fields `secrets fill --human` takes: what `fill` takes without the ones it refuses there."""
+    takes = re.search(r'guard \[([^\]]*)\]\.contains\(field\) else \{ throw usageError\("--field password', raw(CMDS)).group(1)
+    refused = re.findall(r'guard field != "(\w+)", a\.last\("profile"\) == nil', raw(CMDS))
+    fields = [f for f in re.findall(r'"(\w+)"', takes) if f not in refused]
+    browsers = ast.literal_eval(re.search(r"^BROWSERS = (\{.*\})$", human_script(), re.M).group(1))
+    return fields if refused and all(f'"{f}": {{' in human_script() for f in fields) and {"firefox", "chrome"} <= browsers else []
+
+
+def on_only_checks():
+    """--on PLACE refuses when the computer there isn't the one whose settings are loaded; it loads no other's."""
+    src = raw("bin/metacomputer")
+    body = src[src.index("on_resolve() {"):src.index('if [ "$MC_ON_GIVEN" = 1 ]; then')]
+    return '[ "$r" = "$VM_NAME" ] || die "--on $MC_ON_ARG means the computer $r' in body and "mc_load_settings" not in body
+
+
+def page_profiles():
+    """The bounded driver profiles that allow browser_prepare, which page mode starts with."""
+    folder = "config/driver-profiles"
+    return sorted(f[:-5] for f in os.listdir(os.path.join(LAB, folder))
+                  if f.endswith(".yaml") and re.search(r"^\s*- browser_prepare$", raw(f"{folder}/{f}"), re.M))
 
 
 def code_dialog_args_after_script():
@@ -1108,6 +1133,88 @@ def nothing_cut_read_as_whole():
             and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
 
 
+def actions_events_hold_no_more():
+    """An `actions` event for every kind of record, each field of it a mark: what comes out is the fixed names, numbers and
+    hashes, and the tool's name."""
+    had = {k: "mark" for k in ("args", "client", "script", "stdout", "text", "name", "origin", "site", "field", "why", "reason",
+                               "what", "message", "sig", "session", "result", "rpc_error")}
+    got = [events.action_record_event(dict(had, type=t, tool="sh", seq=3, hash="h", prev="p", ms=5, covers_seq=2, final=True,
+                                           result={"error": False, "text": "mark"}), "/x/DAY/TIME-PID.jsonl")
+           for t in ("start", "call", "result", "refused", "checkpoint", "end", "capture_refused", "secrets_fill")]
+    return "mark" not in json.dumps(got) and set().union(*(e["data"] for e in got)) == {
+        "record_type", "record_seq", "hash", "prev", "file", "tool", "error", "ms", "refused", "covers_seq", "final"}
+
+
+def logs_of_one_name(n):
+    """What n action logs that would have the same name get, in the order they're begun: each file's name and access."""
+    import tempfile
+    made = []
+    with tempfile.TemporaryDirectory() as td:
+        for _ in range(n):
+            fd, name = actionlog._new_file(td, "TIME-PID")
+            made.append((name, f"0{os.fstat(fd).st_mode & 0o777:o}"))
+            os.close(fd)
+    return made
+
+
+def list_events_elsewhere():
+    """Every provider whose `net allow` changes a list of names there reads and changes it through lib/netpolicy.py's
+    Elsewhere, which tells each change, and so does `net egress`, which ends one (what each sends: tests/list_events.py)."""
+    import cloud
+    lists = [p for p in cloud.registry.PROVIDERS if os.path.exists(os.path.join(LAB, "providers", p, "remote.py"))
+             and "def cmd_allow(" in raw(f"providers/{p}/remote.py")]
+
+    def through(src, change, times):      # (each change in it follows one of these words)
+        return (src.count("= netpolicy.Elsewhere(") == 1 and src.count("net.read(") == 1 and src.count("net.change(") == times
+                and set(re.findall(r"(\S+) a\.(?:set_policy|set_egress|apply_egress)\(", src)) <= change)
+    allow = [function_src(f"providers/{p}/remote.py", "cmd_allow") for p in lists]
+    return (len(allow) >= 3 and all(through(src, {"net.change(lambda:", "else"}, 2) for src in allow)
+            and through(function_src("lib/remote.py", "cmd_egress"), {"return"}, 1)
+            and "net.change(change, ended=True, setup=args.setup) if net else change()" in raw("lib/remote.py"))
+
+
+def list_changes_told_late():
+    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    import tempfile
+    import netpolicy
+    told, real, there = [], netpolicy.emit, {"outside": "internet"}
+    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+    adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
+
+    def taken():
+        there.update(outside="allowlist", allow=["a.example.com"])
+        raise TimeoutError("no answer")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            for make in (taken, None, None):
+                told.append([])
+                net = netpolicy.Elsewhere(td, "box", "id", adapter)
+                net.read()
+                if make:
+                    try:
+                        net.change(make)
+                    except TimeoutError:
+                        there["allow"].append("b.example.com")
+    finally:
+        netpolicy.emit = real
+    return told == [[("net_allowlist_started", "info", {"names": 1})],
+                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+
+
+def one_public_key():
+    """What a key file must hold for `actions verify --key`: one public key, comments and blank lines aside."""
+    import tempfile
+    key, line = b"ssh-ed25519 AAAAC3Nz", []
+    with tempfile.NamedTemporaryFile() as f:
+        for text in (key + b" someone@there", b"# mine\n\n" + key + b"\r\n", key + b"\n" + key, b"-----BEGIN A KEY-----\nAAAA\n", b""):
+            f.seek(0)
+            f.truncate()
+            f.write(text)
+            f.flush()
+            line.append(actionlog.key_line(f.name))
+    return line == [key, key, None, None, None] and actionlog.key_line(f.name) is None
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -1751,6 +1858,16 @@ CLAIMS = [
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
      and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
+    ("SECURITY.md", r"`logs/actions/DAY/(TIME-PID\.jsonl)` \(private to you, (\d+); `(TIME-PID_2\.jsonl)` and\s+so on where there's a "
+     r"file of that name: two logs never share one\)",
+     lambda m: logs_of_one_name(2) == [(m[1], m[2]), (m[3], m[2])]
+     and "fd, name = _new_file(cfg[\"dir\"], " in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"The log is\s+then checked with that key alone: a key file that isn't there, can't be read or\s+holds anything but one "
+     r"public key \(comments aside\) is an error \(exit (\d+)\), and\s+this Mac's own key is never used in its place\.",
+     lambda m: one_public_key() and "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
+     and "        why = key_problem(pub)\n        if why:\n            print(f\"{why} (pass --key PUB)\", file=sys.stderr)\n"
+     f"            return {m[1]}\n" in raw("lib/actionlog.py")
+     and "verify checks a log with the key it's given, --key PUB or --key=PUB" in raw("tests/test_actionlog.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -1920,6 +2037,22 @@ CLAIMS = [
     ("SECURITY.md", r"the tool, and the site's host when that result itself shows the address .{0,300}?else none, and "
                     r"never page text", lambda m: hidden_event_has_no_text()),
     ("docs/events.md", r"`complete`\. Never page text\.", lambda m: hidden_event_has_no_text()),
+    # The actions family: every log's records, sent by the log's own process, with nothing of what they're about
+    ("docs/events.md", r"Each record of the signed action log as it's written \(`ACTION_LOG=on`\), whichever command writes it: the "
+                       r"driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub",
+     lambda m: "        if followed or _actions_sink():\n            self.follower, self.tell = _start_follower(self.path, self.key)\n"
+     "            if self.tell is None:\n                self.listener, self.events = _record_events()\n" in raw("lib/actionlog.py")
+     and "each record of a command's log is an event, once, with what docs/events.md says one holds and no more" in raw("tests/test_events.py")),
+    ("docs/events.md", r"record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a "
+                       r"signature, the record it covers and whether it's the last\. Never arguments, typed text or output, nor which "
+                       r"secret or site\.", lambda m: actions_events_hold_no_more()),
+    ("docs/events.md", r"Such a process sends what's waiting before it ends, for (\d+) seconds at most\.",
+     lambda m: events.SEND_S == int(m[1]) and "        t.join(SEND_S)\n" in function_src("lib/events.py", "flush_async")
+     and "events.flush_async(FOLLOWER_FLUSH_S, send=True)" in function_src("lib/actionlog.py", "follow")),
+    ("docs/events.md", r"starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either\.\s+Such a "
+                       r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
+     lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
+     and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
@@ -3518,6 +3651,45 @@ CLAIMS = [
      lambda m: "the field is inside a frame, whose site the address bar doesn't show" in human_script()),
     ("SECURITY.md", r"a bar with no scheme counts only when the page's own address is https",
      lambda m: 'if not doc.startswith("https://"):' in human_script()),
+    ("skills/metacomputer/SECRETS.md", r"\*\*Human mode comes first for sign-ins\*\* \(`--human`\): the VM's regular Firefox, or a Chrome "
+                                       r"started with `launch_app`",
+     lambda m: human_fills() and "Sign-ins, sign-ups, checkout, account settings and posting: human mode first" in mcp_hub.HABITS),
+    ("skills/metacomputer/SECRETS.md", r"it takes `--field (\w+)`, `(\w+)` or `(\w+)`, and no `--selector`, `--profile` or `--browser-pid`",
+     lambda m: human_fills() == [m[1], m[2], m[3]]
+     and 'a.last("profile") == nil, a.last("selector") == nil, a.last("browser-pid") == nil else {' in raw(CMDS)),
+    ("skills/metacomputer/SECRETS.md", r"`metacomputer secrets fill myapp\.WEBHOOK_SECRET --field text` in page mode \(.*?`--human` takes no `text` secret\)",
+     lambda m: "text" not in human_fills()),
+    ("docs/guide.md", r"A fill works in two kinds of browser: with `--human`, the VM's regular Firefox or a Chrome started normally .*?; without it, "
+                      r"page-mode Chrome, which Cua Driver starts",
+     lambda m: bool(human_fills())),
+    ("docs/guide.md", r"runs `metacomputer secrets fill example --field username --human`, then `--field password --human`",
+     lambda m: {"username", "password"} <= set(human_fills())),
+    ("README.md", r"runs `metacomputer secrets fill demo --field username --human`, then the same for the password",
+     lambda m: {"username", "password"} <= set(human_fills())),
+    ("docs/moving-from-spaces.md", r"It opens the sign-in page in the VM's Firefox \(human mode\)",
+     lambda m: bool(human_fills()) and "request_site_login" not in raw("lib/mcp_hub.py") + raw("lib/mcp_lazy.py")
+     and "teleport_browser_session" not in raw("lib/mcp_hub.py") + raw("lib/mcp_lazy.py")),
+    ("SECURITY.md", r"\*\*Two kinds of browser\.\*\* A fill goes into page-mode Chrome, .*? or, with `--human`, into the focused field of the "
+                    r"VM's Firefox or of a Chrome started normally",
+     lambda m: bool(human_fills())),
+    ("SECURITY.md", r"Sealed sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates refuses, so for now "
+                    r"they need `SSH_AUTH=key`",
+     lambda m: "let r = try opsSSH(t, remote: humanFillRemote()" in raw(HUMAN) and "sealed sessions need SSH_AUTH=key for now" in raw(SERVER)
+     and "page-mode fills and API tokens use their own accounts and still work" in raw(SERVER)
+     and "page-mode fills and API tokens use their own accounts and still work" in raw("bin/metacomputer")),
+    ("skills/metacomputer/SKILL.md", r"a place \(\"a computer on this Mac\", \"the one in the cloud\"\) → the computer there, by where `list_computers` says each is",
+     lambda m: placement.PROVIDERS and all(placement.at(p, placement.CLOUD) for p in placement.PROVIDERS)
+     and '"place": v.get("place"), "where": v.get("where")' in raw("lib/mcp_lazy.py")),
+    ("skills/metacomputer/SKILL.md", r"`--on PLACE` alone only checks the place: it never switches computers",
+     lambda m: on_only_checks()),
+    ("docs/commands.md", r"By itself it checks the place and never switches computers: when the one there isn't the one the command would act on "
+                         r"without it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\); with `--os`, below, it narrows the choice",
+     lambda m: on_only_checks() and '[ -z "${MC_ON_ARG:-}" ] || args+=(--on "$MC_ON_ARG")' in raw("scripts/lib.sh")),
+    ("skills/metacomputer/SECRETS.md", r"the VM takes only bounded driver sessions \(`DRIVER_MODE=bounded`\): only its `(\w+)` profile "
+                                       r"\(`DRIVER_PROFILE`\) has page mode; with any other, hand the sign-in to the user",
+     lambda m: page_profiles() == [m[1]] and "human-mode fills need a standard driver session" in raw(HUMAN)),
+    ("docs/commands.md", r"`--on` keeps those at `PLACE` \(a place with none says so\)",
+     lambda m: "cloud" in placement.nothing_at("cloud") and all(placement.nothing_at(p) for p in placement.PROVIDERS)),
     ("SECURITY.md", r"a link to any other host is refused in fixed words, its host never\s+named or asked about",
      lambda m: "guard onSite.count == 1 else {" in raw(CODES) and "(other hosts aren't shown); nothing was opened" in raw(CODES)
      and "pick = parsed[0]" not in raw(CODES)),
@@ -3605,6 +3777,13 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
+    ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
+                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
+    ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
+                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
+                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
      lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"
@@ -8103,6 +8282,49 @@ def absolutes():
           [p for p in honest if ABSOLUTES.search(p)])
 
 
+# Sentences that were true once. A page that says what doesn't work yet goes wrong on the day the code can do it, and
+# nothing fails, so these name the ones that did: no doc may say them again while the code does it. Each: what the
+# sentence said, how it's told, and whether the code has outgrown it. The CHANGELOG keeps what was true at the time.
+OUTGROWN = [
+    ("a saved login is filled in page-mode Chrome only",
+     re.compile(r"\bfills? (?:works?|goes|go) only in (?:the |a )?page[- ]mode|\bfills? needs? (?:the |a )?(?:page-mode )?Chrome\b|"
+                r"\bpage-mode Chrome only\b|\bpage-mode Chrome\b[^.;:]{0,60}, not (?:in )?Firefox|"
+                r"\bFirefox\b[^.;:]{0,60} (?:isn't|aren't) supported", re.I),
+     lambda: bool(human_fills())),
+    ("every computer is on this Mac",
+     re.compile(r"\bevery computer is on this Mac\b|\bthis metacomputer has none set up\b|`--on cloud`: none\b", re.I),
+     lambda: bool(placement.PROVIDERS)),
+    ("something is coming in a later release",
+     re.compile(r"\b(?:is|are) coming (?:in|with|soon|later)\b|\b(?:point|later|future|coming) release (?:will )?(?:add|bring)s?\b", re.I),
+     lambda: True),
+]
+
+
+def outgrown():
+    print("nothing the docs say has been outgrown by the code")
+    docs = [f for f in public_docs() if f != "CHANGELOG.md"]
+    for what, pattern, now in OUTGROWN:
+        check(f"the code has outgrown “{what}”", now(), "it hasn't any more: take the row out, and say in the docs what's true")
+        hits = [f"{rel}: …{m.group(0)}…" for rel in docs for m in pattern.finditer(doc(rel))]
+        check(f"…and no doc ({len(docs)} files) says it", not hits, hits)
+    old = {0: ["Fills work only in page-mode Chrome (`browser_prepare`), not Firefox or human-mode Chrome",
+               "Fills need the page-mode Chrome that Cua Driver starts, not Firefox.",
+               "**Page-mode Chrome only.** Fills need Chrome that the driver started",
+               "Firefox and Chrome in human mode (the normal profile) aren't supported."],
+           1: ["Every computer is on this Mac: asked for one in the cloud, say this metacomputer has none set up.",
+               "`--on` keeps those at `PLACE` (`--on cloud`: none, saying so)"],
+           2: ["fills in human mode are coming with the one-time codes change",
+               "An MCP tool in the style of its `request_site_login` is coming in a point release", "A point release will add the two tools.",
+               "a point release adds the tool"]}
+    missed = [t for i, ts in old.items() for t in ts if not OUTGROWN[i][1].search(t)]
+    check("…and each pattern catches the sentences it's for", not missed, missed)
+    fine = ["A fill works in two kinds of browser: with `--human`, the VM's regular Firefox", "a tab in page-mode Chrome on the site",
+            "`--on cloud` with every computer on this Mac: this metacomputer has no cloud computers set up",
+            "aren't on macOS computers yet", "Fills in page-mode Chrome need a VM built with the locked fill account"]
+    wrong = [t for t in fine if any(p.search(t) for _, p, _ in OUTGROWN)]
+    check("…while true wording passes", not wrong, wrong)
+
+
 def main():
     run_claims()
     settings_tables()
@@ -8111,6 +8333,7 @@ def main():
     recordings()
     release_suites()
     absolutes()
+    outgrown()
     print(f"\n{len(CLAIMS)} promises pinned; " + (f"FAILED: {', '.join(FAILS)}" if FAILS else "all passed"))
     return 1 if FAILS else 0
 

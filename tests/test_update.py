@@ -30,8 +30,9 @@ def check(label, cond, detail=""):
 
 
 def git(*args, cwd):
-    return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args], env=GENV, cwd=cwd,
-                          check=True, capture_output=True, text=True).stdout.strip()
+    # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+    return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "maintenance.auto=false",
+                           *args], env=GENV, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def write(path, text, mode=None):
