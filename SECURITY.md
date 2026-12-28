@@ -4998,11 +4998,18 @@ neighbouring values of one object or list, anything shaped like an expiry (and t
 a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
 after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
 words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
-`security_code`, `Security code`), a field or an object that names two parts is tried as each, and a value nested in
-such a field counts as its value. Text that is JSON, and a resource's JSON blob, are masked as JSON, so their fields'
+`security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
+named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
+object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
+are masked as JSON, so their fields'
 names count. It leaves identifiers alone (element references, ports, words with digits in them) and never touches an
-image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it;
-a resource's blob that holds text, whatever type it says it is, is decoded, masked and encoded again. If a check can't
+image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it.
+Text sent as base64 (a string that is base64 as a whole, a resource's blob among them, whatever type it says it is) is
+decoded, masked and encoded again, or left as it came when nothing in it is masked. Any other encoded data (a PDF's
+bytes: 64 or more of base64's characters in a row, wherever they stand) spells such shapes by chance, and a mask would
+break the file, so less is looked for in it, a purchase open or not: a card number that passes the card check, whole or
+in groups of three digits or more, and an expiry or a postal code with letters only after a word that names it on the
+same line, at most 40 characters before. A number split into parts isn't looked for there. If a check can't
 finish, the message isn't passed on (an answer becomes an error
 that says so), and a log record keeps only its type and timing. These are patterns and shapes: they keep details out of
 an honest agent's transcript in the forms a browser shows them; pixels aren't masked (a screenshot or a recording shows a

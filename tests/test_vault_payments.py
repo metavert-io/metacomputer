@@ -25,6 +25,7 @@ import hashlib
 import http.server
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -576,6 +577,17 @@ def offline_masks(td, cardmask, M):
     under = [{"cvc": {"value": "123"}}, {"security_code": [{"text": 123}]}, {"name": "Security code", "value": {"text": "123"}}]
     left = [v for v in under if "123" in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
     check("...and one level below the field that names it", not left, left)
+    below = [{"securityCode": {"raw": "123"}}, {"securityCode": {"input": {"value": "123"}}}, {"cvc": {"digits": 123}},
+             {"cvc": [{"digits": "123"}]}, {"cvc": "{\"raw\": \"123\"}"}, {"expiry": {"month": "11", "year": "2030"}},
+             {"expiry_date": {"parts": [{"n": 11}, {"n": 2030}]}}, {"postal": {"code": "94107"}},
+             {"zip": {"plus": {"value": "94107"}}}, {"billingZip": [[{"v": 94107}]]},
+             {"name": "Security code", "value": {"raw": "123"}}, {"label": "ZIP", "value": [{"v": "94107"}]},
+             {"title": "Expiry", "text": "{\"month\": 11}"}]
+    top = {"jsonrpc": "2.0", "id": 9, "cvc": {"raw": "123"}}
+    cardmask.mask_message(top, act)
+    left = [v for v in below if re.search("123|11|2030|94107", json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0]))]
+    check("...and however deep below it, whatever the fields on the way are called (in JSON text too)",
+          not left and "123" not in json.dumps(top), (left, top))
     nested, tried, fit = {"text": ["123", "word"]}, [], cardmask._field_mask
     for _ in range(80):
         nested = {"name": "CVC, ZIP and expiry", "value": nested}
@@ -584,10 +596,12 @@ def offline_masks(td, cardmask, M):
         n = cardmask.mask_value(nested, act)[1]
     finally:
         cardmask._field_mask = fit
-    check("...and however many objects deep, a value is tried as each part once", n == 1 and len(tried) == 2
-          and all(sorted(k) == ["cvc", "exp", "zip"] for k in tried), (n, [len(k) for k in tried]))
+    check("...and however many objects deep, a value is tried as each part once (as is each object's name on the way)",
+          n == 1 and len(tried) == 2 + 79 and all(sorted(k) == ["cvc", "exp", "zip"] for k in tried),
+          (n, len(tried), {len(k) for k in tried}))
     others = [{"name": "Security code", "value": "", "element_index": 123, "x": 123}, {"name": "Quantity", "value": "123"},
-              {"description": "3 digits, next to the expiry date", "ref": "123"}]
+              {"description": "3 digits, next to the expiry date", "ref": "123"},
+              {"name": "Security code", "value": {"raw": "none"}, "bounds": {"x": 123}, "children": [{"element_index": 123}]}]
     check("...and the other fields of such an object, or an object that names none, keep their numbers",
           cardmask.mask_value(json.loads(json.dumps(others)), act) == (others, 0), cardmask.mask_value(json.loads(json.dumps(others)), act))
     import base64 as b64
@@ -611,6 +625,48 @@ def offline_masks(td, cardmask, M):
         json.loads(json.dumps(v)), act)[0]["blob"]).decode())]
     check("...and a blob that decodes to text is masked as that text, whatever type is beside it (a number split across JSON "
           "values too)", not left, left)
+    # Data that isn't a picture or a sound the masks know: its characters say nothing by their shape alone.
+    rnd = random.Random(20261228)
+    uk, ca = [dict(act[0], zip_shape="AA9A 9AA")], [dict(act[0], zip_shape="A9A 9A9")]
+    pdf = b64.b64encode(b"%PDF-1.7\n" + rnd.randbytes(60000)).decode()
+    frames = b64.b64encode(b"".join(b"\xff\xfb\x90\x64" + rnd.randbytes(413) for _ in range(700))).decode()
+    words = b64.b64encode("cpu,n?\u754cim,12;".encode() * 40).decode()          # (Y3B1LG4/55WMaW0sMTI7, again and again)
+    quiet = "///4///5///2///5///5///2///7///6///5///1///4///3///3///5///" * 4      # (a quiet sound's samples...)
+    louder = ("AAB/424/" + "AABB/242/" + "AAB/424/" + "AABB/242/AA") * 4              # (...and a less quiet one's)
+    data = {"a file": {"mimeType": "application/pdf", "blob": pdf}, "a sound's frames": {"type": "image", "data": frames},
+            "a text with nothing to mask": {"mimeType": "text/plain", "blob": words}, "a data: URL": {
+                "href": "data:application/pdf;base64," + pdf}, "one colour's pixels": {"pixels": "0000" * 40},
+            "a quiet sound": {"samples": quiet}, "a less quiet one": {"samples": louder}, "in JSON text": {"text": json.dumps({"file": {"name": "a.pdf", "data": pdf}})},
+            "in a program's output": {"text": "a.pdf\n" + "\n".join(re.findall(".{1,76}", pdf[:76 * 600]))},
+            "in a list": {"files": [pdf, frames]}}
+    changed = [(what, len(a)) for what, v in data.items() for a in ([], act, uk, ca)
+               if cardmask.mask_value(json.loads(json.dumps(v)), a) != (v, 0)]
+    check("encoded data stays as it is, with a purchase open or not, wherever it stands (a field of its own, a data: URL, JSON "
+          "text, a program's output)", not changed and "4/55" in words and quiet in json.dumps(data["a quiet sound"]), changed)
+    long_ = "Zm9vYmFy" * 9
+    kept = [(long_ + "+" + NUMBER + "+" + long_, []), (long_ + "-4242-4242-4242-4242-" + long_, []),
+            (long_ + NUMBER + long_, act), (long_ + "_expiry_11/30_" + long_, act), (long_ + "_postcode_SW1A1AA_" + long_, uk),
+            (long_ + "_zip_94107_" + long_, act), (long_ + "_cvc_123_" + long_, act), (long_ + " 11/30", act),
+            ("11/30 " + long_, act), (long_ + " SW1A 1AA " + long_, uk)]
+    left = [v for v, a in kept if re.search("4242|11/30|SW1A|94107|_123_", cardmask.mask_value({"x": v}, a)[0]["x"])]
+    check("...but a card number in it, and a part after a word that names it, are masked, as is one beside it", not left, left)
+    inside = [("CVC: 123, expires 11/30, ZIP 94107", ()), (json.dumps({"cvc": "123", "n": NUMBER}), ()), ("123", ("cvc",)),
+              (b64.b64encode(json.dumps({"exp_month": "11"}).encode()).decode(), ())]
+    left = []
+    for text, field in inside:
+        v = {(field or ("note",))[0]: b64.b64encode(text.encode()).decode()}
+        for form in (v, {"text": json.dumps(v)}):
+            out = cardmask.mask_value(json.loads(json.dumps(form)), act)[0]
+            out = next(iter((json.loads(out["text"]) if "text" in out else out).values()))
+            got = b64.b64decode(out).decode()
+            got = b64.b64decode(got).decode() if text is inside[-1][0] else got
+            if re.search("123|11|94107|4242", got) or "hidden by metacomputer" not in got:
+                left.append((form, got))
+    check("...and text sent as base64 is masked as that text whatever its field is called, and encoded again", not left, left)
+    both = b64.b64encode(b"exp 11/30 12/31, CVC: 123>>").decode() + "2400040404040402"       # (its end: a card number, and text)
+    out, n = cardmask.mask_value({"note": both}, act)
+    check("...with a card number its characters spell masked too", len(both) % 4 == 0 and "=" not in both and n == 4
+          and "2400040404040402" not in out["note"] and M in out["note"], (out, n))
     shot = "iVBORw0KGgoAAAANSUhEUgAA/" + NUMBER + "/" + "A" * 42      # a PNG's first bytes, then digits that would read as a card number
     kept = [{"type": "image", "data": shot, "mimeType": "image/png"}, {"note": shot}, {"blob": shot}, {"u": "data:image/png;base64," + shot}]
     check("...while an image's bytes stay as they are under any name", len(shot) % 4 == 0

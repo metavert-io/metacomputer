@@ -385,25 +385,47 @@ def typed_as_sizes():
             and "held in memory only" in raw("config/driver-mcp-cache.json"))
 
 
+CARD_HINTS = [{"exp": True, "cvc_len": 3, "zip_shape": "A9 9AA"}]        # an open purchase's shapes
+
+
 def card_media_by_bytes():
-    """An image's bytes pass whatever stands beside them; words under an image's name, or in a blob of any type, don't."""
+    """An image's bytes pass whatever stands beside them; words under an image's name, or sent as base64, don't."""
     import cardmask
     number, png = "4242 4242 4242 4242", base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(90)).decode()
-    words = base64.b64encode(f"card {number}".encode()).decode()
+    words, plain = (base64.b64encode(t.encode()).decode() for t in (f"card {number}", "a card, no number"))
     pic = {"type": "text", "data": png}
     said = [{"type": "image", "mimeType": "image/png", "data": number}, {"screenshot": number},
-            {"mimeType": "application/octet-stream", "blob": words}]
+            {"mimeType": "application/octet-stream", "blob": words}, {"text": words}]
     return (cardmask.mask_value(dict(pic))[0] == pic and all(cardmask.mask_value(d)[1] for d in said)
+            and cardmask.mask_value({"text": plain}, CARD_HINTS) == ({"text": plain}, 0)
             and "skip = media_fields(v)" in raw("lib/cardmask.py"))
 
 
-def card_part_names():
-    """A security code is masked however its field's name is written, beside another part's name, and one level down."""
+def card_shapes_in_data(run, digits, back):
+    """In a run of base64's characters of that length: a card number that passes the check, whole or in groups of that many
+    digits, and the shapes of an expiry and a lettered postal code only after their names; in shorter text, all of them."""
     import cardmask
-    hints = [{"exp": True, "cvc_len": 3, "zip_shape": "99999"}]
-    return all("123" not in json.dumps(cardmask.mask_value(d, hints)[0]) for d in (
-        {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
-        {"name": "Security code, expiry", "value": "123"}, {"name": "Security code", "value": {"text": "123"}}))
+
+    def data(what, n=run):                       # (its other characters: no digit, and no word at its ends)
+        return ("AbCd+" * n)[:(n - len(what)) // 2] + what + ("/xYz" * n)[:n - len(what) - (n - len(what)) // 2]
+    card, not_card, small = "4242424242424242", "4242424242424243", "42/42/42/42/42/42/42/42"
+    groups = "/".join(card[i:i + digits] for i in range(0, 15, digits)) + card[15:]
+    hit = lambda t: cardmask.mask(t, CARD_HINTS)[1]     # noqa: E731
+    return (all(hit(data(f"/{t}/")) for t in (card, groups)) and not any(hit(data(f"/{t}/")) for t in (not_card, small, "+12/30+"))
+            and all(hit(data(f"/{t}/", 40)) for t in (card, not_card, small, "+12/30+"))
+            and hit("Expiry " + data("+12/30+", run)[run // 2 - back // 2:]) and cardmask.DATA_RUN == run)
+
+
+def card_part_names():
+    """A security code is masked however its field's name is written, beside another part's name, and at any depth below it;
+    an object's own words count for its value alone."""
+    import cardmask
+    node = {"name": "Security code", "element_index": 123, "value": {"now": {"text": "123"}}}
+    got = cardmask.mask_value(json.loads(json.dumps(node)), CARD_HINTS)[0]
+    return got["element_index"] == 123 and "123" not in json.dumps(got["value"]) and all(
+        "123" not in json.dumps(cardmask.mask_value(d, CARD_HINTS)[0]) for d in (
+            {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
+            {"name": "Security code, expiry", "value": "123"}, {"securityCode": {"raw": [{"now": "123"}]}}))
 
 
 def python_311():
@@ -4423,7 +4445,7 @@ CLAIMS = [
     ("SECURITY.md", r"Always: a run of 12-19 digits that starts like a card number \(2-6\) and passes the card\s+check, whole or in groups with up to three separators of any kind between them, standing on its own",
      lambda m: 'return 12 <= len(digits) <= 19 and digits.isdigit() and digits[0] in CARD_START and luhn(digits)' in raw("lib/cardmask.py")
      and 'CARD_START = "23456"' in raw("lib/cardmask.py") and "return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)" in raw("lib/cardmask.py")
-     and "if is_card(digits) and _bounded(text, run[a][0], run[b][1]):" in raw("lib/cardmask.py")
+     and "if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
      and "if isinstance(v, float) and v == v and abs(v) < 1e20 and v.is_integer() and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
@@ -4494,11 +4516,21 @@ CLAIMS = [
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"never touches an\s+image's or a sound's bytes \(base64 or a data: URL\), told by those bytes and never by a "
-                    r"field's name or a type beside it;\s+a resource's blob that holds text, whatever type it says it is, is "
-                    r"decoded, masked and encoded again",
+                    r"field's name or a type beside it\.\s+Text sent as base64 \(a string that is base64 as a whole, a "
+                    r"resource's blob among them, whatever type it says it is\) is\s+decoded, masked and encoded again, or left "
+                    r"as it came when nothing in it is masked",
      lambda m: card_media_by_bytes()),
-    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), a field or an "
-                    r"object that names two parts is tried as each, and a value nested in\s+such a field counts as its value",
+    ("SECURITY.md", r"Any other encoded data \(a PDF's\s+bytes: (\d+) or more of base64's characters in a row, wherever they "
+                    r"stand\) spells such shapes by chance, and a mask would\s+break the file, so less is looked for in it, a "
+                    r"purchase open or not: a card number that passes the card check, whole or\s+in groups of (three) digits or "
+                    r"more, and an expiry or a postal code with letters only after a word that names it on the\s+same line, at "
+                    r"most (\d+) characters before\. A number split into parts isn't looked for there",
+     lambda m: card_shapes_in_data(int(m[1]), 3, int(m[3])) and "text[max(0, at - 40):at]" in raw("lib/cardmask.py")
+     and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
+    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
+                    r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
+                    r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "
+                    r"names one \(its other numbers, a position or an index, stay\)",
      lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')
@@ -4779,7 +4811,7 @@ CLAIMS = [
      and raw("lib/actionlog.py").index("cardmask.mask_value(msg, _card_hints())") < raw("lib/actionlog.py").index('rec["result"] = summarize_result(msg.get("result"), self.keep_text, mk)')
      and '"sha256": hashlib.sha256(canonical(res))' not in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub then masks aggressively in that VM's results: any run of 12 or more digits",
-     lambda m: "if sum(len(g[2]) for g in groups[i:j + 1]) >= 12:" in raw("lib/cardmask.py")
+     lambda m: "if sum(len(g[2]) for g in run) >= 12:" in raw("lib/cardmask.py")
      and "text, n = _replace(text, _active_card_spans(text, groups), CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")

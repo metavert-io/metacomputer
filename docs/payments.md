@@ -194,7 +194,7 @@ not a guarantee against a deceptive one.
 |---|---|
 | The card's number, expiry, security code, name, postal code | Never from the vault: not in `pay`'s output, `list`, the audit log or the events |
 | A card number read back from the page after a fill | Masked by the hub in everything the driver sends (`[card number hidden by metacomputer]`), as text, split across values, or a JSON number; the action log and the hub's own logs keep it masked too |
-| The other parts read back while a purchase is open on that VM | Masked by shape and by what names them (an expiry, the security code and postal code in a field, a JSON field or after a label that names them, `CVC:123` too, a postal code with letters anywhere) and the name by its fingerprint; meanwhile any run of 12 or more digits in that VM's results is masked, card or not |
+| The other parts read back while a purchase is open on that VM | Masked by shape and by what names them (an expiry, the security code and postal code in a field, a JSON field or after a label that names them, `CVC:123` too, a postal code with letters anywhere) and the name by its fingerprint; meanwhile any run of 12 or more digits in that VM's results is masked, card or not (inside a file sent as base64, only one that passes the card check) |
 | The same parts after the purchase ends (still on the page) | Visible, like any text on the page, except a card number |
 | The page in a screenshot or a desktop recording, or a number spelled some other way | Visible: the hub can't mask pixels, and masks are patterns. Don't screenshot or record a filled card form |
 | The card's label, policy, caps, what it spent | Yes (`list`) |
