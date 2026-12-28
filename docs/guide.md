@@ -294,7 +294,8 @@ metacomputer secrets unlock --for 1h     # keep this terminal open while Claude 
 
 Values are typed with the echo off, never on a command line. Write the recovery key
 down and keep it away from this Mac. `set` on a name that already exists refuses unless
-you add `--replace` (see [Rotate keys and keep an audit trail](#rotate-keys-and-keep-an-audit-trail)).
+you add `--replace`, which keeps every setting you don't type again (see
+[Rotate keys and keep an audit trail](#rotate-keys-and-keep-an-audit-trail)).
 
 Or bring the logins you already have, in your own terminal:
 
@@ -534,6 +535,10 @@ metacomputer secrets set openai --kind api --api-host api.openai.com --replace  
 metacomputer secrets rekey                 # new passphrase, data key, Enclave key and recovery key
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
+
+`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
+projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
+more than before. To drop a setting, delete the secret and set it again.
 
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The

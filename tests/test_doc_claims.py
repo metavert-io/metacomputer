@@ -162,7 +162,7 @@ def code_requests_only_from_the_socket():
 
 def set_default():
     """`secrets set` without --approval."""
-    return swift(CMDS, r'let approval = a\.last\("approval"\) \?\? "(\w+)"')
+    return swift(CMDS, r'approval: isPay \? "each" : approval \?\? old\?\.approval \?\? "(\w+)"')
 
 
 def imports_ask_each():
@@ -1136,6 +1136,35 @@ def asking_ends_what_was_allowed():
             and "stillCoveredWords(covering)" in a and "stillCoveredWords(covering)" in c
             and c.count("p.dropRules(secret: name)") == 2 and c.count("p.dropRules(session: name)") == 1
             and c.count("recordDroppedRules(paths, key, rules, why:") == 3 and '["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]' in a)
+
+
+def replace_keeps_settings():
+    """set --replace: each setting is the one typed, else the one the secret has when it's written (read in the vault's update, so
+    another terminal's change holds); replacedWords says what stayed, what changed and what allows more than before."""
+    c = raw("vault/Commands.swift")
+    f = c[c.index("    func settings(_ old: Secret?) throws -> Secret {"):c.index('    if !a.has("replace") { _ = try settings(nil) }')]
+    u = c[c.index("        was = p.secrets[name]\n"):c.index("        p.secrets[name] = s\n")]
+    w = c[c.index("func replacedWords("):c.index("/// `--answer-timeout`: how long one proxied answer")]
+    return (all(x in f for x in ("username ?? same?.username", "origins.isEmpty ? same?.origins ?? [] : origins", 'approval ?? old?.approval ?? "session"',
+                                 "projects.isEmpty ? old?.projects : projects", "apiHeader ?? same?.api_header ?? defaultAPIHeader",
+                                 'a.last("api-path-prefix") == nil ? same?.api_path_prefix : apiPrefix', "answerTimeout ?? same?.api_answer_timeout_s",
+                                 "o.label ?? same?.card_label ?? name", "o.clearCaps ? nil : o.caps ?? same?.caps", "o.pay ?? (elsewhere ? nil : same?.pay)",
+                                 "o.singleUse || same?.single_use == true ? true : nil", "o.merchantLocked || same?.merchant_locked == true ? true : nil",
+                                 "o.allowFrames ?? same?.allowed_frames"))
+            and "var s = try settings(was)" in u and 'if was != nil && !a.has("replace") { throw' in u
+            and "if was == nil && existing.secrets[name] != nil { throw" in u
+            and all(f'setting("{o}"' in w for o in ("approval", "project", "username", "origin", "api-host", "header", "api-path-prefix", "answer-timeout",
+                                                   "label", "pay", "single-use", "merchant-locked", "allow-frame"))
+            and all(x in w for x in ('out.append("Kept from before:', 'out.append("Changed:', 'out.append("Allows more than before:', "$0.loosened(to: now.caps)")))
+
+
+def same_account_keeps_id():
+    """sameAccount: the kind, username, sites and API host (a card or shop entry is always the same one); only then the id stays."""
+    c = raw("vault/Commands.swift")
+    return ('a.kind == b.kind && (["card", "shop"].contains(a.kind)\n' in c
+            and '|| ((a.username ?? "") == (b.username ?? "") && Set(a.origins) == Set(b.origins) && a.api_host == b.api_host))' in c
+            and "s.id = account?.id ?? newSecretID()" in c and "let account = same.flatMap { sameAccount($0, s) ? $0 : nil }" in c
+            and "if let o = was, !sameAccount(o, s) {" in c)
 
 
 def nothing_cut_read_as_whole():
@@ -4810,6 +4839,15 @@ CLAIMS = [
                     r"before it needs a later number and a later time, both covered by its\s+MAC\. \(Written after this Mac's clock was "
                     r"set back, its time is earlier: then the chain\s+has to hold from the log's first line to it\.\)",
      lambda m: presence_history_chained()),
+    ("SECURITY.md", r"`--replace` keeps every setting you don't type again: the approval, the projects and\s+the username; an API secret's header, path "
+                    r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
+                    r"and what changed, and names apart whatever allows more than before\.",
+     lambda m: replace_keeps_settings()),
+    ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
+                    r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
+     lambda m: same_account_keeps_id()),
+    ("docs/payments.md", r"An agent card given\s+a site it didn't have asks about every purchase again, until you add `--pay agent`\.",
+     lambda m: "let elsewhere = same.map { !$0.origins.isEmpty && !Set(s.origins).isSubset(of: $0.origins) } ?? false" in raw("vault/Commands.swift")),
     ("SECURITY.md", r"It's for the secret as it is then: a new value, `policy\s+NAME --approval each` and `delete` end it, and another secret "
                     r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
                     r"given then is refused",

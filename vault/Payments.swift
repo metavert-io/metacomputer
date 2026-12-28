@@ -586,6 +586,22 @@ struct CardCaps: Codable {
         }
     }
 
+    /// Whether `now` lets through what these would stop: a cap gone, raised, over a shorter period or in another currency.
+    func loosened(to now: CardCaps?) -> Bool {
+        guard !isEmpty else { return false }
+        guard let now, now.currency == currency else { return true }
+        func looser(_ old: Int?, _ new: Int?, per: Int? = nil, now newPer: Int? = nil) -> Bool {
+            guard let old else { return false }
+            guard let new else { return true }
+            return new > old || (newPer ?? 0) < (per ?? 0)
+        }
+        return looser(per_purchase, now.per_purchase) || looser(per_period, now.per_period, per: period_s, now: now.period_s)
+            || (merchants ?? []).contains { m in
+                let n = (now.merchants ?? []).first { $0.origin == m.origin }
+                return looser(m.amount, n?.amount, per: m.period_s, now: n?.period_s)
+            }
+    }
+
     /// One line, as list and the approval show it.
     var words: String {
         var w: [String] = []

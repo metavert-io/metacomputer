@@ -536,10 +536,14 @@ extension UnlockServer {
                 why = "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"
             } else if d.kind == "vault" {
                 let vname = captureVaultName(name)!
-                let (sec, problem) = captureVaultSecret(d, value: value, old: p.secrets[vname])
-                if let sec {
-                    do { try updateVault(paths, key) { q in q.secrets[vname] = sec }; ok = true } catch { why = "the vault couldn't be written" }
-                } else { why = problem }
+                do {
+                    // (Made from the secret as it is then: its settings may have changed while the capture ran.)
+                    try updateVault(paths, key) { q in
+                        let (sec, problem) = captureVaultSecret(d, value: value, old: q.secrets[vname])
+                        if let sec { q.secrets[vname] = sec }
+                        (ok, why) = (sec != nil, problem)
+                    }
+                } catch { (ok, why) = (false, "the vault couldn't be written") }
             } else {
                 (ok, why) = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
             }
@@ -841,8 +845,13 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let d = p.capture_dests![t]!
         if d.kind == "vault" {
             let vname = captureVaultName(name)!
-            let (sec, why) = captureVaultSecret(d, value: value, old: p.secrets[vname])
-            if let sec { try updateVault(paths, key) { q in q.secrets[vname] = sec }; reached.append(t) } else { failed.append("\(t) (\(why ?? "error"))") }
+            var why: String?
+            try updateVault(paths, key) { q in
+                let (sec, problem) = captureVaultSecret(d, value: value, old: q.secrets[vname])
+                if let sec { q.secrets[vname] = sec }
+                why = problem
+            }
+            if let why { failed.append("\(t) (\(why))") } else { reached.append(t) }
         } else {
             let (ok, why) = runCaptureDest(d, name: name, value: value, rotate: true)
             if ok { reached.append(t) } else { failed.append("\(t) (\(why ?? "error"))") }

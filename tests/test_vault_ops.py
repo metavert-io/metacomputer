@@ -2207,7 +2207,7 @@ def run(td, procs):
     st, _, _ = vm_request("GET", "/api1/v1/echo", {"Authorization": "Bearer " + tok6.get("token", "")})
     check("...a new token carries the new value", st == 200 and up.got[-1]["headers"].get("authorization") == "Bearer " + UPSTREAM_VALUE2,
           st)
-    rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--header", "Authorization: Bearer {value}", "--replace"],
+    rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--api-path-prefix", "/", "--replace"],
                   [("Vault passphrase", current + "\n"), ("API key for api1", UPSTREAM_VALUE2 + "\n")])
     n_up = len(up.got)
     st, _, _ = vm_request("GET", "/api1/v2/other", {"Authorization": "Bearer " + tok6.get("token", "")})
@@ -2219,6 +2219,74 @@ def run(td, procs):
     r = client("tokens")
     check("deleting a secret ends its tokens (refused, and gone from the list)", rc == 0 and st in (401, 404)
           and tok8.get("token_id", "?") not in r.stdout, (st, r.stdout))
+
+    # --- 8b. a new value keeps the rest: only an option typed again changes --------------------------------------
+    def as_listed(name):
+        got_ = {x["name"]: x for x in json.loads(client("list", "--json").stdout or "{}").get("secrets", [])}.get(name, {})
+        return {k: got_.get(k) for k in ("approval", "projects", "username", "origins", "api_host", "api_header", "api_path_prefix", "answer_timeout_s")}
+
+    def put(name, *args, meanwhile=None):
+        """`set NAME --kind ...` with its value typed (after meanwhile()): the exit code, and what it said."""
+        p_ = ts.Pty([BIN, "set", name, "--kind", *args], env)
+        procs.append(p_)
+        try:
+            p_.expect("Vault passphrase")
+            p_.send(current + "\n")
+            p_.expect("Password for" if args[0] == "password" else "API key for")
+            if meanwhile:
+                meanwhile()
+            p_.send(PW_VALUE + "\n")
+            if args[0] == "password":
+                p_.expect("same password again")
+                p_.send(PW_VALUE + "\n")
+            return p_.wait(60), " ".join(p_.text().split())
+        finally:
+            p_.close()
+
+    def part(text, start):
+        """The words of one of the lines about what stayed or changed (empty: there's none)."""
+        return (re.findall(re.escape(start) + r" (.*?)\.(?= [A-Z(]|$)", text) or [""])[0]
+    login, apikey = ["password", "--origin", SITE], ["api", "--api-host", upstream]
+    put("keep-pw", *login, "--username", "dummy-user", "--approval", "each", "--project", proj1)
+    put("keep-api", *apikey, "--header", "x-api-key: {value}", "--api-path-prefix", "/v1", "--answer-timeout", "30s", "--approval", "each",
+        "--project", proj1)
+    was = as_listed("keep-pw"), as_listed("keep-api")
+    rc, out = put("keep-pw", *login, "--replace")
+    rc2, out2 = put("keep-api", *apikey, "--replace")
+    now = as_listed("keep-pw"), as_listed("keep-api")
+    kept, kept2 = part(out, "Kept from before:"), part(out2, "Kept from before:")
+    check("set --replace with only a new value keeps the secret's protections: its approval, projects and username, an API secret's header, "
+          "path prefix and answer time", rc == rc2 == 0 and now == was and was[0]["approval"] == was[1]["approval"] == "each"
+          and was[0]["projects"] == was[1]["projects"] == [proj1] and was[1]["api_path_prefix"] == "/v1" and was[1]["answer_timeout_s"] == 30,
+          (was, now))
+    check("...and says which it kept", all(x in kept for x in ("--approval each", f"--project {proj1}", "--username dummy-user"))
+          and all(x in kept2 for x in ("--approval each", f"--project {proj1}", "--header x-api-key: {value}", "--api-path-prefix /v1",
+                                       "--answer-timeout 30 s")) and "Changed:" not in out + out2 and "Allows more" not in out + out2, (out, out2))
+    rc, out = put("keep-api", *apikey, "--approval", "session", "--api-path-prefix", "/", "--answer-timeout", "40s", "--project", proj1,
+                  "--project", proj2, "--replace")
+    now, more = as_listed("keep-api"), part(out, "Allows more than before:")
+    check("...an option typed again does change, and each one that allows more than before is named, with what it was", rc == 0
+          and (now["approval"], now["api_path_prefix"], now["answer_timeout_s"], now["projects"]) == ("session", None, 40, [proj1, proj2])
+          and all(x in more for x in ("--approval session (was each)", "--api-path-prefix / (was /v1)", "--answer-timeout 40 s (was 30 s)",
+                                      f"--project {proj1}, {proj2} (was {proj1})"))
+          and part(out, "Kept from before:") == "--header x-api-key: {value}", (now, out))
+    rec = [x for x in audit_recs() if x.get("op") == "rotate" and x.get("name") == "keep-pw"][-1]
+    check("the audit record of a replacement says what holds now, kept or typed", rec.get("approval_mode") == "each"
+          and rec.get("projects") == [proj1] and rec.get("origins") == [SITE], rec)
+    # Another terminal's change, made while the value is typed here, isn't undone.
+    ways = []
+    tty([BIN, "policy", "keep-pw", "--approval", "session"], [("Vault passphrase", current + "\n")])
+    rc, out = put("keep-pw", *login, "--replace", meanwhile=lambda: ways.append(
+        tty([BIN, "policy", "keep-pw", "--approval", "each"], [("Vault passphrase", current + "\n")])[0]))
+    check("a policy set in another terminal while the new value is typed holds after it", ways == [0] and rc == 0
+          and as_listed("keep-pw")["approval"] == "each", (ways, rc, as_listed("keep-pw"), out))
+    ways = []
+    rc, out = put("keep-new", *login, "--username", "second", meanwhile=lambda: ways.append(put("keep-new", *login, "--username", "first")[0]))
+    rc2, out2 = put("keep-pw", *login, "--replace", meanwhile=lambda: ways.append(
+        tty([BIN, "delete", "keep-pw"], [("Vault passphrase", current + "\n")])[0]))
+    check("a secret saved under the name in the meantime isn't replaced without --replace, and one deleted in the meantime doesn't come back",
+          ways == [0, 0] and rc != 0 and as_listed("keep-new")["username"] == "first" and rc2 != 0 and as_listed("keep-pw")["origins"] is None
+          and "in the meantime" in out and "in the meantime" in out2, (ways, rc, out, rc2, out2))
     tok4 = js(client("token", "api1", "--vm", "opsvm").stdout)
 
     # --- 9. sealed sessions and rotate-session-key -------------------------------------------------------

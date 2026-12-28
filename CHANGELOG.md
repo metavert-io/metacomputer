@@ -341,6 +341,11 @@ All notable changes to metacomputer are recorded here. The format follows
   long an approval lasts"). Another secret that gets the name after a `delete`, or another account's put there with `set
   --replace`, asks. A rule that names a deleted or replaced secret is removed with it, and the command says so. And one
   replaced, deleted or made to ask while its question waits isn't used: the answer says to ask again.
+- **`secrets set --replace` keeps the secret's protections** (`vault/Commands.swift`; SECURITY.md, "Setting it up"). Only
+  what you type again changes. What you left out went back to its default before: `--approval each`, `--project`, an API
+  secret's `--api-path-prefix` and `--answer-timeout`, and a card's single use, merchant lock and payment forms. If you've
+  replaced a secret, look at it with `secrets list`. The command lists what it kept and what changed now, and names apart
+  whatever allows more than before. A change made in another terminal while you type the value isn't undone.
 
 ## [0.10.0] - 2026-12-23
 

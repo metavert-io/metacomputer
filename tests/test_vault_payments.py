@@ -2027,6 +2027,40 @@ def run(td, procs):
         check("a cap on each purchase alone counts nothing, so it isn't held up", rc == 0 and rc2 == 0 and "can't count" not in out2
               and r.returncode == 0 and js(r.stdout).get("total") == "EUR 5.00", (out[-200:], out2[-300:], r.stdout[-300:]))
 
+    # --- 7b. a new number keeps the card's limits ------------------------------------------------------------------------------
+    with section("7b. a new number keeps the card's limits"):
+        frame = "https://pay.example"
+        rc0, out0 = card_tty("keptcard", ["--label", "Kept Card", "--origin", SITE, "--single-use", "--merchant-locked", "--allow-frame", frame,
+                                          "--pay", "agent", "--currency", "EUR", "--max-purchase", "20", "--max-per", "100/30d"], number=NUMBER2)
+        rc, out = card_tty("keptcard", ["--replace"])
+        flat = " ".join(out.split())
+        check("set --kind card --replace with only a new number keeps the card's site, single use, merchant lock, payment forms, label, pay "
+              "policy and caps", rc0 == rc == 0 and f'card "Kept Card" (only at {SITE}), single-use, merchant-locked, payment forms allowed without a '
+              f"question: {frame}: an agent card" in flat and "; caps: at most EUR 20.00 a purchase, EUR 100.00 per 30 days." in flat, (out0[-300:], flat[-900:]))
+        kept = flat.split("Kept from before:")[-1].split("(Type an option")[0] if "Kept from before:" in flat else ""
+        check("...and says so, by their options", all(x in kept for x in ("--label Kept Card", f"--origin {SITE}", "--single-use", "--merchant-locked",
+                                                                         f"--allow-frame {frame}", "--pay agent", "caps: at most EUR 20.00"))
+              and "Allows more" not in flat, flat[-900:])
+        rc, out = card_tty("keptcard", ["--replace", "--max-purchase", "50", "--allow-frame", frame, "--allow-frame", "https://other.example"])
+        flat = " ".join(out.split())
+        more = flat.split("Allows more than before:")[-1] if "Allows more than before:" in flat else ""
+        check("...a cap raised and a payment form added are named as allowing more, with what they were; the other caps stay", rc == 0
+              and "caps: at most EUR 50.00 a purchase, EUR 100.00 per 30 days (was at most EUR 20.00 a purchase, EUR 100.00 per 30 days)" in more
+              and f"--allow-frame {frame}, https://other.example (was {frame})" in more, flat[-900:])
+        rc, out = card_tty("keptcard", ["--replace", "--origin", SITE2])
+        flat = " ".join(out.split())
+        check("...with another site, the card asks again (paying without a question was said for its old site), and both are said", rc == 0
+              and f"(only at {SITE2}), single-use, merchant-locked" in flat and "every purchase asks you first" in flat and "--pay ask (was agent)" in flat
+              and f"--origin {SITE2} (was {SITE})" in flat, flat[-900:])
+        rc, _ = card_tty("countcard", ["--label", "Count Card", "--pay", "agent", "--currency", "USD", "--max-per", "100/30d"], number=NUMBER2)
+        sflag("read-text", "Total $3.00")
+        r = client("pay", "countcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--fill", "number=#cc")
+        client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+        before = spent("countcard")
+        rc2, out = card_tty("countcard", ["--replace", "--origin", SITE])
+        check("what the card spent before goes on counting toward its caps after a new number", rc == rc2 == 0 and before == "USD 3.00"
+              and spent("countcard") == before, (before, spent("countcard"), out[-400:]))
+
     # --- 8. human mode: the total after its label, then the focused field ------------------------------------------------------
     with section('8. human mode: the total after its label, then the focused f'):
         sflag("human-totals", json.dumps(["total $9.99 Shipping $1.00"]))

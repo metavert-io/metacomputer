@@ -3102,6 +3102,12 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
   Secure Enclave and rotation" below). `--no-enclave` makes a passphrase-only vault.
 - Values are typed with the echo off, never on a command line. A password is asked
   for twice. Changing an existing secret's value needs `--replace` (a rotation).
+- `--replace` keeps every setting you don't type again: the approval, the projects and
+  the username; an API secret's header, path prefix and answer time; a card's sites,
+  label, pay policy, caps, single use, merchant lock and payment forms. It lists what it
+  kept and what changed, and names apart whatever allows more than before. To go without
+  one, delete the secret and set it again. A change made in another terminal while you
+  type the value holds.
 - An API secret names its host (`--api-host`), the header it goes in (`--header
   'x-api-key: {value}'`; the default is `Authorization: Bearer {value}`), optionally
   a path prefix (`--api-path-prefix /v1/`) and how long one answer may take
@@ -3746,8 +3752,9 @@ never reused, unlike a name. Importing again replaces only that one, never anoth
 account's code on the same site, not even one whose login had the same name before.
 Deleting a login leaves its code tied to no login (`delete` says so); replacing a code with
 `set --replace` keeps its login. A replacement for another account (another kind, another
-username, or other sites) is a new secret with a new id: any code tied to the old one is
-untied, and `set` says so (`totp_unlinked` in its record). A code an earlier build tied to
+username, other sites, or another host for an API secret) is a new secret with a new id:
+any code tied to the old one is untied, and `set` says so (`totp_unlinked` in its record).
+A card always keeps its id, so what it spent goes on counting. A code an earlier build tied to
 its login by name is tied by that login's id the first time the vault is opened with the
 passphrase (or untied, when no login of that name is left), in one write that gives each
 such login one id for every reference to it, and the command says which;
