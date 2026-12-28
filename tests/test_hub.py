@@ -114,15 +114,17 @@ def find(wid):
 
 def observed(w, whole, sess, state):     # what a batch's read says of a window whose tree the test set: all of it, or
     counter[0] += 1                      # what changed since its last read
-    sid, new, old = f"s{counter[0]:08d}", w["tree"].split("\n"), trees.get(w["window_id"])
-    trees[w["window_id"]], snaps[sid] = new, (w["window_id"], sess)
+    sid, new, (was, old) = f"s{counter[0]:08d}", w["tree"].split("\n"), trees.get(w["window_id"]) or (None, None)
+    trees[w["window_id"]], snaps[sid] = (sid, new), (w["window_id"], sess)
     state.update(pid=w.get("pid"), window_title=w.get("title"), snapshot_id=sid)
     if whole or old is None:
         state.update({} if whole else {"since_status": "no_baseline"}, tree_markdown=w["tree"], truncated=False,
                      elements_complete=True, returned_element_count=len(new), total_element_count=len(new))
         return f"snapshot_id={sid}\n{w['tree']}"
-    rows = ["+ " + l.strip()[2:] for l in new if l not in old] + ["- " + l.strip()[2:] for l in old if l not in new]
-    state.update(since_status="diff", tree_diff="\n".join([f"since its last read: {len(rows)} rows"] + rows))
+    came, went = [l.strip()[2:] for l in new if l not in old], [l.strip()[2:] for l in old if l not in new]
+    head = (f"since {was}: {len(came)} added, 0 changed, {len(went)} removed. Use element_tokens {sid}:N for + and ~ rows "
+            f"and unchanged rows; - ids are from {was}.")
+    state.update(since_status="diff", tree_diff="\n".join([head] + ["+ " + l for l in came] + ["- " + l for l in went]))
     return f"snapshot_id={sid}\n{state['tree_diff']}"
 
 def said(what, mid):        # the test gives the answer to this request, whatever its shape (say): True when it does
@@ -183,7 +185,7 @@ for line in sys.stdin:
             sc["tree_markdown"] = tree
             sc["window_title"] = w.get("title")
             if not a.get("query"):
-                trees[w["window_id"]] = tree.split("\n")
+                trees[w["window_id"]] = (sid, tree.split("\n"))
         ok(mid, f"snapshot_id={sid} session={sess}" + ("\n" + tree if tree else ""), sc,
            images=1 if shot else 0)
     elif name == "get_browser_state" and a.get("target_id") is not None:   # snapshot mode: the target it was given
@@ -3958,7 +3960,7 @@ def bot_batch_checks():
         beside = {"pid": 50, "window_id": 12, "steps": [{"press_key": {"key": "Tab"}}]}
         res = h.call("run_steps", dict(beside, observe={"window_id": W}))
         check("a batch in another window that observes what changed there, the check among the rows that went: no new "
-              "note, and the mark stays", not res.is_error and "since its last read" in res.text
+              "note, and the mark stays", not res.is_error and "0 added, 0 changed, 1 removed" in res.text
               and "bot check" not in res.text and W in r.hub.bot_marks, (res.text[:300], dict(r.hub.bot_marks)))
         res = h.call("run_steps", dict(beside, observe={"window_id": W, "since": None}))
         check("…one that observes the whole window, without the check, lifts it", not res.is_error

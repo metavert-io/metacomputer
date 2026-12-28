@@ -1462,7 +1462,8 @@ batch normally observes only what changed, so its read lifts a mark, after a han
 when it's of the whole window (`"since": null`, no `query`, and nothing left out by the driver's
 own count); a script's never does. Each window in an answer is looked at on its own: where the
 check fails, the answer says that window wasn't checked, and the others still are. In any read of
-what changed (`since`), a row listed as gone doesn't count as shown.
+what changed (`since`), a row listed as gone doesn't count as shown: as many of its last rows as
+the driver counted as gone, never a line in the text of a row that's shown.
 
 A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
 page whether it's ticked or not, so a whole read never stops showing it. When you end a

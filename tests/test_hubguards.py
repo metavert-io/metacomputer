@@ -1754,13 +1754,22 @@ def batch_read_checks():
     asked = {"pid": pid, "window_id": win, "steps": [{"tool": "press_key", "args": {"key": "Return"}}]}
     observed = dict(asked, observe={})
 
-    def batch(kind, rows="", **state):
+    def batch(kind, rows="", gone=None, **state):
         """A real batch's answer: "scrolled" observed the whole window, "diff" what changed there since an earlier read;
-        rows added to what it read, state to its structured part."""
+        rows added to what it read (and to the driver's count of a diff's; gone: how many of them went, when the lines
+        after "- " aren't just those), state to its structured part."""
         with open(os.path.join(TESTS, "fixtures", "hidden_text", f"firefox-{kind}-run-steps-both.json"),
                   encoding="utf-8") as f:
             res = json.load(f)
         st = res["structuredContent"]["observation"]["state"]
+        if kind == "diff":
+            n = [len(re.findall(rf"^{re.escape(sign)} ", rows, re.M)) for sign in "+~-"]
+            n = [n[0], n[1] + 2, n[2] if gone is None else gone]
+            st["diff_counts"] = dict(zip(("added", "changed", "removed"), n))
+            was, now = "0 added, 2 changed, 0 removed", "{} added, {} changed, {} removed".format(*n)
+            for part in res["content"]:
+                part["text"] = part["text"].replace(was, now)
+            st["tree_diff"] = st["tree_diff"].replace(was, now)
         st["tree_diff" if kind == "diff" else "tree_markdown"] += rows
         res["content"][1]["text"] += rows
         st.update(state)
@@ -1802,6 +1811,8 @@ def batch_read_checks():
                 ("…what changed, the check among the rows that came", "run_steps", batch("diff", "\n+ " + box), observed,
                  "recaptcha"),
                 ("…or among the rows that changed", "run_steps", batch("diff", "\n~ " + box), observed, "recaptcha"),
+                ("…or in the text of a row that came, after a line that starts like a row that went", "run_steps",
+                 batch("diff", f'\n+ [53] section "Before you go on:\n- {box}"', gone=0), observed, "recaptcha"),
                 ("…or shown by the window's title alone", "run_steps", batch("diff", window_title="Just a moment..."),
                  observed, "cloudflare_title"),
                 ("a batch that failed at a step, the check in the read the driver makes then", "run_steps",

@@ -4060,10 +4060,13 @@ CLAIMS = [
      and 'if c["pid"] is None or c["pid"] == pid' in hub_fn("cleared_reach")),
     ("SECURITY.md", r"Cloudflare's \"Just a moment\.\.\.\" title\s+\(a browser's window adds the browser's name to it\)",
      lambda m: titles_in_browsers()),
-    ("SECURITY.md", r"In any read of what changed \(`since`\), a row listed as gone\s+doesn't count as shown",
-     lambda m: [botcheck_mod().scan({"content": [], "structuredContent": {"tree_diff": "since s1: 1 row\n" + sign +
-                                                                          ' [3] check box "I\'m not a robot"'}})[0]
-                for sign in "+~-"] == ["recaptcha", "recaptcha", None]),
+    ("SECURITY.md", r"In any read of\s+what changed \(`since`\), a row listed as gone\s+doesn't count as shown: as many of its "
+                    r"last rows as the driver counted as gone, never a line in\s+the text of a row that's shown",
+     lambda m: [botcheck_mod().scan({"content": [], "structuredContent": {
+         "tree_diff": f"since s1: {n}. Use s2:N\n{row}" + ' [3] check box "I\'m not a robot"'}})[0]
+                for n, row in (("1 added, 0 changed, 0 removed", "+"), ("0 added, 1 changed, 0 removed", "~"),
+                               ("0 added, 0 changed, 1 removed", "-"), ("1 added, 0 changed, 0 removed", '+ [2] text "x\n-'))]
+     == ["recaptcha", "recaptcha", None, "recaptcha"]),
     ("SECURITY.md", r"A read the check can't look at in full lifts no mark: a part of it that isn't in a read's shape "
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
                     r"\(it doesn't look past those\), no text at all, or the check failing",

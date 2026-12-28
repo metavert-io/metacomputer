@@ -2,7 +2,9 @@
 """lib/botcheck.py, no VM: each common human check is recognised from the marks it leaves in a window read (tree rows
 and the title), and pages that only talk about CAPTCHAs aren't. The hub's use of it is in tests/test_hub.py."""
 import os
+import re
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import botcheck  # noqa: E402
@@ -173,10 +175,13 @@ wrong = [t for t in [w + end for w in only_words for end in ENDINGS] if by_title
 check("…a page whose title only has those words in it isn't, in any of them", not wrong, wrong)
 
 
-# What changed since an earlier read: rows that came (+), changed (~) and went (-), as the driver writes them.
-def changed(rows):
-    diff = "since s00000001: 1 added, 1 changed, 1 removed. Use element_tokens s00000002:N for + and ~ rows and " \
-           "unchanged rows; - ids are from s00000001.\n" + rows
+# What changed since an earlier read: how many rows came (+), changed (~) and went (-), then those rows, the ones that
+# went last, as the driver writes them. A row's text can run over several lines.
+def changed(rows, gone=None):
+    """gone: how many of these rows went, when the lines after "- " aren't just those."""
+    n = [len(re.findall(rf"^{re.escape(sign)} ", rows, re.M)) for sign in "+~-"]
+    diff = (f"since s00000001: {n[0]} added, {n[1]} changed, {n[2] if gone is None else gone} removed. Use element_tokens "
+            "s00000002:N for + and ~ rows and unchanged rows; - ids are from s00000001.\n" + rows)
     return {"content": [{"type": "text", "text": "window_id=7 pid=50 elements=9 snapshot_id=s00000002\n\n" + diff}],
             "structuredContent": {"since": "s00000001", "since_status": "diff", "tree_diff": diff}}
 
@@ -191,6 +196,31 @@ check("…one listed only among the rows that went, over several lines too, isn'
       == [(None, True, ())] * 3)
 check("…a check that came is still seen when a row that went stands before it",
       botcheck.scan(changed(f'- [2] text "one\ntwo"\n+ {BOX}'))[:2] == ("recaptcha", True))
+# A shown row keeps every line of its text, whatever that looks like: only as many rows as the driver counted are gone.
+HUMAN = "Verify you are human by completing the action below."
+shows = {"a bullet in a row that came": (f'+ [5] section "Before you go on:\n- Keep this tab open\n{HUMAN}"', 0, "cloudflare"),
+         "a bullet in a row that changed, before one that went":
+             (f'~ [5] section "Before you go on:\n- Keep this tab open\n{HUMAN}"\n- [7] text "y"', 1, "cloudflare"),
+         "a line of a row that came, written like a row that went": (f'+ [5] text "x\n- {BOX}"', 0, "recaptcha"),
+         "…before one that went": (f'+ [5] text "x\n- {BOX}"\n- [7] text "y"', 1, "recaptcha"),
+         "fewer rows than were counted as gone": (f'- {BOX}', 2, "recaptcha")}
+wrong = {name: botcheck.scan(changed(rows, gone)) for name, (rows, gone, kind) in shows.items()
+         if botcheck.scan(changed(rows, gone))[:2] != (kind, True)}
+check("…a check in the text of a row that's shown is seen (" + "; ".join(shows) + ")", not wrong, wrong)
+hides = {"a bullet in a row that came, the check in one that went": (f'+ [5] text "a\n- b"\n- {BOX}', 1),
+         "a row that went, the check in a further line of it": (f'+ [5] text "a"\n- [6] section "x\n{HUMAN}\n{BOX}"', 1),
+         "two that went, the check in both": (f'~ [5] text "a\n- b"\n- {BOX}\n- [6] section "x\n{HUMAN}"', 2)}
+wrong = {name: botcheck.scan(changed(rows, gone)) for name, (rows, gone) in hides.items()
+         if botcheck.scan(changed(rows, gone)) != (None, True, ())}
+check("…and one only in rows that went isn't (" + "; ".join(hides) + ")", not wrong, wrong)
+odd = {"structuredContent": {"tree_diff": f"changes:\n- {BOX}"}}
+check("…in a list of changes that doesn't start with the driver's count, every row is looked at",
+      botcheck.scan(odd)[:2] == ("recaptcha", True))
+t0 = time.time()
+long_diff = changed(('+ [2] text "x\n- y\n- z"\n' * (botcheck.MAX_SCAN // 40)) + '- [3] text "w"\n' * 2000, 2000)
+long_scan = botcheck.scan(long_diff)
+check("…and a long one is read in about the time of any other read (no line is looked at again for each row)",
+      long_scan[0] is None and time.time() - t0 < 5, (long_scan, round(time.time() - t0, 2)))
 check("…and a list of changes longer than MAX_SCAN isn't checked whole, whatever its rows are",
       botcheck.scan(changed('- [2] text "x"\n' * (botcheck.MAX_SCAN // 15 + 1)))[:2] == (None, False))
 

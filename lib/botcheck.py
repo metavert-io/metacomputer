@@ -56,8 +56,10 @@ TITLE_RX = re.compile(r"^\s*just a moment\.{0,3}\s*$|^\s*attention required!? \|
 # A browser's window is titled with the page's title, then the browser's name, and what it adds in a private window.
 ENDING_RX = re.compile(r"\s+[\u2014\u2013-]\s+(?:" + "|".join(map(re.escape, browsers.title_endings()))
                        + r")(?:\s+private browsing|\s+\([^()]*\))?\s*$", re.I)
-# What a diff lists as gone from the window: each row after "- ", with its further lines.
-GONE_RX = re.compile(r"^- .*(?:\n(?![-+~] ).*)*", re.M)
+# A read of what changed, as the driver writes it: this first line, then a row after "+ " for what came, "~ " for what
+# changed and "- " for what went, in that order. A row whose text has several lines goes on until the next row.
+DIFF_HEAD = re.compile(r"since \S{1,64}: \d{1,9} added, \d{1,9} changed, (\d{1,9}) removed\.")
+GONE_RX = re.compile(r"^- .*(?:\n(?![-+~] |[ \t\r]*$).*)*", re.M)
 KINDS = {k for k, _l, _p in MARKS} | {"cloudflare_title"}
 LABEL = {k: label for k, label, _p in MARKS}
 LABEL["cloudflare_title"] = "Cloudflare's \"Just a moment\" page"
@@ -105,6 +107,21 @@ def title_of(res):
     return t[:500] if isinstance(t, str) else ""
 
 
+def _shown(text, head, gone):
+    """What a read of what changed says is in the window: its text without the rows that went. Those are the last `gone`
+    ones after "- " (its first line, head, says how many, and they come last): any other line that starts like one is in
+    the text of a row that's shown. All of the text when it doesn't list that many."""
+    at = text.find(head)
+    rows = [m.span() for m in GONE_RX.finditer(text, at)] if gone and at >= 0 else []
+    if not rows or len(rows) < gone:
+        return text
+    kept, end = [], 0
+    for start, stop in rows[-gone:]:
+        kept.append(text[end:start])
+        end = stop
+    return "".join(kept) + text[end:]
+
+
 def scan(res, bare=False):
     """(kind, checked, matches): the kind of human check a window read shows, or None, whether the whole read was
     looked at, and the texts the marks matched in it. checked is False when a part that holds its text isn't in a
@@ -140,11 +157,12 @@ def scan(res, bare=False):
         if not any(texts) and not (bare and texts and res["structuredContent"].get("tree_markdown") == ""):
             return (None, False, None) if kind is None else (kind, whole, tuple(found) if whole else None)
         budget, cut, sc = MAX_SCAN, False, res.get("structuredContent")
-        diff = isinstance(sc, dict) and isinstance(sc.get("tree_diff"), str) and sc.get("tree_markdown") is None
+        diff = sc.get("tree_diff") if isinstance(sc, dict) and sc.get("tree_markdown") is None else None
+        head = DIFF_HEAD.match(diff) if isinstance(diff, str) else None
         for i, t in enumerate(texts):
             chunk = t[:budget]
             budget -= len(chunk)
-            shown = GONE_RX.sub("", chunk) if diff else chunk
+            shown = _shown(chunk, head.group(0), int(head.group(1))) if head else chunk
             for k, _label, rx in _RX:
                 for hit in rx.finditer(shown):
                     kind = kind or k            # the first kind found, as it always was
