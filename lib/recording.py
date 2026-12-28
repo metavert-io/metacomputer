@@ -951,12 +951,13 @@ def finalize(mkv, mp4, min_free, stop):
                   f"{FINALIZE_GUARD >> 20} MiB of the reserve (IMPORT_MIN_FREE_GB) while it ran; the partial MP4 is "
                   "deleted and the .mkv is kept and plays as it is", file=sys.stderr)
             return 3
-        if why == "unread":             # (what became of either file can't be told; record stop's next steps wait for it)
+        if why in ("unread", "unchecked"):
+            # (A drive gone: what became of either file can't be told, and the next steps of record stop wait for it.)
             print("metacomputer: not converted to MP4: it can't be read (is the drive connected?)", file=sys.stderr)
             return 1
-        words = {"interrupted": "it was interrupted", "unchecked": "its folder's free space couldn't be checked",
-                 "size": "it grew past its size limit", "limit": "it reached its size limit",
-                 "slow": "ffprobe took too long to check it", "missing": no_ffmpeg()}.get(why, "ffmpeg failed")
+        words = {"interrupted": "it was interrupted", "size": "it grew past its size limit",
+                 "limit": "it reached its size limit", "slow": "ffprobe took too long to check it",
+                 "missing": no_ffmpeg()}.get(why, "ffmpeg failed")
         print(f"metacomputer: not converted to MP4 ({words}); the partial MP4 is deleted and the .mkv is kept"
               + ("" if why == "interrupted" else " and plays as it is"), file=sys.stderr)
         return INTERRUPTED if why == "interrupted" else 1
