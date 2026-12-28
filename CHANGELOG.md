@@ -324,6 +324,21 @@ All notable changes to metacomputer are recorded here. The format follows
   whose firewall was deleted, `net status` says `unknown` for what's enforced outside, not `off`.
 - **An answer from Vercel or Fly without the sandbox, snapshot or Sprite asked for is an error**, not "there is none"
   (`providers/vercel/api.py`, `providers/sprites/cli.py`).
+- **An EC2 Mac host is looked after whatever region your commands work in** (`providers/aws/machost.py`,
+  `providers/aws/remote.py`, `lib/remote.py`; docs/aws.md). For a host set up outside `AWS_REGION`'s region, the commands
+  metacomputer printed (`cloud teardown aws`, `cloud status aws`, `--forget`) worked in another one: they didn't list or
+  release the host, which went on billing after its 24 hours. `cloud status aws` and `cloud teardown aws` now cover every
+  region something recorded on your Mac was made in, and say which each thing is in; the first command that asks EC2 once
+  a host is due releases it, wherever it is; `--forget` finds its record in any region; and a command printed for one
+  region names it. When one of those regions can't be asked, the two commands do the rest, say so and exit 1. If you've
+  ever ended an EC2 Mac host outside your usual region, run `metacomputer cloud status aws` now: it lists what's still
+  there.
+- **An EC2 Mac host that isn't found isn't taken for gone.** Another AWS account's key finds none of it either, and the
+  record of a host that went on billing was dropped. Its settings, its key and its record now stay, and `host remove`,
+  `cloud status aws` and `cloud teardown aws` say why and how to go on; its record keeps the account's number, to name
+  it. If you've looked in the EC2 console and it isn't there: `metacomputer cloud teardown aws --forget OPERATION`, in
+  your own terminal. `host remove` without credentials now changes nothing, and a host's record that can't be read is
+  listed. If you use more than one AWS account, look once under Dedicated Hosts in each.
 
 ## [0.10.0] - 2026-12-23
 

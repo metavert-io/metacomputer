@@ -463,13 +463,19 @@ def not_found_words(s, a, iid):
             f"where it would still bill")
 
 
+def credentials_for(s, a):
+    """The credentials it takes, by their settings' names, and the account they're for where the provider's answer to the
+    launch gave its number (the record's `account`)."""
+    account = (a.states.get(s["VM_NAME"]) or {}).get("account")
+    return manifests.cli(a.name)["credential_words"] + (f", for account {account}" if account else "")
+
+
 def cant_tell(s, a, iid=None):
     """The refusal for it: why, and how to go on."""
     name, label = s["VM_NAME"], a.manifest["label"]
     return CantTell(f"{not_found_words(s, a, iid)}. Nothing was changed, there or here. Run this again with the "
-                    f"credentials {name} was made with ({manifests.cli(a.name)['credential_words']}). If you've looked at "
-                    f"{label} and nothing of it is there: metacomputer vm delete {name} --checked-provider, in your own "
-                    "terminal")
+                    f"credentials {name} was made with ({credentials_for(s, a)}). If you've looked at {label} and "
+                    f"nothing of it is there: metacomputer vm delete {name} --checked-provider, in your own terminal")
 
 
 def told(s, st, a, out):
@@ -479,7 +485,7 @@ def told(s, st, a, out):
             or getattr(a, "ANSWERS_ITSELF", False) or gone_here(s, st, a, st["instance"])):
         return out
     why = (f"{not_found_words(s, a, st['instance'])}: ask again with the credentials it was made with "
-           f"({manifests.cli(a.name)['credential_words']})")
+           f"({credentials_for(s, a)})")
     return dict(out, state="unknown", note="; ".join(x for x in (out.get("note"), why) if x))
 
 
@@ -798,9 +804,8 @@ def remember_unresolved(s, a, op, iid=None):
     if iid:
         entry["instance"] = iid
     # Whose account it was made in, as the computer's record says (never this command's own, if it doesn't say).
-    was = recorded_account(a.states.get(s["VM_NAME"]) or {})
-    if was:
-        entry["made_in"] = was
+    st = a.states.get(s["VM_NAME"]) or {}
+    entry.update({k: v for k, v in (("made_in", recorded_account(st)), ("account", st.get("account"))) if v})
     if getattr(a, "REGIONAL_API", False):
         # A provider whose API answers for one region at a time: where it was made, so it's looked for there again
         # (cloud teardown), whatever region a later command works in.
@@ -1141,7 +1146,7 @@ def cmd_delete(s, args):
                           file=sys.stderr)
         except Exception as e:  # the instance is gone; a network left over costs nothing (say so, don't fail)
             print(f"{s['VM_NAME']}'s instance is deleted, but metacomputer's network wasn't ({no_creds(e)}); a network costs "
-                  f"nothing at {a.manifest['label']}: metacomputer cloud teardown {a.name} deletes it", file=sys.stderr)
+                  f"nothing at {a.manifest['label']}: {cloud_command(a, 'teardown')} deletes it", file=sys.stderr)
     return 0
 
 
@@ -1308,6 +1313,85 @@ def cmd_after_first_boot(s, args):
     return 0
 
 
+def cloud_command(a, what):
+    """`metacomputer cloud WHAT PROVIDER` as the person types it to work where this adapter does: at a provider asked one
+    region at a time it names the region, which may not be the one their own settings name."""
+    region = f"{a.REGION_FROM}={a.api_region()} " if getattr(a, "REGIONAL_API", False) else ""
+    return f"{region}metacomputer cloud {what} {a.name}"
+
+
+def other_regions(a):
+    """At a provider asked one region at a time: the regions, besides the one this command works in, that something
+    recorded here was made in: a computer of this checkout's, a launch that stays listed, or what the provider's own hook
+    keeps (regions_here). `cloud status` and `cloud teardown` cover them too, whatever region the command names. Returns
+    (regions, what couldn't be read: it may name another)."""
+    if not getattr(a, "REGIONAL_API", False):
+        return [], []
+    import labconfig
+    found, unread = [e.get("region") for e in unresolved_launches() if e.get("provider") == a.name], []
+    h = hooks_for(a.name, "regions_here")
+    if h is not None:
+        found += h.regions_here(sys.modules[__name__])
+    try:
+        comps = labconfig.computers(LAB)
+    except Exception as e:      # noqa: BLE001
+        comps = []
+        unread.append(f"this checkout's computers' settings ({e})")
+    for c in comps:
+        if c["provider"] == a.name and c["run_dir"]:
+            try:
+                found.append(read_state(c["run_dir"]).get("region"))
+            except Refused as e:
+                unread.append(f"the record of {c['name']} ({e})")
+    return sorted({r for r in found if isinstance(r, str) and r} - {a.api_region()}), unread
+
+
+def in_regions(a, regions, fn):
+    """fn(an adapter working there) for each of these regions: [{region, ...}]. One that can't be asked says why (error),
+    on standard error too, and stops none of the others."""
+    rows = []
+    for region in regions:
+        try:
+            rows.append(dict(fn(a.in_region(region)), region=region))
+        except (AdapterError, Refused) as e:
+            rows.append({"region": region, "error": no_creds(str(e))})
+            print(f"metacomputer: {a.manifest['label']} couldn't be asked in {region}, where something recorded here was "
+                  f"made ({e}): what's there isn't known", file=sys.stderr)
+    return rows
+
+
+def what_is_there(a):
+    """`cloud status`'s look at what metacomputer has at a provider (in the region the adapter works in)."""
+    if hasattr(a.api, "inventory"):
+        return {"instances": a.list(), **a.api.inventory()}
+    return {"instances": a.list(), "network": a.api.network(), "boot_volumes": a.api.boot_volumes()}
+
+
+def delete_shared(a):
+    """`cloud teardown`'s last step, once no computer has it or is being made in it: the network computers share, and any
+    first-boot keys left by a clean-up that didn't finish (no firewall is there without its server)."""
+    out = {"network_deleted": a.api.delete_network()}
+    if hasattr(a.api, "keys"):
+        gone = []
+        for k in a.api.keys():
+            m = re.fullmatch(r"metacomputer-(.+)-[0-9a-f]{12}", k.get("name") or "")
+            if m and a.api.delete_key_by_id(k["id"], m.group(1)):
+                gone.append(k["name"])
+        out["keys_deleted"] = gone
+    return out
+
+
+def delete_shared_unused(a):
+    """The same in another region than the command's, where a computer that's still there is no reason to refuse the
+    command: what it uses stays, and it's named."""
+    there = sorted({i["name"] for i in a.list()} | set(a.api.nsg_names()))
+    if there:
+        print(f"metacomputer: {a.manifest['label']} still has something of {', '.join(there)} in {a.api_region()}: its "
+              "network there stays", file=sys.stderr)
+        return {"network_deleted": False, "still_there": there}
+    return delete_shared(a)
+
+
 def cmd_cloud(args):
     if args.provider not in cloud.ADAPTERS or args.provider in ("local-lume", "fake"):
         raise Refused(f"no provider called {args.provider} ({', '.join(sorted(cloud.providers().values()))})")
@@ -1315,16 +1399,16 @@ def cmd_cloud(args):
     if h is not None:
         return h.cloud(sys.modules[__name__], args)
     a = cloud.adapter(args.provider, **provider_kw(args.provider))
+    regions, unread, rest = [], [], []
+    if args.action in ("status", "teardown"):
+        regions, unread = other_regions(a)      # read before anything is settled: a record goes with what it names
     if args.action == "status":
         if a.name == "ubuntu-vm":
             out = {"provider": a.name, "note": "your own servers are listed by metacomputer list --on server"}
-        elif hasattr(a.api, "inventory"):
-            out = {"provider": a.name, "instances": a.list(), **a.api.inventory()}
         else:
-            out = {"provider": a.name, "instances": a.list(), "network": a.api.network(),
-                   "boot_volumes": a.api.boot_volumes()}
-        if a.name != "ubuntu-vm":
-            out["unresolved_launches"] = [e for e in unresolved_launches() if e.get("provider") == a.name]
+            out = {"provider": a.name, **what_is_there(a),
+                   "unresolved_launches": [e for e in unresolved_launches() if e.get("provider") == a.name]}
+            rest = in_regions(a, regions, what_is_there)
         h = hooks_for(a.name, "status_extra")
         if h is not None:
             out.update(h.status_extra(sys.modules[__name__], a))
@@ -1382,8 +1466,8 @@ def cmd_cloud(args):
                 if forget == e["op"] and not same_account(a.name, e):
                     print(f"metacomputer: warning: nothing of operation {forget} is found at {a.manifest['label']} "
                           f"with these credentials, so it's forgotten, as you asked. If they aren't for the account or "
-                          f"project {e['computer']} was made in, its {getattr(a, 'thing', 'instance')} may still be "
-                          f"there, and bill", file=sys.stderr)
+                          f"project {e['computer']} was made in{' (' + e['account'] + ')' if e.get('account') else ''}, "
+                          f"its {getattr(a, 'thing', 'instance')} may still be there, and bill", file=sys.stderr)
                 if shown or forget == e["op"]:
                     plan.append((e, ea, shown))
             settled = []
@@ -1410,19 +1494,19 @@ def cmd_cloud(args):
                                  "record is gone) is never deleted on its name: delete it in "
                                  f"{a.manifest['label']}'s console ({a.GROUPS_IN_CONSOLE}) once you know it's no one's"
                                  if getattr(a, "groups_by_record", False) else ""))
-            out = {"provider": a.name, "network_deleted": a.api.delete_network(), "unresolved_settled": settled,
+            out = {"provider": a.name, **delete_shared(a), "unresolved_settled": settled,
                    "unresolved_left": [e["op"] for e in kept], **extra}
-            if hasattr(a.api, "keys"):
-                # First-boot keys left by a clean-up that didn't finish (no computer is being made: no firewall is
-                # there without its server).
-                gone = []
-                for k in a.api.keys():
-                    m = __import__("re").fullmatch(r"metacomputer-(.+)-[0-9a-f]{12}", k.get("name") or "")
-                    if m and a.api.delete_key_by_id(k["id"], m.group(1)):
-                        gone.append(k["name"])
-                out["keys_deleted"] = gone
+            if getattr(a, "REGIONAL_API", False):
+                out["region"] = a.api_region()
+            rest = in_regions(a, regions, delete_shared_unused)
+    if rest:
+        out["other_regions"] = rest
+    if unread:
+        out["not_read"] = unread
+        print(f"metacomputer: couldn't read {'; '.join(unread)}: if it names a region of its own, that one isn't covered "
+              "here", file=sys.stderr)
     print(json.dumps(out, indent=None if args.json else 2, sort_keys=True, default=str))
-    return 0
+    return 1 if unread or any("error" in r for r in rest) else 0
 
 
 def cmd_target(args):

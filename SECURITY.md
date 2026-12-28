@@ -2743,7 +2743,8 @@ over SSH only. What's its own:
   way out that only the guest's firewall closes.
 - **The access key reaches one program and is never sent.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
   `AWS_SESSION_TOKEN` come only from the command's environment (never `~/.aws` or a profile), are taken off it as the
-  other providers' are, and reach only `lib/remote.py`; each request is signed with the secret (Signature Version 4)
+  other providers' are, and reach only `lib/remote.py` (a computer's record keeps the region it was made in and the
+  account's number, as EC2's answers give them: never the key); each request is signed with the secret (Signature Version 4)
   and goes only to the region's own API address (`ec2.REGION.amazonaws.com`, on `lib/provider_http.py`'s allowlist),
   over HTTPS, never following a redirect. EC2's errors are printed only with the key's ID, the secret, the session
   token and anything credential-shaped removed; an answer with a document type or entity declaration is refused by the
@@ -2780,7 +2781,11 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   on it, past its 24 hours, by its id after reading it again, only one tagged as metacomputer's, and never while a setup
   has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). An allocation or a launch whose answer was lost is
+  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
+  thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
+  may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, or you
+  drop it (`cloud teardown aws --forget`, at your own terminal). An allocation or a launch whose answer was lost is
   never taken for nothing: it stays unresolved, with its region, said and listed until its tags show what it made (a host
   that may be billing, an instance that may be on it) or, for a launch, its dedicated host is released. A host is claimed
   (a `metacomputer-claim` tag, read back, and again before the launch) so two setups, on one Mac or two, never take one,

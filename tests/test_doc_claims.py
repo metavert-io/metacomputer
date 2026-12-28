@@ -3268,6 +3268,16 @@ CLAIMS = [
      lambda m: '"api_host": tuple(f"ec2.{r}.amazonaws.com" for r in REGIONS),' in raw("providers/aws/manifest.py")
      and "host = f\"ec2.{region}.amazonaws.com\"" in raw("providers/aws/adapter.py").replace("self.host", "host")
      and 'if not url.startswith("https://") or host not in HOSTS:' in raw("lib/provider_http.py")),
+    ("docs/aws.md", r"`cloud status aws` and `cloud teardown aws` cover every other region something recorded on your Mac was made in too, and say which each thing is in",
+     lambda m: (lambda cc, ir, od: 'if args.action in ("status", "teardown"):\n        regions, unread = other_regions(a)' in cc
+                and "rest = in_regions(a, regions, what_is_there)" in cc and "rest = in_regions(a, regions, delete_shared_unused)" in cc
+                and "dict(fn(a.in_region(region)), region=region)" in ir
+                and "h.regions_here(" in od and "unresolved_launches()" in od and "labconfig.computers(LAB)" in od)(
+         *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "in_regions", "other_regions")))
+     and "return machost.regions(R)" in raw("providers/aws/remote.py")),
+    ("docs/aws.md", r"A region that can't be asked is said, and the command\s+fails once the rest is done",
+     lambda m: 'return 1 if unread or any("error" in r for r in rest) else 0' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and "file=sys.stderr" in py_top_fn("lib/remote.py", "in_regions").split("except (AdapterError, Refused) as e:", 1)[1]),
     ("docs/commands.md", r"`vm create --on\s+PLACE --os OS` refuses an operating system the place doesn't offer before anything is written, naming the places\s+that do",
      lambda m: (lambda vc: vc.index('os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}"') < vc.index(
          '"gs_${os}_cli_create_check"') < vc.index('f="$MC_VMS_DIR/$name.env"'))(raw("scripts/vm-commands.sh"))
@@ -3318,7 +3328,7 @@ CLAIMS = [
      lambda m: "if not getattr(args, \"checked_provider\", False):" in py_top_fn("lib/remote.py", "cmd_delete")
      and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
-     and 'out["unresolved_launches"]' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and '"unresolved_launches": [e for e in unresolved_launches()' in py_top_fn("lib/remote.py", "cmd_cloud")
      and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and 'remote_py delete --vm "$VM_NAME" --network-too $checked_provider' in raw("scripts/vm-commands.sh")
@@ -3336,7 +3346,8 @@ CLAIMS = [
      lambda m: (lambda cli, names: not [k for p in names for k in cli(p)["account"] if re.search(r"TOKEN|KEY|SECRET|PEM|USER", k)]
                 and cli("oci")["account"] == ("OCI_REGION", "OCI_TENANCY", "OCI_COMPARTMENT"))(
          __import__("cloud.manifests", fromlist=["cli"]).cli, __import__("cloud.registry", fromlist=["PROVIDERS"]).PROVIDERS)
-     and 'for k in manifests.cli(prov)["account"]}' in py_top_fn("lib/remote.py", "account_now")
+     and 'manifests.cli(prov)["account"]' in py_top_fn("lib/remote.py", "account_settings")
+     and "for k in account_settings(prov)}" in py_top_fn("lib/remote.py", "account_now")
      and '"made_in": account_now(a.name)' in py_top_fn("lib/remote.py", "where_made")),
     ("SECURITY.md", r"A command whose settings say another one than the computer's record .{0,90}? is refused before the provider is asked",
      lambda m: 'check_account(s["VM_NAME"], cls, state or {})' in py_top_fn("lib/remote.py", "adapter_for")

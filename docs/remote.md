@@ -287,7 +287,8 @@ another account, project or region. So metacomputer never takes that answer alon
   Oracle Cloud's region, tenancy and compartment, Vercel's team and project, Cloudflare's account ID (names and numbers,
   never a key or a token). A command whose variables say another one is refused before the provider is asked anything;
   it says which to put back, and what it was. Amazon EC2's region is in the record too, and a computer there is always
-  looked for in that region, whatever its settings or `AWS_REGION` say now.
+  looked for in that region, whatever its settings or `AWS_REGION` say now; its account's number is there only to be
+  named in what you're told, since a key doesn't say which account it's for.
 - **Where the credentials don't say** (a token of Hetzner Cloud, DigitalOcean or Vultr belongs to one project or account
   without naming it, and EC2's keys do too), and for a computer made before its record kept this, a server that isn't
   found is gone only when something else recorded for the same computer is still found with these credentials: its own

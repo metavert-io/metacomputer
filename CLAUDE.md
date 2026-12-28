@@ -542,14 +542,17 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again
   (sent before a stopped instance starts) and reads it back disabled and applied once it runs. Deletes go by the record
   and the operations' tags (`groups_by_record`; what's tagged for the computer listed once), each step safe to repeat; an
-  unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look. A security
+  unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look;
+  `cloud status` and `cloud teardown` cover every region something recorded here was made in (`other_regions`, the hook
+  `regions_here`), and a command printed for a region names it (`cloud_command`, `AWSAPI.cloud`). A security
   group is read strictly (one that isn't listed never reads as off); doctor checks what's on each instance, never what's
   found by name. A computer can't be called `network` there (the shared network's tag). Never claim more
   than its `outside_egress`: AWS's resolver, time service and DHCP aren't filtered outside. macOS there is a VM on an
   EC2 Mac host (`providers/aws/machost.py`, `mac-host-setup.zsh`; manifest `os.macos`, CLI `mac_host_os`): a dedicated
   host tagged `dedicated-host` (no computer of that name), allocated only with `--allocate-host` at the person's own
   terminal (never implied by `--yes`: it bills 24 hours at least), reused when free, released only with no instance on
-  it and past its 24 hours (the sweep before a command that asks EC2; `cloud teardown`); the instance set up as a Mac
+  it and past its 24 hours (the sweep before a command that asks EC2, in every region a record here names; `cloud
+  teardown`), gone only while something else recorded for it is found (`known_here`); the instance set up as a Mac
   host you control over SSH (the host key made here and pinned first; the account's sudo revoked at the end; its key
   list the agent's restricted line alone), then its metadata service off. Every other check of `vm create` runs before
   the provider's `pick` (a create that fails after a host was set up for it ends it); a setup's record names its process

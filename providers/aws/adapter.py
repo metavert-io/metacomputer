@@ -260,6 +260,12 @@ class NotAllocated(AdapterError):
     sent, the account's quota used up)."""
 
 
+def account_number(v):
+    """An AWS account's number as an answer gives it (ownerId): kept in records to say whose credentials something takes.
+    None for anything else."""
+    return v if isinstance(v, str) and re.fullmatch(r"[0-9]{12}", v) else None
+
+
 def host_denied(e):
     """Whether an error listing dedicated hosts says these credentials may not (no EC2 Mac statements in the policy)."""
     return isinstance(e, ProviderError) and e.code in DENIED
@@ -288,6 +294,7 @@ class AWSAPI(API):
         self.host = f"ec2.{region}.amazonaws.com"
         self.__key, self.__secret = key, secret
         self.__token = (env.get("AWS_SESSION_TOKEN") or "").strip() or None
+        self.account = None         # the account's number, once an answer to a launch gives it
         self._http = http
         self._sleep = sleep or __import__("time").sleep
         self._clock = clock or __import__("time").monotonic
@@ -296,6 +303,10 @@ class AWSAPI(API):
 
     def __repr__(self):
         return f"<Amazon EC2 API in {self.region}>"
+
+    def cloud(self, what):
+        """`metacomputer cloud WHAT aws`, as the person types it to work in this region whatever their AWS_REGION is."""
+        return f"AWS_REGION={self.region} metacomputer cloud {what} aws"
 
     def scrub(self, text, cap=300):
         """Text from EC2 (an error's message or code, a connection's error) fit to print: control characters out, the
@@ -568,8 +579,8 @@ class AWSAPI(API):
                         raise
                     raise AdapterError("Amazon EC2 didn't answer the internet gateway's create, and none of "
                                        "metacomputer's shows unattached yet: nothing more was made. Run it again later "
-                                       "(one that shows then is attached, never a second made); cloud teardown aws "
-                                       "deletes one left over") from None
+                                       "(one that shows then is attached, never a second made); "
+                                       f"{self.cloud('teardown')} deletes one left over") from None
                 free = seen["ids"]
         igw = free[0]
         try:
@@ -616,8 +627,8 @@ class AWSAPI(API):
             if subs or sgs or acls:
                 raise AdapterError(f"metacomputer's network at Amazon EC2 ({self.region}, {vpc}) still has {len(subs)} "
                                    f"subnet(s), {len(sgs)} security group(s) and {len(acls)} network ACL(s) of a "
-                                   "computer's: nothing was deleted (metacomputer cloud status aws lists them; vm delete "
-                                   "NAME deletes a computer's)")
+                                   f"computer's: nothing was deleted ({self.cloud('status')} lists them; metacomputer vm "
+                                   "delete NAME deletes a computer's)")
         for a in self.addresses():
             self.release_address(a["id"])
         gws = self.gateways()
@@ -1003,6 +1014,7 @@ class AWSAPI(API):
         ins = [x for x in ec2.items((d or {}).get("instancesSet")) if isinstance(x, dict)]
         if len(ins) != 1 or not ins[0].get("instanceId"):
             raise LaunchUnknown("Amazon EC2's answer to the launch named no one instance")
+        self.account = account_number(d.get("ownerId"))
         return ins[0]["instanceId"]
 
     def launched(self, name, op):
@@ -1090,7 +1102,8 @@ class AWSAPI(API):
                 "release_after": after.isoformat() if after else None,
                 "instances": [x.get("instanceId") for x in ec2.items(h.get("instances")) if isinstance(x, dict)
                               and x.get("instanceId")],
-                "tag": t.get(TAG), "op": t.get(OP_TAG), **claim_of(t.get(CLAIM_TAG))}
+                "tag": t.get(TAG), "op": t.get(OP_TAG), "account": account_number(h.get("ownerId")),
+                **claim_of(t.get(CLAIM_TAG))}
 
     def hosts(self):
         """metacomputer's dedicated hosts in this region (tagged metacomputer=dedicated-host), less released ones."""
@@ -1098,9 +1111,9 @@ class AWSAPI(API):
         out = [self._host(h) for h in found if isinstance(h, dict) and h.get("hostId")]
         return [h for h in out if h["tag"] == HOST_TAG and h["state"] in HOST_LIVE]
 
-    def dedicated_host(self, hid):
-        """The dedicated host with this id, read by its id: None when it's gone or released; refused when it isn't
-        metacomputer's (no tag)."""
+    def host_shown(self, hid):
+        """The dedicated host with this id, read by its id, whatever its state (EC2 shows a released one for a while):
+        None when EC2 doesn't know it here, in this account and region; refused when it isn't metacomputer's (no tag)."""
         d = self.call("DescribeHosts", {"HostId.1": hid}, missing_ok=True)
         found = [x for x in ec2.items((d or {}).get("hostSet")) if isinstance(x, dict) and x.get("hostId") == hid]
         if not found:
@@ -1109,7 +1122,12 @@ class AWSAPI(API):
         if h["tag"] != HOST_TAG:
             raise AdapterError(f"the dedicated host {hid} has no metacomputer tag at Amazon EC2; metacomputer leaves it "
                                "alone")
-        return h if h["state"] in HOST_LIVE else None
+        return h
+
+    def dedicated_host(self, hid):
+        """The same while it's allocated: None for one that's released, or that EC2 doesn't know here."""
+        h = self.host_shown(hid)
+        return h if h and h["state"] in HOST_LIVE else None
 
     def claimed(self, h, op=None, now=None):
         """Whether another setup's claim on host h is live (CLAIM_S from its time): one by `op` isn't another's."""
@@ -1205,10 +1223,13 @@ class AWSAPI(API):
     def release_host(self, hid, op=None):
         """Releases the dedicated host `hid` if, read by its id now, it's metacomputer's, nothing runs on it, its 24
         hours are over and no setup but `op`'s has a live claim on it; anything else leaves it. (released, why): released
-        True when EC2 took the release (or it's gone already), else why it stays."""
-        h = self.dedicated_host(hid)
+        True when EC2 took the release, or shows it as released already; else why it stays. One EC2 doesn't know here
+        isn't called released: it may be another account's."""
+        h = self.host_shown(hid)
         if h is None:
-            return True, "gone already"
+            return False, "Amazon EC2 doesn't find it with these credentials"
+        if h["state"] not in HOST_LIVE:
+            return True, "released already"
         if h["instances"]:
             return False, f"an instance runs on it ({', '.join(h['instances'])})"
         after = aws_time(h.get("release_after")) if h.get("release_after") else None
@@ -1218,7 +1239,7 @@ class AWSAPI(API):
             return False, f"a setup claimed it at {h['claim_at']} to launch on it"
         d = self.call("ReleaseHosts", {"HostId.1": hid}, missing_ok=True, what="to release the dedicated host")
         if d is None:
-            return True, "gone already"
+            return True, "released already"     # (it was there a moment ago)
         bad = [x for x in ec2.items(d.get("unsuccessful")) if isinstance(x, dict)]
         if bad or hid not in [x for x in ec2.items(d.get("successful")) if isinstance(x, str)]:
             err = (bad[0].get("error") if bad and isinstance(bad[0].get("error"), dict) else {}) or {}
@@ -1340,7 +1361,9 @@ class AWS(VPS):
                made=None, public_key=None):
         """Make the instance for `name`: the network (once), then the computer's own security group, network ACL and
         subnet (under the lock, the group journaled to `made` as it's made), then the instance, in the first zone with
-        room for it (launch_in_zones), with the operation and that zone as its ClientToken. Returns {instance, ad (its zone), shape, size, image, arch, nsg, subnet, nacl, vpc, region}."""
+        room for it (launch_in_zones), with the operation and that zone as its ClientToken. Returns {instance, ad (its
+        zone), shape, size, image, arch, nsg, subnet, nacl, vpc, region, account (its number, where the launch's answer
+        gave it)}."""
         computer_name(name)
         from cloud import capabilities
         try:
@@ -1361,7 +1384,7 @@ class AWS(VPS):
             raise AdapterError(f"{name}'s region is {rg}, but this command works in {api.region}")
         api.preflight()
         if api.instances(name):
-            raise AdapterError(f"Amazon EC2 has an instance for {name} already in {rg} (metacomputer cloud status aws)")
+            raise AdapterError(f"Amazon EC2 has an instance for {name} already in {rg} ({api.cloud('status')})")
         zones = api.availability_zones(sz)
         if not zones:
             raise NotSupported(self.name, "size", f"no availability zone in {rg} offers {sz}: another size or region")
@@ -1385,7 +1408,8 @@ class AWS(VPS):
                 api.terminate(iid)           # one that can't be recorded is terminated at once
             raise
         return {"instance": iid, "ad": zone, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
-                "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg}
+                "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg,
+                **({"account": api.account} if api.account else {})}
 
     def launch_in_zones(self, name, size, zones, sub, sg, net, image, user_data, op, made):
         """The instance, asked for in each of `zones` in turn (`sub`: the first one's subnet, made already): EC2 can have
@@ -1551,11 +1575,11 @@ class AWS(VPS):
             out.append({"check": "network", "ok": True, "detail": "none yet (made with the first computer)"})
         elif len(nets) > 1:
             out.append({"check": "networks", "ok": True, "detail": f"{len(nets)} (two Macs each made one): new computers "
-                        f"go into {nets[0]}; cloud teardown aws deletes them once no computer is left"})
+                        f"go into {nets[0]}; {api.cloud('teardown')} deletes them once no computer is left"})
         free = api.unattached_gateways(gws)
         out.append({"check": "no internet gateway of metacomputer's left attached to nothing", "ok": not free,
-                    "detail": ", ".join(free) + " (cloud setup aws attaches one; cloud teardown aws deletes them)"
-                    if free else "none"})
+                    "detail": ", ".join(free) + f" ({api.cloud('setup')} attaches one; {api.cloud('teardown')} deletes "
+                    "them)" if free else "none"})
         for i in servers:
             try:
                 groups = api.groups_by_id(i["groups"])
@@ -1594,8 +1618,8 @@ class AWS(VPS):
             out.append({"check": "EC2 Mac dedicated hosts", "ok": False, "detail": str(e)})
         else:
             out.append({"check": "no EC2 Mac dedicated host of metacomputer's left with nothing on it past its 24 hours",
-                        "ok": not due, "detail": (", ".join(due) + ": billing for nothing (any metacomputer command "
-                                                  "for Amazon EC2, or cloud teardown aws, releases it)") if due else "none"})
+                        "ok": not due, "detail": (", ".join(due) + ": billing for nothing "
+                                                  f"({api.cloud('teardown')} releases it)") if due else "none"})
         return out
 
     # cost
