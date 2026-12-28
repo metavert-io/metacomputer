@@ -89,6 +89,10 @@ All notable changes to metacomputer are recorded here. The format follows
   warning when more is let out), only when the list changed, and `net egress` sends the last one when it ends a list.
 - **A stopped Fly Sprites computer that something still keeps awake, and billing, sends its warning** (`lifecycle.stopped`).
   That event was refused too. An event that a command couldn't send is now a line of `metacomputer events status`.
+- **`metacomputer learn`: a session format that fails leaves nothing behind in another agent's session**
+  (`lib/transcripts.py`). Each agent's format is tried on every session file; one that had changed what was read so far and
+  then failed left that in, so the session could be counted under the wrong agent. The file is now read again without that
+  format, and the report still names the agent whose sessions weren't read.
 - **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
   call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
   the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection

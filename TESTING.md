@@ -2414,7 +2414,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 
 ## Lessons from sessions: `tests/test_learn.py`
 
-`python3 tests/test_learn.py` (188 checks, about 50 s) needs no VM and no network.
+`python3 tests/test_learn.py` (190 checks, about 50 s) needs no VM and no network.
 Everything lives in a temporary folder (`CLAUDE_CONFIG_DIR`, `MCOMP_LESSONS_DIR`, logs,
 events, benchmark results); it checks at the end that the real store
 (`~/.local/share/metacomputer/lessons`) was never touched. Synthetic sessions, in
@@ -2442,8 +2442,9 @@ results, window titles, app names, typed text, errors and the model's own text.
   database swapped for a link just before the in-place read (refused; the other database isn't read). One agent's
   reader failing (a copy of coding-agents/ with OpenClaw's or Codex's sessions.py changed: an import that fails, or an
   error while it lists or reads its sessions) leaves the others' sessions read, with a note naming that agent; so does
-  a file agent's FORMAT that raises (on every event, Gemini CLI's, or partway through its own transcript, Codex's) or
-  isn't (ORDER, take), and a MARKER that doesn't compile, isn't bytes or carries a flag of its own; the
+  a file agent's FORMAT that raises (on every event, Gemini CLI's; partway through its own transcript, Codex's; or after
+  it changed another agent's, whose session then reads exactly as it does without that format) or isn't (ORDER, take),
+  and a MARKER that doesn't compile, isn't bytes or carries a flag of its own; the
   readers load in any order (Hermes Agent's and OpenClaw's before lib/session_dbs.py); and a database agent's session
   without a folder is labelled with the agent's name whatever its reader's KIND.
 - Injection: nothing injected reaches the report, a proposal or its evidence, the
