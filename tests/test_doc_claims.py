@@ -1695,6 +1695,12 @@ CLAIMS = [
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
      and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
+    ("SECURITY.md", r"The file\s+is then checked with that key alone: one that isn't there or can't be read is an\s+error \(exit (\d+)\), "
+     r"never this Mac's own in its place\.",
+     lambda m: "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
+     and "        why = key_problem(pub)\n        if why:\n            print(f\"{why} (pass --key PUB)\", file=sys.stderr)\n"
+     f"            return {m[1]}\n" in raw("lib/actionlog.py")
+     and "verify checks a log with the key it's given, --key PUB or --key=PUB" in raw("tests/test_actionlog.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with

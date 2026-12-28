@@ -274,6 +274,15 @@ def fingerprint(pub):
     return (r.stdout.split() or ["", "?"])[1]
 
 
+def key_problem(pub):
+    """Why there's no public key to verify with at pub (None: there is one)."""
+    if not os.path.exists(pub):
+        return f"no public key at {pub}"
+    if subprocess.run(["ssh-keygen", "-l", "-f", pub], capture_output=True).returncode:
+        return f"couldn't read a public key from {pub}"
+    return None
+
+
 def checkpoint_message(name, seq, head, final):
     return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode("utf-8", LONE)
 
@@ -841,17 +850,20 @@ def _fmt_args(a):
 
 
 def strict_args(cmd, rest):
-    """`metacomputer actions list|show|verify`: anything a form wouldn't use (an option it doesn't have, a second
-    value, a word beyond its arguments) is a usage error before anything is read (lib/strictargs.py)."""
+    """What `metacomputer actions list|show|verify` is given, for main() to use as it's returned (never REST again, where
+    --key=PUB isn't --key PUB): anything a form wouldn't use (an option it doesn't have, a second value, a word beyond its
+    arguments) is a usage error before anything is read (lib/strictargs.py)."""
     import strictargs
     ap = strictargs.Parser(prog=f"metacomputer actions {cmd}")
     if cmd == "_follow":            # internal: a connection's relay starts it (_start_follower)
         ap.add_argument("log")
         ap.add_argument("key")
+    elif cmd == "event":            # internal: `metacomputer secrets`
+        ap.add_argument("kind")
     elif cmd == "list":
-        ap.add_argument("--days", type=int)
+        ap.add_argument("--days", type=int, default=7)
     elif cmd == "show":
-        ap.add_argument("target", nargs="?")
+        ap.add_argument("target", nargs="?", default="latest")
         ap.add_argument("--json", action="store_true")
     else:
         ap.add_argument("targets", nargs="*")
@@ -860,24 +872,23 @@ def strict_args(cmd, rest):
     a = ap.parse_args(rest)
     if cmd == "verify" and a.all and a.targets:      # --all checked every file and left the named ones unread
         ap.error("--all or FILE..., not both")
+    return a
 
 
 def main(argv):
     cfg = settings()
     base = cfg["dir"]
     cmd = argv[0] if argv else "list"
-    rest = argv[1:]
-    if cmd in ("list", "show", "verify", "_follow"):
-        strict_args(cmd, rest)
+    if cmd in ("list", "show", "verify", "event", "_follow"):
+        a = strict_args(cmd, argv[1:])
         if sys.stdout:
             sys.stdout.reconfigure(errors=LONE)
     if cmd == "_follow":
-        return follow(*rest)
+        return follow(a.log, a.key)
     if cmd == "list":
-        days = int(rest[rest.index("--days") + 1]) if "--days" in rest else 7
-        fs = files(base, days)
+        fs = files(base, a.days)
         if not fs:
-            print(f"no action logs in the last {days} days ({base})"
+            print(f"no action logs in the last {a.days} days ({base})"
                   + ("" if cfg["on"] else "; the log is off: set ACTION_LOG=on in config/local.env"))
             return 0
         for p in fs:
@@ -891,16 +902,14 @@ def main(argv):
                  f"{'ended ' if ended else 'open  '} {_part(start, 'session').get('cwd', '')}")
         return 0
     if cmd == "show":
-        js = "--json" in rest
-        target = next((a for a in rest if not a.startswith("--")), "latest")
         fs = files(base)
-        path = (fs[-1] if fs else None) if target == "latest" else (
-            target if os.path.exists(target) else os.path.join(base, target))
+        path = (fs[-1] if fs else None) if a.target == "latest" else (
+            a.target if os.path.exists(a.target) else os.path.join(base, a.target))
         if not path or not os.path.exists(path):
             print("no such action log", file=sys.stderr)
             return 1
         recs, _ = load(path)
-        if js:
+        if a.json:
             print(json.dumps(recs, indent=1, ensure_ascii=False))
             return 0
         for r in recs:
@@ -923,14 +932,14 @@ def main(argv):
                 _say(f"{at} {t} {_fmt_args(extra) if extra else ''}")
         return 0
     if cmd == "verify":
-        pub = pub_path(rest[rest.index("--key") + 1]) if "--key" in rest else pub_path(cfg["key"])
-        if not os.path.exists(pub):
-            print(f"no public key at {pub} (pass --key PUB)", file=sys.stderr)
+        pub = pub_path(cfg["key"] if a.key is None else a.key)      # (a key given and empty is no key, never this Mac's own)
+        why = key_problem(pub)
+        if why:
+            print(f"{why} (pass --key PUB)", file=sys.stderr)
             return 2
-        targets = [a for i, a in enumerate(rest) if not a.startswith("--") and (i == 0 or rest[i - 1] != "--key")]
-        paths = files(base) if "--all" in rest or not targets else [
-            t if os.path.exists(t) else os.path.join(base, t) for t in targets]
-        if not targets and "--all" not in rest:
+        paths = files(base) if a.all or not a.targets else [
+            t if os.path.exists(t) else os.path.join(base, t) for t in a.targets]
+        if not a.targets and not a.all:
             paths = paths[-1:]
         if not paths:
             print("no action logs to verify")
@@ -966,15 +975,14 @@ def main(argv):
                 pass
         return 1 if bad else 0
     if cmd == "event":
-        kind = rest[0] if rest else ""
-        if not kind.replace("_", "").isalpha() or len(kind) > 40:
+        if not a.kind.replace("_", "").isalpha() or len(a.kind) > 40:
             print("usage: actionlog.py event KIND < JSON", file=sys.stderr)
             return 2
         try:
             data = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             data = {}
-        record_event(kind, data, cfg)
+        record_event(a.kind, data, cfg)
         return 0
     print(f"metacomputer actions: unknown command {cmd[:40]!r}; usage: metacomputer actions list [--days N] | "
           "show [FILE|latest] [--json] | verify [FILE...|--all] [--key PUB]   (metacomputer actions --help)",

@@ -604,6 +604,57 @@ def changed_logs(td):
           and p.stdout.count("TAMPERED") == 3 and p.stdout.count("OK  ") == 1, p)
 
 
+def commands_as_given(td):
+    """The commands use what they're given, however it's written (--key PUB, --key=PUB, words after --), and nothing else in its
+    place: a key that isn't there or can't be read is an error, never this Mac's own instead."""
+    print("# what the commands are given")
+    base, own, other = os.path.join(td, "given"), os.path.join(td, "keys", "given-own"), os.path.join(td, "keys", "given-other")
+    logs = []
+    for n, key in enumerate((own, other)):
+        log = actionlog.ActionLog({"bridge_pid": n, "cwd": "/x"}, {"dir": base, "key": key, "keep_text": False})
+        log.call(1, "click", {})
+        log.close()
+        logs.append(log.path)
+    mine, theirs = logs
+    old = os.path.join(base, time.strftime("%Y-%m-%d", time.localtime(time.time() - 20 * 86400)), "120000-7.jsonl")
+    os.makedirs(os.path.dirname(old))
+    shutil.copy(mine, old)
+
+    def run(*argv, base=base):
+        p = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), *argv], capture_output=True, text=True,
+                           env=dict(os.environ, MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=own), cwd=td, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    def forms(opt, value):
+        return [opt, value], [f"{opt}={value}"]
+    wrong = [(way, got) for way in forms("--key", other + ".pub") for got in [(run("verify", mine, *way), run("verify", *way, theirs))]
+             if not (got[0][0] == 1 and got[0][1].startswith("TAMPERED") and "verify with given-other.pub" in got[0][1]
+                     and got[1][0] == 0 and got[1][1].startswith("OK "))]
+    check("verify checks a log with the key it's given, --key PUB or --key=PUB, before or after the file", not wrong, wrong)
+    odd = os.path.join(td, "keys", "odd")
+    os.makedirs(os.path.join(odd, "folder.pub"))
+    for name, text in (("empty", ""), ("text", "not a key\n"), ("shut", open(own + ".pub").read())):
+        open(os.path.join(odd, name + ".pub"), "w").write(text)
+    os.chmod(os.path.join(odd, "shut.pub"), 0)
+    wrong = [(way, got) for name in ("missing", "empty", "text", "folder", "shut", None)
+             for way in forms("--key", os.path.join(odd, name + ".pub") if name else "")
+             for got in [run("verify", mine, *way)] if not (got[0] == 2 and not got[1] and len(got[2].splitlines()) == 1)]
+    check("a key that isn't there, can't be read or isn't one is an error, and no log is checked with another", not wrong, wrong)
+    seen = [[os.path.relpath(old, base) in run("list", *way)[1] for way in ([], *forms("--days", n))] for n in ("30", "3")]
+    check("list goes back as many days as it's given, --days N or --days=N (7 when it isn't)",
+          seen == [[False, True, True], [False, False, False]], seen)
+    said = [run("list", *way, base=os.path.join(td, "none"))[1] for way in ([], *forms("--days", "3"))]
+    check("...and says how many when there's none", [re.search(r"the last (\d+) days", x)[1] for x in said] == ["7", "3", "3"], said)
+    # A file whose name starts with dashes is named after --: that one is read, never the latest in its place.
+    dashes = "--copy.jsonl"
+    write_lines(os.path.join(td, dashes), lines(mine)[:2])
+    shown, checked = run("show", "--json", "--", dashes), run("verify", "--", dashes)
+    check("show and verify read the file they're given after --", shown[0] == 0 and len(json.loads(shown[1])) == 2
+          and "signed through record -1" in checked[1], (shown, checked))
+    gone = run("show", "--", "--gone.jsonl")
+    check("...and say so when it isn't there", gone[0] == 1 and not gone[1], gone)
+
+
 def half_characters():
     """A call or an answer with half a character in it (JSON can hold one, UTF-8 can't) is recorded like any other."""
     print("# text that isn't whole characters")
@@ -1015,6 +1066,7 @@ def main():
         unread_messages()
         half_characters()
         changed_logs(td)
+        commands_as_given(td)
         follower_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

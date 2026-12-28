@@ -976,11 +976,12 @@ end with a usage error that says it is one (not a later refusal that happened to
 runner's lookups and writing nothing (`secrets`: refused before the vault, or handed to the vault whole, whose parser
 refuses it: tests/test_vault_ops.py; a command a computer elsewhere doesn't have refuses every form alike). `setup`'s
 list of install.sh's options must be install.sh's own; `lib/guest_put.py` and `lib/actionlog.py`, run directly,
-refuse an unknown option and `verify --all FILE`. And `checkpoint --delete keep --delete --help --yes` (with `-h`,
-`--help=x`, `-hx`, an extra word, an unknown option), on a copy whose runner has the checkpoint, deletes nothing,
-while `checkpoint --delete keep --yes` does. Every form is also run with the options before the command misused
-(`--vm --help --vm NAME`, `--vm -h`, `--vm=--help=x`, `--vm NAME --vm NAME`, `--on mac --on mac`, `--on -hx`): a usage
-error, nothing run; and with its flag given twice.
+refuse an unknown option and `verify --all FILE`. The programs whose words `expect()` checks do the same with an
+option's value as `--x VALUE` or `--x=VALUE`, its options before the words or after them. And `checkpoint --delete keep
+--delete --help --yes` (with `-h`, `--help=x`, `-hx`, an extra word, an unknown option), on a copy whose runner has the
+checkpoint, deletes nothing, while `checkpoint --delete keep --yes` does. Every form is also run with the options
+before the command misused (`--vm --help --vm NAME`, `--vm -h`, `--vm=--help=x`, `--vm NAME --vm NAME`, `--on mac --on
+mac`, `--on -hx`): a usage error, nothing run; and with its flag given twice.
 
 Every program in the tree: a scan finds them (tracked files that are executable, start with `#!`, or are Python with
 a `__main__`, the suites aside, and the Go programs the repository compiles, `tools/*/main.go`), and each must have an
@@ -1661,7 +1662,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (94 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (101 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1669,6 +1670,10 @@ replayed copy of its final checkpoint (or an earlier one). It changes or takes
 out every part of every record, breaks bytes throughout the file and adds lines
 that aren't records: `verify` says so each time, and sends its event; `list`,
 `show` and `verify` never stop at such a file, nor print control characters.
+They use what they're given in either form (`--key PUB` and `--key=PUB`, `--days`
+likewise, a file named after `--`): a log signed with another key fails with this
+Mac's own and passes with that one, and a key that isn't there, can't be read or
+isn't one is an error.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known

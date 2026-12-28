@@ -295,6 +295,15 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **`metacomputer actions verify` checks a log with the key it's given, however the option is written**
+  (`lib/actionlog.py`; SECURITY.md "Signed action log"). Written as `--key=PUB`, the key was taken and then not used: the
+  log was checked with this Mac's own key, and could be reported OK though the key named never signed it. `--key PUB`
+  always worked. If you've relied on a check written with `--key=`, run it again. A key that isn't there, can't be read or
+  isn't a public key is now an error (exit 2) and nothing is checked. `actions list --days=N` goes back N days, not always
+  7, and `show` and `verify` read a file named after `--`.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

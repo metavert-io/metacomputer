@@ -150,7 +150,9 @@ each open file stood; check the files themselves with `actions verify`.
 
 To verify on another machine, use the public key:
 `metacomputer actions verify FILE --key action-log.pub`, or plain
-`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`.
+`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`. The file
+is then checked with that key alone: one that isn't there or can't be read is an
+error (exit 2), never this Mac's own in its place.
 
 ## Event stream (`metacomputer events`, optional)
 
