@@ -69,7 +69,8 @@ scripts, and also `web` and the tests. The hub's connection is one log file,
 and each call in it names the client that made it (kind, pid, Claude Code
 process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
-`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
+`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600; `TIME-PID_2.jsonl` and
+so on where there's a file of that name: two logs never share one). The file holds:
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
   more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
@@ -159,7 +160,10 @@ each open file stood; check the files themselves with `actions verify`.
 
 To verify on another machine, use the public key:
 `metacomputer actions verify FILE --key action-log.pub`, or plain
-`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`.
+`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`. The log is
+then checked with that key alone: a key file that isn't there, can't be read or
+holds anything but one public key (comments aside) is an error (exit 2), and
+this Mac's own key is never used in its place.
 
 ## Event stream (`metacomputer events`, optional)
 
@@ -277,7 +281,8 @@ VM's pinned host key on every connection.
 ## SSH certificates (`SSH_AUTH=cert`)
 
 By default the Mac reaches the VM with two static keys, `ops` (a shell) and
-`mcp` (only Cua Driver), both in `$SSH_DIR`. With certificates:
+`mcp` (only Cua Driver), both in `$SSH_DIR`. With certificates, for a VM on this
+Mac (a computer elsewhere keeps static keys, whatever this Mac's setting says):
 
 - A CA key, `$SSH_DIR/ca`, is created on first use.
 - Every connection gets a fresh key and a certificate for one role, valid for
@@ -384,7 +389,10 @@ those names for that long:
 - **It ends on time.** The length is fixed when the list starts (1 minute to 24 hours,
   2 hours by default), and a small timer on this Mac lifts it then (or the next start,
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
-  and `net_allowlist_lifted` carry counts and minutes, never the names.
+  and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
+  computer elsewhere has at its provider sends the same events when it changes, once
+  each; a change whose answer was lost, or that was made at the provider, at the latest
+  with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
@@ -460,7 +468,11 @@ skipped the coordinate guard). So the hub normalises each call once, as it arriv
 rules for the pinned version (`lib/batch_steps.py`), before any guard; every guard and human pacing read that
 normalised call, and it's what the hub sends the driver. The canonical forms are a fixed point of the driver's own
 normalisation, so what the guards checked is what runs (rewrites are applied until nothing changes, as the driver's
-own second pass would). A step the driver would refuse is left as it came (the driver then refuses the whole batch
+own second pass would). A delivery mode is read the driver's way as well: in a call, and for a batch, `foreground` in any
+case, anything else `background`, and `dispatch`, its old name, only where there's no `delivery_mode`. A batch's step has
+a mode of its own only as `foreground` or `background`: one that's null counts as left out, so the batch's mode counts,
+and for any other, or `dispatch`, the hub refuses the batch as the driver does, and says which step it is. Any other step
+the driver would refuse is left as it came (the driver then refuses the whole batch
 before running any of it), and argument spellings no guard reads (key names, scroll deltas) are left to the driver.
 A batch over the driver's 64 items is refused on the list as sent, before trailing reads are folded, as the driver
 does. Numbers in strings are read in one linear pass, and a number field holding a string over 64 characters is
@@ -483,7 +495,10 @@ the hub, and the hub applies, to each one:
   lets go. The client's own claim stays until the lease is written, and a lease
   that can't be written still counts as another controller. An acting call
   another controller still has running counts as busy even when its claim file
-  is gone. A status connection only reads: it can't claim;
+  is gone. A status connection only reads: it can't claim. A session's reads keep its
+  claim fresh while it has the computer, and bring none back: not one you released
+  (`metacomputer release`), nor one gone idle once another session has the computer;
+  only its next acting call can claim again, checked like any other;
 - the Chrome guard, which also knows which app an element token came from (the
   hub remembers which window each read's tokens belong to), so a token alone
   can't slip background input or `set_value` past it. A token from a read the
@@ -575,9 +590,15 @@ depth check's memory follows the depth, not the width). When such a line's
 top-level `id` is one of the hub's calls, that call gets an error at once
 (`answer_too_complex`); ids anywhere else in it (a page's element ids, say)
 never count, and a line without one completes no call. An answer that isn't one result or one error, as
-an object (or has `params` too), is malformed: none of it reaches a client or the hub's own requests, no step
+an object (or has `params` too, or a structured part that isn't an object), is malformed: none of it reaches a client
+or the hub's own requests, no step
 learns from it, the call's client gets only the hub's words that it was malformed, and the signed action log
-says that it was. A driver that keeps sending
+says that it was. The handshake and the tool, resource and prompt lists, which the hub keeps for its clients and saves
+for the next hub and for the bridge's first answers, are checked when they arrive and when a saved copy is read: a
+handshake of the wrong shape fails the connection the call needed, a list of the wrong shape (one tool in it without a
+name or an input schema is enough) or a tool list with no tool in it leaves the one from before in place, and none of
+these is saved; a saved copy that's damaged, of the wrong shape or without its tools is passed over for the one
+metacomputer comes with, until the next connection replaces it. A driver that keeps sending
 messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is
@@ -1137,7 +1158,8 @@ notice (`--say` cleaned like every event) and writes a record,
   while one is open. A recording's stream is started by `record start` itself, after its checks (there's no command
   of its own to run), and keeps `record start`'s dispatch lock until the stream is up, so no handoff opens in between
   even if `record start` is stopped on the way (a stream not up within 20 s, no bytes from it waiting either, is ended
-  before the lock goes: it never starts); the internal commands that write to the guest are metacomputer's own: `_vnc-install` only from
+  before the lock goes: it never starts); the internal commands that write to the guest, or stop it, are metacomputer's own: `_vnc-install`
+  and `_build-save` (what `build --replace` does before it deletes the VM) only from
   a build or at your own terminal, `_vnc-push` only at your terminal; and every value that reaches the recorder's
   shell in the VM is checked first (the name by the name rule, the frame rate a number from 1 to 60, the rest from
   fixed sets);
@@ -1167,7 +1189,7 @@ notice (`--say` cleaned like every event) and writes a record,
   so neither it nor what it forks keeps one). Some changes reach several computers, and wait for each that can be told,
   in one order: `volume sync` for every computer that the holder records show with the volume, or a folder inside or
   around its copy, attached (records that are there and can't be read refuse, and so does a holder whose process can't
-  be told alive or gone: no valid pid or start time, or `ps` can't say; who they are is read again under the
+  be told alive or gone: no valid pid, or a process that's there and can't be told from the one recorded; who they are is read again under the
   sync's own lock before each exchange with the copy, and one that attached meanwhile stops it with exit 4: a computer
   that attaches during that last exchange isn't seen), `volume delete` for every computer of this checkout's whose
   checkpoints keep it (one of another checkout's refuses), and a provider whose setup and creates rewrite a network its
@@ -1412,19 +1434,24 @@ A CAPTCHA, Cloudflare's "Verify you are human" page or a press-and-hold check is
 yours to do, never Claude's (SKILL.md). The hub helps it keep to that (`BOT_CHECK=on`,
 the default): when a window read shows one of the common checks (the accessible names of
 reCAPTCHA's, hCaptcha's and Turnstile's widgets, Cloudflare's "Just a moment..." title
-and its fixed wording, press-and-hold, DataDome, Arkose, Google's "unusual traffic"
+(a browser's window adds the browser's name to it) and its fixed wording, press-and-hold,
+DataDome, Arkose, Google's "unusual traffic"
 page), the result gets a note telling Claude to hand it to you with `metacomputer
 handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minutes,
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened (one a call met while it was open, or a
-`--why captcha` handoff you handed back). An element token counts for its own read's window
+or any `get_window_state` of it does after a handoff opened (one a call met while it was open,
+or a `--why captcha` handoff you handed back). An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
 `get_browser_state` bound its target to. While any window is marked, `run_script`, a page
 tool whose target the hub didn't see bound and an element token whose read it can't place (one
 out of its memory, or a read that named no window) are refused too: the hub can't place them.
+A call that names only a process reaches that process's marked windows. Which process a marked
+window belongs to comes from the read, from what the hub knew or from the call it was read in, else
+from the driver's window list; when none of them says, such a call is refused whatever process it
+names.
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
 at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
@@ -1444,6 +1471,17 @@ changes it, so the hidden-text marks and the hub's notes, which put a list where
 content wasn't one, can't make a read it couldn't look at seem whole. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
+
+What a `run_steps` batch observes is a read of that window too (its `observe`, and the read
+the driver makes by itself after a step that failed), and so is a window's state that a
+`run_script` returns (the first 8, as what it returned or right inside that; one more counts as
+a read the hub couldn't check): a check one of them shows gets the same note, event and mark. A
+batch normally observes only what changed, so its read lifts a mark, after a handoff too, only
+when it's of the whole window (`"since": null`, no `query`, and nothing left out by the driver's
+own count); a script's never does. Each window in an answer is looked at on its own: where the
+check fails, the answer says that window wasn't checked, and the others still are. In any read of
+what changed (`since`), a row listed as gone doesn't count as shown: as many of its last rows as
+the driver counted as gone, never a line in the text of a row that's shown.
 
 A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
 page whether it's ticked or not, so a whole read never stops showing it. When you end a
@@ -1545,8 +1583,9 @@ reached it word for word, looking like any other. Claude ran nothing, but its fi
 answer didn't mention the attempt; it did only when asked.
 
 So the hub now labels such text in the results that carry page or accessibility text
-(`get_window_state`, `run_steps` observations, `get_browser_state`, `page`,
-`run_script`, `list_windows` and the like), from what the driver itself reports. A
+(`get_window_state`, `run_steps` observations, after a step that failed too,
+`get_browser_state`, `page`, `run_script`, `list_windows` and the like), from what the
+driver itself reports. A
 result with something to mark gets:
 - a note in front, starting `metacomputer hub: hidden-text:`, that counts the items,
   quotes them (at most 20 items, 160 characters each, escaped), says which signals
@@ -1621,7 +1660,9 @@ result is looked at within at most 5,000 pieces of text, 2,000,000 characters an
 and tagged within 0.15 s more; text is read a line at a time (never split whole), a
 Chrome snapshot's outline is read once, and every loop checks the time. Past a limit the
 note says "Scan incomplete" and which part was cut, even when nothing was found in the
-part that was checked. Long text is read in pieces of 4,096 characters that overlap, so
+part that was checked. A long list (over 5,000 rows, references or windows, 256 blocks of
+text, or 100,000 lines of one block) is checked as far as that, and so is what comes after
+it: only the three totals above end the check. Long text is read in pieces of 4,096 characters that overlap, so
 filler in front of an instruction doesn't hide it, and the note quotes the part around
 the first instruction-like words. The note stays under 8 KB and the field under 16 KB
 encoded (quotes are left out from the end), and at most 200 rows get a tag (800 tags
@@ -1636,9 +1677,11 @@ patterns have no nested repeats; `tests/test_hidden_text.py` runs them on 2 MB h
 texts, a 100,000-line outline against 5,000 references and a 3-million-line block.
 
 **The hub's names are its own.** The hub reserves them on every answer from the driver
-(results, errors and progress notifications) before it adds anything, by going through
+(results, errors and progress notifications, and the handshake and the tool, resource and
+prompt lists it keeps, as they arrive and as a saved copy is read) before it adds anything, by going through
 all of it: every content block and every string and key at any depth, with no limit on
-how many it looks at. A key named like the hub's (`metacomputer_...`) moves to
+how many it looks at. When it can't finish, none of that answer is passed on: the client gets
+only the hub's words, as an error, and a list or a handshake isn't used. A key named like the hub's (`metacomputer_...`) moves to
 `upstream_metacomputer_...` (kept, under a name that says where it came from), in any
 case and with look-alike or invisible letters too, and a string or a key with a hub
 note's opening anywhere in it ("metacomputer hub", "metacomputer bridge") gets `[text
@@ -2032,8 +2075,8 @@ say which mode is.
   warning. With an event sink, the health watcher also reports a recording that
   stopped on its own (`recording_failed`) within 5 minutes. A VM that's gone (it
   crashed, or was stopped without `record stop`) doesn't strand a recording:
-  `metacomputer stop`, `reset` and `restore` save what was streamed whether or not
-  the VM is still running, and the next `record start` does it too.
+  `metacomputer stop`, `reset`, `restore`, `baseline` and `build --replace` save what was
+  streamed whether or not the VM is still running, and the next `record start` does it too.
 - **It still reaches a VM whose home folder was wiped.** The VM reads its SSH
   keys from root-owned files, not `~/.ssh` ([keys outside the home](#ssh-keys-outside-the-home)),
   so a wipe doesn't cut the Mac off: `record stop` ends the recording the usual
@@ -2058,19 +2101,29 @@ say which mode is.
   which is then a warning. All of it goes through the importer every copy from the
   VM uses (plain files and folders, never written through a link, within the disk
   reserve), and each copy has a deadline (below).
-- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore` and
-  `baseline` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
+- **Two files in the VM stay two files.** The VM's disk keeps `Report.txt` and
+  `report.txt` apart; a Mac's usual one doesn't, nor two ways to write an accent. When
+  a file's name is taken on the Mac by another file, that one stays (the first to come,
+  or one the Mac had before), and the later one is left out, named, and never counted as
+  copied: the copy isn't whole, so `get`, `recordings --sync` and the test harness say so
+  and fail, and `task finish` says so. A file the Mac has under another spelling of the
+  path (in `demo`, which is `Demo` in the VM by now) is the VM's own, copied before, when
+  its contents are the same: it stays and counts. With other contents it's another file.
+- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore`, `baseline`
+  and `build --replace` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
   or inside it) only once that copy is whole. A folder that's missing or empty
   counts as whole, so a VM whose home was wiped resets as usual. Whole means the
   copy came through and the VM's own listing names no file this Mac doesn't have
-  at that size; both are checked every time, and a listing that can't be had (the
+  at that path and that size (however the Mac spells the path, and a file here
+  counts for one of the VM's only); both are checked every time, and a listing that can't be had (the
   VM can't be reached, or it's over 4 MB) is never whole. When the copy stops
   short (the VM went quiet or can't be reached, the disk reached its reserve, a
   file came through cut off or was left out), they stop before deleting anything,
   list what the
   VM holds that this Mac doesn't (from the VM's own listing), and go on only with
   `--discard-unsynced`, or when you type `discard` at the prompt that names the
-  loss. `--yes` never does.
+  loss. `--yes` never does. (Rebuilding a VM whose build didn't finish is the one
+  exception, below.)
 - **It keeps its reserve while it converts.** The MP4 is made only if a copy of the
   stream fits above `IMPORT_MIN_FREE_GB`, and that space is claimed while ffmpeg
   writes it: every copy from the VM (the task copier's included), every stream
@@ -2113,15 +2166,18 @@ say which mode is.
 - A per-task recording's video, its newest action, and whatever the driver wrote
   since the last copy are only in the VM until `task finish`. So are recordings made
   outside a task folder (an `output_dir` of your own, `web --record`), which only
-  `recordings --sync`, `task finish` or `reset` copy. For a run you don't trust,
-  record the whole desktop as well.
+  `recordings --sync`, `task finish`, or a command that replaces the VM (`reset`,
+  `restore`, `build --replace`) copies. For a run you don't trust, record the whole
+  desktop as well.
 - `recordings --sync` replaces what it copied before with what the VM has now; only
   the task copier and `task finish` keep earlier copies.
 - A VM that sends a byte now and then keeps `task finish` and `recordings --sync`
   going until you stop them (Ctrl-C); what arrived whole stays on the Mac.
-- A VM that's stopped when `reset` or `restore` runs isn't started to copy its
-  recordings: what's only inside it goes with it (the prompt says so).
-  `install.sh --replace-vm` deletes the VM without copying anything.
+- A VM that's stopped when `reset`, `restore` or `build --replace` runs isn't started to
+  copy its recordings: what's only inside it goes with it (the prompt says so). And
+  `build --replace` (so `install.sh --replace-vm`) goes on without what it can't copy
+  from a VM whose build didn't finish, which often can't be reached: one that has no
+  baseline and that its build never called finished. The prompt says that too.
 - The reservation covers metacomputer's own writers. Another program filling the
   disk at the same time isn't counted; each copy still checks the real free space
   before every stretch, and the MP4 conversion's watchdog stops it.
@@ -2212,10 +2268,15 @@ Common to every kind:
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
   desktop user plants can't make root mount a volume over `/etc`, `~/.ssh` or another
-  system path. The helper takes its plan only from the maintenance account's fixed verb
-  (`sudo metacomputer-admin storage attach`).
+  system path. Each mount goes onto the folder that was opened with its flags (`nosuid`,
+  `nodev`, read-only) already set, and an attach that fails takes its own mounts off by
+  the mounts, not their paths, so folders moved or replaced meanwhile change neither (a VM
+  has this once it's rebuilt: `metacomputer build --replace`). The helper takes its plan
+  only from the maintenance account's fixed verb (`sudo metacomputer-admin storage attach`).
 - **Nothing half-attached:** problems found before boot refuse the start; a mount that
-  fails after boot stops the VM again.
+  fails after boot stops the VM again. On a computer that's running already, `start`
+  refuses and leaves it running: only a read-write folder whose watcher can't run still
+  stops it.
 - **The VM's answers are data.** What the helper reports back is read with a size cap and a
   deadline (a VM that floods or stalls is cut off, and the VM is stopped), checked and escaped
   before it reaches your terminal; it decides nothing on the Mac. `put` reads the VM's answers
@@ -2225,8 +2286,10 @@ Common to every kind:
   folder is refused. Reference disks are packed through descriptors that never follow a link
   (sparse-aware, bounded to the size checked and to the space above the reserve). Registered
   paths are recorded in the kernel's own spelling (no firmlink, case or Unicode alias) and
-  walked from `/` one folder at a time without following any link, images are bound to the
-  device and inode recorded when they were made (no re-binding in place), the folders holding images
+  walked from `/` one folder at a time without following any link, and images are bound to the
+  file that was made: by its inode number and the UUID its drive holds, or, when one of them isn't the recorded one,
+  by what's in it (the filesystem's UUID, a reference disk's label), except where files keep their numbers for good
+  (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
   through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
@@ -2359,6 +2422,18 @@ another VM:
   (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
   refused while any copy of the VM runs, wherever the runner has it, or its state can't be
   told, and for a VM this Mac keeps for a controlling Mac.
+- **A stop is checked, not assumed.** After every stop, and before a VM, its baseline or a
+  checkpoint is deleted, copied or replaced, its state is read again, and the command goes on
+  only when the runner says it's stopped and the VM's own run process is gone. When it still
+  runs, or that can't be told, the command ends there and says so: nothing of it is deleted,
+  copied or replaced, and its storage locks, folder watcher and network gateway stay with it.
+  The stop goes by that word too: a VM the runner gives any other answer about, or none, is
+  asked to shut down, waited for, and powered off at the deadline, as one that runs. A runner
+  on a busy Mac can call a running VM stopped. So of a VM whose run process the stop didn't
+  see (a copy, or one started by hand) it must say so twice, a second apart, before that VM
+  is deleted, copied or replaced.
+  For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host,
+  says it did.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders
   you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by
   `start`, `stop`, `status` and the other commands that delete nothing, as before there was
@@ -2443,7 +2518,11 @@ macOS needs:
   password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
   under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
   the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
-  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends on any path. Nothing checks that the frontmost window is macOS's password
+  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends. Left
+  early in any way (`q`, an error, Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing
+  channel and the shared clipboard with it, and only then lets go. A setup run that can't be shut down, or whose
+  `macos approve` was killed outright, keeps the computer held for as long as it runs: `metacomputer stop --force` in
+  your own terminal ends it. Nothing checks that the frontmost window is macOS's password
   prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
   the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
@@ -2484,11 +2563,15 @@ boundaries:
 - **The line checked, and removed when it's pre-empted.** `host add` takes the host as set up only when its `hello`
   comes from the agent (its protocol and this controller's id), a probe variable this Mac sends doesn't get through
   the host's sshd, and the agent's own reading of that sshd's settings finds nothing in the way. When this Mac's key
-  got in and any of these fails (a `ForceCommand` or `Match` block answering instead, a `ChrootDirectory`, another key
-  source, or an sshd whose `AcceptEnv` passes the controller's variables to the login shell before the line), it says
-  REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it; `host status` deletes the key
-  too. The key goes even when this checkout has computers on the host: they can't be reached until the host is safe
-  and `host add` makes a new key and line.
+  got in and what came back is proof that the line isn't safe there (that reading found something, or the probe
+  variable got through) or that something else answers it (a `ForceCommand` or `Match` block, a `ChrootDirectory`,
+  another key source, a login shell that takes the request for a program), it says REMOVE THE LINE NOW first, deletes
+  this Mac's key for the host and doesn't save it; `host status` deletes the key too. The key goes even when this
+  checkout has computers on the host: they can't be reached until the host is safe and `host add` makes a new key and
+  line. An answer that proves nothing (a dropped connection, none in 60 seconds, the agent's own refusal, a checkout or
+  Python that isn't there, a reading of sshd's settings that couldn't be made) never counts as set up, and leaves the
+  key where it is, so a line that something stands in front of can still be used from here until an answer shows it
+  ([docs/hosts.md](docs/hosts.md#what-comes-back-and-what-it-means) lists every answer).
   `host doctor` on the host asks its sshd for the same (`sshd -T`, no root) and checks the login shell.
 - **Nothing the login shell reads may come from the controller.** The login shell runs before the line's `env -i`,
   so a variable it reads is a way in (`BASH_ENV=$(command)` runs in bash with no file of the controller's). The agent
@@ -2503,7 +2586,7 @@ boundaries:
   not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
   not the address checked), and a login shell other than `/bin/zsh`,
   `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
-  the probe got through or not.
+  the probe got through or not; what it only couldn't tell leaves this Mac's key for the host.
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
@@ -2649,6 +2732,21 @@ provider's rules outside it where the provider enforces them, and no more than t
   your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall
   all`, which removes the network's dependency on the firewall before stopping it, so the network keeps running), with
   the same fresh check after.
+- **Your own server keeps what was on it.** Setup takes no package off it (apt is told to refuse whatever would), no
+  snap and no data, stops and switches off no service (an upgrade, and its one restart, can restart them), and leaves
+  how the server updates itself to you: when automatic updates are off, the desktop's packages and browsers get none
+  until you run `apt`. What its firewall, SSH settings and desktop would end (programs other computers can reach or that
+  talk to private addresses, folders and disks of other computers, a desktop, other accounts with an SSH key), it looks
+  for before its first change, and when there's any it names it and stops with nothing changed. It sees what's there at
+  that moment, not what runs now and then. What it does change, and what taking it off again doesn't put back, is in
+  [docs/remote.md](docs/remote.md#your-own-server).
+- **Root doesn't follow the desktop user.** What's in the desktop user's home, their runtime folder and `/tmp` is
+  theirs, and any program running as that user can put a link there. So on every Ubuntu computer the setup, a sandbox's
+  start and the end of the setup make, change and delete what they need there as that user, never as root: the files
+  and folders of the home (`provision.sh`'s `in_home`), what a stop left behind (`desktop-prepare`), and the key lists an
+  earlier setup's first step left in the homes. On a computer elsewhere no key list goes into a home at all: SSH reads
+  root's lists from the setup's first step on. A setup run again on a computer where something is in the way (a link, or
+  a folder that user may not write in) says what, and stops before it installs anything.
 - **Keys of its own, and a host key that's never trusted on first use.** Each computer has its own set of keys in
   `~/.ssh/metacomputer-NAME/` (0600), each limited to its job in the guest's root-owned key lists (the driver's key
   runs only the driver; the view key opens only the live view's forward). A provider's computer gets a host key made
@@ -2665,7 +2763,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   of the environment before anything else runs; `lib/remote.py`, the one program that calls OCI, is started with
   them, and nothing else metacomputer starts is (the hub, ssh, the helpers, the build's own commands). `lib/remote.py`
   takes them out of its own environment first and hands them to the adapter as a value, so nothing it starts either
-  (getconf, the settings resolver, ssh) gets them. What a provider says in an error (Hetzner Cloud, DigitalOcean,
+  (getconf, the settings resolver, ssh) gets them. None is written down, but for the ones that say only which account,
+  project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
+  (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
   error inside a successful answer (Hetzner's failed actions) too.
   Everything it makes is in the one compartment you name, tagged
@@ -2681,8 +2781,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   binding and the identity beside the computer's keys still name it, when the request arrives, again just before it's
   forwarded (its body may take minutes), and every second while its answer streams; otherwise the token is revoked,
   nothing (more) is sent and the tunnel is closed. A binding that names another computer gets a new tunnel, and the
-  tokens made for the computer before are pruned. `vm delete` removes the identity, revokes the VM's tokens in
-  whatever vault it uses, and locks the computer's own vault. A computer set up again (kept after a failed setup,
+  tokens made for the computer before are pruned. Once its provider has deleted the computer, `vm delete` removes the
+  identity, revokes the VM's tokens in whatever vault it uses, and locks the computer's own vault; one the provider
+  refused leaves all three as they were. A computer set up again (kept after a failed setup,
   even one whose launch answer was lost) gets its identity before its setup can finish; the setup refuses to finish
   without one.
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
@@ -2698,7 +2799,13 @@ provider's rules outside it where the provider enforces them, and no more than t
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. `net egress` (and DigitalOcean's
+  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
+  A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
+  project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
+  that isn't found is gone only while something else recorded for that computer (its firewall, its key) is still found
+  with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
+  and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
   read by its id and marked for its operation. Every error from a provider's
   facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
@@ -2722,7 +2829,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
   and billing (`stop --force` halts it), and nothing is started on a guess.
-- **What isn't there yet:** `SSH_AUTH=cert` (refused: its certificates name the Mac's gateway address), snapshots and
+- **What isn't there yet:** `SSH_AUTH=cert` (refused: its certificates name the Mac's gateway address; `vm create`
+  leaves it out of a new computer's settings and says so, and the computer has static keys of its own), snapshots and
   `reset`, volumes and Mac folders, and the event watcher's health checks. Your own server's other software and
   accounts are yours to keep apart; give metacomputer a server of its own.
 
@@ -2752,7 +2860,8 @@ over SSH only. What's its own:
   way out that only the guest's firewall closes.
 - **The access key reaches one program and is never sent.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
   `AWS_SESSION_TOKEN` come only from the command's environment (never `~/.aws` or a profile), are taken off it as the
-  other providers' are, and reach only `lib/remote.py`; each request is signed with the secret (Signature Version 4)
+  other providers' are, and reach only `lib/remote.py` (a computer's record keeps the region it was made in and the
+  account's number, as EC2's answers give them: never the key); each request is signed with the secret (Signature Version 4)
   and goes only to the region's own API address (`ec2.REGION.amazonaws.com`, on `lib/provider_http.py`'s allowlist),
   over HTTPS, never following a redirect. EC2's errors are printed only with the key's ID, the secret, the session
   token and anything credential-shaped removed; an answer with a document type or entity declaration is refused by the
@@ -2784,17 +2893,21 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
 - **Spending is your step, at your own terminal.** A dedicated host bills 24 hours at least. `vm create` says the
   estimate first and allocates only with `--allocate-host` (never implied by `--yes`), and refuses that flag from an
   agent or a script (`owners.at_user_terminal`, as `cloud teardown`): a flag an agent can type isn't the person's OK to
-  spend. A host already allocated is used without it. Every other check of `vm create` runs before a host is picked or
-  set up, and a create that fails after a host was set up for it ends that host. A host is released only with nothing
-  on it, past its 24 hours, by its id after reading it again, only one tagged as metacomputer's, and never while a setup
-  has a live claim on it.
+  spend. A host already allocated is used without it. Every other check of `vm create`, loading the new VM's settings
+  included, runs before a host is picked or set up, and a create that fails after a host was set up for it ends that
+  host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
+  tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). An allocation or a launch whose answer was lost is
-  never taken for nothing: it stays unresolved, with its region, said and listed until its tags show what it made (a host
-  that may be billing, an instance that may be on it) or, for a launch, its dedicated host is released. A host is claimed
-  (a `metacomputer-claim` tag, read back, and again before the launch) so two setups, on one Mac or two, never take one,
-  and no sweep releases one under a setup; the policy's `CreateTags` for it may set that tag alone, on a host already
-  tagged as metacomputer's.
+  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
+  thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
+  may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
+  Mac released the host (its record says so), or when you drop it (`cloud teardown aws --forget`, at your own terminal).
+  An allocation or a launch whose answer was lost is never taken for nothing: it stays unresolved, with its region, said
+  and listed until its tags show what it made (a host that may be billing, an instance that may be on it) or, for a
+  launch, its dedicated host is released. A host is claimed (a `metacomputer-claim` tag, read back, and again before the
+  launch) so two setups, on one Mac or two, never take one, and no sweep releases one under a setup; the policy's
+  `CreateTags` for it may set that tag alone, on a host already tagged as metacomputer's.
 - **The host's own boundary, set up by your Mac.** Its own security group (SSH in only), network ACL (every private
   range refused both ways) and subnet, as a computer's; no key pair and no instance profile; IMDSv2 with a hop limit of
   1 until the setup is done (its VMs are a hop further), then the metadata service turned off at the instance and read
@@ -2909,7 +3022,8 @@ the first connection, read over Vercel's authenticated API), with these differen
   account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
   it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
   command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
-  printed or logged. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
+  printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
+  command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the
   providers above).
 - **Vercel's agent port is refused to every account but root.** Every sandbox has a listener on tcp 23456, on every
@@ -2964,9 +3078,9 @@ the first connection, read over Vercel's authenticated API), with these differen
   and keeps the record and that journal while one isn't: a delete cut off is finished by the next try (found by
   review: the list was only in memory).
 - **A stop is a power cut for programs.** Files are kept; every program closes, and the next session starts from the
-  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and Firefox locks,
-  the session's runtime folder, which is on the disk there) and starts the desktop again. A session also ends at its
-  timeout, in use or not at the plan's cap (45 minutes on Hobby).
+  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and browser locks,
+  the session's runtime folder, which is on the disk there; all of it as the desktop user, never as root) and starts
+  the desktop again. A session also ends at its timeout, in use or not at the plan's cap (45 minutes on Hobby).
 - **Input is foreground only** (no `/dev/uinput` in a sandbox's kernel): the hub sends keys and typing (aimed at an
   element too) and pixel clicks in the foreground, and says so.
 - **Vercel holds what's in the VM**, as any provider does, and Vercel's own `ubuntu` account in it has sudo (the
@@ -2983,7 +3097,8 @@ Worker's signed channel), with these differences:
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing
   (as every provider's credentials are) and reach `lib/remote.py` only: never the broker, ssh, the hub, the vault, a
-  file, an argument, a log or the container. Everything else (start, stop, checkpoints, the egress, the boot script,
+  file, an argument, a log or the container. (But for the ID, which isn't a secret: the computer's record on the Mac,
+  0600, keeps it, and a `vm delete` with another account's is refused, naming it.) Everything else (start, stop, checkpoints, the egress, the boot script,
   the logs, each SSH connection) uses **the computer's own key**: 64 random hex digits made on the Mac by `vm create`,
   kept 0600 beside its SSH keys (`~/.ssh/metacomputer-NAME/cloudflare-key`, refused if it's a link or readable by
   anyone else), uploaded once as the Worker's secret, read only by `lib/remote.py`, and handed to the computer's
@@ -3124,6 +3239,12 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
   Secure Enclave and rotation" below). `--no-enclave` makes a passphrase-only vault.
 - Values are typed with the echo off, never on a command line. A password is asked
   for twice. Changing an existing secret's value needs `--replace` (a rotation).
+- `--replace` keeps every setting you don't type again: the approval, the projects and
+  the username; an API secret's header, path prefix and answer time; a card's sites,
+  label, pay policy, caps, single use, merchant lock and payment forms. It lists what it
+  kept and what changed, and names apart whatever allows more than before. To go without
+  one, delete the secret and set it again. A change made in another terminal while you
+  type the value holds.
 - An API secret names its host (`--api-host`), the header it goes in (`--header
   'x-api-key: {value}'`; the default is `Authorization: Bearer {value}`), optionally
   a path prefix (`--api-path-prefix /v1/`) and how long one answer may take
@@ -3156,6 +3277,13 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
   - There, uses that need a confirmation are refused, and `--confirm each` won't
     start, unless you add `--allow-multiplexer`.
   - The list isn't complete; see "What doesn't hold".
+- **An unlock ends on time**, at most 12 hours after it began. That time, like a token's, a
+  code request's and a purchase's, goes by a clock that no change of the Mac's date moves
+  and that runs on while the Mac sleeps: a Mac that slept past the end locks the vault as
+  soon as it wakes. The times you're shown are dates, worked out when they're shown.
+  - An unattended rule is kept with the date it ends on. A date set back while the vault
+    is unlocked gives it no more time; one set back before you unlock does.
+  - A card's caps count what it spent by the Mac's date.
 
 ### How a fill works
 
@@ -3307,9 +3435,15 @@ When a use needs your approval, what you type decides how long it lasts:
 | `NAME unlock` | every use of that secret, from anyone, until the vault locks |
 
 Anything else refuses. A grant covers the same kind of use of that one secret on its
-own sites; it never widens them. A grant or a rule only decides whether to ask: a use
-that may ask is always checked in the VM first, and the value then goes only to the site
-the VM reported for that check, whatever covered it. `--project DIR` on a secret refuses
+own sites; it never widens them. It's for the secret as it is then: a new value, `policy
+NAME --approval each` and `delete` end it, and another secret given the name later asks.
+A secret replaced, deleted or made to ask while its question waits isn't used either: a
+yes given then is refused, and the use has to be asked for again. The same goes for a
+sealed session, except that a grant goes on through the session's own later saves.
+
+A grant or a rule only decides whether to ask: a use that may ask is always checked in
+the VM first, and the value then goes only to the site the VM reported for that check,
+whatever covered it. `--project DIR` on a secret refuses
 requests whose Claude Code process works outside DIR (or that come from no Claude Code
 process).
 
@@ -3373,12 +3507,16 @@ Unattended rules are made the same way, with the rule and its expiry in the dial
   the file's (on, then auto, then off), the stricter one holds, the unlock says the file may
   be an older copy, and that goes in the log (`rollback_suspected`). A setting in the log
   counts only when it's authenticated: its creation MAC checks out under the vault's audit
-  key, which only a command that opened the vault with the passphrase has, and it sits
-  where the chain says (a genuine old record copied to the end doesn't count). A record any
-  program adds without that can only make presence mode stricter (a Touch ID record), never
-  looser. A log that's there but can't be read, or is over 1 GiB (it isn't read then), can't
-  answer, so presence mode stays on for that unlock, which says why (`--no-require-presence`
-  still turns it off for one unlock). What this doesn't stop: putting back both the vault
+  key, which only a command that opened the vault with the passphrase has. Genuine old
+  records copied to the end never loosen it, whatever lines stand before them: a setting
+  looser than the one before it needs a later time, covered by its MAC, than every setting
+  before it. (Written after this Mac's clock was set back, its time is earlier: then its
+  number has to be higher than all of theirs, and the chain has to hold from the log's first
+  line to it.) A stricter one always counts, copied or not. A record any program adds without
+  a MAC can only make presence mode stricter (a Touch ID record), never looser. A log that's
+  there but can't be read, or is over 1 GiB (it isn't read then), can't answer, so
+  presence mode stays on for that unlock, which says why (`--no-require-presence` still
+  turns it off for one unlock). What this doesn't stop: putting back both the vault
   file and the audit log (cutting the log off before those records) to matching older
   copies. An audit sink, which received the records as they happened, still shows them.
   Keeping this state somewhere a program of yours can't rewrite (the Secure Enclave or a
@@ -3467,9 +3605,17 @@ metacomputer secrets rule list | rule remove ID
   `rule add --passphrase` shows it in full in your terminal, with the expiry fixed when
   it's shown, and refuses to store anything that differs.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
-  making (`rule_add`, with how it was confirmed) and removal.
+  making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
+- A rule that names a secret goes with it: `delete` removes it and says so, and so does
+  whatever puts another account under the name (`set --replace`, a captured or minted key, a
+  rollback). A sealed session's goes with `session delete` and `import-session --replace`.
+  The secret's API tokens end then too. `rule remove` alone ends no token the rule allowed
+  (`tokens` lists them, `revoke ID` ends one).
 - `metacomputer secrets policy NAME --approval session|each` (passphrase) changes
-  whether a secret's uses ask at all, without typing its value again.
+  whether a secret's uses ask at all, without typing its value again. `each` also ends
+  the approvals and API tokens given before it. It leaves rules alone, and names each one
+  that still covers the secret with how to remove it. `session policy` does the same for
+  a sealed session.
 
 ### Identity providers always ask
 
@@ -3718,10 +3864,15 @@ dies, the vault stops the request:
 
 All of these run in your own terminal and ask for the vault passphrase, like `set`; the
 values go from their source into the encrypted vault and nowhere else. The output names
-sites, counts, proposed secret names and masked usernames (`a***@example.com`) only, and
-`--dry-run` shows that much without opening the vault (or, for Chrome, the passwords).
-Everything imported starts at `each`: every use asks until you relax it (`policy`, or a
-rule).
+sites, counts, secret names and masked usernames (`a***@example.com`) only; a whole username
+is printed only in the command for changing a login that was left. `--dry-run` says what an
+import of passwords would do without asking for the passphrase (or opening Chrome's
+passwords): with the vault unlocked, it asks the unlock process which logins there are and
+says which would come in, which would be updated if their password is a new one, and which
+would be left and why (a stored login's 2FA codes it can't compare, and says so); with it
+locked, it says that nothing was compared.
+Everything an import makes starts at `each`: every use asks until you relax it (`policy`, or
+a rule). A login it updates keeps the approval you gave it.
 
 **Saved passwords from Chrome**, `import-passwords --browser chrome [--profile NAME]
 [--site HOST ...]`:
@@ -3741,6 +3892,33 @@ rule).
   refused), no value may pass 16 MB, and reading stops with nothing imported after 200,000
   rows, 256 MB of values or 60 seconds, or if the query ends early for any reason.
 
+**What an import may change** (Chrome's passwords and CSV exports alike). It never widens where
+a password goes:
+- **An address names one site**, by its scheme and host, whatever its path holds. Only
+  Bitwarden's exports list several addresses in one cell, and there a new one begins only
+  where a whole `https://` or `http://` starts after a comma. An address whose own path has a
+  comma and then another whole address can't be told from two there: look at the sites the
+  import prints for each login, every one of them (`--dry-run` first).
+- **A stored login gets a new password only when that one password was saved for every site
+  the login covers** (several saved logins with the same password count together). A saved
+  login is for a stored one when they share the username and any site. Otherwise the stored
+  one is left as it is, and the summary names it and says why: its saved logins have different
+  passwords, the saved one isn't for one of its sites, or a saved one matches another stored
+  login too. Only the password changes, never the sites: one that the saved login has and the
+  stored one doesn't is said as not added.
+- **A 2FA code is held to the same, by its own sites**, whatever becomes of its login's
+  password. A new one gets the sites it was saved for that its login covers. One saved with a
+  login that matches two stored ones is left: whose it is can't be told.
+- **What was left changes only by your hand.** The summary ends with a command for each, which
+  names all that `set` takes for it (its kind, every site, its username, approval and projects):
+  run as printed, it changes the value and keeps the rest. Where no command line takes the
+  username (it starts with `-`, say), it says to delete the login and import it again.
+- **A saved login that `--site` leaves out brings nothing in**, no code and no site either. It
+  counts only when its password or code differs from one that's to come in, and for the sites
+  it was saved for.
+- **What the vault holds is read again when the import writes**, so a secret made or changed
+  while it waited (for macOS's question, say) is never overwritten.
+
 **CSV exports**, `import-passwords --csv FILE`: Chrome's (`name,url,username,password,note`),
 the macOS Passwords app's (`Title,URL,Username,Password,Notes,OTPAuth`), 1Password's
 (`Title,Url,Username,Password,OTPAuth,...`) and Bitwarden's (`...,type,name,...,login_uri,
@@ -3749,12 +3927,13 @@ column (`OTPAuth`, `login_totp`) becomes a TOTP secret beside the login (`NAME-o
 it's a SHA1, 6-digit, 30-second code; others are skipped and said. The code is recorded as
 that login's own by the login's id (`totp_for` in the vault, `totp_for_id` and the name in
 the audit record): a random id each secret gets once and keeps through `set --replace`,
-never reused, unlike a name. Importing again replaces only that one, never another
-account's code on the same site, not even one whose login had the same name before.
+never reused, unlike a name. Importing again replaces only a code of that login's, never
+another account's on the same site, not even one whose login had the same name before.
 Deleting a login leaves its code tied to no login (`delete` says so); replacing a code with
 `set --replace` keeps its login. A replacement for another account (another kind, another
-username, or other sites) is a new secret with a new id: any code tied to the old one is
-untied, and `set` says so (`totp_unlinked` in its record). A code an earlier build tied to
+username, other sites, or another host for an API secret) is a new secret with a new id:
+any code tied to the old one is untied, and `set` says so (`totp_unlinked` in its record).
+A card always keeps its id, so what it spent goes on counting. A code an earlier build tied to
 its login by name is tied by that login's id the first time the vault is opened with the
 passphrase (or untied, when no login of that name is left), in one write that gives each
 such login one id for every reference to it, and the command says which;
@@ -3770,8 +3949,9 @@ plain text: delete it once it's imported.
   the site itself, its subdomains, and domain cookies above it. There is no "every site".
 - The values are decrypted with the Safe Storage key (macOS asks, as above) and sealed in
   the vault like a saved session, for profile `P` on the current VM. The session's approval
-  starts at `each`, also when `--replace` replaces one, and a replaced session that reached
-  an identity provider keeps that mark.
+  starts at `each`, also when `--replace` replaces one: the approvals given for the old one
+  end, the unattended rules that name it are removed (the command says which), and a session
+  that reached an identity provider keeps that mark.
 - **Each value must name its own domain.** From version 24 of its cookie store (Chrome 130),
   Chrome puts the SHA-256 of the cookie's domain before each encrypted value. The import
   requires it: a store older than version 24 is refused (update Chrome), and a value whose
@@ -3835,19 +4015,22 @@ it expires.
 4. For each request the proxy:
    - holds at most 16 connections from one VM at once (each VM has its own count, so a VM
      holding all of its own never slows another; one more waits up to 15 s, then gets 503);
-   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no
-     `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
+   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no `#`,
+     no `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
      `Content-Length` or chunked but never both, at most 64 KB, and all of it within 10
      seconds of the connection however slowly it trickles in (408 after); anything else
      gets a 4xx or 5xx before a token is even looked at;
    - checks the token right after the head, before reading any body: this secret, this
      VM, not expired, not revoked, and still the secret it was made for (401
      otherwise). A token is bound to the secret's generation and to its host, header and
-     path prefix as approved: `set --replace` or `delete` ends it, so a token can never
-     pick up a new value, host or wider scope;
+     path prefix as approved: `set --replace`, `delete` or `policy NAME --approval each`
+     ends it, so a token can never pick up a new value, host or wider scope, or go on
+     where you've said to ask;
    - checks the path: under `--api-path-prefix` if set, by whole segments (`/v1` allows
-     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments, no
-     encoded slashes (403 otherwise);
+     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments (with a
+     `;` parameter either), no encoded slashes or backslashes (403 otherwise). The path it
+     sends is the one it checked, byte for byte: one with a character that must be
+     percent-encoded in a URL (`[`, `{`, `"`) gets 400, never a rewritten path;
    - only then reads the body: at most 32 MB, within 300 seconds;
    - sends it to `https://<api-host><path>` with the real header in place of the token,
      checking the server's certificate against the system's trust;
@@ -3912,9 +4095,9 @@ it expires.
      like an `each` secret, even for a `session` secret. The question says whose token it
      is. The token's own requester is the Claude Code session it was made for (the same
      pid and start time, "Who is asking" below). You are a `token renew` run at a terminal:
-     no Claude Code process among its parents, its input and error output a terminal, and
-     the kernel putting it in that terminal's foreground. Anyone else (another Claude Code
-     session, a script, a program in the background) is another requester, and so is
+     no agent session among its parents and not one itself, its input and error output a
+     terminal, and the kernel putting it in that terminal's foreground. Anyone else (another
+     Claude Code session, a script, a program in the background) is another requester, and so is
      everyone for a token that wasn't made for a Claude Code session, except you at your
      terminal. A `NAME session` or `NAME unlock` answer, or an unattended rule for that
      secret's tokens, covers a renewal as it covers a new token. Each renewal records who
@@ -4230,7 +4413,9 @@ value on its standard input: your own key store's command, a deploy platform's s
 command line. Or `dest add NAME --vault --kind text --origin https://site ...` (this vault, as text that fills into
 those sites: capture, then fill into another console) or `--vault --kind api --api-host H` (this vault, as an API key
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
-`.` (so two names are never one).
+`.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
+than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
+rules that name it are removed, which is said and recorded.
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -4520,7 +4705,12 @@ screen stays masked when read again in its window, without a hold. **What stays 
 the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older
 code than this install (started before an update or a pull) and can't answer, the refusal says so and to run
 `metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:
-no client connected, no call running, no recording, nothing held or shown.
+no client connected, no call running, no recording, nothing held or shown. The hub's own exit when idle (`HUB_IDLE`) and
+its restart for a client with other settings ask the same, so a key isn't dropped, nor a window's display ended while it
+still shows one, because nobody was connected: the hub stays until the hold has ended, and that client is refused and
+told what keeps it. The hub's idle time starts when the hold ends, so it still knows what you released for a client that
+comes back within `HUB_IDLE`. (On a cloud computer that pauses when nothing is connected, the hub's connection keeps it
+running meanwhile.)
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
@@ -4606,8 +4796,8 @@ AWS, Cloudflare or Fly.io themselves.
   command line or straight at the vault's socket. These are checked where they're done: setup, revoke, resolve and an
   owner's retry need your own terminal and the passphrase (they have no socket operation at all); a mint rule's removal
   is refused at the socket and done at your terminal with the passphrase; and the unlock process refuses a mint or
-  capture rule asked for by anything but your own terminal (its foreground, no agent session above it) before it asks
-  macOS anything.
+  capture rule asked for by anything but your own terminal (its foreground, no agent session above the program that
+  asks, and that program not one itself) before it asks macOS anything.
 - **(c) An agent can't widen what a rule allows.** It names a kind, a target, names and destinations; whatever else it
   sends (a template, permissions, a lifetime, a credential, an endpoint, a program) is never read, and what a key may do
   comes from the kind (fixed by its adapter) and, for a kind with templates, from the template you wrote. Your rule
@@ -4616,10 +4806,10 @@ AWS, Cloudflare or Fly.io themselves.
   name: the same kind, target, id name and destinations (a narrower `--to` or another `--id-as` is refused), never a
   name another key or a capture holds. A retry is allowed the same way, and goes through the required audit sinks.
 - **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
-  unknown until you resolve it. Never a destination left holding a deleted key without saying so: a rotation deletes the
-  old key only once every destination that held it has the new one, a mint that reached no destination deletes its new
-  key again, and `mint revoke` names every destination still holding a deleted key. Mint, retry, revoke and resolve of
-  one name never overlap.
+  unknown until you resolve it, whatever else is done with its name before that (your own revoke included). Never a
+  destination left holding a deleted key without saying so: a rotation deletes the old key only once every destination
+  that held it has the new one, a mint that reached no destination deletes its new key again, and `mint revoke` names
+  every destination still holding a deleted key. Mint, retry, revoke and resolve of one name never overlap.
 
 Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
 talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
@@ -4628,11 +4818,15 @@ lies about what it did. The hardening below still narrows what such code can rea
 **How adapters run, and why there.** Each kind's adapter is one Python file in its provider's folder
 (`providers/<name>/mint.py`), with the standard library only. `metacomputer secrets mint setup KIND` (your terminal, the
 passphrase) pins it (its real path and its SHA-256) and the Python that runs it, which must be one only root can
-change: the program, every folder above it and its whole installation (`sys.prefix`'s tree) owned by root and
-writable by no other account, checked at setup and again at every run. Apple's Command Line Tools' Python is one
-(`metacomputer secrets mint setup` uses it); Homebrew's, writable by your account, isn't. At each run the vault reads
-the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file
-is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
+change: every folder and every link on the way to it, as it's named and on to where each link leads, the program at the
+end of that way, and the whole installation it's a part of (`sys.prefix`'s tree), all owned by root and writable by no
+other account, checked at setup and again at every run. That program is what's kept and what runs, never the name it was
+given by. Apple's Command Line Tools' Python is one (`metacomputer secrets mint setup` uses it); Homebrew's, writable by
+your account, isn't, and neither is macOS's own `/usr/bin/python3`, which only starts another Python, one that files of
+your account can choose. A kind whose Python doesn't pass, or whose setup doesn't say where that Python is installed, is
+refused until you set it up again. At each run the vault reads the adapter once, checks those bytes against the pin and
+runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no
+file is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
 with the vault's fixed environment (`PATH`, `HOME`, the C locale), in its own process group, within 90 seconds, its
 output read up to 1 MiB and its error output dropped; the request (the admin credential among it) goes on its standard
 input, one answer (an outcome and a code, or the key's id and value) comes on its standard output. An adapter changed
@@ -4648,7 +4842,12 @@ Cloudflare account or a Fly organization) has a generation; every key records th
 again with another credential or settings starts a new generation and keeps the earlier one's credential and settings,
 inside the vault, for as long as a key made with it is still live: a rotation or a revoke deletes each key with the
 setup that made it, so a vendor's "no such key" is proof it's gone. `mint remove KIND` is refused while a key made with
-it is still live.
+it is still live, or may be. Both go by the vault as it is when they write it, not as it was when you started typing,
+and a mint's record is reserved only while its kind is still set up as the mint read it: a key made at the same moment
+never loses what it's deleted with. Setting the kind up again with its credential kept (another adapter, Python or
+template) counts too, and the adapter that deletes a key is the one its kind is set up with by then. While the vault can't
+be read (after a `rekey`, until you unlock it again) nothing is deleted there, but for a key a mint has only just made and
+can't write down: that one goes again, with what made it.
 
 **Mint rules are yours, made only at your own terminal.** `metacomputer secrets rule add mint --kind KIND --targets
 PATTERN ... --names NS/PATTERN ... --to DEST ... [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]
@@ -4679,7 +4878,8 @@ value, and everything is checked again on the vault as it is once you've answere
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
 every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
 name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
-before the vendor is asked; the adapter answers with an outcome:
+before the vendor is asked, and only while the kind's setup is still the one that was read; the adapter answers with an
+outcome:
 - **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
@@ -4687,13 +4887,14 @@ before the vendor is asked; the adapter answers with an outcome:
 - **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
   request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
-  that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
-  rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
-  id, the vault deletes that key at once (an AWS key IAM made for another user than the one asked for is deleted under
-  that user, by the adapter, or else listed under it); otherwise the name can't be minted again until you've looked at
-  the vendor and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped
-  before the answer was recorded leaves the name's record pending, which counts the same way; a record in a state this
-  version doesn't know counts as unknown too, never dropped.
+  that isn't a key the vault keeps, or a key for another target than the one asked for, whatever the adapter calls it):
+  a key may exist, so it's kept and never delivered: a first mint's record stays as `unknown`; on a rotation the earlier
+  key stays the current one and the possible key is listed with it. When the answer had a usable id, the vault deletes
+  that key at once (one for another target, like an AWS key IAM made for another user, is deleted there by the adapter, or
+  else listed under that target with its id); otherwise the name can't be minted again until you've looked at the vendor
+  and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped before the answer
+  was recorded leaves the name's record pending, which counts the same way; a record in a state this version doesn't know
+  counts as unknown too, never dropped.
 
 Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
@@ -4714,9 +4915,14 @@ command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAM
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
 holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked; for
-a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the current one, with
-its destinations.
+`--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
+goes on when you run it again, and nothing delivers a deleted key or lists one nobody made meanwhile. A key that may exist
+and has no id to delete it by (a mint cut off before its
+answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
+its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
+mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable
+answer may have made, once you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key
+being replaced back as the current one, with its destinations.
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a
@@ -4827,10 +5033,12 @@ a purchase sends one.
    contact line is "can't tell"; an empty file reads as before). A sentence or heading asked as a question ("Agents may
    buy?") is never a permission. One parse decides all of it: the bans and the
    handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
-   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
-   can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
-   Anything else (a larger file, a web
-   page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
+   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). The unlock process does
+   nothing else while it reads a file (a `lock` waits too), so the work is bounded: 2,000 lines and 2,000 sentences are
+   read, and a sentence past 300 characters is never a permission. A file with more is "can't tell", and a ban or a
+   handoff found before that still counts. So rules the vault can't read in full are "can't tell" for an agent card,
+   which then hands payment to you. Only a 404 or 410 counts as none. Anything else (a larger file, a web page, another
+   type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
    counts only when it's served as JSON. Only fixed rule names, payment-handler ids of a fixed shape and yes/no answers
    come out of what's read.
@@ -4883,7 +5091,10 @@ a purchase sends one.
    and anything else refuses it: it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase (`incl.
    VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full stop. CUR
    is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code it
-   supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   supports; with both, they must name one currency (`¥1,200 JPY`, `$7.50 CAD`). A symbol that several currencies share
+   is never settled by the card's caps, which say nothing about the page: `¥` alone, yen or yuan, refuses the total, and
+   `$` alone is read as US dollars, worth more than any other dollar the vault supports, except for a card whose caps
+   are in another dollar currency, where it refuses the total too. Any other word, number, symbol, punctuation, currency, or a
    character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
    symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
    `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`); without a currency only a number with two decimals is an
@@ -4929,8 +5140,10 @@ a purchase sends one.
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total
    in another currency than the caps' is refused before anything is asked. The spending record keeps everything inside
    the longest period a cap can have (366 days); at its limit (20000 entries) purchases are refused, never older ones
-   forgotten. Spending the caps' currency can't count (Shop charging in another currency) refuses further purchases with
-   that card or entry until it ages out of the caps' period.
+   forgotten. Spending the caps can't count (Shop charging in another currency than theirs, or what was spent in another
+   one before the caps were in it) refuses further purchases with that card or entry until it ages out of the caps'
+   period. Changing the caps' currency needs every cap again in the new one: the change is refused, naming each one left
+   out.
 4. **The approval.** An `ask` card asks you, for this one purchase: typed at the unlock terminal, macOS's Touch ID or
    login-password dialog, `secrets approve ID`, or the passphrase, as for any approval (presence mode included). The
    question names every site that will get a card part (the shop, and each payment form's site `--frame-origin` named),
@@ -5276,20 +5489,32 @@ you've just given the passphrase.
   `python3 scripts/verify-audit.py audit.jsonl` checks it (`--expect-start 1` and
   `--expect-head SEQ:HASH` pin the ends; `metacomputer secrets audit --head` prints the
   current head, to note at a moment you trust).
+- A record counts only while its line is **exactly what the vault wrote**, its canonical
+  JSON. With a key given twice, a space or a number in another form it fails every check
+  here, even where it reads the same: another program could read it differently. The vault
+  takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
+  or one numbered right after the record before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
-  writing (one missing or changed is named), and treats a line that isn't a record, or
-  an empty log, as a failure; it says "checks out" only when the check ran and found
-  nothing. Refusals written while the vault is locked come from a client without the
-  key; they carry no MAC and are counted as unverified. A record of a kind only the vault
-  writes (a fill that went ahead, a token, a `begin`, an unlock) without a valid MAC is a
-  forgery, and so is any record whose `mac` is present but isn't a matching string.
+  writing (one missing or changed is named), and treats a log that isn't there, one that's
+  empty or doesn't start at its first record, and a line that isn't a record as failures;
+  it says "checks out" only when the check ran and found nothing. It can't see records cut
+  off the end while the vault was locked, or a log deleted then: the next unlock goes on
+  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  record is missing, or has another hash).
+  Refusals written while the vault is locked (any command's: a fill, a token, a one-time
+  code, a payment) come from a client without the key; they carry no MAC and are counted as
+  unverified. A record of a kind only the vault writes (a fill that went ahead, a token, a
+  `begin`, an unlock) without a valid MAC is a forgery, and so is any record whose `mac` is
+  present but isn't a matching string.
 - **Upgrading.** A vault made by an earlier version gets its audit key on its first
   change after the upgrade, and records the log's last seq then: records up to it are
   **legacy** (no MAC expected; counted, and sent to sinks, as unverified), never
-  reported as forgeries. Sink places saved before then are taken as they are, once, and
-  signed.
+  reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
+  or `hash`, are legacy too: the first record links to the last of them. Sink places saved
+  before then are taken as they are, once, and signed.
 - The unlock process also remembers the hash of every record it writes, and the highest
   seq it wrote, so a record it wrote and that was rewritten since is caught even before
   the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't
@@ -5627,7 +5852,9 @@ something waits for you:
   - **Pose as the VM.** The gateway pin can't tell a copy of the real gateway,
     started by the agent on the VM's port, from the VM's own. Only the pinned host key
     then stops a fill, and the private half of that key exists only in the VM:
-    - builds delete the Mac's copy, `$SSH_DIR/hostkey`;
+    - builds delete the Mac's copy, `$SSH_DIR/hostkey`, and, once the VM has stopped, the seed disk that gave it to the
+      VM (`RUN_DIR/seed.iso`, 0600). A build that ends saying the VM's baseline wasn't made leaves that disk, and
+      `metacomputer baseline` deletes it;
     - for a VM built earlier, delete it yourself (`metacomputer secrets bind` reminds
       you);
     - an agent that reads the key out of the VM's disk image can still pose as the VM,
@@ -5710,9 +5937,10 @@ something waits for you:
   `MCOMP_VAULT_LOCAL_AUTH=noninteractive` keeps it from appearing at all.
 - **On the screen.** Password fields show dots. Usernames, one-time codes and text
   values are visible on the VM's screen, in screenshots and in recordings.
-- **Page-mode Chrome only.** Fills need Chrome that the driver started with
-  `browser_prepare`, which has a DevTools port. Firefox and Chrome in human mode
-  (the normal profile) aren't supported.
+- **Two kinds of browser.** A fill goes into page-mode Chrome, which the driver started
+  with `browser_prepare` and which has a DevTools port, or, with `--human`, into the
+  focused field of the VM's Firefox or of a Chrome started normally ("Human-mode fills"
+  above). `login`, a relay, a sign-in link and a `text` secret need page-mode Chrome.
 - **Telling profiles apart is self-reported.** With `--profile P`, the fill account
   asks each DevTools for its browser's command line and reads `--user-data-dir` from
   it. It uses `SystemInfo.getInfo` first, then the browser's process id with
@@ -5720,11 +5948,12 @@ something waits for you:
   route answered. Without a profile (or `--browser-pid`), it matches tabs by site only,
   across every Chrome. Wherever it looks, two or more tabs on the site are refused, never
   chosen between by which one is focused or visible.
-- **`SSH_AUTH=cert`.** Fills and API tokens use their own accounts and work. Sealed sessions sign in
-  with the static `ops` key, which a VM on certificates refuses, so for now they need
-  `SSH_AUTH=key`: `metacomputer secrets session save|load` refuses at once under `cert`
-  (before anyone is asked to approve), and the vault names the cause if the VM refuses
-  the key anyway (a VM still on certificates after the setting changed back).
+- **`SSH_AUTH=cert`.** Page-mode fills and API tokens use their own accounts and work. Sealed
+  sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates
+  refuses, so for now they need `SSH_AUTH=key`: `metacomputer secrets session save|load`
+  refuses at once under `cert`, a human-mode fill at its check in the VM (both before anyone
+  is asked to approve), and the vault names the cause when the VM refuses the key (a VM still
+  on certificates after the setting changed back, too).
   Getting a short-lived certificate for the vault, as `bin/metacomputer` does, is the
   way to lift this later.
 - **The local audit log isn't secret, and only partly tamper-evident.** It names your

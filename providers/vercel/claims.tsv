@@ -27,3 +27,6 @@ SECURITY.md	`vm delete` journals each one in the computer's record \(its checkpo
 SECURITY.md	`vm delete` journals each one in the computer's record \(its checkpoints, and those\s+listed for it\) before anything is deleted	adapter.py	journal(ids)                # in the record before anything is deleted
 SECURITY.md	and says nothing was made only\s+after looking again over Vercel's visibility delay \(two minutes of consecutive empty lookups	remote.py	VISIBILITY_WINDOW_S = 120
 SECURITY.md	and says nothing was made only\s+after looking again over Vercel's visibility delay \(two minutes of consecutive empty lookups	remote.py	if now - first_empty >= VISIBILITY_WINDOW_S:
+docs/vercel.md	The team's and the project's IDs, which aren't secrets, are\s+kept in the computer's record on your Mac from its launch on	manifest.py	"account": ("VERCEL_TEAM_ID", "VERCEL_PROJECT_ID")
+docs/vercel.md	The team's and the project's IDs, which aren't secrets, are\s+kept in the computer's record on your Mac from its launch on	remote.py	launching=op, launch_t=t0, **R.where_made(a)))
+docs/vercel.md	when its sandbox isn't found,\s+`vm delete` changes nothing until you say you've looked	remote.py	is None and not R.gone_here(s, st, a, st["instance"]):

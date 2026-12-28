@@ -23,8 +23,9 @@ scripts/lib.sh's ssh_base, whose remote half asks `target` here (lib/cloud/trans
                                                rest of its life mustn't have, turned off from outside), recorded;
                                                "nothing" where the provider has none
     remote.py wake | sleep | delete --vm NAME  through the provider (your own server: refused, with why); delete
-                                               refuses a launch that got no answer and shows nowhere, unless
-                                               --checked-provider (it stays listed by cloud status)
+                                               refuses a launch that got no answer and shows nowhere, and a server that
+                                               isn't found where nothing shows it was made, unless --checked-provider
+                                               (at your own terminal; it stays listed by cloud status)
     remote.py status --vm NAME [--json]        the provider's view of it (and the address, when it runs)
     remote.py state --vm NAME                  one word: awake, stopped, starting, stopping, absent, unknown
     remote.py rates --vm NAME [--json]         what it costs awake and asleep
@@ -56,7 +57,8 @@ it has, the words it's shown with and its credentials are its manifest's (lib/cl
 The computer's settings are its settings file (config/vms/NAME.env, read through lib/labconfig.py, as every
 helper reads them); what its provider made (the instance, its address) is RUN_DIR/remote.json, written only here,
 0600. Provider credentials come only from the environment (PROVIDER_ENV: each provider's manifest names its own).
-Nothing here prints one."""
+Nothing here prints one, and none is written down; which account, project or region they're for is (made_in), where the
+credentials say: names and numbers, so that a later command with another one's is refused."""
 import argparse
 import contextlib
 import datetime
@@ -310,7 +312,13 @@ def network_lock(prov):
     return mac_lock(f"{prov}-network")
 
 
-def adapter_for(s, state=None):
+def adapter_for(s, state=None, asks="computer"):
+    """The adapter of the computer's provider, with its settings and its record. `asks` is what the command asks there:
+    "computer" (about this computer: its power, its rules), "account" (what the account has: a create, a clean-up, a
+    delete) or None (nothing: a price, a plan, the record alone). One that asks is refused here when its credentials are
+    for another account, project or region than the computer was made in (check_account); a computer that answers for
+    itself, at the address recorded for it, whatever account the command is for (its adapter's ANSWERS_ITSELF), is
+    checked only where the account is asked."""
     prov = s.get("PROVIDER") or ""
     if prov not in cloud.ADAPTERS or prov in ("local-lume", "fake"):
         raise Refused(f"PROVIDER={prov or '(none)'} isn't a provider of computers reached over SSH "
@@ -318,6 +326,8 @@ def adapter_for(s, state=None):
     cls = cloud.ADAPTERS[prov]
     if cls.manifest["place"] != (s.get("PLACE") or ""):
         raise Refused(f"PLACE={s.get('PLACE')} isn't {prov}'s place ({cls.manifest['place']})")
+    if asks == "account" or (asks == "computer" and not getattr(cls, "ANSWERS_ITSELF", False)):
+        check_account(s["VM_NAME"], cls, state or {})
     return cloud.adapter(prov, computers={s["VM_NAME"]: s}, states={s["VM_NAME"]: state or {}}, **provider_kw(prov, s))
 
 
@@ -347,6 +357,174 @@ def provider_kw(prov, s=None):
         kw["http"] = provider_http.send
     kw["network_lock"] = lambda: network_lock(prov)
     return kw
+
+
+# --- whose account it is --------------------------------------------------------------------------------
+# A provider answers "not found" the same way for a server that's gone and for one that runs, and bills, in another
+# account, project or region, so that answer alone ends nothing here. Where a command's settings say which account
+# they're for (its provider's manifest names them: lib/cloud/manifests.py `account`), a computer's record keeps them
+# from its launch on (made_in; `region`, at a provider asked one region at a time), and a command with others is refused
+# before the provider is asked anything (check_account). Where they don't (a token that belongs to one project), or the
+# record is from before they were kept, a server that isn't found is gone only if something else recorded for the same
+# computer is still found with the same credentials (gone_here). Else nothing here can tell (CantTell): nothing is
+# deleted, there or here, until the right credentials come or the person says they've looked (vm delete
+# --checked-provider: let_go).
+ACCOUNT_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}")
+
+
+class CantTell(Refused):
+    """A server isn't found, and nothing shows these credentials are for where it was made: gone, or running and billed
+    somewhere else. Nothing was acted on, and the record stays."""
+
+
+def account_settings(prov):
+    """The settings that say it, by the provider's manifest (none for your own servers, which are at no provider)."""
+    return manifests.cli(prov)["account"] if prov in cloud.registry.PROVIDERS else ()
+
+
+def account_now(prov):
+    """Which account, project or region this command's credentials are for, as far as its settings say:
+    {setting: value}. Names and numbers the provider gives, never a secret."""
+    here = {k: (CREDS.get(k) or "").strip() for k in account_settings(prov)}
+    return {k: v for k, v in here.items() if ACCOUNT_WORD.fullmatch(v)}
+
+
+def recorded_account(d):
+    """The same, as the record, the journal or the listed launch `d` keeps it: {} for one from before it was kept."""
+    m = d.get("made_in") if isinstance(d.get("made_in"), dict) else {}
+    return {k: v for k, v in m.items() if isinstance(v, str) and ACCOUNT_WORD.fullmatch(v)}
+
+
+def other_account(prov, d):
+    """Which of this command's settings say another account, project or region than the one `d` was made in, each with
+    what it was then: {setting: value}. (One this command doesn't have is for the adapter to ask for.)"""
+    here = {k: (CREDS.get(k) or "").strip() for k in account_settings(prov)}
+    return {k: v for k, v in recorded_account(d).items() if here.get(k) and here[k] != v}
+
+
+def same_account(prov, d):
+    """Whether every setting that says whose account it is, is the one `d` was made with: one that isn't recorded, or
+    isn't here, is no match."""
+    names, was, here = account_settings(prov), recorded_account(d), account_now(prov)
+    return bool(names) and all(k in was and was[k] == here.get(k) for k in names)
+
+
+def account_words(was):
+    """Settings and what they were, for a message: NAME=what it was. A value this command also has as another of its
+    credentials (which no message shows: no_creds) is named by that setting."""
+    out = []
+    for k, v in was.items():
+        twin = next((o for o, x in CREDS.items() if o != k and x.strip() == v), None)
+        out.append(f"{k}=the value of {twin}" if twin else f"{k}={v}")
+    return " and ".join(out)
+
+
+def check_account(name, cls, d):
+    """Refused when this command's settings say another account, project or region than computer `name`'s record does."""
+    was = other_account(cls.name, d)
+    if was:
+        raise Refused(f"{name} was made at {cls.manifest['label']} with {account_words(was)}, and this command has "
+                      f"{'another' if len(was) == 1 else 'others'}: nothing was asked or changed there, and its settings "
+                      f"and record here stay. Set {' and '.join(was)} back to that, then run this again")
+
+
+def where_made(a):
+    """What a record keeps, from the launch on, of where this command makes things."""
+    out = {"made_in": account_now(a.name)} if account_now(a.name) else {}
+    if getattr(a, "REGIONAL_API", False):
+        out["region"] = a.api_region()
+    return out
+
+
+def gone_here(s, st, a, iid=None):
+    """Whether "not found" means gone, for the computer's recorded server `iid` (None: for a launch that got no answer,
+    that it made nothing): this Mac saw it end (`ended`); or this command works in the very account, project and region
+    the record names, and may list what's there (a provider can give the same answer for what these credentials may not
+    see); or something else recorded for the computer is still found with these credentials (its adapter's witness). A
+    look that fails raises: it says nothing."""
+    if iid is not None and iid in (st.get("ended") or []):
+        return True
+    if same_account(a.name, st):
+        if hasattr(a.api, "instances"):
+            a.api.instances(s["VM_NAME"])
+        return True
+    return bool(a.witness(s["VM_NAME"], st))
+
+
+def not_found_words(s, a, iid):
+    """What "not found" says of the computer's server (iid None: of a launch that got no answer), and what it doesn't."""
+    name, label, thing = s["VM_NAME"], a.manifest["label"], getattr(a, "thing", "instance")
+    if iid is None:
+        return (f"{name}'s launch got no answer, and nothing it made is found at {label} with these credentials, so "
+                f"nothing here can tell whether it made nothing, or made its {thing} in another account, project or "
+                f"region, where it would bill")
+    return (f"{name}'s {thing} {iid} isn't found at {label} with these credentials, and neither is anything else "
+            f"recorded for {name}, so nothing here can tell whether it's gone or in another account, project or region, "
+            f"where it would still bill")
+
+
+def credentials_for(s, a):
+    """The credentials it takes, by their settings' names, and the account they're for where the provider's answer to the
+    launch gave its number (the record's `account`)."""
+    account = (a.states.get(s["VM_NAME"]) or {}).get("account")
+    return manifests.cli(a.name)["credential_words"] + (f", for account {account}" if account else "")
+
+
+def cant_tell(s, a, iid=None):
+    """The refusal for it: why, and how to go on."""
+    name, label = s["VM_NAME"], a.manifest["label"]
+    return CantTell(f"{not_found_words(s, a, iid)}. Nothing was changed, there or here. Run this again with the "
+                    f"credentials {name} was made with ({credentials_for(s, a)}). If you've looked at {label} and "
+                    f"nothing of it is there: metacomputer vm delete {name} --checked-provider, in your own terminal")
+
+
+def told(s, st, a, out):
+    """A status as it may be said: "absent" only for a server that's gone (gone_here); for one that merely isn't found,
+    "unknown", and why."""
+    if (out.get("state") != "absent" or out.get("provider_state") or not st.get("instance")
+            or getattr(a, "ANSWERS_ITSELF", False) or gone_here(s, st, a, st["instance"])):
+        return out
+    why = (f"{not_found_words(s, a, st['instance'])}: ask again with the credentials it was made with "
+           f"({credentials_for(s, a)})")
+    return dict(out, state="unknown", note="; ".join(x for x in (out.get("note"), why) if x))
+
+
+def end_instance(rd, a, iid, cur):
+    """Deletes the server `iid` (`cur`: as it was just read and checked, owned) and waits until it's gone, which the
+    record then says (`ended`): a delete that's cut off after this is finished by the next, though it finds nothing."""
+    if cur.get("state") not in ("TERMINATING", "TERMINATED"):
+        a.api.terminate(iid)
+    a.api.wait_state(iid, "TERMINATED", timeout=900)       # read by its id until it's gone
+    note_ended(rd, iid, cur.get("op"))
+
+
+def note_ended(rd, iid, op=None):
+    """The record says from now on that this Mac saw the server `iid` end. When it's what the launch in the journal made
+    (its operation `op`), and that launch's answer was lost, the journal names it too: what it made is known, and gone,
+    so nothing looks for a server it may have made."""
+    st = read_state(rd)
+    if op and st.get("launching") == op and not st.get("made_instance"):
+        st["made_instance"] = iid
+    write_state(rd, dict(st, ended=[*(x for x in st.get("ended") or [] if x != iid), iid][-8:]))
+
+
+def let_go(s, a, rd, st, iid=None, drop=("instance", "launching")):
+    """vm delete --checked-provider for a server nothing here can tell about: the person has looked at the provider. Its
+    record here lets go of it, and nothing at all is deleted there (what these credentials show under the computer's
+    name may be another's). Where a teardown can still find it, by its operation's mark, it stays listed."""
+    name, label = s["VM_NAME"], a.manifest["label"]
+    op = st.get("op") if st.get("instance") else st.get("launching")
+    after = f"If it was there after all, delete it at {label} yourself."
+    if not no_teardown(a.name):
+        remember_unresolved(s, a, op, iid)
+        after = (f"Its operation {op} stays listed by metacomputer cloud status {a.name}: if it was there after all, "
+                 f"metacomputer cloud teardown {a.name} deletes it, with the credentials it was made with; if it's "
+                 f"gone, cloud teardown {a.name} --forget {op} takes it off the list. Both in your own terminal.")
+    print(f"metacomputer: warning: {not_found_words(s, a, iid)}. You said you've checked: this Mac's settings and "
+          f"records of {name} go, and nothing at {label} was deleted. {after}", file=sys.stderr)
+    st = {k: v for k, v in st.items() if k not in (*drop, "made_in", "ended")}
+    write_state(rd, dict(st, let_go=now()))
+    return 0
 
 
 # --- what metacomputer does there -----------------------------------------------------------------------
@@ -390,7 +568,7 @@ def cmd_create(s, args):
     if st.get("instance"):
         raise Refused(f"{s['VM_NAME']} has an instance already ({st.get('provider')}); metacomputer --vm "
                       f"{s['VM_NAME']} status shows it")
-    a = adapter_for(s, st)
+    a = adapter_for(s, st, asks="account")
     if a.manifest["sleep_wake"]["kind"] == "none":
         raise Refused(f"{a.manifest['label']}: there's nothing to make (you bring the server)")
     h = hooks_for(a.name, "create")
@@ -402,16 +580,16 @@ def cmd_create(s, args):
         # blocks a new launch under this name (it could make a second server).
         prev = st["launching"]
         found, unresolved = reconcile(s, st, a, prev)
-        for iid in found:
+        for iid, cur in found.items():
             print(f"metacomputer: an earlier launch of {s['VM_NAME']} left an instance it never finished: deleting it",
                   file=sys.stderr)
-            a.api.terminate(iid)
-            a.api.wait_state(iid, "TERMINATED", timeout=900)
+            end_instance(rd, a, iid, cur)
         if unresolved:
             write_state(rd, dict(st, unresolved=now()))
             raise Refused(unresolved_words(s, a, prev) + " No new one is made under this name until then.")
         delete_op_parts(s, st, a, prev, still_there(a, a.api.instances(s["VM_NAME"])))
         st = read_state(rd)
+        a = adapter_for(s, {}, asks="account")      # the new launch goes where the settings say, not where that one was
     ud = user_data(s)
     t0 = time.time()
     st = {k: v for k, v in st.items() if k not in JOURNAL_KEYS}
@@ -420,7 +598,8 @@ def cmd_create(s, args):
     # record: groups_by_record) is found by its mark again at vm delete, never by the computer's name.
     ops = [o for o in (st.get("ops") or []) if isinstance(o, str) and OP_RE.fullmatch(o) and o != op][-(MAX_OPS - 1):] + [op]
     try:
-        write_state(rd, dict(st, provider=a.name, launching=op, ops=ops))   # the journal, durable before anything is billed
+        # The journal, durable before anything is billed: the operation, and whose account it launches in.
+        write_state(rd, dict(st, provider=a.name, launching=op, ops=ops, **where_made(a)))
     except OSError as e:
         raise Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was launched") from None
 
@@ -448,7 +627,7 @@ def cmd_create(s, args):
     st = {"provider": a.name, "created": now(), "launch_started": t0, "op": op, "made_by_build": True,
           "made_network": mine.get("made_network"), "made_nsg": mine.get("made_nsg"),
           "made_key": mine.get("made_key"), "launch_state": mine.get("launch_state"), "ops": mine.get("ops") or [op],
-          **made}
+          **where_made(a), **made}
     try:
         write_state(rd, st)                  # the instance is recorded before anything else can fail
     except OSError as e:
@@ -473,7 +652,8 @@ def cmd_create(s, args):
 
 
 # What a launch leaves in the journal (lib/cloud: the `made` callback), cleared when a new operation starts.
-JOURNAL_KEYS = ("made_network", "made_nsg", "made_key", "made_instance", "launch_state", "kept", "unresolved")
+JOURNAL_KEYS = ("made_network", "made_nsg", "made_key", "made_instance", "launch_state", "kept", "unresolved",
+                "made_in", "ended", "let_go")
 MAX_OPS = 64               # operations a computer's record keeps naming (ops)
 LOST_LAUNCH_LOOKS = 6       # a launch with no answer: the provider's listing is looked at this many times more,
 LOST_LAUNCH_GAP_S = 10      # this far apart (a listing can lag behind what was just made: one provider's did)
@@ -526,8 +706,9 @@ def reconcile(s, st, a, op):
     listing, which can lag behind or miss what was just made), and any its mark shows in the provider's listing, each
     of those read again by its own id too (a listing's row is only a candidate: owned). Returns ({id: instance},
     unresolved). unresolved: its launch was sent, no answer named what it made, and nothing shows even after looking
-    again: a server may exist, and bill, that nothing here can name. A read that fails, or an instance that doesn't
-    carry this computer's name and this operation now, raises: nothing is assumed, and nothing is acted on."""
+    again: a server may exist, and bill, that nothing here can name. A read that fails, an instance that doesn't carry
+    this computer's name and this operation now, or a journaled one that isn't found where nothing shows it was made
+    (gone_here: CantTell), raises: nothing is assumed, and nothing is acted on."""
     name = s["VM_NAME"]
     mine = st.get("op") == op or st.get("launching") == op
     recorded = [x for x in dict.fromkeys((st.get("instance"), st.get("made_instance"))) if x] if mine else []
@@ -544,6 +725,9 @@ def reconcile(s, st, a, op):
             look()
             if found:
                 break
+    missing = [i for i in recorded if i not in found]
+    if missing and not found and not gone_here(s, st, a, missing[0]):
+        raise cant_tell(s, a, missing[0])
     return found, bool(lost and not found)
 
 
@@ -568,9 +752,10 @@ def unresolved_dir():
 
 def unresolved_launches():
     """Launches whose answer was lost and that showed nowhere when their computer was deleted anyway (vm delete
-    --checked-provider): [{provider, computer, op, since, look, region (at a provider asked one region at a time)}].
-    Kept until a teardown finds and deletes what they made, or the person forgets one by its operation (cloud teardown
-    PROVIDER --forget OP)."""
+    --checked-provider), and servers let go of there because nothing could tell whether they were gone (let_go):
+    [{provider, computer, op, since, look, instance (its id, where one was recorded), made_in (whose account it was
+    made in, where its record says), region (at a provider asked one region at a time)}]. Kept until a teardown finds
+    and deletes what they made, or the person forgets one by its operation (cloud teardown PROVIDER --forget OP)."""
     d = read_state(unresolved_dir(), UNRESOLVED_FILE)
     return [e for e in d.get("launches") or [] if isinstance(e, dict) and OP_RE.fullmatch(str(e.get("op") or ""))]
 
@@ -619,8 +804,13 @@ def delete_op_leftovers(a, name, op):
         a.api.delete_parts(name, op)
 
 
-def remember_unresolved(s, a, op):
+def remember_unresolved(s, a, op, iid=None):
     entry = {"provider": a.name, "computer": s["VM_NAME"], "op": op, "since": now(), "look": look_for(a, s["VM_NAME"], op)}
+    if iid:
+        entry["instance"] = iid
+    # Whose account it was made in, as the computer's record says (never this command's own, if it doesn't say).
+    st = a.states.get(s["VM_NAME"]) or {}
+    entry.update({k: v for k, v in (("made_in", recorded_account(st)), ("account", st.get("account"))) if v})
     if getattr(a, "REGIONAL_API", False):
         # A provider whose API answers for one region at a time: where it was made, so it's looked for there again
         # (cloud teardown), whatever region a later command works in.
@@ -650,7 +840,8 @@ def delete_op_parts(s, st, a, op, others):
     """The firewall (security group), first-boot key and network operation `op` made: by the ids it journaled as it
     made them, and by its mark (one whose create answer was lost), under the network lock creates and `cloud
     setup|teardown` take: never whichever group or network exists now (one made since is someone else's). A record
-    from before ids were kept (True) deletes nothing. What costs nothing and can't be deleted is said, not failed."""
+    from before ids were kept (True) deletes nothing. What costs nothing and can't be deleted is said, not failed.
+    Returns whether every one of them could be looked for and deleted."""
     made_nsg, made_net, made_key = st.get("made_nsg"), st.get("made_network"), st.get("made_key")
     name = s["VM_NAME"]
     try:
@@ -677,6 +868,8 @@ def delete_op_parts(s, st, a, op, others):
         print(f"what this build made of metacomputer's network, firewall or key wasn't all deleted ({no_creds(e)}); it costs "
               f"nothing: metacomputer cloud status {a.name} lists it, metacomputer vm delete {name} deletes it",
               file=sys.stderr)
+        return False
+    return True
 
 
 def cmd_abort(s, args):
@@ -684,14 +877,15 @@ def cmd_abort(s, args):
     the journal kept): its instances, found by the ids it journaled (each read by id) and by its mark, then the
     computer's security group, key and network only if that operation made them and nothing else uses them. An
     instance it didn't make, of this name or any other, is never touched. A launch that got no answer and shows
-    nowhere leaves the journal as it is, says so and fails (exit 3): never "nothing is left". --keep stops this
-    operation's instance instead (its disk stays)."""
+    nowhere leaves the journal as it is, says so and fails (exit 3): never "nothing is left"; so does one whose instance
+    isn't found where nothing shows it was made (reconcile: CantTell). --keep stops this operation's instance instead
+    (its disk stays)."""
     op = args.op
     if not OP_RE.fullmatch(op or ""):
         raise Refused("--op must be 32 hex digits")
     rd = run_dir(s)
     st = read_state(rd)
-    a = adapter_for(s, st)
+    a = adapter_for(s, st, asks="account")
     if a.manifest["sleep_wake"]["kind"] == "none":
         return 0
     mine = st.get("op") == op or st.get("launching") == op
@@ -720,9 +914,8 @@ def cmd_abort(s, args):
         print("stopped" if found else "nothing to stop")
         return 0
     gone = []
-    for iid in found:
-        a.api.terminate(iid)
-        a.api.wait_state(iid, "TERMINATED", timeout=900)       # read by its id until it's gone
+    for iid, cur in found.items():
+        end_instance(rd, a, iid, cur)
         gone.append(iid)
     if gone:
         print(f"deleted the {getattr(a, 'thing', 'instance')} this build made, and its disk ({a.manifest['label']})",
@@ -733,7 +926,8 @@ def cmd_abort(s, args):
                                                    "launch_state", "unresolved")}
     st["aborted"] = now()
     write_state(rd, st)
-    delete_op_parts(s, parts, a, op, others)
+    if delete_op_parts(s, parts, a, op, others):    # (what's left of it is where it was made: made_in stays then)
+        write_state(rd, {k: v for k, v in st.items() if k != "made_in"})
     if others:
         print(f"left alone: {len(others)} instance(s) of {s['VM_NAME']} this build didn't make "
               f"(metacomputer cloud status {a.name})", file=sys.stderr)
@@ -765,9 +959,13 @@ def probe_once(host, port, timeout):
 
 
 def check_recorded(s, st, a):
-    """Before a start or a stop: the computer's recorded instance still carries its name and its operation (owned)."""
+    """Before a start or a stop: the computer's recorded instance still carries its name and its operation (owned). One
+    that isn't found is only called gone where it was made (gone_here), else CantTell; a computer that answers for
+    itself (ANSWERS_ITSELF) says that whatever the credentials are."""
     if stop_start(a) and st.get("instance"):
-        owned(a, st["instance"], s["VM_NAME"], st.get("op"), "recorded")
+        cur = owned(a, st["instance"], s["VM_NAME"], st.get("op"), "recorded")
+        if cur is None and not getattr(a, "ANSWERS_ITSELF", False) and not gone_here(s, st, a, st["instance"]):
+            raise cant_tell(s, a, st["instance"])
 
 
 def check_firewall(s, st, a):
@@ -786,8 +984,9 @@ def check_firewall(s, st, a):
         raise NotOwned(f"{name}'s record names no firewall of its own at {label}: no rule was changed")
     who = a.api.nsg_owner(fw)
     if who is None:
-        raise NotOwned(f"{name}'s firewall {fw} is gone from {label}: no rule was changed (metacomputer --vm {name} "
-                       "status; delete it and make it again)")
+        raise NotOwned(f"{name}'s firewall {fw} isn't found at {label} with these credentials: no rule was changed. If "
+                       f"they're the ones {name} was made with, its firewall was deleted there: delete {name} and make "
+                       f"it again (metacomputer --vm {name} status)")
     comp, mark = who
     if comp == name and not mark:
         raise NotOwned(f"{name}'s firewall {fw} at {label} was made by an earlier version of metacomputer and carries no "
@@ -827,6 +1026,19 @@ def cmd_wake(s, args):
     return 0
 
 
+def say_stopped(name, state, where):
+    """What a stop leaves, printed: the state the computer has now, as its provider (or its host) says it after the stop.
+    Refused unless that's stopped (or gone, or asleep, for one that sleeps by itself): a stop that was taken isn't a
+    computer that stopped."""
+    if state in ("stopped", "asleep", "absent"):
+        print(state)
+        return
+    at = {"awake": "still running", "starting": "still starting", "stopping": "still stopping"}.get(state)
+    raise Refused((f"{name} hasn't stopped: {where} says it's {at}" if at else
+                   f"whether {name} stopped can't be told: {where} didn't say what state it's in")
+                  + f". See metacomputer --vm {name} status; metacomputer --vm {name} stop --force powers it off at once")
+
+
 def cmd_sleep(s, args):
     st = read_state(run_dir(s))
     a = adapter_for(s, st)
@@ -842,14 +1054,17 @@ def cmd_sleep(s, args):
         out = a.sleep(s["VM_NAME"], guest_up=guest_up(s, st, tries=2), force=args.force)
     else:
         out = a.sleep(s["VM_NAME"])
-    print(out.get("state", "?"))
+    say_stopped(s["VM_NAME"], out.get("state"), a.manifest["label"])
     return 0
 
 
 def cmd_delete(s, args):
+    """vm delete's part at the provider: the computer's instance, with what was made for it, and then its record here.
+    A server that isn't found is taken for gone only where it was made (gone_here). Where nothing can tell, nothing is
+    deleted, there or here, unless the person has looked and says so (--checked-provider: let_go)."""
     rd = run_dir(s)
     st = read_state(rd)
-    a = adapter_for(s, st)
+    a = adapter_for(s, st, asks="account")
     if a.manifest["sleep_wake"]["kind"] == "none":
         print("nothing to delete at the provider: it's your own server", file=sys.stderr)
         return 0
@@ -864,9 +1079,18 @@ def cmd_delete(s, args):
     targets, recorded = {}, None
     if st.get("instance"):
         recorded = owned(a, st["instance"], name, st.get("op"), "recorded")
+        if recorded is None and not gone_here(s, st, a, st["instance"]):
+            if not getattr(args, "checked_provider", False):
+                raise cant_tell(s, a, st["instance"])
+            return let_go(s, a, rd, st, st["instance"])
     elif st.get("launching"):
         # An operation that never finished: what it launched, by its journaled ids and its mark.
-        found, unresolved = reconcile(s, st, a, st["launching"])
+        try:
+            found, unresolved = reconcile(s, st, a, st["launching"])
+        except CantTell:
+            if not getattr(args, "checked_provider", False):
+                raise
+            return let_go(s, a, rd, st, st.get("made_instance"))
         targets.update(found)
         if unresolved:
             # Never forgotten silently: refused (the journal stays) until the person says they've looked; then the
@@ -902,12 +1126,13 @@ def cmd_delete(s, args):
               f"Mac's settings and records go, and operation {unresolved_op} stays listed by metacomputer cloud "
               f"status {a.name}, with its firewall and key kept for it, until a teardown finds and deletes what it "
               f"made (or cloud teardown {a.name} --forget {unresolved_op}, in your own terminal).", file=sys.stderr)
-    for iid in targets:         # first, so the recorded one's delete finds nothing of theirs in use
+    for iid, cur in targets.items():    # first, so the recorded one's delete finds nothing of theirs in use
         print(f"deleting an instance an unfinished build of {name} launched", file=sys.stderr)
-        a.api.terminate(iid)
-        a.api.wait_state(iid, "TERMINATED", timeout=900)
+        end_instance(rd, a, iid, cur)
+    if recorded is not None:
+        end_instance(rd, a, st["instance"], recorded)
     if st.get("instance"):
-        a.delete(name)          # the recorded one, checked above (gone already: its firewall and key go)
+        a.delete(name)          # what was made for the recorded one: its firewall and its key
         print(f"deleted the {thing} and its disk ({label})" if recorded is not None else
               f"its {thing} was gone already at {label}", file=sys.stderr)
     if unresolved_op is None:
@@ -926,8 +1151,7 @@ def cmd_delete(s, args):
     left = still_there(a, a.api.instances(s["VM_NAME"]))
     if left:
         raise Refused(f"{a.manifest['label']} still has an instance for {s['VM_NAME']}: {left}")
-    st.pop("instance", None)
-    st.pop("launching", None)
+    st = {k: v for k, v in st.items() if k not in ("instance", "launching", "made_in", "ended")}
     st["deleted"] = now()
     write_state(rd, st)
     if args.network_too:
@@ -940,14 +1164,14 @@ def cmd_delete(s, args):
                           file=sys.stderr)
         except Exception as e:  # the instance is gone; a network left over costs nothing (say so, don't fail)
             print(f"{s['VM_NAME']}'s instance is deleted, but metacomputer's network wasn't ({no_creds(e)}); a network costs "
-                  f"nothing at {a.manifest['label']}: metacomputer cloud teardown {a.name} deletes it", file=sys.stderr)
+                  f"nothing at {a.manifest['label']}: {cloud_command(a, 'teardown')} deletes it", file=sys.stderr)
     return 0
 
 
 def cmd_status(s, args):
     rd = run_dir(s)
     st = read_state(rd)
-    a = adapter_for(s, st)
+    a = adapter_for(s, st, asks=None if args.offline else "computer")
     if a.manifest["sleep_wake"]["kind"] == "none":
         out = {"name": s["VM_NAME"], "place": a.manifest["place"], "state": "unknown",
                "host": s.get("SSH_HOST"), "note": "your own server: metacomputer reaches it over SSH"}
@@ -955,7 +1179,7 @@ def cmd_status(s, args):
         out = {"name": s["VM_NAME"], "place": a.manifest["place"], "state": None, "host": st.get("host"),
                "note": "its provider was not asked (no credentials in this command)"}
     else:
-        out = a.status(s["VM_NAME"])
+        out = told(s, st, a, a.status(s["VM_NAME"]))
         if out.get("host") and out["host"] != st.get("host"):
             st["host"] = out["host"]
             write_state(rd, st)
@@ -998,14 +1222,14 @@ def cmd_state(s, args):
         if a.manifest["sleep_wake"]["kind"] == "none":
             print("unknown")
             return 0
-        print(a.status(s["VM_NAME"]).get("state", "unknown"))
+        print(told(s, st, a, a.status(s["VM_NAME"])).get("state", "unknown"))
     except (AdapterError, Refused):
         print("unknown")
     return 0
 
 
 def cmd_rates(s, args):
-    a = adapter_for(s, read_state(run_dir(s)))
+    a = adapter_for(s, read_state(run_dir(s)), asks=None)
     r = a.rates(s.get("SIZE") or None) if makes(a) else a.rates()
     asleep = "asleep" if a.manifest["sleep_wake"]["kind"] == "auto-sleep" else "stopped"
     print(json.dumps(r) if args.json else f"${r['awake_per_hour']}/h awake, ${r['asleep_per_hour']:.6f}/h {asleep}: {r['note']}")
@@ -1046,7 +1270,7 @@ def cmd_plan(s, args):
     resolvers, and how the guest is set up there: target (MCOMP_TARGET: remote, or the provider's own), systemd,
     cloud_init, guest_firewall (its own firewall is a layer there), keep_awake (a connection held open while it's set
     up: a computer that sleeps by itself)."""
-    a = adapter_for(s, read_state(run_dir(s)))
+    a = adapter_for(s, read_state(run_dir(s)), asks=None)
     made = makes(a)
     arch = "detect"
     common = (f"outside={'yes' if a.manifest['outside_egress']['enforced'] else 'no'}\n"
@@ -1107,6 +1331,130 @@ def cmd_after_first_boot(s, args):
     return 0
 
 
+def cloud_command(a, what):
+    """`metacomputer cloud WHAT PROVIDER` as the person types it to work where this adapter does: at a provider asked one
+    region at a time it names the region, which may not be the one their own settings name."""
+    region = f"{a.REGION_FROM}={a.api_region()} " if getattr(a, "REGIONAL_API", False) else ""
+    return f"{region}metacomputer cloud {what} {a.name}"
+
+
+def other_regions(a):
+    """At a provider asked one region at a time: the regions, besides the one this command works in, that something
+    recorded here was made in: a computer of this checkout's, a launch that stays listed, or what the provider's own hook
+    keeps (regions_here). `cloud status` and `cloud teardown` cover them too, whatever region the command names. Returns
+    (regions, what couldn't be read: it may name another)."""
+    if not getattr(a, "REGIONAL_API", False):
+        return [], []
+    import labconfig
+    found, unread = [e.get("region") for e in unresolved_launches() if e.get("provider") == a.name], []
+    h = hooks_for(a.name, "regions_here")
+    if h is not None:
+        found += h.regions_here(sys.modules[__name__])
+    try:
+        comps = labconfig.computers(LAB)
+    except Exception as e:      # noqa: BLE001
+        comps = []
+        unread.append(f"this checkout's computers' settings ({e})")
+    for c in comps:
+        if c["provider"] == a.name and c["run_dir"]:
+            try:
+                found.append(read_state(c["run_dir"]).get("region"))
+            except Refused as e:
+                unread.append(f"the record of {c['name']} ({e})")
+    return sorted({r for r in found if isinstance(r, str) and r} - {a.api_region()}), unread
+
+
+def not_asked(a, region, what, e):
+    """A region (WHAT: why the command asks it) that couldn't be asked, as the answer has it: {region, error}. Said on
+    standard error too."""
+    print(f"metacomputer: {a.manifest['label']} couldn't be asked in {region}, {what} ({e}): what's there isn't known",
+          file=sys.stderr)
+    return {"region": region, "error": no_creds(str(e))}
+
+
+def in_regions(a, regions, fn):
+    """fn(an adapter working there) for each of these regions: [{region, ...}]. One that can't be asked says why (error),
+    on standard error too, and stops none of the others."""
+    rows = []
+    for region in regions:
+        try:
+            rows.append(dict(fn(a.in_region(region)), region=region))
+        except (AdapterError, Refused) as e:
+            rows.append(not_asked(a, region, "where something recorded here was made", e))
+    return rows
+
+
+def own_region(a, regions, fn):
+    """fn(a), in the region the command works in. When that one can't be asked and something is recorded in others
+    (REGIONS), it's said as in_regions says one of them, so the command can still say what's there. With none recorded the
+    error ends the command."""
+    a.api               # without credentials: refused here, once, not for each region
+    try:
+        return fn(a)
+    except (AdapterError, Refused) as e:
+        if not regions:
+            raise
+        return not_asked(a, a.api_region(), "the region this command works in", e)
+
+
+def what_is_there(a):
+    """`cloud status`'s look at what metacomputer has at a provider (in the region the adapter works in)."""
+    if hasattr(a.api, "inventory"):
+        return {"instances": a.list(), **a.api.inventory()}
+    return {"instances": a.list(), "network": a.api.network(), "boot_volumes": a.api.boot_volumes()}
+
+
+def delete_shared(a):
+    """`cloud teardown`'s last step, once no computer has it or is being made in it: the network computers share, and any
+    first-boot keys left by a clean-up that didn't finish (no firewall is there without its server)."""
+    out = {"network_deleted": a.api.delete_network()}
+    if hasattr(a.api, "keys"):
+        gone = []
+        for k in a.api.keys():
+            m = re.fullmatch(r"metacomputer-(.+)-[0-9a-f]{12}", k.get("name") or "")
+            if m and a.api.delete_key_by_id(k["id"], m.group(1)):
+                gone.append(k["name"])
+        out["keys_deleted"] = gone
+    return out
+
+
+def delete_shared_unused(a):
+    """The same in another region than the command's, where a computer that's still there is no reason to refuse the
+    command: what it uses stays, and it's named."""
+    there = sorted({i["name"] for i in a.list()} | set(a.api.nsg_names()))
+    if there:
+        print(f"metacomputer: {a.manifest['label']} still has something of {', '.join(there)} in {a.api_region()}: its "
+              "network there stays", file=sys.stderr)
+        return {"network_deleted": False, "still_there": there}
+    return delete_shared(a)
+
+
+def teardown_stopped(a, regions, here):
+    """`cloud teardown` when the region it works in can't be asked (HERE says why): nothing is deleted or forgotten in any,
+    and what's in the others is listed as `cloud status` lists it, with the command for one alone. (its answer, the
+    others')."""
+    rest = in_regions(a, regions, what_is_there)
+    can = [r["region"] for r in rest if "error" not in r]
+    print("metacomputer: the teardown stopped there: nothing else was deleted or forgotten" + (
+        f". To tear down {' or '.join(can)} on its own now: "
+        + " or ".join(cloud_command(a.in_region(r), "teardown") for r in can) if can else ""), file=sys.stderr)
+    return {"provider": a.name, **here, "network_deleted": False, "unresolved_settled": [],
+            "unresolved_left": [e["op"] for e in unresolved_launches() if e.get("provider") == a.name]}, rest
+
+
+def cloud_answer(args, out, here, rest, unread):
+    """Prints a `cloud` command's answer, with the other regions' (REST). Returns its exit status: 1 when one of them, or
+    the command's own (HERE), couldn't be asked, or when something here that may name another couldn't be read."""
+    if rest:
+        out["other_regions"] = rest
+    if unread:
+        out["not_read"] = unread
+        print(f"metacomputer: couldn't read {'; '.join(unread)}: if it names a region of its own, that one isn't covered "
+              "here", file=sys.stderr)
+    print(json.dumps(out, indent=None if args.json else 2, sort_keys=True, default=str))
+    return 1 if unread or any("error" in r for r in (here, *rest)) else 0
+
+
 def cmd_cloud(args):
     if args.provider not in cloud.ADAPTERS or args.provider in ("local-lume", "fake"):
         raise Refused(f"no provider called {args.provider} ({', '.join(sorted(cloud.providers().values()))})")
@@ -1114,16 +1462,17 @@ def cmd_cloud(args):
     if h is not None:
         return h.cloud(sys.modules[__name__], args)
     a = cloud.adapter(args.provider, **provider_kw(args.provider))
+    regions, unread, rest, here = [], [], [], {}
+    if args.action in ("status", "teardown"):
+        regions, unread = other_regions(a)      # read before anything is settled: a record goes with what it names
     if args.action == "status":
         if a.name == "ubuntu-vm":
             out = {"provider": a.name, "note": "your own servers are listed by metacomputer list --on server"}
-        elif hasattr(a.api, "inventory"):
-            out = {"provider": a.name, "instances": a.list(), **a.api.inventory()}
         else:
-            out = {"provider": a.name, "instances": a.list(), "network": a.api.network(),
-                   "boot_volumes": a.api.boot_volumes()}
-        if a.name != "ubuntu-vm":
-            out["unresolved_launches"] = [e for e in unresolved_launches() if e.get("provider") == a.name]
+            here = own_region(a, regions, what_is_there)
+            out = {"provider": a.name, **here,
+                   "unresolved_launches": [e for e in unresolved_launches() if e.get("provider") == a.name]}
+            rest = in_regions(a, regions, what_is_there)
         h = hooks_for(a.name, "status_extra")
         if h is not None:
             out.update(h.status_extra(sys.modules[__name__], a))
@@ -1138,6 +1487,11 @@ def cmd_cloud(args):
         # is a computer being made (or one whose setup was cut off), and the network stays for it.
         h = hooks_for(a.name, "teardown_extra")
         extra = h.teardown_extra(sys.modules[__name__], a, args) if h is not None else {}
+        if regions:     # the region it works in answers, or nothing is deleted or forgotten: asked first
+            here = own_region(a, regions, lambda x: {"instances": x.list(), "groups": x.api.nsg_names()})
+            if "error" in here:
+                out, rest = teardown_stopped(a, regions, here)
+                return cloud_answer(args, {**out, **extra}, here, rest, unread)
         with network_lock(a.name):
             # Launches a vm delete left unresolved, first. What shows now under their mark is only a candidate: each
             # is read by its own id and must carry the entry's computer and operation (owned), all of them checked
@@ -1152,18 +1506,46 @@ def cmd_cloud(args):
             elif forget and not [e for e in mine if e["op"] == forget]:
                 raise Refused(f"no unresolved launch of operation {forget} at {a.manifest['label']} "
                               f"(metacomputer cloud status {a.name} lists them): nothing was forgotten")
+            # One made in another account, project or region than this command's settings say isn't looked for with
+            # them: it stays listed, whatever they show.
+            for e in list(mine):
+                was = other_account(a.name, e)
+                if was and e["op"] == forget:
+                    raise Refused(f"operation {forget} ({e['computer']}) was launched with {account_words(was)}, and "
+                                  f"this command has {'another' if len(was) == 1 else 'others'}: nothing was forgotten. "
+                                  f"Set {' and '.join(was)} back to that, then run this again (it's looked for there "
+                                  "first)")
+                if was:
+                    mine.remove(e)
+                    print(f"metacomputer: operation {e['op']} ({e['computer']}) was launched with {account_words(was)}: "
+                          f"it wasn't looked for with this command's, and stays listed. To look there: metacomputer "
+                          f"cloud teardown {a.name} with that", file=sys.stderr)
             # Each is looked for where it was made (where_launched: its own region, at a provider asked one region at a
             # time), for the guard and the delete alike.
-            plan = []
+            plan, unasked = [], {}
             for e in mine:
-                ea = where_launched(a, e, forget == e["op"])
-                rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
-                shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
+                try:
+                    ea = where_launched(a, e, forget == e["op"])
+                    rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
+                    shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
+                except AdapterError as err:
+                    if forget == e["op"] or e.get("region") not in regions:
+                        raise
+                    # Another region, which couldn't be asked now: the launch stays listed, the network there stays for
+                    # it, and that region's row says why, even if it answers a moment later.
+                    unasked[e["region"]] = not_asked(a, e["region"], f"where operation {e['op']} ({e['computer']}) was "
+                                                     "launched, which stays listed", err)
+                    continue
                 if forget == e["op"] and shown:
                     raise Refused(f"operation {e['op']} has {len(shown)} {getattr(a, 'thing', 'instance')}(s) at "
                                   f"{a.manifest['label']}{' in ' + e['region'] if e.get('region') else ''} now "
                                   f"({', '.join(shown)}): it isn't forgotten while one shows. "
                                   f"metacomputer cloud teardown {a.name} (without --forget) deletes it")
+                if forget == e["op"] and not same_account(a.name, e):
+                    print(f"metacomputer: warning: nothing of operation {forget} is found at {a.manifest['label']} "
+                          f"with these credentials, so it's forgotten, as you asked. If they aren't for the account or "
+                          f"project {e['computer']} was made in{' (' + e['account'] + ')' if e.get('account') else ''}, "
+                          f"its {getattr(a, 'thing', 'instance')} may still be there, and bill", file=sys.stderr)
                 if shown or forget == e["op"]:
                     plan.append((e, ea, shown))
             settled = []
@@ -1190,19 +1572,12 @@ def cmd_cloud(args):
                                  "record is gone) is never deleted on its name: delete it in "
                                  f"{a.manifest['label']}'s console ({a.GROUPS_IN_CONSOLE}) once you know it's no one's"
                                  if getattr(a, "groups_by_record", False) else ""))
-            out = {"provider": a.name, "network_deleted": a.api.delete_network(), "unresolved_settled": settled,
+            out = {"provider": a.name, **delete_shared(a), "unresolved_settled": settled,
                    "unresolved_left": [e["op"] for e in kept], **extra}
-            if hasattr(a.api, "keys"):
-                # First-boot keys left by a clean-up that didn't finish (no computer is being made: no firewall is
-                # there without its server).
-                gone = []
-                for k in a.api.keys():
-                    m = __import__("re").fullmatch(r"metacomputer-(.+)-[0-9a-f]{12}", k.get("name") or "")
-                    if m and a.api.delete_key_by_id(k["id"], m.group(1)):
-                        gone.append(k["name"])
-                out["keys_deleted"] = gone
-    print(json.dumps(out, indent=None if args.json else 2, sort_keys=True, default=str))
-    return 0
+            if getattr(a, "REGIONAL_API", False):
+                out["region"] = a.api_region()
+            rest = [unasked.get(r) or in_regions(a, [r], delete_shared_unused)[0] for r in regions]
+    return cloud_answer(args, out, here, rest, unread)
 
 
 def cmd_target(args):
@@ -1333,11 +1708,17 @@ def cmd_egress(s, args):
         print("none: nothing outside the computer enforces its egress here (only its own firewall)")
         return 0
     if args.set:
-        h = hooks_for(a.name, "egress_check")
+        h, net = hooks_for(a.name, "egress_check"), None
         if h is not None:
+            import netpolicy
+            net = netpolicy.Elsewhere(run_dir(s), s["VM_NAME"], st.get("instance"), a)
+            net.read()                          # an allowlist of names may be in force there, and this ends it
             h.egress_check(sys.modules[__name__], s, a, st, args)
         check_firewall(s, st, a)
-        out = a.apply_egress(s["VM_NAME"], args.set)
+
+        def change():
+            return a.apply_egress(s["VM_NAME"], args.set)
+        out = net.change(change, ended=True, setup=args.setup) if net else change()
     else:
         out = a.egress(s["VM_NAME"])
     print(out.get("outside") or "unknown")
@@ -1593,7 +1974,8 @@ def run(argv=None):
         if name == "delete":
             p.add_argument("--network-too", action="store_true")
             p.add_argument("--checked-provider", action="store_true",
-                           help="an unresolved launch: you've looked at the provider (it stays listed by cloud status)")
+                           help="a launch with no answer, or a server that isn't found: you've looked at the provider "
+                                "(it stays listed by cloud status)")
         if name == "sleep":
             p.add_argument("--force", action="store_true")
             p.add_argument("--asked", action="store_true", help="the CLI asked the guest to power off over SSH")
@@ -1629,6 +2011,14 @@ def run(argv=None):
                   "what metacomputer left at the provider (servers included) or forgets a launch that may have made "
                   "one, so it's yours to run: in your own terminal (not through an agent). Nothing was changed",
                   file=sys.stderr)
+            return 3
+    # So is letting go of a server that may still be there (vm delete --checked-provider): it says a person has looked.
+    if a.cmd == "delete" and a.checked_provider:
+        import owners
+        if not owners.at_user_terminal((0,)):
+            print("metacomputer: delete --checked-provider says you've looked at the provider yourself, and lets go here "
+                  "of a server that may still be there, so it's yours to run: in your own terminal (not through an "
+                  "agent). Nothing was changed", file=sys.stderr)
             return 3
     # While the user has the computer (a handoff), what changes it waits (lib/handoff_gate.py): exit 4 before any
     # provider is asked anything or any record is written, except at the user's own terminal or under the hold of the

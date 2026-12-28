@@ -12,6 +12,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,12 +37,17 @@ with open(log, "a") as f:
 if os.environ.get("FAKE_LS_FAIL") and a[:1] == ["ls"]:
     sys.exit(1)
 if a[:1] == ["ls"]:
-    print(json.dumps(load()))
+    listed = dict(w.split("=") for w in os.environ.get("FAKE_LISTED", "").split())   # NAME=STATE: what the list says of it
+    print(json.dumps([dict(v, status=listed.get(v["name"], v["status"])) for v in load()]))
 elif a[:1] == ["get"]:
     d = [v for v in load() if v["name"] == a[1]]
     if not d:
         sys.exit(1)
     print(json.dumps(d))
+elif a[:1] == ["delete"] and os.environ.get("FAKE_NO_DELETE") == a[1]:
+    sys.exit(1)
+elif a[:1] == ["create"] and os.environ.get("FAKE_NO_CREATE"):
+    sys.exit(1)
 elif a[:1] == ["delete"]:
     save([v for v in load() if v["name"] != a[1]])
     shutil.rmtree(os.path.join(storage, a[1]), ignore_errors=True)    # as the runner does: the VM's whole folder
@@ -57,6 +63,8 @@ elif a[:1] == ["create"]:
     open(os.path.join(d, "disk.img"), "w").write("x" * 4096)
     json.dump({"macAddress": mac}, open(os.path.join(d, "config.json"), "w"))
     save(load() + [{"name": a[1], "status": "stopped", "locationName": "home", "macAddress": mac}])
+elif a[:1] == ["stop"] and os.environ.get("FAKE_STAYS"):
+    pass                                                 # a stop that does nothing: the VM runs on
 elif a[:1] == ["stop"]:
     d = load()
     for v in d:
@@ -65,6 +73,8 @@ elif a[:1] == ["stop"]:
     save(d)
 elif a[:1] == ["run"]:
     print("--no-host-sharing")
+elif a[:1] == ["clone"] and os.environ.get("FAKE_NO_CLONE"):
+    sys.exit(1)
 elif a[:1] == ["clone"] and any(v["name"] == a[1] for v in load()) and not any(v["name"] == a[2] for v in load()):
     save(load() + [{"name": a[2], "status": "stopped", "locationName": "home"}])
     if os.path.isdir(os.path.join(storage, a[1])):
@@ -381,6 +391,67 @@ def ambiguity(td):
         check("scripts/build-vm.sh run directly refuses the unclear case too", r.returncode != 0 and "doesn't exist" in r.stdout + r.stderr,
               (r.stdout + r.stderr)[-300:])
         check("...and nothing was deleted anywhere", b.deletes() == [], b.deletes())
+    finally:
+        b.close()
+
+
+def hint_words(td):
+    """The command a hint names this VM with (scripts/lib.sh mc_cmd, lib/handoff.py cli_words in Python, and install.sh's
+    own_cmd) reaches this VM, whatever computer a command that names none would reach."""
+    b = Box(td, "hints")
+    try:
+        b.settings("config/local.env", "VM_NAME=metacomputer\n")
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
+        away = os.path.join(os.path.realpath(b.root), "a way", "x.env")
+        write(away, f'VM_NAME=away\nBASELINE_NAME=away-baseline\nSSH_PORT=2391\nVNC_PORT=6091\nSSH_DIR="{b.root}/aw-ssh"\n'
+                    f'RUN_DIR="{b.root}/aw-run"\nLOG_DIR="{b.root}/aw-logs"\n')
+        script = ('MCOMP_VM_ARG="$1"; . "$2/scripts/lib.sh"; export_options; echo "SH $(mc_cmd)"; cd "$2/lib"; '
+                  '"$PY" -B -c "import handoff; print(\'PY \' + handoff.cli_words())"')
+        with open(os.path.join(LAB, "install.sh"), encoding="utf-8") as f:
+            installer = re.search(r"^own_cmd\(\) \{.*?^\}\n", f.read(), re.M | re.S).group(0) + (
+                'ROOT="$1"; CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"; . "$CONF"; PY311="$2"; echo "IN $(own_cmd)"')
+        pointer = os.path.join(b.co, "config", "default-vm")
+        for what, arg, config, default, want in (
+                ("the main VM, no default computer chosen", "", None, None, "metacomputer"),
+                ("the main VM, itself the default", "", None, "metacomputer\n", "metacomputer"),
+                ("the main VM, another the default", "metacomputer", None, "demo\n", "metacomputer --vm metacomputer"),
+                ("the main VM, the default unreadable", "metacomputer", None, "two words\n", "metacomputer --vm metacomputer"),
+                ("a VM with a settings file here", "demo", None, None, "metacomputer --vm demo"),
+                ("a VM with a settings file elsewhere", "", away, None, f"MCOMP_CONFIG={shlex.quote(away)} metacomputer")):
+            put_pointer(pointer, default and default.encode())
+            r = subprocess.run(["/bin/bash", "-c", script, "_", arg, b.co], env=b.env(MCOMP_CONFIG=config),
+                               capture_output=True, text=True, timeout=60)
+            out = r.stdout
+            if arg != "demo":                # (install.sh sets up config/local.env's VM, or MCOMP_CONFIG's)
+                out += subprocess.run(["/bin/bash", "-c", installer, "_", b.co, sys.executable], env=b.env(MCOMP_CONFIG=config),
+                                      capture_output=True, text=True, timeout=60).stdout
+            said = [shlex.split(ln)[1:] for ln in out.splitlines() if ln[:3] in ("SH ", "PY ", "IN ")]
+            check(f"a hint for {what}: `{want.replace(b.root, 'DIR')}`, in bash and in Python"
+                  + (", and in the installer" if arg != "demo" else ""),
+                  said == [shlex.split(want)] * (2 if arg == "demo" else 3), (out[-300:], r.stderr[-300:]))
+        # What says to rebuild a VM names it: typed as shown without its name, that would replace another one.
+        put_pointer(pointer, None)
+        b.set_vms([vm("metacomputer"), vm("demo")])
+        rebuild = "metacomputer --vm demo build --replace"
+        for args, settings in ((("volume", "create", "work", "--size", "1G"), ""), (("start",), "VOLUMES=work\n"),
+                               (("status",), "VOLUMES=work\n")):
+            b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n" + settings)
+            r = b.run("--vm", "demo", *args)
+            said = r.stdout + r.stderr
+            check(f"a VM built before storage, `{' '.join(args)}`: `{rebuild}`", rebuild in said
+                  and "metacomputer build --replace" not in said
+                  and (args != ("start",) or "metacomputer --vm demo start --no-volumes" in said), said[-600:])
+        r = subprocess.run(["/bin/bash", "-c", 'MCOMP_VM_ARG=demo; . "$1/scripts/lib.sh"; export_options; cd "$1/lib"; exec '
+                            '"$PY" -B -c "import vm_claude as c; print(c.step_failure(7, {\'status\': \'exited\'}, {}, \'start\'))"',
+                            "_", b.co], env=b.env(), capture_output=True, text=True, timeout=60)
+        check("a VM without tmux, `claude`: the same", rebuild in r.stdout, (r.stdout[-300:], r.stderr[-300:]))
+        files = mac_side_files()
+        # (Usage, the name a lock is held under and what a place can do name no VM; the providers' own commands aren't covered.)
+        bare = [f"{f}:{n}" for f in files if not f.startswith("providers/") for n, ln in enumerate(open(os.path.join(LAB, f), errors="replace"), 1)
+                if re.search(r"metacomputer (build|reset|restore|baseline)\b", ln) and not ln.lstrip().startswith("#")
+                and not re.search(r'usage[=:]|vm_change_lock "|"reset": \(\("snapshots",\)', ln)]
+        check("no shared code that runs on this Mac says `metacomputer build`, `reset`, `restore` or `baseline` without the VM's name",
+              len(files) > 100 and not bare, (len(files), bare))
     finally:
         b.close()
 
@@ -914,8 +985,8 @@ def default_computer(td):
         check("list --on mac: the same computers", json_of(b.run("list", "--on", "mac", "--json")).get("vms") == d.get("vms"))
         check("list --on local (this Mac's place, mac its former name): the same computers",
               json_of(b.run("list", "--on", "local", "--json")).get("vms") == d.get("vms"))
-        # Every computer is on this Mac: cloud has none, a provider's place has none yet, and a word that's no place
-        # is said to be none (the providers are your own server and Oracle Cloud).
+        # This checkout's computers are all on this Mac: cloud has none, a provider's place has none yet, and a word
+        # that's no place is said to be none.
         said = {"cloud": "has no cloud computers set up", "oci": "no computer on Oracle Cloud yet",
                 "server": "no computer on your own server yet", "fly": "no place called 'fly'",
                 "azure": "no place called 'azure'", "cloudflare": "no computer on Cloudflare Containers yet"}
@@ -1895,6 +1966,19 @@ def sitting_gate(td):
         r = b.run("sh", "--read-only", "-c", "true")
         check("...and a record whose process is gone holds nothing", "approving it at their own terminal" not in r.stderr,
               (r.returncode, r.stderr[-200:]))
+        # The gate alone, its check standing in for one that fails (Python exits 1 for any error of its own), for one
+        # that finds no sitting and for one that does.
+        gate = ('eval "$(sed -n \'/^mc_sitting_gate() {/,/^}/p\' "$1/bin/metacomputer")"; user_tty() { return 1; }; '
+                'export_options() { :; }; RUN_DIR="$2"; LAB_ROOT="$1"; cmd=sh; PY=stub; stub() { [ "$3" != sitting ] || :; '
+                'echo "$WORDS"; return "$CODE"; }; mc_sitting_gate --read-only; echo went on')
+        got = {}
+        for code in (1, 2, 5, 0, 127):
+            r = subprocess.run(["/bin/bash", "-c", gate, "_", b.co, os.path.join(b.co, ".run")], capture_output=True, text=True,
+                               timeout=30, env={**b.env(), "CODE": str(code), "WORDS": "held" if code == 0 else ""})
+            got[code] = (r.returncode, "went on" in r.stdout, r.stderr[-200:])
+        check("...a check that fails refuses (exit 4, nothing done); only its answer that there's no sitting lets a command on",
+              all(got[c][0] == 4 and not got[c][1] and "couldn't check whether" in got[c][2] for c in (1, 2, 127))
+              and got[0][0] == 4 and "held" in got[0][2] and got[5][:2] == (0, True), got)
     finally:
         holder.kill()
         holder.wait()
@@ -2032,6 +2116,34 @@ def deleting(td):
         check("settings only (never built) with --delete-vault: the file and the VM's own vault folder go",
               r.returncode == 0 and not os.path.exists(vault) and os.path.isdir(b.app)
               and not os.path.exists(os.path.join(b.co, "config/vms/demo.env")) and gone() == [], r.stderr)
+        # A stop that doesn't work, and a baseline someone runs: nothing of the VM's is deleted, and its files stay.
+        write(os.path.join(b.root, "fast", "sleep"), "#!/bin/sh\nexec /bin/sleep 0.02\n", 0o755)   # (the waits, kept short)
+        slow = b.env(FAKE_STAYS="1")
+        slow["PATH"] = os.path.join(b.root, "fast") + os.pathsep + slow["PATH"]
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force", env=slow)
+        check("--force on a VM that still runs after its stop: refused, saying so, and nothing of its is deleted",
+              r.returncode == 1 and "the virtual computer runs is still running" in r.stderr
+              and "Nothing was deleted" in r.stderr and gone() == []
+              and os.path.exists(os.path.join(b.co, "config/vms/runs.env")), (r.stderr[-400:], gone()))
+        before = json.load(open(b.state))
+        b.set_vms([dict(v, status="running") if v["name"] == "runs-baseline" else v for v in before])
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force")
+        check("--force on a VM whose baseline runs: refused before the VM is stopped", r.returncode == 1
+              and "the virtual computer runs-baseline is still running" in r.stderr and gone() == []
+              and not any(ln.startswith("stop") for ln in open(b.log).read().splitlines()), (r.stderr[-400:], gone()))
+        b.set_vms(before)
+        # The runner's list and its answer about the one VM can differ (a busy Mac): it runs when that answer says so.
+        listed = b.env(FAKE_LISTED="runs=stopped")
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", env=listed)
+        check("a running VM the runner's list calls stopped: refused without --force, before anything of it ends",
+              r.returncode == 1 and "it's running" in r.stderr and gone() == []
+              and "stop runs" not in open(b.log).read(), (r.stderr[-400:], gone()))
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force", env=listed)
+        check("...and with --force it's stopped, then deleted with its baseline", r.returncode == 0
+              and "stop runs --force" in open(b.log).read() and sorted(gone()) == ["runs", "runs-baseline"],
+              (r.stderr[-400:], gone()))
+        b.settings("config/vms/runs.env", "SSH_PORT=2402\nVNC_PORT=6102\n")
+        b.set_vms(before)
         r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force")
         log = open(b.log).read()
         check("--force on a running VM: stopped, then deleted with its baseline", r.returncode == 0
@@ -3311,9 +3423,6 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/storage.py", "update_holder"): ("rewrites this VM's own lock records: lock names only (LOCK_NAME) that name "
                                           "this VM and checkout",
                                           ['same_holder(rec, vm, lab) and LOCK_NAME.fullmatch(rec["_file"])']),
-    ("lib/storage.py", "protect_fd"): ("a read-write folder shared with the VM, by descriptor: only links that lead "
-                                       "out of it and special files, never a file or a folder",
-                                       ["link_escapes(r, target, rootcanon)", "os.unlink(n, dir_fd=dfd)"]),
     ("lib/storage.py", "stage_scan"): ("a staging folder this program made: only plain files with its own session "
                                        "prefixes, by descriptor", ["n.startswith(cleanup) and stat.S_ISREG(st.st_mode)"]),
     ("lib/storage.py", "clear_state"): ("storage's own fixed names only (its state files, storage-snap-*, "
@@ -3671,6 +3780,25 @@ def delete_inventory(td):
           "markers, this VM's storage locks) go through safedelete.remove_records", not missing and "remove_records(admin_dir(), broken, ADMIN_NAME)"
           in open(os.path.join(LAB, "lib", "events.py")).read() and "QUARANTINED)" in open(os.path.join(LAB, "lib", "events.py")).read(),
           missing)
+    # The folder watcher lists a shared folder in one function (protect_fd) and removes entries from it in another
+    # (_remove_at), so the list above, of functions that do both, has neither. What keeps files and folders where they are:
+    text = open(os.path.join(LAB, "lib", "storage.py")).read()
+    module = ast.parse(text)
+    fn = {n.name: n for n in module.body if isinstance(n, ast.FunctionDef)}
+    visit = [n for n in ast.walk(fn["protect_fd"]) if isinstance(n, ast.FunctionDef) and n.name == "visit"][0]
+    removes = "not _remove_at(dfd, n, st)"
+    kinds = [(ast.unparse(n.test), isinstance(n.body[-1], ast.Return)) for n in visit.body if isinstance(n, ast.If)]
+    link_if = [ast.unparse(n.test) for n in ast.walk(visit) if isinstance(n, ast.If)
+               and any(isinstance(b, ast.If) and ast.unparse(b.test) == removes for b in n.body)]
+    calls = sum(isinstance(n, ast.Call) and ast.unparse(n.func) == "_remove_at" for n in ast.walk(module))
+    check("the folder watcher takes only links that lead out of the folder, and special files, out of it: never a file "
+          "or a folder", calls == 2 and link_if == ["link_escapes(r, target, rootcanon)"]
+          and kinds == [(f"t == stat.S_IF{k}", True) for k in ("LNK", "DIR", "REG")] + [(removes, True)],
+          (calls, link_if, kinds))
+    take = ast.get_source_segment(text, fn["_remove_at"])
+    check("...by the folder's descriptor, and only while the name is still the entry it listed",
+          change_calls(fn["_remove_at"]) & DELETE_CALLS == {"unlink"} and take.count("os.unlink(") == 1
+          and "if not _as_listed(dfd, name, st):\n            return False\n        os.unlink(name, dir_fd=dfd)" in take, take)
     check("no shell tree delete (find -delete, -exec rm, xargs rm, rsync --delete, tar --remove-files, ditto, rm of a "
           "glob), but the listed ones", not shell, "\n".join(shell))
     check("...and every listed one is still in the code", set(TREE_SHELL_EXCEPTIONS) == shell_used,
@@ -3855,6 +3983,7 @@ def main():
         resolution(td)
         ambiguity(td)
         listing(td)
+        hint_words(td)
         default_computer(td)
         default_computer_audit(td)
         os_aware(td)

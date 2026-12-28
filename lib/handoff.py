@@ -1000,7 +1000,7 @@ def cmd_open(a):
         err(f"--for {a.purpose}: this computer's guest has no {a.purpose} step of its own; nothing was handed over")
         return EXIT_USAGE
     if os.environ.get("MCOMP_VM_STATE", "running") == "unknown":       # bin/metacomputer vm_state_word
-        err("can't tell whether the virtual computer is running (the VM runner says it is stopped, but its run process "
+        err("can't tell whether the virtual computer is running (the VM runner doesn't see it run, but its run process "
             "is still there), so nothing is handed over: check `metacomputer status`")
         return EXIT_ERROR
     if os.environ.get("MCOMP_VM_STATE", "running") != "running":

@@ -53,6 +53,36 @@ def fake_interpreter(name="node"):
     return _AGENTS[key]
 
 
+def on_terminal(argv):
+    """What a pseudo-terminal's first process runs (test_secrets.Pty) so that argv is a program at that terminal with
+    launchd (pid 1) as its parent: a shell starts it from a subshell that ends, and stays, so the terminal keeps its
+    foreground group, which argv is in. End it by ending the shell (the Pty's pid) once argv is done."""
+    return ["/bin/sh", "-c", '( "$@" </dev/tty >/dev/tty 2>&1 & ) ; exec sleep 3600', "sh", *argv]
+
+
+def socket_client(name):
+    """A small program named `name` that connects to a Unix socket itself (argv[1]), sends the line in a file (argv[2])
+    and writes the one-line answer to another (argv[3], there once it's whole): stands in for any program of the user's
+    that skips a command and speaks to the socket directly, an agent's own among them (name "codex"). None without a C
+    compiler."""
+    key = "socket:" + name
+    if key not in _AGENTS:
+        d = tempfile.mkdtemp(prefix="mcomp-client-")
+        src, out = os.path.join(d, name + ".c"), os.path.join(d, name)
+        with open(src, "w") as f:
+            f.write("#include <fcntl.h>\n#include <stdio.h>\n#include <string.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n"
+                    "#include <unistd.h>\nint main(int c, char **v) { static char b[65536]; char t[1024]; struct sockaddr_un a; "
+                    "memset(&a, 0, sizeof a); a.sun_family = AF_UNIX; if (c < 4) return 2; strlcpy(a.sun_path, v[1], sizeof a.sun_path); "
+                    "snprintf(t, sizeof t, \"%s.new\", v[3]); int s = socket(AF_UNIX, SOCK_STREAM, 0), q = open(v[2], O_RDONLY), "
+                    "o = open(t, O_WRONLY | O_CREAT | O_TRUNC, 0600); if (q < 0 || o < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) return 3; "
+                    "ssize_t n = read(q, b, sizeof b); if (n <= 0 || write(s, b, n) != n) return 4; "
+                    "while ((n = read(s, b, sizeof b)) > 0) { if (write(o, b, n) != n) return 5; if (b[n - 1] == '\\n') break; } "
+                    "close(o); return rename(t, v[3]) ? 6 : 0; }\n")
+        subprocess.run(["/usr/bin/cc", "-o", out, src], capture_output=True)
+        _AGENTS[key] = out if os.path.exists(out) else None
+    return _AGENTS[key]
+
+
 class Detached:
     """A command started by spawn(): its exit status arrives on a pipe from the adopted process that waits for it."""
 

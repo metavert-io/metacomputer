@@ -17,13 +17,17 @@ Before a card goes into a checkout, the vault reads what the merchant publishes 
   or a letter outside ASCII; and permissions that don't name buying, ordering, paying or checkout, `rulesCheckoutWords`,
   aren't checkout permission; a non-empty file needs one to read as allowed, and a question, a sentence ending in
   ":", ",", "...", "…" or a block-final ";", or "check out" with a thing after it is never one, and a part that
-  is only punctuation once its mark is off (". . .") is kept, so the file is "can't tell"; past 256 KiB a file is "can't tell"),
+  is only punctuation once its mark is off (". . .") is kept, so the file is "can't tell"; past 256 KiB, `rulesMaxLines`
+  or `rulesMaxSentences` a file is "can't tell", and a sentence past `rulesMaxPermission` is never a permission),
   `mcomp-vault merchant-rules` (anyone, no unlock: a site, or saved copies with
   `--file` and `--ucp-file`), and its selftest checks.
 - `manifest.json`: what it is and reads, its command, its words (lib/paykit/manifests.py).
 - `tests/checks.py`: `merchant-rules --file` on the cases in `tests/cases.json` (bans, handoffs, permission, and rules it
   can't read, like "Do not automate checkout." or a permission with a condition or a "but" after it: unclear), through a
   test build (tests/test_payments.py runs it).
+
+A store writes these files, and the unlock process waits for the reader: a pattern here must not be able to read the same
+words two ways (each repeat would double the time a sentence that doesn't match takes), and what it runs on is bounded.
 
 What a purchase does with the rules is the core's, and stays in vault/PaymentServer.swift (`opPay`, its step 1): a ban or
 a handoff refuses the card fill and names `metacomputer handoff`; rules it can't tell refuse an agent card and are named

@@ -315,8 +315,8 @@ def space_claim(path, nbytes, reserve, what):
         with storage.GlobalLock():
             if free_bytes(path) - reserve - storage.claims_on(pool) >= nbytes:
                 f = os.path.join(storage.space_dir(), f"{what}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json")
-                storage.atomic_json(f, {"pool": pool, "bytes": int(nbytes), "pid": os.getpid(),
-                                        "pstart": storage.proc_start(os.getpid()), "what": what, "since": storage.now()})
+                storage.atomic_json(f, {"pool": pool, "bytes": int(nbytes), **storage.own_mark(), "what": what,
+                                        "since": storage.now()})
         yield f is not None
     finally:
         if f:
@@ -725,11 +725,35 @@ def cmd_moments(a):
         print(esc(f"{fmt_t(m['t']):>8}  {m['tool']}{how}  {m.get('what', '')}".rstrip()))
 
 
+def spelled_by_disk(root, rel, seen):
+    """The path under root of what the Mac's disk finds at rel, as the disk spells it (lib/guest_import.py Names: it finds
+    a name in another case too), or None when nothing is there or its spelling can't be told. seen: the folders looked at
+    so far."""
+    from guest_import import Names
+    out = []
+    for part in rel.split("/"):
+        folder = os.path.join(root, *out)
+        try:
+            if folder not in seen:
+                seen[folder] = Names(folder)
+            if part not in seen[folder].inodes:
+                part = seen[folder].spelled(part, os.lstat(os.path.join(folder, part)))
+        except OSError:
+            return None
+        if part is None:
+            return None
+        out.append(part)
+    return "/".join(out)
+
+
 def cmd_unsynced(a):
     """What the VM's ~/metacomputer-runs holds that DEST doesn't have whole, from the VM's own listing in a.listing
     ("SIZE\tPATH" records ending in NUL, as `find . -type f -printf '%s\t%P\0'` writes them; empty: no such folder
-    or nothing in it). Prints a count and up to 20 names, escaped (the names are the VM's). Exit 0: everything is
-    on the Mac; 1: something isn't, or the listing couldn't be had (a.listing missing)."""
+    or nothing in it). A file on the Mac counts for one path of the VM's: the one spelled like it, or else the first
+    that its disk finds it by (in a folder the Mac has in another case, say). It goes by names and sizes: whether the copy
+    itself was whole (a file left out because another has its name) is the caller's other check (bin/metacomputer
+    sync_or_stop asks both). Prints a count and up to 20 names, escaped (the names are the VM's).
+    Exit 0: everything is on the Mac; 1: something isn't, or the listing couldn't be had (a.listing missing)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from termsafe import escape_for_terminal as esc
     try:
@@ -740,7 +764,7 @@ def cmd_unsynced(a):
               "was over 4 MB): treat everything in it as not copied", file=sys.stderr)
         return 1
     root = os.path.realpath(a.dest)
-    missing, size = [], 0
+    listed, missing, size = [], [], 0
     for rec in data.split(b"\0"):
         if not rec:
             continue
@@ -749,15 +773,21 @@ def cmd_unsynced(a):
             want = int(n)
         except ValueError:
             want = -1
-        rel = name.decode("utf-8", "surrogateescape")
+        listed.append((want, name.decode("utf-8", "surrogateescape")))
+    names, seen, counted = {rel for _, rel in listed}, {}, set()
+    for want, rel in listed:
         path = os.path.normpath(os.path.join(root, rel))
         try:
             st = os.lstat(path) if path.startswith(root + os.sep) else None
         except OSError:
             st = None
-        if st is None or not os.path.isfile(path) or os.path.islink(path) or st.st_size != want:
+        there = spelled_by_disk(root, rel, seen) if st is not None else None
+        if there is None or (there != rel and there in names) or there in counted \
+                or not os.path.isfile(path) or os.path.islink(path) or st.st_size != want:
             missing.append(rel)
             size += max(0, want)
+        else:
+            counted.add(there)
     if not missing:
         return 0
     amount = f"{size / GIB:.1f} GiB" if size >= GIB else f"{size / (1 << 20):.1f} MiB"

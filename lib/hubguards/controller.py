@@ -120,15 +120,41 @@ class Controller:
             except (OSError, TimeoutError) as e:
                 self.note(f"claim failed: {type(e).__name__}")
                 return None
-    def claim(self, client, tool):
-        path = owners.claim_path(client.holder)
-        started = client.connected_at
-        existed = False
+    @staticmethod
+    def claim_on_file(client):
+        """The claim on file in this client's name, or None: there's none, or it can't be read as one."""
         try:
-            started = json.load(open(path)).get("started", started)
-            existed = True
+            with open(owners.claim_path(client.holder)) as f:
+                rec = json.load(f)
         except (OSError, ValueError):
+            return None
+        return rec if isinstance(rec, dict) else None
+    def renew_claim(self, client, tool):
+        """A read by the client that has the computer keeps its claim fresh: only the claim that's still on file and
+        still this connection's, looked at and written as one step under the owners lock. One that's gone (`metacomputer
+        release`), that a later connection wrote, or that went idle while another controller took over isn't this
+        client's any more, and only its next acting call can claim again (check_and_claim). A read never waits for the
+        locks, nor fails for its claim: when it can't be renewed now, the next read tries."""
+        if not self.owner_lock.acquire(blocking=False):
+            return
+        try:
+            with owners.lock(timeout=0):
+                rec = self.claim_on_file(client) or {}
+                last = rec.get("last_call")
+                fresh = isinstance(last, (int, float)) and time.time() - last < owners.ACTIVE_S
+                if rec.get("conn") != self.conn_id(client) or (not fresh and self.busy_others(client)):
+                    client.has_claim = False
+                    return
+                self.claim(client, tool)
+        except TimeoutError:                # another step holds the lock
             pass
+        except Exception as e:      # noqa: BLE001  (what can't be looked at or written isn't renewed)
+            self.note(f"claim not renewed: {type(e).__name__}", kind="claim renewal failed")
+        finally:
+            self.owner_lock.release()
+    def claim(self, client, tool):
+        rec = self.claim_on_file(client)
+        existed, started = rec is not None, (rec or {}).get("started", client.connected_at)
         if client.kind == "call" and not client.claude:
             # Outside an agent session, a call's claim is held like `metacomputer sh`'s: in the name of the shell
             # that ran it, kept for the activity window after the last call even when that shell is gone,
@@ -204,13 +230,14 @@ def status_reads(hub, call):
 
 
 def one_controller(hub, call):
-    """CALL: an acting call checks and claims the computer (else refused); a read refreshes a claim."""
+    """CALL: an acting call checks and claims the computer (else refused); a read by the client that has it keeps its
+    claim fresh."""
     client, msg, name = call.client, call.msg, call.name
     if call.acting:
         if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):
             return DONE
     elif client.has_claim:
-        hub.claim(client, name)
+        hub.renew_claim(client, name)
     return None
 
 

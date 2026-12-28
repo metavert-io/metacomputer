@@ -325,7 +325,6 @@ LINT_PREFIXES = {
     "bench/tasks-lessons/": "benchmark tasks with lessons, as above",
     "bench/runs/": "recorded benchmark results: what ran, as it was",
     "providers/sprites/guest/": "what Fly Sprites' bootstrap puts into the computer (the guest's side)",
-    "providers/vercel/guest/": "what Vercel's bootstrap puts into the computer (the guest's side)",
     "providers/cloudflare/guest/": "what Cloudflare's bootstrap puts into the computer (the guest's side)",
 }
 # Text printed as it is (usage): each file's printed part may name browsers, since a message stays word for word.

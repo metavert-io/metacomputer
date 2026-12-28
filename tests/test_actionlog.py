@@ -462,7 +462,8 @@ def made_up_answers():
               said == "hasty" and not rest and got["signed"] and got["calls"] == 1 and not got["not one result"]
               and res == [None], (said, rest, got, res))
     ok, bad = {"content": []}, [{}, {"result": "x"}, {"error": "x"}, {"result": {}, "error": {"message": "x"}},
-                                {"result": {}, "params": 0}, {"result": {}, "params": {}}]
+                                {"result": {}, "params": 0}, {"result": {}, "params": {}},
+                                {"result": {"content": [], "structuredContent": [1]}}]
     with Relay() as r:
         for shape in [*bad, {"result": ok}, {"error": {"message": "no such window"}}, {"id": None, "error": {"message": "what?"}}]:
             r.call("say", answer=None, args=shape)
@@ -470,8 +471,9 @@ def made_up_answers():
         said, got = [json.loads(x) for x in r.p.stdout.read().splitlines()], r.ended()
         none = said.pop()
         res = [(x["id"], x.get("rpc_error"), "result" in x) for x in r.records() if x["type"] == "result"]
-        check("an answer the hub passes on to no one (no result or error, both, one that isn't an object, params beside it) "
-              "is in the log as a malformed one, and a proper one as before", got["signed"] and not got["not one result"]
+        check("an answer the hub passes on to no one (no result or error, both, one that isn't an object, params beside it, "
+              "a structured part that isn't an object) is in the log as a malformed one, and a proper one as before",
+              got["signed"] and not got["not one result"]
               and [m["id"] for m in said] == [i for i, _e, _r in res[:-1]] == list(range(1, len(bad) + 3))
               and not any(map(mcp_hub.hubguards.answer_ok, bad)) and all("malformed" in (e or "") for _i, e, _r in res[:-3])
               and [x[1:] for x in res[-3:-1]] == [(None, True), ("no such window", False)], (said, res))
@@ -602,6 +604,177 @@ def changed_logs(td):
                        text=True, timeout=60, env=dict(os.environ, MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key))
     check("verify --all goes on past files that aren't text", p.returncode == 1 and not p.stderr
           and p.stdout.count("TAMPERED") == 3 and p.stdout.count("OK  ") == 1, p)
+
+
+def commands_as_given(td):
+    """The commands use what they're given, however it's written (--key PUB, --key=PUB, words after --), and nothing else in its
+    place: a key that isn't there or can't be read is an error, never this Mac's own instead."""
+    print("# what the commands are given")
+    base, own, other = os.path.join(td, "given"), os.path.join(td, "keys", "given-own"), os.path.join(td, "keys", "given-other")
+    logs = []
+    for n, key in enumerate((own, other)):
+        log = actionlog.ActionLog({"bridge_pid": n, "cwd": "/x"}, {"dir": base, "key": key, "keep_text": False})
+        log.call(1, "click", {})
+        log.close()
+        logs.append(log.path)
+    mine, theirs = logs
+    old = os.path.join(base, time.strftime("%Y-%m-%d", time.localtime(time.time() - 20 * 86400)), "120000-7.jsonl")
+    os.makedirs(os.path.dirname(old))
+    shutil.copy(mine, old)
+
+    def run(*argv, base=base):
+        p = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), *argv], capture_output=True, text=True,
+                           env=dict(os.environ, MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=own), cwd=td, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    def forms(opt, value):
+        return [opt, value], [f"{opt}={value}"]
+    wrong = [(way, got) for way in forms("--key", other + ".pub") for got in [(run("verify", mine, *way), run("verify", *way, theirs))]
+             if not (got[0][0] == 1 and got[0][1].startswith("TAMPERED") and "verify with given-other.pub" in got[0][1]
+                     and got[1][0] == 0 and got[1][1].startswith("OK "))]
+    check("verify checks a log with the key it's given, --key PUB or --key=PUB, before or after the file", not wrong, wrong)
+    odd = os.path.join(td, "keys", "odd")
+    os.makedirs(os.path.join(odd, "folder.pub"))
+    line = open(own + ".pub").read()
+    kind, data = line.split()[:2]
+    noted = os.path.join(odd, "noted.pub")
+    with open(noted, "wb") as f:            # (a note above the key, and a word after it that isn't UTF-8)
+        f.write(b"# the other Mac's\r\n\n  " + " ".join(open(other + ".pub").read().split()[:2]).encode() + b" caf\xe9\n\n")
+    got = run("verify", mine, "--key", noted), run("verify", theirs, "--key", noted)
+    check("a public key's file may have comments: the key in it is the one used", got[0][0] == 1 and got[0][1].startswith("TAMPERED")
+          and got[1][0] == 0 and got[1][1].startswith("OK "), got)
+    subprocess.run(["ssh-keygen", "-q", "-s", other, "-I", "x", own + ".pub"], check=True, capture_output=True)
+    for name, text in (("empty", ""), ("text", "not a key\n"), ("shut", line), ("private", open(own).read()),
+                       ("two", line + open(other + ".pub").read()), ("more", line + "a word\n"), ("options", "restrict " + line),
+                       ("type", f"ssh-rsa {data}\n"), ("cut", f"{kind} {data[:-12]}\n"), ("half", kind + "\n"),
+                       ("certificate", open(own + "-cert.pub").read())):
+        open(os.path.join(odd, name + ".pub"), "w").write(text)
+    os.chmod(os.path.join(odd, "shut.pub"), 0)
+    names = ["missing", *(f[:-4] for f in sorted(os.listdir(odd)) if f != "noted.pub")]
+    wrong = [(way, got) for name in names for way in forms("--key", os.path.join(odd, name + ".pub"))
+             for got in [run("verify", mine, *way)] if not (got[0] == 2 and not got[1] and len(got[2].splitlines()) == 1)]
+    check("a key that isn't there, can't be read or isn't one public key is an error, and no log is checked with another",
+          len(names) == 13 and not wrong, (names, wrong))
+    for d in ("", "keys"):                  # (files of the name that ".pub" after an empty one makes)
+        shutil.copy(own + ".pub", os.path.join(td, d, ".pub"))
+    wrong = [(way, got) for value in ("", "keys/") for way in forms("--key", value) for got in [run("verify", mine, *way)]
+             if not (got[0] == 2 and not got[1] and "--key" in got[2])]
+    check("...and so is one with no name, whatever file is there", not wrong, wrong)
+    seen = [[os.path.relpath(old, base) in run("list", *way)[1] for way in ([], *forms("--days", n))] for n in ("30", "3")]
+    check("list goes back as many days as it's given, --days N or --days=N (7 when it isn't)",
+          seen == [[False, True, True], [False, False, False]], seen)
+    said = [run("list", *way, base=os.path.join(td, "none"))[1] for way in ([], *forms("--days", "3"))]
+    check("...and says how many when there's none", [re.search(r"the last (\d+) days", x)[1] for x in said] == ["7", "3", "3"], said)
+    # A file whose name starts with dashes is named after --: that one is read, never the latest in its place.
+    dashes = "--copy.jsonl"
+    write_lines(os.path.join(td, dashes), lines(mine)[:2])
+    shown, checked = run("show", "--json", "--", dashes), run("verify", "--", dashes)
+    check("show and verify read the file they're given after --", shown[0] == 0 and len(json.loads(shown[1])) == 2
+          and "signed through record -1" in checked[1], (shown, checked))
+    gone = run("show", "--", "--gone.jsonl")
+    check("...and say so when it isn't there", gone[0] == 1 and not gone[1], gone)
+
+
+class Clock:
+    """The time as lib/actionlog.py is given it: its clock stands at `at`, or goes `step` seconds on with each look."""
+    def __init__(self, at, step=0):
+        self.at, self.step = at, step
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self):
+        self.at += self.step
+        return self.at - self.step
+
+    def localtime(self, at=None):
+        return time.localtime(self.time() if at is None else at)
+
+    def strftime(self, how, at=None):
+        return time.strftime(how, self.localtime() if at is None else at)
+
+
+# One log, written by a process whose clock stands still, once it's told to go: BASE KEY AT.
+ONE_LOG = r'''
+import sys
+sys.path[:0] = sys.argv[1:3]
+import actionlog, test_actionlog
+base, key, at = sys.argv[3:]
+actionlog.time = test_actionlog.Clock(int(at))
+print("ready", flush=True)
+sys.stdin.readline()
+log = actionlog.ActionLog({"bridge_pid": 7, "cwd": "/x"}, {"dir": base, "key": key, "keep_text": False})
+log.call(1, "click", {})
+log.close()
+print(log.path)
+'''
+
+
+def a_file_each(td):
+    """Two logs never share a file, whatever the second, the process and the clock: each verifies, and what reads the logs finds
+    them all, in the order they were made."""
+    print("# a file of its own for each log")
+    import learn_mine
+    import recording
+    import tasks
+    base, key = os.path.join(td, "each", "actions"), os.path.join(td, "keys", "each")
+    cfg = {"on": True, "dir": base, "key": key, "keep_text": False}
+    actionlog.ensure_key(key)
+    noon = int(time.mktime((2026, 1, 2, 12, 0, 0, 0, 0, -1)))
+
+    def write(at, tool="click", step=0):
+        actionlog.time = Clock(at, step)
+        try:
+            log = actionlog.ActionLog({"bridge_pid": 7, "cwd": "/x", "vm": "v"}, cfg)
+            log.call(1, tool, {})
+            log.close()
+        finally:
+            actionlog.time = time
+        return log.path
+    tools = ["click", "scroll", "zoom"]
+    made = [write(noon, t) for t in tools]                      # (a process's, all in one second: metacomputer claude start)
+    write(noon + 60)
+    made.append(write(noon, "page"))                            # (the clock set back to then)
+    whole = [verify(p, base, key + ".pub") for p in made]
+    check("logs of one process in the same second, and one at a time its clock was set back to: a file each, and each verifies",
+          len(set(made)) == 4 and all(v["ok"] and v["final"] and v["calls"] == 1 for v in whole), (made, whole))
+    check("...the first one's name as it always was", os.path.relpath(made[0], base) == "2026-01-02/120000-7.jsonl", made[0])
+    old = os.path.join(base, "2026-01-02", "120000-10003.jsonl")                    # (another process's, a longer number)
+    shutil.copy(made[0], old)
+    listed = actionlog.files(base)
+    check("...listed in the order they were made, the latest last", listed[:-1] == made[:3] + made[3:] + [old]
+          and listed[-1].endswith("120100-7.jsonl"), listed)
+    os.unlink(old)
+    env = dict(os.environ, MCOMP_ACTION_LOG_DIR=base, MCOMP_ACTION_LOG_KEY=key)
+    said = {a: subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), *a], capture_output=True, text=True,
+                              env=env, timeout=60) for a in (("verify", "--all"), ("list", "--days", "36500"), ("show", made[2]))}
+    out = [p.stdout for p in said.values()]
+    check("...verify --all, list and show take each by its name", out[0].count("OK  ") == 5 and out[1].count("1 calls") == 5
+          and "-> zoom" in out[2] and all(p.returncode == 0 for p in said.values()), said)
+    found, files = recording.moments(base, "v", noon, noon + 1)
+    check("...a recording's moments have them all, in that order", [m["tool"] for m in found] == [*tools, "page"]
+          and [os.path.join(base, f) for f in files] == made, (found, files))
+    mined = learn_mine.mine_action_logs([os.path.dirname(base)], 0)
+    refs = tasks.action_log_refs({"started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(noon))}, cfg)
+    check("...and so do learn's report and a task's evidence", (mined["files"], mined["calls"]) == (5, 5)
+          and [os.path.join(base, f["file"]) for f in refs["files"]] == made + [listed[-1]], (mined, refs))
+    # Processes at the same moment, each taken for the same one (its number given to the next, a copy of a computer).
+    kids = [subprocess.Popen([sys.executable, "-c", ONE_LOG, os.path.join(LAB, "lib"), os.path.dirname(os.path.abspath(__file__)),
+                              base, key, str(noon + 3600)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            for _ in range(6)]
+    ready = [k.stdout.readline() for k in kids]
+    for k in kids:
+        k.stdin.write("\n")
+        k.stdin.flush()
+    paths = [k.communicate(timeout=60)[0].strip() for k in kids]
+    whole = [verify(p, base, key + ".pub") for p in paths if p]
+    check("logs begun by six processes at once under one name: a file each, and each verifies", set(ready) == {"ready\n"}
+          and len(set(paths)) == len(whole) == 6 and all(v["ok"] and v["final"] and v["calls"] == 1 for v in whole), (paths, whole))
+    # The day's folder and the time in the name are one moment: a log begun as the day ends.
+    end = int(time.mktime((2026, 1, 3, 23, 59, 59, 0, 0, -1)))
+    name = os.path.relpath(write(end, step=1), base)
+    at = time.mktime(time.strptime(name[:17], "%Y-%m-%d/%H%M%S"))
+    check("a log begun as the day ends has that moment's day and time", 0 <= at - end <= 5, name)
 
 
 def half_characters():
@@ -1134,14 +1307,16 @@ def main():
               and actionlog.hub_record({"kind": "uncertain_outcome", "window_id": True, "step": 1 << 60,
                                         "source": "elsewhere", "mode": "off"}) == ("uncertain_outcome", {}))
 
-        # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last.
+        # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last. A process's own in one second, by
+        # their number, up to any.
         order = os.path.join(td, "order", "2026-01-02")
         os.makedirs(order)
-        for n in ("120000-9994.jsonl", "120000-10003.jsonl", "115959-99999.jsonl", "120001-7.jsonl"):
+        want = ["115959-99999.jsonl", "120000-9994.jsonl", "120000-9994_2.jsonl", "120000-9994_10.jsonl", "120000-10003.jsonl",
+                "120000-copy.jsonl", "120001-7.jsonl"]
+        for n in reversed(want):
             open(os.path.join(order, n), "w").close()
         got = [os.path.basename(f) for f in actionlog.files(os.path.dirname(order))]
-        check("files sort by time, then PID as a number",
-              got == ["115959-99999.jsonl", "120000-9994.jsonl", "120000-10003.jsonl", "120001-7.jsonl"], str(got))
+        check("files sort by time, then PID as a number, then a process's own in the order it made them", got == want, str(got))
         endings()
         closed_meanwhile(td)
         made_up_answers()
@@ -1149,6 +1324,8 @@ def main():
         half_characters()
         kept_arguments(td)
         changed_logs(td)
+        commands_as_given(td)
+        a_file_each(td)
         follower_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

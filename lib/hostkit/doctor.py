@@ -27,7 +27,8 @@ known). One evaluation speaks only for this connection, so any Match block with 
 Group (which are fixed for this account) is a stop, whether it held for this one or not.
 
 Each finding is {"level", "what"}:
-    stop   in the way, unsafe, or not known: as above, and a login shell other than /bin/zsh, /bin/bash or /bin/sh
+    stop   in the way, unsafe, or not known: as above, and a login shell other than /bin/zsh, /bin/bash or /bin/sh;
+           "unsure" is there too when the check itself couldn't be made (Unknown), so nothing says either way
     check  may be: another source of keys (AuthorizedKeysCommand, an AuthorizedKeysFile elsewhere)
     note   worth knowing: what the login shell reads before the line, which sshd it is, /etc/ssh/sshrc
 
@@ -348,7 +349,7 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
             which = f"{program} {' '.join(args or [])}"[:200]
         settings, missed, blocks, included = dump(program, args or [], user, conn)
     except Unknown as e:
-        return [{"level": "stop", "what": f"{e}: the host isn't taken"}]
+        return [{"level": "stop", "what": f"{e}: the host isn't taken", "unsure": True}]
     out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
     out.append({"level": "note", "what": RESTART})
 

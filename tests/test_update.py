@@ -5,14 +5,19 @@ says what's new and changes nothing; `update` moves main forward to the latest r
 it) and runs install.sh; local changes, another branch and going back are refused. The after-install step: the hub
 and the watcher on older code are stopped (and the watcher started), a VM on an earlier gateway is restarted only
 when allowed, a vault is asked to be bound again when the gateway changed, a VM built from other guest files gets a
-rebuild note, and what's installed is recorded. status's update line comes from a daily check."""
+rebuild note, and what's installed is recorded. status's update line comes from a daily check, which asks the same
+from any folder (its repositories are on this Mac's loopback)."""
+import concurrent.futures
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+
+import git_folders
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(HERE)
@@ -30,8 +35,9 @@ def check(label, cond, detail=""):
 
 
 def git(*args, cwd):
-    return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args], env=GENV, cwd=cwd,
-                          check=True, capture_output=True, text=True).stdout.strip()
+    # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+    return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "maintenance.auto=false",
+                           *args], env=GENV, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def write(path, text, mode=None):
@@ -71,7 +77,8 @@ for i, v in enumerate(["0.1.0", "0.2.0", "0.3.0"]):
     if i == 0:
         os.makedirs(os.path.join(origin, "lib"))
         shutil.copy(os.path.join(LAB, "lib", "update.py"), os.path.join(origin, "lib", "update.py"))
-        shutil.copy(os.path.join(LAB, "lib", "strictargs.py"), os.path.join(origin, "lib", "strictargs.py"))   # its parser
+        for f in ("strictargs.py", "defaultvm.py"):         # its parser, and the reader of config/default-vm
+            shutil.copy(os.path.join(LAB, "lib", f), os.path.join(origin, "lib", f))
         for d in (os.path.join("lib", "agentkit"), "coding-agents",        # the agents' words (lib/agentkit/manifests.py)
                   os.path.join("lib", "guestkit"), "guests"):            # and the guests' (lib/guestkit/manifests.py)
             shutil.copytree(os.path.join(LAB, d), os.path.join(origin, d), ignore=shutil.ignore_patterns("__pycache__"))
@@ -293,10 +300,28 @@ check("a VM on an earlier gateway, restarts not allowed: not stopped, and told h
 check("the gateway changed and a vault exists: told to bind it again", any("secrets bind" in t for t in res.get("todo", [])), res)
 check("a VM with no build record: a rebuild note; one built from the same guest files: none",
       res.get("rebuild") == ["main"], res)
+check("…saying what the rebuild does first and what goes with it", "main: a rebuild (metacomputer build --replace: it asks "
+      "first, copies a running VM's recordings to this Mac and replaces everything in the VM; your volumes and vault stay) "
+      "would add" in out, out)
 st = json.load(open(stamp))
 check("what's installed is recorded (version, commit, the gateway program)", st["version"] == "v0.3.0"
       and st["commit"] == tags["0.3.0"] and st["gateway"]["program"].endswith("mcomp-netgw") and st["gateway"]["sha"], st)
 check("…and the update is summed up with what's new since v0.1.0", "Updated: v0.1.0 → v0.3.0" in out and "0.2.0:" in out, out)
+# Another computer the default (config/default-vm), or one that can't be read: what's left to do for the main VM names it.
+pointer = os.path.join(co, "config", "default-vm")
+for how, words in (("names b", "b\n"), ("can't be read", "two words\n")):
+    write(pointer, words)
+    old_stamp()
+    out, calls, res = after(co, "no")
+    todo = "\n".join(res.get("todo", []))
+    check(f"config/default-vm {how}: the main VM's restart, bind and rebuild commands name it",
+          "metacomputer --vm main stop && metacomputer --vm main start" in todo and "metacomputer --vm main secrets bind" in todo
+          and "main: a rebuild (metacomputer --vm main build --replace" in out
+          and "metacomputer build --replace" not in out, (res, out))
+write(pointer, "main\n")
+out, calls, res = after(co, "no")
+check("…and not while the main VM is itself the default", "main: a rebuild (metacomputer build --replace" in out, out)
+os.remove(pointer)
 old_stamp()
 out, calls, res = after(co, "yes")
 check("restarts allowed (update --restart): the VM is stopped and started", "stop" in calls and "start" in calls
@@ -377,6 +402,25 @@ check("two updates of one checkout at once: the second is refused (nothing moved
 check("a VM another session is using (stop refuses): not restarted, and that's reported, with what to run later",
       any("not restarted" in t and "stop && metacomputer start" in t for t in res.get("todo", [])), res)
 
+# When a running program started (to tell whether it runs older code), for people whose Mac writes dates another way.
+wco = fresh("0.3.0")
+shutil.copy(os.path.join(LAB, "lib", "procinfo.py"), os.path.join(wco, "lib", "procinfo.py"))
+prog = subprocess.Popen(["sleep", "120"])
+try:
+    since = {}
+    for loc in ("C", "en_GB.UTF-8", "fr_FR.UTF-8"):
+        _, out, _ = upd(wco, "_runinfo-json", "main", "running", os.path.join(TD, "run-main"), NETGW, "", "", str(prog.pid),
+                        "", "", LC_ALL=loc)
+        try:
+            since[loc] = json.loads(out.strip().splitlines()[-1])["watcher"]["started"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            since[loc] = out[-300:]
+finally:
+    prog.kill()
+    prog.wait()
+check("when a running program started is read the same whatever language the Mac writes dates in",
+      all(isinstance(v, float) and abs(time.time() - v) < 60 for v in since.values()), since)
+
 # --- status's update line ----------------------------------------------------------------------------------------
 SL = r'''
 import sys, subprocess
@@ -408,7 +452,71 @@ write(cache, json.dumps({"checked": time.time() - 2 * 86400, "latest": "v0.3.0"}
 out = status(old_co)
 check("a check older than a day: a new one starts in the background (status doesn't wait for it)", "STARTED 1" in out, out)
 
+# The check itself, from a project's folder: status is asked from anywhere, and git takes the settings of the folder it
+# runs in. The project's public address is a repository on the loopback here (its newest release v1.1.0): the git below,
+# the real one, says so for that question alone, and only where the folder's own settings don't.
 src = open(os.path.join(LAB, "lib", "update.py")).read()
+PUBLIC = re.search(r'^PUBLIC_REPO = "(https://.+)"$', src, re.M)[1]
+shelf = git_folders.Shelf(TD)
+bins = os.path.join(TD, "bins")
+write(os.path.join(bins, "git"), f'''#!/bin/bash
+export GIT_ALLOW_PROTOCOL=file:http:ssh
+printf '%s %s\\n' "$(pwd -P)" "$*" >> "$STUB_D/calls"
+case " $* " in *" ls-remote "*) set -- -c "url.{shelf.url}real.git.insteadOf={PUBLIC}" "$@" ;; esac
+exec /usr/bin/git "$@"
+''', 0o755)
+write(os.path.join(bins, "ssh"), '#!/bin/bash\ntouch "$STUB_D/ran"\nexit 1\n', 0o755)
+ours = fresh("0.1.0")
+git("remote", "set-url", "origin", PUBLIC, cwd=ours)
+
+
+def asked(job):
+    """The project's releases, asked by plain git or by status with the day's check due, from a hostile folder: what else
+    that did, the newest release found, what status says next, and the folders the check's git calls ran in."""
+    n, who, harm, way = job
+    d = os.path.join(TD, f"folder{n}")
+    from_dir = git_folders.hostile_folder(d, shelf, harm, way, PUBLIC)[1]
+    home, says, ran_in = os.path.join(d, "home"), "", []
+    env = dict(GENV, HOME=home, PATH=bins + ":" + GENV["PATH"], STUB_D=d)
+    run = lambda *argv: subprocess.run(argv, cwd=from_dir, env=env, capture_output=True, text=True, timeout=60,
+                                       stdin=subprocess.DEVNULL).stdout
+    if who == "plain git":
+        latest = (re.findall(r"refs/tags/(v\S+)", run("git", "ls-remote", "--tags", "--refs", PUBLIC)) or [None])[-1]
+    else:
+        found = os.path.join(home, ".cache", "metacomputer", "update-check.json")
+        line = (sys.executable, os.path.join(ours, "lib", "update.py"), "_status-line")
+        run(*line)
+        end = time.time() + 60                # the answer is written once the check is over, and its claim goes last
+        while time.time() < end and (os.path.exists(found + ".running") or not os.path.exists(found)):
+            time.sleep(0.05)
+        latest = json.load(open(found))["latest"] if os.path.exists(found) else "no answer in 60 s"
+        ran_in = [c.split(" ")[0] for c in open(d + "/calls").read().splitlines()
+                  if " ls-remote " in c or c.endswith(" remote get-url origin")]
+        says = run(*line)
+    did = [w for w, yes in (("ran a command", os.path.exists(d + "/ran")),
+                            ("sent its header", os.path.basename(d) in shelf.headers),
+                            ("another repository's answer", latest == "v9.9.9")) if yes]
+    return who, harm, way, did, latest, says, ran_in
+
+
+jobs = [(n, *x) for n, x in enumerate((who, harm, way) for who in ("plain git", "status") for harm in git_folders.HARMS[:3]
+                                      for way in git_folders.FOLDER_WAYS)]
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    out = list(pool.map(asked, jobs))
+shelf.close()
+spared = [x[1:3] for x in out if x[0] == "plain git" and not x[3]]          # (a git may refuse a bare one by itself)
+check("plain git, asked for the project's releases from a folder with settings of its own, does what they say: a command, "
+      "another repository's answer, a header", {way for _, way in spared} <= {"a bare repository's own files"}, spared)
+days = [x for x in out if x[0] == "status"]
+check(f"the daily check asks the same whatever folder status is run in ({len(days)} of them): no git settings of that "
+      "folder's run a command, change who answers or go with the question",
+      all(x[3:5] == ([], "v1.1.0") for x in days), [x[1:5] for x in days])
+check("... so the newer release status names next is the project's",
+      all(x[5] == "update        v1.1.0 is out (this is v0.1.0): metacomputer update\n" for x in days), [x[5] for x in days])
+# (three calls: status's own look at the checkout, the check's, and its question)
+check("... and the check runs from /, holding on to no one's folder", all((len(x[6]), x[6].count("/")) == (3, 2) for x in days),
+      [x[6] for x in days][:3])
+
 check("update never moves main backwards (fast-forward only)", '"merge", "-q", "--ff-only"' in src)
 low = fresh("0.1.0")
 r = subprocess.run([sys.executable, os.path.join(low, "lib", "update.py"), "update", "--check"], capture_output=True, text=True,

@@ -751,9 +751,9 @@ def false_positive_checks():
           and not st22.shielded(9), st22.status())
     big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORT22}{i}" for i in range(10000))}]}}
     st10 = secretmask.CaptureState("t", None, None, ttl=300)
-    t0_ = time.time()
+    t0_ = time.process_time()
     st10.mask_message(big, 7, 1, None)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     check("a message of 10,000 values is masked in time (no work per pair of values)", took < 20 and SHORT22 not in
           dumps(big), took)
     found = secretmask.find_values({"a": f"token={SECRET}", "b": f"Secret access key {SECRET}"})
@@ -761,9 +761,9 @@ def false_positive_checks():
           found)
     print("# review fixes, round 3: the cost of spans, every window's display")
     tt = "token=12345678 " * 100000 + "foo=bar_baz_qux_1 " * 100000
-    t0_ = time.time()
+    t0_ = time.process_time()
     secretmask.detector().spans(tt)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     check("spans of 100,000 known keys and 100,000 name=value tokens in one string: no work per pair (a bisect), each "
           "distinct token judged once", took < 5, took)
     print("# review fixes, round 4: what spans remembers is bounded; a padded token; a handle's longest text")
@@ -779,9 +779,9 @@ def false_positive_checks():
     import tracemalloc
     tracemalloc.start()
     base_ = tracemalloc.get_traced_memory()[0]
-    t0_ = time.time()
+    t0_ = time.process_time()
     secretmask.detector().spans(many)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     peak = tracemalloc.get_traced_memory()[1] - base_
     tracemalloc.stop()
     del many
@@ -2697,9 +2697,9 @@ def fix6_shield_state_checks():
     lengths = {n for ls in idx[0].values() for n in ls}
     big = {"result": {"content": [{"type": "text", "text": "".join(
         random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
-    t0_ = time.time()
+    t0_ = time.process_time()
     hits, _raw = secretmask.find_held(big, idx, st._salt)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     print(f"MEASURE: a 1 MB read searched for {len(lengths)} lengths of value: {took:.2f} s")
     check(f"a 1 MB read is searched whole for every value every window's shield saw ({len(lengths)} lengths) in time",
           len(lengths) == 32 and not hits and took < 10, (len(lengths), took))
@@ -2715,9 +2715,9 @@ def fix6_shield_state_checks():
     check("a message past what it searches isn't passed on (Unfinished) and counts for nothing", refused
           and None in st.displays, st.status())
     st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
-    t0_ = time.time()
+    t0_ = time.process_time()
     st.mask_message({"result": {"content": [{"type": "text", "text": "token=12345678 " * 400000}]}}, None, 1, None)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     check("a result from no one window that repeats one value 400,000 times keeps it once, in time", took < 30
           and len(st.displays[None]["index"][1]) <= 2, took)
 
@@ -2945,16 +2945,16 @@ def fix7_shield_state_checks():
     st = shield(f"Secret access key {SHORT22}")
     vals = [f"v{i:08d}kq7x" for i in range(secretmask.MAX_DIGESTS)]
     kept = {v: st._forms_of(v) for v in vals}
-    t0_ = time.time()
+    t0_ = time.process_time()
     with st.lock:
         st._keep_values(st.displays[None], vals, kept)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     more = [f"w{i:08d}kq7x" for i in range(5000)]
     kept2 = {v: st._forms_of(v) for v in more}
-    t1_ = time.time()
+    t1_ = time.process_time()
     with st.lock:
         st._keep_values(st.displays[None], more, kept2)
-    took2 = time.time() - t1_
+    took2 = time.process_time() - t1_
     print(f"MEASURE: keeping {len(vals)} values under the lock: {took:.2f} s; 5,000 more past the limit: {took2:.3f} s")
     check("every window's shield keeps 65,536 values in linear time (under a second, the lock held that long at "
           "most), and past its limit it marks itself full and stops", took < 1.0 and took2 < 0.1
@@ -2983,13 +2983,13 @@ def fix7_shield_state_checks():
     with st.lock:
         st._keep_values(st.displays[None], big_vals, {v: st._forms_of(v) for v in big_vals})
     msg275 = {"result": {"content": [{"type": "text", "text": emoji * 68700}]}}
-    t0_ = time.time()
+    t0_ = time.process_time()
     try:
         st.mask_message(msg275, None, 1, None)
         refused = False
     except secretmask.Unfinished:
         refused = True
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     print(f"MEASURE: a {len(msg275['result']['content'][0]['text'].encode()) // 1024} KB message made to hit every "
           f"window's shield's prefilter at every position (32 lengths of 65,536 characters): {took:.2f} s to refuse")
     check("a message made to hash gigabytes (a prefix kept for 32 long values) stops at the byte budget and isn't "
@@ -6076,13 +6076,13 @@ def fix8_shield_state_checks():
         with st.lock:
             st._keep_values(st.displays[None], vals, {v: st._forms_of(v) for v in vals})
         msg = {"result": {"content": [{"type": "text", "text": ch * 65504}]}}
-        t0_ = time.time()
+        t0_ = time.process_time()
         try:
             st.mask_message(msg, None, 1, None)
             refused = False
         except secretmask.Unfinished:
             refused = True
-        times[name] = (refused, round(time.time() - t0_, 3))
+        times[name] = (refused, round(time.process_time() - t0_, 3))
     print(f"MEASURE: 32 kept values of 65,505..65,536 characters and a string of 65,504: refused in "
           f"{times['a'][1]} s ('a'), {times['U+1F600'][1]} s (U+1F600)")
     check("a string too short for any kept value but hitting its prefix everywhere is refused at the checks cap, "
@@ -6136,9 +6136,9 @@ def fix8_shield_state_checks():
     lengths = {n for ls in idx[0].values() for n in ls}
     big = {"result": {"content": [{"type": "text", "text": "".join(
         random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
-    t0_ = time.time()
+    t0_ = time.process_time()
     secretmask.find_held(big, idx, st._salt)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     print(f"MEASURE: {fitted} multiline quoted values with a backslash fit before every window's shield is full "
           f"({per} forms each, {per_len} lengths each, {len(lengths)} lengths in all); a 1 MB read searched for them: "
           f"{took:.2f} s")

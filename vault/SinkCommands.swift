@@ -53,7 +53,7 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     installPromptSignalHandlers()
     let (key, existing) = try unlockKey(paths)
     guard existing.audit_sinks?[name] == nil else { throw VaultError("an audit sink named \(name) exists (remove it first)") }
-    _ = try sinkStart(paths)      // said before anything is typed
+    _ = try sinkStart(paths, existing)      // said before anything is typed
     if url == "ask" {
         var raw = try readHidden("URL for the audit sink \(name): ")
         defer { wipe(&raw) }
@@ -73,7 +73,7 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     try updateVault(paths, key) { p in
         var sinks = p.audit_sinks ?? [:]
         sinks[name] = AuditSink(kind: kind, url: url, headers: headers, required: a.has("required"),
-                                hmac_key: Data(hk).base64EncodedString(), ca_pem: ca, created: isoTime(), start_seq: try sinkStart(paths))
+                                hmac_key: Data(hk).base64EncodedString(), ca_pem: ca, created: isoTime(), start_seq: try sinkStart(paths, p))
         p.audit_sinks = sinks
     }
     // The sink's own first event is this one.
@@ -98,9 +98,9 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
 
 /// Where a sink added now starts: after the log's last event. A log that can't be read is refused: the sink would start
 /// at the first event ever recorded.
-func sinkStart(_ paths: Paths) throws -> Int {
+func sinkStart(_ paths: Paths, _ p: Payload) throws -> Int {
     guard fileExists(paths.audit) else { return 0 }
-    guard let last = lastAuditSeq(paths.audit) else { throw VaultError("\(auditUnreadable) (\(paths.audit)); no sink was added") }
+    guard let last = lastAuditSeq(paths.audit, macKey: p.auditKeyBytes) else { throw VaultError("\(auditUnreadable) (\(paths.audit)); no sink was added") }
     return last
 }
 
@@ -148,7 +148,7 @@ func sinkList(_ paths: Paths, _ only: String?, json: Bool) throws -> Int32 {
             let n = String(f.dropLast(6))
             guard let b = try? readFileBytes(sinkDir(paths) + "/" + f, max: 1 << 16), let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)) else { return nil }
             var d: [String: Any] = ["name": n, "delivered": s.delivered]
-            let waiting = sinkBacklog(paths, from: s.delivered)
+            let waiting = sinkBacklog(paths, from: s.delivered, macKey: nil)
             if let w = waiting { d["backlog"] = w }
             if let e = waiting == nil ? auditUnreadable : s.error { d["error"] = e }
             if let at = s.attempt { d["last_attempt"] = at }

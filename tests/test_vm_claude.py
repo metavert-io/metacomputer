@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -82,6 +83,7 @@ secrets = {
     "none": [{"name": "site", "kind": "password", "origins": ["https://example.com"]}],
     "unbound": [{"name": "claude-sub", "kind": "api", "api_host": "api.anthropic.com", "api_header": "Authorization"}],
     "refuse": [{"name": "claude-sub", "kind": "api", "api_host": "api.anthropic.com", "api_header": "Authorization"}],
+    "slow": [{"name": "claude-sub", "kind": "api", "api_host": "api.anthropic.com", "api_header": "Authorization"}],
     "badheader": [{"name": "claude-sub", "kind": "api", "api_host": "api.anthropic.com", "api_header": "Authorization"}],
 }
 if mode == "locked":
@@ -91,6 +93,14 @@ if sub == "list":
     vms = [] if mode == "unbound" else [{"name": "testvm", "proxy_user": "mcproxy"}]
     print(json.dumps({"secrets": secrets.get(mode, []), "vms": vms, "sessions": []}, indent=1))
     sys.exit(0)
+if sub == "token" and mode == "slow":      # the user is being asked, and answers late (the file "approved")
+    import time
+    open(os.path.join(d, "asked"), "w").close()
+    t0 = time.time()
+    while not os.path.exists(os.path.join(d, "approved")):
+        if time.time() - t0 > 60:
+            sys.exit(6)
+        time.sleep(0.05)
 issued_ = open(os.path.join(d, "issued")).read().split() if os.path.exists(os.path.join(d, "issued")) else []
 revoked_ = open(os.path.join(d, "revoked")).read().split() if os.path.exists(os.path.join(d, "revoked")) else []
 if sub == "token" and a[2:3] == ["renew"]:
@@ -886,6 +896,29 @@ def session_checks(td):
     os.remove(os.path.join(home, "fake-claude-mode"))
     st_dies = os.path.join(home, ".local", "state", "metacomputer", "claude", "dies")
     check("... and its token's file was removed", not os.path.exists(os.path.join(st_dies, "env")))
+    one_second_checks(td)
+
+
+# vm_claude.py with its action log's clock standing still: all its logs begin in one second, however busy this Mac is.
+ONE_SECOND = ("import sys, time; sys.path[:0] = sys.argv[1:3]; import actionlog, test_actionlog, vm_claude\n"
+              "actionlog.time = test_actionlog.Clock(int(time.time())); sys.exit(vm_claude.main(sys.argv[3:]))")
+
+
+def one_second_checks(td):
+    """The steps of a start are one process's, each with a signed log of its own, and often begin within a second."""
+    mode, logs = os.path.join(td, "home", "fake-claude-mode"), os.path.join(td, "one-second")
+    env = env_for(td, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs)
+    set_mode(td, "oauth")
+    open(mode, "w").write("die")                # (over once its two steps are)
+    r = subprocess.run([sys.executable, "-c", ONE_SECOND, os.path.join(LAB, "lib"), os.path.dirname(os.path.abspath(__file__)),
+                        "--transport", "2", "bash", "-c", "--session", "quick"], capture_output=True, text=True, timeout=120, env=env)
+    os.remove(mode)
+    v = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "verify", "--all"], capture_output=True,
+                       text=True, env=env)
+    names = [os.path.basename(p) for p in every_file(logs)]
+    check("a start whose steps all begin in one second: a signed log for each, and every one verifies", r.returncode == 6
+          and len(names) == 2 and len({n[:6] for n in names}) == 1 and v.returncode == 0 and v.stdout.count("OK  ") == 2,
+          (r.returncode, r.stderr[-300:], names, v.stdout + v.stderr))
 
 
 def refusal_checks(td):
@@ -976,6 +1009,97 @@ def install_checks(td):
           and open(os.path.join(home, "curl.log")).read().count("https://claude.ai/install.sh") == 1
           and open(os.path.join(home, ".bashrc")).read().count("# metacomputer: Claude Code") == 1, r.stderr)
     mc(td, "stop", "--session", "inst", "--revoke")
+
+
+# claude, sent SIGTERM as it starts to write the session's record on the Mac, and again as it says what it did.
+STOPPED_AT_RECORD = r'''
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import vm_claude
+save, sent = vm_claude.save_state, []
+def save_state(session, rec):
+    if not sent:
+        sent.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return save(session, rec)
+vm_claude.save_state = save_state
+show = vm_claude.show_result
+def show_result(*a):
+    os.kill(os.getpid(), signal.SIGTERM)
+    return show(*a)
+vm_claude.show_result = show_result
+sys.exit(vm_claude.main(sys.argv[2:]))
+'''
+
+
+def interrupt_checks(td):
+    """A stop (Ctrl-C, SIGTERM from an agent's timeout, SIGHUP from a closed terminal) ends `claude start` and `claude
+    renew` while the user is being asked: an approval given later makes no token, starts nothing and renews nothing. One
+    that comes once the token is there leaves no token without a record."""
+    home = setup(td)
+    at = lambda name: os.path.join(td, "vault", name)   # noqa: E731
+    both = [sys.executable, CLAUDE_PY, "--transport", "2", "bash", "-c"]
+
+    def tokens(name):
+        return open(at(name)).read().split() if os.path.exists(at(name)) else []
+
+    def stopped(sig, argv, when, answer=True):
+        """argv, sent sig once `when` holds: (it was sent, and the command ended by itself; its exit code; its words)."""
+        for f in ("asked", "approved"):
+            if os.path.exists(at(f)):
+                os.remove(at(f))
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=env_for(td), preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (
+                                 signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])
+        there = wait_for(lambda: when() or p.poll() is not None, 60) and p.poll() is None
+        if there:
+            p.send_signal(sig)
+        ended = wait_for(lambda: p.poll() is not None, 15)
+        if answer:
+            open(at("approved"), "w").close()            # the user answers after all
+        out, err = p.communicate(timeout=120)
+        return there and ended, p.returncode, out + err
+
+    set_mode(td, "slow")
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        n = len(tokens("issued"))
+        ended, rc, said = stopped(sig, both + ["--session", sig.name.lower()], lambda: os.path.exists(at("asked")))
+        late = wait_for(lambda: len(tokens("issued")) > n, 1)
+        there = os.path.exists(os.path.join(td, "run", "claude", sig.name.lower() + ".json"))
+        check(f"claude start, {sig.name} while the user is asked for the token: it ends there (130), and an approval given "
+              "later makes no token and starts nothing", ended and rc == 130 and "interrupted" in said and not late
+              and not there, (ended, rc, tokens("issued"), there, said))
+    set_mode(td, "oauth")
+    r = mc(td, "--session", "kept")
+    set_mode(td, "slow")
+    ended, rc, said = stopped(signal.SIGTERM, both + ["renew", "--session", "kept"], lambda: os.path.exists(at("asked")))
+    late = wait_for(lambda: tokens("renewed"), 1)
+    check("claude renew, SIGTERM while the user is asked: it ends there (130), and an approval given later renews nothing",
+          r.returncode == 0 and ended and rc == 130 and not late, (r.returncode, ended, rc, tokens("renewed"), said))
+    set_mode(td, "oauth")
+    mc(td, "stop", "--session", "kept", "--revoke")
+
+    # Once there's a token: a step that's stopped has its token revoked; a session that started has its record.
+    n = len(tokens("issued"))
+    r = subprocess.run([sys.executable, "-c", STOPPED_AT_RECORD, os.path.join(LAB, "lib"), "--transport", "2", "bash", "-c",
+                        "--session", "rec"], capture_output=True, text=True, timeout=120, env=env_for(td),
+                       stdin=subprocess.DEVNULL)
+    rec = os.path.join(td, "run", "claude", "rec.json")
+    tid = json.load(open(rec)).get("token_id") if os.path.exists(rec) else None
+    check("a stop as the started session's record is written: the record is there, with its token", len(tokens("issued"))
+          == n + 1 and tid == tokens("issued")[-1], (r.returncode, tokens("issued"), tid, r.stderr[-300:]))
+    check("...and one as the command says what it did: it's said whole", r.returncode == 0 and "session rec" in r.stdout
+          and "claude stop --revoke" in r.stdout and "Traceback" not in r.stderr, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+    r = mc(td, "stop", "--session", "rec", "--revoke")
+    check("...so claude stop --revoke ends both", r.returncode == 0 and tid in tokens("revoked"), (r.stdout, r.stderr))
+    os.remove(os.path.join(td, "bin", "claude"))
+    with open(os.path.join(td, "bin", "curl"), "w") as f:
+        f.write('#!/bin/bash\ntouch "$HOME/installing"; exec sleep 30\n')
+    ended, rc, said = stopped(signal.SIGTERM, both + ["--session", "cut"], lambda: os.path.exists(
+        os.path.join(home, "installing")))
+    check("a stop while Claude Code is being installed in the VM: 130, and the token it had got is revoked", ended
+          and rc == 130 and len(tokens("issued")) == n + 2 and tokens("issued")[-1] in tokens("revoked"),
+          (ended, rc, tokens("issued"), tokens("revoked"), said))
 
 
 ENV_PROBE = r'''
@@ -1146,7 +1270,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="mcc-", dir="/tmp") as td:
         guest_checks(td)
     if tmux_real():
-        for fn in (session_checks, masked_group, refusal_checks, install_checks, keeper_group, handoff_group):
+        for fn in (session_checks, masked_group, refusal_checks, install_checks, interrupt_checks, keeper_group, handoff_group):
             td = tempfile.mkdtemp(prefix="mcc-", dir="/tmp")
             try:
                 fn(td)
