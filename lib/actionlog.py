@@ -26,7 +26,7 @@ result summary and timing, and the calls the hub refused.
   and then adds what's missing (follow): a result for each call still without one, the end (cut_off) and the final
   checkpoint.
 - Typed text, values and scripts are replaced by their length unless
-  ACTION_LOG_TEXT=keep, and what a recording is told to hide (redact_values) always is (redact).
+  ACTION_LOG_TEXT=keep, and what a recording is told to hide (redact_values), with any text that names it, always is (redact).
   Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
   details (lib/cardmask.py) and keys a site made (lib/secretmask.py, its stateless form) are masked.
@@ -304,8 +304,9 @@ def _is_size(v):
 
 def redact(v, keep=False, key=None):
     """A call's arguments as they're recorded: what's typed (TEXT_KEYS) as its size only, whatever it was sent as, unless
-    keep; what a recording is told to hide (MEMORY_KEYS) always. key: the argument v is the value of, or an item of; a
-    string with none, or where other arguments go, may hold any of them, so it counts as what's typed."""
+    keep; what a recording is told to hide (MEMORY_KEYS) always, and so is any text that names it (a script, JSON sent as
+    text), which may hold it. key: the argument v is the value of, or an item of; a string with none, or where other
+    arguments go, may hold any of them, so it counts as what's typed."""
     if v is None or _is_size(v):
         return v
     if key in MEMORY_KEYS or key in TEXT_KEYS and not keep:
@@ -314,9 +315,10 @@ def redact(v, keep=False, key=None):
         return {k: redact(x, keep, k) for k, x in v.items()}
     if isinstance(v, list):
         return [redact(x, keep, key) for x in v]
-    if key in TYPING_TOOLS or isinstance(v, str) and (key is None or key in HOLDER_KEYS):
-        if not keep or isinstance(v, str) and any(k in v for k in MEMORY_KEYS):
-            return _size(v)
+    if isinstance(v, str) and any(k in v for k in MEMORY_KEYS):
+        return _size(v)
+    if not keep and (key in TYPING_TOOLS or isinstance(v, str) and (key is None or key in HOLDER_KEYS)):
+        return _size(v)
     return v
 
 

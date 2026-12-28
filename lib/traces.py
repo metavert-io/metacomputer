@@ -352,7 +352,8 @@ class Exporter:
                 self.skipped += 1
         elif tool == "type_text":
             text = a.get("text")
-            if not isinstance(text, str):
+            if not isinstance(text, str):       # (its size alone, say: actionlog.redact)
+                self.skipped += 1
                 return
             if self.pending_url and URL_TEXT_RE.match(text.strip()):
                 self.pending_url = text.strip()

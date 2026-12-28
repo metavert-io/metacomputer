@@ -307,11 +307,11 @@ All notable changes to metacomputer are recorded here. The format follows
   by a note, and the result still counts. `task show` masks the ones saved before; their files keep what they had, so if
   a check of yours printed a key, delete that task's folder in `results/`.
 - **The action log keeps less of what's typed** (`lib/actionlog.py`; SECURITY.md "Signed action log"). The answer to a
-  page's dialog, the value a check compares, and typed text sent as a number, a list or JSON in one string are recorded
-  as their size, like other typed text. What a recording is told to hide (`redact_values`) is never recorded, not with
-  `ACTION_LOG_TEXT=keep` either, nor kept in a trace (`metacomputer trace`). Logs and traces written before keep what they
-  had: if you had `ACTION_LOG=on` and passwords in `redact_values`, keep `logs/actions/` as safe as those passwords, or
-  delete the files you don't need.
+  page's dialog, the value a check compares, and typed text sent as a number, a list or JSON in one string are
+  recorded as their size, like other typed text. What a recording is told to hide (`redact_values`) is never recorded,
+  not with `ACTION_LOG_TEXT=keep` either, nor kept in a trace (`metacomputer trace`); a script or other text that
+  names it is recorded as its size. Logs and traces written before keep what they had: if you had `ACTION_LOG=on` and
+  passwords in `redact_values`, keep `logs/actions/` as safe as those passwords, or delete the files you don't need.
 - **Keys a site made are looked for in every field** (`lib/secretmask.py`; SECURITY.md "Keys a site makes (capture)").
   One in a field named like an id, or written after two slashes, is masked like any other. Only the driver's own ids,
   by their exact form, and the host of an address are left as they are.

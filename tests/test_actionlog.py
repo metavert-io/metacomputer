@@ -713,9 +713,18 @@ def kept_arguments(td):
     rows += [("the steps as one string", "run_steps", {"steps": json.dumps([hide])}),
              ("a step as a string", "run_steps", {"steps": [json.dumps(hide)]}),
              ("every argument in one string", "start_recording", json.dumps(hide["args"])[:-1])]
+    code = f"await cua.start_recording({{redact_values: ['{WORDS}']}})"
+    rows += [("in a script", "run_script", {"pid": 42, "script": code}), ("in a shell script", "sh", {"script": code}),
+             ("in a step's script", "run_steps", {"steps": [step("run_script", script=code), {"run_script": code}]}),
+             ("in typed text", "type_text", {"text": code}), ("in a list of them", "run_script", {"script": [code]}),
+             ("in any other argument", "get_window_state", {"query": code, "url": code, "note": [{"x": code}]})]
     calls, refused = recorded([r[1:] for r in rows], keep=True)
     check("...and what a recording is told to hide still only as its size: the driver keeps it in memory, and nothing else "
-          "may keep it", not any(shows(a) for a in calls + refused), [r[0] for r, a in zip(rows, calls) if shows(a)])
+          "may keep it (nor any text that names it, a script's too)", not any(shows(a) for a in calls + refused)
+          and calls[-6] == {"pid": 42, "script": {"redacted": True, "chars": len(code)}},
+          [r[0] for r, a in zip(rows, calls) if shows(a)])
+    calls, refused = recorded([r[1:] for r in rows])
+    check("...without it too", not any(shows(a) for a in calls + refused), [r[0] for r, a in zip(rows, calls) if shows(a)])
     with Relay(MCOMP_ACTION_LOG_TEXT="keep") as r:
         r.call("start_recording", args={"output_dir": "/tmp/made-up", "redact_values": [WORDS]})
         r.call("type_text", args={"text": "typed for the test"})

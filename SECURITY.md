@@ -118,7 +118,9 @@ key (`press_key`); so does an argument whose name Cua Driver doesn't know.
 `ACTION_LOG_TEXT=keep` records typed text in full; only do that when you can keep
 the log as safe as the passwords that might be typed. What a recording is told to
 hide (`redact_values`) is never recorded, `keep` or not: Cua Driver holds it in
-memory only. The same words typed are typed text, though, and `keep` keeps them.
+memory only. A text that names it (a script that starts a recording, say) is
+recorded as its length only too. The same words typed are typed text, though, and
+`keep` keeps them.
 Results are never stored, only their hash, so a log doesn't copy what was on the
 screen.
 
@@ -1529,7 +1531,7 @@ that fails to open is closed at once).
 - **Traces** (`metacomputer trace`) hold what the calls said, typed text included, and
   names read from pages, in `RUN_DIR/traces/` (0600, at most 20 MB, a trace stops after 24
   hours). Values the vault types never pass through the hub, so they're never in a trace,
-  and neither is what a recording is told to hide (`redact_values`).
+  and neither is what a recording is told to hide (`redact_values`) or a text that names it.
   `trace export` puts page text only inside JSON-escaped string literals, never in comments
   or code, so a page can't put code into the test.
 

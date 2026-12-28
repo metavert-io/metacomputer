@@ -517,7 +517,7 @@ metacomputer: this Codex session's MCP tools act on demo, but this command would
 | Key | Default | |
 | --- | --- | --- |
 | `ACTION_LOG` | `off` | `on`: signed log of every tool call and shell run, in `logs/actions/` |
-| `ACTION_LOG_TEXT` | `redact` | `keep`: record typed text, values, scripts and shell output in full (never what a recording is told to hide, `redact_values`) |
+| `ACTION_LOG_TEXT` | `redact` | `keep`: record typed text, values, scripts and shell output in full (never what a recording is told to hide, `redact_values`, or a text that names it) |
 | `ACTION_LOG_KEY` | `$SSH_DIR/action-log` | The signing key, or a `.pub` whose private key is in ssh-agent (for example hardware-backed) |
 | `SSH_AUTH` | `key` | `cert`: a fresh key and a short-lived certificate per connection |
 | `SSH_CERT_TTL`, `SSH_CA_KEY` | `5m`, `$SSH_DIR/ca` | Certificate lifetime; the CA key, or a `.pub` in ssh-agent |

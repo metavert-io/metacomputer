@@ -377,7 +377,8 @@ def typed_as_sizes():
     told = [{"prompt_text": "made-up"}, {"expect": [{"element": {"value_equals": "made-up"}}]}, {"text": ["made-up"]},
             {"steps": [{"type_text": "made-up"}]}, {"steps": '[{"args": {"text": "made-up"}}]'}, {"value": {"x": "made-up"}}]
     acts_on = {"app": "Notes", "window": "a", "path": ["File"], "query": "b", "key": "Return", "unknown": "c"}
-    hide = [{"redact_values": ["made-up"]}, {"steps": '[{"args": {"redact_values": ["made-up"]}}]'}]
+    hide = [{"redact_values": ["made-up"]}, {"steps": '[{"args": {"redact_values": ["made-up"]}}]'},
+            {"script": 'start_recording({"redact_values": ["made-up"]})'}, {"query": "redact_values made-up"}]
     return (not any("made-up" in json.dumps(actionlog.redact(a)) for a in told + hide) and actionlog.redact(acts_on) == acts_on
             and all(actionlog.redact(a, keep=True) == a for a in told)
             and not any("made-up" in json.dumps(actionlog.redact(a, keep=True)) for a in hide)
@@ -1727,10 +1728,11 @@ CLAIMS = [
                     r"path, the name of a\s+key \(`press_key`\); so does an argument whose name Cua Driver doesn't know\.",
      lambda m: typed_as_sizes()),
     ("SECURITY.md", r"What a recording is told to\s+hide \(`redact_values`\) is never recorded, `keep` or not: Cua Driver "
-                    r"holds it in\s+memory only\. The same words typed are typed text, though, and `keep` keeps them\.",
+                    r"holds it in\s+memory only\. A text that names it \(a script that starts a recording, say\) is\s+"
+                    r"recorded as its length only too\. The same words typed are typed text, though, and\s+`keep` keeps them\.",
      lambda m: typed_as_sizes() and actionlog.MEMORY_KEYS == {"redact_values"}),
-    ("SECURITY.md", r"and neither is what a recording is told to hide \(`redact_values`\)",
-     lambda m: '"args": actionlog.redact(args, keep=True)})' in raw("lib/traces.py")),
+    ("SECURITY.md", r"and neither is what a recording is told to hide \(`redact_values`\) or a text that names it",
+     lambda m: '"args": actionlog.redact(args, keep=True)})' in raw("lib/traces.py") and typed_as_sizes()),
     ("SECURITY.md", r"Past the activity window \((\d+) min, `MCOMP_ACTIVE_S`\)",
      lambda m: int(m[1]) * 60 == owners.ACTIVE_S == mcp_hub.LEASE_MAX_S),
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
