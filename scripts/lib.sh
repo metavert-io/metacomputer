@@ -746,8 +746,17 @@ vm_target_check() {
   fi
   export MCOMP_VM="$VM_NAME"; MC_IMPLICIT=0
 }
-# The command to type for this VM, in hints: `metacomputer --vm NAME` for a VM in config/vms/.
-mc_cmd() { if [ "${MC_SETTINGS_KIND:-}" = vm ]; then printf 'metacomputer --vm %s' "$VM_NAME"; else printf 'metacomputer'; fi; }
+# The command to type for this VM, in hints, so that what they say never lands on another: `metacomputer --vm NAME` for a VM
+# in config/vms/, and for the main VM while a command that names none would reach another (config/default-vm names one, or
+# can't be read); `MCOMP_CONFIG=FILE metacomputer` for a settings file elsewhere (in Python: lib/handoff.py cli_words).
+mc_cmd() {
+  case "${MC_SETTINGS_KIND:-}" in
+    vm) printf 'metacomputer --vm %s' "$VM_NAME" ;;
+    config) printf 'MCOMP_CONFIG=%q metacomputer' "$(mc_realpath "$LOCAL_CONFIG")" ;;
+    *) if ( mc_read_default && { [ -z "$MC_DEFAULT_PTR" ] || [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; } ); then printf 'metacomputer'
+       else printf 'metacomputer --vm %s' "$VM_NAME"; fi ;;
+  esac
+}
 # Our own scripts that stop, delete or set up a computer again (scripts/build-vm.sh --replace, scripts/remote-build.sh)
 # check what bin/metacomputer checks before it runs them, themselves, before anything is stopped, deleted or written:
 # run on their own they're held the same way (run by bin/metacomputer, they pass again at once). An agent that runs the
@@ -843,7 +852,7 @@ sys.exit(0 if sys.argv[1] in names else 1)' "$1"; }
 vm_lookup() {
   local out
   mc_sa "$1"
-  out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || return 1
+  out="$(trap - ERR; "$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || return 1   # (as in vm_status)
   printf '%s' "$out" | "$PY" -c 'import json, sys
 try:
     names = {v["name"] for v in json.load(sys.stdin)}
@@ -870,12 +879,13 @@ if v is None or v == "":
 print(v)' "$1" "$2"
 }
 # NAME's status as the runner gives it, but "unknown" for a "stopped" it can't have seen: the runner (Lume) tells a
-# running VM by the process holding its run lock (lsof) and a signal 0 to it, and says "stopped" when it can't look
-# (macOS's sandbox can refuse both), while this VM's own run process, the `LUME run NAME` vm_start left in
-# RUN_DIR/lume.pid, still runs. A VM that is stopped has no such process: still "stopped".
+# running VM by the process holding its run lock (lsof) and a signal 0 to it, and says "stopped" when it can't look (the
+# Mac is too busy for it to finish in time, now and then; macOS's sandbox can refuse both, always), while this VM's own
+# run process, the `LUME run NAME` vm_start left in RUN_DIR/lume.pid, still runs. No answer at all is "unknown" then too.
+# A VM that is stopped has no such process: still "stopped".
 vm_status() {
-  local s; s="$(lume_field "$1" status)"
-  if [ "$s" = stopped ] && [ "$1" = "${VM_NAME:-}" ] && vm_run_pid "$1" >/dev/null; then s=unknown; fi
+  local s; s="$(trap - ERR; lume_field "$1" status || true)"     # (a runner that gives no answer isn't a caller's failed step)
+  case "$s" in ""|stopped) if [ "$1" = "${VM_NAME:-}" ] && vm_run_pid "$1" >/dev/null; then s=unknown; fi ;; esac
   printf '%s\n' "$s"
 }
 vm_run_pid() { # NAME -> the pid of this VM's own run process (RUN_DIR/lume.pid) while it is that VM's `run NAME`
@@ -885,33 +895,87 @@ vm_run_pid() { # NAME -> the pid of this VM's own run process (RUN_DIR/lume.pid)
   case " $(proc_field command "$p") " in *" run $1 "*) printf '%s\n' "$p"; return 0 ;; esac
   return 1
 }
-vm_running() { [ "$(vm_status "$1")" = "running" ]; }
-# What a command that needs the VM says when the runner's "stopped" can't be believed (vm_status "unknown").
+# NAME runs. A runner that can't tell (vm_status "unknown") is asked again for SECONDS before that's a no: 3, or 0 for one
+# look, in a loop that asks again itself.
+vm_running() { [ "$(vm_settled_status "$1" "${2:-3}")" = running ]; } # NAME [SECONDS]
+# What a command that needs the VM says when the runner can't tell (vm_status "unknown").
 vm_unknown_says() {
-  printf '%s' "can't tell whether the virtual computer is running: the VM runner says it is stopped, but its run process (pid $(vm_run_pid "$1" || echo '?')) is still there; the runner can't see it from here (macOS's sandbox keeps it from looking at other processes): check with \`metacomputer status\` outside the sandbox"
+  printf '%s' "can't tell whether the virtual computer is running: the VM runner doesn't see it run, but its run process (pid $(vm_run_pid "$1" || echo '?')) is still there, so the runner couldn't look. This Mac may have been too busy just then: try again in a moment. In a sandbox it never can (macOS's keeps it from looking at other processes): run this outside it"
 }
-# NAME's status for a command about to start, stop, delete, copy or replace it: vm_status, with a run process that is
-# finishing (a stop just now) given 10 s (MCOMP_VM_SETTLE_S) to go; "unknown" while it's still there after that.
-vm_settled_status() {
-  local st i=0 n=20
-  [[ "${MCOMP_VM_SETTLE_S:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_VM_SETTLE_S * 2 ))
+# NAME's status, asked again while it's "unknown" (vm_status): a run process that is finishing (a stop just now), or a
+# runner too busy to look. For 10 s, for a command about to start, stop, delete, copy or replace NAME; for SECONDS where
+# one only needs it running (vm_running; bin/metacomputer need_running, vm_state_word); for MCOMP_VM_SETTLE_S when that's
+# set (one look, SECONDS 0, stays one). Still "unknown" after that.
+vm_settled_status() { # NAME [SECONDS]
+  local st i=0 n=$(( ${2:-10} * 2 ))
+  if [ $n != 0 ] && [[ "${MCOMP_VM_SETTLE_S:-}" =~ ^[0-9]{1,3}$ ]]; then n=$(( 10#$MCOMP_VM_SETTLE_S * 2 )); fi
   st="$(vm_status "$1")"
   while [ "$st" = unknown ] && [ $i -lt $n ]; do sleep 0.5; i=$((i+1)); st="$(vm_status "$1")"; done
   printf '%s\n' "$st"
 }
-# NAME WHAT [DONE]: refuse (die) while NAME's state can't be told (vm_settled_status "unknown"): it may be running, so it
-# is never taken for stopped (deleted, copied, replaced, or its gateway and storage let go). WHAT says what was about
-# to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
+# NAME runs, or may: only "stopped" says it doesn't (vm_settled_status). A runner that can't look just then (a busy Mac)
+# says "stopped" of a VM that runs ("unknown", with its run process there), or nothing; vm_running takes that for a no, so
+# it isn't for a command that stops a VM or lets go of what it needs. A VM that isn't there doesn't run: the runner's list,
+# had and read, hasn't got it, or no runner is installed and its run process is gone.
+vm_may_run() {
+  case "$(vm_settled_status "$1")" in stopped) return 1 ;; running|unknown) return 0 ;; esac
+  if vm_absent "$1"; then return 1; fi
+  command -v "$LUME" >/dev/null 2>&1 || vm_run_pid "$1" >/dev/null
+}
+# NAME SECONDS: wait until it's stopped; 1 when it isn't by then (0: one look). Nothing but "stopped" ends the wait early.
+vm_wait_stopped() {
+  local i=0
+  while [ "$(vm_status "$1")" != stopped ]; do
+    [ $i -lt "$2" ] || return 1
+    sleep 1; i=$((i+1))
+  done
+}
+# NAME STATE WHAT [DONE]: die because NAME, in STATE (vm_settled_status's word), isn't known to be stopped. WHAT says what
+# was about to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
+vm_state_die() {
+  local n="$1" st="$2" so_far="${4:-Nothing was changed}" how="$LUME stop $1" pid
+  case "$st" in
+    running)
+      # What stops it: this VM's own command, and its run process when the runner can't; a copy of it runs only by hand.
+      if [ "$n" = "$VM_NAME" ]; then
+        how="$(mc_cmd) stop --force"
+        if pid="$(trap - ERR; vm_run_pid "$n")"; then how="$how; if that doesn't work, kill $pid ends its run process"; fi
+      fi
+      die "the virtual computer $n is still running. Not $3 while it runs: stop it ($how), then run this again. $so_far" ;;
+    unknown)
+      die "$(vm_unknown_says "$n"). Not $3 while it may be running. $so_far" ;;
+    *)
+      [ -z "$st" ] || st="\"$st\""
+      die "can't tell whether the virtual computer $n is running: the VM runner's answer about it was ${st:-none}. Not $3 while it may be running: check the runner ($(mc_cmd) status), then run this again. $so_far" ;;
+  esac
+}
+# NAME WHAT [DONE]: refuse (vm_state_die) while NAME's state can't be told (vm_settled_status "unknown"): it may be
+# running, so it is never taken for stopped. A running one passes: this is for a command about to stop or start it.
+# MC_VM_STATE is the state it passes with (running, stopped or absent): what the command does by it goes by that one
+# answer, not by another look, which may get none.
 vm_known_or_die() {
+  MC_VM_STATE="$(vm_settled_status "$1")"
+  case "$MC_VM_STATE" in running|stopped) return 0 ;; esac
+  # No answer, or one it doesn't know: only a VM the runner's list says isn't there goes ahead (its caller says so);
+  # a list that can't be had or read can't tell that either (vm_lookup, never vm_exists, whose error looks absent).
+  if [ "$MC_VM_STATE" != unknown ] && vm_absent "$1"; then MC_VM_STATE=absent; return 0; fi
+  vm_state_die "$1" "$MC_VM_STATE" "$2" "${3:-}"
+}
+vm_absent() { [ "$(vm_lookup "$1" 2>/dev/null || true)" = absent ]; }   # the runner's list, had and read, hasn't got it
+# NAME WHAT [DONE]: refuse (vm_state_die) unless NAME is stopped, its state read now. Asked after every stop, and before a
+# VM is deleted, copied or replaced: a stop can fail, so one that still runs ends the command as surely as one whose state
+# can't be told, with its storage locks, folder watcher and gateway left to it (vm_stop keeps the gateway the same way).
+# A runner too busy to look calls a running VM stopped: its run process tells (vm_status), once vm_stop has seen that. Of
+# any other (a copy, one started by hand, one stopped earlier) only the runner speaks: it says so twice, a second apart.
+# MC_ONE_LOOK: the VMs one look is enough for, in this command.
+vm_stopped_or_die() {
   local st; st="$(vm_settled_status "$1")"
-  case "$st" in running|stopped) return 0 ;; esac
-  if [ "$st" != unknown ]; then
-    # No answer, or one it doesn't know: only a VM the runner's list says isn't there goes ahead (its caller says so);
-    # a list that can't be had or read can't tell that either (vm_lookup, never vm_exists, whose error looks absent).
-    [ "$(vm_lookup "$1" || true)" = absent ] && return 0
-    die "can't tell whether the virtual computer $1 is running: the VM runner's answer about it was ${st:+\"$st\"}${st:-none}. Not $2 while it may be running: check the runner (metacomputer status), then run this again. ${3:-Nothing was changed}"
-  fi
-  die "$(vm_unknown_says "$1"). Not $2 while it may be running: stop it where the VM runner can see it (metacomputer stop outside the sandbox), or check the runner, then run this again. ${3:-Nothing was changed}"
+  case " ${MC_ONE_LOOK:-} " in
+    *" $1 "*) ;;
+    *) if [ "$st" = stopped ]; then sleep 1; st="$(vm_settled_status "$1")"; fi ;;
+  esac
+  [ "$st" = stopped ] || vm_state_die "$1" "$st" "$2" "${3:-}"
+  MC_ONE_LOOK="${MC_ONE_LOOK:-} $1"
 }
 vm_mac() { lume_field "$1" macAddress; }
 
@@ -926,11 +990,11 @@ mc_export_provider_env() { # in a subshell, before it runs what needs them: lib/
   local k; for k in $MC_PROVIDER_ENV; do [ -z "${!k:-}" ] || export "$k"; done
 }
 remote_py() { # lib/remote.py with the Python that has the provider's SDK (the setting its manifest names: python;
-  # it needs nothing else)
+  # it needs nothing else), and this computer's own event spool beside its log (MCOMP_LOG_DIR), for the events it sends
   local py="$PY" k=""
   k="$(mc_pv "${PROVIDER:-}" python || true)"        # (|| inside: no ERR trap of a caller's fires in it)
   [ -z "$k" ] || [ -z "${!k:-}" ] || py="${!k}"
-  ( mc_export_provider_env; exec "$py" "$LAB_ROOT/lib/remote.py" "$@" )
+  ( export MCOMP_VM_EVENTS_SPOOL="${EVENTS_SPOOL:-}"; mc_export_provider_env; exec "$py" "$LAB_ROOT/lib/remote.py" "$@" )
 }
 # Every connection made as your own account to your own server (the setup's checks, its bootstrap, the uninstall):
 # your ssh config and agent sign it in, but it never shares a connection you have open (each check authenticates on
@@ -1057,12 +1121,13 @@ vm_dir() {
 # check-runner, against the one list of protected folders: every VM's keys, runtime, logs, vault and spool, the
 # account's own vault and spools, the home folder and the checkout): it may not be a link, nor be, hold or reach (a
 # link in it) a protected folder. When it can't be found or doesn't pass, nothing is deleted (status 1, the reason
-# on stderr). The caller holds the VM's lock and has run the identity rule (vm_change_lock, vm delete's plan,
-# build-vm.sh's check).
+# on stderr), nor when it isn't stopped (vm_stopped_or_die), whatever the caller checked before. The caller holds the VM's
+# lock and has run the identity rule (vm_change_lock, vm delete's plan, build-vm.sh's check).
 runner_delete() {
   local d
   d="$(vm_dir "$1")" || { echo "metacomputer: couldn't tell which folder holds $1, so it wasn't deleted" >&2; return 1; }
   "$PY" -B "$LAB_ROOT/lib/safedelete.py" check-runner -- "$d" || return 1
+  ( vm_stopped_or_die "$1" "deleting it" "It wasn't deleted" ) || return 1
   mc_sa "$1"   # the location vm_dir found it in (VM_STORAGE's, or MC_LOC's for one call: vm move's originals)
   "$LUME" delete "$1" --force ${MC_SA[@]+"${MC_SA[@]}"}
 }
@@ -1351,6 +1416,15 @@ netgw_pid() {
   return 0
 }
 netgw_alive() { local p; p="$(netgw_pid)"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+# Whether this VM's gateway is certainly gone: no pid kept for it, no process under that pid, or another program by now.
+# One that's there and can't be told (a ps that fails) isn't: `start` powers a running VM off for a gateway that's gone.
+netgw_gone() {
+  local p=""
+  if [ -s "$RUN_DIR/netgw.pid" ]; then p="$(head -1 "$RUN_DIR/netgw.pid" 2>/dev/null | tr -cd '0-9')" || p=""; fi
+  { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || return 0
+  case "$(proc_field command "$p")" in ""|*" -config $RUN_DIR/gw.json"*) return 1 ;; esac
+  return 0
+}
 netgw_stop() {
   local p; p="$(netgw_pid)"
   if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
@@ -1587,15 +1661,21 @@ runner_vnc_args() {
 STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/metacomputer storage_prepare)
 # How a run shows the VM, and what more it's given (a macOS setup run, guests/macos/: its window on this Mac's screen,
 # with its setup help): MC_RUN_DISPLAY (none: headless, the default) and MC_RUN_ARGS, set only by the caller that wants
-# them, for that one start. The network is always the gateway's, whatever they say.
-MC_RUN_DISPLAY=none; MC_RUN_ARGS=()   # never from the environment
+# them, for that one start. The network is always the gateway's, whatever they say. MC_RUN_STARTED: a function of the
+# caller's that gets the run process's pid as soon as there is one.
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""   # never from the environment
 vm_start() { # NAME [seed.iso]
   local name="$1" seed="${2:-}" mac st
   # Its storage location (VM_STORAGE), checked again now: a drive that isn't there refuses, saying so.
   mc_own_name "$name" && mc_storage_need "not starting $name"
   st="$(vm_settled_status "$name")"     # a run process that is finishing (a stop just now) gets 10 s to go
-  [ "$st" = running ] && { ok "$name already running"; return 0; }
-  [ "$st" != unknown ] || die "$(vm_unknown_says "$name"); not starting it again"
+  case "$st" in
+    running) ok "$name already running"; return 0 ;;
+    stopped) ;;
+    unknown) die "$(vm_unknown_says "$name"); not starting it again" ;;
+    # It may be running: a second start would replace its gateway, and the record of its run process.
+    *) vm_absent "$name" || vm_state_die "$name" "$st" "starting it again" ;;
+  esac
   vm_running_limit_ok "$name" || die "not starting $name: $MC_REFUSAL"
   mac="$(vm_mac "$name")"; [ -n "$mac" ] || die "cannot read $name's MAC address from lume"
   case "$MC_RUN_DISPLAY" in none|native) ;; *) die "MC_RUN_DISPLAY: none or native" ;; esac
@@ -1609,8 +1689,17 @@ vm_start() { # NAME [seed.iso]
   daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_SA[@]+"${MC_SA[@]}"} "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
-  local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
-  vm_running "$name" || { tail -5 "$LOG_DIR/lume-$name.log" >&2; netgw_stop; die "VM $name did not start"; }
+  [ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"
+  local i=0
+  while [ $i -lt 60 ]; do
+    if vm_running "$name" 0; then return 0; fi
+    sleep 0.5; i=$((i+1))
+  done
+  st="$(vm_settled_status "$name")"; [ "$st" != running ] || return 0
+  tail -5 "$LOG_DIR/lume-$name.log" >&2 || true
+  # Its gateway goes only when it's stopped: a VM whose state can't be told may be running on it.
+  [ "$st" = stopped ] || die "can't tell whether VM $name started (the VM runner's answer about it: ${st:-none}); its gateway stays with it. Look again: $(mc_cmd) status"
+  netgw_stop; die "VM $name did not start"
 }
 vm_stop() { # NAME [--force]
   # `lume stop` on a detached run is an immediate power-off (Lume SIGTERMs the
@@ -1620,18 +1709,25 @@ vm_stop() { # NAME [--force]
   # The 90 s run from the start, whatever the guest does with the request: the
   # SSH command runs in the background, so a guest that keeps it open without
   # ever powering off can't hold the Mac's side up.
-  local name="$1" i=0 sp deadline="${MCOMP_STOP_DEADLINE:-90}"
-  if vm_running "$name"; then
+  # Only "stopped" is nothing to stop, before, during and after the wait: an answer the runner couldn't give must not
+  # leave a running VM unasked, cut its request off or spare it the force.
+  local name="$1" sp deadline="${MCOMP_STOP_DEADLINE:-90}"
+  if vm_run_pid "$name" >/dev/null; then MC_ONE_LOOK="${MC_ONE_LOOK:-} $name"; fi     # (vm_stopped_or_die)
+  if vm_may_run "$name"; then
     if [ "${2:-}" != "--force" ]; then
       gssh admin 'sync; sudo -n /usr/local/sbin/metacomputer-admin poweroff' >/dev/null 2>&1 &
       sp=$!
-      while vm_running "$name" && [ $i -lt "$deadline" ]; do sleep 1; i=$((i+1)); done
+      vm_wait_stopped "$name" "$deadline" || warn "guest did not power off within $deadline s; forcing"
       kill "$sp" 2>/dev/null || true; wait "$sp" 2>/dev/null || true   # the helper may be gone or fail (set -E callers)
-      vm_running "$name" && warn "guest did not power off within $deadline s; forcing"
     fi
-    vm_running "$name" && vm_force_stop "$name"
+    vm_wait_stopped "$name" 0 || vm_force_stop "$name"
   fi
-  i=0; while vm_running "$name" && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  vm_gateway_end "$name"
+}
+# NAME, after a stop: its gateway ends only once it's stopped, which gets 30 s more. One that still runs, or may, keeps
+# it (its network rules are the gateway's); the caller asks vm_stopped_or_die before it lets anything else go.
+vm_gateway_end() {
+  if vm_may_run "$1" && ! vm_wait_stopped "$1" 30; then return 0; fi
   netgw_stop
 }
 vm_force_stop() { # NAME: Lume's immediate power-off, itself bounded (30 s)
@@ -1646,11 +1742,10 @@ vm_force_stop() { # NAME: Lume's immediate power-off, itself bounded (30 s)
 vm_kill() { # NAME: power the VM off from the Mac now, asking the guest nothing (storage-security failures)
   # The VM's own `lume run` process (checked to be this VM's) gets SIGTERM, then SIGKILL after 10 s
   # (lib/storage.py kill-vm); then Lume's stop as a fallback. Every step has a host deadline.
-  local name="$1" i=0
+  local name="$1"
   ( export_options; MCOMP_LAB_ROOT="$LAB_ROOT" "$PY" "$LAB_ROOT/lib/storage.py" kill-vm --grace 10 ) >/dev/null 2>&1 || true
-  vm_running "$name" && vm_force_stop "$name"
-  while vm_running "$name" && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
-  netgw_stop
+  if vm_may_run "$name"; then vm_force_stop "$name"; fi     # (anything but "stopped", as in vm_stop)
+  vm_gateway_end "$name"
 }
 
 # --- SSH --------------------------------------------------------------------
@@ -1693,14 +1788,18 @@ export_options() {
 mc_background_input() { mc_pv "${PROVIDER:-local-lume}" background_input || printf on; }
 
 # --- the optional event stream (docs/events.md; off until a sink is added) ------
-# Best effort: it never fails the command, and waits at most about 3 s per sink.
+# Best effort: it never fails the command, and waits at most about 3 s per sink. One that lib/events.py doesn't take (its
+# type, its severity) is a line of `metacomputer events status`; tests/test_events.py tries every call there is.
 emit_event() { # FAMILY TYPE SEVERITY MESSAGE ACTION [KEY=VALUE ...] (ACTION may be "")
   local fam="$1" typ="$2" sev="$3" msg="$4" act="$5" kv f=()
   shift 5
   for kv in "$@"; do f+=(--field "$kv"); done
-  ( export_options
+  ( export_options; rc=0
     "$PY" "$LAB_ROOT/lib/events.py" emit "$fam" "$typ" --severity "$sev" --message "$msg" \
-      ${act:+--action "$act"} ${f[@]+"${f[@]}"} --quiet ) >/dev/null 2>&1 || true
+      ${act:+--action "$act"} ${f[@]+"${f[@]}"} --quiet || rc=$?
+    [ "$rc" != 2 ] || "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import events
+events.note_error("not sent: " + " ".join(sys.argv[2:]) + " (metacomputer events emit says why)")' \
+      "$LAB_ROOT/lib" "$fam" "$typ" "$sev" ) >/dev/null 2>&1 || true
 }
 # The user's own terminal: standard input is a terminal and no agent session is above this process (lib/owners.py
 # at_user_terminal). An agent can give its commands a pseudo-terminal, so `[ -t 0 ]` alone can't
@@ -1907,8 +2006,10 @@ if [ "${MC_REMOTE:-0}" = 1 ]; then
   }
   vm_status() { [ "$1" = "$VM_NAME" ] || { echo unknown; return 0; }; remote_status_load; printf '%s\n' "$MC_REMOTE_STATUS"; }
   vm_running() { [ "$1" = "$VM_NAME" ] && remote_status_load && [ "$MC_REMOTE_STATUS" = running ]; }
+  vm_may_run() { vm_running "$1"; }      # (what stops one, lib/remote.py, asks its host or provider itself)
   # Set up (or being set up) once its host key is pinned.
   vm_exists() { [ "$1" = "$VM_NAME" ] && grep -q "^mcomp-$VM_NAME " "$KNOWN_HOSTS" 2>/dev/null; }
   vm_lookup() { echo "metacomputer: $VM_NAME is a computer reached over SSH, not one of the runner's VMs" >&2; return 1; }
   netgw_alive() { return 0; }    # no gateway on this Mac: its own firewall is the boundary
+  netgw_gone() { return 1; }
 fi

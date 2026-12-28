@@ -9444,29 +9444,7 @@
       }
      }
     ],
-    "events": [
-     {
-      "action": null,
-      "data": {
-       "agent": null,
-       "bridge_pid": "<PID>",
-       "claude_pid": null,
-       "tool": "list_windows",
-       "via": "sdk"
-      },
-      "family": "lifecycle",
-      "host": "<host>",
-      "id": "<event id>",
-      "message": "`metacomputer sdk` in <TD> is controlling the virtual computer",
-      "origin": "bridge",
-      "project": "<TD>",
-      "seq": 10,
-      "severity": "info",
-      "time": "<time>",
-      "type": "controller_connected",
-      "vm": "paritytest"
-     }
-    ],
+    "events": [],
     "log": [],
     "out": {
      "id": "A-134",
@@ -9694,10 +9672,31 @@
       "message": "The user handed the virtual computer back to Claude after 1 s (handoff: captcha)",
       "origin": "cli",
       "project": "/handoff/project",
-      "seq": 11,
+      "seq": 10,
       "severity": "info",
       "time": "<time>",
       "type": "handoff_done",
+      "vm": "paritytest"
+     },
+     {
+      "action": null,
+      "data": {
+       "agent": null,
+       "bridge_pid": "<PID>",
+       "claude_pid": null,
+       "tool": "press_key",
+       "via": "sdk"
+      },
+      "family": "lifecycle",
+      "host": "<host>",
+      "id": "<event id>",
+      "message": "`metacomputer sdk` in <TD> is controlling the virtual computer",
+      "origin": "bridge",
+      "project": "<TD>",
+      "seq": 11,
+      "severity": "info",
+      "time": "<time>",
+      "type": "controller_connected",
       "vm": "paritytest"
      }
     ],

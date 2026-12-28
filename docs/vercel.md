@@ -77,12 +77,13 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **Start, and what a stop closes.** `metacomputer --vm work start` (with the credentials) starts a session from the
   latest snapshot (a few seconds), runs the boot script in it (sshd, the X server, the desktop, about 10 s) and the
   broker on your Mac. **A stop closes every program**: files and installed packages are kept, but open apps are closed
-  (LibreOffice and Firefox start clean: the boot script clears the locks they left; Firefox offers to restore its
-  tabs), and the sandbox's hostname changes. `start` says so.
+  (LibreOffice and the browsers start clean, in every profile: the boot script clears the locks they left; Firefox
+  offers to restore its tabs), and the sandbox's hostname changes. `start` says so.
 - **The idle stop is the session's timeout.** Vercel ends a session at its timeout, whatever's running. metacomputer
   keeps it `IDLE_STOP` minutes (15) ahead while anything of yours is connected (the hub, a command, the live view),
   renewing it once a minute of it is used (half of it for `IDLE_STOP=1`): the
-  hub lets go after `HUB_IDLE` (10 minutes) with no client, and the session ends at most `IDLE_STOP` minutes later,
+  hub lets go after `HUB_IDLE` (10 minutes) with nothing using it (a client, a recording, or a key a site made that's
+  held or on display: `metacomputer secrets held`), and the session ends at most `IDLE_STOP` minutes later,
   even if your Mac is off. `IDLE_STOP=off` keeps it to the plan's cap. Nothing extends it past the cap: on Hobby, 45
   minutes after it started the computer stops, apps and all; `status` says when the session ends.
 - **`metacomputer stop`** closes this Mac's connections, then Vercel snapshots the disk and powers it off (a few
@@ -175,6 +176,11 @@ the one layer, and the manifest's `outside_egress` says so.
 - **The token is team-wide.** Anyone with it can do anything in the team. It's in your secrets manager, in
   `lib/remote.py` for one command, and in the broker's memory while the computer is in use; never in a file, an
   argument, a log or another program's environment, and never in the sandbox.
+- **A sandbox is gone only in the project it was made in.** The team's and the project's IDs, which aren't secrets, are
+  kept in the computer's record on your Mac from its launch on, and a command for another team or project is refused,
+  naming the ones to put back. The record of a computer made before that has neither: when its sandbox isn't found,
+  `vm delete` changes nothing until you say you've looked ([gone, or only not
+  found](remote.md#gone-or-only-not-found)).
 - **Vercel holds what's in the VM.** Its screen, disk and whatever is typed into it are on Vercel's machines, and
   Vercel's own `ubuntu` account in it has sudo (that's the controller's channel, as the Mac's owner is for a VM there).
   Use a VM on your Mac for work you wouldn't put there. No file, secret or key of your Mac's goes to it.

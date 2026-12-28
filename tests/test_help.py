@@ -17,6 +17,7 @@ No VM, no network; nothing of this Mac's VMs, settings, vault or agents is read 
     python3 tests/test_help.py
 """
 import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
@@ -133,6 +134,7 @@ URL = "https://example.com"
 FORMS = [
     # build, reset, restore, baseline: the VM's disk
     ([], "build", [H]), ([], "build", ["--replace", H]), ([], "build", [H, "--replace"]),
+    ([], "build", ["--replace", "--yes", H]), ([], "build", ["--replace", "--yes", "--discard-unsynced", H]),
     (["--vm", "other"], "build", [H]), (["--vm", "other"], "build", ["--replace", H]),
     ([], "reset", [H]), ([], "reset", ["--yes", H]), ([], "reset", ["--yes", "--discard-unsynced", H]),
     (["--vm", "other"], "reset", ["--yes", H]),
@@ -299,7 +301,7 @@ FORMS = [
     ([], "help", [H]), ([], "-h", []), ([], "--help", []), ([], "help", []),
     # metacomputer's own plumbing: never typed by a person, and still nothing on --help
     ([], "_health", [H]), ([], "_runinfo", [H]), ([], "_task-sync", [H]),
-    ([], "_vnc-install", [H]), ([], "_vnc-push", [H]),
+    ([], "_vnc-install", [H]), ([], "_vnc-push", [H]), ([], "_build-save", [H]), ([], "_build-save", ["--discard-unsynced", H]),
 ]
 
 # Where --help or -h is something else: a word of the guest's command, or a script's own argument after --. These
@@ -1103,6 +1105,50 @@ def own_parser_checks(td):
           (r.returncode, r.stdout[-200:], r.stderr[-200:]))
 
 
+def both_forms_checks(td):
+    """What strictargs.expect() lets by is what the program uses: an option's value as --x VALUE or --x=VALUE, the options
+    before the words or after them. (A program that checked its words and then read them again by hand took only the form
+    its callers use.)"""
+    sys.path[:0] = [os.path.join(LAB, "lib"), os.path.join(LAB, "coding-agents", "claude-code")]
+    import agent_setup
+    import claude_mcp
+    import input_reset
+    import liveview
+    link, agent = os.path.join(td, "a-link"), sorted(agent_setup._agents())[0]
+    os.symlink("nowhere", link)
+    for mod, does, *lines in (
+            (liveview, "clip", ["clip", "--clear-after", "5"], ["clip", "--clear-after=5"]),
+            (liveview, "remember", ["remember", "--port", "5901", "--from-view"], ["remember", "--from-view", "--port=5901"]),
+            (liveview, "remember", ["refresh", "--port", "5901"], ["refresh", "--port=5901"]),
+            (liveview, "remembered", ["remembered", "--port", "5901", "--json"], ["remembered", "--json", "--port=5901"]),
+            (liveview, "forget", ["forget", "--port", "5901"], ["forget", "--port=5901"]),
+            (input_reset, "view_open", ["view", "--transport", "2", "ssh", "-T"], ["view", "--transport=2", "ssh", "-T"]),
+            (input_reset, "cli", ["reset", "--check", "--transport", "1", "ssh"], ["reset", "--transport=1", "--check", "ssh"]),
+            (claude_mcp, "line", ["user-get", "n", "--root", "r", "--link", "l"], ["user-get", "--link=l", "--root=r", "n"]),
+            (agent_setup, "ours_link", ["link-ours", link, "--root", "r"], ["link-ours", "--root=r", link]),
+            (agent_setup, "status", ["status", agent, "--root", "r", "--link", "l"], ["status", "--link=l", "--root=r", agent])):
+        did = []
+        for argv in lines:
+            seen, real = [], getattr(mod, does)
+            setattr(mod, does, lambda *a, **k: seen.append([x for x in a if not isinstance(x, dict)]) or 0)   # noqa: B023
+            try:
+                with open(os.devnull, "w") as null, contextlib.redirect_stdout(null), contextlib.redirect_stderr(null):
+                    mod.main(argv)
+            finally:
+                setattr(mod, does, real)
+            did.append(seen)
+        check(f"{mod.__name__}.py {' '.join(lines[1]).replace(link, 'PATH')}: does what `{' '.join(lines[0]).replace(link, 'PATH')}` "
+              "does", len(did[0]) == 1 and did[1] == did[0], did)
+    log = os.path.join(td, "tunnel", "t.log")
+    ways = [subprocess.run([sys.executable, os.path.join(LAB, "lib", "tunnellog.py"), *opts, "--", *cmd], capture_output=True,
+                           text=True, timeout=60) for opts, cmd in (
+        ([f"--log={log}", "--cap=4096", "--fork"], ["/bin/sh", "-c", "echo up; echo $0", "--log=x"]),
+        (["--wait=0.2", "--listen=9", f"--log={log}"], ["/bin/sleep", "30"]))]
+    check("tunnellog.py --log=PATH --cap=BYTES --fork, and --wait=SECONDS --listen=PORT: used as given, the command's own "
+          "words its own", ways[0].returncode == 0 and ways[0].stdout == "up\n--log=x\n" and ways[1].returncode == 1
+          and "didn't come up in time" in ways[1].stdout, ways)
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mchelp-", dir="/tmp")
     try:
@@ -1116,6 +1162,7 @@ def main():
         entry_point_checks(td)
         build_qcow2raw(td)
         own_parser_checks(td)
+        both_forms_checks(td)
         checkpoint_p1_checks(td)
 
         todo = (forms() + [("direct", rel, f) for rel in direct_targets() for f in FLAGS]

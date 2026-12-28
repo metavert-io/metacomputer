@@ -296,7 +296,8 @@ func destHasName(_ d: CaptureDest, name: String, timeout: TimeInterval = destTim
     return r.status == 0 ? true : (r.status == 1 ? false : nil)
 }
 
-/// A vault destination's secret for this value (`set`'s rules for the kind).
+/// A vault destination's secret for this value (`set`'s rules for the kind): the one there now with a new value when that's the
+/// same account (its kind, sites and API host), as `set --replace` tells.
 func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secret?, String?) {
     guard value.count <= 4096, String(validating: value, as: UTF8.self) != nil else { return (nil, "the value is longer than the vault takes (4096 bytes)") }
     let kind = d.vault_kind ?? "text"
@@ -304,14 +305,26 @@ func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secr
         return (nil, "an API key is at least 8 printable ASCII characters, without spaces")
     }
     let now = isoTime()
-    let s = Secret(kind: kind, value: String(decoding: value, as: UTF8.self), username: nil, origins: kind == "api" ? [] : (d.origins ?? []),
+    var s = Secret(kind: kind, value: String(decoding: value, as: UTF8.self), username: nil, origins: kind == "api" ? [] : (d.origins ?? []),
                    approval: old?.approval ?? "session", created: old?.created ?? now, rotated: old == nil ? nil : now,
                    last_used: old?.last_used, uses: old?.uses ?? 0, projects: old?.projects,
                    api_host: kind == "api" ? d.api_host : nil, api_header: kind == "api" ? (d.api_header ?? "Authorization: Bearer {value}") : nil,
                    api_path_prefix: kind == "api" ? d.api_path_prefix : nil,
-                   gen: randomBytes(8).map { String(format: "%02x", $0) }.joined(), totp_for: nil, id: old?.id ?? newSecretID(),
-                   api_answer_timeout_s: old?.api_answer_timeout_s)
+                   gen: randomBytes(8).map { String(format: "%02x", $0) }.joined(), totp_for: nil, api_answer_timeout_s: old?.api_answer_timeout_s)
+    s.id = old.flatMap { sameAccount($0, s) ? $0.id : nil } ?? newSecretID()
     return (s, nil)
+}
+
+extension Payload {
+    /// Stores a captured or minted value in a vault destination, made from the secret of that name as it is now. Why it can't
+    /// be, and the unattended rules that went: those that named the secret when it was another account's (recordRulesOfAnother).
+    mutating func storeCaptured(_ d: CaptureDest, _ name: String, _ value: [UInt8]) -> (why: String?, rules: [String]) {
+        let old = secrets[name]
+        let (new, why) = captureVaultSecret(d, value: value, old: old)
+        guard let new else { return (why, []) }
+        secrets[name] = new
+        return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))
+    }
 }
 
 /// Why one destination can't take this value, checked before any of them gets it: it isn't defined (any more), its
@@ -332,7 +345,7 @@ func destProblem(_ p: Payload, _ t: String, name: String, value: [UInt8]) -> Str
 
 /// Where NAME already exists among targets: a vault destination's secret, a command destination's own check. (names,
 /// unclear): unclear names a destination whose check couldn't say.
-func captureExists(_ p: Payload, name: String, targets: [String], deadline: Date) -> ([String], String?) {
+func captureExists(_ p: Payload, name: String, targets: [String], deadline: Moment) -> ([String], String?) {
     var found: [String] = []
     for t in targets {
         guard let d = p.capture_dests?[t] else { continue }
@@ -475,7 +488,7 @@ extension UnlockServer {
         rec["dests"] = targets
         rec["approval"] = how
         if let r = rule { rec["rule_id"] = r.id }
-        let deadline = Date().addingTimeInterval(captureDeliveryBudget)
+        let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]
@@ -536,10 +549,13 @@ extension UnlockServer {
                 why = "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"
             } else if d.kind == "vault" {
                 let vname = captureVaultName(name)!
-                let (sec, problem) = captureVaultSecret(d, value: value, old: p.secrets[vname])
-                if let sec {
-                    do { try updateVault(paths, key) { q in q.secrets[vname] = sec }; ok = true } catch { why = "the vault couldn't be written" }
-                } else { why = problem }
+                var rules: [String] = []
+                do {
+                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value) }
+                    ok = why == nil
+                } catch { (ok, why, rules) = (false, "the vault couldn't be written", []) }
+                let ruled = recordRulesOfAnother(vname, rules) { record($0) }
+                if !ruled.isEmpty { say("          " + ruled) }
             } else {
                 (ok, why) = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
             }
@@ -841,8 +857,11 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let d = p.capture_dests![t]!
         if d.kind == "vault" {
             let vname = captureVaultName(name)!
-            let (sec, why) = captureVaultSecret(d, value: value, old: p.secrets[vname])
-            if let sec { try updateVault(paths, key) { q in q.secrets[vname] = sec }; reached.append(t) } else { failed.append("\(t) (\(why ?? "error"))") }
+            var why: String?, rules: [String] = []
+            try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value) }
+            let ruled = recordRulesOfAnother(vname, rules) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
+            if !ruled.isEmpty { oprint(ruled) }
+            if let why { failed.append("\(t) (\(why))") } else { reached.append(t) }
         } else {
             let (ok, why) = runCaptureDest(d, name: name, value: value, rotate: true)
             if ok { reached.append(t) } else { failed.append("\(t) (\(why ?? "error"))") }

@@ -267,6 +267,7 @@ class Scan:
         self.chars = 0
         self.units = 0
         self.complete = True
+        self.stopped = False        # a budget is used up (pieces of text, characters, time): nothing more is looked at
         self.truncated = []         # what was left out, and why (every cut is recorded here)
         self.items = []             # dicts: where, role, text, hidden [signals], kinds [pattern kinds], parent
         self.rows = {}              # row index -> item (trees)
@@ -274,26 +275,28 @@ class Scan:
         self.lines = {}             # a raw line -> item (static text, page rows)
         self.seen_text = set()      # normalized text already counted (a row and its static line)
 
-    def cut(self, why):
-        """Record that part of the result wasn't looked at."""
+    def cut(self, why, stop=False):
+        """Record that part of the result wasn't looked at. stop: nor will anything after it be (a budget is used up).
+        A list longer than its limit doesn't stop the look: it's read up to the limit, and what follows it is too."""
         self.complete = False
+        self.stopped = self.stopped or stop
         if why not in self.truncated and len(self.truncated) < 10:
             self.truncated.append(why)
 
     def late(self):
         """Past the time for looking? (checked in every loop, so no step outlasts it by much)"""
         if time.monotonic() - self.t0 > TIME_BUDGET_S:
-            self.cut(f"time: stopped after {TIME_BUDGET_S} s")
+            self.cut(f"time: stopped after {TIME_BUDGET_S} s", stop=True)
             return True
         return False
 
     def budget(self, n):
         """Room for n more characters? False (and the scan marked incomplete) when a limit is reached."""
         if self.units >= MAX_UNITS:
-            self.cut(f"pieces of text: the first {MAX_UNITS:,}")
+            self.cut(f"pieces of text: the first {MAX_UNITS:,}", stop=True)
             return False
         if self.chars + n > MAX_SCAN_CHARS:
-            self.cut(f"characters: the first {MAX_SCAN_CHARS:,}")
+            self.cut(f"characters: the first {MAX_SCAN_CHARS:,}", stop=True)
             return False
         if self.late():
             return False
@@ -446,12 +449,12 @@ def scan_elements(scan, state):
         if sig:
             marked[e["element_index"]] = sig
     for e in elements:             # (in tree order: a row comes before the rows inside it)
-        if not scan.complete or scan.late():
+        if scan.stopped or scan.late():
             return
         i = e["element_index"]
         scan.covered.add(i)
         anc, p, hops = None, e.get("parent_index"), 0
-        while isinstance(p, int) and hops < 64:
+        while isinstance(p, int) and not isinstance(p, bool) and hops < 64:
             if p in marked:
                 anc = p
                 break
@@ -562,7 +565,7 @@ def scan_lines(scan, text, tree):
     """Lines of a text block: rows whose element was looked at are skipped, the rest are read by line."""
     lines, stopped = each_line(text)
     for n, (s, e) in enumerate(lines):
-        if not scan.complete or (n % 256 == 0 and scan.late()):
+        if scan.stopped or (n % 256 == 0 and scan.late()):
             return
         line = text[s:e]
         if not line.strip():
@@ -798,10 +801,12 @@ def apply(tool, res, prep=None):
     "truncated"} when a note was added (marks, or a scan that stopped short), else None. Whether the answer, marks
     included, fits what a client takes is the hub's final check (hub_notes.fit), after its own notes too."""
     try:
-        if not isinstance(res, dict) or res.get("isError") or tool not in SCANNED:
+        if not isinstance(res, dict) or tool not in SCANNED:
             return None
         sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
         state = _state_of(tool, sc) if tool in TREE_TOOLS else None
+        if res.get("isError") and (tool != "run_steps" or state is None):    # (a batch that failed still read its window)
+            return None
         content = res.get("content") if isinstance(res.get("content"), list) else []
         scan = Scan()
         try:
@@ -848,14 +853,14 @@ def _look(tool, sc, state, content, scan):
     if len(blocks) > 256:
         scan.cut(f"content blocks: the first 256 of {len(blocks):,}")
     for c in blocks[:256]:
-        if not scan.complete:
+        if scan.stopped:
             break
         scan_lines(scan, c["text"], tree)
     windows = sc.get("windows") if isinstance(sc.get("windows"), list) else []
     if len(windows) > MAX_UNITS:
         scan.cut(f"windows: the first {MAX_UNITS:,} of {len(windows):,}")
     for w in windows[:MAX_UNITS]:
-        if not scan.complete:
+        if scan.stopped:
             break
         if isinstance(w, dict) and isinstance(w.get("title"), str):
             scan.add("window title", None, w["title"])

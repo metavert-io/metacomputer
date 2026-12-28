@@ -59,7 +59,7 @@ extension UnlockServer {
         }
         // Counted against the caps before it's signed: a signed mandate authorizes the payment.
         let pu = Purchase(name: name, s: s, vm: vm, origin: origin, frameOrigins: [], human: false, profile: nil, browserPID: nil, windowID: nil,
-                          money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "ap2", expires: Date())
+                          money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "ap2", expires: Moment())
         if let why = reserveSpend(pu, tag: tag) { return payFinish("ap2_sign", fields, denied(why), who, approval: auth.how, requestID: auth.requestID) }
         guard let (cm, pm, h2, kid) = ap2ClosedMandates(checkoutJWT: jwt, claim: claim, payeeID: claim.merchantID, payeeName: claim.merchantName,
                                                          website: origin, instrumentID: "card-" + (s.id ?? name), instrumentLabel: s.card_label ?? name,
@@ -102,6 +102,7 @@ enum AP2Rail: PaymentRail {
         }
     }
     static var withdrawableOps: Set<String> { ["ap2_sign"] }
+    static var lockedUses: Set<String> { ["ap2_sign"] }
     static var successEvents: [String: String] { ["ap2_sign": "payment.mandate"] }
     static var help: [RailHelp] {
         [RailHelp(section: .yourTerminal, order: 10,

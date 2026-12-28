@@ -120,7 +120,7 @@ FORMS = [
     ("host", ["add", "h", "--ssh", "u@h"], "exempt"), ("host", ["status", "h"], "exempt"),
     ("contact-sheet", ["a.mp4"], "exempt"), ("checkpoints", [], "exempt"), ("_health", [], "exempt"),
     ("_runinfo", [], "exempt"), ("_task-sync", ["n"], "exempt"),
-    ("_vnc-install", [], "exempt"), ("_vnc-push", [], "exempt"), ("frobnicate", ["stop"], "exempt"),
+    ("_vnc-install", [], "exempt"), ("_vnc-push", [], "exempt"), ("_build-save", [], "exempt"), ("frobnicate", ["stop"], "exempt"),
     # security: every argument is --json or apply, in any order; apply anywhere applies (F1)
     ("security", [], "read"), ("security", ["--json"], "read"), ("security", ["apply"], "act"),
     ("security", ["apply", "--json"], "act"), ("security", ["--json", "apply"], "act"), ("security", ["--bogus"], "act"),

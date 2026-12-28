@@ -46,6 +46,7 @@ CLI = {
     "place_words": "vercel (Vercel Sandbox)",
     "docs": "docs/vercel.md",
     "credentials": ("VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"),
+    "account": ("VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"),
     "credential_words": "VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID",
     "api_host": "api.vercel.com",
     "transport": "vercel",

@@ -44,7 +44,7 @@ pv_sprites_stop() {
   local left; left="$(pv_sprites_tunnels_left)"
   if [ -n "$left" ]; then
     warn "$left connection(s) of this Mac's to $VM_NAME are still open (ps: sprite proxy -W for ${SPRITE_NAME:-$VM_NAME}): it stays awake, and billing, until they close"
-    emit_event lifecycle stopped warning "The computer $VM_NAME was left to sleep, but $left connection(s) keep it awake" "" "forced=no"
+    emit_event lifecycle stopped warn "The computer $VM_NAME was left to sleep, but $left connection(s) keep it awake" "" "forced=no"
     return 1
   fi
   emit_event lifecycle stopped info "The computer $VM_NAME was left to sleep" "" "forced=no"
@@ -97,7 +97,6 @@ pv_sprites_net_list() { # allow NAME... [--exact] | remove NAME... | clear: Fly'
     clear) [ ${#names[@]} = 0 ] || die "usage: metacomputer net clear"; args=(--clear) ;;
   esac
   remote_py allow --vm "$VM_NAME" ${args[@]+"${args[@]}"} >/dev/null || exit 3
-  emit_event security net_allowlist_changed info "The network allowlist of $VM_NAME changed ($sub)" "" "change=$sub"
   pv_sprites_net_status
 }
 pv_sprites_tunnels_left() { # how many of this Mac's tunnels to this Sprite are still running, after up to 6 s

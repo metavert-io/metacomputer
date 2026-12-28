@@ -583,12 +583,13 @@ class VPS(RemoteVM):
             except AdapterError:
                 api = None
             fw = (st.get("nsg") or api.nsg(name)) if api else None
-            if fw is None:
-                out["outside"] = None
+            rules = api.nsg_rules(fw) if fw is not None else []
+            if fw is None or not rules and api.nsg_owner(fw) is None:
+                out["outside"] = None       # a firewall that isn't there holds nothing: not known, never "off"
             elif self.RESOLVER_EXCEPTION:
-                out["outside"] = api.egress_of(api.nsg_rules(fw), resolvers=st.get("resolvers") or [])
+                out["outside"] = api.egress_of(rules, resolvers=st.get("resolvers") or [])
             else:
-                out["outside"] = api.egress_of(api.nsg_rules(fw))
+                out["outside"] = api.egress_of(rules)
         return out
 
     def status(self, name):

@@ -44,7 +44,7 @@ LAB_ROOT={td}; VM_NAME=t; PY=/usr/bin/true; RECORD_DIR=; GUEST_RUN_DIR=/home/u/m
 warn() {{ echo "WARN $*" >&2; }}
 ok() {{ echo "OK $*"; }}
 die() {{ echo "DIE $*" >&2; exit 9; }}
-vm_running() {{ {"true" if running else "false"}; }}
+vm_may_run() {{ {"true" if running else "false"}; }}
 gssh() {{ {"printf x" if gssh_ok else "return 1"}; }}
 guest_import() {{ cat >/dev/null; {"true" if import_ok else "false"}; }}
 user_tty() {{ return 1; }}

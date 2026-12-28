@@ -1931,7 +1931,8 @@ for n in filter(None, first.split(",")):
     registry.module(n, "sessions")
 import learn_mine
 rep = learn_mine.mine(dict(os.environ), since="7d", log_dirs=[], bench_dirs=[])
-print(json.dumps({"sources": rep["sources"], "labels": sorted(s["label"] for s in rep["per_session"])}))
+print(json.dumps({"sources": rep["sources"], "labels": sorted(s["label"] for s in rep["per_session"]),
+                  "sessions": rep["per_session"]}))
 '''
 
 
@@ -1963,7 +1964,8 @@ def test_reader_failures():
 
     def mined(changes=None, first=""):
         """(counts by agent, notes, labels, what went wrong) with each agent's folder changed as in changes
-        {agent: (old, new) or a line to add to its sessions.py}."""
+        {agent: (old, new) or a line to add to its sessions.py}; the report's own line for each session in
+        mined.sessions."""
         root = "-"
         if changes:
             root = os.path.join(base, "agents-" + hashlib.sha256(repr(sorted(changes.items())).encode()).hexdigest()[:8])
@@ -1981,10 +1983,11 @@ def test_reader_failures():
             out = json.loads(r.stdout)
         except ValueError:
             return None, None, None, (r.returncode, r.stderr.strip().splitlines()[-1:])
-        src = out["sources"]
+        src, mined.sessions = out["sources"], out["sessions"]
         return [src.get(k) for k in keys], src.get("notes") or [], out["labels"], None
 
     got = mined()
+    as_they_are = mined.sessions
     check("the fixture: one session of each of Claude Code, Codex, OpenClaw and Hermes Agent, and no note",
           got[0] == [1, 1, 1, 1] and got[1] == [], got)
     got = mined(first="hermes,openclaw")
@@ -2013,6 +2016,16 @@ def test_reader_failures():
     check("an agent's file format (FORMAT) that raises on every event (Gemini CLI's): Claude Code's and Codex's "
           "transcripts, which it's tried on too, are still read, and a note names it", got[0] == [1, 1, 1, 1]
           and got[1] == ["Gemini CLI: its sessions weren't read (its FORMAT failed: TypeError)"], got)
+    half = ("def _mcomp_half(tr, ev, typ, t, st, slim):\n    if tr.calls:\n        %s\n        raise TypeError('a bug')\n"
+            "    return False\nFORMAT = (%d, _mcomp_half)")
+    got = mined({"antigravity": half % ("tr.kind, tr.session_id, tr.cwd = 'antigravity', 'other', '/other'", 20),
+                 "gemini": half % ("st.last_t = 0.0; tr.calls[-1].update(error=True, text='other')", 30)})
+    check("...and what two of them had changed in another agent's transcript before they failed there (Antigravity CLI's: "
+          "whose session it is, and its folder; Gemini CLI's: a call read before, and the time) doesn't stay: every "
+          "session reads exactly as it does without them, and a note names each",
+          mined.sessions == as_they_are
+          and got[1] == [f"{a} CLI: its sessions weren't read (its FORMAT failed: TypeError)"
+                         for a in ("Antigravity", "Gemini")], (got, mined.sessions))
     got = mined({"codex": "_mcomp_take = FORMAT[1]\ndef _mcomp_half(tr, *a):\n    took = _mcomp_take(tr, *a)\n"
                           "    if took and tr.calls:\n        raise KeyError('a bug')\n    return took\n"
                           "FORMAT = (40, _mcomp_half)"})

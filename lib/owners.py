@@ -49,7 +49,8 @@ CLI (used by bin/metacomputer):
   owners.py at-terminal [--stderr]   exit 0 when stdin (and stderr) is the user's own terminal (at_user_terminal)
   owners.py internal-caller [--user] [cli:SUB|script:NAME...]   exit 0 when bin/metacomputer was started by one of
                               them (internal_caller), or, with --user, at the user's own terminal
-  owners.py sitting           exit 0, saying why, while the owner's sitting holds the computer (open_sitting); 1: none
+  owners.py sitting           exit 0, saying why, while the owner's sitting holds the computer (open_sitting); 5: none
+                              (anything else: the check itself failed)
 """
 import contextlib
 import json
@@ -559,11 +560,13 @@ AT_TERMINAL_HINT = ("in your own terminal (Terminal, iTerm or an SSH session), n
 
 
 def alive(pid):
+    """False only when it's certain that no process has this pid: one that can't be signalled (another account's, or from
+    a sandbox that limits signals) is there, and what it holds counts."""
     try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError, TypeError):
+        pid = int(pid)
+    except (ValueError, TypeError, OverflowError):
         return False
+    return 0 < pid < 1 << 31 and not procinfo.no_process(pid)
 
 
 def short(path):
@@ -940,12 +943,16 @@ def open_handoff(now=None):
 # the setup admin's password typed into the VM's window) holds the computer more than a handoff does: while its
 # process lives, nothing of an agent's reaches the computer, reads included. The hub doesn't start and refuses every
 # call, the relay (MCP_HUB=off) refuses every call, and bin/metacomputer refuses an agent's commands but the few that
-# read only this Mac (mc_sitting_gate); the person at their own terminal goes ahead. Its record (.run/owners/sitting:
-# JSON with the command's pid, that process's start as `ps -o lstart=` prints it, and what it is) is written and
-# removed by that command (guests/OS/cli.sh), on every way out; a record whose process is gone, or whose pid has been
-# used again since, is no sitting. One that can't be read counts as one for HANDOFF_MAX_S from its last change.
+# read only this Mac (mc_sitting_gate); the person at their own terminal goes ahead. Its record (.run/owners/sitting) is
+# written and removed by that command (guests/OS/cli.sh), on every way out: JSON with the command's pid, when the kernel
+# says that process started (kernel_start; start: the same in ps's words, which is all older versions compare), what it
+# is, and run, the same two of the VM's run it opened for the setup (its typing channel, a shared clipboard). It holds
+# while the command runs, and after it while that run does; a process that's gone, or whose pid has been used again
+# since, holds nothing, and one that can't be told about does (procinfo.whether). One that can't be read counts as a
+# sitting for HANDOFF_MAX_S from its last change.
 SITTING_FILE = "sitting"
 SITTING_WHAT_RE = re.compile(r"[a-z0-9][a-z0-9 ._-]{0,39}")
+NO_SITTING = 5                # `owners.py sitting`'s exit code for none (a check that fails exits 1, as Python does)
 
 
 def sitting_path():
@@ -953,7 +960,8 @@ def sitting_path():
 
 
 def proc_lstart(pid):
-    """A process's start as `ps -o lstart=` prints it (its spaces squeezed), or "" when there's no such process."""
+    """A process's start as `ps -o lstart=` prints it (its spaces squeezed), or "" when there's no such process. Words in
+    the caller's language and time zone: never what tells one process from another (procinfo.whether)."""
     try:
         r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
                            timeout=5, stdin=subprocess.DEVNULL)
@@ -962,34 +970,68 @@ def proc_lstart(pid):
     return " ".join(r.stdout.split()) if r.returncode == 0 else ""
 
 
+def _sitting_state(mark):
+    """Whether the process a mark in the sitting's record names (the record itself, or its run) still runs, as
+    procinfo.whether answers. ValueError when it isn't a mark."""
+    start = mark.get("kernel_start", mark.get("start")) if isinstance(mark, dict) else None
+    if not isinstance(start, str) or type(mark.get("pid")) is not int or mark["pid"] <= 1:
+        raise ValueError("not a process's mark")
+    return procinfo.whether(mark["pid"], start)
+
+
 def open_sitting(now=None):
-    """The owner's sitting that holds this computer ({pid, what}, or {unreadable: True}), or None."""
+    """The owner's sitting that holds this computer, or None: {pid, what}, with unsure when it can't be told whether that
+    pid is still its command's, or run_open when its command has ended but the setup run it opened hasn't; or
+    {unreadable: True}."""
     p = sitting_path()
+    now = time.time() if now is None else now
     try:
-        st = os.lstat(p)
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     except OSError:
-        return {"pid": None, "what": "", "unreadable": True}
-    now = time.time() if now is None else now
+        fd = None                                    # a link, or not ours to read: unreadable
+    data, changed = b"", now
     try:
-        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
-            raise ValueError("not a small regular file")
-        with open(p, encoding="utf-8") as f:
-            rec = json.loads(f.read(4096))
-        pid, start = int(rec["pid"]), " ".join(str(rec["start"]).split())
-        what = rec.get("what") if isinstance(rec.get("what"), str) and SITTING_WHAT_RE.fullmatch(rec["what"]) else ""
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {"pid": None, "what": "", "unreadable": True} if now - st.st_ctime < HANDOFF_MAX_S else None
-    if pid > 1 and start and proc_lstart(pid) == start:
-        return {"pid": pid, "what": what}
+        st = os.fstat(fd) if fd is not None else os.lstat(p)
+        changed = st.st_ctime
+        if fd is not None and stat.S_ISREG(st.st_mode) and st.st_size <= 4096:
+            data = os.read(fd, 4097)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            os.close(fd)
+    try:
+        rec = json.loads(data.decode("utf-8", "replace"))        # (ps's words can be in any locale's characters)
+        state = _sitting_state(rec)
+        run = _sitting_state(rec["run"]) if "run" in rec else procinfo.GONE
+    except (ValueError, RecursionError):
+        return {"pid": None, "what": "", "unreadable": True} if now - changed < HANDOFF_MAX_S else None
+    what = rec.get("what") if isinstance(rec.get("what"), str) and SITTING_WHAT_RE.fullmatch(rec["what"]) else ""
+    if state != procinfo.GONE:
+        return {"pid": rec["pid"], "what": what, **({"unsure": True} if state == procinfo.UNKNOWN else {})}
+    if run != procinfo.GONE:
+        return {"pid": rec["run"]["pid"], "what": what, "run_open": True}
     return None
 
 
 def sitting_refusal(s):
     what = f" (`metacomputer {s['what']}`)" if s.get("what") else ""
-    tail = (f"; a record of it that can't be read ({short(sitting_path())}) counts as one for up to "
-            f"{HANDOFF_MAX_S // 3600} h from its last change" if s.get("unreadable") else "")
+    if s.get("run_open"):
+        return ("the computer's owner began approving it at their own terminal" + what + ", and the setup run it opened is "
+                "still open (its typing channel, a clipboard shared for it): nothing of an agent's reaches it until "
+                "that's closed, reads included. The owner closes it in their own terminal: the same command goes on with "
+                "the approval, `metacomputer stop --force` ends it (each with --vm NAME, for a computer chosen by name)")
+    tail = ""
+    if s.get("unreadable"):
+        tail = (f"; a record of it that can't be read ({short(sitting_path())}) counts as one for up to "
+                f"{HANDOFF_MAX_S // 3600} h from its last change")
+    elif s.get("unsure"):
+        tail = (f"; whether its process (pid {s.get('pid')}) is still that command can't be told: if no approval is under "
+                f"way, its record is a leftover, which the owner can delete ({short(sitting_path())})")
     return ("the computer's owner is approving it at their own terminal" + what + ": nothing of an agent's reaches it "
             "until they're done, reads included. It ends with their command; wait, then call again" + tail)
 
@@ -1248,12 +1290,12 @@ def main(argv):
     strictargs.expect(argv[1:], ["[who] [--json]", "check", "release", "at-terminal [--stderr]",
                                  "internal-caller [--user] [CALLER...]", "sitting"], prog="owners.py", usage=__doc__)
     cmd = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else "who"
-    if cmd == "sitting":        # the owner's sitting: its refusal, exit 0; none: exit 1, nothing printed
+    if cmd == "sitting":        # the owner's sitting: its refusal, exit 0; none: exit 5, nothing printed
         st = open_sitting()
         if st:
             print(sitting_refusal(st))
             return 0
-        return 1
+        return NO_SITTING
     if cmd == "who":
         table = ps_table()
         me = claude_of(os.getpid(), table)

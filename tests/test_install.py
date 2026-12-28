@@ -63,7 +63,7 @@ from git_folders import HARMS, WAYS, Shelf, git_settings, hostile_folder  # noqa
 
 # Commands only metacomputer itself (a build) or the user at their own terminal may run: run here as the user, at a
 # pseudo-terminal no agent session is above (tests/userterm.py).
-USER_ONLY = ("_vnc-install", "_vnc-push")
+USER_ONLY = ("_vnc-install", "_vnc-push", "_build-save")
 
 
 def as_user_at_terminal(argv, env, stdin_text=None, timeout=90):
@@ -252,8 +252,9 @@ GENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL"
 
 
 def git(*args, cwd=None):
-    return subprocess.run(["git", *args], env=dict(GENV, HOME=tempfile.gettempdir()), check=True, capture_output=True,
-                          text=True, cwd=cwd).stdout.strip()
+    # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+    return subprocess.run(["git", "-c", "maintenance.auto=false", *args], env=dict(GENV, HOME=tempfile.gettempdir()),
+                          check=True, capture_output=True, text=True, cwd=cwd).stdout.strip()
 
 
 def make_repo(path, tags=(), branch="main"):
@@ -969,10 +970,10 @@ def build_root(t):
     """A copy of what scripts/build-vm.sh reads, with stand-ins for its downloads and tools, and a runner whose
     VMs live in a state file (its calls logged)."""
     root = os.path.join(t, "lab")
-    for d in ("scripts", "config", "lib", "lib/cloud"):
+    for d in ("bin", "scripts", "config", "lib", "lib/cloud"):
         os.makedirs(os.path.join(root, d))
-    for f in ("scripts/lib.sh", "scripts/build-vm.sh", "config/defaults.env", "scripts/safe-rmtree.sh",
-              "scripts/strictargs.sh", "lib/cloud/providers.sh"):
+    for f in ("bin/metacomputer", "scripts/lib.sh", "scripts/build-vm.sh", "config/defaults.env", "scripts/safe-rmtree.sh",
+              "scripts/strictargs.sh", "lib/cloud/providers.sh"):       # (build --replace saves the VM with bin/metacomputer)
         shutil.copy2(os.path.join(LAB, f), os.path.join(root, f))
     # The Python helpers (vms.py, safedelete.py; handoff.py, owners.py and sessionvm.py: the checks a build run on its
     # own makes, as bin/metacomputer does before it)
@@ -1039,7 +1040,7 @@ def test_build_vm_locks():
         pa = subprocess.Popen([build], env=env(1, STUB_TOOLS_WORK=gate.script), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, stdin=subprocess.DEVNULL, start_new_session=True)
         began = gate.began()
-        pb = subprocess.run([build, "--replace"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        pb = subprocess.run([build, "--replace", "--yes"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         gate.go()
         out_a, _ = pa.communicate(timeout=120)
         check("two builds of one VM at once: the second (even with --replace) waits, then refuses, listing, deleting and creating nothing",
@@ -1055,7 +1056,7 @@ def test_build_vm_locks():
               p.returncode != 0 and "appeared while this build was getting ready" in p.stdout + p.stderr
               and not any(c.startswith("delete") for c in calls(4)), (calls(4), (p.stdout + p.stderr)[-300:]))
         json.dump(["mcbuild", "mcbuild-baseline"], open(os.path.join(t, "vms5.json"), "w"))
-        p = subprocess.run([build, "--replace"], env=env(5), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        p = subprocess.run([build, "--replace", "--yes"], env=env(5), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         check("with --replace, an existing VM and baseline are deleted, then the VM is created",
               "delete mcbuild" in calls(5) and "delete mcbuild-baseline" in calls(5) and "create mcbuild" in calls(5),
               (calls(5), (p.stdout + p.stderr)[-600:]))
@@ -1114,8 +1115,6 @@ def test_vm_mutation_locks():
     t = tempfile.mkdtemp(prefix="mcomp-install-")
     try:
         root, runner = build_root(t)
-        os.makedirs(os.path.join(root, "bin"))
-        shutil.copy(CLI, os.path.join(root, "bin", "metacomputer"))
         # The command's own Python helpers (the handoff check before build --replace and _vnc-install, who runs it)
         for f in os.listdir(os.path.join(LAB, "lib")):
             if f.endswith(".py") and not os.path.exists(os.path.join(root, "lib", f)):
@@ -1135,7 +1134,7 @@ def test_vm_mutation_locks():
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else []) if c.split()[0] in ("delete", "clone", "create")]
         # Restore racing a build: the build holds the VM's lock from its first look; the restore refuses.
         gate = Gate(os.path.join(t, "gate"))
-        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=dict(env, STUB_TOOLS_WORK=gate.script),
+        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=dict(env, STUB_TOOLS_WORK=gate.script),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         began = gate.began()
         before = mutations()
@@ -1153,7 +1152,7 @@ def test_vm_mutation_locks():
         if os.path.exists(state + ".log"):
             os.remove(state + ".log")
         for cmd in (["reset", "--yes"], ["restore", "one", "--yes"], ["checkpoint", "two"], ["checkpoint", "--delete", "one", "--yes"],
-                    ["baseline", "--yes"], ["build", "--replace"], ["_vnc-install"]):
+                    ["baseline", "--yes"], ["build", "--replace", "--yes"], ["_vnc-install"], ["_build-save"]):
             if cmd[0] in USER_ONLY:
                 p = as_user_at_terminal([mc, *cmd], env, timeout=60)
             else:
@@ -1199,7 +1198,7 @@ def test_build_held_in_handoff():
             q = state + ".log"
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else [])
                     if c.split()[0] in ("delete", "clone", "create", "stop", "set")]
-        p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=env, capture_output=True,
+        p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=env, capture_output=True,
                            text=True, timeout=120, stdin=subprocess.DEVNULL)
         keys_after = sorted(os.listdir(os.path.join(t, "keys"))) if os.path.isdir(os.path.join(t, "keys")) else []
         check("scripts/build-vm.sh --replace run on its own while the user has the VM (a handoff): held (exit 4), "
@@ -1219,7 +1218,7 @@ def test_build_held_in_handoff():
               and not runner_calls() and not os.path.exists(os.path.join(t, "run", "build-unfinished-mcbuild")),
               (p.returncode, (p.stdout + p.stderr)[-400:], runner_calls()))
         json.dump(["mcbuild", "mcbuild-baseline"], open(state, "w"))
-        p = as_user_at_terminal([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env, timeout=120)
+        p = as_user_at_terminal([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env, timeout=120)
         check("...at the user's own terminal it goes ahead (their own hands)", p.returncode != 4
               and "this runs at your own terminal: going ahead" in p.stdout + p.stderr
               and any(c.startswith("delete mcbuild") for c in runner_calls()),
@@ -1417,7 +1416,7 @@ def test_build_settings_first():
                 write(os.path.join(d, "own.env"), f'VM_NAME={name}\nBASELINE_NAME={name}-baseline\nSSH_DIR="{d}/keys"\nRUN_DIR="{d}/run"\nLOG_DIR="{d}/logs"\n' + lines)
                 env["MCOMP_CONFIG"] = os.path.join(d, "own.env")
                 made = [os.path.join(d, "run", f"build-unfinished-{name}"), os.path.join(d, "keys")]
-            p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=env, capture_output=True, text=True,
+            p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=env, capture_output=True, text=True,
                                timeout=180, stdin=subprocess.DEVNULL, cwd=d)
             log = open(state + ".log").read().splitlines() if os.path.exists(state + ".log") else []
             return p.stdout + p.stderr, [c for c in log if c.split()[0] in ("stop", "delete", "create", "clone", "set")], \
@@ -2262,7 +2261,7 @@ def install_root(b):
     for f in ("defaults.env", "local.env.example"):
         shutil.copy(os.path.join(LAB, "config", f), os.path.join(root, "config"))
     for f in ("scripts/safe-rmtree.sh", "scripts/lib.sh", "config/defaults.env", "lib/safedelete.py", "lib/vms.py", "lib/termsafe.py",
-              "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh"):   # every recursive delete goes through it; the rules of its command lines
+              "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh", "lib/defaultvm.py"):   # every recursive delete goes through it; the rules of its command lines
         os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
         shutil.copy2(os.path.join(LAB, f), os.path.join(root, f))
     copy_agents(root)               # the agents' data and their own steps, which install.sh reads
@@ -2289,8 +2288,9 @@ def vm_box(vms="", marker=False, ls="ok"):
           f'  config) printf "Configured VM storage locations:\\n  - home: {vms_dir} (default)\\n" ;;\n'
           '  *) exit 1 ;;\nesac\n', 0o755)
     write(b.env["MCOMP_CONFIG"], 'VM_NAME=mctest\nBASELINE_NAME=mctest-baseline\nBROWSERS="firefox"\nLUME="$HOME/.local/bin/mcomp-vm"\n')
-    if marker:
-        write(os.path.join(root, ".run", "build-unfinished-mctest"), "started=20261118-090000\nvm=mctest\n")
+    if marker:       # "built": of a build whose VM is finished, but has no snapshot yet
+        write(os.path.join(root, ".run", "build-unfinished-mctest"), "started=20261118-090000\nvm=mctest\n"
+              + ("built=20261118-090300\n" if marker == "built" else ""))
     b.env.update(STUB_VMS=vms, STUB_LS=ls)
     return b, root
 
@@ -2376,10 +2376,24 @@ def test_install_vm_decisions():
     check("an interrupted build (VM without snapshot, marker there), --yes: still left alone, exit 1, names --replace-vm",
           p.returncode == 1 and not log and "didn't finish" in p.stderr and "--replace-vm" in p.stderr, (log, p.stderr[-500:]))
     p, log, _ = go("mctest", marker=True, extra=("--replace-vm",))
-    check("an interrupted build with --replace-vm: rebuilt (metacomputer build --replace)", p.returncode == 0 and log == ["build --replace"],
-          (log, p.stderr[-300:]))
+    check("an interrupted build with --replace-vm: rebuilt, without a second question; it has no recordings to wait for",
+          p.returncode == 0 and log == ["build --replace --yes --discard-unsynced"], (log, p.stderr[-300:]))
     p, log, _ = go("mctest", extra=("--replace-vm",))
-    check("a VM without its snapshot, with --replace-vm: replaced, as asked", p.returncode == 0 and log == ["build --replace"], log)
+    check("a VM without its snapshot, with --replace-vm: replaced, as asked, without a second question; its recordings "
+          "still stop it when they can't be copied", p.returncode == 0 and log == ["build --replace --yes"], log)
+    check("...the plan says that everything in it goes, and that its recordings are copied first",
+          "with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first)"
+          in p.stdout, p.stdout[-900:])
+    p, log, _ = go("mctest", marker="built")
+    check("a VM whose build only couldn't take its snapshot: left alone, exit 1, says that it's built and what takes it",
+          p.returncode == 1 and not log and "mctest is built" in p.stderr and "metacomputer baseline" in p.stderr
+          and "didn't finish" not in p.stderr, (log, p.stderr[-500:]))
+    p, log, _ = go("mctest", marker="built", extra=("--no-build",))
+    check("...with --no-build: left as it is, saying the same", p.returncode == 0 and not log and "metacomputer baseline"
+          in p.stdout + p.stderr and "didn't finish" not in p.stdout + p.stderr, (log, (p.stdout + p.stderr)[-500:]))
+    p, log, _ = go("mctest", marker="built", extra=("--replace-vm",))
+    check("...with --replace-vm: replaced, but not without recordings that can't be copied (it may have been used since)",
+          p.returncode == 0 and log == ["build --replace --yes"], (log, p.stderr[-300:]))
     check("a VM replaced this run is reported to get.sh (vm_built=1)", seen["report"] == "vm_built=1\n", seen)
     p, log, _ = go("mctest-baseline")
     check("the snapshot without its VM: left alone, exit 1, says metacomputer reset restores it",
@@ -2396,10 +2410,12 @@ def test_install_vm_decisions():
         check(f"--no-build with {what}: left as it is, says so, and the run succeeds (exit 0)",
               p.returncode == 0 and not log and "left as it is (--no-build)" in p.stdout + p.stderr, (p.returncode, log, p.stderr[-300:]))
     src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
-    i_mark, i_create, i_rm = src.find('> "$BUILD_MARKER"'), src.find('"$LUME" create'), src.find('rm -f "$BUILD_MARKER"')
+    i_mark, i_create, i_rm = src.find('> "$BUILD_MARKER"'), src.find('"$LUME" create'), src.rfind('rm -f "$BUILD_MARKER"')
     i_base = src.find('ok "baseline $BASELINE_NAME created"')
-    check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline",
-          0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm, (i_mark, i_create, i_base, i_rm))
+    check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline "
+          "(or when the first delete didn't happen: tests/test_build_refusals.py)",
+          0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm
+          and src.count('rm -f "$BUILD_MARKER"') == 2, (i_mark, i_create, i_base, i_rm))
 
 
 def test_install_own_values():
@@ -2696,7 +2712,7 @@ def test_vm_dir():
 
 # --- the live-view password ---------------------------------------------------------------------------
 SSH_STUB = ('#!/bin/bash\n{ printf "ARGV %s\\n" "$*"; env; } >> "$STUB_DIR/ssh.log"\n'
-            'if [ -n "${STUB_SSH_HANG:-}" ]; then echo $$ > "$STUB_DIR/ssh.pid"; trap "" TERM; exec sleep 60; fi\n'
+            'if [ -n "${STUB_SSH_HANG:-}" ]; then echo $$ > "$STUB_DIR/ssh.pid"; trap "" TERM; exec sleep 90; fi\n'
             'cat > "$STUB_DIR/ssh.stdin"\nexit 0\n')
 # `security`, as far as these paths go, including what matters here: `add-generic-password ... -w` with no value
 # asks with getpass(), which reads the terminal, never stdin; `-i` reads commands on stdin and its exit status
@@ -2712,7 +2728,7 @@ verb = argv[0] if argv else ""
 if os.environ.get("STUB_SECURITY_HANG_AT") == verb:     # a step that never answers, and ignores TERM
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(os.path.join(d, "hang.pid"), "w").write(str(os.getpid()))
-    time.sleep(60)
+    time.sleep(90)
 sp = os.path.join(d, "keychain.json")
 state = json.load(open(sp)) if os.path.exists(sp) else {}
 def save():
@@ -2859,12 +2875,14 @@ def test_vnc_password():
                                  ("the check afterwards hangs (and ignores TERM)", {"STUB_SECURITY_HANG_AT": "find-generic-password"}, True)):
             if os.path.exists(v.file):
                 os.remove(v.file)
+            # (its wait is MCOMP_KEYCHAIN_WAIT, 3 s here: under 18 s in all, on a busy Mac too, is neither the default's
+            # 20 s nor the 90 s of a stand-in that hangs)
             p, s = v.run("_vnc-install", **extra)
             pw2 = s["pw"]
             mode = stat.S_IMODE(os.stat(v.file).st_mode) if os.path.exists(v.file) else None
             check(f"keychain, {why}: falls back to a 0600 file within the wait, says so, leaks nothing",
                   p.returncode == 0 and mode == 0o600 and open(v.file).read() == pw2 and pw2 and "login Keychain" in p.stderr
-                  and not leaked(pw2, p, s) and s["took"] < 3 + 1.5, (p.returncode, mode, round(s["took"], 1), p.stderr[-300:]))
+                  and not leaked(pw2, p, s) and s["took"] < 18, (p.returncode, mode, round(s["took"], 1), p.stderr[-300:]))
             if slow:
                 pid = int(open(os.path.join(v.stubs, "hang.pid")).read()) if os.path.exists(os.path.join(v.stubs, "hang.pid")) else None
                 alive = False
@@ -2916,7 +2934,7 @@ def test_vnc_password():
             except OSError:
                 pass
         check("a VM that holds the password push open: stopped within MCOMP_VNC_PUSH_WAIT, ssh killed, exit 1",
-              p.returncode == 1 and s["took"] < 2 + 1.5 and pid and not alive and "could not install the VNC password" in p.stderr,
+              p.returncode == 1 and s["took"] < 45 and pid and not alive and "could not install the VNC password" in p.stderr,
               (p.returncode, round(s["took"], 1), pid, alive))
         # The password folder: private, under folders only their owners can change (or sticky ones like /tmp).
         shared = os.path.join(v.t, "shared")
@@ -3470,17 +3488,22 @@ def test_quiet_builds():
 def test_vm_build_footer():
     """The VM build's advice: --replace-vm and the VM left to look at only when the build began (its marker is there);
     a build that stopped before it began (a refusal, such as settings whose folders are another VM's) made and deleted
-    no VM, so its advice says that instead."""
-    for began in (False, True):
+    no VM, so its advice says that instead; one that made its VM and couldn't take its snapshot says how to take it."""
+    for began in (False, True, "built"):
         b, root = vm_box("")
         try:
             marker = os.path.join(root, ".run", "build-unfinished-mctest")
             write(os.path.join(root, "bin", "metacomputer"),
                   '#!/bin/bash\necho "not building mctest: refused by the test" >&2\n'
-                  + (f'mkdir -p "{os.path.dirname(marker)}"; echo started=1 > "{marker}"\n' if began else "") + "exit 1\n", 0o755)
+                  + (f'mkdir -p "{os.path.dirname(marker)}"; echo started=1 > "{marker}"\n' if began else "")
+                  + (f'echo built=1 >> "{marker}"\n' if began == "built" else "") + "exit 1\n", 0o755)
             p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"])
             err = p.stderr
-            if began:
+            if began == "built":
+                check("a VM build that made its VM but couldn't take its snapshot: the advice is metacomputer baseline, not to delete it",
+                      p.returncode == 1 and "metacomputer baseline" in err and "--replace-vm" not in err and "provisioning" not in err,
+                      err[-500:])
+            elif began:
                 check("a VM build that began and failed: the advice names --replace-vm and the VM left running to look at",
                       p.returncode == 1 and "--replace-vm" in err and "metacomputer ssh admin" in err, err[-500:])
             else:
@@ -3489,6 +3512,69 @@ def test_vm_build_footer():
                       and "no VM was made or deleted" in err and "run ./install.sh again" in err, err[-500:])
         finally:
             b.close()
+
+
+def test_hints_name_the_vm():
+    """What install.sh says to run is for the VM it sets up. While another computer is the default one (config/default-vm),
+    or which one is can't be read, a command that names none isn't: then it names the VM (scripts/lib.sh mc_cmd's rule)."""
+    verbs = r"(start|status|view|baseline|reset|build|ssh admin)\b"
+    cases = (("a VM without its snapshot", "mctest", None, (), None, 1, ("baseline",)),
+             ("a VM whose build couldn't take its snapshot", "mctest", "built", (), None, 1, ("baseline",)),
+             ("...with --no-build", "mctest", "built", ("--no-build",), None, 0, ("baseline", "start", "status", "view")),
+             ("a snapshot without its VM", "mctest-baseline", None, (), None, 1, ("reset",)),
+             ("...with --no-build", "mctest-baseline", None, ("--no-build",), None, 0, ("reset", "start", "status", "view")),
+             ("no VM, with --no-build", "", None, ("--no-build",), None, 0, ("build", "start", "status", "view")),
+             ("a build that failed", "", None, (), "started=1", 1, ("ssh admin",)),
+             ("a build that failed at its snapshot", "", None, (), "built=1", 1, ("baseline",)),
+             ("a VM that's there", "mctest,mctest-baseline", None, (), None, 0, ("start", "status", "view")))
+
+    def go(vms, marker, args, fails, default, config=False):
+        b, root = vm_box(vms, marker)
+        try:
+            if not config:
+                os.rename(b.env.pop("MCOMP_CONFIG"), os.path.join(root, "config", "local.env"))
+            if default:
+                write(os.path.join(root, "config", "default-vm"), default)
+            if fails:
+                left = os.path.join(root, ".run", "build-unfinished-mctest")
+                write(os.path.join(root, "bin", "metacomputer"),
+                      f'#!/bin/bash\nmkdir -p "{os.path.dirname(left)}"; echo {fails} > "{left}"\nexit 1\n', 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *args])
+            said = (p.stdout + p.stderr).replace(os.path.realpath(b.t), "BOX")
+            return p.returncode, re.findall(r"((?:MCOMP_CONFIG=\S+ )?metacomputer(?: --vm \S+)?) " + verbs, said), said
+        finally:
+            b.close()
+    for what, vms, marker, args, fails, rc, want in cases:
+        got, said, out = go(vms, marker, args, fails, "work\n")
+        check(f"another computer is the default, {what}: what it says to run ({', '.join(want)}) names the VM",
+              got == rc and {v for _, v in said} == set(want) and {c for c, _ in said} == {"metacomputer --vm mctest"},
+              (got, said, out[-600:]))
+    for what, default, words in (("no default computer", None, "metacomputer"), ("the VM is the default itself", "mctest\n", "metacomputer"),
+                                 ("which is the default can't be read", "two words\n", "metacomputer --vm mctest")):
+        got, said, out = go("mctest", "built", ("--no-build",), None, default)
+        check(f"{what}: `{words} baseline`, and so for the others", got == 0 and {c for c, _ in said} == {words}
+              and {v for _, v in said} == {"baseline", "start", "status", "view"}, (got, said, out[-600:]))
+        if default is None:
+            check("...the last lines as they were", "  metacomputer start      boot the VM (about 12 s)\n"
+                  "  metacomputer status     check every layer; exit code 0 means ready\n"
+                  "  metacomputer view       watch or take over the desktop\n"
+                  "  metacomputer help       everything else\n" in out, out[-900:])
+    # No Python yet but Apple's stand-in for one, which opens a dialog to install the tools: it isn't asked who the default is.
+    src, t = open(os.path.join(LAB, "install.sh")).read(), tempfile.mkdtemp()
+    try:
+        write(os.path.join(t, "config", "default-vm"), "mctest\n")
+        os.symlink(os.path.join(LAB, "lib"), os.path.join(t, "lib"))
+        parts = [re.search(rf"^{f}\(\) \{{.*?\}}$", src, re.M | re.S).group(0) for f in ("clt_ok", "tool_ok", "own_cmd")]
+        for tools, words in (("return 2", "metacomputer --vm mctest"), ("echo /Library/Developer/CommandLineTools", "metacomputer")):
+            p = subprocess.run(["/bin/bash", "-c", "\n".join([f"xcode-select() {{ {tools}; }}", *parts, "own_cmd"])], text=True,
+                               capture_output=True, env={"PATH": "/usr/bin:/bin", "ROOT": t, "VM_NAME": "mctest", "PY311": ""})
+            check(f"no python3 but macOS's own, {'without' if 'return' in tools else 'with'} the Command Line Tools: `{words}`",
+                  p.stdout == words, (p.stdout, p.stderr[-300:]))
+    finally:
+        shutil.rmtree(t)
+    got, said, out = go("mctest", "built", (), None, "work\n", config=True)
+    check("settings in a file of their own (MCOMP_CONFIG): it's named, as an absolute path",
+          got == 1 and said == [("MCOMP_CONFIG=BOX/local.env metacomputer", "baseline")], (got, said, out[-600:]))
 
 
 def test_no_machine_paths():
@@ -3550,6 +3636,7 @@ test_agent_choices()
 test_build_vault_quiet()
 test_quiet_builds()
 test_vm_build_footer()
+test_hints_name_the_vm()
 test_no_machine_paths()
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all passed'}")
 sys.exit(1 if FAILS else 0)

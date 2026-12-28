@@ -16,14 +16,13 @@ pv_cloudflare_build_first_step() {
     remote_py create --vm "$VM_NAME" --op "$op" || die "the control Worker wasn't made (above); metacomputer --vm $VM_NAME status shows what's there"
   else
     remote_can_ask || die "setting $VM_NAME up again needs its control Worker's key on this Mac"
-    say "its control Worker exists: setting it up again"
+    say "its control Worker exists: setting it up again, if it isn't set up"
+    # One that's set up isn't set up again: asked through its Worker, before anything else in one that runs (a Worker
+    # refuses commands once the setup has finished: this Mac's record says that one is set up).
+    look_running
+    [ "$RUNS" = 0 ] || check_unfinished exec
     remote_py wake --vm "$VM_NAME" >/dev/null || die "couldn't start the container (above)"
-    WOKEN=1                   # a failure stops it again (cleanup_failed)
-    # One that's set up isn't set up again: its Worker refuses commands once it's set up (asked, before anything).
-    if ! remote_py exec --vm "$VM_NAME" --timeout 60 -- test ! -f /var/lib/metacomputer/finalized >/dev/null 2>&1; then
-      BUILD_QUIET_EXIT=1
-      die "$VM_NAME is set up already (metacomputer --vm $VM_NAME status). To set it up from scratch: metacomputer vm delete $VM_NAME, then vm create it again"
-    fi
+    [ "$RUNS" = 1 ] || check_unfinished exec
     open_setup
     RESUMING=1
     remote_py egress --vm "$VM_NAME" --set internet --setup >/dev/null || die "couldn't open the egress for the setup's downloads (above)"
@@ -51,10 +50,6 @@ pv_cloudflare_build_first_step() {
   remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"
   MC_T_USER=""
   wait_ssh admin 120 || die "metacomputer's own key doesn't sign in to the container as $ADMIN_USER (through the broker)"
-  if gssh admin 'test -f /var/lib/metacomputer/finalized'; then
-    BUILD_QUIET_EXIT=1; SETUP_OPEN=0
-    die "$VM_NAME is set up already (metacomputer --vm $VM_NAME status). To set it up from scratch: metacomputer vm delete $VM_NAME, then vm create it again"
-  fi
   keep_awake_start            # a connection held open: an open one keeps the container from its idle stop
   setup_deadline_check
   ARCH_SEEN="$(gssh admin 'dpkg --print-architecture')"

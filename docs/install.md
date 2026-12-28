@@ -126,7 +126,8 @@ Running it again never deletes a VM. If a VM build was interrupted, or a VM is
 there without its clean snapshot, the installer stops and says so (with
 `--no-build` it just says so and succeeds). A VM without its snapshot may hold
 your work. It's replaced only when you add `--replace-vm` (`curl … | bash -s --
---replace-vm`, or `./install.sh --replace-vm`); `--yes` never implies it.
+--replace-vm`, or `./install.sh --replace-vm`); `--yes` never implies it. Everything
+in the VM goes then; if it's running, its recordings are copied to this Mac first.
 
 One install runs at a time for your user account, whatever checkout or home
 folder it uses. Changes to a VM run one at a time too: a build, `reset`,
@@ -346,7 +347,7 @@ if your settings set it); when a build fails, the end of its log is shown.
 | `--no-chrome` | Firefox only in the VM |
 | `--lume=mcomp-vm` / `--lume=standard` | The VM runner: mcomp-vm (the default; built from source, can keep your clipboard, audio and Rosetta away from the VM) or Cua's notarized Lume release (always shares them) |
 | `--no-build` | Set everything up but don't build the VM yet |
-| `--replace-vm` | Delete the VM and its clean snapshot and build them again (otherwise a VM is never replaced) |
+| `--replace-vm` | Delete the VM and its clean snapshot, with everything in them, and build them again (otherwise a VM is never replaced). A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole (not for a VM whose build didn't finish) |
 | `--fresh-sources` | Build the host tools and mcomp-vm from new temporary clones (the tools even if they're up to date), leaving the checkout's `.cache` alone; what setup from the plugin uses |
 | `--no-claude` | Leave Claude Code alone, in this run and later ones (`--claude` undoes it) |
 | `--claude` | Set Claude Code up even after an earlier `--no-claude` |
@@ -429,8 +430,8 @@ installed and what built each VM; `metacomputer status` says when a newer releas
 out (`UPDATE_CHECK=off` turns that check off). An update doesn't rebuild the VM, and its check only reads from the VM
 (no self-test), so windows and unsaved work in it are left alone. When the
 CHANGELOG says a change takes effect on the next build, rebuild with
-`metacomputer build --replace` when you're ready (it replaces the VM and its
-clean snapshot). get.sh leaves a checkout
+`metacomputer build --replace` when you're ready (it asks, then replaces the VM and
+its clean snapshot). get.sh leaves a checkout
 alone if it has local changes or is on a branch of your own. A plugin installed
 from GitHub updates with `claude plugin update metacomputer@metacomputer`.
 
@@ -491,6 +492,7 @@ names the one it's about (`metacomputer --vm NAME ...`).
 | `couldn't list the VMs` | The VM runner's `ls` failed, so the installer can't tell whether your VM exists, and it changes nothing. Check that `mcomp-vm ls` works, then run it again. |
 | `an earlier build of … didn't finish` | The VM build was interrupted. Everything else is set up. `./install.sh --replace-vm` deletes the unfinished VM and builds it again; finished downloads are kept. |
 | `… exists without its clean snapshot` | The VM is there, but not its baseline, and nothing says a build was under way, so it may hold your work and is left alone. To keep it, make its current state the baseline: `metacomputer baseline`. To start over: `./install.sh --replace-vm`. |
+| `… is built, but its clean snapshot … wasn't made` | The build finished the VM, but couldn't copy it to its baseline (it didn't stop in time, say). Stop it (`metacomputer stop`), then `metacomputer baseline` makes the baseline from the VM as it is now and finishes the build. To build it again instead: `./install.sh --replace-vm`. |
 | `… is missing, but its clean snapshot … is there` | Restore the VM from the snapshot: `metacomputer reset`. Or build both again: `./install.sh --replace-vm`. |
 | `isn't a plain checkout of the project` | You ran setup from the plugin with a folder that holds another checkout, local changes, a branch of its own, build outputs, other files, or settings that choose a command, a source or a pin. Nothing in it was run; the message says what's wrong, and whether the checkout was changed (at most, brought to the release). Use a new folder (`setup --dir …`), or run that checkout's `./install.sh` yourself. |
 | `another build or change of the VM … is running` | A build, `reset`, `restore`, `baseline` or `checkpoint` of the same VM is running (the message names it). Wait for it to finish, then run the command again. |
