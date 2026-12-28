@@ -1671,6 +1671,61 @@ def own_name_checks():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def last_steps_checks():
+    """What `record stop`'s last steps leave when one of them goes wrong (lib/recording.py blank, publish)."""
+    print("# a recording's last steps, when one goes wrong")
+    import argparse
+    import errno
+    import recording
+    td = tempfile.mkdtemp(prefix="mcomp-rec-last-")
+    rec, tools, shields = (os.path.join(td, x) for x in ("rec", "tools", "shields.jsonl"))
+    for d in (rec, tools):
+        os.makedirs(d)
+    video, now = os.path.join(td, "white.mp4"), time.time()
+    env = dict(os.environ, MCOMP_RUN_DIR=os.path.join(td, "run"), PATH=tools + os.pathsep + os.environ["PATH"])
+
+    def stand_in(tool, text):
+        with open(os.path.join(tools, tool), "w") as f:
+            f.write("#!/bin/bash\n" + text)
+        os.chmod(f.name, 0o755)
+
+    def blank(name):
+        """A five-second recording a secret was on screen during, blanked: its exit status, what it said, what's left."""
+        f = os.path.join(rec, f".{name}.unfinished.mp4")
+        shutil.copy(video, f)
+        r = subprocess.run([sys.executable, REC, "blank", f, "--shields", shields, "--started", f"{now - 6:.2f}", "--ended",
+                            f"{now - 1:.2f}", "--min-free-gb", "0"], capture_output=True, text=True, env=env, timeout=120)
+        return r.returncode, r.stderr, sorted(n for n in os.listdir(rec) if name in n)
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        with open(shields, "w") as f:
+            for ev, t in (("start", now - 5), ("end", now - 4)):
+                f.write(json.dumps({"event": ev, "id": "s1", "t": t}) + "\n")
+
+        stand_in("ffmpeg", 'printf "not a video" > "${!#}"\n')
+        got = blank("bad")
+        check("a blanked copy that isn't a video when ffmpeg is done: nothing of it is left, whatever becomes of the recording",
+              got[0] == 5 and got[2] == [], got)
+        os.remove(os.path.join(tools, "ffmpeg"))
+
+        # A drive that keeps no rights: the recording gets its name all the same.
+        real, f = os.chmod, os.path.join(rec, ".plain.unfinished.mp4")
+        shutil.copy(video, f)
+
+        def refuses(*_a, **_k):
+            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+        os.chmod = refuses
+        try:
+            rc = recording.cmd_publish(argparse.Namespace(file=f, out=os.path.join(rec, "plain.mp4")))
+        finally:
+            os.chmod = real
+        check("a drive that refuses to set a file's rights: the recording gets its name all the same", rc == 0
+              and [n for n in os.listdir(rec) if "plain" in n] == ["plain.mp4"], (rc, os.listdir(rec)))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def description_checks():
     """What a description file (.json beside a video; the VM's to write in what's synced from it) can cost: one that's too
     big, too deep or no description at all is a recording without one, for the listing, `record moments` and the listing
@@ -2096,6 +2151,7 @@ def main():
         record_cli_checks()
         stop_cut_short_checks()
         own_name_checks()
+        last_steps_checks()
         description_checks()
         shot_checks()
         task_sync_checks()

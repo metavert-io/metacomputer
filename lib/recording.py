@@ -989,7 +989,8 @@ def blank_room(folder, size, min_free):
 
 
 def blank_into(a, out, ranges, whole, min_free, stop):
-    """OUT: the recording with RANGES (or all of it) black and silent. None once it's there, else why it isn't."""
+    """OUT: the recording with RANGES (or all of it) black and silent. None once it's there, else why it isn't (nothing of
+    it is left then)."""
     when = "" if whole else ":enable='" + "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in ranges) + "'"
     # The sound too: a page can read a key aloud. Silent over the same ranges (re-encoded), or none when it can't be
     # told whether there is any.
@@ -1003,6 +1004,8 @@ def blank_into(a, out, ranges, whole, min_free, stop):
     why = run_ffmpeg(args, out, min_free, stop, seconds=max(600.0, length * 4), quiet=True)
     if why is None and not (os.path.isfile(out) and probe_duration(out) is not None):
         why = "interrupted" if stop.now() else "failed"
+        with contextlib.suppress(OSError):
+            os.unlink(out)
     return why
 
 
@@ -1046,7 +1049,8 @@ def cmd_publish(a):
         os.umask(mask)
         dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            os.chmod(a.file, 0o600 if is_private(new) else 0o666 & ~mask)
+            with contextlib.suppress(OSError):       # (a drive without them)
+                os.chmod(a.file, 0o600 if is_private(new) else 0o666 & ~mask)
             try:
                 storage.rename_excl(dfd, os.path.basename(a.file), dfd, new)
             except OSError as e:
