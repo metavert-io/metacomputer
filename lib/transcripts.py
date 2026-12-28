@@ -107,12 +107,11 @@ def formats():
 
 def _agent_format(takes, taken, tr, ev, typ, t, st, slim):
     """Whether an agent's format takes the event (the first of takes [(name, take)] that says it's its own). One whose
-    take raises is left out from then on, for every transcript, and noted (unread_agents), and the event goes on to the
-    others; this transcript is given up (the exception goes on) only when that format had already taken an event of it
-    (taken) or added a call: it's that agent's, read in part."""
-    i = 0
-    while i < len(takes):
-        n, take = takes[i]
+    take raises is left out from then on, for every transcript, and noted (unread_agents), and the answer is None: it
+    may have changed what was read so far, so parse() reads the transcript again without it. The transcript is given
+    up (the exception goes on) only when that format had already taken an event of it (taken) or added a call: it's
+    that agent's, read in part."""
+    for n, take in takes:
         calls = len(tr.calls)
         try:
             if take(tr, ev, typ, t, st, slim):
@@ -120,11 +119,9 @@ def _agent_format(takes, taken, tr, ev, typ, t, st, slim):
                 return True
         except Exception as e:
             _FAILED.setdefault(n, f"its FORMAT failed: {type(e).__name__}")
-            del takes[i]
-            if n in taken or len(tr.calls) != calls:
+            if n in taken or len(tr.calls) > calls:
                 raise
-            continue
-        i += 1
+            return None
     return False
 
 
@@ -360,7 +357,17 @@ def _ms(v):
 def parse(path, events=None, slim=False):
     """Read a transcript (or the given events) into a Transcript. Fields of the wrong type are ignored, at most
     MAX_CALLS tool calls are kept, and with slim=True each call keeps only a bounded() copy of its input (and a
-    Bash call its first 2,000 characters of command). `tr.info` says whether reading was cut short."""
+    Bash call its first 2,000 characters of command). `tr.info` says whether reading was cut short. When an agent's
+    format fails on it (_agent_format), it's read again from its start without that one, once for each at most."""
+    events = list(events) if events is not None else None
+    while True:
+        tr = _parse(path, events, slim)
+        if tr is not None:
+            return tr
+
+
+def _parse(path, events, slim):
+    """parse(), once: None when an agent's format failed on an event, left out from the next time on."""
     tr = Transcript(path)
     tr.info = {}
     st = State()
@@ -381,7 +388,10 @@ def parse(path, events=None, slim=False):
             tr.final = ev
             tr.kind = "stream"
             continue
-        if takes and _agent_format(takes, taken, tr, ev, typ, t, st, slim):        # an agent's own format
+        took = _agent_format(takes, taken, tr, ev, typ, t, st, slim) if takes else False      # an agent's own format
+        if took is None:
+            return None
+        if took:
             continue
         if typ not in ("assistant", "user"):
             continue

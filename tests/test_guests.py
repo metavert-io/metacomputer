@@ -616,6 +616,7 @@ held() { if MCOMP_RUN_DIR="$RUN_DIR" "$PY" "$LAB_ROOT/lib/owners.py" sitting >/d
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { :; }; ok() { :; }; warn() { :; }
 vm_exists() { return 0; }; user_tty() { return 0; }; mc_gs_load() { :; }
+vm_run_pid() { return 1; }; proc_field() { ps -o "$1=" -p "$2"; }          # (the window stood in for below has no process)
 gs_macos_run_display() { echo native; }
 gs_macos_help_has() { case ",${HELP:-type}," in *",$1,"*) return 0 ;; esac; return 1; }
 gs_macos_run_clipboard() { [ "${CLIP:-1}" = 1 ]; }
@@ -648,6 +649,50 @@ def macos_approve_run(scene, **env):
         steps = open(log).read().split("\n")
         left = os.path.exists(os.path.join(run, "owners", "sitting"))
     return r, [x for x in steps if x], left
+
+
+# The setup run's start (gs_macos_start_window, scripts/lib.sh vm_start) with the VM stood in for by a process, and a
+# signal that comes right as it's started, before anything has noted which process it is.
+MACOS_OPENING_HARNESS = r"""
+set -u
+LOG="$1"; RUN_DIR="$2"; LAB_ROOT="$3"; REAL_PY="$4"; LOG_DIR="$2"; SOCK_DIR="$2"; LUME=mcomp-vm
+. guests/macos/cli.sh
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""; MC_RUN_VNC=(--vnc disabled); STORAGE_RUN_ARGS=(); MC_SA=()
+eval "$(sed -n '/^vm_start() {/,/^}/p' scripts/lib.sh)"
+PY=py; py() { case "$*" in *"liveview.py gui") return 0 ;; esac; "$REAL_PY" "$@"; }
+held() { if MCOMP_RUN_DIR="$RUN_DIR" "$REAL_PY" "$LAB_ROOT/lib/owners.py" sitting >/dev/null 2>&1; then echo held; else echo free; fi; }
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+for f in vm_lock_or_die mc_own_name netgw_start netgw_stop runner_vnc_args host_sharing_args mc_sa storage_release hub_stop; do
+  eval "$f() { :; }"
+done
+mc_storage_need() { :; }; vm_settled_status() { echo stopped; }; vm_running_limit_ok() { return 0; }; vm_mac() { echo aa; }
+vm_run_pid() { return 1; }; proc_field() { ps -o "$1=" -p "$2"; }; vm_dir() { echo "$RUN_DIR"; }
+vm_running() { [ -s "$LOG.vm" ] && kill -0 "$(cat "$LOG.vm")" 2>/dev/null; }
+daemonize() { sleep 300 >/dev/null 2>&1 & echo "$!" > "$LOG.vm"; kill -"$SIGNAL" $$; }
+vm_stop() { echo "stopped while $(held)" >> "$LOG"; kill "$(cat "$LOG.vm")"; wait "$(cat "$LOG.vm")" 2>/dev/null || true; }
+wait_ssh() { echo "went on" >> "$LOG"; }; wait_session() { :; }
+VM_NAME=mctest-x; MACOS_SETUP_HELP=type
+gs_macos_sitting_begin
+gs_macos_start_window setup
+echo "past the signal" >> "$LOG"
+"""
+
+
+def macos_opening_run(sig):
+    with tempfile.TemporaryDirectory(dir="/tmp") as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        r = subprocess.run(["/bin/bash", "-c", MACOS_OPENING_HARNESS, "harness", log, td, LAB, sys.executable], cwd=LAB,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                           env={**{k: v for k, v in os.environ.items() if k != "MCOMP_RUN_DIR"}, "SIGNAL": sig})
+        pid = int(open(log + ".vm").read())
+        try:
+            os.kill(pid, signal.SIGKILL)
+            left = True
+        except ProcessLookupError:
+            left = False
+        return r, open(log).read().split("\n")[:-1], left, os.path.exists(os.path.join(td, "owners", "sitting"))
 
 
 # `macos baseline`, its computer and terminal stood in for: each step logged, in order. TTY: 1 at the user's own
@@ -778,6 +823,11 @@ def macos_hold_checks():
           r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))
     r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=1)
     check("...and not when the open run shares it already", r.returncode == 0 and "window held" not in steps, steps)
+    for sig, rc in (("INT", 130), ("HUP", 129), ("TERM", 143)):
+        r, steps, run_left, left = macos_opening_run(sig)
+        check(f"SIG{sig} right as the setup run is started, before its process is noted: it's ended too, while the computer "
+              "is held, then let go", r.returncode == rc and steps == ["stopped while held"] and not run_left and not left,
+              (r.returncode, steps, run_left, left, r.stderr[-300:]))
     src = macos_src()
     a = macos_body(src, "gs_macos_after_setup")
     check("...and on success the approval lets go before the VM starts the usual way (its hub then starts on a call)",

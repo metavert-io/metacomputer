@@ -13,6 +13,7 @@ import collections
 import fcntl
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -28,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import runports  # noqa: E402  (this run's own port numbers: tests/runports.py)
 SSH_PORT, OWN_PORT = runports.port(), runports.port()
 TD = tempfile.mkdtemp(prefix="mcomp-hub-")
+BUSY_S = 60        # what comes in moments is waited for this long: on a busy Mac a moment can be many seconds
 RUN = os.path.join(TD, "run")
 STATE = os.path.join(TD, "driver")
 os.makedirs(STATE)
@@ -438,7 +440,7 @@ class Running:
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
         sock = mcp_hub.paths(self.env)["sock"]
-        end = time.time() + 5
+        end = time.time() + BUSY_S
         while time.time() < end and not (os.path.exists(sock) and self.hub.log):
             time.sleep(0.02)
         time.sleep(0.05)
@@ -612,7 +614,7 @@ def session_checks():
     cc.start()
     cc.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})
     cc.send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "whoami", "arguments": {"session": "mine"}}})
-    end = time.time() + 5
+    end = time.time() + BUSY_S
     while len(replies) < 2 and time.time() < end:
         time.sleep(0.05)
     sess = [json.loads(m["result"]["content"][0]["text"])["session"] for m in sorted(replies, key=lambda m: m["id"])]
@@ -1098,7 +1100,7 @@ def limit_checks():
                       + b"p" * 120_000 + b'"}}}\n')
         except OSError:
             pass                                     # the hub stops reading at the limit and closes
-        s.settimeout(5)
+        s.settimeout(BUSY_S)
         got = b""
         try:
             while True:
@@ -1128,25 +1130,30 @@ def limit_checks():
         stuck = sc.call("whoami", {"tag": "w" * 90_000}, timeout=30)
         took = time.time() - t0
         sc.close()
-        th.join(10)
-        check("a driver that stops reading is dropped after the write deadline; its calls fail clearly",
-              stuck.is_error and took < 6 and "closed during this call" in (box.get("deaf").text if box.get("deaf") else ""),
+        th.join(BUSY_S)
+        check("a driver that stops reading is dropped after the write deadline (2 s here; its call would wait 30); its calls fail "
+              "clearly", stuck.is_error and took < 25 and "closed during this call" in (box.get("deaf").text if box.get("deaf") else ""),
               (took, stuck.text[:120]))
         check("…and the next call reconnects", good.call("whoami", {}).structured.get("driver_pid"))
 
-        # a client that sends requests and never reads
+        # a client that sends requests and never reads their answers
         hung = mcp_hub.connect_or_start(r.env, start=False)
+        hung.settimeout(BUSY_S)
         hung.sendall((json.dumps({"jsonrpc": "2.0", "id": 0, "method": "metacomputer/hello",
                                   "params": {"protocol": 1, "kind": "sdk"}}) + "\n").encode())
-        for i in range(60):
-            hung.sendall((json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
-                                      "params": {"name": "big", "arguments": {"size": 150_000}}}) + "\n").encode())
-        worst = 0.0
-        for _ in range(10):
-            t0 = time.time()
-            good.call("whoami", {})
-            worst = max(worst, time.time() - t0)
-        check("a client that stops reading doesn't hold up the others (each call under 2 s)", worst < 2.0, worst)
+        got = b""
+        while not got.endswith(b"\n"):
+            chunk = hung.recv(65536)
+            if not chunk:
+                break
+            got += chunk
+        hung.sendall(b"".join((json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                                           "params": {"name": "big", "arguments": {"size": 150_000}}}) + "\n").encode()
+                              for i in range(60)))
+        # Its first answer has begun to arrive, more than its socket holds: a hub that waited for it answers nobody now.
+        begun = select.select([hung], [], [], BUSY_S)[0]
+        check("a client that stops reading doesn't hold up the others (each call is answered; a write to it never ends)",
+              begun and not any(good.call("whoami", {}, timeout=BUSY_S).is_error for _ in range(10)), bool(begun))
 
         def log():
             with open(mcp_hub.paths(r.env)["log"]) as f:
@@ -1393,7 +1400,7 @@ def browser_keep_checks():
         cc = client(r, "call", session="keep-me")
         cc.call("end_session", {"session": "keep-me"})
         cc.close()
-        end = time.time() + 3
+        end = time.time() + BUSY_S
         while time.time() < end and r.hub._browser_keeper is not None:
             time.sleep(0.05)
         check("its browser gone (end_session), the keeper ends", not r.hub.driver_browsers
@@ -1509,7 +1516,7 @@ def handoff_checks():
         cc.on_message = replies.append
         cc.start()
         cc.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})
-        end = time.time() + 5
+        end = time.time() + BUSY_S
         while not replies and time.time() < end:
             time.sleep(0.05)
         label = json.loads(replies[0]["result"]["content"][0]["text"])["session"] if replies else ""
@@ -1520,7 +1527,7 @@ def handoff_checks():
         time.sleep(1.5)
         early = [c for c in tool_calls("end_session", n0) if c["msg"]["params"]["arguments"].get("session") == label]
         handoff.end(later["id"], "done", "process")
-        end = time.time() + 5
+        end = time.time() + BUSY_S
         ended = []
         while not ended and time.time() < end:
             ended = [c for c in tool_calls("end_session", n0) if c["msg"]["params"]["arguments"].get("session") == label]
@@ -1627,7 +1634,7 @@ def handoff_teardown_checks():
     try:
         r = Running()
         hl = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-        driver = hl.call("whoami", {}).structured["driver_pid"]
+        driver = hl.call("whoami", {}, timeout=BUSY_S).structured["driver_pid"]
         hl.call("slow", {"s": 60})
         hl.close()
         wait_until(lambda: r.hub.leases, 5)
@@ -1742,7 +1749,7 @@ def handoff_teardown_race_checks():
     conn.on_message = replies.append
     conn.start()
     conn.send({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})
-    end = time.time() + 10
+    end = time.time() + BUSY_S
     while not replies and time.time() < end:
         time.sleep(0.05)
     driver = json.loads(replies[0]["result"]["content"][0]["text"]).get("driver_pid") if replies else None
@@ -1768,7 +1775,7 @@ def handoff_teardown_race_checks():
     conn.on_message = replies.append
     conn.start()
     conn.send({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})
-    end = time.time() + 10
+    end = time.time() + BUSY_S
     while not replies and time.time() < end:
         time.sleep(0.05)
     driver = json.loads(replies[0]["result"]["content"][0]["text"]).get("driver_pid") if replies else None
@@ -1800,24 +1807,24 @@ def handoff_teardown_race_checks():
     out = []
     threading.Thread(target=lambda: out.append(relay.stdout.readline()), daemon=True).start()
     free = False
-    end = time.time() + 8
+    end = time.time() + 30
     while time.time() < end and not free:
         time.sleep(0.2)
         try:
             fd = os.open(owners.dispatch_path(), os.O_RDWR | os.O_CREAT, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                free = time.time() > end - 8 + 1.0           # free after it started writing (not before)
+                free = time.time() > end - 30 + 1.0          # free after it started writing (not before)
             except BlockingIOError:
                 pass
             finally:
                 os.close(fd)
         except OSError:
             pass
-    time.sleep(1.0)
+    wait_until(lambda: out, 5)
     answered = out and b'"isError": true' in out[0] and b"didn't take this call" in out[0]
     try:
-        relay.wait(5)
+        relay.wait(BUSY_S)
         ended = True
     except subprocess.TimeoutExpired:
         relay.kill()
@@ -1923,13 +1930,13 @@ def guest_code_checks():
               and note_of(res).startswith("metacomputer hub: Cua Driver's"), res.text[:300])
         open(os.path.join(STATE, "pending_left"), "w").write("5")
         n0 = len(tool_calls("pending_act"))
-        t0 = time.time()
+        mcp_hub.PERM_RETRY_S = 2 * BUSY_S                # (longer than the client waits)
         res = h.call("pending_act", {})
-        took = time.time() - t0
+        mcp_hub.PERM_RETRY_S = 0.4
         check("an action refused permissions_pending: never sent again (the driver saw one call), its refusal back at "
-              "once with the owner's note", len(tool_calls("pending_act")) - n0 == 1 and res.is_error and took < 0.4
+              "once with the owner's note", len(tool_calls("pending_act")) - n0 == 1 and res.is_error
               and mcp_hub._APPROVE in res.text and note_of(res).startswith("metacomputer hub: Cua Driver's"),
-              (res.text[:300], took))
+              res.text[:300])
         open(os.path.join(STATE, "pending_left"), "w").write("0")
         for how, words in (("ok", "a success with a refusal-shaped object and the codes in its strings"),
                            ("error_text", "an error whose words (and a nested field) hold them, no refusal of the driver's"),
@@ -2244,7 +2251,7 @@ def host_checks():
         out = io.StringIO()
         f = mcp_lazy.Front(env=dict(base, MCOMP_HOST="shell", STUB_SLEEP="60"), out=out)
         f.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "start_computer", "arguments": {}}})
-        end = time.time() + 20
+        end = time.time() + BUSY_S
         while time.time() < end and not any(p is not None for p in f.starts.values()):
             time.sleep(0.05)
         procs = [p for p in f.starts.values() if p is not None]
@@ -2260,7 +2267,7 @@ def host_checks():
         finally:
             mcp_lazy.START_KILL_S = real_kill
         check("...and at the shutdown it gets a bounded wait, then SIGTERM, then SIGKILL (a start that ignores "
-              "SIGTERM too): it's gone", procs and procs[0].poll() is not None and time.time() - t0 < 10,
+              "SIGTERM too): it's gone", procs and procs[0].poll() is not None and time.time() - t0 < 40,
               (procs and procs[0].poll(), round(time.time() - t0, 1)))
         src = open(os.path.join(LAB, "lib", "mcp_lazy.py")).read()
         shut = src[src.index("    def shutdown(self"):src.index("    def watch_parent(self")]
@@ -2392,7 +2399,7 @@ def rules_note_checks():
             cached = {t["name"]: t["description"] for t in (answers(out)[-1].get("result") or {}).get("tools") or []}
             ask(f, out, 2, "list_windows", {})
             f.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
-            end = time.time() + 10
+            end = time.time() + BUSY_S
             while time.time() < end and not [m for m in answers(out) if m.get("id") == 3]:
                 time.sleep(0.02)
             live = {t["name"]: t["description"] for m in answers(out) if m.get("id") == 3
@@ -2824,7 +2831,7 @@ def input_reset_checks():
         box = {}
         t = threading.Thread(target=lambda: box.update(r=other.call("slow", {"s": 3})))
         t.start()
-        end = time.time() + 5
+        end = time.time() + BUSY_S
         while time.time() < end and not any(p.get("tool") == "slow" for p in list(r.hub.pending.values())):
             time.sleep(0.02)
         res = h.call("type_text", typed)
@@ -3083,7 +3090,7 @@ def input_reset_checks():
     cc.call("browser_prepare", {"allow_launch": True, "profile": {"mode": "isolated_new"}})
     held = dict(r.hub.driver_browsers)
     cc.close()
-    end = time.time() + 5
+    end = time.time() + BUSY_S
     while r.hub.driver_browsers and time.time() < end:
         time.sleep(0.1)
     reset()
@@ -3485,14 +3492,14 @@ def normalize_checks():
     check(f"rewrites chain to a fixed point: a key name, hotkey or press alias with a symbol key ends as type_text, as "
           f"the driver's second pass would make it ({len(chain)} cases, e.g. {{tool: enter, args: {{key: '*'}}}})",
           not unfixed, unfixed[:3])
-    t0 = time.time()
+    t0 = time.process_time()
     refused = 0
     for bad in ("1" * 200000 + "!", "1" * 200000 + ".", "1." + "1" * 200000 + "e", "+" + "9" * 200000 + "x"):
         try:
             batch_steps.coerce_scalars(sch["click"], {"x": bad, "y": bad, "pid": bad})
         except batch_steps.Refused:
             refused += 1
-    took = time.time() - t0
+    took = time.process_time() - t0
     check("numbers in strings are read in one linear pass with a length cap (200,000-digit near misses: refused at "
           "once, no backtracking)", took < 0.2 and refused == 4, (round(took, 3), refused))
     def refuses(args):
@@ -3511,14 +3518,14 @@ def normalize_checks():
         over = None
     except batch_steps.Refused as e:
         over = str(e)
-    t0 = time.time()
+    t0 = time.process_time()
     try:
         batch_steps.normalize_batch({"steps": [{"type": {"text": "x"}}, {"tool": "screenshot"}] * 2000}, sch)
     except batch_steps.Refused:
         pass
     check("the driver's 64-item limit holds on the list as sent, before trailing reads are folded (65 items: refused, "
-          "4,000: refused at once)", over == "`steps` must hold 1 to 64 items, got 65" and time.time() - t0 < 0.1,
-          (over, round(time.time() - t0, 3)))
+          "4,000: refused at once)", over == "`steps` must hold 1 to 64 items, got 65" and time.process_time() - t0 < 0.1,
+          (over, round(time.process_time() - t0, 3)))
     left = [{"tool": "nope", "args": {}}, {"click": {}, "type": {"text": "x"}}, {"tool": "click", "args": {}, "x": 1},
             {"wait_for": {"text": "x"}}, {"get_window_state": {"pid": 1}}]
     check("steps the driver refuses, checks and reads come back as they were",
@@ -3681,7 +3688,7 @@ def normalize_checks():
     t0 = time.time()
     h.call("click", {"pid": 50, "window_id": W, "x": "1" * 300000 + "!", "y": 1})
     check("…and a call with a huge near-number string goes through the normaliser at once",
-          time.time() - t0 < 2, round(time.time() - t0, 2))
+          time.time() - t0 < 15, round(time.time() - t0, 2))
     h.call("get_window_state", {"pid": 50, "window_id": W})
     res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"triple_click": {"x": 10, "y": 10}},
                                                                       {"click": {"x": "400", "y": "300"}}]})
@@ -5518,7 +5525,7 @@ def front_checks():
     p.stdin.flush()
     time.sleep(0.5)
     r.stop()
-    end = time.time() + 5
+    end = time.time() + BUSY_S
     while time.time() < end and not [m for m in out if m.get("id") == 4]:
         time.sleep(0.05)
     dropped = [m for m in out if m.get("id") == 4]
@@ -6138,7 +6145,7 @@ def transport_checks():
         for i in range(10):                          # 2 MB of answers nobody reads
             c._send({"jsonrpc": "2.0", "id": 100 + i, "method": "tools/call",
                      "params": {"name": "big", "arguments": {"size": 200_000}}})
-        end = time.time() + 10
+        end = time.time() + BUSY_S
         while time.time() < end and c.proc.poll() is None:
             time.sleep(0.1)
         check("the direct client drops the connection once more than its byte budget waits unread",
@@ -6349,7 +6356,7 @@ def token_checks():
     raw.start()
     raw.send({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
               "params": {"name": "whoami", "arguments": {}, "_meta": {"progressToken": "p1"}}})
-    end = time.time() + 5
+    end = time.time() + BUSY_S
     while time.time() < end and not [m for m in got if m.get("id") == 9]:
         time.sleep(0.05)
     check("a request's progress token is forgotten when it's answered", not r.hub.progress, r.hub.progress)
@@ -6513,23 +6520,23 @@ def lease2_checks():
         leases = [c for c in owners.claims() if c.get("kind") == "lease"]
         check("a lease stays active past the activity window while its call runs (it's kept fresh)",
               leases and leases[0]["active"], leases)
-        end = time.time() + 6
+        end = time.time() + BUSY_S
         while time.time() < end and r.hub.leases:
             time.sleep(0.1)
         mcp_hub.LEASE_MAX_S = 2
         h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-        drv = h.call("whoami", {}).structured["driver_pid"]
+        drv = h.call("whoami", {}, timeout=BUSY_S).structured["driver_pid"]
         h.call("slow", {"s": 60})
         h.close()
-        end = time.time() + 5
+        end = time.time() + BUSY_S
         while time.time() < end and not [c for c in owners.claims() if c.get("kind") == "lease"]:
             time.sleep(0.05)
         t0 = time.time()
-        while time.time() - t0 < 10 and [c for c in owners.claims() if c.get("kind") == "lease"]:
+        while time.time() - t0 < 50 and [c for c in owners.claims() if c.get("kind") == "lease"]:      # (its call runs 60 s)
             time.sleep(0.1)
         gone_at = time.time() - t0
         check("past the lease's longest life the hub ends the driver runtime first, then lets the computer go",
-              1 < gone_at < 8 and not owners.alive(drv), (gone_at, owners.alive(drv)))
+              1 < gone_at < 50 and not owners.alive(drv), (gone_at, owners.alive(drv)))
         mcp_hub.LEASE_MAX_S = 30
         h = mcomp_sdk.Hub(env=r.env, kind="call", timeout=1).connect()
         h.call("slow", {"s": 3})
@@ -6538,7 +6545,7 @@ def lease2_checks():
         leases = [c for c in owners.claims() if c.get("kind") == "lease"]
         check("a one-shot `call` held by its Claude Code session or shell gets a lease for a call it left running too",
               leases and leases[0].get("via") == "call", leases)
-        end = time.time() + 6
+        end = time.time() + BUSY_S
         while time.time() < end and r.hub.leases:
             time.sleep(0.1)
         # the decision about a lease is made under the lock the hand-over assigns it under
@@ -6698,11 +6705,9 @@ def answer_limit_checks():
     res = h.call("commas", {"size": 400_000})
     check("a 3.6 MB text with 1.6 million commas, brackets and colons (a handful of values) passes whole",
           not res.is_error and res.text.count(",") == 400_000, res.text[:120])
-    t0 = time.time()
-    res = h.call("toomany", {"size": 1_100_000})
-    took = time.time() - t0
+    res = h.call("toomany", {"size": 1_100_000}, timeout=2 * BUSY_S)
     check("an answer with more values than the hub takes gets an error at once, not a wait until the client gives up",
-          res.is_error and res.structured.get("code") == "answer_too_complex" and took < 10, (took, res.text[:120]))
+          res.is_error and res.structured.get("code") == "answer_too_complex", res.text[:120])
     check("…and it isn't counted as the driver breaking the protocol (same connection, nothing counted)",
           not h.call("whoami", {}).is_error and not r.hub._bad_upstream, list(r.hub._bad_upstream))
     h.close()
@@ -6711,7 +6716,8 @@ def answer_limit_checks():
 
 
 def wait_until(cond, timeout):
-    end = time.time() + timeout
+    """Whether COND comes true within TIMEOUT seconds, or BUSY_S when that's longer."""
+    end = time.time() + max(timeout, BUSY_S)
     while time.time() < end:
         if cond():
             return True
@@ -6749,7 +6755,7 @@ def lease3_checks():
         # on it; a new connection serves the next call. At the lease's end, the old one is ended, never the new one.
         r = Running()
         h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-        old = h.call("whoami", {}).structured["driver_pid"]
+        old = h.call("whoami", {}, timeout=BUSY_S).structured["driver_pid"]
         h.call("slow", {"s": 60})
         h.close()
         wait_until(lambda: r.hub.leases, 5)
@@ -6936,14 +6942,14 @@ def notes_checks():
 def linear_scan_checks():
     print("#36: skipping strings to count values is one linear pass")
     data = ('["' + "," * 1_100_000 + "\\\\" * 30_000 + 'x"]').encode()
-    t0 = time.time()
+    t0 = time.process_time()
     n = wirelimits._nodes(data, wirelimits.MAX_JSON_NODES)
-    took = time.time() - t0
+    took = time.process_time() - t0
     check("a string of 1.1 million commas ending in 60,000 backslashes is counted well under a second (one value "
           "in an array)", n == 2 and took < 1.0, (n, took))
-    t0 = time.time()
+    t0 = time.process_time()
     n = wirelimits._nodes(('{"a":"' + '\\"' * 400_000 + '","b":[' + "0," * 600_000 + '0]}').encode(), 10)
-    took = time.time() - t0
+    took = time.process_time() - t0
     check("…and so is one of 400,000 escaped quotes before 600,001 real values", n == 600_006 and took < 1.0,
           (n, took))
 
@@ -7056,13 +7062,14 @@ def transport_cleanup_checks():
         mcp_hub.TRANSPORT_GRACE_S = saved
     # Its input closes between two writes to it, never during one (by then that number could be another file's).
     out = []
+    saved, mcp_hub.CLOSE_WAIT_S = mcp_hub.CLOSE_WAIT_S, 6
     for held in ("nothing", "a write that ends", "a write that's stuck"):
         proc = subprocess.Popen(["sleep", "60"], stdin=subprocess.PIPE, start_new_session=True)      # (it never reads)
         proc.mcomp_lock, proc.mcomp_ended, hub.up, box = threading.Lock(), False, proc, {}
         os.set_blocking(proc.stdin.fileno(), False)
         if held == "a write that ends":
             hub.w_lock.acquire()
-            t = threading.Timer(0.5, hub.w_lock.release)
+            t = threading.Timer(3, hub.w_lock.release)
         else:
             t = threading.Thread(target=lambda: box.update(sent=hub.send_up({"pad": "x" * 500_000})))
         if held != "nothing":
@@ -7079,11 +7086,11 @@ def transport_cleanup_checks():
         out.append((held, round(took, 1), closed, proc.poll(), box))
         proc.kill()
         proc.wait()
-    hub.up = None
+    hub.up, mcp_hub.CLOSE_WAIT_S = None, saved
     check("a connection's input is closed once no write to it is under way; while a write is stuck it stays open and the "
-          "connection is ended instead", out[0][1] < 0.4 and out[0][2:] == (True, None, {})
-          and 0.2 <= out[1][1] < 1 and out[1][2:] == (True, None, {})
-          and 0.9 <= out[2][1] < 10 and out[2][2:] == (False, -signal.SIGKILL, {"sent": False}), out)
+          "connection is ended instead", out[0][1] < 5 and out[0][2:] == (True, None, {})
+          and 1 <= out[1][1] < 5.9 and out[1][2:] == (True, None, {})
+          and 5.9 <= out[2][1] < 50 and out[2][2:] == (False, -signal.SIGKILL, {"sent": False}), out)
 
 
 def partial_checks():

@@ -6,7 +6,9 @@
 Use a test VM built from this branch (storage needs its guest side): this stops, starts and
 resets it, and leaves it stopped. Volumes, reference disks and their registry live in a
 temporary folder (MCOMP_STORAGE_HOME, STORAGE_DIR), removed at the end; variants of the given
-config are written there too.
+config are written there too. MCOMP_CONFIG has to be a settings file of its own, with its own
+SSH_DIR, RUN_DIR and LOG_DIR. A computer in config/vms/ can't be used: its variants would name
+a computer config/vms/ already has.
 
 V  Disk volumes: created on the Mac, formatted in the VM on first use, written, kept across
    `reset`; a custom mount point (/volume); `start --no-volumes` attaches nothing; another VM
@@ -58,9 +60,11 @@ def check(name, cond, detail=""):
 
 
 def variant(name, *lines):
+    """A settings file with BASE's own text and these lines after it: what's given again later in a file wins, and a
+    settings file may only hold plain assignments (never `. BASE`)."""
     p = os.path.join(TMP, name + ".env")
     with open(p, "w") as f:
-        f.write(f". {BASE}\nSTORAGE_DIR={DATA}\n" + "\n".join(lines) + "\n")
+        f.write(open(BASE).read().rstrip("\n") + "\n" + f"STORAGE_DIR={DATA}\n" + "\n".join(lines) + "\n")
     return p
 
 
@@ -104,6 +108,12 @@ def test_v():
           rc == 0 and "ext4" in so and "nosuid" in so and "nodev" in so and so.strip().endswith("cua"), so + se)
     r = mc(cfg, "status")
     check("status lists both, mounted", "work" in r.stdout and "/volume" in r.stdout and r.stdout.count("✓") >= 2, r.stdout[-600:])
+    run = [run_pid(cfg)]
+    r = start(cfg)
+    run.append(run_pid(cfg))
+    rc, so, se = sh(cfg, "cat ~/data/work/kept.txt")
+    check("start again while it runs: the same run goes on, its volumes attached as they were", r.returncode == 0
+          and run[0] and run[0] == run[1] and out(r).count("attached already") == 2 and so.strip() == "kept", (run, out(r), so + se))
     other = variant("other", "VM_NAME=mcst-other-vm", f"RUN_DIR={TMP}/other-run", 'VOLUMES="work"')
     os.makedirs(os.path.join(TMP, "other-run"), exist_ok=True)
     r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "storage.py"), "prepare", "--pid", str(os.getpid())],
@@ -162,6 +172,12 @@ def settings(cfg):
     o = subprocess.run(["bash", "-c", f'. "{LAB}/scripts/lib.sh"; printf "%s\\n" "$SSH_DIR" "$VM_NAME"'],
                        capture_output=True, text=True, env=dict(os.environ, MCOMP_CONFIG=cfg)).stdout.split("\n")
     return {"ssh_dir": o[0], "vm": o[1]}
+
+
+def run_pid(cfg):
+    """The VM's run process on this Mac, as start recorded it."""
+    return subprocess.run(["bash", "-c", f'. "{LAB}/scripts/lib.sh"; cat "$RUN_DIR/lume.pid"'], capture_output=True, text=True,
+                          env=dict(os.environ, MCOMP_CONFIG=cfg)).stdout.strip()
 
 
 def test_r():

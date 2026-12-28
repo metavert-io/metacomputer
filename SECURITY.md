@@ -69,7 +69,8 @@ scripts, and also `web` and the tests. The hub's connection is one log file,
 and each call in it names the client that made it (kind, pid, Claude Code
 process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
-`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
+`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600; `TIME-PID_2.jsonl` and
+so on where there's a file of that name: two logs never share one). The file holds:
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
   more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
@@ -150,7 +151,10 @@ each open file stood; check the files themselves with `actions verify`.
 
 To verify on another machine, use the public key:
 `metacomputer actions verify FILE --key action-log.pub`, or plain
-`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`.
+`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`. The log is
+then checked with that key alone: a key file that isn't there, can't be read or
+holds anything but one public key (comments aside) is an error (exit 2), and
+this Mac's own key is never used in its place.
 
 ## Event stream (`metacomputer events`, optional)
 
@@ -375,7 +379,10 @@ those names for that long:
 - **It ends on time.** The length is fixed when the list starts (1 minute to 24 hours,
   2 hours by default), and a small timer on this Mac lifts it then (or the next start,
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
-  and `net_allowlist_lifted` carry counts and minutes, never the names.
+  and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
+  computer elsewhere has at its provider sends the same events when it changes, once
+  each; a change whose answer was lost, or that was made at the provider, at the latest
+  with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
@@ -1171,7 +1178,7 @@ notice (`--say` cleaned like every event) and writes a record,
   so neither it nor what it forks keeps one). Some changes reach several computers, and wait for each that can be told,
   in one order: `volume sync` for every computer that the holder records show with the volume, or a folder inside or
   around its copy, attached (records that are there and can't be read refuse, and so does a holder whose process can't
-  be told alive or gone: no valid pid or start time, or `ps` can't say; who they are is read again under the
+  be told alive or gone: no valid pid, or a process that's there and can't be told from the one recorded; who they are is read again under the
   sync's own lock before each exchange with the copy, and one that attached meanwhile stops it with exit 4: a computer
   that attaches during that last exchange isn't seen), `volume delete` for every computer of this checkout's whose
   checkpoints keep it (one of another checkout's refuses), and a provider whose setup and creates rewrite a network its
@@ -2224,10 +2231,15 @@ Common to every kind:
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
   desktop user plants can't make root mount a volume over `/etc`, `~/.ssh` or another
-  system path. The helper takes its plan only from the maintenance account's fixed verb
-  (`sudo metacomputer-admin storage attach`).
+  system path. Each mount goes onto the folder that was opened with its flags (`nosuid`,
+  `nodev`, read-only) already set, and an attach that fails takes its own mounts off by
+  the mounts, not their paths, so folders moved or replaced meanwhile change neither (a VM
+  has this once it's rebuilt: `metacomputer build --replace`). The helper takes its plan
+  only from the maintenance account's fixed verb (`sudo metacomputer-admin storage attach`).
 - **Nothing half-attached:** problems found before boot refuse the start; a mount that
-  fails after boot stops the VM again.
+  fails after boot stops the VM again. On a computer that's running already, `start`
+  refuses and leaves it running: only a read-write folder whose watcher can't run still
+  stops it.
 - **The VM's answers are data.** What the helper reports back is read with a size cap and a
   deadline (a VM that floods or stalls is cut off, and the VM is stopped), checked and escaped
   before it reaches your terminal; it decides nothing on the Mac. `put` reads the VM's answers
@@ -2237,8 +2249,10 @@ Common to every kind:
   folder is refused. Reference disks are packed through descriptors that never follow a link
   (sparse-aware, bounded to the size checked and to the space above the reserve). Registered
   paths are recorded in the kernel's own spelling (no firmlink, case or Unicode alias) and
-  walked from `/` one folder at a time without following any link, images are bound to the
-  device and inode recorded when they were made (no re-binding in place), the folders holding images
+  walked from `/` one folder at a time without following any link, and images are bound to the
+  file that was made: by its inode number and the UUID its drive holds, or, when one of them isn't the recorded one,
+  by what's in it (the filesystem's UUID, a reference disk's label), except where files keep their numbers for good
+  (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
   through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
@@ -2455,7 +2469,11 @@ macOS needs:
   password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
   under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
   the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
-  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends on any path. Nothing checks that the frontmost window is macOS's password
+  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends. Left
+  early in any way (`q`, an error, Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing
+  channel and the shared clipboard with it, and only then lets go. A setup run that can't be shut down, or whose
+  `macos approve` was killed outright, keeps the computer held for as long as it runs: `metacomputer stop --force` in
+  your own terminal ends it. Nothing checks that the frontmost window is macOS's password
   prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
   the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
@@ -5688,9 +5706,10 @@ something waits for you:
   `MCOMP_VAULT_LOCAL_AUTH=noninteractive` keeps it from appearing at all.
 - **On the screen.** Password fields show dots. Usernames, one-time codes and text
   values are visible on the VM's screen, in screenshots and in recordings.
-- **Page-mode Chrome only.** Fills need Chrome that the driver started with
-  `browser_prepare`, which has a DevTools port. Firefox and Chrome in human mode
-  (the normal profile) aren't supported.
+- **Two kinds of browser.** A fill goes into page-mode Chrome, which the driver started
+  with `browser_prepare` and which has a DevTools port, or, with `--human`, into the
+  focused field of the VM's Firefox or of a Chrome started normally ("Human-mode fills"
+  above). `login`, a relay, a sign-in link and a `text` secret need page-mode Chrome.
 - **Telling profiles apart is self-reported.** With `--profile P`, the fill account
   asks each DevTools for its browser's command line and reads `--user-data-dir` from
   it. It uses `SystemInfo.getInfo` first, then the browser's process id with
@@ -5698,11 +5717,12 @@ something waits for you:
   route answered. Without a profile (or `--browser-pid`), it matches tabs by site only,
   across every Chrome. Wherever it looks, two or more tabs on the site are refused, never
   chosen between by which one is focused or visible.
-- **`SSH_AUTH=cert`.** Fills and API tokens use their own accounts and work. Sealed sessions sign in
-  with the static `ops` key, which a VM on certificates refuses, so for now they need
-  `SSH_AUTH=key`: `metacomputer secrets session save|load` refuses at once under `cert`
-  (before anyone is asked to approve), and the vault names the cause if the VM refuses
-  the key anyway (a VM still on certificates after the setting changed back).
+- **`SSH_AUTH=cert`.** Page-mode fills and API tokens use their own accounts and work. Sealed
+  sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates
+  refuses, so for now they need `SSH_AUTH=key`: `metacomputer secrets session save|load`
+  refuses at once under `cert`, a human-mode fill at its check in the VM (both before anyone
+  is asked to approve), and the vault names the cause when the VM refuses the key (a VM still
+  on certificates after the setting changed back, too).
   Getting a short-lived certificate for the vault, as `bin/metacomputer` does, is the
   way to lift this later.
 - **The local audit log isn't secret, and only partly tamper-evident.** It names your

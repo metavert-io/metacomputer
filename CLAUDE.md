@@ -257,7 +257,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   read, and no tracking of bash constructs)); what reaches several computers gates each that can be told, in path
   order (`wait_or_hold_all`: a volume sync's users by the holder records, read strictly (`all_locks(strict=True)`, as
   every held decision reads them: acquire, a delete's `holder_of`; lenient only for `volume list` and a holder's own
-  records; a holder counts until `holder_state` says "dead", "unknown" refuses) and matched by name or a path inside
+  records; a holder counts until `holder_state` says "dead", "unknown" refuses; which process a record stands for is
+  always `lib/procinfo.py whether`, by the kernel's start time, never ps's words) and matched by name or a path inside
   or around the copy, then read again under the sync lock before each exchange (`users_check`: a
   newcomer refuses; one that attaches during the last exchange isn't seen); a volume delete's checkpoint owners in
   this checkout; a provider's computers in this checkout when its adapter says `SHARED_NETWORK_CHANGES`). Never take a

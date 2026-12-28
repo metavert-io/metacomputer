@@ -808,6 +808,12 @@ or Keychain is read or touched.
   off it's refused naming `start`. On an Ubuntu computer it's refused (and `macos consents`) from an agent and from the
   owner's terminal, as it is with no VM or no settings; a word after it, or an unknown `macos` command, is a usage
   error.
+- `macos approve` left early at the owner's terminal (`q`, Ctrl-C, the terminal closed, a kill): its setup run ends
+  first, with the computer still held for an agent, then it's let go, and the command says that it's off and how to go
+  on or start it. A setup run that can't be ended keeps it held, the command saying what to do (`stop --force` there
+  ends both). So does one left open by a command killed outright: the next `macos approve` goes on in it, and closes it
+  when it's left early too. With no setup help there's nothing to close, and the computer goes on running.
+  (test_guests.py: a signal right as the setup run is started ends that run too.)
 - `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
   `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
   0 only when all three are on; the text form names each and the owner's step; with the VM off it's refused.
@@ -976,11 +982,12 @@ end with a usage error that says it is one (not a later refusal that happened to
 runner's lookups and writing nothing (`secrets`: refused before the vault, or handed to the vault whole, whose parser
 refuses it: tests/test_vault_ops.py; a command a computer elsewhere doesn't have refuses every form alike). `setup`'s
 list of install.sh's options must be install.sh's own; `lib/guest_put.py` and `lib/actionlog.py`, run directly,
-refuse an unknown option and `verify --all FILE`. And `checkpoint --delete keep --delete --help --yes` (with `-h`,
-`--help=x`, `-hx`, an extra word, an unknown option), on a copy whose runner has the checkpoint, deletes nothing,
-while `checkpoint --delete keep --yes` does. Every form is also run with the options before the command misused
-(`--vm --help --vm NAME`, `--vm -h`, `--vm=--help=x`, `--vm NAME --vm NAME`, `--on mac --on mac`, `--on -hx`): a usage
-error, nothing run; and with its flag given twice.
+refuse an unknown option and `verify --all FILE`. The programs whose words `expect()` checks do the same with an
+option's value as `--x VALUE` or `--x=VALUE`, its options before the words or after them. And `checkpoint --delete keep
+--delete --help --yes` (with `-h`, `--help=x`, `-hx`, an extra word, an unknown option), on a copy whose runner has the
+checkpoint, deletes nothing, while `checkpoint --delete keep --yes` does. Every form is also run with the options
+before the command misused (`--vm --help --vm NAME`, `--vm -h`, `--vm=--help=x`, `--vm NAME --vm NAME`, `--on mac --on
+mac`, `--on -hx`): a usage error, nothing run; and with its flag given twice.
 
 Every program in the tree: a scan finds them (tracked files that are executable, start with `#!`, or are Python with
 a `__main__`, the suites aside, and the Go programs the repository compiles, `tools/*/main.go`), and each must have an
@@ -1569,7 +1576,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (250 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (270 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1604,8 +1611,10 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
 - a receiver that fails, then the backlog arriving in order once it's back; a sink that never answers costs at most about 3 s; the backoff;
 - eight processes emitting at once; debounce; `notify`;
 - the watcher's pieces (the first blocked connection after a quiet spell sent at once, also by a running watcher within seconds, even while its cycle is busy with a 20 s health probe, and at once when the cycle reads it itself, the follow-ups batched a minute at a time, floods and repeated quiet-spell reports still limited; health changes), `events watcher start|stop`, and the bridge's hooks, now in the hub (VM in use, the Chrome guard, repeated bounded-mode refusals, controllers);
-- the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too), a failed `actions verify`, and `web open-untrusted` findings by origin only;
+- the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too; a sink added while a connection is open gets each from then on), a failed `actions verify`, and `web open-untrusted` findings by origin only;
+- the logs that commands write themselves (`sh`, `claude`, `secrets`, a refusal outside the hub, with this Mac's bash as the VM's): each record an event, once, holding only what docs/events.md says; a command doesn't wait for a sink that never answers, also when the process that sends them can't be started; that process sends them before it ends (nothing else does for a computer elsewhere), each once also while a watcher sends; with no sink for `actions`, no such process;
 - the bash helper, including a broken config that must not fail the command, and the exit hooks for `metacomputer secrets` ("vault locked") and builds;
+- every event that the shell code sends (bin/, scripts/, lib/, install.sh, get.sh, each provider's, guest's, agent's and payment rail's scripts): its family, type and severity tried on lib/events.py, and listed in docs/events.md; a call whose words can't be told from the script fails too. One that's refused doesn't disturb its command, and `events status` names it;
 - the review's fixes, one or more checks each:
   - malformed addresses in `open-untrusted`;
   - query redaction whatever the query holds, also without a scheme;
@@ -1661,7 +1670,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (95 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (112 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1669,6 +1678,16 @@ replayed copy of its final checkpoint (or an earlier one). It changes or takes
 out every part of every record, breaks bytes throughout the file and adds lines
 that aren't records: `verify` says so each time, and sends its event; `list`,
 `show` and `verify` never stop at such a file, nor print control characters.
+They use what they're given in either form (`--key PUB` and `--key=PUB`, `--days`
+likewise, a file named after `--`): a log signed with another key fails with this
+Mac's own and passes with that one, whatever comments are around the key in its
+file, and a file that isn't there, can't be read or holds anything but one public
+key (a private key, two keys, a certificate) is an error, as is an empty name.
+Logs that would have one name (a process's own in the same second, or after its
+clock was set back; six processes' at once) get a file each: each verifies, and
+`list`, `show`, `verify --all`, a recording's key moments, learn's report and a
+task's evidence have them all, in the order they were made. A log begun as the day
+ends is in the folder of that moment's day.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
@@ -1798,7 +1817,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (144 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (145 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -1831,6 +1850,8 @@ checks:
 - the token is in no command line (`ps`, tmux's arguments), no file but the fake
   vault's (the signed action log with `ACTION_LOG_TEXT=keep` included), no output, and
   not in the environment of the `rm` the launcher runs (a recording `rm`);
+- the signed action log: each step of a start in a file of its own, also when they begin in one second, and every one
+  verifies;
 - the VM's fields: each takes only its own shape, and `workdir` isn't read at all (the
   Mac's record holds the folder asked for);
 - the keeper: a live process with an owners claim of kind `inner` that another session
@@ -1949,7 +1970,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   pty, the rules file the gateway reads (no default reach, only the listed names, every refusal of
   config/netgw-rules.json kept, 0600), rules the gateway's own `-check-rules` refuses never replacing the ones in
   force (with the real mcomp-netgw when `vendor/bin` has it), list files that can't be read or are links stopping
-  `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring.
+  `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring;
+  the events of a list's changes (counts, no name, none for a change that changes nothing), and the same events, in the
+  same words, for a list that a computer elsewhere has at its provider; the record of what was told of that one (0600, for
+  one instance of the computer, unreadable or not writable, two commands at once). The suites of the providers that hold
+  one run `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends
+  (tests/list_events.py: a warning exactly when the adapter says the change lets out more; what's in force and not what
+  EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
+  list; nothing for a refused one).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few seconds). The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
   of them), each with its manifest and page; every manifest is sound and the parts it names are in its folder (its
@@ -2250,6 +2278,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   sessions however they're installed (Codex's node launcher and look-alikes aren't), the
   nearest one counts, and `at-terminal` end to end with real processes: a terminal with no
   agent above it is the user's, one under a process named `codex` isn't, nor is no terminal.
+  A process a record names is told by its pid and the kernel's start time (`procinfo.whether`:
+  the same, gone, or it can't be told), whatever language and time zone the reader, or an earlier
+  version's record, is in. The owner's sitting holds the computer by that: also where `ps` can't
+  start, while its process can't be told about and while its setup run is still open; a record
+  that isn't one holds for two hours from its last change.
 - `python3 tests/test_agents.py`: `metacomputer agents` reports each agent (not installed, set up, or left alone
   by a remembered `--no-codex`), and for Claude Code (a stand-in `claude`) where the skills and the tools come from:
   the plugin and the user-scope server, a skill link and the server, the plugin with no server (no tools, and this
@@ -2401,7 +2434,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 
 ## Lessons from sessions: `tests/test_learn.py`
 
-`python3 tests/test_learn.py` (188 checks, about 50 s) needs no VM and no network.
+`python3 tests/test_learn.py` (190 checks, about 50 s) needs no VM and no network.
 Everything lives in a temporary folder (`CLAUDE_CONFIG_DIR`, `MCOMP_LESSONS_DIR`, logs,
 events, benchmark results); it checks at the end that the real store
 (`~/.local/share/metacomputer/lessons`) was never touched. Synthetic sessions, in
@@ -2429,8 +2462,9 @@ results, window titles, app names, typed text, errors and the model's own text.
   database swapped for a link just before the in-place read (refused; the other database isn't read). One agent's
   reader failing (a copy of coding-agents/ with OpenClaw's or Codex's sessions.py changed: an import that fails, or an
   error while it lists or reads its sessions) leaves the others' sessions read, with a note naming that agent; so does
-  a file agent's FORMAT that raises (on every event, Gemini CLI's, or partway through its own transcript, Codex's) or
-  isn't (ORDER, take), and a MARKER that doesn't compile, isn't bytes or carries a flag of its own; the
+  a file agent's FORMAT that raises (on every event, Gemini CLI's; partway through its own transcript, Codex's; or after
+  it changed another agent's, whose session then reads exactly as it does without that format) or isn't (ORDER, take),
+  and a MARKER that doesn't compile, isn't bytes or carries a flag of its own; the
   readers load in any order (Hermes Agent's and OpenClaw's before lib/session_dbs.py); and a database agent's session
   without a folder is labelled with the agent's name whatever its reader's KIND.
 - Injection: nothing injected reaches the report, a proposal or its evidence, the
@@ -2598,11 +2632,58 @@ has that folder or the staging folder itself; cleanup removes only a recorded se
 names, never another file in the staging folder or a file of the VM's in the shared copy, and a
 staging folder replaced by another is refused with nothing in it touched.
 
+And in the same suite:
+
+- **Which process a record stands for**, by the kernel's start time: a running VM's disk stays its own
+  for a `start` in another language or time zone, and while its process can't be told about; so does a
+  running operation's space claim, also where `ps` fails; records in earlier versions' form (`ps`'s
+  words) are read. The folder watcher goes on where `ps` fails and while the VM's process can't be told
+  about; a protection failure still ends that process, never another that has its pid by now; a start
+  whose locks can't be handed to the VM's process fails.
+- **What a program in the VM removes or replaces under the watcher's pass** (a link before and after it's
+  read, a socket, an unreadable file; and things made and removed all the time): the pass goes on,
+  handles the rest and leaves what's there by then. In a subfolder the VM made read-only, a link out of
+  the folder and a FIFO still go.
+- **A drive connected again** under another device number (an APFS disk image, detached and attached),
+  with what this version recorded on it and what earlier ones did: volumes, reference disks and S3
+  copies are known, their records are brought up to date, and a volume there is grown, checkpointed,
+  rolled back and deleted. One that can't be told (nothing saved on it yet) is refused with what to do,
+  its file left alone. Another drive's file with the same inode number is refused, and so is a copy in
+  the image's place, before a delete touches the volume's checkpoints. The WebDAV share mounted again,
+  its files under other numbers: a volume a VM formatted is known.
+- **A volume's delete that can't go through** (its image, its checkpoint's snapshot, its lock file or a record
+  of them locked, with `--keep-image` too, their folder not writable, an image that only what's in it could
+  tell and that can't be read, a link in its place by the time the question is answered) leaves all of it
+  there, the checkpoint's list as it was. An image its owner has no permission to read still
+  goes, and one that's gone by then is no error.
+- **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
+  with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
+  changes. With only part of it, something else in its place, an answer that can't be used or none, or
+  an image replaced meanwhile, it's refused, and the VM is left running with its locks. So it is when the
+  look itself fails: whatever the check ends with but its one answer for a folder without a watcher, and
+  where its locks can't be read or handed over. A `ps` that can't tell its gateway doesn't have it
+  restarted, nor does a VM runner that gives no answer after its first have it taken for a stopped one.
+  One whose gateway is gone, and that's still running or can't be told about once it's told to stop, keeps
+  its locks, its record, its plan and its watcher, and nothing is started.
+  Once its system was restarted from inside, its storage is attached again. A watcher that's gone is
+  started again, before anything else that can fail; where it can't be started or can't protect the folder
+  the VM is stopped. A start that boots the VM and can't attach stops it again, also when it comes just as
+  the last run is ending.
+- **An S3 volume's watcher that can't run**: with the volume attached read-only, a computer that was running
+  goes on, and `started` or the watcher's own event says that the volume isn't kept in sync, also with the
+  Mac's disk full; one that was just started is stopped again. Attached read-write, it's stopped like for any
+  read-write folder.
+- **The VM's `storage-helper`** on a stand-in for the kernel's mounts (real folders, told by device and
+  inode): each mount has its flags before the desktop user can get to it, whatever they move or swap
+  meanwhile; an attach whose mount isn't where the plan has it is refused, also when another of its own
+  is there instead; one that fails takes off its own mounts and no others, and names any it couldn't.
+
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and
 registry live in a temporary folder):
 - **V** disk volumes: formatted on first use, writable by the desktop user, `nodev,nosuid`;
-  kept across `reset`; a custom mount point (`/volume`); `--no-volumes`; another VM refused
+  left as they are by a second `start`; kept across `reset`; a custom mount point (`/volume`);
+  `--no-volumes`; another VM refused
   while one holds the volume; a missing image refuses the start; a VM without storage
   support is refused before it boots; `checkpoint --with-volumes` and `restore`; `volume
   resize` and the filesystem growing at the next start.

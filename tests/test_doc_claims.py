@@ -10,7 +10,8 @@ An independent review once found SECURITY.md, the README and the CHANGELOG promi
   setting that keeps it. Numbers the phrase captures are compared with the code's.
 - Broader checks below it: every settings table against config/defaults.env, the code's own fallbacks for the
   security settings, the gateway's refusal list both ways, the mcomp-vm flags, pinned versions and digests,
-  what the docs say about recordings, the tests release.sh runs, and absolute claims no doc may make.
+  what the docs say about recordings, the tests release.sh runs, absolute claims no doc may make, and sentences the
+  code has outgrown.
 
 When a row fails, the doc or the code changed without the other. Make them agree again; if the promise got
 weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses its row in the same change.
@@ -124,6 +125,7 @@ with clean_env():
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
+    import placement  # noqa: E402
     import vm_claude  # noqa: E402
     import vm_shell  # noqa: E402
     import wirelimits  # noqa: E402
@@ -139,6 +141,29 @@ CODES, HUMAN = "vault/Codes.swift", "vault/Human.swift"
 
 def human_script():
     return re.search(r'let humanFillScript = #"""\n(.*?)\n"""#', raw(HUMAN), re.S).group(1)
+
+
+def human_fills():
+    """The fields `secrets fill --human` takes: what `fill` takes without the ones it refuses there."""
+    takes = re.search(r'guard \[([^\]]*)\]\.contains\(field\) else \{ throw usageError\("--field password', raw(CMDS)).group(1)
+    refused = re.findall(r'guard field != "(\w+)", a\.last\("profile"\) == nil', raw(CMDS))
+    fields = [f for f in re.findall(r'"(\w+)"', takes) if f not in refused]
+    browsers = ast.literal_eval(re.search(r"^BROWSERS = (\{.*\})$", human_script(), re.M).group(1))
+    return fields if refused and all(f'"{f}": {{' in human_script() for f in fields) and {"firefox", "chrome"} <= browsers else []
+
+
+def on_only_checks():
+    """--on PLACE refuses when the computer there isn't the one whose settings are loaded; it loads no other's."""
+    src = raw("bin/metacomputer")
+    body = src[src.index("on_resolve() {"):src.index('if [ "$MC_ON_GIVEN" = 1 ]; then')]
+    return '[ "$r" = "$VM_NAME" ] || die "--on $MC_ON_ARG means the computer $r' in body and "mc_load_settings" not in body
+
+
+def page_profiles():
+    """The bounded driver profiles that allow browser_prepare, which page mode starts with."""
+    folder = "config/driver-profiles"
+    return sorted(f[:-5] for f in os.listdir(os.path.join(LAB, folder))
+                  if f.endswith(".yaml") and re.search(r"^\s*- browser_prepare$", raw(f"{folder}/{f}"), re.M))
 
 
 def code_dialog_args_after_script():
@@ -197,6 +222,62 @@ def vps_class():
     i = c.index("\nclass VPS(")
     j = c.find("\ndef ", i + 1)
     return c[i:j if j > 0 else len(c)]
+
+
+def made_files_told():
+    """lib/storage.py: what a record's file is known by (made_at: its inode number and the drive's own UUID) is what's
+    compared (is_made) wherever a recorded image, or an S3 volume's local copy, is opened, planned, synced or deleted."""
+    st = lambda n: py_top_fn("lib/storage.py", n)  # noqa: E731
+    made, numbers = st("is_made"), st("by_numbers")
+    return ("attr(ATTR_VOL_UUID, 16)" in st("drive_of") and '{"drive": name}' in st("made_at")
+            and 'here == rec["drive"] if rec.get("drive") else st.st_dev == dev' in numbers
+            and "return False if st.st_ino != ino and keeps else None" in numbers
+            and "made = by_numbers(rec, os.fstat(fd), drive_of(fd))" in made
+            and "return made if made is not None else says_whose(rec, fd) or None" in made
+            and all("is_made(rec, " in st(f) for f in ("open_image", "unlink_walked", "open_copy_root", "plan_folder", "is_stage"))
+            and all("open_image(rec" in st(f) for f in ("build_plan", "plan_volume", "resize_volume", "save_checkpoint", "cmd_prepare"))
+            and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
+
+
+def guest_mounts_held():
+    """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
+    descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
+    point twice or unmounts one by its path, and one that isn't where the plan has it (told by the mount's id, not by a mount
+    being there) fails the attach."""
+    h = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper"
+    put, att = py_top_fn(h, "put_mount"), py_top_fn(h, "attach")
+    kinds = [py_top_fn(h, f) for f in ("attach_disk", "attach_refdisk", "attach_folder")]
+    return ("os.makedirs(d, mode=0o700" in put and "for d in (STAGE_DIR, STAGE):" in put and 'STAGE = STAGE_DIR + "/mount"' in raw(h)
+            and 0 < put.find("make(STAGE)") < put.find("open_tree(AT_FDCWD, b(STAGE), OPEN_TREE_CLONE") < put.find('move_mount(mfd, b"", fd, b""')
+            and all(f.count("open_mountpoint(") == 1 and f.count("put_mount(fd, ") == 1 for f in kinds)
+            and all("MS_NODEV" in f and "MS_NOSUID" in f and "umount" not in f for f in kinds)
+            and 'sys_umount(f"/proc/self/fd/{mfd}", MNT_DETACH)' in att and raw(h).count("sys_umount(") == 3
+            and 0 < att.find('if mount_id_at(it["mount"]) != mount_id_of(mfd):') < att.find("stuck = undo()") < att.find("still mounted"))
+
+
+def left_running_held():
+    """bin/metacomputer's start on a computer that was running already (told once, by vm_known_or_die; the same run process
+    before and after vm_start): what's wrong with its storage, or keeps it from being looked at, never reaches
+    storage_abort, which powers it off, but for `storage.py started`'s exit 6. That's given only when the folder watcher
+    doesn't start, whatever kept it from starting, and before anything else there can fail. One without its gateway is told
+    to stop, and its storage is let go only once it's known to have."""
+    do, st, at = (fn_src("bin/metacomputer", f) for f in ("do_start", "storage_started", "storage_attach"))
+    began = py_top_fn("lib/storage.py", "cmd_started")
+    return (0 < do.find('vm_known_or_die "$VM_NAME"') < do.find('[ "$MC_VM_STATE" = running ] && netgw_gone; then')
+            < do.find('vm_stop "$VM_NAME" --force\n') < do.rfind('\n    vm_known_or_die "$VM_NAME"')
+            < do.find('[ "$MC_VM_STATE" = stopped ] || die "') < do.find("storage_release") == do.rfind("storage_release")
+            < do.find('was=1; run="$(cat "$RUN_DIR/lume.pid"') < do.find('vm_start "$VM_NAME"') < do.find('= "$run" ] || was=0')
+            < do.find('storage_started "$was"') < do.find('[ "$was" = 0 ] || die "') < do.find("storage_abort") < do.find('storage_attach "$was"')
+            and "vm_running" not in do and 'MC_VM_STATE="$st"' in fn_src("scripts/lib.sh", "vm_known_or_die")
+            and 0 < st.find("again=(--running)") < st.find("    0:*|*:6) ;;") < st.find("    *:5) storage_left_running")
+            < st.find("    *) storage_left_running") < st.find("storage_abort")
+            and 0 < at.find("again=(--running)") < at.find("|| storage_left_running") < at.find("storage_abort")
+            and '  die "' in fn_src("bin/metacomputer", "storage_left_running")
+            and "\nNO_WATCHER = 6 " in raw("lib/storage.py") and began.count("return NO_WATCHER") == 1
+            and 0 < began.find("pid = watcher_start()") < began.find("        except Exception as e:")
+            < began.find("guards = any(map(writable_folder, items))") < began.find("        elif guards:")
+            < began.find("return NO_WATCHER")
+            < began.find("update_holder(") < began.find("if wrong and not a.running:") < began.find("return 1") < began.find("return 5"))
 
 
 def py_top_fn(rel, name):
@@ -1150,6 +1231,88 @@ def nothing_cut_read_as_whole():
             and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
 
 
+def actions_events_hold_no_more():
+    """An `actions` event for every kind of record, each field of it a mark: what comes out is the fixed names, numbers and
+    hashes, and the tool's name."""
+    had = {k: "mark" for k in ("args", "client", "script", "stdout", "text", "name", "origin", "site", "field", "why", "reason",
+                               "what", "message", "sig", "session", "result", "rpc_error")}
+    got = [events.action_record_event(dict(had, type=t, tool="sh", seq=3, hash="h", prev="p", ms=5, covers_seq=2, final=True,
+                                           result={"error": False, "text": "mark"}), "/x/DAY/TIME-PID.jsonl")
+           for t in ("start", "call", "result", "refused", "checkpoint", "end", "capture_refused", "secrets_fill")]
+    return "mark" not in json.dumps(got) and set().union(*(e["data"] for e in got)) == {
+        "record_type", "record_seq", "hash", "prev", "file", "tool", "error", "ms", "refused", "covers_seq", "final"}
+
+
+def logs_of_one_name(n):
+    """What n action logs that would have the same name get, in the order they're begun: each file's name and access."""
+    import tempfile
+    made = []
+    with tempfile.TemporaryDirectory() as td:
+        for _ in range(n):
+            fd, name = actionlog._new_file(td, "TIME-PID")
+            made.append((name, f"0{os.fstat(fd).st_mode & 0o777:o}"))
+            os.close(fd)
+    return made
+
+
+def list_events_elsewhere():
+    """Every provider whose `net allow` changes a list of names there reads and changes it through lib/netpolicy.py's
+    Elsewhere, which tells each change, and so does `net egress`, which ends one (what each sends: tests/list_events.py)."""
+    import cloud
+    lists = [p for p in cloud.registry.PROVIDERS if os.path.exists(os.path.join(LAB, "providers", p, "remote.py"))
+             and "def cmd_allow(" in raw(f"providers/{p}/remote.py")]
+
+    def through(src, change, times):      # (each change in it follows one of these words)
+        return (src.count("= netpolicy.Elsewhere(") == 1 and src.count("net.read(") == 1 and src.count("net.change(") == times
+                and set(re.findall(r"(\S+) a\.(?:set_policy|set_egress|apply_egress)\(", src)) <= change)
+    allow = [function_src(f"providers/{p}/remote.py", "cmd_allow") for p in lists]
+    return (len(allow) >= 3 and all(through(src, {"net.change(lambda:", "else"}, 2) for src in allow)
+            and through(function_src("lib/remote.py", "cmd_egress"), {"return"}, 1)
+            and "net.change(change, ended=True, setup=args.setup) if net else change()" in raw("lib/remote.py"))
+
+
+def list_changes_told_late():
+    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    import tempfile
+    import netpolicy
+    told, real, there = [], netpolicy.emit, {"outside": "internet"}
+    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+    adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
+
+    def taken():
+        there.update(outside="allowlist", allow=["a.example.com"])
+        raise TimeoutError("no answer")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            for make in (taken, None, None):
+                told.append([])
+                net = netpolicy.Elsewhere(td, "box", "id", adapter)
+                net.read()
+                if make:
+                    try:
+                        net.change(make)
+                    except TimeoutError:
+                        there["allow"].append("b.example.com")
+    finally:
+        netpolicy.emit = real
+    return told == [[("net_allowlist_started", "info", {"names": 1})],
+                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+
+
+def one_public_key():
+    """What a key file must hold for `actions verify --key`: one public key, comments and blank lines aside."""
+    import tempfile
+    key, line = b"ssh-ed25519 AAAAC3Nz", []
+    with tempfile.NamedTemporaryFile() as f:
+        for text in (key + b" someone@there", b"# mine\n\n" + key + b"\r\n", key + b"\n" + key, b"-----BEGIN A KEY-----\nAAAA\n", b""):
+            f.seek(0)
+            f.truncate()
+            f.write(text)
+            f.flush()
+            line.append(actionlog.key_line(f.name))
+    return line == [key, key, None, None, None] and actionlog.key_line(f.name) is None
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -1806,6 +1969,16 @@ CLAIMS = [
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
      and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
+    ("SECURITY.md", r"`logs/actions/DAY/(TIME-PID\.jsonl)` \(private to you, (\d+); `(TIME-PID_2\.jsonl)` and\s+so on where there's a "
+     r"file of that name: two logs never share one\)",
+     lambda m: logs_of_one_name(2) == [(m[1], m[2]), (m[3], m[2])]
+     and "fd, name = _new_file(cfg[\"dir\"], " in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"The log is\s+then checked with that key alone: a key file that isn't there, can't be read or\s+holds anything but one "
+     r"public key \(comments aside\) is an error \(exit (\d+)\), and\s+this Mac's own key is never used in its place\.",
+     lambda m: one_public_key() and "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
+     and "        why = key_problem(pub)\n        if why:\n            print(f\"{why} (pass --key PUB)\", file=sys.stderr)\n"
+     f"            return {m[1]}\n" in raw("lib/actionlog.py")
+     and "verify checks a log with the key it's given, --key PUB or --key=PUB" in raw("tests/test_actionlog.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -1986,6 +2159,22 @@ CLAIMS = [
     ("SECURITY.md", r"the tool, and the site's host when that result itself shows the address .{0,300}?else none, and "
                     r"never page text", lambda m: hidden_event_has_no_text()),
     ("docs/events.md", r"`complete`\. Never page text\.", lambda m: hidden_event_has_no_text()),
+    # The actions family: every log's records, sent by the log's own process, with nothing of what they're about
+    ("docs/events.md", r"Each record of the signed action log as it's written \(`ACTION_LOG=on`\), whichever command writes it: the "
+                       r"driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub",
+     lambda m: "        if followed or _actions_sink():\n            self.follower, self.tell = _start_follower(self.path, self.key)\n"
+     "            if self.tell is None:\n                self.listener, self.events = _record_events()\n" in raw("lib/actionlog.py")
+     and "each record of a command's log is an event, once, with what docs/events.md says one holds and no more" in raw("tests/test_events.py")),
+    ("docs/events.md", r"record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a "
+                       r"signature, the record it covers and whether it's the last\. Never arguments, typed text or output, nor which "
+                       r"secret or site\.", lambda m: actions_events_hold_no_more()),
+    ("docs/events.md", r"Such a process sends what's waiting before it ends, for (\d+) seconds at most\.",
+     lambda m: events.SEND_S == int(m[1]) and "        t.join(SEND_S)\n" in function_src("lib/events.py", "flush_async")
+     and "events.flush_async(FOLLOWER_FLUSH_S, send=True)" in function_src("lib/actionlog.py", "follow")),
+    ("docs/events.md", r"starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either\.\s+Such a "
+                       r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
+     lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
+     and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
@@ -2964,6 +3153,16 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
+                    r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
+                    r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
+     lambda m: (lambda f: 0 < f.find("gs_macos_setup_open") < f.find("vm_stop") < f.find("vm_kill") < f.find('warn "couldn\'t stop')
+                < f.find("return 0\n    fi") < f.find("gs_macos_sitting_end"))(sh_function("guests/macos/cli.sh", "gs_macos_sitting_leave"))
+     and all(f"trap 'gs_macos_sitting_{how}' {sig}" in sh_function("guests/macos/cli.sh", "gs_macos_sitting_begin")
+             for how, sig in (("leave", "EXIT"), ("signal 129", "HUP"), ("signal 130", "INT"), ("signal 143", "TERM")))
+     and "GS_MACOS_OPENING=1; MC_RUN_STARTED=gs_macos_sitting_run" in sh_function("guests/macos/cli.sh", "gs_macos_start_window")
+     and '[ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"' in sh_function("scripts/lib.sh", "vm_start")
+     and "if run != procinfo.GONE:" in py_top_fn("lib/owners.py", "open_sitting")),
     ("docs/hosts.md", r"or, for a macOS VM's live view, of its own runner \(checked the same way: its pid file,\s+`RUN_DIR/lume\.pid`, its "
                       r"command line, `run ID-NAME` with `--vnc loopback --vnc-port` that port, and its socket",
      lambda m: (lambda f: "owner_hold(hname)" in f and '"lume.pid"' in f and 'f" run {hname} "' in f and '" --vnc loopback "' in f
@@ -3598,6 +3797,45 @@ CLAIMS = [
      lambda m: "the field is inside a frame, whose site the address bar doesn't show" in human_script()),
     ("SECURITY.md", r"a bar with no scheme counts only when the page's own address is https",
      lambda m: 'if not doc.startswith("https://"):' in human_script()),
+    ("skills/metacomputer/SECRETS.md", r"\*\*Human mode comes first for sign-ins\*\* \(`--human`\): the VM's regular Firefox, or a Chrome "
+                                       r"started with `launch_app`",
+     lambda m: human_fills() and "Sign-ins, sign-ups, checkout, account settings and posting: human mode first" in mcp_hub.HABITS),
+    ("skills/metacomputer/SECRETS.md", r"it takes `--field (\w+)`, `(\w+)` or `(\w+)`, and no `--selector`, `--profile` or `--browser-pid`",
+     lambda m: human_fills() == [m[1], m[2], m[3]]
+     and 'a.last("profile") == nil, a.last("selector") == nil, a.last("browser-pid") == nil else {' in raw(CMDS)),
+    ("skills/metacomputer/SECRETS.md", r"`metacomputer secrets fill myapp\.WEBHOOK_SECRET --field text` in page mode \(.*?`--human` takes no `text` secret\)",
+     lambda m: "text" not in human_fills()),
+    ("docs/guide.md", r"A fill works in two kinds of browser: with `--human`, the VM's regular Firefox or a Chrome started normally .*?; without it, "
+                      r"page-mode Chrome, which Cua Driver starts",
+     lambda m: bool(human_fills())),
+    ("docs/guide.md", r"runs `metacomputer secrets fill example --field username --human`, then `--field password --human`",
+     lambda m: {"username", "password"} <= set(human_fills())),
+    ("README.md", r"runs `metacomputer secrets fill demo --field username --human`, then the same for the password",
+     lambda m: {"username", "password"} <= set(human_fills())),
+    ("docs/moving-from-spaces.md", r"It opens the sign-in page in the VM's Firefox \(human mode\)",
+     lambda m: bool(human_fills()) and "request_site_login" not in raw("lib/mcp_hub.py") + raw("lib/mcp_lazy.py")
+     and "teleport_browser_session" not in raw("lib/mcp_hub.py") + raw("lib/mcp_lazy.py")),
+    ("SECURITY.md", r"\*\*Two kinds of browser\.\*\* A fill goes into page-mode Chrome, .*? or, with `--human`, into the focused field of the "
+                    r"VM's Firefox or of a Chrome started normally",
+     lambda m: bool(human_fills())),
+    ("SECURITY.md", r"Sealed sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates refuses, so for now "
+                    r"they need `SSH_AUTH=key`",
+     lambda m: "let r = try opsSSH(t, remote: humanFillRemote()" in raw(HUMAN) and "sealed sessions need SSH_AUTH=key for now" in raw(SERVER)
+     and "page-mode fills and API tokens use their own accounts and still work" in raw(SERVER)
+     and "page-mode fills and API tokens use their own accounts and still work" in raw("bin/metacomputer")),
+    ("skills/metacomputer/SKILL.md", r"a place \(\"a computer on this Mac\", \"the one in the cloud\"\) → the computer there, by where `list_computers` says each is",
+     lambda m: placement.PROVIDERS and all(placement.at(p, placement.CLOUD) for p in placement.PROVIDERS)
+     and '"place": v.get("place"), "where": v.get("where")' in raw("lib/mcp_lazy.py")),
+    ("skills/metacomputer/SKILL.md", r"`--on PLACE` alone only checks the place: it never switches computers",
+     lambda m: on_only_checks()),
+    ("docs/commands.md", r"By itself it checks the place and never switches computers: when the one there isn't the one the command would act on "
+                         r"without it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\); with `--os`, below, it narrows the choice",
+     lambda m: on_only_checks() and '[ -z "${MC_ON_ARG:-}" ] || args+=(--on "$MC_ON_ARG")' in raw("scripts/lib.sh")),
+    ("skills/metacomputer/SECRETS.md", r"the VM takes only bounded driver sessions \(`DRIVER_MODE=bounded`\): only its `(\w+)` profile "
+                                       r"\(`DRIVER_PROFILE`\) has page mode; with any other, hand the sign-in to the user",
+     lambda m: page_profiles() == [m[1]] and "human-mode fills need a standard driver session" in raw(HUMAN)),
+    ("docs/commands.md", r"`--on` keeps those at `PLACE` \(a place with none says so\)",
+     lambda m: "cloud" in placement.nothing_at("cloud") and all(placement.nothing_at(p) for p in placement.PROVIDERS)),
     ("SECURITY.md", r"a link to any other host is refused in fixed words, its host never\s+named or asked about",
      lambda m: "guard onSite.count == 1 else {" in raw(CODES) and "(other hosts aren't shown); nothing was opened" in raw(CODES)
      and "pick = parsed[0]" not in raw(CODES)),
@@ -3685,6 +3923,13 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
+    ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
+                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
+    ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
+                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
+                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
      lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"
@@ -5318,10 +5563,83 @@ CLAIMS = [
     ("SECURITY.md", r"Some changes reach several computers, and wait for each that can be told,\s+in one order: `volume "
                     r"sync` for every computer that the holder records show with the volume, or a folder inside or\s+"
                     r"around its copy, attached \(records that are there and can't be read refuse, and so does a holder "
-                    r"whose process can't\s+be told alive or gone: no valid pid or start time, or `ps` can't say; who "
+                    r"whose process can't\s+be told alive or gone: no valid pid, or a process that's there and can't be told from the "
+                    r"one recorded; who "
                     r"they are is read again under the\s+sync's own lock before each exchange with the copy, and one that "
                     r"attached meanwhile stops it with exit 4",
      lambda m: volume_users_strict() and holder_liveness_strict()),
+    ("docs/storage.md", r"with when the kernel says it started, the same in every language and time zone, so a reused pid doesn't count; "
+                        r"one whose start time can't be read isn't written: that `start` refuses",
+     lambda m: '"kernel_start": start' in py_top_fn("lib/storage.py", "process_mark")
+     and "process_mark(" in py_top_fn("lib/storage.py", "acquire") and "raise StorageError" in py_top_fn("lib/storage.py", "acquire")),
+    ("docs/storage.md", r"together with its inode number and the drive it's on \(the UUID the drive itself holds; for a network drive "
+                        r"without one, its type and what it's mounted from\)\. Those stay the same when a drive is connected again or "
+                        r"the Mac restarts, as the device number macOS gives a drive each time doesn't",
+     lambda m: made_files_told()),
+    ("docs/storage.md", r"When one of them is another one now, the image itself says whose it is: a disk volume by the UUID of the "
+                        r"filesystem on it, a reference disk by its label\. Where files keep their inode numbers for good \(APFS, "
+                        r"HFS\+\), one with another number is another file, whatever is in it",
+     lambda m: made_files_told()
+     and (lambda f: 'sb[56:58] == b"\\x53\\xef" and sb[104:120] == uuid.UUID(rec["uuid"]).bytes' in f and "== label_for(rec).encode()" in f)(
+         py_top_fn("lib/storage.py", "says_whose"))),
+    ("docs/storage.md", r"When the number is another one by then, what's in the image decides, as above\. An image nothing was ever "
+                        r"saved on can't be told that way: it's refused, with what to do",
+     lambda m: made_files_told() and "if made is None:" in py_top_fn("lib/storage.py", "not_made_msg")),
+    ("SECURITY.md", r"images are bound to the file that was made: by its inode number and the UUID its drive holds, or, when one of "
+                    r"them isn't the recorded one, by what's in it \(the filesystem's UUID, a reference disk's label\), except where "
+                    r"files keep their numbers for good \(APFS, HFS\+\): there, one with another number is another file\. There's no "
+                    r"re-binding in place",
+     lambda m: made_files_told()),
+    ("docs/storage.md", r"All of them, the lock file beside the image and the records of them are looked at before anything goes: where "
+                        r"one is locked, or the image can't be told to be the volume's, nothing is deleted",
+     lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
+     and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
+     and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
+          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
+          < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
+          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
+         py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
+                        r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
+                        r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "
+                        r"storage locks on the Mac that can't be read\), is refused, saying so, and the computer is left running",
+     lambda m: left_running_held()
+     and (lambda f: 0 < f.find("if a.running:\n        rc = mounted_already(ssh)\n        if rc is not None:\n            return rc")
+          < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))
+     and (lambda f: f.count("guest_call(") == 1 and 'guest_call(ssh, "status"' in f and "if not there:\n        return None" in f
+          and 'g.get("mounted") is False' in f)(py_top_fn("lib/storage.py", "mounted_already"))),
+    ("docs/storage.md", r"For one attached read-only the watcher only syncs\. When it can't go on, the computer runs on, "
+                        r"`task\.s3_sync_failed` says so, and nothing syncs the volume until `stop`, or until you run `metacomputer "
+                        r"start` again",
+     lambda m: (lambda f: "folders = [it for it in st.get(\"items\", []) if writable_folder(it)]" in f
+                and "        if folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
+                and f.count("fail_closed(") == 1)(py_top_fn("lib/storage.py", "cmd_watch"))
+     and '"s3_sync_failed"' in py_top_fn("lib/storage.py", "sync_ended")
+     and "stop_vm(" not in py_top_fn("lib/storage.py", "sync_ended")
+     and "return any(writable_folder(it) for it in items) or bool(synced_volumes(items))" in py_top_fn("lib/storage.py", "needs_watcher")),
+    ("docs/storage.md", r"A computer that runs without its network gateway is stopped by `start` and started anew\. Its storage stays "
+                        r"locked to it, and its folders watched, until it has stopped: when it doesn't, or the VM runner can't say, "
+                        r"`start` refuses",
+     lambda m: left_running_held()),
+    ("SECURITY.md", r"Each mount goes onto the folder that was opened with its flags \(`nosuid`, `nodev`, read-only\) already set, "
+                    r"and an attach that fails takes its own mounts off by the mounts, not their paths",
+     lambda m: guest_mounts_held()),
+    ("docs/storage.md", r"Each mount is made in a folder only root gets into, its flags set there, and goes finished onto the folder "
+                        r"opened for it \(no link followed\), so moving the folders above it meanwhile changes neither what's mounted "
+                        r"nor how\. If one item fails, or isn't where the plan has it in the end, the rest are taken off again by the "
+                        r"mounts themselves, not by their paths",
+     lambda m: guest_mounts_held()),
+    ("SECURITY.md", r"On a computer that's running already, `start` refuses and leaves it running: only a read-write folder whose "
+                    r"watcher can't run still stops it",
+     lambda m: left_running_held()),
+    ("docs/storage.md", r"What a program in the VM removes or replaces while a pass is under way is no error: the next pass takes what's there then",
+     lambda m: (lambda f: "_readlink_at(dfd, n, st)" in f and f.count("_remove_at(dfd, n, st)") == 2 and f.count("_open_at(dfd, n, st,") == 2
+                and "os.unlink(" not in f and "os.readlink(" not in f)(py_top_fn("lib/storage.py", "protect_fd"))
+     and (lambda f: 0 < f.find("except OSError") < f.find("if not _as_listed(dfd, name, st):\n                return None") < f.find("raise"))(
+         py_top_fn("lib/storage.py", "_on_entry"))),
+    ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
+     lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
      lambda m: shared_gated()),
     ("SECURITY.md", r"looks once when it starts, then closes every descriptor it has on that lock file,\s+so neither it "
@@ -5589,12 +5907,15 @@ def held_read_strictly():
 
 
 def holder_liveness_strict():
-    """volume_users leaves out only a holder whose process is certainly gone (holder_state "dead"); "unknown" (no valid
-    pid or start time, or ps can't say for a pid that's there) raises HoldersUnknown."""
+    """volume_users leaves out only a holder whose process is certainly gone (holder_state "dead", procinfo.whether
+    "gone": no such process, or one that started at another time); "unknown" raises HoldersUnknown."""
     hs, vu = py_top_fn("lib/storage.py", "holder_state"), py_top_fn("lib/storage.py", "volume_users")
-    return ("except ProcessLookupError:\n            return \"dead\"" in hs and 'return "unknown"' in hs
-            and "type(pid) is not int" in hs and 'if state == "unknown":\n            raise HoldersUnknown' in vu
-            and "holder_alive(" not in vu)
+    wh, np = py_top_fn("lib/procinfo.py", "whether"), py_top_fn("lib/procinfo.py", "no_process")
+    return ('.get(state, "unknown")' in hs and 'procinfo.GONE: "dead"' in hs and "procinfo.whether(" in hs
+            and "if type(pid) is not int or pid <= 0:\n        return UNKNOWN" in wh
+            and "return GONE if no_process(pid) else UNKNOWN" in wh and "return SAME if words == now else GONE" in wh
+            and "except ProcessLookupError:\n        return True" in np and np.count("return True") == 1
+            and 'if state == "unknown":\n            raise HoldersUnknown' in vu and "lstart" not in hs + vu)
 
 
 def shared_gated():
@@ -8230,6 +8551,49 @@ def absolutes():
           [p for p in honest if ABSOLUTES.search(p)])
 
 
+# Sentences that were true once. A page that says what doesn't work yet goes wrong on the day the code can do it, and
+# nothing fails, so these name the ones that did: no doc may say them again while the code does it. Each: what the
+# sentence said, how it's told, and whether the code has outgrown it. The CHANGELOG keeps what was true at the time.
+OUTGROWN = [
+    ("a saved login is filled in page-mode Chrome only",
+     re.compile(r"\bfills? (?:works?|goes|go) only in (?:the |a )?page[- ]mode|\bfills? needs? (?:the |a )?(?:page-mode )?Chrome\b|"
+                r"\bpage-mode Chrome only\b|\bpage-mode Chrome\b[^.;:]{0,60}, not (?:in )?Firefox|"
+                r"\bFirefox\b[^.;:]{0,60} (?:isn't|aren't) supported", re.I),
+     lambda: bool(human_fills())),
+    ("every computer is on this Mac",
+     re.compile(r"\bevery computer is on this Mac\b|\bthis metacomputer has none set up\b|`--on cloud`: none\b", re.I),
+     lambda: bool(placement.PROVIDERS)),
+    ("something is coming in a later release",
+     re.compile(r"\b(?:is|are) coming (?:in|with|soon|later)\b|\b(?:point|later|future|coming) release (?:will )?(?:add|bring)s?\b", re.I),
+     lambda: True),
+]
+
+
+def outgrown():
+    print("nothing the docs say has been outgrown by the code")
+    docs = [f for f in public_docs() if f != "CHANGELOG.md"]
+    for what, pattern, now in OUTGROWN:
+        check(f"the code has outgrown “{what}”", now(), "it hasn't any more: take the row out, and say in the docs what's true")
+        hits = [f"{rel}: …{m.group(0)}…" for rel in docs for m in pattern.finditer(doc(rel))]
+        check(f"…and no doc ({len(docs)} files) says it", not hits, hits)
+    old = {0: ["Fills work only in page-mode Chrome (`browser_prepare`), not Firefox or human-mode Chrome",
+               "Fills need the page-mode Chrome that Cua Driver starts, not Firefox.",
+               "**Page-mode Chrome only.** Fills need Chrome that the driver started",
+               "Firefox and Chrome in human mode (the normal profile) aren't supported."],
+           1: ["Every computer is on this Mac: asked for one in the cloud, say this metacomputer has none set up.",
+               "`--on` keeps those at `PLACE` (`--on cloud`: none, saying so)"],
+           2: ["fills in human mode are coming with the one-time codes change",
+               "An MCP tool in the style of its `request_site_login` is coming in a point release", "A point release will add the two tools.",
+               "a point release adds the tool"]}
+    missed = [t for i, ts in old.items() for t in ts if not OUTGROWN[i][1].search(t)]
+    check("…and each pattern catches the sentences it's for", not missed, missed)
+    fine = ["A fill works in two kinds of browser: with `--human`, the VM's regular Firefox", "a tab in page-mode Chrome on the site",
+            "`--on cloud` with every computer on this Mac: this metacomputer has no cloud computers set up",
+            "aren't on macOS computers yet", "Fills in page-mode Chrome need a VM built with the locked fill account"]
+    wrong = [t for t in fine if any(p.search(t) for _, p, _ in OUTGROWN)]
+    check("…while true wording passes", not wrong, wrong)
+
+
 def main():
     run_claims()
     settings_tables()
@@ -8238,6 +8602,7 @@ def main():
     recordings()
     release_suites()
     absolutes()
+    outgrown()
     print(f"\n{len(CLAIMS)} promises pinned; " + (f"FAILED: {', '.join(FAILS)}" if FAILS else "all passed"))
     return 1 if FAILS else 0
 

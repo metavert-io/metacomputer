@@ -97,7 +97,7 @@ PROGRAMS = {
     "lib/sinkkit/vault.py": P("py", [["swift"], ["check"]], synth=True),
     "lib/paykit/vault.py": P("py", [["swift"], ["files"], ["check"]], synth=True),
     "lib/actionlog.py": P("py", [["list"], ["show", "latest", "--json"], ["verify", "--all"], ["verify", "f.jsonl"],
-                                 ["_follow", "f.jsonl", "key"]]),
+                                 ["verify", "f.jsonl", "--key=k.pub"], ["event", "fill"], ["_follow", "f.jsonl", "key"]]),
     "lib/agent_setup.py": P("py", [["link-ours", "p", "--root", "r"], ["install", "openclaw", "--root", "r", "--link", "l"],
                                    ["status", "antigravity", "--root", "r", "--link", "l"]], synth=True),
     "lib/agents.py": P("py", [["check", "--quiet"], ["check", "--agent", "codex", "--quiet"], ["status", "--json"]], synth=True),
@@ -178,7 +178,8 @@ PROGRAMS = {
     "lib/hostkit/vault-tunnel": P("sh", [["-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityFile=/h/.ssh/metacomputer@hosts/h1/controller", "-oUserKnownHostsFile=/h/.ssh/metacomputer@hosts/h1/known_hosts", "-oGlobalKnownHostsFile=/dev/null", "-oStrictHostKeyChecking=yes", "-oHostKeyAlias=mchost-h1", "-oConnectTimeout=15", "-oServerAliveInterval=15", "-oClearAllForwardings=yes", "-p22", "u@192.0.2.9", "mchost/1", "id", "hv"]]),
     "lib/rfb.py": P("py", [["type", "--vm", "v", "--input-fd", "3"]]),
     # scripts/lib.sh proc_field and proc_commands, where ps can't start
-    "lib/procinfo.py": P("py", [["command", "1"], ["comm", "1"], ["pgid", "1"], ["lstart", "1"], ["commands"]], synth=True),
+    "lib/procinfo.py": P("py", [["command", "1"], ["comm", "1"], ["pgid", "1"], ["lstart", "1"], ["start", "1"], ["whether", "1", "1.000001"],
+                                    ["commands"]], synth=True),
     "lib/proxywrap.py": P("py", [["--", "/usr/bin/true"], ["--id", "sprite-1", "--check", "1", "/usr/bin/true", "--", "/usr/bin/true", "-x"]]),
     "lib/recording.py": P("py", [["probe", "f.mkv"], ["capture", "--max-bytes", "10", "--timeout", "5", "--", "ssh", "-T", "h"],
                                  # record_stream_start (bin/metacomputer): the stream's Mac half, keeping the lock
