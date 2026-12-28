@@ -528,8 +528,11 @@ def window_reads(r):
     asked = args.get("observe") if isinstance(args.get("observe"), dict) else {}
     st = structured(read)
     whole = isinstance(st.get("tree_markdown"), str) and secretmask.read_problem(asked, read) is None
-    at = {**args, **asked}
-    return [WindowRead(window_of(st, at), st.get("pid"), read, whole, False, named=at.get("pid"))]
+    wid = window_of(st, {**args, **asked})
+    # Whose window it is, when the read doesn't say: the process observe names, or the batch's own when it's the batch's
+    # window (a step, or observe, can have gone on to another program's). Else nobody said (bot_snapshot asks the list).
+    says = asked if "pid" in asked else args if wid == window_of({}, args) else {}
+    return [WindowRead(wid, st.get("pid"), read, whole, False, named=says.get("pid"))]
 
 
 def drag_specs(args):

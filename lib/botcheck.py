@@ -162,7 +162,8 @@ def scan(res, bare=False):
         for i, t in enumerate(texts):
             chunk = t[:budget]
             budget -= len(chunk)
-            shown = _shown(chunk, head.group(0), int(head.group(1))) if head else chunk
+            # (cut off, it may end before the rows that went, which come last: then every row in it is looked at)
+            shown = _shown(chunk, head.group(0), int(head.group(1))) if head and len(chunk) == len(t) else chunk
             for k, _label, rx in _RX:
                 for hit in rx.finditer(shown):
                     kind = kind or k            # the first kind found, as it always was

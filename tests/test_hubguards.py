@@ -1964,14 +1964,21 @@ def batch_read_checks():
                   got == (pid, True, False, False), got)
         named = [{"pid": pid, "window_id": win, "app": "firefox", "title": "Sign in", "on_screen": True, "z": 1, "order": 0},
                  {"pid": 60, "window_id": 100, "app": "mousepad", "title": "Notes", "on_screen": True, "z": 0, "order": 1}]
-        for label, res in (("no pid", unknown(script(dict(shows_script)))), ("`true`", script(dict(shows_script, pid=True)))):
+        other = {"pid": 60, "window_id": 100, "steps": steps}
+        moved = dict(other, steps=[{"tool": "press_key", "args": {"pid": pid, "window_id": win, "key": "Return"}}], observe={})
+        for label, tool, res, args in (
+                ("a script's read that says no pid", "run_script", unknown(script(dict(shows_script))), {}),
+                ("…a script's read that says `true`", "run_script", script(dict(shows_script, pid=True)), {}),
+                ("…the read of a batch in another program's window, whose observe names this one", "run_steps",
+                 unknown(json.loads(json.dumps(shown))), dict(other, observe={"window_id": win})),
+                ("…or whose step went on to this one", "run_steps", unknown(json.loads(json.dumps(shown))), moved)):
             fresh()
             hub.window_pid.clear()
-            rh.answer("run_script", res)
+            rh.answer(tool, res, args)
             got = (win in hub.bot_marks, aimed({"pid": pid}, listed=named), aimed({"pid": 60}, listed=named),
                    aimed({"pid": pid}), aimed({"pid": 60}))
-            check(f"…a script's read that says {label}, in a window the hub doesn't know: the window list tells; without one, "
-                  "a call by any process is refused", got == (True, True, False, True, True), got)
+            check(f"{label}, in a window the hub doesn't know: the window list tells; without one, a call by any process is "
+                  "refused", got == (True, True, False, True, True), got)
         hub.bot_cleared[win] = {"kind": "recaptcha", "pid": None, "at": time.time(), "title": "Sign in", "site": None,
                                 "matches": frozenset(), "mode": "on", "since": time.time()}
         hub.bot_marks.clear()

@@ -221,6 +221,9 @@ long_diff = changed(('+ [2] text "x\n- y\n- z"\n' * (botcheck.MAX_SCAN // 40)) +
 long_scan = botcheck.scan(long_diff)
 check("…and a long one is read in about the time of any other read (no line is looked at again for each row)",
       long_scan[0] is None and time.time() - t0 < 5, (long_scan, round(time.time() - t0, 2)))
+cut = changed(f'+ [5] section "Before you go on:\n- {HUMAN}"\n+ [6] text "{"x" * botcheck.MAX_SCAN}"\n- [7] text "y"', 1)
+check("…a check in the text of a row that came is seen when the list is cut off before the row that went",
+      botcheck.scan(cut)[::2] == ("cloudflare", None), botcheck.scan(cut))
 check("…and a list of changes longer than MAX_SCAN isn't checked whole, whatever its rows are",
       botcheck.scan(changed('- [2] text "x"\n' * (botcheck.MAX_SCAN // 15 + 1)))[:2] == (None, False))
 
