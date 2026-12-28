@@ -241,8 +241,9 @@ GENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL"
 
 
 def git(*args, cwd=None):
-    return subprocess.run(["git", *args], env=dict(GENV, HOME=tempfile.gettempdir()), check=True, capture_output=True,
-                          text=True, cwd=cwd).stdout.strip()
+    # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+    return subprocess.run(["git", "-c", "maintenance.auto=false", *args], env=dict(GENV, HOME=tempfile.gettempdir()),
+                          check=True, capture_output=True, text=True, cwd=cwd).stdout.strip()
 
 
 def make_repo(path, tags=(), branch="main"):
@@ -1600,7 +1601,7 @@ def test_vm_dir():
 
 # --- the live-view password ---------------------------------------------------------------------------
 SSH_STUB = ('#!/bin/bash\n{ printf "ARGV %s\\n" "$*"; env; } >> "$STUB_DIR/ssh.log"\n'
-            'if [ -n "${STUB_SSH_HANG:-}" ]; then echo $$ > "$STUB_DIR/ssh.pid"; trap "" TERM; exec sleep 60; fi\n'
+            'if [ -n "${STUB_SSH_HANG:-}" ]; then echo $$ > "$STUB_DIR/ssh.pid"; trap "" TERM; exec sleep 90; fi\n'
             'cat > "$STUB_DIR/ssh.stdin"\nexit 0\n')
 # `security`, as far as these paths go, including what matters here: `add-generic-password ... -w` with no value
 # asks with getpass(), which reads the terminal, never stdin; `-i` reads commands on stdin and its exit status
@@ -1616,7 +1617,7 @@ verb = argv[0] if argv else ""
 if os.environ.get("STUB_SECURITY_HANG_AT") == verb:     # a step that never answers, and ignores TERM
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(os.path.join(d, "hang.pid"), "w").write(str(os.getpid()))
-    time.sleep(60)
+    time.sleep(90)
 sp = os.path.join(d, "keychain.json")
 state = json.load(open(sp)) if os.path.exists(sp) else {}
 def save():
@@ -1763,12 +1764,14 @@ def test_vnc_password():
                                  ("the check afterwards hangs (and ignores TERM)", {"STUB_SECURITY_HANG_AT": "find-generic-password"}, True)):
             if os.path.exists(v.file):
                 os.remove(v.file)
+            # (its wait is MCOMP_KEYCHAIN_WAIT, 3 s here: under 18 s in all, on a busy Mac too, is neither the default's
+            # 20 s nor the 90 s of a stand-in that hangs)
             p, s = v.run("_vnc-install", **extra)
             pw2 = s["pw"]
             mode = stat.S_IMODE(os.stat(v.file).st_mode) if os.path.exists(v.file) else None
             check(f"keychain, {why}: falls back to a 0600 file within the wait, says so, leaks nothing",
                   p.returncode == 0 and mode == 0o600 and open(v.file).read() == pw2 and pw2 and "login Keychain" in p.stderr
-                  and not leaked(pw2, p, s) and s["took"] < 3 + 1.5, (p.returncode, mode, round(s["took"], 1), p.stderr[-300:]))
+                  and not leaked(pw2, p, s) and s["took"] < 18, (p.returncode, mode, round(s["took"], 1), p.stderr[-300:]))
             if slow:
                 pid = int(open(os.path.join(v.stubs, "hang.pid")).read()) if os.path.exists(os.path.join(v.stubs, "hang.pid")) else None
                 alive = False
@@ -1811,7 +1814,7 @@ def test_vnc_password():
             except OSError:
                 pass
         check("a VM that holds the password push open: stopped within MCOMP_VNC_PUSH_WAIT, ssh killed, exit 1",
-              p.returncode == 1 and s["took"] < 2 + 1.5 and pid and not alive and "could not install the VNC password" in p.stderr,
+              p.returncode == 1 and s["took"] < 45 and pid and not alive and "could not install the VNC password" in p.stderr,
               (p.returncode, round(s["took"], 1), pid, alive))
         # The password folder: private, under folders only their owners can change (or sticky ones like /tmp).
         shared = os.path.join(v.t, "shared")

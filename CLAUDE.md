@@ -132,7 +132,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   sends it to the capture destinations, under mint rules only the user makes. An adapter is one file in its provider's
   folder, standard library only (everything that sees the admin credential is what the vault pinned: its path and
   SHA-256 at `mint setup`), run by the unlock process alone (or the owner's terminal: revoke, resolve, an owner's retry)
-  with a Python only root can change (`mintPythonProblem`: program, folders and installation) as `PYTHON -I -S -B -c
+  with a Python only root can change (`mintPython`: every folder and link on the way as it's named, the program they lead
+  to and its installation; what it returns is what was checked and what runs, never the name) as `PYTHON -I -S -B -c
   BYTES run` (the checked bytes, never the file again) from `/` with the vault's fixed environment, the request (the
   admin credential in it) on its standard input and one answer on its standard output: an outcome (created, not_created,
   unknown; deleted, gone, failed, unknown) and a code from its CODES, never a vendor's words (the vault writes its own:
@@ -142,14 +143,16 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   hub, an agent's command, an argument, the environment, a log, a record or an event. Agents name a kind, a target,
   names and destinations; nothing else in a request is read (what a key may do is its kind's and the user's template's).
   A rotation replaces only the key minted under that name (same kind, target, id name, destinations) and deletes the old
-  key only after every destination has the new one; a mint that reached none deletes its new key again; an unknown
-  create is kept until the owner's `mint resolve`; a retry is allowed like a mint (a covering rule, requesterOK, the
-  required-sink gate) or only at the owner's terminal. Mint, retry, revoke and resolve of a name hold its `MintLock` for
-  the whole operation and write with the revision they read (`MintCtx.save`); each key keeps its kind's generation
-  (`kind_gen`, the retired setups kept while their keys live). Shared code names no vendor. Only the user runs `mint
-  setup|remove|revoke|resolve`, `rule add mint` and `rule remove` of a mint rule, at their own terminal (the unlock
-  process checks `ownerTerminalPeer` before a rule's dialog and refuses a mint rule's removal). Tests: `python3
-  tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
+  key only after every destination has the new one; a mint that reached none deletes its new key again; a key that may
+  exist at the vendor (an unknown create, a mint cut off before its answer: `possibleKeys`) is kept until the owner's
+  `mint resolve`, whatever else changes the record, a revoke included; a retry is allowed like a mint (a covering rule,
+  requesterOK, the required-sink gate) or only at the owner's terminal. Mint, retry, revoke and resolve of a name hold
+  its `MintLock` for the whole operation and write with the revision they read (`MintCtx.save`); a mint reserves its
+  record only while its kind is set up as it read it (`sameForMint`: a new `MintKind` field counts); each key keeps its
+  kind's generation (`kind_gen`, the retired setups kept while their keys live). Shared code names no vendor. Only the
+  user runs `mint setup|remove|revoke|resolve`, `rule add mint` and `rule remove` of a mint rule, at their own terminal
+  (the unlock process checks `ownerTerminalPeer` before a rule's dialog and refuses a mint rule's removal). Tests:
+  `python3 tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)
@@ -257,7 +260,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   read, and no tracking of bash constructs)); what reaches several computers gates each that can be told, in path
   order (`wait_or_hold_all`: a volume sync's users by the holder records, read strictly (`all_locks(strict=True)`, as
   every held decision reads them: acquire, a delete's `holder_of`; lenient only for `volume list` and a holder's own
-  records; a holder counts until `holder_state` says "dead", "unknown" refuses) and matched by name or a path inside
+  records; a holder counts until `holder_state` says "dead", "unknown" refuses; which process a record stands for is
+  always `lib/procinfo.py whether`, by the kernel's start time, never ps's words) and matched by name or a path inside
   or around the copy, then read again under the sync lock before each exchange (`users_check`: a
   newcomer refuses; one that attaches during the last exchange isn't seen); a volume delete's checkpoint owners in
   this checkout; a provider's computers in this checkout when its adapter says `SHARED_NETWORK_CHANGES`). Never take a

@@ -809,7 +809,7 @@ mc_sitting_gate() {
   if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
   user_tty && return 0
   if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
-  [ "$rc" != 1 ] || return 0
+  [ "$rc" != 5 ] || return 0           # none; any other code but 0 is a check that failed (Python's own is 1)
   [ "$rc" = 0 ] || why="couldn't check whether the computer's owner is approving it (lib/owners.py: exit $rc); nothing was done"
   printf 'metacomputer: %s\n' "$why" >&2
   exit 4
@@ -1198,7 +1198,7 @@ view_tunnel() { # a computer elsewhere: an SSH tunnel from 127.0.0.1:VNC_PORT he
 }
 
 do_start() { # [--no-volumes]
-  local novol=0 a
+  local novol=0 was=0 run="" a      # was: it's running already, and run is that run's process
   for a in "$@"; do case "$a" in --no-volumes) novol=1 ;; *) die "usage: metacomputer start [--no-volumes]" ;; esac; done
   # The VM's lock (held already by reset, restore and baseline, which start it): never during a build, a delete
   # (`vm delete` holds it through its prompt) or another change of it.
@@ -1214,24 +1214,31 @@ do_start() { # [--no-volumes]
   # A VM whose state can't be told (vm_status "unknown") may be running: not started again, its storage not prepared.
   vm_known_or_die "$VM_NAME" "starting it"     # (MC_VM_STATE: running or stopped)
   say "starting $VM_NAME"
-  if [ "$MC_VM_STATE" = running ] && ! netgw_alive; then
+  # Told once (MC_VM_STATE): the runner giving no answer a moment later doesn't make a running computer a stopped one.
+  if [ "$MC_VM_STATE" = running ] && netgw_gone; then
     warn "VM running without its gateway; restarting it cleanly"; vm_stop "$VM_NAME" --force
+    # Its locks, its folders' watcher and the record of its storage go once it has stopped: while it may run, it needs them.
     vm_stopped_or_die "$VM_NAME" "starting it again with its gateway" "Its storage stays locked to it"
-    storage_release --quiet
-    MC_VM_STATE=stopped
+    MC_VM_STATE=stopped; storage_release --quiet
   fi
   if [ "$MC_VM_STATE" = running ]; then
+    was=1; run="$(cat "$RUN_DIR/lume.pid" 2>/dev/null)"
     [ "$novol" = 1 ] && warn "already running: --no-volumes applies at the next start"
   else
     storage_prepare "$novol"
   fi
   vm_start "$VM_NAME"
-  storage_started
+  # Another process by now: that run was just ending, and this one is new (a problem with its storage stops it).
+  [ "$(cat "$RUN_DIR/lume.pid" 2>/dev/null)" = "$run" ] || was=0
+  storage_started "$was"
   ok "VM running (gateway rules: config/netgw-rules.json, and a network allowlist when one is in force)"
-  wait_ssh ops 240 || { storage_abort; die "guest SSH did not come up (see logs/lume-$VM_NAME.log)"; }
+  if ! wait_ssh ops 240; then
+    [ "$was" = 0 ] || die "$VM_NAME doesn't answer over SSH; it was left running. Look at it (metacomputer view), or restart it: metacomputer restart"
+    storage_abort; die "guest SSH did not come up (see logs/lume-$VM_NAME.log)"
+  fi
   ok "SSH (127.0.0.1:$SSH_PORT, pinned host key)"
   sync_guest_options
-  storage_attach
+  storage_attach "$was"
   wait_session 240 || die "$(mc_guest desktop) session not ready ($(mc_cmd) ssh admin; sudo metacomputer-admin logs)"
   ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
@@ -1243,7 +1250,9 @@ do_start() { # [--no-volumes]
 # --- storage (lib/storage.py, docs/storage.md): volumes and reference disks ------------
 # Attached at `lume run` (no hot-plug), so: check and lock before the VM starts, mount once SSH
 # is up, release after it stops. A problem before the VM starts refuses the start; one after it
-# started stops it again, so the VM never runs with half its storage.
+# started stops it again, so the VM never runs with half its storage. A computer that was running
+# already has work in it: `start` run again leaves its storage as it is, or says what's wrong with
+# it, and never stops it for that (only a read-write folder without its watcher still does).
 storage_py() { ( export_options; MCOMP_LAB_ROOT="$LAB_ROOT" "$PY" "$LAB_ROOT/lib/storage.py" "$@" ); }
 storage_prepare() { # NOVOL(0|1): sets STORAGE_RUN_ARGS, or dies
   STORAGE_RUN_ARGS=()
@@ -1256,11 +1265,21 @@ storage_prepare() { # NOVOL(0|1): sets STORAGE_RUN_ARGS, or dies
   if [ "${1:-0}" = 1 ] && [ -n "${VOLUMES:-}${REFDISKS:-}" ]; then ok "--no-volumes: nothing of VOLUMES or REFDISKS is attached"; fi
   return 0
 }
-storage_started() { # the VM's process holds the locks; every attached path must still be what was checked
+storage_started() { # WAS_RUNNING(0|1): the VM's process holds the locks; every attached path must still be what was checked
   [ -s "$RUN_DIR/storage-state.json" ] && [ -s "$RUN_DIR/lume.pid" ] || return 0
-  storage_py started --pid "$(cat "$RUN_DIR/lume.pid")" && return 0
+  local again=() rc; [ "${1:-0}" = 0 ] || again=(--running)
+  storage_py started --pid "$(cat "$RUN_DIR/lume.pid")" ${again[@]+"${again[@]}"}; rc=$?
+  case "${1:-0}:$rc" in
+    *:0) return 0 ;;
+    0:*|*:6) ;;      # one that was running is stopped only for 6: a read-write folder without its watcher
+    *:5) storage_left_running "its storage isn't what it started with any more (above)" ;;
+    *) storage_left_running "its storage couldn't be checked (above)" ;;      # whatever kept it from being looked at
+  esac
   storage_abort
-  die "not started: its storage changed between the checks and the VM's start (above)"
+  die "$VM_NAME isn't running: something about its storage was wrong once the VM was up (above)"
+}
+storage_left_running() { # WHY
+  die "$1; $VM_NAME was left running, with what it has. To check and attach its storage again, save your work in it, then: metacomputer restart"
 }
 storage_release() { storage_py release "$@" || true; }
 storage_abort() { # the VM started but its storage can't be mounted or protected: stop it, release everything
@@ -1273,11 +1292,13 @@ storage_abort() { # the VM started but its storage can't be mounted or protected
   ( vm_stopped_or_die "$VM_NAME" "letting its storage go" "Its storage stays locked to it" ) || return 0
   storage_release --quiet
 }
-storage_attach() { # the VM's answers are read with a size cap and a deadline (lib/storage.py guest_call)
+storage_attach() { # WAS_RUNNING(0|1): the VM's answers are read with a size cap and a deadline (lib/storage.py guest_call)
   [ -s "$RUN_DIR/storage-plan.json" ] || return 0
+  local again=() rc; [ "${1:-0}" = 0 ] || again=(--running)
   ssh_base admin
-  storage_py attach --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"
-  case $? in
+  storage_py attach ${again[@]+"${again[@]}"} --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"; rc=$?
+  [ "$rc" = 0 ] || [ "${1:-0}" = 0 ] || storage_left_running "its storage isn't attached as it was set up (above)"
+  case $rc in
     0) ;;
     3) storage_abort
        die "this VM can't mount storage: it was built before storage support. Rebuild it ($(mc_cmd) build --replace; volumes are kept), or start it with --no-volumes" ;;
@@ -3529,7 +3550,7 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
         fi
       fi
       [ -f "$SSH_DIR/fill" ] || die "no fill key ($SSH_DIR/fill): VMs built before secrets support have no fill account. Rebuild the VM to use secrets ($(mc_cmd) build --replace, or a new VM_NAME)"
-      [ "${SSH_AUTH:-key}" = cert ] && warn "SSH_AUTH=cert: sealed sessions sign in with the static ops key, which a VM on certificates refuses (fills use their own account and still work)"
+      [ "${SSH_AUTH:-key}" = cert ] && warn "SSH_AUTH=cert: sealed sessions and human-mode fills sign in with the static ops key, which a VM on certificates refuses (page-mode fills use their own account and still work)"
       [ -f "$SSH_DIR/hostkey" ] && warn "the VM's private host key is still in $SSH_DIR/hostkey: anything that can read it can pose as the VM. Nothing on the Mac needs it after the build (newer builds delete it): delete it with rm $SSH_DIR/hostkey"
       # API tokens reach the VM through its proxy account (mcproxy, one reverse forward); older VMs have none.
       local proxy=()
@@ -3658,7 +3679,7 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
         case "${1:-}" in save|load) kind="secrets_session_$1" ;; *) exec "$VAULT_BIN" session "$@" ;; esac
         # The vault signs in for sealed sessions with the VM's static ops key, which a VM on
         # certificates refuses: say so before anyone is asked to approve.
-        [ "${SSH_AUTH:-key}" = cert ] && die "sealed sessions need SSH_AUTH=key for now: the vault signs in with the VM's static desktop key, which SSH_AUTH=cert turns off (fills and API tokens use their own accounts and still work)"
+        [ "${SSH_AUTH:-key}" = cert ] && die "sealed sessions need SSH_AUTH=key for now: the vault signs in with the VM's static desktop key, which SSH_AUTH=cert turns off (page-mode fills and API tokens use their own accounts and still work)"
       fi
       # The VM whose handoff this checked: the vault refuses a request (give, fill --request) that's another VM's.
       [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"

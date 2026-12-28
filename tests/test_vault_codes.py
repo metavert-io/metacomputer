@@ -16,6 +16,7 @@ Run: python3 tests/test_vault_codes.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build [MCOMP_VAULT_REL_BIN=/path/to/release-build] python3 tests/test_vault_codes.py
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -456,6 +457,87 @@ def offline_checks(td):
           re.search(r"^INTERACTIVE_PROMPTS=off\b", d, re.M) and re.search(r"^CODES_VIA=vault\b", d, re.M))
 
 
+# --- records written without the vault's key: refusals while it's locked ----------------------------------------------
+def call_args(src, i):
+    """The arguments, as text, of the call whose "(" is src[i]: up to its own ")", whatever brackets its strings hold."""
+    depth, strings = 0, []      # strings: the depth each open string began at (a \(...) inside one goes deeper)
+    j = i
+    while j < len(src):
+        c = src[j]
+        if strings and strings[-1] == depth:
+            if c == "\\":
+                depth += src[j + 1:j + 2] == "("
+                j += 1
+            elif c == '"':
+                strings.pop()
+        elif c == '"':
+            strings.append(depth)
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return src[i + 1:j]
+        j += 1
+    return ""
+
+
+# An op the source puts together: what it can be there (each only while the line that limits it is in the file).
+BUILT_OPS = {"session_\\(sub)": (("session_save", "session_load"), 'guard sub == "save" || sub == "load" else')}
+
+
+def unsigned_records(sources):
+    """[(FILE:LINE, op or None, a refusal while locked?)] for every place in `sources` ({file: Swift}) that writes an
+    audit record without the vault's key: `audit(...)` with no macKey, and `lockedUse(...)`, whose own `audit` call
+    stands for its callers'. None: what it writes there can't be told."""
+    out = []
+    for name, src in sources.items():
+        for m in re.finditer(r"(?<![\w.])(audit|lockedUse)\(", src):
+            line = src[src.rfind("\n", 0, m.start()) + 1:m.start()]
+            if "//" in line or line.rstrip().endswith("func"):
+                continue
+            args, where = call_args(src, m.end() - 1), f"{name}:{src.count(chr(10), 0, m.start()) + 1}"
+            inside = re.findall(r"\bfunc (\w+)\(", src[:m.start()])[-1:]
+            if m[1] == "audit" and ("macKey:" in args or inside == ["lockedUse"]):
+                continue
+            op = re.search(r'"op": "((?:[^"\\]|\\.)*)"' if m[1] == "audit" else r'^\w+, "((?:[^"\\]|\\.)*)"', args)
+            ops, limit = BUILT_OPS.get(op[1], ((op[1],), "")) if op else ((None,), "")
+            for o in ops:
+                out.append((where, o if o and re.fullmatch(r"[a-z_0-9]+", o) and limit in src else None,
+                            m[1] == "lockedUse" or '"result": "locked"' in args))
+    return out
+
+
+def vault_sources():
+    files = sorted(glob.glob(os.path.join(LAB, "vault", "*.swift")) + glob.glob(os.path.join(LAB, "payments", "*", "vault", "*.swift")))
+    return {os.path.relpath(f, LAB): open(f).read() for f in files}
+
+
+def locked_record_checks(binary):
+    """The one list of what may lack a creation MAC (vault/Sinks.swift lockedUses, as a test build evaluates it) against
+    every place that writes a record without the key."""
+    made_up = {"New.swift": 'func cmdNew() {\n    // audit(paths, ["op": "a_comment"])\n    audit(paths, ["op": "new_use", "why": "a \\(clean(")"))",\n'
+                            '                  "result": "locked"])\n    audit(paths, ["op": "signed"],\n          macKey: k)\n'
+                            '    audit(paths, rec)\n    return lockedUse(paths, "other_use", ["name": "x"])\n}\n'}
+    got = unsigned_records(made_up)
+    check("the scan finds a new command's record on its own: over several lines, by lockedUse, and one whose op it can't tell "
+          "(not one written with the key, nor a comment)",
+          got == [("New.swift:3", "new_use", True), ("New.swift:7", None, False), ("New.swift:8", "other_use", True)], got)
+    sources = vault_sources()
+    found = unsigned_records(sources)
+    bad = [x for x in found if x[1] is None or not x[2]]
+    check("every record the vault's Swift (the payment rails' too) writes without the vault's key is a refusal while locked, "
+          "its op written there", len(found) > 10 and not bad, bad)
+    check("only audit() writes the log", sum(s.count("open(paths.audit") for s in sources.values()) == 1
+          and "open(paths.audit" in sources["vault/Util.swift"])
+    r = subprocess.run([binary, "_payment_rails"], capture_output=True, text=True, env=dict(os.environ, MCOMP_VAULT_DIR="/nonexistent"))
+    listed = json.loads(r.stdout or "{}").get("locked") or []
+    ops = {o for _, o, _ in found if o}
+    check("...and each is on the one list of what may lack the key's MAC (Sinks.swift lockedUses), which holds nothing else",
+          sorted(ops) == listed, {"not listed": [x for x in found if x[1] not in listed], "written nowhere": sorted(set(listed) - ops)})
+    return ops
+
+
 # --- the vault, end to end, against the stub ----------------------------------------------------------------------
 def run(td, procs):
     BIN = os.environ.get("MCOMP_VAULT_TEST_BIN")
@@ -624,7 +706,85 @@ def run(td, procs):
     r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE2 + "/#otp", stdin=CODE + "\n")
     check("code: --into naming another site than --site is refused before anything is sent", r.returncode == 64 and "own site" in r.stderr, r.stderr[-300:])
 
+    # --- 1b. refusals while the vault is locked: written without its key, and never taken for a changed log ------------
+    rx = tvo.http_server(tvo.Receiver)
+    rc, out = tty([BIN, "audit-sink", "add", "hook", "--kind", "webhook", "--url", f"http://127.0.0.1:{rx.server_address[1]}/hook"],
+                  [("Vault passphrase", PASS + "\n")])
+    check("an audit sink (webhook) is added", rc == 0, out)
+    jwt, instrument = os.path.join(td, "checkout.jwt"), os.path.join(td, "instrument.json")
+    open(jwt, "w").write("ZHVtbXk.ZHVtbXk.ZHVtbXk\n")
+    open(instrument, "w").write('{"id": "dummy"}\n')
+    shop = "https://shop.example.com"
+    # Every command that records a refusal while locked, by the op it records.
+    locked_commands = [
+        ("fill", ["fill", "web", "--vm", "cvm", "--field", "password"]),
+        ("login", ["login", "web", "--vm", "cvm", "--password-selector", "#pw"]),
+        ("token", ["token", "web", "--vm", "cvm"]),
+        ("renew", ["token", "renew", "--all", "--vm", "cvm"]),
+        ("session_save", ["session", "save", "s1", "--vm", "cvm", "--profile", "p1"]),
+        ("session_load", ["session", "load", "s1", "--vm", "cvm"]),
+        ("code_request", ["ask", "--vm", "cvm", "--site", SITE, "--kind", "code", "--why", "X code"]),
+        ("code_request", ["code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp"]),
+        ("code_relay", ["relay", "--vm", "cvm", "--from", MAIL + "/#body", "--to", SITE + "/#otp", "--site", SITE]),
+        ("pay", ["pay", "card", "--vm", "cvm", "--origin", shop, "--human"]),
+        ("pay_fill", ["pay", "--purchase", "0" * 32, "--vm", "cvm", "--field", "number"]),
+        ("ap2_sign", ["ap2", "sign", "card", "--vm", "cvm", "--origin", shop, "--checkout-jwt", jwt]),
+        ("shop_complete", ["shop-complete", "c1", "--vm", "cvm", "--shop", "shop.example.com", "--instrument", instrument]),
+        ("shop_card", ["shop-card", "card", "--spend-request", "dummy-request-1"]),
+    ]
+    ops = locked_record_checks(BIN)
+    check("...and each of them is recorded by a command run here", {o for o, _ in locked_commands} == ops,
+          sorted({o for o, _ in locked_commands} ^ ops))
+    first = len(audit_recs())
+    for op, argv in locked_commands:
+        r = client(*argv, stdin=CODE + "\n")
+        rec = audit_recs()[-1]
+        check(f"{' '.join(argv[:2] if argv[0] in ('session', 'ap2') or argv[1] == 'renew' else argv[:1])} while locked: exit 3, "
+              f"recorded ({op}) without the vault's key", r.returncode == 3 and rec.get("op") == op and rec.get("result") == "locked"
+              and "mac" not in rec, (r.returncode, r.stderr[-200:], rec))
+
+    def unsigned_line(op, result):
+        """The log's next line as a client without the vault's key writes it: chained and hashed, no MAC."""
+        last = audit_recs()[-1]
+        e = {"op": op, "result": result, "vm": "cvm", "seq": last["seq"] + 1, "prev": last["hash"], "ts": "2026-11-01T00:00:00.000000Z",
+             "id": "00000000-0000-4000-8000-%012d" % (last["seq"] + 1)}
+        e["hash"] = hashlib.sha256(json.dumps(e, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return json.dumps(e, sort_keys=True, separators=(",", ":")) + "\n"
+
+    for op in sorted(ops):      # a log from an earlier version holds the same records
+        line = unsigned_line(op, "locked")
+        with open(alog, "a") as f:
+            f.write(line)
+    locked_seqs = [x["seq"] for x in audit_recs()[first:]]
+    unsigned = sum("mac" not in x for x in audit_recs())      # (the locked `code` above is one more)
+
     u = start_unlock()
+    r = client("audit", "--verify", "--json")
+    v = json.loads(r.stdout or "{}")
+    check("after the next unlock, `audit --verify` takes every one of them (counted as unverified) and finds nothing changed",
+          r.returncode == 0 and v.get("ok") is True and v.get("unverified") == unsigned > len(locked_seqs) and not v.get("problems"), (r.returncode, v))
+
+    def at_sink():
+        return {b["data"]["seq"]: b for b in (json.loads(g["body"]) for g in list(rx.got))}
+
+    wait_for(lambda: audit_recs()[-1]["seq"] in at_sink(), 30)
+    got, written = at_sink(), {x["seq"]: x for x in audit_recs()}
+    wrong = [(written[q]["op"], got.get(q)) for q in locked_seqs
+             if got.get(q, {}).get("data") != written[q] or got[q].get("mcompverified") is not False]
+    check("...and the sink gets each as it was written, marked as not verified, with no notice of a changed log",
+          len(locked_seqs) == len(locked_commands) + len(ops) and not wrong and not [q for q, b in got.items() if b["data"].get("op") == "audit_tamper"],
+          wrong)
+    check("...and the unlock terminal reports no changed log", "AUDIT LOG CHANGED" not in u.text(), u.text()[-400:])
+    rc, out = tty([BIN, "audit-sink", "remove", "hook"], [("Vault passphrase", PASS + "\n")])
+    check("the sink is removed again", rc == 0, out)
+    whole = open(alog).read()
+    for op in sorted(ops):
+        line = unsigned_line(op, "ok")
+        with open(alog, "a") as f:
+            f.write(line)
+        r = client("audit", "--verify")
+        open(alog, "w").write(whole)
+        check(f"a record without the vault's key that says a {op} went ahead is still a problem", r.returncode == 4 and "no creation MAC" in r.stdout, r.stdout)
     n0 = len(calls())
     r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp", "--json", stdin="x" * 5000 + "\n")
     check("code: a value longer than 4096 bytes on stdin is refused, nothing sent to the VM", r.returncode == 2 and len(calls()) == n0, (r.returncode, r.stderr[-200:]))

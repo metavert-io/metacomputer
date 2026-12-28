@@ -22,11 +22,13 @@ saved first, then the rules file is written (checked with the gateway's own -che
 replaces the old one), then, while the VM runs, the gateway is asked which rules it has in force (a
 digest over its control socket, on this Mac) until it's the file just written. So an interrupted change
 never leaves the saved list wider than the gateway's rules, and "in force" is the gateway's word, not
-the VM's.
+the VM's. A computer elsewhere has its list at its provider, whose hooks change it: its RUN_DIR's
+net-told.json is what the event stream was last told of that list (Elsewhere).
 
 Internal: `net render` (start writes the rules file), `net _expire TS` (the timer).
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -50,9 +52,11 @@ REASON = "lab:allowlist"
 STATE_VERSION = 1
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 CONFIRM_S = 4.0                    # how long the gateway gets to load a new rules file (it looks every 250 ms)
+TELL_WAIT_S = 5.0                  # how long a command waits for another one that's telling the event stream of a list
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import flockwait  # noqa: E402  (the lock's wait)
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
 
 
@@ -286,13 +290,140 @@ def gateway_running():
     return os.environ.get("MCOMP_NETGW_ALIVE") == "1"
 
 
-def emit(type_, message, data, severity=None):
+def emit(type_, message, data, severity=None, vm=None):
     """A security event (docs/events.md): counts and minutes only, never the names. Best effort, never fails."""
     try:
         import events
-        events.emit("security", type_, message, severity=severity, data=data, origin="cli")
+        events.emit("security", type_, message, severity=severity, data=data, vm=vm, origin="cli")
     except Exception:
         pass
+
+
+class Elsewhere:
+    """The list a computer elsewhere (vm) has at its provider, for the event stream: each change of it is one event, as
+    one of a list here is. Its provider's hooks read and change what's in force through this (adapter: whose egress()
+    says what that is). What the stream was last told is kept in run_dir, for this instance of the computer, so a change
+    whose answer is lost, or one made at the provider, is told as well: by this command if what's in force can be read,
+    else by the next one that reads it."""
+
+    def __init__(self, run_dir, vm, instance, adapter):
+        self.path, self.vm, self.instance, self.adapter = os.path.join(run_dir, "net-told.json"), vm, instance, adapter
+        self.told = None
+
+    def read(self, clear=False):
+        """What's in force, as the adapter's egress() says it; a change of it that wasn't told yet is told now. clear:
+        for `net clear`."""
+        self.told = self.record()
+        now = self.adapter.egress(self.vm)
+        if self.told:
+            self.tell(now)
+        else:                             # nothing told yet: what's in force is what this command's change starts from
+            self.told = self.state(now)
+            if clear and now.get("outside") == "off" and now.get("setting") != "off":
+                self.told["names"] = []   # its last name was taken off by a version that kept no record
+        return now
+
+    def change(self, make, ended=False, setup=False):
+        """make() changes what's in force and returns it as read back; the event follows. ended: it ends the list (net
+        clear, net egress); setup: the computer's setup makes it. An error of make() goes on to the caller, but the
+        provider may have taken the change: what's in force is read once more, and told, first."""
+        with self.alone():
+            if not self.record():
+                self.keep(self.told)      # if this command is cut off, the next one tells what it changed
+        try:
+            now = make()
+        except Exception:
+            self.tell(self.look(), ended, terminal=not setup, failed=True)
+            raise
+        self.tell(now, ended, terminal=not setup)
+        return now
+
+    def tell(self, now, ended=False, terminal=False, failed=False):
+        """The event of a change of the list since the stream was last told, if there's one, and the record of it.
+        failed: the change this command asked for failed, and may have been made all the same."""
+        with self.alone():
+            last = self.record()
+            if last and last != self.told:          # another command told a change since this one read: read again
+                self.told, now = last, self.look()
+            if failed and now.get("outside") == self.told["outside"]:
+                ended = False                       # (what's in force is as it was: nothing says that this ended the list)
+            was, new = self.told, self.state(now, ended)
+            if not new["outside"] or new == was:    # (what can't be told now is left to the next command)
+                return
+            try:
+                if new["names"] != was["names"]:
+                    self.event(was, new, terminal)
+            finally:
+                self.keep(new)
+
+    def event(self, was, new, terminal):
+        """One event, as one of a list here: a warning when it lets out more, and if this command made it (terminal), it
+        did at the user's own terminal (the provider's hooks refuse it anywhere else)."""
+        before, after = was["names"], new["names"]
+        if before is None:
+            wider = was["outside"] not in ("internet", "open", "none")      # every name went out already
+        else:
+            wider = new["outside"] != "off" if after is None else bool(set(after) - set(before))
+        severity, where = "warn" if wider else "info", " at the terminal" if wider and terminal else ""
+        if before is None:
+            emit("net_allowlist_started", f"network allowlist started{where}: {len(after)} names", {"names": len(after)},
+                 severity, self.vm)
+        elif after is None:
+            emit("net_allowlist_lifted", "network allowlist lifted" + where, {"why": "cleared"}, severity, self.vm)
+        elif wider:
+            emit("net_allowlist_changed", f"network allowlist widened{where}: {len(after)} names",
+                 {"names": len(after), "added": len(set(after) - set(before))}, severity, self.vm)
+        else:
+            emit("net_allowlist_changed", f"network allowlist narrowed: {len(after)} names",
+                 {"names": len(after), "removed": len(set(before) - set(after))}, severity, self.vm)
+
+    def state(self, now, ended=False):
+        """What the stream is told of what's in force: what it lets out, and the list's names (None: no list). A list
+        whose last name was taken off lets nothing out, as EGRESS=off does: it's a list until something ends it."""
+        kind, names = now.get("outside"), None
+        if kind == "allowlist":
+            names = sorted(set(now.get("allow") or []))
+        elif kind == "off" and self.told and self.told["names"] is not None and not ended:
+            names = []
+        return {"instance": self.instance, "outside": kind, "names": names}
+
+    def look(self):
+        """What's in force, or {} when it can't be read."""
+        try:
+            return self.adapter.egress(self.vm)
+        except Exception:                 # noqa: BLE001  (the caller's own error, or its change, is what counts)
+            return {}
+
+    def record(self):
+        """What the stream was last told; None without a record of this instance of the computer that can be read."""
+        try:
+            d = read_json(self.path)
+            d = {k: d[k] for k in ("instance", "outside", "names")}
+            sound = isinstance(d["outside"], str) and (
+                d["names"] is None or isinstance(d["names"], list) and all(isinstance(n, str) for n in d["names"]))
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        return d if sound and d["instance"] == self.instance else None
+
+    def keep(self, state):
+        self.told = state
+        with contextlib.suppress(OSError):          # (at worst a later command tells the same change again)
+            os.replace(write_private(self.path, json.dumps(state) + "\n"), self.path)
+
+    @contextlib.contextmanager
+    def alone(self):
+        """One command tells at a time. None is kept from its work by this: without the lock after TELL_WAIT_S."""
+        fd = None
+        try:
+            fd = os.open(self.path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            flockwait.exclusive(fd, TELL_WAIT_S, 0.05)
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
 
 
 def start_timer(p, expires):

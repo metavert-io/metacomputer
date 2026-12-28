@@ -26,6 +26,7 @@
   the sandbox's loopback only; provision.sh's vercel target; the scripts' command-line rules.
 """
 import base64
+import functools
 import json
 import os
 import re
@@ -41,6 +42,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import cloud  # noqa: E402
+import list_events  # noqa: E402
 import remote  # noqa: E402
 from cloud import capabilities as caps  # noqa: E402
 from cloud import transport  # noqa: E402
@@ -609,6 +611,8 @@ def journal(td):
         check("remote.py target (run with the credentials in its environment): the ProxyCommand carries none of them",
               out.returncode == 0 and "tunnel.py relay" in txt and "proxywrap.py --id" in txt
               and TOKEN not in txt and TEAM not in txt and PROJECT not in txt, txt[-400:])
+        # its allowlist's events
+        list_events.changes(check, remote, hooks, box.s, vc.widens, functools.partial(vc.policy_for, exact=True))
         # delete
         a.states["box"] = remote.read_state(box.rd)
         hooks.delete(remote, box.s, a, box.rd, remote.read_state(box.rd), None)

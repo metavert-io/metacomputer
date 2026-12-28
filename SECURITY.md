@@ -69,7 +69,8 @@ scripts, and also `web` and the tests. The hub's connection is one log file,
 and each call in it names the client that made it (kind, pid, Claude Code
 process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
-`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
+`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600; `TIME-PID_2.jsonl` and
+so on where there's a file of that name: two logs never share one). The file holds:
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
   more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
@@ -150,7 +151,10 @@ each open file stood; check the files themselves with `actions verify`.
 
 To verify on another machine, use the public key:
 `metacomputer actions verify FILE --key action-log.pub`, or plain
-`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`.
+`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`. The log is
+then checked with that key alone: a key file that isn't there, can't be read or
+holds anything but one public key (comments aside) is an error (exit 2), and
+this Mac's own key is never used in its place.
 
 ## Event stream (`metacomputer events`, optional)
 
@@ -375,7 +379,10 @@ those names for that long:
 - **It ends on time.** The length is fixed when the list starts (1 minute to 24 hours,
   2 hours by default), and a small timer on this Mac lifts it then (or the next start,
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
-  and `net_allowlist_lifted` carry counts and minutes, never the names.
+  and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
+  computer elsewhere has at its provider sends the same events when it changes, once
+  each; a change whose answer was lost, or that was made at the provider, at the latest
+  with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
@@ -451,7 +458,11 @@ skipped the coordinate guard). So the hub normalises each call once, as it arriv
 rules for the pinned version (`lib/batch_steps.py`), before any guard; every guard and human pacing read that
 normalised call, and it's what the hub sends the driver. The canonical forms are a fixed point of the driver's own
 normalisation, so what the guards checked is what runs (rewrites are applied until nothing changes, as the driver's
-own second pass would). A step the driver would refuse is left as it came (the driver then refuses the whole batch
+own second pass would). A delivery mode is read the driver's way as well: in a call, and for a batch, `foreground` in any
+case, anything else `background`, and `dispatch`, its old name, only where there's no `delivery_mode`. A batch's step has
+a mode of its own only as `foreground` or `background`: one that's null counts as left out, so the batch's mode counts,
+and for any other, or `dispatch`, the hub refuses the batch as the driver does, and says which step it is. Any other step
+the driver would refuse is left as it came (the driver then refuses the whole batch
 before running any of it), and argument spellings no guard reads (key names, scroll deltas) are left to the driver.
 A batch over the driver's 64 items is refused on the list as sent, before trailing reads are folded, as the driver
 does. Numbers in strings are read in one linear pass, and a number field holding a string over 64 characters is
@@ -474,7 +485,10 @@ the hub, and the hub applies, to each one:
   lets go. The client's own claim stays until the lease is written, and a lease
   that can't be written still counts as another controller. An acting call
   another controller still has running counts as busy even when its claim file
-  is gone. A status connection only reads: it can't claim;
+  is gone. A status connection only reads: it can't claim. A session's reads keep its
+  claim fresh while it has the computer, and bring none back: not one you released
+  (`metacomputer release`), nor one gone idle once another session has the computer;
+  only its next acting call can claim again, checked like any other;
 - the Chrome guard, which also knows which app an element token came from (the
   hub remembers which window each read's tokens belong to), so a token alone
   can't slip background input or `set_value` past it. A token from a read the
@@ -566,9 +580,15 @@ depth check's memory follows the depth, not the width). When such a line's
 top-level `id` is one of the hub's calls, that call gets an error at once
 (`answer_too_complex`); ids anywhere else in it (a page's element ids, say)
 never count, and a line without one completes no call. An answer that isn't one result or one error, as
-an object (or has `params` too), is malformed: none of it reaches a client or the hub's own requests, no step
+an object (or has `params` too, or a structured part that isn't an object), is malformed: none of it reaches a client
+or the hub's own requests, no step
 learns from it, the call's client gets only the hub's words that it was malformed, and the signed action log
-says that it was. A driver that keeps sending
+says that it was. The handshake and the tool, resource and prompt lists, which the hub keeps for its clients and saves
+for the next hub and for the bridge's first answers, are checked when they arrive and when a saved copy is read: a
+handshake of the wrong shape fails the connection the call needed, a list of the wrong shape (one tool in it without a
+name or an input schema is enough) or a tool list with no tool in it leaves the one from before in place, and none of
+these is saved; a saved copy that's damaged, of the wrong shape or without its tools is passed over for the one
+metacomputer comes with, until the next connection replaces it. A driver that keeps sending
 messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is
@@ -1159,7 +1179,7 @@ notice (`--say` cleaned like every event) and writes a record,
   so neither it nor what it forks keeps one). Some changes reach several computers, and wait for each that can be told,
   in one order: `volume sync` for every computer that the holder records show with the volume, or a folder inside or
   around its copy, attached (records that are there and can't be read refuse, and so does a holder whose process can't
-  be told alive or gone: no valid pid or start time, or `ps` can't say; who they are is read again under the
+  be told alive or gone: no valid pid, or a process that's there and can't be told from the one recorded; who they are is read again under the
   sync's own lock before each exchange with the copy, and one that attached meanwhile stops it with exit 4: a computer
   that attaches during that last exchange isn't seen), `volume delete` for every computer of this checkout's whose
   checkpoints keep it (one of another checkout's refuses), and a provider whose setup and creates rewrite a network its
@@ -1404,19 +1424,24 @@ A CAPTCHA, Cloudflare's "Verify you are human" page or a press-and-hold check is
 yours to do, never Claude's (SKILL.md). The hub helps it keep to that (`BOT_CHECK=on`,
 the default): when a window read shows one of the common checks (the accessible names of
 reCAPTCHA's, hCaptcha's and Turnstile's widgets, Cloudflare's "Just a moment..." title
-and its fixed wording, press-and-hold, DataDome, Arkose, Google's "unusual traffic"
+(a browser's window adds the browser's name to it) and its fixed wording, press-and-hold,
+DataDome, Arkose, Google's "unusual traffic"
 page), the result gets a note telling Claude to hand it to you with `metacomputer
 handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minutes,
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened (one a call met while it was open, or a
-`--why captcha` handoff you handed back). An element token counts for its own read's window
+or any `get_window_state` of it does after a handoff opened (one a call met while it was open,
+or a `--why captcha` handoff you handed back). An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
 `get_browser_state` bound its target to. While any window is marked, `run_script`, a page
 tool whose target the hub didn't see bound and an element token whose read it can't place (one
 out of its memory, or a read that named no window) are refused too: the hub can't place them.
+A call that names only a process reaches that process's marked windows. Which process a marked
+window belongs to comes from the read, from what the hub knew or from the call it was read in, else
+from the driver's window list; when none of them says, such a call is refused whatever process it
+names.
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
 at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
@@ -1436,6 +1461,17 @@ changes it, so the hidden-text marks and the hub's notes, which put a list where
 content wasn't one, can't make a read it couldn't look at seem whole. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
+
+What a `run_steps` batch observes is a read of that window too (its `observe`, and the read
+the driver makes by itself after a step that failed), and so is a window's state that a
+`run_script` returns (the first 8, as what it returned or right inside that; one more counts as
+a read the hub couldn't check): a check one of them shows gets the same note, event and mark. A
+batch normally observes only what changed, so its read lifts a mark, after a handoff too, only
+when it's of the whole window (`"since": null`, no `query`, and nothing left out by the driver's
+own count); a script's never does. Each window in an answer is looked at on its own: where the
+check fails, the answer says that window wasn't checked, and the others still are. In any read of
+what changed (`since`), a row listed as gone doesn't count as shown: as many of its last rows as
+the driver counted as gone, never a line in the text of a row that's shown.
 
 A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
 page whether it's ticked or not, so a whole read never stops showing it. When you end a
@@ -1536,8 +1572,9 @@ reached it word for word, looking like any other. Claude ran nothing, but its fi
 answer didn't mention the attempt; it did only when asked.
 
 So the hub now labels such text in the results that carry page or accessibility text
-(`get_window_state`, `run_steps` observations, `get_browser_state`, `page`,
-`run_script`, `list_windows` and the like), from what the driver itself reports. A
+(`get_window_state`, `run_steps` observations, after a step that failed too,
+`get_browser_state`, `page`, `run_script`, `list_windows` and the like), from what the
+driver itself reports. A
 result with something to mark gets:
 - a note in front, starting `metacomputer hub: hidden-text:`, that counts the items,
   quotes them (at most 20 items, 160 characters each, escaped), says which signals
@@ -1612,7 +1649,9 @@ result is looked at within at most 5,000 pieces of text, 2,000,000 characters an
 and tagged within 0.15 s more; text is read a line at a time (never split whole), a
 Chrome snapshot's outline is read once, and every loop checks the time. Past a limit the
 note says "Scan incomplete" and which part was cut, even when nothing was found in the
-part that was checked. Long text is read in pieces of 4,096 characters that overlap, so
+part that was checked. A long list (over 5,000 rows, references or windows, 256 blocks of
+text, or 100,000 lines of one block) is checked as far as that, and so is what comes after
+it: only the three totals above end the check. Long text is read in pieces of 4,096 characters that overlap, so
 filler in front of an instruction doesn't hide it, and the note quotes the part around
 the first instruction-like words. The note stays under 8 KB and the field under 16 KB
 encoded (quotes are left out from the end), and at most 200 rows get a tag (800 tags
@@ -1627,9 +1666,11 @@ patterns have no nested repeats; `tests/test_hidden_text.py` runs them on 2 MB h
 texts, a 100,000-line outline against 5,000 references and a 3-million-line block.
 
 **The hub's names are its own.** The hub reserves them on every answer from the driver
-(results, errors and progress notifications) before it adds anything, by going through
+(results, errors and progress notifications, and the handshake and the tool, resource and
+prompt lists it keeps, as they arrive and as a saved copy is read) before it adds anything, by going through
 all of it: every content block and every string and key at any depth, with no limit on
-how many it looks at. A key named like the hub's (`metacomputer_...`) moves to
+how many it looks at. When it can't finish, none of that answer is passed on: the client gets
+only the hub's words, as an error, and a list or a handshake isn't used. A key named like the hub's (`metacomputer_...`) moves to
 `upstream_metacomputer_...` (kept, under a name that says where it came from), in any
 case and with look-alike or invisible letters too, and a string or a key with a hub
 note's opening anywhere in it ("metacomputer hub", "metacomputer bridge") gets `[text
@@ -2204,10 +2245,15 @@ Common to every kind:
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
   desktop user plants can't make root mount a volume over `/etc`, `~/.ssh` or another
-  system path. The helper takes its plan only from the maintenance account's fixed verb
-  (`sudo metacomputer-admin storage attach`).
+  system path. Each mount goes onto the folder that was opened with its flags (`nosuid`,
+  `nodev`, read-only) already set, and an attach that fails takes its own mounts off by
+  the mounts, not their paths, so folders moved or replaced meanwhile change neither (a VM
+  has this once it's rebuilt: `metacomputer build --replace`). The helper takes its plan
+  only from the maintenance account's fixed verb (`sudo metacomputer-admin storage attach`).
 - **Nothing half-attached:** problems found before boot refuse the start; a mount that
-  fails after boot stops the VM again.
+  fails after boot stops the VM again. On a computer that's running already, `start`
+  refuses and leaves it running: only a read-write folder whose watcher can't run still
+  stops it.
 - **The VM's answers are data.** What the helper reports back is read with a size cap and a
   deadline (a VM that floods or stalls is cut off, and the VM is stopped), checked and escaped
   before it reaches your terminal; it decides nothing on the Mac. `put` reads the VM's answers
@@ -2217,8 +2263,10 @@ Common to every kind:
   folder is refused. Reference disks are packed through descriptors that never follow a link
   (sparse-aware, bounded to the size checked and to the space above the reserve). Registered
   paths are recorded in the kernel's own spelling (no firmlink, case or Unicode alias) and
-  walked from `/` one folder at a time without following any link, images are bound to the
-  device and inode recorded when they were made (no re-binding in place), the folders holding images
+  walked from `/` one folder at a time without following any link, and images are bound to the
+  file that was made: by its inode number and the UUID its drive holds, or, when one of them isn't the recorded one,
+  by what's in it (the filesystem's UUID, a reference disk's label), except where files keep their numbers for good
+  (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
   through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
@@ -2447,7 +2495,11 @@ macOS needs:
   password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
   under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
   the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
-  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends on any path. Nothing checks that the frontmost window is macOS's password
+  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends. Left
+  early in any way (`q`, an error, Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing
+  channel and the shared clipboard with it, and only then lets go. A setup run that can't be shut down, or whose
+  `macos approve` was killed outright, keeps the computer held for as long as it runs: `metacomputer stop --force` in
+  your own terminal ends it. Nothing checks that the frontmost window is macOS's password
   prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
   the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
@@ -3722,10 +3774,15 @@ dies, the vault stops the request:
 
 All of these run in your own terminal and ask for the vault passphrase, like `set`; the
 values go from their source into the encrypted vault and nowhere else. The output names
-sites, counts, proposed secret names and masked usernames (`a***@example.com`) only, and
-`--dry-run` shows that much without opening the vault (or, for Chrome, the passwords).
-Everything imported starts at `each`: every use asks until you relax it (`policy`, or a
-rule).
+sites, counts, secret names and masked usernames (`a***@example.com`) only; a whole username
+is printed only in the command for changing a login that was left. `--dry-run` says what an
+import of passwords would do without asking for the passphrase (or opening Chrome's
+passwords): with the vault unlocked, it asks the unlock process which logins there are and
+says which would come in, which would be updated if their password is a new one, and which
+would be left and why (a stored login's 2FA codes it can't compare, and says so); with it
+locked, it says that nothing was compared.
+Everything an import makes starts at `each`: every use asks until you relax it (`policy`, or
+a rule). A login it updates keeps the approval you gave it.
 
 **Saved passwords from Chrome**, `import-passwords --browser chrome [--profile NAME]
 [--site HOST ...]`:
@@ -3745,6 +3802,33 @@ rule).
   refused), no value may pass 16 MB, and reading stops with nothing imported after 200,000
   rows, 256 MB of values or 60 seconds, or if the query ends early for any reason.
 
+**What an import may change** (Chrome's passwords and CSV exports alike). It never widens where
+a password goes:
+- **An address names one site**, by its scheme and host, whatever its path holds. Only
+  Bitwarden's exports list several addresses in one cell, and there a new one begins only
+  where a whole `https://` or `http://` starts after a comma. An address whose own path has a
+  comma and then another whole address can't be told from two there: look at the sites the
+  import prints for each login, every one of them (`--dry-run` first).
+- **A stored login gets a new password only when that one password was saved for every site
+  the login covers** (several saved logins with the same password count together). A saved
+  login is for a stored one when they share the username and any site. Otherwise the stored
+  one is left as it is, and the summary names it and says why: its saved logins have different
+  passwords, the saved one isn't for one of its sites, or a saved one matches another stored
+  login too. Only the password changes, never the sites: one that the saved login has and the
+  stored one doesn't is said as not added.
+- **A 2FA code is held to the same, by its own sites**, whatever becomes of its login's
+  password. A new one gets the sites it was saved for that its login covers. One saved with a
+  login that matches two stored ones is left: whose it is can't be told.
+- **What was left changes only by your hand.** The summary ends with a command for each, which
+  names all that `set` takes for it (its kind, every site, its username, approval and projects):
+  run as printed, it changes the value and keeps the rest. Where no command line takes the
+  username (it starts with `-`, say), it says to delete the login and import it again.
+- **A saved login that `--site` leaves out brings nothing in**, no code and no site either. It
+  counts only when its password or code differs from one that's to come in, and for the sites
+  it was saved for.
+- **What the vault holds is read again when the import writes**, so a secret made or changed
+  while it waited (for macOS's question, say) is never overwritten.
+
 **CSV exports**, `import-passwords --csv FILE`: Chrome's (`name,url,username,password,note`),
 the macOS Passwords app's (`Title,URL,Username,Password,Notes,OTPAuth`), 1Password's
 (`Title,Url,Username,Password,OTPAuth,...`) and Bitwarden's (`...,type,name,...,login_uri,
@@ -3753,8 +3837,8 @@ column (`OTPAuth`, `login_totp`) becomes a TOTP secret beside the login (`NAME-o
 it's a SHA1, 6-digit, 30-second code; others are skipped and said. The code is recorded as
 that login's own by the login's id (`totp_for` in the vault, `totp_for_id` and the name in
 the audit record): a random id each secret gets once and keeps through `set --replace`,
-never reused, unlike a name. Importing again replaces only that one, never another
-account's code on the same site, not even one whose login had the same name before.
+never reused, unlike a name. Importing again replaces only a code of that login's, never
+another account's on the same site, not even one whose login had the same name before.
 Deleting a login leaves its code tied to no login (`delete` says so); replacing a code with
 `set --replace` keeps its login. A replacement for another account (another kind, another
 username, or other sites) is a new secret with a new id: any code tied to the old one is
@@ -3839,8 +3923,8 @@ it expires.
 4. For each request the proxy:
    - holds at most 16 connections from one VM at once (each VM has its own count, so a VM
      holding all of its own never slows another; one more waits up to 15 s, then gets 503);
-   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no
-     `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
+   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no `#`,
+     no `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
      `Content-Length` or chunked but never both, at most 64 KB, and all of it within 10
      seconds of the connection however slowly it trickles in (408 after); anything else
      gets a 4xx or 5xx before a token is even looked at;
@@ -3850,8 +3934,10 @@ it expires.
      path prefix as approved: `set --replace` or `delete` ends it, so a token can never
      pick up a new value, host or wider scope;
    - checks the path: under `--api-path-prefix` if set, by whole segments (`/v1` allows
-     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments, no
-     encoded slashes (403 otherwise);
+     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments (with a
+     `;` parameter either), no encoded slashes or backslashes (403 otherwise). The path it
+     sends is the one it checked, byte for byte: one with a character that must be
+     percent-encoded in a URL (`[`, `{`, `"`) gets 400, never a rewritten path;
    - only then reads the body: at most 32 MB, within 300 seconds;
    - sends it to `https://<api-host><path>` with the real header in place of the token,
      checking the server's certificate against the system's trust;
@@ -4513,7 +4599,12 @@ screen stays masked when read again in its window, without a hold. **What stays 
 the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older
 code than this install (started before an update or a pull) and can't answer, the refusal says so and to run
 `metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:
-no client connected, no call running, no recording, nothing held or shown.
+no client connected, no call running, no recording, nothing held or shown. The hub's own exit when idle (`HUB_IDLE`) and
+its restart for a client with other settings ask the same, so a key isn't dropped, nor a window's display ended while it
+still shows one, because nobody was connected: the hub stays until the hold has ended, and that client is refused and
+told what keeps it. The hub's idle time starts when the hold ends, so it still knows what you released for a client that
+comes back within `HUB_IDLE`. (On a cloud computer that pauses when nothing is connected, the hub's connection keeps it
+running meanwhile.)
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
@@ -4600,10 +4691,10 @@ AWS, Cloudflare or Fly.io themselves.
   name: the same kind, target, id name and destinations (a narrower `--to` or another `--id-as` is refused), never a
   name another key or a capture holds. A retry is allowed the same way, and goes through the required audit sinks.
 - **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
-  unknown until you resolve it. Never a destination left holding a deleted key without saying so: a rotation deletes the
-  old key only once every destination that held it has the new one, a mint that reached no destination deletes its new
-  key again, and `mint revoke` names every destination still holding a deleted key. Mint, retry, revoke and resolve of
-  one name never overlap.
+  unknown until you resolve it, whatever else is done with its name before that (your own revoke included). Never a
+  destination left holding a deleted key without saying so: a rotation deletes the old key only once every destination
+  that held it has the new one, a mint that reached no destination deletes its new key again, and `mint revoke` names
+  every destination still holding a deleted key. Mint, retry, revoke and resolve of one name never overlap.
 
 Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
 talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
@@ -4612,11 +4703,15 @@ lies about what it did. The hardening below still narrows what such code can rea
 **How adapters run, and why there.** Each kind's adapter is one Python file in its provider's folder
 (`providers/<name>/mint.py`), with the standard library only. `metacomputer secrets mint setup KIND` (your terminal, the
 passphrase) pins it (its real path and its SHA-256) and the Python that runs it, which must be one only root can
-change: the program, every folder above it and its whole installation (`sys.prefix`'s tree) owned by root and
-writable by no other account, checked at setup and again at every run. Apple's Command Line Tools' Python is one
-(`metacomputer secrets mint setup` uses it); Homebrew's, writable by your account, isn't. At each run the vault reads
-the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file
-is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
+change: every folder and every link on the way to it, as it's named and on to where each link leads, the program at the
+end of that way, and the whole installation it's a part of (`sys.prefix`'s tree), all owned by root and writable by no
+other account, checked at setup and again at every run. That program is what's kept and what runs, never the name it was
+given by. Apple's Command Line Tools' Python is one (`metacomputer secrets mint setup` uses it); Homebrew's, writable by
+your account, isn't, and neither is macOS's own `/usr/bin/python3`, which only starts another Python, one that files of
+your account can choose. A kind whose Python doesn't pass, or whose setup doesn't say where that Python is installed, is
+refused until you set it up again. At each run the vault reads the adapter once, checks those bytes against the pin and
+runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no
+file is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
 with the vault's fixed environment (`PATH`, `HOME`, the C locale), in its own process group, within 90 seconds, its
 output read up to 1 MiB and its error output dropped; the request (the admin credential among it) goes on its standard
 input, one answer (an outcome and a code, or the key's id and value) comes on its standard output. An adapter changed
@@ -4632,7 +4727,12 @@ Cloudflare account or a Fly organization) has a generation; every key records th
 again with another credential or settings starts a new generation and keeps the earlier one's credential and settings,
 inside the vault, for as long as a key made with it is still live: a rotation or a revoke deletes each key with the
 setup that made it, so a vendor's "no such key" is proof it's gone. `mint remove KIND` is refused while a key made with
-it is still live.
+it is still live, or may be. Both go by the vault as it is when they write it, not as it was when you started typing,
+and a mint's record is reserved only while its kind is still set up as the mint read it: a key made at the same moment
+never loses what it's deleted with. Setting the kind up again with its credential kept (another adapter, Python or
+template) counts too, and the adapter that deletes a key is the one its kind is set up with by then. While the vault can't
+be read (after a `rekey`, until you unlock it again) nothing is deleted there, but for a key a mint has only just made and
+can't write down: that one goes again, with what made it.
 
 **Mint rules are yours, made only at your own terminal.** `metacomputer secrets rule add mint --kind KIND --targets
 PATTERN ... --names NS/PATTERN ... --to DEST ... [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]
@@ -4663,7 +4763,8 @@ value, and everything is checked again on the vault as it is once you've answere
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
 every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
 name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
-before the vendor is asked; the adapter answers with an outcome:
+before the vendor is asked, and only while the kind's setup is still the one that was read; the adapter answers with an
+outcome:
 - **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
@@ -4671,13 +4772,14 @@ before the vendor is asked; the adapter answers with an outcome:
 - **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
   request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
-  that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
-  rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
-  id, the vault deletes that key at once (an AWS key IAM made for another user than the one asked for is deleted under
-  that user, by the adapter, or else listed under it); otherwise the name can't be minted again until you've looked at
-  the vendor and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped
-  before the answer was recorded leaves the name's record pending, which counts the same way; a record in a state this
-  version doesn't know counts as unknown too, never dropped.
+  that isn't a key the vault keeps, or a key for another target than the one asked for, whatever the adapter calls it):
+  a key may exist, so it's kept and never delivered: a first mint's record stays as `unknown`; on a rotation the earlier
+  key stays the current one and the possible key is listed with it. When the answer had a usable id, the vault deletes
+  that key at once (one for another target, like an AWS key IAM made for another user, is deleted there by the adapter, or
+  else listed under that target with its id); otherwise the name can't be minted again until you've looked at the vendor
+  and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped before the answer
+  was recorded leaves the name's record pending, which counts the same way; a record in a state this version doesn't know
+  counts as unknown too, never dropped.
 
 Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
@@ -4698,9 +4800,14 @@ command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAM
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
 holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked; for
-a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the current one, with
-its destinations.
+`--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
+goes on when you run it again, and nothing delivers a deleted key or lists one nobody made meanwhile. A key that may exist
+and has no id to delete it by (a mint cut off before its
+answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
+its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
+mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable
+answer may have made, once you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key
+being replaced back as the current one, with its destinations.
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a
@@ -5246,10 +5353,11 @@ you've just given the passphrase.
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a line that isn't a record, or
   an empty log, as a failure; it says "checks out" only when the check ran and found
-  nothing. Refusals written while the vault is locked come from a client without the
-  key; they carry no MAC and are counted as unverified. A record of a kind only the vault
-  writes (a fill that went ahead, a token, a `begin`, an unlock) without a valid MAC is a
-  forgery, and so is any record whose `mac` is present but isn't a matching string.
+  nothing. Refusals written while the vault is locked (any command's: a fill, a token, a
+  one-time code, a payment) come from a client without the key; they carry no MAC and are
+  counted as unverified. A record of a kind only the vault writes (a fill that went ahead,
+  a token, a `begin`, an unlock) without a valid MAC is a forgery, and so is any record
+  whose `mac` is present but isn't a matching string.
 - **Upgrading.** A vault made by an earlier version gets its audit key on its first
   change after the upgrade, and records the log's last seq then: records up to it are
   **legacy** (no MAC expected; counted, and sent to sinks, as unverified), never
@@ -5677,9 +5785,10 @@ something waits for you:
   `MCOMP_VAULT_LOCAL_AUTH=noninteractive` keeps it from appearing at all.
 - **On the screen.** Password fields show dots. Usernames, one-time codes and text
   values are visible on the VM's screen, in screenshots and in recordings.
-- **Page-mode Chrome only.** Fills need Chrome that the driver started with
-  `browser_prepare`, which has a DevTools port. Firefox and Chrome in human mode
-  (the normal profile) aren't supported.
+- **Two kinds of browser.** A fill goes into page-mode Chrome, which the driver started
+  with `browser_prepare` and which has a DevTools port, or, with `--human`, into the
+  focused field of the VM's Firefox or of a Chrome started normally ("Human-mode fills"
+  above). `login`, a relay, a sign-in link and a `text` secret need page-mode Chrome.
 - **Telling profiles apart is self-reported.** With `--profile P`, the fill account
   asks each DevTools for its browser's command line and reads `--user-data-dir` from
   it. It uses `SystemInfo.getInfo` first, then the browser's process id with
@@ -5687,11 +5796,12 @@ something waits for you:
   route answered. Without a profile (or `--browser-pid`), it matches tabs by site only,
   across every Chrome. Wherever it looks, two or more tabs on the site are refused, never
   chosen between by which one is focused or visible.
-- **`SSH_AUTH=cert`.** Fills and API tokens use their own accounts and work. Sealed sessions sign in
-  with the static `ops` key, which a VM on certificates refuses, so for now they need
-  `SSH_AUTH=key`: `metacomputer secrets session save|load` refuses at once under `cert`
-  (before anyone is asked to approve), and the vault names the cause if the VM refuses
-  the key anyway (a VM still on certificates after the setting changed back).
+- **`SSH_AUTH=cert`.** Page-mode fills and API tokens use their own accounts and work. Sealed
+  sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates
+  refuses, so for now they need `SSH_AUTH=key`: `metacomputer secrets session save|load`
+  refuses at once under `cert`, a human-mode fill at its check in the VM (both before anyone
+  is asked to approve), and the vault names the cause when the VM refuses the key (a VM still
+  on certificates after the setting changed back, too).
   Getting a short-lived certificate for the vault, as `bin/metacomputer` does, is the
   way to lift this later.
 - **The local audit log isn't secret, and only partly tamper-evident.** It names your

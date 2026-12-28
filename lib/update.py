@@ -627,10 +627,9 @@ def runinfo_json(argv):
     import procinfo             # ps, or the kernel where ps can't start (a sandbox)
 
     def started(pid):
-        out = (procinfo.field(pid, "lstart", ps="ps") or "").strip()
         try:
-            return time.mktime(time.strptime(" ".join(out.split()[:5]), "%a %b %d %H:%M:%S %Y"))
-        except ValueError:
+            return float(procinfo.start(pid))       # the kernel's (ps writes it in the language of whoever asks)
+        except (TypeError, ValueError):
             return None
 
     def proc(pid):

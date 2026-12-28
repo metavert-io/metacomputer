@@ -94,6 +94,15 @@ gs_macos_run_clipboard() {
 }
 gs_macos_typing_socket() { local d; d="$(vm_dir "$VM_NAME")" || return 1; printf '%s/setup-typing.sock' "$d"; }
 gs_macos_help_has() { case ",${MACOS_SETUP_HELP:-type,paste}," in *",$1,"*) return 0 ;; esac; return 1; }
+# Whether a run (its command line) has something open for the setup alone: the typing channel, or a clipboard shared
+# although the VM's own setting has it off.
+gs_macos_run_is_setup() { # PID
+  case " $(proc_field command "$1") " in
+    *" --setup-typing-socket "*) return 0 ;;
+    *" --no-share-clipboard "*) return 1 ;;
+  esac
+  [ "${SHARE_CLIPBOARD:-off}" != on ]
+}
 # A start with the VM's window on this Mac's screen: SETUP=setup adds the setup help (MACOS_SETUP_HELP: the typing
 # channel's socket, the clipboard), view only the window. Always on the gateway (vm_start), never NAT.
 gs_macos_start_window() { # setup|view
@@ -119,8 +128,14 @@ gs_macos_start_window() { # setup|view
   # The clipboard for this run only (paste help): every later start in this command takes the VM's own setting again.
   local share="${SHARE_CLIPBOARD:-off}"
   if [ "$1" = setup ] && gs_macos_help_has paste; then SHARE_CLIPBOARD=on; fi
+  # What this run opens for the setup has to be closed however the approval ends: the run is named in the sitting's
+  # record as soon as it exists, and a signal waits until it is.
+  if [ "$1" = setup ] && { [ ${#MC_RUN_ARGS[@]} -gt 0 ] || [ "$SHARE_CLIPBOARD" != "$share" ]; }; then
+    GS_MACOS_OPENING=1; MC_RUN_STARTED=gs_macos_sitting_run
+  fi
   vm_start "$VM_NAME"
-  SHARE_CLIPBOARD="$share"; MC_RUN_DISPLAY=none; MC_RUN_ARGS=()
+  SHARE_CLIPBOARD="$share"; MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""
+  gs_macos_sitting_opened
   wait_ssh ops 240 || die "$VM_NAME's SSH didn't come up (logs-vms/$VM_NAME or logs/lume-$VM_NAME.log)"
   wait_session 240 || die "$GUEST_USER's desktop didn't come up in $VM_NAME"
 }
@@ -380,22 +395,82 @@ gs_macos_tty_read() { # SECONDS|""
 # The owner's sitting (lib/owners.py open_sitting): while this approval runs, nothing of an agent's reaches the
 # computer, reads included (the hub doesn't start and refuses every call, the relay refuses, bin/metacomputer refuses
 # an agent's commands), so nothing can read the clipboard the setup run shares or move the focus the password is typed
-# into. Its record names this process ($$, bin/metacomputer's own) and its start; it's removed on every way out (the
-# traps), and by the approval's end before the VM starts the usual way. A record left by a killed run names a gone
-# process, so it holds nothing.
+# into. Its record names this process ($$, bin/metacomputer's own) and the setup run, each by its pid and when the
+# kernel says it started (start: the same in ps's words, which is what older versions compare). The approval's end
+# removes it before the VM starts the usual way. Every other way out (q, an error, a signal: the traps) closes the
+# setup run first (gs_macos_sitting_leave). Where neither happens (this process killed outright, a run that can't be
+# ended), the record holds the computer for as long as that run lasts.
+GS_MACOS_SITTING=""; GS_MACOS_OPENING=""; GS_MACOS_SIGNAL=""      # never from the environment
+GS_MACOS_SELF_START=""; GS_MACOS_RUN_PID=""; GS_MACOS_RUN_START=""
+gs_macos_started_at() { "$PY" -I -B "$LAB_ROOT/lib/procinfo.py" start "$1" 2>/dev/null; }    # PID
 gs_macos_sitting_begin() {
-  local f="$RUN_DIR/owners/sitting" start
-  start="$(ps -o lstart= -p $$ 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')"
-  [ -n "$start" ] || die "couldn't hold $VM_NAME for the approval (this process's start time); nothing was changed"
-  ( umask 077; mkdir -p "$RUN_DIR/owners" && printf '{"pid": %d, "start": "%s", "what": "macos approve"}\n' "$$" "$start" \
-      > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f" ) || die "couldn't hold $VM_NAME for the approval ($f); nothing was changed"
-  trap 'gs_macos_sitting_end' EXIT
-  trap 'gs_macos_sitting_end; exit 129' HUP
-  trap 'gs_macos_sitting_end; exit 130' INT
-  trap 'gs_macos_sitting_end; exit 143' TERM
+  local p
+  GS_MACOS_SELF_START="$(gs_macos_started_at $$)" && [ -n "$GS_MACOS_SELF_START" ] \
+    || die "couldn't hold $VM_NAME for the approval (this process's start time); nothing was changed"
+  # A setup run that an approval cut short left open is this one's to close.
+  GS_MACOS_RUN_PID=""; GS_MACOS_RUN_START=""
+  if p="$(vm_run_pid "$VM_NAME")" && gs_macos_run_is_setup "$p"; then
+    GS_MACOS_RUN_PID="$p"; GS_MACOS_RUN_START="$(gs_macos_started_at "$p")" || GS_MACOS_RUN_START=""
+  fi
+  gs_macos_sitting_write || die "couldn't hold $VM_NAME for the approval ($RUN_DIR/owners/sitting); nothing was changed"
+  GS_MACOS_SITTING=1
+  trap 'gs_macos_sitting_leave' EXIT
+  trap 'gs_macos_sitting_signal 129' HUP
+  trap 'gs_macos_sitting_signal 130' INT
+  trap 'gs_macos_sitting_signal 143' TERM
+}
+gs_macos_sitting_write() {
+  local f="$RUN_DIR/owners/sitting" words run=""
+  words="$(proc_field lstart $$ | tr -s ' ' | sed 's/^ //; s/ $//' | tr -d '"\\')"
+  if [ -n "$GS_MACOS_RUN_PID" ]; then
+    run="$(printf ', "run": {"pid": %d, "kernel_start": "%s"}' "$GS_MACOS_RUN_PID" "$GS_MACOS_RUN_START")"
+  fi
+  ( umask 077; mkdir -p "$RUN_DIR/owners" && printf '{"pid": %d, "kernel_start": "%s", "start": "%s", "what": "macos approve"%s}\n' \
+      "$$" "$GS_MACOS_SELF_START" "$words" "$run" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f" )
+}
+gs_macos_sitting_run() { # PID: the setup run, the moment it's started (scripts/lib.sh vm_start)
+  # A start time that can't be had is kept as none: the record then holds while anything has that pid.
+  GS_MACOS_RUN_PID="$1"; GS_MACOS_RUN_START="$(gs_macos_started_at "$1")" || GS_MACOS_RUN_START=""
+  gs_macos_sitting_write || die "couldn't note $VM_NAME's setup run in the approval's hold ($RUN_DIR/owners/sitting)"
+  gs_macos_sitting_opened
+}
+gs_macos_sitting_opened() { # a signal that came while the run was being opened has its turn now
+  GS_MACOS_OPENING=""
+  [ -z "$GS_MACOS_SIGNAL" ] || gs_macos_sitting_signal "$GS_MACOS_SIGNAL"
+}
+gs_macos_sitting_signal() { # EXIT_CODE
+  if [ -n "$GS_MACOS_OPENING" ]; then GS_MACOS_SIGNAL="$1"; return 0; fi
+  gs_macos_sitting_leave
+  exit "$1"
+}
+# Whether the setup run is still there. Only a certain "gone" is a no.
+gs_macos_setup_open() {
+  [ -n "$GS_MACOS_RUN_PID" ] || return 1
+  [ "$("$PY" -I -B "$LAB_ROOT/lib/procinfo.py" whether "$GS_MACOS_RUN_PID" "$GS_MACOS_RUN_START" 2>/dev/null)" != gone ]
+}
+# Leaving before the approval's end: the setup run is closed, its typing channel and the clipboard shared for it with
+# it, and only then is the computer let go. One that can't be closed stays held.
+gs_macos_sitting_leave() {
+  [ "$GS_MACOS_SITTING" = 1 ] || return 0         # over already, or being left
+  GS_MACOS_SITTING=leaving
+  trap ':' HUP INT TERM                           # (a second Ctrl-C doesn't cut this short; its children aren't told to ignore any)
+  if gs_macos_setup_open; then
+    say "closing $VM_NAME's setup run first (its typing channel, the clipboard shared for it): the computer shuts down"
+    vm_stop "$VM_NAME"
+    vm_settled_status "$VM_NAME" >/dev/null       # its run process may take a moment more to end
+    if gs_macos_setup_open; then vm_kill "$VM_NAME"; vm_settled_status "$VM_NAME" >/dev/null; fi
+    storage_release --quiet
+    if gs_macos_setup_open; then
+      warn "couldn't stop $VM_NAME, so it stays held for you: nothing of an agent's reaches it while its setup run is open. In your own terminal: metacomputer --vm $VM_NAME stop --force ends it, or metacomputer --vm $VM_NAME macos approve goes on with the approval"
+      return 0
+    fi
+    ok "$VM_NAME is off, and no longer held for you (metacomputer --vm $VM_NAME start)"
+  fi
+  gs_macos_sitting_end
 }
 gs_macos_sitting_end() { # only this process's own record
   local f="${RUN_DIR:?}/owners/sitting"
+  GS_MACOS_SITTING=""
   if [ -f "$f" ] && grep -q "^{\"pid\": $$, " "$f" 2>/dev/null; then rm -f "$f"; fi
   rm -f "$f.tmp.$$"
 }

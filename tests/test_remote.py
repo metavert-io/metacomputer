@@ -42,6 +42,7 @@ sys.path.insert(0, TESTS)
 import cloud  # noqa: E402
 from cloud import guest, transport  # noqa: E402
 from cloud.adapter import AdapterError, NotSupported  # noqa: E402
+from waits import until, written  # noqa: E402
 
 oci = cloud.registry.module("oci")
 
@@ -118,43 +119,49 @@ def proxywrap():
     print("\nthe tunnel wrapper (lib/proxywrap.py)")
     td = tempfile.mkdtemp(prefix="mcpw-")
     try:
-        mark = os.path.join(td, "ended")
-        # A tunnel that ignores SIGHUP (as `sprite proxy -W` does) and notes when SIGTERM ends it.
+        mark, up = os.path.join(td, "ended"), os.path.join(td, "up")
+
+        def fresh():
+            for f in (mark, up):
+                if os.path.exists(f):
+                    os.remove(f)
+        # A tunnel that ignores SIGHUP (as `sprite proxy -W` does), says when it's ready for a signal and notes when
+        # SIGTERM ends it.
         prog = os.path.join(td, "stubborn.py")
         with open(prog, "w") as f:
             f.write("import signal, sys, time\nsignal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
                     f"def term(*a):\n    open({mark!r}, 'w').write('TERM')\n    sys.exit(0)\n"
-                    "signal.signal(signal.SIGTERM, term)\nwhile True:\n    time.sleep(0.1)\n")
+                    f"signal.signal(signal.SIGTERM, term)\nopen({up!r}, 'w').write('1')\nwhile True:\n    time.sleep(0.1)\n")
         w = subprocess.Popen([PY, os.path.join(LAB, "lib", "proxywrap.py"), "--", PY, prog],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        time.sleep(0.8)
+        ready = written(up)
         w.send_signal(signal.SIGHUP)            # what ssh sends its ProxyCommand when it exits
-        rc = w.wait(timeout=10)
-        time.sleep(0.3)
-        check("SIGHUP to the wrapper: the tunnel that ignores SIGHUP is ended with SIGTERM", os.path.exists(mark)
-              and open(mark).read() == "TERM", rc)
+        rc = w.wait(timeout=60)
+        check("SIGHUP to the wrapper: the tunnel that ignores SIGHUP is ended with SIGTERM", ready and written(mark, 5)
+              and open(mark).read() == "TERM", (ready, rc))
         # Its parent gone (ssh killed outright): the wrapper ends the tunnel too.
-        os.remove(mark)
+        fresh()
         outer = subprocess.Popen([PY, "-c", "import subprocess, sys, time\n"
                                   f"subprocess.Popen([{PY!r}, {os.path.join(LAB, 'lib', 'proxywrap.py')!r}, '--', {PY!r}, {prog!r}])\n"
-                                  "time.sleep(0.8)\n"], stdout=subprocess.DEVNULL)
-        outer.wait(timeout=10)
-        for _ in range(60):
-            if os.path.exists(mark):
-                break
-            time.sleep(0.1)
-        check("its parent (ssh) gone: the tunnel is ended", os.path.exists(mark))
+                                  "time.sleep(600)\n"], stdout=subprocess.DEVNULL)
+        ready = written(up)
+        outer.kill()
+        outer.wait(timeout=60)
+        check("its parent (ssh) gone: the tunnel is ended", ready and written(mark), ready)
         r = subprocess.run([PY, os.path.join(LAB, "lib", "proxywrap.py"), "--", PY, "-c", "import sys; sys.exit(7)"],
                            capture_output=True, timeout=10)
         check("the tunnel's own exit status is the wrapper's", r.returncode == 7, r.returncode)
         # Review item 12: a tunnel that leaves a child behind (one that ignores SIGTERM) when it exits: the wrapper
         # ends the whole group, whichever way it ends.
         pidf = os.path.join(td, "grandchild.pid")
-        tunnel = os.path.join(td, "leaves-child.py")
+        child, tunnel = os.path.join(td, "child.py"), os.path.join(td, "leaves-child.py")
+        with open(child, "w") as f:         # (it notes its pid once it ignores SIGTERM, and the tunnel goes on then)
+            f.write("import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                    f"open({pidf!r}, 'w').write(str(os.getpid()))\ntime.sleep(600)\n")
         with open(tunnel, "w") as f:
-            f.write("import os, signal, subprocess, sys, time\n"
-                    f"p = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)'])\n"
-                    f"open({pidf!r}, 'w').write(str(p.pid))\ntime.sleep(float(sys.argv[1]))\n")
+            f.write("import os, subprocess, sys, time\n"
+                    f"subprocess.Popen([sys.executable, {child!r}])\n"
+                    f"while not os.path.exists({pidf!r}):\n    time.sleep(0.02)\ntime.sleep(float(sys.argv[1]))\n")
 
         def gone(pid):
             try:
@@ -167,15 +174,11 @@ def proxywrap():
                 os.remove(pidf)
             w = subprocess.Popen([PY, os.path.join(LAB, "lib", "proxywrap.py"), "--", PY, tunnel, delay],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-            for _ in range(50):
-                if os.path.exists(pidf) and open(pidf).read():
-                    break
-                time.sleep(0.1)
+            written(pidf)
             gc = int(open(pidf).read())
             if delay == "60":
-                time.sleep(0.5)
                 w.send_signal(signal.SIGHUP)
-            w.wait(timeout=20)
+            w.wait(timeout=60)
             for _ in range(40):
                 if gone(gc):
                     break
@@ -188,20 +191,16 @@ def proxywrap():
         # Found live: the hub ends a connection by SIGKILLing its whole process group (ssh and the wrapper ssh started),
         # which used to end the wrapper before it could end the tunnel. Now the wrapper leaves that group first: the
         # group's SIGKILL reaches ssh (here, a stand-in parent), and the wrapper ends the tunnel when it sees ssh gone.
-        os.remove(mark) if os.path.exists(mark) else None
+        fresh()
         pw = os.path.join(LAB, "lib", "proxywrap.py")
         ssh_like = subprocess.Popen([PY, "-c", "import subprocess, sys, time\n"
                                      f"subprocess.Popen([{PY!r}, {pw!r}, '--', {PY!r}, {prog!r}])\n"
                                      "time.sleep(60)\n"], stdout=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(1.0)
+        ready = written(up)
         os.killpg(ssh_like.pid, signal.SIGKILL)       # the hub's _end_transport: SIGKILL to the connection's group
-        ssh_like.wait(timeout=10)
-        for _ in range(80):
-            if os.path.exists(mark):
-                break
-            time.sleep(0.1)
+        ssh_like.wait(timeout=60)
         check("a SIGKILL to ssh's whole process group (as the hub ends a connection): the tunnel is still ended",
-              os.path.exists(mark) and open(mark).read() == "TERM")
+              ready and written(mark) and open(mark).read() == "TERM", ready)
         # Found by review: a wrapper whose ssh had already gone when it started took launchd for its parent, and ran the
         # tunnel for good. Started orphaned (the shell that started it exits at once), it never leaves one running.
         started = os.path.join(td, "started.pid")
@@ -3746,20 +3745,18 @@ def review_build_cleanup(c):
     rec = os.path.join(b.co, ".run-vms", "arm1", "remote.json")
     if os.path.exists(rec):
         os.remove(rec)
-    pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True,
-                          env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="600"))
-    for _ in range(300):
-        if os.path.exists(oplog) and "identity --vm arm1 --write" in open(oplog).read():
-            break
-        time.sleep(0.1)
-    time.sleep(1)
+    said = os.path.join(td, "killed-build.out")
+    with open(said, "w") as f:
+        pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                              env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="600"))
+    waiting = until(lambda: "waiting for its first boot" in open(said).read() or pr.poll() is not None)
     pr.send_signal(signal.SIGTERM)
-    out, _ = pr.communicate(timeout=120)
+    pr.wait(timeout=120)
+    out = open(said).read()
     ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
     check("a build killed (SIGTERM) after making the instance: what it made deleted, and said",
-          pr.returncode != 0 and any(o.startswith("abort --vm arm1 --op ") and "--keep" not in o for o in ops)
-          and "nothing this build made is left billing" in out, (pr.returncode, ops, out[-300:]))
+          waiting and pr.returncode != 0 and any(o.startswith("abort --vm arm1 --op ") and "--keep" not in o for o in ops)
+          and "nothing this build made is left billing" in out, (waiting, pr.returncode, ops, out[-300:]))
 
 
 def review_resumed_failure(c):
@@ -4215,19 +4212,21 @@ MC_REMOTE=1 TRANSPORT=${TRANSPORT_KIND:-ssh} VM_NAME=box VNC_PORT=$PORT
 
 # The tunnel's ssh, standing in: it says something while it connects; with -f (`ssh -f`) it leaves a background half
 # that keeps its output open (and, with FLOOD, prints 5 MB) and exits 0; without -f (a provider's tunnel) it listens on
-# the port itself, as ssh's forward does, and stays.
+# the port itself, as ssh's forward does, and stays. Each stays until the check has its answer and removes CALLS (90 s
+# at most): a command that waited for it would take that long, however busy the Mac.
 VT_SSH = r'''#!/bin/bash
+stay() { for _ in $(seq 180); do [ -e "$CALLS" ] || return 0; sleep 0.5; done; }
 echo "ssh $*" >> "$CALLS"
 printf "Warning: the tunnel \033[31msays\033[0m this\n" >&2
 if [ "${SSH_FAILS:-0}" = 1 ]; then echo "Permission denied (publickey)." >&2; exit 255; fi
 case " $* " in
-  *" -f "*) if [ "${FLOOD:-0}" = 1 ]; then ( head -c 5000000 /dev/zero | tr '\0' 'x'; echo; echo FLOOD-END; sleep 2 ) &
-            elif [ "${ENDLESS:-0}" = 1 ]; then ( cat /dev/zero & c=$!; sleep 20; kill $c ) &
-            else ( sleep 15 ) & fi
+  *" -f "*) if [ "${FLOOD:-0}" = 1 ]; then ( head -c 5000000 /dev/zero | tr '\0' 'x'; echo; echo FLOOD-END; stay ) &
+            elif [ "${ENDLESS:-0}" = 1 ]; then ( cat /dev/zero & c=$!; stay; kill $c ) &
+            else ( stay ) & fi
             exit 0 ;;
-  *) exec "$PY" -c 'import socket, sys, time
+  *) exec "$PY" -c 'import os, socket, sys, time
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1])))
-s.listen(1); time.sleep(15)' "$PORT" ;;
+s.listen(1); [time.sleep(0.5) for _ in range(180) if os.path.exists(os.environ["CALLS"])]' "$PORT" ;;
 esac
 '''
 
@@ -4268,15 +4267,18 @@ def view_tunnel_pipes():
             t0 = _time.monotonic()
             try:
                 r = subprocess.run(["bash", "-c", VT_STUBS + m.group(0) + "\nview_tunnel"], capture_output=True,
-                                   text=True, env=env, timeout=10)
+                                   text=True, env=env, timeout=60)
                 return (r.returncode, r.stdout, r.stderr, round(_time.monotonic() - t0, 1),
                         open(calls).read() if os.path.exists(calls) else "")
             except subprocess.TimeoutExpired:
                 return ("timeout", "", "", round(_time.monotonic() - t0, 1), "")
+            finally:
+                if os.path.exists(calls):
+                    os.remove(calls)
 
         rc, out, err, secs, calls = res = run("up")
         check("view --tunnel, its output read through pipes: it returns once the tunnel is up (not when the background "
-              "ssh ends)", rc == 0 and secs < 6 and "ssh -f -T -L" in calls and "live view tunnel" in out, res)
+              "ssh ends)", rc == 0 and secs < 45 and "ssh -f -T -L" in calls and "live view tunnel" in out, res)
         check("...what ssh said while it connected is still shown, on stderr, escaped (termsafe), and kept in its log",
               "Warning: the tunnel" in err and "\x1b[31m" not in err
               and "Warning: the tunnel" in (open(log).read() if os.path.exists(log) else ""), (err, os.path.exists(log)))
@@ -4284,7 +4286,7 @@ def view_tunnel_pipes():
         check("...its log is private: the file 0600, its folder 0700", modes == ["0o600", "0o700"], modes)
         rc, out, err, secs, calls = res = run("refused", SSH_FAILS="1")
         check("...a tunnel that can't open: refused promptly, saying what ssh said and where its log is",
-              rc == 1 and secs < 6 and "Permission denied" in err and "view-tunnel.log" in err
+              rc == 1 and secs < 45 and "Permission denied" in err and "view-tunnel.log" in err
               and "couldn't open the live view's SSH tunnel" in err, res)
         # The VM's end makes ssh print without end, after it went to the background: the log stops at its cap.
         rc, out, err, secs, calls = res = run("flood", FLOOD="1")
@@ -4295,13 +4297,13 @@ def view_tunnel_pipes():
         size = os.path.getsize(log) if os.path.exists(log) else -1
         check("...the VM's end making ssh print 5 MB after it went to the background: the command still returns at "
               "once, and its log stops at its cap (1 MB, the line saying the rest was left out included)",
-              rc == 0 and secs < 6 and 0 < size <= cap and cut in open(log, "rb").read()
+              rc == 0 and secs < 45 and 0 < size <= cap and cut in open(log, "rb").read()
               and b"FLOOD-END" not in open(log, "rb").read(), (res[:4], size))
         # (round 3) The background half printing without pause as ssh goes to the background: what it wrote before is
         # read for a moment at most, then the command returns; the reader goes on draining after.
         rc, out, err, secs, calls = res = run("endless", ENDLESS="1")
         check("...ssh's background half printing without pause: the command still returns at once (what came before "
-              "is read for a moment at most)", rc == 0 and secs < 6, res[:4])
+              "is read for a moment at most)", rc == 0 and secs < 45, res[:4])
         # The same where the pipe never once runs dry (a pipe that's always readable, fed without end: the race the
         # stand-in above can lose): the reader still says the tunnel is up within moments, then drains on.
         import threading as _threading
@@ -4326,7 +4328,7 @@ def view_tunnel_pipes():
                                    daemon=True)
         t0 = _time.monotonic()
         reader.start()
-        told = real_select([sr], [], [], 5)[0]
+        told = real_select([sr], [], [], 60)[0]         # (one that waited for the pipe to run dry never would)
         secs = round(_time.monotonic() - t0, 1)
         status = os.read(sr, 16).split(b"\n")[0] if told else b""
         stop.set()
@@ -4336,7 +4338,7 @@ def view_tunnel_pipes():
         for fd in (sr, logfd):
             os.close(fd)
         check("...a pipe that never runs dry: the reader still says the tunnel is up within moments, then drains on",
-              told and status == b"0" and secs < 3, (secs, status))
+              told and status == b"0", (secs, status))
         # (round 4) A cap smaller than the line saying the rest was left out: refused (the command line before anything
         # runs, and the log itself), so no cap is ever overrun; at exactly that size the file holds the line and no more.
         small = os.path.join(td, "small-cap", "t.log")
@@ -4386,7 +4388,7 @@ def view_tunnel_pipes():
         # ssh goes), and the command returns once ssh listens on the port.
         rc, out, err, secs, calls = res = run("listen", TRANSPORT_KIND="sprite")
         check("...a provider's tunnel (Fly Sprites): ssh without -f, up once it listens on the port; the command "
-              "returns at once, and what ssh said is shown", rc == 0 and secs < 8 and "ssh -T -o ExitOnForwardFailure=yes"
+              "returns at once, and what ssh said is shown", rc == 0 and secs < 45 and "ssh -T -o ExitOnForwardFailure=yes"
               in calls and " -f " not in calls and "Warning: the tunnel" in err, res)
     finally:
         shutil.rmtree(td, ignore_errors=True)

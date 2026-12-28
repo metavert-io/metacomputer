@@ -280,7 +280,7 @@ runner_delete() { note "DELETE $1"; }
 sync_or_stop() { note "SYNC $1"; }
 events_watcher_stop() { note "WATCHER-STOP"; }; events_watcher_start() { note "WATCHER-START"; }
 hub_stop() { note "HUB-STOP"; }; netgw_stop() { note "GATEWAY-STOP"; }
-netgw_alive() { [ "${FAKE_GATEWAY:-1}" = 1 ]; }
+netgw_alive() { [ "${FAKE_GATEWAY:-1}" = 1 ]; }; netgw_gone() { ! netgw_alive; }
 # A stop ends the VM's run process and the runner says so; FAKE_STOP=running: it did nothing; =unknown: the runner says
 # stopped while the run process is still there.
 fake_stop() {
