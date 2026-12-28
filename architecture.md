@@ -1044,17 +1044,25 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    (`recording.py note`: the file replaced whole, on the disk), so one that was cut short is taken up
    where it was; one `record start` or `record stop` of a computer runs at a time. ffmpeg runs under a small
    program that holds a pipe to `recording.py` and kills it once that's gone, however it ended, and
-   `recording.py` ends when the command that runs it is gone.
+   `recording.py` ends when the command that runs it is gone. `record stop --discard` (`record_discard`,
+   at the user's own terminal only) gives up one that can't be finished: after its question it ends the
+   stream, `recording.py files --delete` deletes the recording's private files, and its record goes.
    `stream`, `stop` and `status` keep their state in `/run/user/UID/metacomputer`,
    not the home folder.
 
 `metacomputer reset` (and `restore`, `baseline` and `build --replace`) finishes a desktop recording, whether
 or not the VM is still running, then syncs `~/metacomputer-runs` from the guest, before
-replacing the VM (or its baseline); `stop` does the same with a VM that's already off, `vm delete` finishes it too (and
+replacing the VM (or its baseline). It syncs from a running VM on this Mac only: when it won't, the question says so
+(`unsynced_note`). `stop` finishes a recording also when the VM is already off, `vm delete` finishes it too (and
 stops, without `--force`, if it can't, or if the VM still has the only whole video of a recording that
 `record stop` left there, noted in `RUN_DIR/recordings-in-vm`), and `record start` finishes a
 streamed recording whose stream had ended, or one whose `record stop` was cut short, before it
-starts a new one.
+starts a new one. Once the VM doesn't have its recordings any more (it was deleted or replaced, or
+`baseline` had them deleted after the copy), `scripts/lib.sh` `recordings_gone` has `recording.py
+vm-gone` forget what only the VM had. For a computer elsewhere that's put back to a checkpoint,
+`lib/remote.py` `recordings_gone` does that as soon as its provider or its Mac host says so,
+whatever fails after it. The record of an unfinished recording stays only when some of its video is
+here, marked `gone`, and `record stop` finishes that without asking the VM.
 
 `metacomputer shot` runs `import` in the VM's session over SSH and saves what comes through
 `lib/shot.py`: at most 128 MiB within 120 s (`MCOMP_SHOT_WAIT`), above the Mac's reserve, into a

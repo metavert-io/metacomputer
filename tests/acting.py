@@ -22,8 +22,8 @@ The labels:
             can't be told. tests/test_acting.py sets up such computers for each (SHARED_FIXTURES).
   RESET     an input reset (lib/input_reset.py): under the dispatch lock held exclusively; while a handoff is open only
             at the user's own terminal (exit 4, or `view --open`'s silent nothing), never under another's hold.
-  USER      only at the user's own terminal, whatever any handoff says (it may act on any computer at a provider; or
-            it's metacomputer's own, which only a build or the user runs).
+  USER      only at the user's own terminal, whatever any handoff says (it may act on any computer at a provider; it
+            deletes what only the user may give up; or it's metacomputer's own, which only a build or the user runs).
   PER_CALL  judges each call or run where it leaves the Mac, under the dispatch lock (the hub, the relay, the shell
             channel: tests/test_hub.py, tests/test_handoff.py): acting ones wait, reads go on.
   THROUGH   changes a computer only through other entries, named in its note, each of which waits on its own (or runs
@@ -178,6 +178,7 @@ PROGRAMS = {
     # save starts the guest's recorder stream: it checks a --hold-fd it's handed is a hold, else looks for itself
     "lib/recording.py": {"sidecar": NONE, "finalize": NONE, "moments": NONE, "probe": NONE, "unsynced": NONE, "blank": NONE,
                          "publish": NONE, "note": NONE, "starting": NONE, "streaming": NONE, "end-stream": NONE,   # (this Mac's half)
+                         "here": NONE, "vm-gone": NONE, "files": NONE,   # (this Mac's record of one, and its files)
                          "save": ACTS, "capture": THROUGH},      # capture: the caller's command, a read of the guest
     "lib/shot.py": THROUGH,                                 # the caller's command after `--` (a read of the guest)
     "lib/remote.py": {
@@ -276,7 +277,8 @@ BIN = {
     "task": lambda a: ACTS if _first(a) in ("start", "verify") else THROUGH if _first(a) == "finish" else NONE,
     "browser": lambda a: ACTS if _first(a) == "profiles" and (a[1:2] in (["--new"], ["--delete"])) else NONE,
     "security": lambda a: ACTS if "apply" in a else NONE,
-    "record": lambda a: ACTS if _first(a) in ("start", "stop") else NONE,
+    # record stop --discard deletes what this Mac has of a recording that can't be finished
+    "record": lambda a: USER if "--discard" in a else ACTS if _first(a) in ("start", "stop") else NONE,
     "volume": lambda a: ACTS if _first(a) == "sync" else SHARED if _first(a) == "delete" else NONE,
     "refdisk": NONE,
     "net": lambda a, remote=False: ((LIFECYCLE if remote else ACTS) if _first(a) in ("allow", "remove", "clear", "egress")

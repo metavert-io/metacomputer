@@ -167,7 +167,9 @@ for vm in ${old[@]+"${old[@]}"}; do
     fi
     die "$vm wasn't deleted (above), but $VM_NAME was: $(mc_cmd) reset makes it again from that baseline, and $(mc_cmd) build --replace tries this again"
   fi
+  [ "$vm" != "$VM_NAME" ] || recordings_gone
 done
+recordings_gone      # (the same when there was no VM to delete)
 # Keys, then the host key's known_hosts entry.
 for k in admin ops mcp fill proxy hostkey; do   # fill, proxy: the secrets accounts (mcfill, mcproxy)
   # A finished build deletes the host key's private half (below), so a rebuild makes a new

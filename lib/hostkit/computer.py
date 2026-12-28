@@ -350,6 +350,8 @@ def command(R, s, a):
                           "checkpoint --delete NAME)")
         ans = ask(s, "checkpoint", vm, action, *([a.label] if a.action != "list" else []),
                   timeout=STEP_TIMEOUT_S, stream=action != "list")
+        if action == "restore":
+            R.recordings_gone(s)
         if a.action == "list":
             names = [W.shown(n, 40) for n in ans.get("checkpoints") or []]
             print(json.dumps({"checkpoints": names}) if a.json else

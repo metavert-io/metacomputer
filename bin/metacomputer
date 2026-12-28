@@ -117,9 +117,10 @@
 #   get GUEST_PATH [HOST_DIR] [--task NAME]    copy files out of the VM
 #   shot [HOST_PATH] [--task NAME] screenshot of the whole VM desktop to the Mac
 #   contact-sheet MP4 [OUT.png]    12 frames of a recording in one image
-#   record start [NAME] [FPS] | stop | status | moments FILE
+#   record start [NAME] [FPS] | stop [--discard] | status | moments FILE
 #                                  desktop recording (RECORD_FPS, RECORD_QUALITY, RECORD_TO, RECORD_DIR);
-#                                  streamed to the Mac as it records unless RECORD_TO=guest
+#                                  streamed to the Mac as it records unless RECORD_TO=guest; --discard gives
+#                                  up one that can't be finished (your own terminal)
 #   recordings [--sync] [N]
 #   checkpoint NAME [--replace] [--with-volumes] | checkpoint --delete NAME [--yes] | checkpoints | restore NAME [--yes] [--discard-unsynced]
 #   volume create NAME --size 20G [--dir PATH] | create NAME --folder PATH | list [--json] | delete NAME [--yes]
@@ -583,9 +584,10 @@ mc_strict() { # CMD ARGS...
       sub="${1:-status}"; [ $# -gt 0 ] && shift
       case "$sub" in
         start)       mc_take "record start [NAME] [FPS]" 0 2 "" "" "$@" ;;
-        stop|status) mc_take "record $sub" 0 0 "" "" "$@" ;;
+        stop)        mc_take "record stop [--discard]" 0 0 "--discard" "" "$@" ;;
+        status)      mc_take "record status" 0 0 "" "" "$@" ;;
         moments)     mc_take "record moments FILE" 1 1 "" "" "$@" ;;
-        *)           mc_usage_error "usage: metacomputer record start [NAME] [FPS] | stop | status | moments FILE" ;;
+        *)           mc_usage_error "usage: metacomputer record start [NAME] [FPS] | stop [--discard] | status | moments FILE" ;;
       esac ;;
     task)
       sub="${1:-}"; [ $# -gt 0 ] && shift
@@ -983,7 +985,8 @@ hosted_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   owners_check
   handoff_hold_unless_override
   case "$c:$del" in
-    restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded"
+    restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded (recordings and results on this Mac are kept$(unsynced_note))"
+               finish_recording
                remote_py checkpoint --vm "$VM_NAME" restore "$name" ;;
     checkpoint:1) confirm "Delete $VM_NAME's checkpoint '$name' on $(remote_where)?"
                   remote_py checkpoint --vm "$VM_NAME" delete "$name" ;;
@@ -1054,7 +1057,7 @@ do_stop_remote() {
   [ "${PROVIDER:-}" != mac-host ] || view_tunnel_close     # its live view's relay, if one is open
   if [ -s "$RUN_DIR/manual-recording" ]; then
     say "finishing the desktop recording first"
-    ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
+    ( do_record stop ) || warn "could not finish the recording ($(mc_cmd) record stop)"
   fi
   # A provider whose computers aren't stopped through it (one that sleeps by itself): its own stop.
   if mc_pv_has stop; then mc_pv_run stop; return $?; fi
@@ -1454,9 +1457,9 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
     if [ -s "$RUN_DIR/manual-recording" ]; then
       say "finishing the desktop recording first"
       # In a subshell: a recording that can't be saved ends with die, which must not end the stop too.
-      ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
+      ( do_record stop ) || warn "could not finish the recording ($(mc_cmd) record stop)"
     fi
-    vm_answer 64 15 'pgrep -x ffmpeg >/dev/null && echo busy' 2>/dev/null | grep -q busy && warn "a recording was running; stop it first with 'metacomputer record stop' to keep it"
+    vm_answer 64 15 'pgrep -x ffmpeg >/dev/null && echo busy' 2>/dev/null | grep -q busy && warn "a recording was running; stop it first with '$(mc_cmd) record stop' to keep it"
     vm_stop "$VM_NAME" "$force"
     stopped_or_die "letting its storage and gateway go" "Both stay with it"
     storage_release
@@ -1467,7 +1470,7 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
     if [ -s "$RUN_DIR/manual-recording" ]; then
       # The VM went away while recording (a crash, a power-off): what was streamed is saved now.
       say "finishing the desktop recording first"
-      ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
+      ( do_record stop ) || warn "could not finish the recording ($(mc_cmd) record stop)"
     fi
     netgw_stop
     events_watcher_stop
@@ -1868,7 +1871,7 @@ expect_guard() {
 finish_recording() {
   [ -s "$RUN_DIR/manual-recording" ] || return 0
   say "finishing the desktop recording first"
-  ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
+  ( do_record stop ) || warn "could not finish the recording ($(mc_cmd) record stop)"
 }
 # Before the working VM is deleted (reset, restore, and build --replace through _build-save), what's in it is saved and
 # it's stopped: a desktop recording that runs is finished, its recordings are copied to this Mac, it's shut down from
@@ -1904,11 +1907,14 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   expect_guard   # again, right before the working VM is deleted and replaced
   # Its storage location (VM_STORAGE), checked again now, before anything is deleted: the copy stays there.
   mc_clone_args "$src" "$VM_NAME"
-  if vm_exists "$VM_NAME"; then runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"; fi
+  if vm_exists "$VM_NAME"; then
+    runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"
+    recordings_gone
+  fi
   say "cloning $src -> $VM_NAME"
   mc_clone_args "$src" "$VM_NAME"
   "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
-  rm -f "$RUN_DIR/recordings-in-vm"      # (what only the replaced VM had was copied or given up, above)
+  recordings_gone      # (there was no VM to delete, then: the copy got its name)
   ok "restored from $label"
   rm -f "$RUN_DIR/build-unfinished-$VM_NAME" "$RUN_DIR/seed.iso"     # it's $label's copy now, not a build under way
   emit_event lifecycle "$evtype" info "The virtual computer $VM_NAME was replaced by $label" "" "from=$src"
@@ -2036,7 +2042,8 @@ do_baseline() {
   finish_recording
   if [ $was_running = 1 ]; then
     # The baseline mustn't carry recordings, so they're copied and then deleted in the VM: only once the copy is whole.
-    sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null || true
+    sync_or_stop baseline; events_watcher_stop
+    if gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null; then recordings_gone; fi
     vm_stop "$VM_NAME"
     stopped_or_die "copying it to the baseline" "The baseline wasn't replaced"
     storage_release --quiet
@@ -2134,11 +2141,14 @@ sync_or_stop() { # WHAT (reset, restored, baseline)
   fi
   die "stopped before $what: nothing was deleted. Try the copy again ($(mc_cmd) recordings --sync), or run $(mc_cmd) $what again with --discard-unsynced to go on without what wasn't copied"
 }
-# For reset's and restore's prompt: a VM that isn't running can't be asked for its recordings (MC_VM_STATE: they've just
-# read it, vm_known_or_die).
+# For reset's and restore's question: the recordings that aren't copied first. A VM that isn't running can't be asked for
+# them (MC_VM_STATE: they've just read it, vm_known_or_die), and a computer elsewhere isn't: it's put back there.
 unsynced_note() {
-  [ "${MC_VM_STATE:-}" != stopped ] \
-    || printf '%s' "; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them"
+  if [ "${MC_REMOTE:-0}" = 1 ]; then
+    printf '%s' "; recordings still inside it are not copied: run $(mc_cmd) recordings --sync first, while it runs, to keep them"
+  elif [ "${MC_VM_STATE:-}" = stopped ]; then
+    printf '%s' "; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them"
+  fi
 }
 
 record_env() { # what status and security show about recordings (lib/recording.py settings_summary)
@@ -2162,14 +2172,15 @@ record_env() { # what status and security show about recordings (lib/recording.p
 #               stop's, its length says better)
 #   early=1     its stream had ended before that; cut=1: the VM couldn't be reached to stop its recorder
 #   copied=1    the VM's video is here whole (guest)
-#   gone=1      the VM was deleted since (vm delete): what's here of the video is all there will be (guest)
+#   gone=1      the VM doesn't have it any more (scripts/lib.sh recordings_gone): what's here of the video is all there
+#               will be (guest)
 #   named=EXT   it has been checked and gets its own name next, NAME.EXT (why= what to say of it: rec_fail's reasons)
 record_state() { # KEY: what that record says for KEY (nothing when it doesn't, or there's none)
   sed -n "s/^$1=//p" "$RUN_DIR/manual-recording" 2>/dev/null
 }
 record_note() { # [--new] KEY=VALUE...
   "$PY" "$LAB_ROOT/lib/recording.py" note "$RUN_DIR/manual-recording" "$@" \
-    || die "couldn't write this computer's record of its recording (in $RUN_DIR); try again: metacomputer record stop"
+    || die "couldn't write this computer's record of its recording (in $RUN_DIR); try again: $(mc_cmd) record stop"
 }
 record_id() { # a new recording's id
   od -An -N4 -tx1 /dev/urandom | tr -d ' \n'
@@ -2187,13 +2198,7 @@ record_taken() { # DIR NAME [ID]: whether a recording there has that name, or wi
     exit 1 )
 }
 record_here() { # whether any of the video of this computer's recording is on this Mac, or may be (its folder can't be read)
-  local dir name id named f; dir="$(record_state dir)"; name="$(record_state name)"; id="$(record_state id)"; named="$(record_state named)"
-  ls "$dir/" >/dev/null 2>&1 || return 0
-  for f in "$dir/.$name.$id."{unfinished,copying,blanking}.{mkv,mp4} ${named:+"$dir/$name.$named"}; do
-    [ ! -s "$f" ] || return 0
-  done
-  # (An earlier version's has its own name from the start; one with a description file is another computer's: record stop.)
-  [ -z "$(record_state format)$named" ] && [ ! -e "$dir/$name.json" ] && { [ -s "$dir/$name.mkv" ] || [ -s "$dir/$name.mp4" ]; }
+  "$PY" "$LAB_ROOT/lib/recording.py" here "$RUN_DIR/manual-recording"
 }
 record_reserve() { # DIR NAME ID: that name is this recording's from now on: its private file is there, still empty. 1 when
   # another took it meanwhile (looked for once this one's file is there: of two that start at once, neither misses the
@@ -2285,6 +2290,52 @@ record_sidecar() { # MP4 NAME STARTED ENDED FPS QUALITY MODE [--ended-early] [--
     >/dev/null || warn "could not write the description file for $mp4"
 }
 
+record_discard() { # record stop --discard: you give up a recording that can't be finished. What this Mac has of it goes once
+  # you've said so (lib/recording.py files), and so does this Mac's record of it, so that the next one can start. What stays
+  # is said: what's in a folder that can't be read, the VM's own video, a video that has its name already.
+  local state="$RUN_DIR/manual-recording" name mode dir named inside="" files f a="" shown="" rc=0
+  user_tty || die "$(mc_cmd) record stop --discard deletes what this Mac has of a recording, so it's yours to run: in your own terminal (not through an agent). Nothing was changed"
+  record_lock "record stop"
+  [ -s "$state" ] || { ok "no recording waits to be finished: there's nothing to give up"; return 0; }
+  name="$(record_state name)"; mode="$(record_state mode)"; dir="$(record_state dir)"; named="$(record_state named)"
+  [ -n "$(record_state stopping)" ] \
+    || die "the recording '$name' wasn't stopped yet: $(mc_cmd) record stop ends it and saves it (--discard is for one that can't be finished)"
+  if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside="$GUEST_RUN_DIR/manual/$name.mp4"; fi
+  files="$("$PY" "$LAB_ROOT/lib/recording.py" files "$state")" || rc=$?
+  case "$rc" in 0|3) ;; *) die "couldn't tell what this Mac has of the recording '$name'; nothing was changed" ;; esac
+  say "the recording '$name' isn't finished. Giving it up can't be undone:"
+  while IFS= read -r f; do
+    [ ! -s "$f" ] || { shown=1; echo "  deleted for good: $f ($(du -h "$f" | cut -f1))"; }
+  done <<< "$files"
+  if [ "$rc" = 3 ]; then
+    echo "  stays: what's in its folder, $dir, which can't be read now (is the drive connected?)$([ -n "$named" ] || echo ". What was on screen can't be checked any more then")"
+  elif [ -n "$named" ] && [ -z "$files" ] && [ -e "$dir/$name.$named" ]; then
+    echo "  stays: $dir/$name.$named, which was checked and has its name"
+  elif [ -z "$shown" ]; then
+    echo "  nothing of its video is on this Mac"
+  fi
+  [ -z "$inside" ] || echo "  stays: the VM's own video of it, if it has one: $inside ($(mc_cmd) recordings --sync copies it)"
+  # (No record stop has reached the VM: one with no record of a recording stops its recorder, and copies what it made.)
+  [ -z "$inside" ] || [ -n "$(record_state ended)" ] \
+    || echo "  the VM may still be recording: it couldn't be asked to stop. Once it can be reached, $(mc_cmd) record stop ends that and copies the video"
+  # (Its own question, always: ASSUME_YES may come from the environment.)
+  printf "Give up the recording '%s'? [y/N] " "$name"; read -r a || a=""
+  [ "$a" = y ] || [ "$a" = Y ] || die "cancelled: nothing was changed"
+  if [ "$mode" = host ]; then
+    "$PY" "$LAB_ROOT/lib/recording.py" end-stream "$state" --caller $$ \
+      || die "its stream is still being saved, so nothing was deleted: try again in a moment"
+  fi
+  [ -z "$inside" ] || record_in_vm "$name" yes || true
+  if [ "$rc" = 0 ]; then
+    files="$("$PY" "$LAB_ROOT/lib/recording.py" files "$state" --delete)" || rc=$?
+    # (Its stream's log goes too, but beside a recording that has that name: its own, checked, or another's.)
+    [ "$mode" != host ] || [ -e "$dir/$name.mp4" ] || [ -e "$dir/$name.mkv" ] || rm -f "${dir:?}/${name:?}.stream.log" 2>/dev/null
+  fi
+  rm -f "$state" 2>/dev/null || die "couldn't remove this computer's record of its recording (in $RUN_DIR): it isn't given up yet"
+  [ -z "$files" ] || die "gave up the recording '$name', but this couldn't be deleted (what was on screen can't be checked any more, so it's yours to look at or delete): ${files//$'\n'/, }"
+  ok "gave up the recording '$name'$([ "$rc" = 0 ] || echo "; what's in $dir stays as it is")"
+}
+
 # What reaches the recorder's command line in the VM (a shell there): each value checked here, so none can carry more
 # than itself (a name by the name rule, a frame rate as a number, the rest from fixed sets).
 record_args_ok() { # NAME FPS QUALITY AUDIO
@@ -2317,10 +2368,10 @@ do_record() {
         if [ -n "$why" ]; then
           say "saving the earlier recording '$(record_state name)' first ($why)"
           ( do_record stop ) || true
-          [ ! -s "$state" ] || die "no new recording was started: the earlier one, '$(record_state name)', isn't finished (above)"
+          [ ! -s "$state" ] || die "no new recording was started: the earlier one, '$(record_state name)', isn't finished (above). If it can't be: $(mc_cmd) record stop --discard gives it up, in your own terminal"
         fi
       fi
-      [ -s "$state" ] && die "already recording ($(record_state name)); metacomputer record stop first"
+      [ -s "$state" ] && die "already recording ($(record_state name)); $(mc_cmd) record stop first"
       dir="$(record_dir)" || exit 1
       local taken="$dir has a recording called $name already, finished or not, of this computer or another; pick another name"
       record_taken "$dir" "$name" && die "$taken"
@@ -2354,11 +2405,11 @@ do_record() {
           die "could not start streaming the recording"
         fi
         record_note "pid=$pid" "unsure=$(record_between "$started" "$(record_now)")" starting=
-        ok "recording the guest desktop as '$name' (${fps} fps, $quality), streaming to $dir/ — run your task, then: metacomputer record stop"
+        ok "recording the guest desktop as '$name' (${fps} fps, $quality), streaming to $dir/ — run your task, then: $(mc_cmd) record stop"
       else
         # Kept for whoever wants it, but until stop copies it the video is a file in the VM's home, which
         # anything running there can delete (a script that wiped ~ mid-recording took one with it).
-        warn "RECORD_TO=guest: this video stays in the VM until 'metacomputer record stop' copies it, so anything running there can delete it first (wiping ~ does). For a task you don't trust, use RECORD_TO=host, the default: it streams to this Mac as it records."
+        warn "RECORD_TO=guest: this video stays in the VM until '$(mc_cmd) record stop' copies it, so anything running there can delete it first (wiping ~ does). For a task you don't trust, use RECORD_TO=host, the default: it streams to this Mac as it records."
         # The recorder's words go out escaped as they come (term_safe caps them on a terminal), never held in a
         # variable: a recorder that writes without end can't grow this shell. Its own exit status decides, within
         # MCOMP_RECORD_WAIT seconds (60): a VM that never answers is cut off (run_until).
@@ -2366,12 +2417,13 @@ do_record() {
         run_until $((SECONDS + wait_s)) gssh ops "/opt/metacomputer/bin/desktop-record start '$name' $fps $quality $audio" | term_safe
         src="${PIPESTATUS[0]}"
         [ "$src" = 0 ] || rm -f "$file" "$state"
-        [ "$src" != 124 ] || die "could not start recording: the VM's recorder didn't answer within $wait_s s (if it started anyway, metacomputer record stop copies what it made)"
+        [ "$src" != 124 ] || die "could not start recording: the VM's recorder didn't answer within $wait_s s (if it started anyway, $(mc_cmd) record stop copies what it made)"
         [ "$src" = 0 ] || die "could not start recording"
         record_note "unsure=$(record_between "$started" "$(record_now)")" starting=
-        ok "recording the guest desktop as '$name' (${fps} fps, $quality) — run your task, then: metacomputer record stop"
+        ok "recording the guest desktop as '$name' (${fps} fps, $quality) — run your task, then: $(mc_cmd) record stop"
       fi ;;
     stop)
+      [ "${1:-}" != --discard ] || { record_discard; return; }
       handoff_hold_unless_user          # it stops the recorder in the guest
       record_lock "record stop"
       local name mode dir id started fps quality ended unsure late="" early="" cut="" why="" path="" rc=0
@@ -2390,11 +2442,11 @@ do_record() {
         record_in_vm "$name" yes || true
         die "the video stays in the VM: $1"
       }
-      rec_later() { # WHY: it can't be finished now; what there is of it stays as it is, under its private name
-        die "the recording '$name' isn't finished: $1. Nothing of it is lost: metacomputer record stop finishes it"
+      rec_later() { # WHY [MORE]: it can't be finished now; what there is of it stays as it is, under its private name
+        die "the recording '$name' isn't finished: $1. Nothing of it is lost: $(mc_cmd) record stop finishes it${2:+. $2}"
       }
       rec_waits() { # the same, for RECORD_TO=guest
-        die "the recording '$name' isn't finished: its video is still in the VM, which can't be reached (metacomputer status says why). Once it can, metacomputer record stop finishes it"
+        die "the recording '$name' isn't finished: its video is still in the VM, which can't be reached ($(mc_cmd) status says why). Once it can, $(mc_cmd) record stop finishes it"
       }
       if [ ! -s "$state" ]; then
         # A recording started some other way (or before this version): stop it and copy it. Its end is when the recorder
@@ -2403,7 +2455,7 @@ do_record() {
         stop0="$(record_now)"
         path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop)" || die "stop failed"
         stop1="$(record_now)"
-        case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped (metacomputer recordings says where its file is, if it's here)" ;; esac
+        case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped ($(mc_cmd) recordings says where its file is, if it's here)" ;; esac
         # The path comes from the VM: the recorder's own folder and a plain name only, never written through a link.
         case "$path" in "$GUEST_RUN_DIR/manual/"*.mp4) ;; *) die "the VM's recorder named an unexpected file; it stays in the VM" ;; esac
         name="$(basename "$path" .mp4)"
@@ -2425,8 +2477,8 @@ do_record() {
       late="$(record_state late)"; early="$(record_state early)"; cut="$(record_state cut)"; id="$(record_state id)"
       [ -n "$id" ] || { id="$(record_id)"; record_note "id=$id"; }          # (an earlier version's has none)
       local out="$dir/$name.mp4" file stream log="${dir:?}/${name:?}.stream.log" guest="$GUEST_RUN_DIR/manual/$name.mp4"
-      # Whether the VM has a video of it as well (RECORD_TO=guest, and it wasn't deleted since).
-      local inside="" rest="the VM it was in was deleted"
+      # Whether the VM has a video of it as well (RECORD_TO=guest, and the VM wasn't deleted or replaced since).
+      local inside="" rest="the VM doesn't have it any more"
       if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1; rest="the file stays in the VM: $(esc_text "$guest")"; fi
       file="$(record_private "$dir" "$name" "$id" unfinished mp4)"; stream="$(record_private "$dir" "$name" "$id" unfinished mkv)"
       if [ -z "$ended" ]; then
@@ -2452,7 +2504,8 @@ do_record() {
         ended="$(record_now)"              # (now, not when the VM was asked: a stream may have gone on until here)
         record_note "ended=$ended" "late=$late" "cut=$cut"
       fi
-      [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)"
+      [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)" \
+        "If that folder won't come back: $(mc_cmd) record stop --discard gives the recording up, in your own terminal"
       if [ -z "$(record_state format)$(record_state named)" ]; then
         # An earlier version's: what it has under the recording's own name isn't checked either. (Not one with a description
         # file: that's finished, so it's another computer's. A version that kept no private names wrote it after this record
@@ -2547,7 +2600,7 @@ do_record() {
     status)
       if [ -s "$state" ]; then
         if [ -z "$(record_state stopping)" ]; then echo "recording $(record_state name) ($(record_state mode), to $(record_state dir))"
-        else echo "unfinished recording $(record_state name) ($(record_state mode), to $(record_state dir)): metacomputer record stop finishes it"; fi
+        else echo "unfinished recording $(record_state name) ($(record_state mode), to $(record_state dir)): $(mc_cmd) record stop finishes it"; fi
       else
         # Streamed escaped as it comes, within MCOMP_RECORD_WAIT seconds (60): a VM that never answers is cut off.
         mc_number MCOMP_RECORD_WAIT "${MCOMP_RECORD_WAIT:-60}"
@@ -2557,7 +2610,7 @@ do_record() {
     moments)
       local f="${1:-}"; [ -n "$f" ] || die "usage: metacomputer record moments RECORDING.mp4|.json"
       f="${f%.json}"; "$PY" "$LAB_ROOT/lib/recording.py" moments "${f%.mp4}.json" ;;
-    *) die "usage: metacomputer record start [NAME] [FPS] | stop | status | moments FILE" ;;
+    *) die "usage: metacomputer record start [NAME] [FPS] | stop [--discard] | status | moments FILE" ;;
   esac
 }
 
@@ -4054,7 +4107,7 @@ mc_guest_run() { # OS ARGS...
   "gs_${g}_cli_run" "$@"
 }
 case "$cmd" in
-  record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}" "Cua Driver's own recorder is the start_recording tool, copied out with metacomputer recordings --sync or get" ;; esac ;;
+  record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}" "Cua Driver's own recorder is the start_recording tool, copied out with $(mc_cmd) recordings --sync or get" ;; esac ;;
   claude)  case "${1:-}" in -h|--help|help) ;; *) mc_guest_has agent_terminal || mc_no_feature claude ;; esac ;;
   desktop-restart) case "${1:-}" in -h|--help|help) ;; *) mc_guest_has desktop_restart || mc_no_feature desktop-restart "metacomputer restart restarts the whole computer" ;; esac ;;
   browser) case "${1:-}:${2:-}" in profiles:--new|profiles:--delete) mc_guest_has browser_profiles || mc_no_feature "browser profiles $2" ;; esac ;;

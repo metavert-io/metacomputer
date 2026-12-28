@@ -59,6 +59,9 @@ CPU_HOUR = 0.072
 DISK_GB_HOUR = 0.000252
 DESKTOP_CPU = 0.1
 STATES = {"running": "awake", "stopped": "stopped", "never": "stopped", "stopping": "stopping"}
+# How a restore's refusal begins once the Worker has ended the old container and recorded the checkpoint as the disk
+# (worker/index.js restore, then launch and boot): what the computer had before is gone, though the restore failed.
+RESTORED_BUT = ("the container didn't start (", "the boot script failed (")
 
 
 def worker_of(settings):
@@ -694,7 +697,11 @@ class Cloudflare(RemoteVM):
         """Back to checkpoint `label`: what runs now is discarded, the container starts from it and boots."""
         check_name(label)
         self._live(name)
-        out = self.ask("restore", {"label": label}, 900)
+        try:
+            out = self.ask("restore", {"label": label}, 900)
+        except AdapterError as e:
+            e.replaced = any(w in str(e) for w in RESTORED_BUT)
+            raise
         return {"label": label, "restored_in_s": round((out.get("ms") or 0) / 1000.0, 2),
                 "note": "the computer was started again from the checkpoint: open apps closed"}
 

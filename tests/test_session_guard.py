@@ -132,7 +132,7 @@ FORMS = [
     # record: the first argument, status by default; moments reads a file on the Mac
     ("record", [], "read"), ("record", ["status"], "read"), ("record", ["moments", "r.mp4"], "exempt"),
     ("record", ["start"], "act"), ("record", ["start", "n", "20"], "act"), ("record", ["stop"], "act"),
-    ("record", ["r.mp4", "moments"], "act*"),
+    ("record", ["stop", "--discard"], "act"), ("record", ["r.mp4", "moments"], "act*"),
     # browser: none or --json first shows the defaults; profiles alone lists the VM's
     ("browser", [], "exempt"), ("browser", ["--json"], "exempt"), ("browser", ["profiles"], "read"),
     ("browser", ["profiles", "--new", "p"], "act"), ("browser", ["profiles", "--delete", "p", "--yes"], "act"),

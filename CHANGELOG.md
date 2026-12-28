@@ -36,6 +36,12 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Changed
 
+- **A weaker promise: `reset` and `restore` don't copy the recordings of a computer elsewhere first** (SECURITY.md
+  "Recordings"). The pages said that both copy a VM's recordings to this Mac, and stop when that copy isn't whole. They do
+  that for a running VM on this Mac, but never did for a computer at a provider or on a Mac host: only its desktop
+  recording is finished first, and what else it recorded is lost. The question they ask says so now, with the command that
+  copies them. And where a checkpoint or a baseline stops the computer (Vercel), its desktop recording is finished before
+  that too, and no longer cut short.
 - **A refusal caused by a key a site made says what holds the computer and what to do** (`lib/secretmask.py` why(),
   `lib/hubguards/site_secrets.py`, `lib/capture_gate.py`, `lib/vm_shell.py`). The hub's screenshot note and its
   refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`, and `sh`'s note when
@@ -375,9 +381,12 @@ All notable changes to metacomputer are recorded here. The format follows
 - **An interrupted `record stop` loses nothing** (`bin/metacomputer`, `lib/recording.py`; SECURITY.md "Recordings"). Run
   it again and it goes on where it was: `metacomputer recordings` and `record status` say when a recording is unfinished.
   The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`. With `RECORD_TO=guest`,
-  a recording waits for a VM that can't be reached. ffmpeg never goes on by itself after the command is gone. When only the
-  video says when such a recording ended, its description file says so (`end_estimated`) and its event gives no length or
-  number of key moments.
+  a recording waits for a VM that can't be reached; if that VM is reset, restored, built again or cleared for a new baseline
+  first, `record stop` finishes it with what came to this Mac, and when nothing did, its name is free again. One that can't
+  be finished at all, because its drive won't come back, say, is yours to give up: `metacomputer record stop --discard`,
+  in your own terminal only, says what it deletes and asks first. ffmpeg never goes on by itself after the command is
+  gone. When only the video says when such a recording ended, its description file says so (`end_estimated`) and its event
+  gives no length or number of key moments.
 - **`vm delete` stops when a desktop recording would be lost with the computer** (`scripts/vm-commands.sh`,
   `bin/metacomputer`): when it can't be finished, and when only the computer has its whole video (`RECORD_TO=guest`, and
   `record stop` couldn't bring it to this Mac). It says where the video is and how to copy it; `--force` deletes the

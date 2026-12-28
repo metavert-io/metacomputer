@@ -94,8 +94,9 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   are Vercel snapshots of the whole disk, named in the computer's record on your Mac. **Taking one stops the computer**
   (Vercel's snapshot ends the session): metacomputer starts it again, but open apps close and connections are cut. **A
   restore** stops it, then starts it from the checkpoint: **starting from a snapshot that isn't the latest took Vercel 4
-  to 5 minutes** (measured twice), against seconds for a start after a stop. Each change waits while the user has the
-  computer (`metacomputer handoff`) or another session is using it (`--override` goes ahead).
+  to 5 minutes** (measured twice), against seconds for a start after a stop. Both finish a desktop recording first; a
+  restore copies no other recording from the computer (`recordings --sync` does, while it runs). Each change waits while
+  the user has the computer (`metacomputer handoff`) or another session is using it (`--override` goes ahead).
 - **What's lost, and when.** metacomputer makes its snapshots never expire. A sandbox whose snapshots expire (one
   changed by hand to `snapshotExpiration` above 0) loses its latest one 30 days after it was last used, and Vercel then
   removes a sandbox that can't resume after 14 days of inactivity: about six weeks stopped and it's gone. `status`

@@ -291,6 +291,7 @@ _VIDEOS = ((b"\x1aE\xdf\xa3", "matroska"), (b"GIF8", "gif"), (b"FLV\x01", "flv")
 PROBE_S = 10                    # the longest ffprobe gets to read one video's length...
 PROBE_ALL_S = 120               # ...and those of a whole copy
 LAST_WRITE = 64 << 20           # bytes a second: a recording is written once more when it ends (an MP4's index moved first)
+GIF_PIECES = 1 << 16            # the most pieces (of up to 255 bytes) of a GIF gone through to see whether it's one picture
 
 
 class NotNow(Exception):
@@ -301,10 +302,60 @@ class NotNow(Exception):
         self.slow = slow
 
 
+def _one_picture(f):
+    """Whether a GIF holds one picture, and gives no time to show it: ffprobe says no length of such a file, which would
+    count as a video of any length. Gone through block by block to its end; one that can't be, or not within GIF_PIECES,
+    isn't one."""
+    pieces, pictures = 0, 0
+
+    def take(n):
+        got = f.read(n)
+        if len(got) != n:
+            raise ValueError("cut short")
+        return got
+
+    def colours(flags):                 # (the table of colours that these flags say follows)
+        take(3 << ((flags & 7) + 1) if flags & 0x80 else 0)
+
+    def block():                        # its first piece; all of them passed over, to the empty one
+        nonlocal pieces
+        first = None
+        while True:
+            pieces += 1                 # (the empty one too: a file can be made of nothing but those)
+            if pieces > GIF_PIECES:
+                raise ValueError("too long")
+            piece = take(take(1)[0])
+            first = piece if first is None else first
+            if not piece:
+                return first
+    f.seek(0)
+    try:
+        colours(take(13)[10])
+        while True:
+            what = f.read(1)
+            if what in (b"", b"\x3b"):                      # its end
+                return pictures == 1
+            if what == b"\x21":                             # something about it: 0xf9, how the next picture is shown
+                label, first = take(1), block()
+                if label == b"\xf9" and first[1:3] != b"\0\0":
+                    return False
+            elif what == b"\x2c" and not pictures:
+                pictures = 1
+                colours(take(9)[8])
+                take(1)
+                block()
+            else:
+                return False
+    except ValueError:
+        return False
+
+
 def media_kind(path):
     """PICTURE, a video's format (_VIDEOS), or None for a file that's neither."""
     with open(path, "rb") as f:
         head = f.read(4096)
+        if head.startswith(b"GIF8") and _one_picture(f):
+            return PICTURE
     if head.startswith(b"\x89PNG") and b"acTL" in head.split(b"IDAT")[0]:
         return ""                       # (a PNG that moves says so before its first frame)
     if head.startswith(_PICTURES):

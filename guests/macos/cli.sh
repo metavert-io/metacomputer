@@ -248,7 +248,7 @@ gs_macos_cli_approve() {
   echo "  Press Return here to close $VM_NAME's window and save the computer as it is now (its baseline). q, Return: stop"
   echo "  here (the approvals stay on; this command takes the baseline later)."
   line=""
-  gs_macos_tty_read "" || true
+  gs_macos_tty_read "" || line=q        # (Ctrl-D, or a terminal that's gone: nobody pressed Return)
   case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos approve takes it (the approvals stay on)" ;; esac
   [ "$did_none" = 0 ] || gs_macos_approver_remove
   gs_macos_after_setup
@@ -322,7 +322,7 @@ gs_macos_approve_hosted() {
   echo "  there (it restarts). q, Return: stop here (the approvals stay on; metacomputer --vm $VM_NAME macos baseline"
   echo "  takes it later)."
   line=""
-  gs_macos_tty_read "" || true
+  gs_macos_tty_read "" || line=q        # (Ctrl-D, or a terminal that's gone: nobody pressed Return)
   case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos baseline takes it (the approvals stay on)" ;; esac
   "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" \
     || die "$(remote_where) didn't take the baseline (above); the approvals are on in $VM_NAME: metacomputer --vm $VM_NAME macos baseline tries again"
@@ -388,9 +388,16 @@ gs_macos_notice_done() {
   gssh ops 'nohup /usr/bin/osascript -e "display dialog \"All three approvals are on.\" & return & return & \"If the macOS notice about CuaDriver is still open, click Allow there. Then press Return in Terminal on your Mac: this window closes and the computer is saved as it is now.\" with title \"metacomputer\" buttons {\"OK\"} default button 1 giving up after 900" </dev/null >/dev/null 2>&1 &' </dev/null >/dev/null 2>&1 || true
 }
 # One line from the person at this terminal (its own tty, never standard input), into the caller's `line`: within
-# SECONDS when given. (tests/test_guests.py puts a stand-in in its place.)
+# SECONDS when given. A child reads that one: in macOS's bash a signal's trap runs inside a timed read, whose alarm then
+# cuts the trap off after those SECONDS (the setup run closed, but the approval going on by itself, deaf to signals, and
+# the computer held for good). (tests/test_guests.py puts a stand-in in its place.)
 gs_macos_tty_read() { # SECONDS|""
-  if [ -n "$1" ]; then read -r -t "$1" line </dev/tty; else read -r line </dev/tty; fi
+  local began=$SECONDS
+  if [ -z "$1" ]; then read -r line </dev/tty; return; fi
+  line="$(read -r -t "$1" l </dev/tty && printf '%s' "$l")" && return 0
+  # (Back before its time: Ctrl-D, or a terminal that's gone, with nobody to wait for. Only a write to it tells.)
+  [ $(( SECONDS - began )) -ge $(( $1 - 1 )) ] || ( printf '\0' >/dev/tty ) 2>/dev/null || die "stopped: this terminal is gone"
+  return 1
 }
 # The owner's sitting (lib/owners.py open_sitting): while this approval runs, nothing of an agent's reaches the
 # computer, reads included (the hub doesn't start and refuses every call, the relay refuses, bin/metacomputer refuses

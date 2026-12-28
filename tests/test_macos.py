@@ -478,7 +478,7 @@ def approve_checks():
 # --- macos approve, left early ----------------------------------------------------------------------------------------
 # What a setup run needs of the stand-ins: a runner whose run lasts (its typing channel's socket, the state it had when
 # it ended: whether the owner's sitting still held the computer), a gateway, a guest that shuts down when asked.
-# FAKE_STUCK names a file that makes the run impossible to end while it's there.
+# FAKE_STUCK names a file that makes the run impossible to end while it's there; FAKE_OFF_S: how long it takes to end.
 SETUP_RUN = r"""elif a[:1] == ["run"] and a[1:2] != ["--help"]:
     import signal, socket, time
     def state_is(word):
@@ -492,6 +492,7 @@ SETUP_RUN = r"""elif a[:1] == ["run"] and a[1:2] != ["--help"]:
     def end(*_):
         if os.path.exists(os.environ["FAKE_STUCK"]):
             return
+        time.sleep(float(os.environ.get("FAKE_OFF_S") or 0))
         with open(log, "a") as f:
             f.write("run-ended " + ("held" if os.path.exists(os.environ["FAKE_SITTING"]) else "free") + "\n")
         state_is("stopped")
@@ -534,7 +535,12 @@ GUEST_OFF = r"""if "metacomputer-admin poweroff" in cmd:
         pass
     sys.exit(0)
 """
-AT_TERMINAL = ("import fcntl, os, sys, termios\nos.setsid()\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+# (The signals are a terminal's own again: a test started in the background, with &, ignores Ctrl-C, and what it starts
+# would too, for good: bash can't trap a signal that was ignored when it started.)
+AT_TERMINAL = ("import fcntl, os, signal, sys, termios\nos.setsid()\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+               "for s in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):\n"
+               "    signal.signal(s, signal.SIG_DFL)\n"
+               "if os.environ.pop('NO_HANGUP', ''):\n    signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
                "os.dup2(0, 1)\nos.dup2(0, 2)\nos.execv(sys.argv[1], sys.argv[1:])\n")
 
 
@@ -666,11 +672,15 @@ def leaving_checks():
     b.set_consents(NONE_ON)
     t = None
     try:
-        for what, leave, rc in (("q", lambda t: t.type("q\n"), 1), ("Ctrl-C", lambda t: t.type("\x03"), 130),
-                                ("its terminal closed", lambda t: t.close(), 129),
-                                ("a kill", lambda t: os.kill(json.load(open(b.sitting))["pid"], signal.SIGTERM), 143)):
+        # (A macOS computer takes longer to shut down than the 5 s that approve waits for a line at a time.)
+        slow = {"FAKE_OFF_S": "7"}
+        for what, leave, rc, env in (
+                ("q", lambda t: t.type("q\n"), 1, {}), ("Ctrl-C", lambda t: t.type("\x03"), 130, slow),
+                ("its terminal closed", lambda t: t.close(), 129, slow),
+                ("its terminal closed, with nothing to say so (nohup)", lambda t: t.close(), 1, {"NO_HANGUP": "1"}),
+                ("a kill", lambda t: os.kill(json.load(open(b.sitting))["pid"], signal.SIGTERM), 143, slow)):
             b.off()
-            t = b.approve()
+            t = b.approve(env=b.env(**env))
             up = (b.runs(), any("--setup-typing-socket" in c and "--no-share-clipboard" not in c for c in b.runner_calls()),
                   b.agent())
             check(f"({what}: its setup run is open, with the typing channel and the shared clipboard, and an agent's read "
@@ -685,6 +695,24 @@ def leaving_checks():
                       "macos approve goes on from here" in t.text and "metacomputer --vm mac1 start" in t.text, t.text[-600:])
         rc, words = b.agent()
         check("...then an agent's command isn't held any more (the computer is off)", rc != 4 and "off" in words, (rc, words))
+
+        # Only Return takes the baseline: an end of input at that question is nobody's answer.
+        for what, leave, env in (("Ctrl-D", lambda t: t.type("\x04"), {}),
+                                 ("its terminal closed, with nothing to say so (nohup)", lambda t: t.close(),
+                                  {"NO_HANGUP": "1"})):
+            b.off()
+            b.set_consents(NONE_ON)
+            t = b.approve(env=b.env(**env))
+            b.set_consents(ALL_ON)
+            asked = t.read(60, "Press Return here to close")
+            leave(t)
+            got = t.finish()
+            b.set_consents(NONE_ON)
+            kept = not any(c[:1] in (["clone"], ["delete"]) for c in b.runner_calls())
+            check(f"{what} at the last question isn't Return: no baseline is taken, and the setup run ends as with q",
+                  asked and got == 1 and kept and b.ended() == ["held"] and not b.runs() and not os.path.exists(b.sitting)
+                  and (what != "Ctrl-D" or "stopped before the baseline" in t.text),
+                  (asked, got, b.runner_calls()[-6:], b.ended(), b.runs(), t.text[-600:]))
 
         b.off()
         t = b.approve()

@@ -415,7 +415,7 @@ def emit_end(rec):
         import events
         s = rec["status"]
         took = owners.fmt_s(rec["ended"] - rec["opened"])
-        w = agent_word(rec)
+        w = inside(agent_word(rec))
         msg = {"done": f"The user handed the virtual computer back to {w} after {took} (handoff: {rec['why']})",
                "cancelled": f"The handoff ({rec['why']}) was cancelled after {took}; {w} stops and asks how to go on",
                "timed_out": f"Nobody handed the virtual computer back within {took} (handoff: {rec['why']}); "

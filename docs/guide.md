@@ -668,7 +668,9 @@ larger). `RECORD_DIR` can be any folder, such as an external drive. Shell
 steps don't show in a recording, so for a recorded demo Claude uses the apps.
 
 A recording has its own name once `record stop` has finished with it. If `record stop` is interrupted, nothing is
-lost: run it again. `metacomputer recordings` says when one is unfinished.
+lost: run it again. `metacomputer recordings` says when one is unfinished. The next recording waits until that one is
+finished. If it can't be, because its drive won't come back, say, give it up with `metacomputer record stop --discard`
+in your own terminal: it says what it deletes and asks first.
 
 **When the task might turn on the VM.** Recording exists to capture runs like a
 script from a stranger's repository, so a desktop recording goes to your Mac as
@@ -978,7 +980,7 @@ relay, a Collector configuration and an OCSF mapping.
 | "Go back to the before-upgrade checkpoint." | `metacomputer restore before-upgrade` |
 | "Make the current state the new clean baseline." | `metacomputer baseline` |
 
-- `reset` replaces the working VM with a fresh copy of the baseline. It copies the VM's task runs to the Mac first; recordings and results on the Mac are kept.
+- `reset` replaces the working VM with a fresh copy of the baseline. It copies a running VM's task runs to the Mac first; recordings and results on the Mac are kept. A stopped VM's, or a computer's elsewhere, aren't copied, and the question says so: `metacomputer recordings --sync` copies them while it runs.
 - Checkpoints are taken while the VM is stopped. `metacomputer checkpoints` lists them; `checkpoint NAME --replace` overwrites one; `checkpoint --delete NAME` deletes one.
 - `baseline` keeps the previous baseline as `<BASELINE_NAME>-prev`.
 - `reset`, `restore`, `baseline`, `build --replace` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
@@ -1403,7 +1405,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | mcomp-vm won't build | It needs Apple's Command Line Tools (`xcode-select --install`). Or use `./install.sh --lume=standard`. |
 | `metacomputer: command not found` | Add `~/.local/bin` to your `PATH`, or use the full path. |
 | `record start` refuses `RECORD_DIR` | Its parent folder doesn't exist, usually a drive that isn't connected. |
-| `metacomputer recordings` says a recording is `unfinished` | Its `record stop` was interrupted, a stretch where a key was on screen couldn't be blanked yet (no room above `IMPORT_MIN_FREE_GB`, or ffmpeg is missing), its drive went away, or its video is still in a VM that couldn't be reached (`RECORD_TO=guest`). Run `metacomputer record stop` again: it goes on from there. |
+| `metacomputer recordings` says a recording is `unfinished` | Its `record stop` was interrupted, a stretch where a key was on screen couldn't be blanked yet (no room above `IMPORT_MIN_FREE_GB`, or ffmpeg is missing), its drive went away, or its video is still in a VM that couldn't be reached (`RECORD_TO=guest`). Run `metacomputer record stop` again: it goes on from there. If that VM was reset or deleted since, it finishes the recording with what had come to your Mac. If it can't be finished at all, `metacomputer record stop --discard`, in your own terminal, gives it up. |
 | `metacomputer secrets` says the vault is locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |

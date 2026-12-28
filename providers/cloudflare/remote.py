@@ -706,6 +706,7 @@ def cmd_checkpoint(R, s, a, st, args):
     elif args.action == "restore":
         R.check_recorded(s, st, a)
         out = a.restore(s["VM_NAME"], args.label)
+        R.recordings_gone(s)
         start_broker(R, s, a, st)
     else:
         out = a.delete_snapshot(s["VM_NAME"], args.label)

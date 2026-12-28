@@ -115,8 +115,9 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **Checkpoints.** `metacomputer --vm work checkpoint NAME [--replace]`, `checkpoints`, `restore NAME`,
   `checkpoint --delete NAME`, `baseline` and `reset` are snapshots of the whole disk, named by the Worker. **Taking one
   doesn't interrupt the computer.** A restore discards what runs now and starts the computer from the checkpoint (open
-  apps close). Each change waits while the user has the computer (`metacomputer handoff`) or another session is using
-  it (`--override` goes ahead). Snapshots are tied to the image they came from: a computer made with a newer image
+  apps close). It finishes a desktop recording first, but copies no other recording from the computer (`recordings --sync`
+  does, while it runs). Each change waits while the user has the computer (`metacomputer handoff`) or another session is
+  using it (`--override` goes ahead). Snapshots are tied to the image they came from: a computer made with a newer image
   can't use an older one's.
 - **Input is foreground only.** The container's kernel has no `/dev/uinput`, so the hub sends keys, typing and pixel
   clicks in the foreground (the desktop's own pointer and keyboard, XTEST) and says so in the result; clicks on an

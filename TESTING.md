@@ -447,8 +447,9 @@ request's signature with its secret, written again in the test, not imported).
   a subdomain, a port, credentials refused; never following a redirect), the egress plans (a restart between the
   internet and off; live changes within off and allowlists; a removed name re-registered to Deny; 64 names), the
   Durable Object against a fake container (start from the image or the latest snapshot with the recorded egress, stop =
-  quiesce, snapshot, destroy in that order, a failed snapshot stopping nothing, checkpoints, restore, exec closed after
-  the setup, the idle stop, a stop by Cloudflare, the refresh of snapshots 25 days old, forget).
+  quiesce, snapshot, destroy in that order, a failed snapshot stopping nothing, checkpoints, restore (and one that fails
+  once the old container is gone), exec closed after the setup, the idle stop, a stop by Cloudflare, the refresh of
+  snapshots 25 days old, forget).
 - The `cloudflare` transport, the egress as policies and widening; wire.py's signed requests (the key never sent),
   workers.dev only, the websocket's handshake (the Durable Object's id read first) and frames.
 - api.py (the upload's bindings, secret, container and exports, sent once; the application with Cloudflare's SSH off;
@@ -1531,6 +1532,20 @@ VM, and checks:
 - a recording whose VM went away: `restore_from` and `stop` with the VM already off
   still save what was streamed, and `record start` saves a stale streamed recording
   first instead of refusing;
+- an unfinished recording (`RECORD_TO=guest`) whose VM is reset, restored (by its provider or its Mac host too) or cleared
+  for a new baseline. With nothing of it here its record and its name go, and the command says so, or names the copy made
+  just before; with some or all of it here `record stop` finishes it with that, never with what the new VM has by that
+  name. A VM that isn't deleted, or doesn't delete its recordings, changes nothing, and asking twice says nothing twice.
+  For a computer elsewhere, each provider's own `checkpoint … restore` runs with a stand-in for the provider: it's noted
+  too when the step after the restore fails, and when the restore failed once what the computer had was gone;
+- what isn't copied before that: the question says so for a stopped VM and for any computer elsewhere, with the command that
+  copies it. A checkpoint or baseline that stops the computer comes after its desktop recording is finished;
+- a recording that's given up (`record stop --discard`): refused away from the user's own terminal (an agent's command, and
+  one an agent gave a terminal: test_handoff) and before a `record stop` was tried; anything but `y` and Return changes
+  nothing. Then its private files, its stream's log and its record are gone, after a stream that was still being saved has
+  ended, and nothing of another recording is. A video that has its name, the VM's own copy and a folder that isn't there
+  stay, each said, and a file that can't be deleted is named. A VM that couldn't be asked to stop may still be recording:
+  it says so, and the next `record stop` ends that;
 - a `record stop` that's cut short, with real ffmpeg but for the step that never ends: Ctrl-C, a TERM, the terminal
   closing, the command killed, everything it runs killed and the Mac restarting, while it converts the stream, copies the
   VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is

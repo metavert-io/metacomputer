@@ -34,6 +34,16 @@ The description file written beside each recording, the Mac's half of a streamed
   recording.py note STATE [--new] KEY=VALUE...
                                          what `record start` and `record stop` keep about a recording until
                                          it's finished, written whole (--new: a new one)
+  recording.py here STATE                whether any of the video of the recording STATE describes is on this
+                                         Mac, or may be (exit 0), or not (1)
+  recording.py vm-gone STATE --copies DIR
+                                         the VM doesn't have its recordings any more (it was deleted or replaced, or
+                                         they were deleted in it): what's kept about them says so from then on.
+                                         Prints what that means for one that wasn't finished (DIR: where
+                                         recordings --sync copies to)
+  recording.py files STATE [--delete]    the files there are of the recording STATE describes, which isn't finished, a
+                                         line each; --delete: deletes them, and prints those that are still there.
+                                         Exit 3: their folder can't be read
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
                                          CMD's output (a VM's answer), at most N bytes within S
                                          seconds: past either, CMD is stopped and nothing is printed
@@ -220,16 +230,27 @@ except OSError:
 rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 os._exit(rc if rc >= 0 else 128 - rc)
 """
-# ffmpeg's exit status when something ended it from outside (its own word for a signal it caught, or the signal's).
-ENDED_FROM_OUTSIDE = {255, *(128 + s for s in (signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTERM))}
+# ffmpeg's exit status when a signal ended it, and the one it gives itself both for a signal it caught and for a file that
+# macOS doesn't let it read or write ("Operation not permitted": its privacy settings, a locked file).
+ENDED_BY_SIGNAL = {128 + s for s in (signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTERM)}
+CAUGHT_OR_DENIED = 255
 
 
 def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False):
     """ffmpeg ARGS OUT, watched every FINALIZE_POLL seconds. None once it made OUT; else why there's none (OUT is
-    deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "space" (the Mac's free space came within
-    FINALIZE_GUARD of MIN_FREE: writes nobody claimed), "unchecked" (it can't be read: a drive gone), "size" (OUT past
-    LIMIT), "time" (more than SECONDS), "missing" (no ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once
-    this returns, nor once this program is gone (LEASH)."""
+    deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "denied" (it isn't allowed to read or write one
+    of its files), "space" (the Mac's free space came within FINALIZE_GUARD of MIN_FREE: writes nobody claimed),
+    "unchecked" (it can't be read: a drive gone), "size" (OUT past LIMIT), "time" (a run took more than SECONDS),
+    "missing" (no ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once this returns, nor once this program
+    is gone (LEASH)."""
+    why = ffmpeg_once(args, out, min_free, stop, limit, seconds, quiet)
+    if why == "denied" and not os.path.lexists(out):        # (or a signal it caught: that one is over, so it's run again)
+        why = ffmpeg_once(args, out, min_free, stop, limit, seconds, quiet)
+    return why
+
+
+def ffmpeg_once(args, out, min_free, stop, limit, seconds, quiet):
+    """One run of run_ffmpeg's, with SECONDS of its own. "denied": or a signal ffmpeg caught."""
     folder = os.path.dirname(os.path.abspath(out))
     until = time.monotonic() + seconds if seconds else None
 
@@ -264,7 +285,8 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
             import capture_gate
             why = ("interrupted" if stop.now() else
                    "missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else
-                   "interrupted" if proc.returncode < 0 or proc.returncode in ENDED_FROM_OUTSIDE else room() or "failed")
+                   "denied" if proc.returncode == CAUGHT_OR_DENIED else
+                   "interrupted" if proc.returncode < 0 or proc.returncode in ENDED_BY_SIGNAL else room() or "failed")
         return why
     finally:
         os.close(held)
@@ -276,6 +298,12 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
         if why is not None or proc is None or proc.returncode != 0:
             with contextlib.suppress(OSError):
                 os.unlink(out)
+
+
+def not_allowed():
+    """What to say of an ffmpeg that ended twice as it does when macOS doesn't let it read or write a file."""
+    return ("ffmpeg ended as it does when macOS doesn't let it read or write a file: System Settings > Privacy & Security > "
+            "Files and Folders, or a locked file or folder")
 
 
 def no_ffmpeg():
@@ -514,7 +542,9 @@ def status_line(d):
     """One line for `metacomputer status`."""
     now = f"   recording now: {d['desktop_recording']}" if d.get("desktop_recording") else ""
     if d.get("desktop_unfinished"):
-        now = f"   \033[33munfinished: {d['desktop_unfinished']}\033[0m (metacomputer record stop finishes it)"
+        import secretmask
+        how = secretmask.for_this_computer("`metacomputer record stop` finishes it")
+        now = f"   \033[33munfinished: {d['desktop_unfinished']}\033[0m ({how})"
     if d["desktop_to"] == "host":
         return f"recordings    desktop ones stream to this Mac as they record (RECORD_TO=host){now}"
     if d["desktop_to"] == "guest":
@@ -957,7 +987,7 @@ def finalize(mkv, mp4, min_free, stop):
             return 1
         words = {"interrupted": "it was interrupted", "size": "it grew past its size limit",
                  "limit": "it reached its size limit", "slow": "ffprobe took too long to check it",
-                 "missing": no_ffmpeg()}.get(why, "ffmpeg failed")
+                 "missing": no_ffmpeg(), "denied": not_allowed()}.get(why, "ffmpeg failed")
         print(f"metacomputer: not converted to MP4 ({words}); the partial MP4 is deleted and the .mkv is kept"
               + ("" if why == "interrupted" else " and plays as it is"), file=sys.stderr)
         return INTERRUPTED if why == "interrupted" else 1
@@ -1043,7 +1073,7 @@ def blank(a, stop):
     later = {"space": f"there isn't room for that above the {min_free / GIB:g} GiB this Mac keeps free (IMPORT_MIN_FREE_GB)",
              "unchecked": "its folder's free space can't be read (is the drive connected?)",
              "unread": "it can't be read or changed (is the drive connected?)",
-             "slow": "ffprobe took too long to check the blanked one", "missing": no_ffmpeg()}
+             "slow": "ffprobe took too long to check the blanked one", "missing": no_ffmpeg(), "denied": not_allowed()}
     if why not in later:
         try:
             os.unlink(a.file)
@@ -1163,11 +1193,30 @@ def cmd_publish(a):
     return 0
 
 
-def cmd_note(a):
-    """KEY=VALUE... in STATE, what `record start` and `record stop` keep until a recording is finished: the file is
-    replaced whole and is on the disk when this returns, so whatever ends the Mac or the command, what was noted holds.
-    Without --new, only in one that's there."""
+def write_state(path, said):
+    """SAID as what's kept about a recording (read_state) at PATH: the file is replaced whole and is on the disk when this
+    returns, so whatever ends the Mac or the command, what was noted holds. False, and why on stderr, when it can't be."""
     import tempfile
+    folder, tmp = os.path.dirname(os.path.abspath(path)), None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".manual-recording.", dir=folder)      # (0600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+        settle(tmp)
+        os.replace(tmp, path)
+    except OSError as e:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        print(f"metacomputer: can't write {path}: {e.strerror}", file=sys.stderr)
+        return False
+    settle(folder)
+    return True
+
+
+def cmd_note(a):
+    """KEY=VALUE... in STATE, what `record start` and `record stop` keep until a recording is finished (write_state).
+    Without --new, only in one that's there."""
     said = {} if a.new else read_state(a.state)
     if not (a.new or said):
         print("recording.py note: no recording's state there", file=sys.stderr)
@@ -1178,21 +1227,115 @@ def cmd_note(a):
             print("recording.py note: KEY=VALUE, on one line", file=sys.stderr)
             return 2
         said[k] = v
-    folder, tmp = os.path.dirname(os.path.abspath(a.state)), None
+    return 0 if write_state(a.state, said) else 1
+
+
+def private_files(said):
+    """The private files (PRIVATE) that the recording SAID describes (read_state) can have."""
+    names = [f".{said.get('name', '')}.{said.get('id', '')}.{what}.{ext}"
+             for what in ("unfinished", "copying", "blanking") for ext in ("mkv", "mp4")]
+    return [os.path.join(said.get("dir", ""), n) for n in names if PRIVATE.fullmatch(n)]
+
+
+def unfinished_files(said):
+    """The files that the recording SAID describes can have while it isn't finished: its private ones, and an earlier
+    version's under the recording's own name, which those had from the start (one with a description file is another
+    computer's)."""
+    own = os.path.join(said.get("dir", ""), said.get("name", ""))
+    early = not (said.get("format") or said.get("named") or os.path.exists(own + ".json"))
+    return private_files(said) + [f"{own}.{ext}" for ext in ("mkv", "mp4") if early]
+
+
+def holds(path):
+    """Whether there's a file there with something in it."""
+    with contextlib.suppress(OSError):
+        return os.path.getsize(path) > 0
+    return False
+
+
+def video_here(said):
+    """Whether any of the video of the recording SAID describes is on this Mac, or may be (its folder can't be read)."""
+    folder, named = said.get("dir", ""), said.get("named", "")
     try:
-        fd, tmp = tempfile.mkstemp(prefix=".manual-recording.", dir=folder)      # (0600)
-        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.writelines(f"{k}={v}\n" for k, v in said.items())
-        settle(tmp)
-        os.replace(tmp, a.state)
-    except OSError as e:
-        if tmp is not None:
+        os.listdir(folder)
+    except OSError:
+        return True
+    own = [os.path.join(folder, f"{said.get('name', '')}.{named}")] if named else []
+    return any(holds(f) for f in unfinished_files(said) + own)
+
+
+def cmd_here(a):
+    said = read_state(a.state)
+    return 0 if said and video_here(said) else 1
+
+
+def cmd_files(a):
+    """The files there are of STATE's recording, which isn't finished, a line each (unfinished_files); with --delete, those
+    that are still there once they were deleted (`record stop --discard`). 3 when their folder isn't there, or can't be
+    read."""
+    said = read_state(a.state)
+    try:
+        os.listdir(said.get("dir", ""))
+    except OSError:
+        return 3
+    for f in unfinished_files(said):
+        if a.delete:
             with contextlib.suppress(OSError):
-                os.unlink(tmp)
-        print(f"metacomputer: can't write {a.state}: {e.strerror}", file=sys.stderr)
-        return 1
-    settle(folder)
+                os.unlink(f)
+        if os.path.lexists(f):
+            print(f)
     return 0
+
+
+def vm_gone(state, copies, env=None):
+    """The VM doesn't have its recordings any more: it was deleted or replaced, or they were deleted in it once they had
+    been copied. Nothing waits for it from then on: this Mac's notes of what only the VM had (bin/metacomputer
+    record_in_vm) go, and so do the record and the name of a recording nothing of which is here. Of one that is, in part or
+    whole, both stay, and `record stop` finishes it with that. Asked again, it changes nothing and says nothing.
+    Returns what to say of it, fit for a terminal, its commands naming ENV's computer (else this process's), or "". None:
+    it can't be noted, which is said on standard error."""
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(os.path.dirname(os.path.abspath(state)), "recordings-in-vm"))
+    said = read_state(state)
+    here = bool(said) and video_here(said)
+    if not said or here and (said.get("mode") != "guest" or said.get("gone")):
+        return ""
+    name, now = said.get("name", ""), f"{time.time():.2f}"
+    copy = os.path.join(copies, "manual", f"{name}.mp4")
+    copy = f"what `metacomputer recordings --sync` has copied by that name is {copy}" if holds(copy) else ""
+    if here:
+        if not said.get("ended"):               # (it ended with the VM, if it hadn't before)
+            said.update(stopping=said.get("stopping") or now, ended=now, late="1")
+        if not write_state(state, {**said, "gone": "1"}):
+            return None
+        words = "" if said.get("copied") else (
+            f"the recording '{name}' isn't finished, and the VM doesn't have it any more: `metacomputer record stop` "
+            "finishes it with what came here" + (f"; {copy}" if copy else ""))
+    else:
+        for f in private_files(said):           # (empty: what kept its name for it)
+            with contextlib.suppress(OSError):
+                os.unlink(f)
+        try:
+            os.unlink(state)
+        except OSError as e:
+            print(f"metacomputer: can't remove {state}: {e.strerror}", file=sys.stderr)
+            return None
+        words = "" if said.get("named") else (  # (it had its own name already, and was moved or deleted since)
+            f"the recording '{name}' wasn't finished, and the VM doesn't have it any more: "
+            + (copy or "nothing of it came to this Mac"))
+    if not words:
+        return ""
+    import secretmask
+    from termsafe import escape_for_terminal as esc
+    return esc(secretmask.for_this_computer(words, env))
+
+
+def cmd_vm_gone(a):
+    """vm_gone, with its words printed. 1 when it can't be noted."""
+    words = vm_gone(a.state, a.copies)
+    if words:
+        print(words)
+    return 1 if words is None else 0
 
 
 def cmd_capture(a):
@@ -1321,7 +1464,7 @@ def unfinished(run_dir, folder):
             how = "`metacomputer record stop`" if name is None else f"`metacomputer --vm {name} record stop`"
             away = said.get("mode") == "guest" and not said.get("copied")
             out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). "
-                       + ("Nothing of it is lost: " if not away else "Its VM was deleted before all of it had come: "
+                       + ("Nothing of it is lost: " if not away else "The VM doesn't have it any more, and not all of it came here: "
                           if said.get("gone") else "Its video is still in the VM: ")
                        + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
     for m in left if known is not None else ():
@@ -1459,6 +1602,14 @@ def main():
     nt.add_argument("state")
     nt.add_argument("--new", action="store_true")
     nt.add_argument("words", nargs="+")
+    he = sub.add_parser("here")
+    he.add_argument("state")
+    vg = sub.add_parser("vm-gone")
+    vg.add_argument("state")
+    vg.add_argument("--copies", required=True)
+    un = sub.add_parser("files")
+    un.add_argument("state")
+    un.add_argument("--delete", action="store_true")
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)
@@ -1477,7 +1628,8 @@ def main():
     a.command = command
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
             "starting": cmd_starting, "streaming": cmd_streaming, "end-stream": cmd_end_stream, "finalize": cmd_finalize,
-            "blank": cmd_blank, "publish": cmd_publish, "note": cmd_note, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
+            "blank": cmd_blank, "publish": cmd_publish, "note": cmd_note, "here": cmd_here, "vm-gone": cmd_vm_gone,
+            "files": cmd_files, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
 
 
 if __name__ == "__main__":

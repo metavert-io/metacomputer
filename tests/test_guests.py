@@ -611,12 +611,12 @@ def macos_root_checks():
 
 # `macos approve` at the owner's terminal, its VM and terminal stood in for: each step logs whether the owner's sitting
 # holds the computer then (lib/owners.py's own reader, as the hub and bin/metacomputer use it). SCENE: ok (approved,
-# then Return), q (q at the terminal), die (the baseline fails).
+# then Return), q (q at the terminal), eof (approved, then an end of input instead of Return), die (the baseline fails).
 MACOS_APPROVE_HARNESS = r"""
 set -u
-LOG="$1"; SCENE="$2"; RUN_DIR="$3"; LAB_ROOT="$4"; PY="$5"
+LOG="$1"; SCENE="$2"; RUN_DIR="$3"; LAB_ROOT="$4"; REAL_PY="$5"
 . guests/macos/cli.sh
-held() { if MCOMP_RUN_DIR="$RUN_DIR" "$PY" "$LAB_ROOT/lib/owners.py" sitting >/dev/null 2>&1; then echo held; else echo free; fi; }
+held() { if MCOMP_RUN_DIR="$RUN_DIR" "$REAL_PY" "$LAB_ROOT/lib/owners.py" sitting >/dev/null 2>&1; then echo held; else echo free; fi; }
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { :; }; ok() { :; }; warn() { :; }
 vm_exists() { return 0; }; user_tty() { return 0; }; mc_gs_load() { :; }
@@ -633,10 +633,17 @@ gs_macos_consents_now() {     # (run in $(...): its count is kept in a file)
   if [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
 }
 gs_macos_type_password() { :; }; gs_macos_notice_done() { echo "notice $(held)" >> "$LOG"; }
-gs_macos_tty_read() { if [ "$SCENE" = q ]; then line=q; else line=""; fi; return 0; }
+gs_macos_tty_read() { if [ "$SCENE" = q ]; then line=q; else line=""; fi; [ "$SCENE$1" != eof ]; }
 gs_macos_after_setup() { echo "after_setup $(held)" >> "$LOG"; [ "$SCENE" != die ] || die "the baseline wasn't taken"; }
+# (a VM on a Mac host: its live view, its host)
+view_open() { :; }; vm_running() { return 0; }; remote_where() { echo hosta; }; hosted_name() { echo x; }; wait_ssh() { :; }
+gs_macos_admin_password() { echo pw; }; gs_macos_handoff_done() { :; }
+PY=py; py() {
+  case "$*" in *"liveview.py gui") return 0 ;; *"computer.py approved "*) echo "after_setup $(held)" >> "$LOG"; return 0 ;; esac
+  "$REAL_PY" "$@"
+}
 VM_NAME=mctest-x; GUEST_USER=cua; ADMIN_USER=lume; MACOS_SETUP_HELP=type
-gs_macos_cli_approve < /dev/null
+"${APPROVE:-gs_macos_cli_approve}" < /dev/null
 """
 
 
@@ -648,7 +655,7 @@ def macos_approve_run(scene, **env):
         os.makedirs(run)
         r = subprocess.run(["/bin/bash", "-c", MACOS_APPROVE_HARNESS, "harness", log, scene, run, LAB, sys.executable],
                            cwd=LAB, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
-                           env={**{k: v for k, v in os.environ.items() if k not in ("MCOMP_RUN_DIR", "HELP", "CLIP")},
+                           env={**{k: v for k, v in os.environ.items() if k not in ("MCOMP_RUN_DIR", "HELP", "CLIP", "APPROVE")},
                                 **{k: str(v) for k, v in env.items()}})
         steps = open(log).read().split("\n")
         left = os.path.exists(os.path.join(run, "owners", "sitting"))
@@ -688,8 +695,10 @@ def macos_opening_run(sig):
     with tempfile.TemporaryDirectory(dir="/tmp") as td:
         log = os.path.join(td, "log")
         open(log, "w").close()
+        # (Ctrl-C works in it even when this test was started with &, which has it ignored, and bash can't take that back.)
         r = subprocess.run(["/bin/bash", "-c", MACOS_OPENING_HARNESS, "harness", log, td, LAB, sys.executable], cwd=LAB,
                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                           preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
                            env={**{k: v for k, v in os.environ.items() if k != "MCOMP_RUN_DIR"}, "SIGNAL": sig})
         pid = int(open(log + ".vm").read())
         try:
@@ -823,6 +832,15 @@ def macos_hold_checks():
         check(f"{words}: held from the hub's stop (always, the window already open) through every step, and let go "
               "when it ends", r.returncode == rc and steps and steps[0] == "hub_stop held"
               and all(x.endswith(" held") for x in during) and not left, (r.returncode, steps, left, r.stderr[-300:]))
+    for where, fn, how in (("a computer on this Mac", "gs_macos_cli_approve", "macos approve"),
+                           ("one on a Mac host", "gs_macos_approve_hosted", "macos baseline")):
+        r, steps, left = macos_approve_run("ok", APPROVE=fn)
+        r2, steps2, left2 = macos_approve_run("eof", APPROVE=fn)
+        check(f"...{where}: Return at the last question takes the baseline; an end of input there (Ctrl-D, a terminal that's "
+              "gone) doesn't, and it says how to take it", r.returncode == 0 and "after_setup held" in steps and not left
+              and r2.returncode == 3 and "after_setup held" not in steps2 and not left2
+              and f"stopped before the baseline; metacomputer --vm mctest-x {how} takes it" in r2.stderr,
+              (r.returncode, steps, left, r.stderr[-300:], r2.returncode, steps2, left2, r2.stderr[-300:]))
     r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=0)
     check("paste help, the window already open without a shared clipboard (view --open): the setup run starts again",
           r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))

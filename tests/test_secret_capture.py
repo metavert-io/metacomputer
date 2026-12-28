@@ -8354,7 +8354,14 @@ def copied_media_checks():
     check("...and when the check fails in a way nobody thought of", rc == 4 and not os.path.exists(p)
           and "isn't two numbers" not in err.getvalue(), (rc, err.getvalue()))
 
-    # The kinds, by their first bytes.
+    # The kinds, by their first bytes; a GIF by whether it moves.
+    def gif(pictures, shown=None, end=b"\x3b"):
+        data = b"GIF89a\x02\0\x02\0\x80\0\0" + b"\0\0\0\xff\xff\xff" + b"\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0"
+        for _ in range(pictures):
+            if shown is not None:
+                data += b"\x21\xf9\x04\0" + shown.to_bytes(2, "little") + b"\0\0"
+            data += b"\x2c\0\0\0\0\x02\0\x02\0\0" + b"\x02\x02\x4c\x01\0"
+        return data + end
     kinds = {}
     for name, data in (("png", png), ("jpeg", b"\xff\xd8\xff\xe0" + b"\0" * 20), ("heic", b"\0\0\0\x18ftypheic"),
                        ("avif", b"\0\0\0\x18ftypavif"), ("webp", b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 12),
@@ -8364,6 +8371,9 @@ def copied_media_checks():
                        ("avif moving", b"\0\0\0\x18ftypavis"), ("mov", b"\0\0\0\x14ftypqt  "), ("webm", b"\x1aE\xdf\xa3"),
                        ("flv", b"FLV\x01\x05"), ("ogv", b"OggS\0\x02"), ("wmv", b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"),
                        ("mpg", b"\0\0\x01\xba"), ("h264", b"\0\0\0\x01\x67\x42"), ("m2ts", (b"\0" * 4 + b"G" + b"\0" * 187) * 8),
+                       ("gif", gif(1)), ("gif shown for no time", gif(1, 0)), ("gif without an end", gif(1, end=b"")),
+                       ("gif shown for a while", gif(1, 3000)), ("gif moving", gif(2)), ("gif cut short", gif(1)[:-4]),
+                       ("gif of no picture", gif(0)), ("gif with what nobody knows", gif(1, end=b"\x99\x3b")),
                        ("text", b"Good things\n" * 90), ("empty", b""), ("wav", b"RIFF\x10\0\0\0WAVEfmt ")):
         with open(os.path.join(top, "k"), "wb") as f:
             f.write(data)
@@ -8373,7 +8383,30 @@ def copied_media_checks():
           kinds == {"png": pic, "jpeg": pic, "heic": pic, "avif": pic, "webp": pic, "webp moving": "", "png moving": "",
                     "png that says acTL later": pic, "avif moving": "mov", "mov": "mov", "webm": "matroska", "flv": "flv",
                     "ogv": "ogg", "wmv": "asf", "mpg": "mpeg", "h264": "", "m2ts": "mpegts", "text": None, "empty": None,
-                    "wav": None}, kinds)
+                    "wav": None, "gif": pic, "gif shown for no time": pic, "gif without an end": pic,
+                    "gif shown for a while": "gif", "gif moving": "gif", "gif cut short": "gif", "gif of no picture": "gif",
+                    "gif with what nobody knows": "gif"}, kinds)
+    got = {}
+    for name, more in (("one long block", b"\x21\xfe" + b"\x01x" * 40 + b"\0"), ("many empty blocks", b"\x21\xfe\0" * 40)):
+        with open(os.path.join(top, "k"), "wb") as f:
+            f.write(gif(1, end=more + b"\x3b"))
+        saved, capture_gate.GIF_PIECES = capture_gate.GIF_PIECES, 40
+        try:
+            got[name] = [capture_gate.media_kind(f.name)]
+        finally:
+            capture_gate.GIF_PIECES = saved
+        got[name].append(capture_gate.media_kind(f.name))
+        os.unlink(f.name)
+    check("...a GIF is gone through only so far, whatever its blocks hold", all(x == ["gif", pic] for x in got.values()), got)
+    shown((140, 130))
+    got = {}
+    for name, data, ended in (("one.gif", gif(1), 100), ("then.gif", gif(1), 135), ("moves.gif", gif(2), 100)):
+        p, why = copied(name, ended=ended, data=data), {}
+        got[name] = capture_gate.media_in_spans(top, env, why=why) == [p], why.get(p, "")
+        os.unlink(p)
+    check("an old GIF of one picture isn't taken for a video whose length can't be read; one made meanwhile, or that moves, "
+          "is still judged", got["one.gif"] == (False, "") and got["then.gif"][1] == "made while a window showed a secret"
+          and "length can't be read" in got["moves.gif"][1], got)
 
 
 def main():

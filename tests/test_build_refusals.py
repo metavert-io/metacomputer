@@ -308,6 +308,25 @@ def replace_checks(td):
         rc, out, asked = old.build("--replace", "--yes")
         check("a desktop recording that runs is finished first", in_order(asked, "ssh recorder-stop", "ssh copy", "ssh poweroff",
                                                                          *gone), (rc, asked, out[-700:]))
+        got, into = {}, os.path.join(old.b.root, "videos")
+
+        def waits(part=""):
+            """A desktop recording made in the VM that isn't finished, and what's here of it: PART of its video."""
+            shutil.rmtree(into, ignore_errors=True)
+            write(old.recording, f"format=2\nid=0a1b2c3d\nname=demo\nmode=guest\ndir={into}\nstarted={time.time():.2f}\nfps=20\n"
+                                 "quality=standard\n")
+            for what, text in (("unfinished", ""), ("copying", part)):
+                write(os.path.join(into, f".demo.0a1b2c3d.{what}.mp4"), text)
+        for part in ("", "half a video"):
+            old.set()
+            waits(part)
+            rc, out, asked = old.build("--replace", "--yes", "--discard-unsynced", FAKE_SSH="down")
+            got[part] = (in_order(asked, "stop mainvm", *gone), out.count("the VM doesn't have it any more"),
+                         open(old.recording).read().split("\n") if os.path.exists(old.recording) else None, sorted(os.listdir(into)),
+                         out[-900:])
+        none, some = got[""], got["half a video"]
+        check("...one that can't be goes with the VM when nothing of it is on this Mac, and is finished later with what is", none[:4]
+              == (True, 1, None, []) and some[:2] == (True, 1) and "gone=1" in (some[2] or []) and len(some[3]) == 2, got)
         old.set()
         rc, out, asked = old.build("--replace", "--yes", FAKE_SSH="down")
         check("a VM whose recordings can't be copied: refused, neither stopped nor deleted, everything as it was", rc != 0
@@ -366,6 +385,12 @@ def replace_checks(td):
               "whose keys are still the ones here", rc != 0 and "metacomputer reset" in out and "create mainvm" not in asked
               and old.b.vms() == ["mainvm-baseline"] and snapshot(old.ssh) == old.keys and os.path.exists(old.marker),
               (rc, asked, out[-700:], old.b.vms()))
+        old.set()
+        waits()
+        rc, out, asked = old.build("--replace", "--yes", "--discard-unsynced", FAKE_SSH="down", FAKE_NO_DELETE="mainvm-baseline")
+        check("...and a recording that only that VM had isn't waited for any more", rc != 0 and old.b.vms() == ["mainvm-baseline"]
+              and "the VM doesn't have it any more" in out and not os.path.exists(old.recording) and os.listdir(into) == [],
+              (rc, out[-900:], os.path.exists(old.recording), os.listdir(into)))
         old.set(vms=("",))
         appears = (f"{PY} -c 'import json, os; p = os.environ[\"FAKE_STATE\"]; d = json.load(open(p)); "
                    "d += [{\"name\": \"mainvm-baseline\", \"status\": \"stopped\"}] * (len(d) == 1); json.dump(d, open(p, \"w\"))'")
