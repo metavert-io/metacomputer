@@ -381,6 +381,7 @@ ANY = "[]"                                                # any item of a list, 
 TIMES = {
     ("events", ANY, "time"): "iso",                       # an event's time (lib/events.py)
     ("events", ANY, "data", "others", ANY, "idle_s"): "seconds",   # how long another client has been idle
+    ("events", ANY, "data", "open_s"): "seconds",         # how long a handoff was open
     ("out", "result", "quarantined", ANY, "t"): "epoch",  # the capture requests' answers: a folder quarantined,
     ("out", "result", "shield", "until"): "epoch",        # until when a screenshot shield holds,
     ("out", "result", "spans", ANY, ANY): "epoch",        # and when a secret showed
@@ -399,6 +400,7 @@ _DUR = r"(?:\d+ min )?\d+ s"
 DURATIONS = [re.compile(p) for p in (rf"(?<=last action ){_DUR}(?= ago)",     # another session's last call
                                      rf"(?<=opened ){_DUR}(?= ago)",          # a handoff's start
                                      rf"(?<=, ){_DUR}(?= at most)",           # a handoff's deadline
+                                     rf"(?<=after ){_DUR}(?= \(handoff: )",   # how long one was open, once it has ended
                                      rf"(?<=for ){_DUR}(?= more)",            # an unreadable handoff record's
                                      # what holds the computer (lib/secretmask.py why(): its _span words)
                                      r"(?<=found )\d+ (?:s|min)(?= ago)", r"(?<=ends in )\d+ (?:s|min)",

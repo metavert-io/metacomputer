@@ -563,13 +563,13 @@ def multiplex_checks():
     check("the driver's tools/list_changed reaches the clients", any(m.get("method") == "notifications/tools/list_changed" for m in got), got)
     raw.close()
     st = a.status()
-    end = time.time() + 2                # the raw connection just closed: let the hub see it go
+    end = time.time() + BUSY_S           # the raw connection just closed: let the hub see it go
     while len(st.get("clients") or []) != 2 and time.time() < end:
         time.sleep(0.05)
         st = a.status()
     check("status: pid, clients, the driver connection", st["pid"] == os.getpid() and len(st["clients"]) == 2
           and st["driver"]["connected"], st)
-    q = mcp_hub.query_status(r.env)
+    q = mcp_hub.query_status(r.env, timeout=BUSY_S)
     check("`hub status` reads the same from outside", q and q["pid"] == os.getpid() and len(q["clients"]) == 2, q)
     check("…and `hub stop --if-idle` reads that report as in use", mcp_hub.idle_reason(q) == "2 client(s) connected", q)
     sent = []
@@ -822,7 +822,7 @@ def lifecycle_checks():
     check("a client with other settings is refused while another client uses the hub", differ and "different settings"
           in differ and "coord_guard" in differ, differ)
     keep.close()
-    time.sleep(0.3)
+    wait_until(lambda: not r.hub.clients, 30)   # (until the hub has seen it go)
     h = mcomp_sdk.Hub(env=dict(r.env, MCOMP_COORD_GUARD="off"), timeout=20).connect()
     r.t.join(5)
     ok = h.call("whoami", {}).structured
@@ -1158,7 +1158,7 @@ def limit_checks():
         def log():
             with open(mcp_hub.paths(r.env)["log"]) as f:
                 return f.read()
-        gone = wait_until(lambda: "isn't reading: disconnected" in log() and len(r.hub.active_clients()) == 1, 20)
+        gone = wait_until(lambda: "isn't reading: disconnected" in log() and len(r.hub.active_clients()) == 1, BUSY_S)
         check("…and once its backlog is full it's disconnected", gone, (len(r.hub.active_clients()), log()[-300:]))
         hung.close()
         good.close()
@@ -1712,11 +1712,14 @@ def handoff_teardown_race_checks():
     mcp_hub.stop_hub(r.env)
 
     # Idle exit decided just before a handoff opened.
-    r = Running(idle_s=1)
+    r = Running()
     handoff.write_record({**rec, "opened": time.time(), "deadline": time.time() + 300})
-    r.hub.idle_for = lambda: 9999.0
-    time.sleep(2.5)
-    kept = r.t.is_alive()
+    asked = []
+    r.hub.idle_for = lambda: asked.append(1) or 9999.0
+    r.server.idle_s = 1                         # (only now: it would leave by itself before the handoff is there)
+    decided = wait_until(lambda: len(asked) > 1, 30)
+    time.sleep(0.5)
+    kept = decided and r.t.is_alive()
     del r.hub.idle_for
     clear_handoff()
     r.hub.last_activity = time.time() - 100
@@ -6521,12 +6524,17 @@ def lease2_checks():
     try:
         r = Running()
         h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect()
-        h.call("slow", {"s": 5})
+        h.call("slow", {"s": 9})
         h.close()
-        time.sleep(3.5)                              # past the activity window (2 s here)
-        leases = [c for c in owners.claims() if c.get("kind") == "lease"]
+        seen, first = [], []
+
+        def kept_fresh():                            # active, longer after it began than the activity window (2 s here)
+            seen[:] = lease_files()
+            if seen and not first:
+                first.append(time.time())
+            return bool(seen) and seen[0]["active"] and time.time() - first[0] > 3
         check("a lease stays active past the activity window while its call runs (it's kept fresh)",
-              leases and leases[0]["active"], leases)
+              wait_until(kept_fresh, 7), seen)
         end = time.time() + BUSY_S
         while time.time() < end and r.hub.leases:
             time.sleep(0.1)
@@ -6546,10 +6554,10 @@ def lease2_checks():
               1 < gone_at < 50 and not owners.alive(drv), (gone_at, owners.alive(drv)))
         mcp_hub.LEASE_MAX_S = 30
         h = mcomp_sdk.Hub(env=r.env, kind="call", timeout=1).connect()
-        h.call("slow", {"s": 3})
+        h.call("slow", {"s": 6})
         h.close()
-        time.sleep(0.4)
-        leases = [c for c in owners.claims() if c.get("kind") == "lease"]
+        wait_until(lease_files, 5)
+        leases = lease_files()
         check("a one-shot `call` held by its Claude Code session or shell gets a lease for a call it left running too",
               leases and leases[0].get("via") == "call", leases)
         end = time.time() + BUSY_S
@@ -6575,17 +6583,17 @@ def lease2_checks():
         # ownership follows the action even when the claim file is gone
         h = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=20).connect()
         box = {}
-        th = threading.Thread(target=lambda: box.setdefault("r", h.call("slow", {"s": 2})), daemon=True)
+        th = threading.Thread(target=lambda: box.setdefault("r", h.call("slow", {"s": 5})), daemon=True)
         th.start()
-        time.sleep(0.4)
+        wait_until(lambda: box or any(p.get("acting") for p in list(r.hub.pending.values())), 15)
         clear_claims()                               # as if its holder had exited
         stranger = mcp_hub.Client(r.hub, None, 99999)
         stranger.mine, stranger.claude, stranger.holder = set(), None, 99999
         busy = r.hub.busy_others(stranger)
         check("an acting call another controller has running counts as busy even without its claim file",
               any(o.get("claim") == "pending" for o in busy) and "still running" in owners.describe(
-                  next(o for o in busy if o.get("claim") == "pending")), busy)
-        th.join(5)
+                  next(o for o in busy if o.get("claim") == "pending")), (busy, box))
+        th.join(15)
         h.close()
         r.stop()
     finally:

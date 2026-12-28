@@ -620,7 +620,7 @@ class SetupBox(MacBox):
             os.unlink(self.stuck)
         if self.runs():
             os.kill(int(open(self.run_pid).read()), signal.SIGKILL)
-        r = subprocess.run(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; netgw_stop', "_", self.co],
+        r = subprocess.run(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; netgw_stop', "_", os.path.realpath(self.co)],
                            env=self.env(MCOMP_VM="mac1"), capture_output=True, text=True, timeout=60)
         for f in (self.sitting, self.run_pid):
             if os.path.exists(f):
@@ -730,6 +730,8 @@ def leaving_checks():
         if t:
             t.close()
         b.off()
+        left = subprocess.run(["/usr/bin/pgrep", "-f", os.path.realpath(b.root)], capture_output=True, text=True).stdout
+        check("(and none of the stand-ins is left running)", not left.split(), left)
         b.close()
 
 
