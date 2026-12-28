@@ -305,6 +305,11 @@ All notable changes to metacomputer are recorded here. The format follows
   (`lib/storage.py`, `lib/owners.py`, `lib/update.py`). Space in use no longer looks free again when `ps` fails, a claim
   whose session can't be signalled from here still counts, and `update` tells which running programs are older in every
   language.
+- **A program that makes and removes files in a shared folder no longer gets the computer powered off** (`lib/storage.py`;
+  docs/storage.md). A lock link, a socket or a scratch file (an editor's, a browser's, a build's) that vanished while the
+  watcher over a read-write folder was looking at it counted as a failure of the watcher, which stops the computer. It's
+  left to the next look, two seconds later, and a file that took its name meanwhile is left alone. In a folder the
+  computer made read-only, a link out of the shared folder, a FIFO or a socket is now taken out like any other.
 
 ### Security
 

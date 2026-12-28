@@ -44,6 +44,8 @@ import json
 import os
 import shutil
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1289,6 +1291,147 @@ def test_watcher_limits():
     os.chmod(os.path.join(root2, "hidden"), 0o755)
     check("a folder the VM made unreadable is opened again and checked (its FIFO goes)",
           not os.path.lexists(os.path.join(root2, "hidden", "pipe")))
+
+
+def test_watcher_entries_that_change():
+    """An ordinary program in the VM removes and replaces files while a pass goes over the folder: what vanished or
+    changed since it was listed is left to the next pass, the rest of the folder is handled in this one, and nothing the
+    program put in its place is taken out."""
+    names = ("readlink", "unlink", "open", "chmod")
+    real = {n: getattr(os, n) for n in names}
+
+    def link(p):
+        os.symlink("/etc/hosts", p)
+
+    def sock(p):
+        s = socket.socket(socket.AF_UNIX)
+        here = os.getcwd()
+        os.chdir(os.path.dirname(p))                # (a socket's path is short)
+        try:
+            s.bind(os.path.basename(p))
+        finally:
+            os.chdir(here)
+            s.close()
+
+    def text(p, mode=0o644):
+        with open(p, "w") as f:
+            f.write("written by a program in the VM\n")
+        real["chmod"](p, mode)
+
+    def gone(p):
+        real["unlink"](p)
+
+    def swap(make):
+        return lambda p: (real["unlink"](p), make(p))
+    cases = (("a link removed before it's read", link, "readlink", "before", gone),
+             ("a link replaced by a file before it's read", link, "readlink", "before", swap(text)),
+             ("a link replaced by a file once it was read", link, "readlink", "after", swap(text)),
+             ("a link replaced by a folder once it was read", link, "readlink", "after", swap(os.mkdir)),
+             ("a link removed right before it's taken out", link, "unlink", "before", gone),
+             ("a socket removed right before it's taken out", sock, "unlink", "before", gone),
+             ("an unreadable file removed before its mode is put back", lambda p: text(p, 0), "chmod", "before", gone),
+             ("...or right after", lambda p: text(p, 0), "chmod", "after", gone),
+             ("a file replaced by a socket before it's opened", text, "open", "before", swap(sock)))
+    for i, (what, make, call, when, change) in enumerate(cases):
+        root = os.path.join(TMP, f"change{i}.noindex")
+        os.makedirs(root)
+        p = os.path.join(root, "m-entry")
+        make(p)
+        for n in ("a-pipe", "z-pipe"):
+            os.mkfifo(os.path.join(root, n))
+        done = []
+
+        def meanwhile(name, *a, **k):
+            mine = name == "m-entry" and not done
+            if mine and when == "before":
+                done.append(1)
+                change(p)
+            r = real[call](name, *a, **k)
+            if mine and when == "after":
+                done.append(1)
+                change(p)
+            return r
+        setattr(os, call, meanwhile)
+        try:
+            cur, st = protect_once(root)
+            err = ""
+        except Exception as e:  # noqa: BLE001
+            cur, st, err = {}, {}, repr(e)
+        finally:
+            setattr(os, call, real[call])
+        put = os.path.lexists(p)
+        rest = [n for n in ("a-pipe", "z-pipe") if os.path.lexists(os.path.join(root, n))]
+        kept = put == (change is not gone)
+        check(f"{what}: the pass goes on (the VM isn't stopped for it), the rest of the folder is handled, and what the "
+              "program put there stays", done and not err and not rest and kept, (done, err, rest, put))
+        if put and not err:
+            protect_once(root, cur, stats=st, ours=set(cur))
+            now_ = ("socket" if stat.S_ISSOCK(os.lstat(p).st_mode) else "quarantined"
+                    if storage.get_xattr(p, storage.QUARANTINE) else "plain") if os.path.lexists(p) else "gone"
+            check("...and the next pass takes that as it is: " + ("a socket goes" if make is text else "it's quarantined"),
+                  now_ == ("gone" if make is text else "quarantined"), now_)
+
+    # The same for real: a program that makes and removes lock links, sockets and scratch files as fast as it can.
+    root = os.path.join(TMP, "churn.noindex")
+    os.makedirs(root)
+    churn = subprocess.Popen([sys.executable, "-c", """
+import os, socket, sys
+os.chdir(sys.argv[1])
+def do(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except OSError:
+        pass                      # (the watcher took it first, or left its note there)
+def sock(p):
+    s = socket.socket(socket.AF_UNIX); do(s.bind, p); s.close()
+while True:
+    for i in range(20):
+        do(os.symlink, "host:1234", f"lock{i}")
+        sock(f"sock{i}")
+        fd = do(os.open, f"file{i}", os.O_CREAT | os.O_WRONLY, 0)
+        if fd is not None:
+            os.close(fd)
+        do(os.mkdir, f"dir{i}"); do(os.symlink, "/nowhere", f"dir{i}/out")
+    for i in range(20):
+        for n in (f"lock{i}", f"sock{i}", f"file{i}", f"dir{i}/out", f"dir{i}/out.link-removed.txt"):
+            do(os.unlink, n)
+        do(os.rmdir, f"dir{i}")
+""", root], stderr=subprocess.DEVNULL)
+    passes, err, cur, st, end = 0, "", {}, None, time.monotonic() + 4
+    try:
+        while time.monotonic() < end and not err and churn.poll() is None:
+            try:
+                cur, st = protect_once(root, cur, stats=st)
+                passes += 1
+            except Exception as e:  # noqa: BLE001
+                err = repr(e)
+        ran = churn.poll() is None
+    finally:
+        churn.kill()
+        churn.wait()
+    check("passes over a folder where a program makes and removes links, sockets, files and folders all the time: none "
+          "fails", ran and not err and passes > 3, (passes, err, ran))
+
+
+def test_watcher_read_only_folder():
+    """A folder the VM made read-only: its links out, FIFOs and sockets go like any other's, and the watcher goes on."""
+    root = os.path.join(TMP, "readonly.noindex")
+    sub = os.path.join(root, "sub")
+    os.makedirs(sub)
+    cur, st = protect_once(root)                    # (a folder the watcher has seen already)
+    os.symlink("/etc/hosts", os.path.join(sub, "leak"))
+    os.mkfifo(os.path.join(sub, "pipe"))
+    os.chmod(sub, 0o555)
+    try:
+        protect_once(root, cur, stats=st, ours=set(cur))
+        err = ""
+    except Exception as e:  # noqa: BLE001
+        err = repr(e)
+    left = sorted(os.listdir(sub))
+    os.chmod(sub, 0o755)
+    check("a link out of the folder and a FIFO in a subfolder the VM made read-only are taken out, and the pass goes on",
+          not err and left == ["leak.link-removed.txt"] and st["links_removed"] == 1 and st["special_removed"] == 1,
+          (err, left, st))
 
 
 def test_quarantine_race():
@@ -3048,6 +3191,8 @@ def main():
         test_watcher()
         test_watcher_ancestor_swap()
         test_watcher_limits()
+        test_watcher_entries_that_change()
+        test_watcher_read_only_folder()
         test_quarantine_race()
         test_low_space()
         test_folder_binding()

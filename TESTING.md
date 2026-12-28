@@ -2613,6 +2613,10 @@ And in the same suite:
   words) are read. The folder watcher goes on where `ps` fails and while the VM's process can't be told
   about; a protection failure still ends that process, never another that has its pid by now; a start
   whose locks can't be handed to the VM's process fails.
+- **What a program in the VM removes or replaces under the watcher's pass** (a link before and after it's
+  read, a socket, an unreadable file; and things made and removed all the time): the pass goes on,
+  handles the rest and leaves what's there by then. In a subfolder the VM made read-only, a link out of
+  the folder and a FIFO still go.
 
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and

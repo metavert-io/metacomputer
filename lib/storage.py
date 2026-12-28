@@ -3372,7 +3372,10 @@ class Exchange:
                 return True
             if cur != list(want):
                 return False
-            os.unlink(parts[-1], dir_fd=d)
+            try:
+                os.unlink(parts[-1], dir_fd=d)
+            except FileNotFoundError:
+                return True
             self.deleted[side] += 1
             return True
         finally:
@@ -4237,24 +4240,69 @@ def _stat_at(dfd, name):
         return os.stat(name, dir_fd=dfd, follow_symlinks=False)
 
 
-def _open_at(dfd, name, st, flags):
-    """Open name in dfd without following links; None when it's no longer the entry st describes (it changed
-    since it was listed: the next pass sees it). An entry the VM made unreadable gets its owner's bits back."""
+def _as_listed(dfd, name, st):
+    """Whether name in dfd is still the entry st describes: not one the VM removed since it was listed, or put
+    something else in the place of."""
     try:
-        fd = os.open(name, flags, dir_fd=dfd)
-    except PermissionError:
-        os.chmod(name, stat.S_IMODE(st.st_mode) | (0o700 if flags & os.O_DIRECTORY else 0o600), dir_fd=dfd,
-                 follow_symlinks=False)
-        fd = os.open(name, flags, dir_fd=dfd)
-    except OSError as e:
-        if e.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
+        now_ = _stat_at(dfd, name)
+    except FileNotFoundError:
+        return False
+    return (now_.st_dev, now_.st_ino, stat.S_IFMT(now_.st_mode)) == (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode))
+
+
+def _on_entry(dfd, name, st, act, permit):
+    """act(), a call on name in dfd; None when that's no longer the entry st describes. Programs in the VM remove and
+    replace files all the time, so that's no failure: the next pass sees what's there then. An act the VM's mode bits
+    deny runs once more after permit(), which gives the owner's back."""
+    denied = False
+    while True:
+        try:
+            return act()
+        except OSError as e:
+            if not _as_listed(dfd, name, st):
+                return None
+            if denied or not isinstance(e, PermissionError):
+                raise
+        denied = True
+        try:
+            permit()
+        except FileNotFoundError:
             return None
-        raise
+
+
+def _open_at(dfd, name, st, flags):
+    """Open name in dfd without following links; None when it's no longer the entry st describes (_on_entry). An entry
+    the VM made unreadable gets its owner's bits back."""
+    fd = _on_entry(dfd, name, st, lambda: os.open(name, flags, dir_fd=dfd),
+                   lambda: os.chmod(name, stat.S_IMODE(st.st_mode) | (0o700 if flags & os.O_DIRECTORY else 0o600),
+                                    dir_fd=dfd, follow_symlinks=False))
+    if fd is None:
+        return None
     fst = os.fstat(fd)
     if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
         os.close(fd)
         return None
     return fd
+
+
+def _permit_folder(dfd):
+    os.fchmod(dfd, stat.S_IMODE(os.fstat(dfd).st_mode) | 0o700)
+
+
+def _readlink_at(dfd, name, st):
+    """Where the link leads, as text; None when it's no longer the entry st describes."""
+    return _on_entry(dfd, name, st, lambda: os.readlink(name, dir_fd=dfd), lambda: _permit_folder(dfd))
+
+
+def _remove_at(dfd, name, st):
+    """Take the entry st describes out of dfd, from a folder the VM made read-only too. False, and nothing taken out,
+    when something else has its name by now."""
+    def remove():
+        if not _as_listed(dfd, name, st):
+            return False
+        os.unlink(name, dir_fd=dfd)
+        return True
+    return bool(_on_entry(dfd, name, st, remove, lambda: _permit_folder(dfd)))
 
 
 def link_escapes(rel, target, rootcanon=None):
@@ -4398,17 +4446,26 @@ def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None):
     following links, so a folder the VM swaps for a link mid-pass leads nowhere. Entries unchanged since the
     VM booted are left alone; everything else gets the quarantine attribute, verified through its own
     descriptor on every pass (so one the VM strips right after it was set is put back next time); links out
-    of the folder become notes; FIFOs, sockets and devices go; set-id bits go. Returns (picture, links,
-    special); raises ProtectionFailure when the pass can't cover the folder."""
+    of the folder become notes; FIFOs, sockets and devices go; set-id bits go. An entry that vanished or became
+    another since it was listed is left out, for the next pass. Returns (picture, links, special); raises
+    ProtectionFailure when the pass can't cover the folder."""
     if free_bytes_at(rootfd) < reserve_bytes():
         raise ProtectionFailure(f"the Mac's disk has less than {reserve_bytes() >> 30} GB free (IMPORT_MIN_FREE_GB); "
                                 "a read-write folder could fill it")
     cur, links, special = {}, [], []
 
-    def quarantine(fd, r):
-        if ensure_quarantine_fd(fd):
+    def quarantine(fd, r, dfd, n, st):
+        """Whether the entry has the attribute now; False when it's gone, or another by now."""
+        try:
+            put = ensure_quarantine_fd(fd)
+        except ProtectionFailure:
+            if _as_listed(dfd, n, st):
+                raise
+            return False
+        if put:
             stats["restored" if r in ours else "quarantined"] += 1
         ours.add(r)
+        return True
 
     def visit(dfd, n, r, st):
         sig = _sig(st)
@@ -4416,9 +4473,12 @@ def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None):
         t = stat.S_IFMT(st.st_mode)
         if t == stat.S_IFLNK:
             if not untouched:
-                target = os.readlink(n, dir_fd=dfd)
+                target = _readlink_at(dfd, n, st)
+                if target is None:
+                    return None
                 if link_escapes(r, target, rootcanon):
-                    os.unlink(n, dir_fd=dfd)
+                    if not _remove_at(dfd, n, st):
+                        return None
                     _note_at(dfd, n, target)
                     links.append((r, target))
                     stats["links_removed"] += 1
@@ -4430,7 +4490,9 @@ def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None):
             if cfd is None:
                 return None
             if not untouched:
-                quarantine(cfd, r)
+                if not quarantine(cfd, r, dfd, n, st):
+                    os.close(cfd)
+                    return None
                 cur[r] = _sig(os.fstat(cfd))
             else:
                 cur[r] = sig
@@ -4446,12 +4508,13 @@ def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None):
                 fst = os.fstat(ffd)
                 if fst.st_mode & (stat.S_ISUID | stat.S_ISGID):
                     os.fchmod(ffd, stat.S_IMODE(fst.st_mode) & ~(stat.S_ISUID | stat.S_ISGID))
-                quarantine(ffd, r)
-                cur[r] = _sig(os.fstat(ffd))
+                if quarantine(ffd, r, dfd, n, st):
+                    cur[r] = _sig(os.fstat(ffd))
             finally:
                 os.close(ffd)
             return None
-        os.unlink(n, dir_fd=dfd)                     # FIFO, socket, device
+        if not _remove_at(dfd, n, st):               # FIFO, socket, device
+            return None
         special.append(r)
         stats["special_removed"] += 1
         return None

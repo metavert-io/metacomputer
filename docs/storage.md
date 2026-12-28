@@ -166,8 +166,10 @@ mount the folder if the Mac lets it.
   and only then is it reported (`security.storage_protection_failed`), so a report that
   fails, on a full disk say, can't keep the VM running. A folder or file the VM made
   unreadable or unwritable gets its owner's permission bits back so it can be checked. A
-  folder already over the limit isn't attached read-write at all. The watcher finishes
-  only once the VM's process has certainly ended; while the Mac can't say, it goes on.
+  folder already over the limit isn't attached read-write at all. What a program in the VM
+  removes or replaces while a pass is under way is no error: the next pass takes what's
+  there then. The watcher finishes only once the VM's process has certainly ended; while
+  the Mac can't say, it goes on.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space

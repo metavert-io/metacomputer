@@ -5163,6 +5163,11 @@ CLAIMS = [
                         r"one whose start time can't be read isn't written: that `start` refuses",
      lambda m: '"kernel_start": start' in py_top_fn("lib/storage.py", "process_mark")
      and "process_mark(" in py_top_fn("lib/storage.py", "acquire") and "raise StorageError" in py_top_fn("lib/storage.py", "acquire")),
+    ("docs/storage.md", r"What a program in the VM removes or replaces while a pass is under way is no error: the next pass takes what's there then",
+     lambda m: (lambda f: "_readlink_at(dfd, n, st)" in f and f.count("_remove_at(dfd, n, st)") == 2 and f.count("_open_at(dfd, n, st,") == 2
+                and "os.unlink(" not in f and "os.readlink(" not in f)(py_top_fn("lib/storage.py", "protect_fd"))
+     and (lambda f: 0 < f.find("except OSError") < f.find("if not _as_listed(dfd, name, st):\n                return None") < f.find("raise"))(
+         py_top_fn("lib/storage.py", "_on_entry"))),
     ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
      lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
