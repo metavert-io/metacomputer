@@ -216,14 +216,15 @@ class GuestRoot:
             return p.returncode, out.read().replace(self.d, "")
 
     def _standins(self):
-        me = os.path.abspath(__file__)
+        start = (f"import sys; sys.path.insert(0, {json.dumps(os.path.join(LAB, 'tests'))}); import guest_root; "
+                 "sys.exit(guest_root.standin(sys.argv[1], sys.argv[2], sys.argv[3:]))")
         self.write("/standin/kill.sh", f'kill() {{ "{self.d}/usr/bin/kill" "$@"; }}\n')
         for name in TOOLS:
             real = next((os.path.join(x, name) for x in ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
                          if os.path.exists(os.path.join(x, name))), None)
             if real:
                 os.symlink(real, self.p("/usr/bin/" + name))
-        body = f'#!/bin/sh\nexec {sys.executable} -S -E {me} {self.d} "${{0##*/}}" "$@"\n'
+        body = f"#!/bin/sh\nexec {sys.executable} -I -S -c '{start}' {self.d} " + '"${0##*/}" "$@"\n'
         for name in (*CHANGERS, *LOGGED, *SPECIAL):
             for d in ("/usr/bin/", "/usr/sbin/"):
                 self.write(d + name, body, 0o755)
@@ -887,7 +888,3 @@ def do_dbus_run_session(d, a):
     os.makedirs(r, exist_ok=True)
     with open(os.path.join(r, "session-ready"), "w") as f:
         f.write("ready\n")
-
-
-if __name__ == "__main__":
-    sys.exit(standin(sys.argv[1], sys.argv[2], sys.argv[3:]))

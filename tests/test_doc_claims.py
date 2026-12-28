@@ -3287,7 +3287,7 @@ CLAIMS = [
     # Amazon EC2 (docs/aws.md): what the shared build and the OS-aware layer promise for it
     ("docs/aws.md", r"As soon as the first boot answers over SSH, the\s+build turns it off at the instance",
      lambda m: (lambda rb: rb.index('wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}"') < rb.index(
-         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("test -f /var/lib/metacomputer/finalized"))(
+         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("\n    check_unfinished ssh\n"))(
          raw("scripts/remote-build.sh"))
      and '"after-first-boot": cmd_after_first_boot}[a.cmd](s, a)' in raw("lib/remote.py")
      and '"after-first-boot")' in raw("lib/remote.py").split("CHANGES = (", 1)[1].split("\n", 1)[0]),
@@ -6857,18 +6857,25 @@ def fn_src(path, name):
 def home_as_its_user():
     """Everything the setup does in the desktop user's home, it does as that user: in provision.sh nothing but in_home
     (runuser) names a path below it, in finalize.sh the homes' key lists go as their own accounts, and no bootstrap puts
-    anything in a home: the maintenance account's list is root's own from there on (tests/test_guests.py home_checks
-    runs whole setups and looks at what root did)."""
+    anything in a home: the maintenance account's list is root's own from there on. (Your own server's reads there, in
+    look_first, whether another account has a key; never the setup's own accounts.) tests/test_guests.py home_checks
+    runs whole setups and looks at what root did."""
     prov, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
     code = [ln for ln in prov.splitlines() if not ln.lstrip().startswith("#")]
     named = [ln.strip() for ln in code if "/home" in ln and not ln.lstrip().startswith("echo ")]
-    boots = [raw("guests/ubuntu/remote/bootstrap.sh"), *(raw(f"providers/{p}/guest/bootstrap.sh") for p in ("vercel", "cloudflare", "sprites"))]
+    look = fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
+    boots = [raw("guests/ubuntu/remote/bootstrap.sh").replace(look, ""),
+             *(raw(f"providers/{p}/guest/bootstrap.sh") for p in ("vercel", "cloudflare", "sprites"))]
     return (len(named) == 5 and all(
                 'runuser -u "$GUSER" -- env HOME="/home/$GUSER" ' in ln or ln.startswith('install -d -o "$GUSER" -g "$GUSER" -m 0750 "/home/$GUSER" ')
                 or "$PAYLOAD" in ln for ln in named)
             and not re.search(r'chown [^\n]*\$GUSER', "\n".join(code))
             and 'why="$(trap - ERR; runuser -u "$GUSER" -- env HOME="/home/$GUSER" /bin/sh -c "$IN_HOME" in-home "$@" 2>&1)"' in prov
             and 'runuser -u "$u" -- rm -f "$home/.ssh/authorized_keys"' in fin and fin.count("$home") == 3
+            and look != "" and '"$GUSER"|"$AUSER"|mcfill|mcproxy) case "$w" in' in look
+            and re.findall(r".*\$(?:home|f)\b.*", look) == [
+                '      *) for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do',
+                """           if [ -f "$f" ] && { grep -Eqs '^[[:space:]]*[^#[:space:]]' "$f" || [ $? != 1 ]; }; then"""]
             and all("AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" in b and not re.search(r"\$home|/home|~/\.ssh", b) for b in boots))
 
 

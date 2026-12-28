@@ -1945,7 +1945,7 @@ def build_step():
     rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
     i_wait = rb.index('wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}"')
     i_afb = rb.index("remote_py after-first-boot --vm")
-    i_fin = rb.index("test -f /var/lib/metacomputer/finalized")
+    i_fin = rb.index("\n    check_unfinished ssh\n")         # is it set up already? (asked over SSH)
     check("scripts/remote-build.sh: after-first-boot right after the first boot answers over SSH, before anything else "
           "runs in it, on every build (a new instance and one set up again)", i_wait < i_afb < i_fin
           and "|| die" in rb[i_afb:i_afb + 200])
