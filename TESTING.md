@@ -2635,6 +2635,8 @@ And in the same suite:
   look itself fails: whatever the check ends with but its one answer for a folder without a watcher, and
   where its locks can't be read or handed over. A `ps` that can't tell its gateway doesn't have it
   restarted, nor does a VM runner that gives no answer after its first have it taken for a stopped one.
+  One whose gateway is gone, and that's still running or can't be told about once it's told to stop, keeps
+  its locks, its record, its plan and its watcher, and nothing is started.
   Once its system was restarted from inside, its storage is attached again. A watcher that's gone is
   started again, before anything else that can fail; where it can't be started or can't protect the folder
   the VM is stopped. A start that boots the VM and can't attach stops it again, also when it comes just as

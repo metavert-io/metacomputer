@@ -3046,6 +3046,26 @@ def test_start_cant_look():
         check("...while one whose gateway is gone is started again with a new one, as before", gone and rc == 0
               and box.pid() not in (0, pid) and "without its gateway" in out, (gone, rc, pid, box.pid(), out[-600:]))
 
+        # Its gateway is gone, it's told to stop, and then it's still running, or the runner has no answer about it.
+        told, plan = os.path.join(run_d, "told"), os.path.join(run_d, "storage-plan.json")
+        script = ('rm -f "$RUN_DIR/told"\nvm_lookup() { echo present; }\n' + real % "vm_status"
+                  + 'vm_status() { [ -n "${ANSWERS:-}" ] || [ ! -e "$RUN_DIR/told" ] || return 0; real_vm_status "$@"; }\n'
+                  + real % "vm_start" + 'vm_start() { echo "STARTING $1"; real_vm_start "$@"; }\n'
+                  'vm_stop() { : > "$RUN_DIR/told"; }\ndo_start')
+        for answers, what, says in (("1", "still runs once it's told to stop", "still runs"),
+                                    ("", "can't be told about once it's told to stop", "was told to stop")):
+            pid = box.up()
+            items, w = box.state().get("items"), watcher()
+            rc, out = box.run(script, real=("netgw_gone",), ANSWERS=answers)
+            check(f"start on a running computer whose gateway is gone, which {what}: refused, and nothing is started",
+                  rc != 0 and pid and box.pid() == pid and os.path.exists(told) and "STARTING" not in out and says in out,
+                  (rc, pid, box.pid(), out[-600:]))
+            kept = {"locks": storage.not_held(items, box.name, storage.lab_root(), pid) == [],
+                    "state": box.state().get("items") == items, "plan": os.path.exists(plan) and os.path.getsize(plan) > 0,
+                    "watcher": not pid_gone(w, 0.1)}
+            check("...and its storage stays its own: its locks, the record of it, its plan and its folder's watcher",
+                  items and all(kept.values()), kept)
+
         # The VM runner says once that it's running, then nothing until the VM is about to be started.
         pid = box.up()
         rc, out = box.run(real % "vm_status" + real % "vm_start"

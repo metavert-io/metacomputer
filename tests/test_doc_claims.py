@@ -234,10 +234,13 @@ def left_running_held():
     """bin/metacomputer's start on a computer that was running already (told once, by vm_known_or_die; the same run process
     before and after vm_start): what's wrong with its storage, or keeps it from being looked at, never reaches
     storage_abort, which powers it off, but for `storage.py started`'s exit 6. That's given only when the folder watcher
-    doesn't start, whatever kept it from starting, and before anything else there can fail."""
+    doesn't start, whatever kept it from starting, and before anything else there can fail. One without its gateway is told
+    to stop, and its storage is let go only once it's known to have."""
     do, st, at = (fn_src("bin/metacomputer", f) for f in ("do_start", "storage_started", "storage_attach"))
     began = py_top_fn("lib/storage.py", "cmd_started")
     return (0 < do.find('vm_known_or_die "$VM_NAME"') < do.find('[ "$MC_VM_STATE" = running ] && netgw_gone; then')
+            < do.find('vm_stop "$VM_NAME" --force\n') < do.rfind('\n    vm_known_or_die "$VM_NAME"')
+            < do.find('[ "$MC_VM_STATE" = stopped ] || die "') < do.find("storage_release") == do.rfind("storage_release")
             < do.find('was=1; run="$(cat "$RUN_DIR/lume.pid"') < do.find('vm_start "$VM_NAME"') < do.find('= "$run" ] || was=0')
             < do.find('storage_started "$was"') < do.find('[ "$was" = 0 ] || die "') < do.find("storage_abort") < do.find('storage_attach "$was"')
             and "vm_running" not in do and 'MC_VM_STATE="$st"' in fn_src("scripts/lib.sh", "vm_known_or_die")
@@ -5248,6 +5251,10 @@ CLAIMS = [
           < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))
      and (lambda f: f.count("guest_call(") == 1 and 'guest_call(ssh, "status"' in f and "if not there:\n        return None" in f
           and 'g.get("mounted") is False' in f)(py_top_fn("lib/storage.py", "mounted_already"))),
+    ("docs/storage.md", r"A computer that runs without its network gateway is stopped by `start` and started anew\. Its storage stays "
+                        r"locked to it, and its folders watched, until it has stopped: when it doesn't, or the VM runner can't say, "
+                        r"`start` refuses",
+     lambda m: left_running_held()),
     ("SECURITY.md", r"Each mount goes onto the folder that was opened with its flags \(`nosuid`, `nodev`, read-only\) already set, "
                     r"and an attach that fails takes its own mounts off by the mounts, not their paths",
      lambda m: guest_mounts_held()),

@@ -408,6 +408,10 @@ read), is refused, saying so, and the computer is left running: save your work i
 then `metacomputer restart` checks and attaches its storage again. One thing still stops
 it: a read-write folder whose watcher can't run.
 
+A computer that runs without its network gateway is stopped by `start` and started anew.
+Its storage stays locked to it, and its folders watched, until it has stopped: when it
+doesn't, or the VM runner can't say, `start` refuses.
+
 - `metacomputer start --no-volumes` starts with nothing attached: a clean run.
 - In bounded mode (`DRIVER_MODE=bounded`), an item is attached only when the driver's
   manifest lists its mount point under `resources.files` (read-only items under
