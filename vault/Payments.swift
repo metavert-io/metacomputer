@@ -572,7 +572,7 @@ struct CardCaps: Codable {
     var isEmpty: Bool { per_purchase == nil && per_period == nil && (merchants ?? []).isEmpty }
 
     /// The spending of this card (its id) that these caps can't count, each entry with when it's older than they look back:
-    /// what Shop charged in another currency than was approved (`unaccounted`: it holds up every cap), and what was spent
+    /// what was charged in another currency than was approved (`unaccounted`: it holds up every cap), and what was spent
     /// in another currency before the caps were in this one (it holds up the caps whose period, and store, it's in). At
     /// `origin`, or at any store (nil). A cap on each purchase looks back at nothing.
     func uncounted(_ spend: [SpendEntry], card: String, at origin: String?, now: Double) -> [(entry: SpendEntry, until: Double)] {
