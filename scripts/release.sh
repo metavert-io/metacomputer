@@ -14,6 +14,8 @@
 #          version, and packages[0]: the release asset's URL, its SHA-256, stdio), commits that on a branch
 #          release-vVERSION, pushes the branch,
 #          opens a pull request against main (gh) and switches back to main. Merging the PR is up to you.
+#          (Its text has the version's list of changes, as the draft release's has; where GitHub wouldn't take one that
+#          long, the text says where to read it.)
 #
 #   scripts/release.sh VERSION --tag [--draft-release] [--dry-run]
 #       2. After the PR is merged: builds the MCP Bundle again from the merge commit's own files (git archive) and
@@ -148,6 +150,11 @@ sys.stdout.write(m.group(1).strip() + "\n" if m else "")
 PY
 }
 
+notes_within() { # BYTES WHERE: the version's CHANGELOG section (notes.md), or WHERE it is when GitHub wouldn't take a text that long
+  if [ "$(($(wc -c < "$TMP/notes.md")))" -le "$1" ]; then cat "$TMP/notes.md"
+  else printf 'The list of changes is too long to show here. Read it in %s.\n' "$2"; fi
+}
+
 # --- step 2: tag the merged release ----------------------------------------------------------------------------
 if [ "$TAG_STEP" = 1 ]; then
   step "Tagging $TAG$([ "$DRY" = 1 ] && echo "  (dry run: nothing changes)")"
@@ -171,6 +178,7 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
   grep -qE "^## \[$VERSION\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" "$TMP/CHANGELOG.md" \
     || die "the CHANGELOG at ${sha:0:12} has no '## [$VERSION] - DATE' section"
   section_of "$TMP/CHANGELOG.md" "$VERSION" > "$TMP/notes.md"
+  notes_within 120000 "CHANGELOG.md at $TAG" > "$TMP/release.md"      # (GitHub's limit is 125,000 characters)
   ok "the CHANGELOG at ${sha:0:12} has [$VERSION]"
   check_public
   # The MCP Bundle: built again from the merge commit's own files (what the tag will hold), it must be the one that
@@ -233,7 +241,7 @@ PY
     [ "$DRAFT" = 0 ] || would gh release create "$TAG" --draft --verify-tag --title "\"metacomputer $VERSION\"" --notes-file NOTES \
                                 "metacomputer-$VERSION.mcpb"
     channels
-    say ""; say "Dry run: nothing was changed. The release notes would be:"; cat "$TMP/notes.md"
+    say ""; say "Dry run: nothing was changed. The release notes would be:"; cat "$TMP/release.md"
     exit 0
   fi
 
@@ -254,7 +262,7 @@ PY
       "Look into it before announcing the release."
   fi
   if [ "$DRAFT" = 1 ]; then
-    rel="$(gh release create "$TAG" --draft --verify-tag --title "metacomputer $VERSION" --notes-file "$TMP/notes.md" \
+    rel="$(gh release create "$TAG" --draft --verify-tag --title "metacomputer $VERSION" --notes-file "$TMP/release.md" \
              "$BUNDLE")" \
       || die "gh couldn't draft the release (the tag is pushed): gh release create $TAG --draft --notes-file NOTES FILE.mcpb"
     ok "drafted a GitHub Release (a draft, not published), with the bundle attached (metacomputer-$VERSION.mcpb): $rel"
@@ -422,7 +430,7 @@ section_of "$TMP/CHANGELOG.new" "$VERSION" > "$TMP/notes.md"
     "$([ "$SKIP_TESTS" = 1 ] && echo " (left out: dry run)")${ALONE:+ (passed only on its own, after failing beside the others: $ALONE)}"
   printf 'The MCP Bundle, metacomputer-%s.mcpb, is pinned in server.json: sha256 %s.\n\n' "$VERSION" "$BUNDLE_SHA"
   printf 'After merging: `scripts/release.sh %s --tag` builds the bundle again from the merge commit (it must match), tags it %s, pushes the tag, checks that get.sh installs it, and prints every channel to refresh.\n\n' "$VERSION" "$TAG"
-  printf '## %s\n\n' "$VERSION"; cat "$TMP/notes.md"
+  printf '## %s\n\n' "$VERSION"; notes_within 60000 "CHANGELOG.md, among this pull request's changes"   # (GitHub's: 65,536)
 } > "$TMP/pr.md"
 
 if [ "$DRY" = 1 ]; then

@@ -88,14 +88,20 @@ import json, os, sys
 with open(os.environ["STUB_GH_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 a = sys.argv[1:]
+def text(option, limit):                                # what GitHub answers to one that's longer
+    t = open(a[a.index(option) + 1], encoding="utf-8").read()
+    if len(t) > limit:
+        sys.exit("Body is too long (maximum is %d characters)" % limit)
+    with open(os.environ["STUB_GH_LOG"] + ".body", "w", encoding="utf-8") as f:
+        f.write(t)
 if a[:2] == ["pr", "create"]:
-    with open(os.environ["STUB_GH_LOG"] + ".body", "w") as f:
-        f.write(open(a[a.index("--body-file") + 1]).read())
+    text("--body-file", 65536)
     print("https://example.invalid/metacomputer/pull/99")
 elif a[:2] == ["pr", "list"]:
     p = os.environ.get("STUB_GH_PRS", "")
     print(open(p).read() if p and os.path.exists(p) else "[]")
 elif a[:2] == ["release", "create"]:
+    text("--notes-file", 125000)
     print("https://example.invalid/metacomputer/releases/tag/untagged-1")
 else:
     sys.exit(1)
@@ -343,6 +349,8 @@ def prepare(w):
     said = "passed only on its own, after failing beside the others: test_hub"
     check("…a suite that failed beside the others and passed on its own, last, named there and in the PR's text",
           w.log("suite")[-1] == "test_hub" and said in out and said in open(w.logs["gh"] + ".body").read(), out[-600:])
+    check("…and the version's list of changes in that text", "## 0.3.0\n\n### Added\n- A new thing.\n\n### Fixed\n- An old bug.\n"
+          in open(w.logs["gh"] + ".body").read(), open(w.logs["gh"] + ".body").read()[-300:])
     branch = w.git("ls-remote", w.origin, "refs/heads/release-v0.3.0")
     check("…pushes release-v0.3.0, and main on origin is untouched",
           branch and w.git("ls-remote", w.origin, "refs/heads/main") == main_before, (branch, main_before))
@@ -379,18 +387,22 @@ def prepare(w):
     check("a second run is refused (the branch exists)", r.returncode != 0 and "already exists" in r.stderr, r.stderr[-200:])
 
 
+def merged(w):
+    """What GitHub does when the PR is merged: a merge commit on origin's main. Returns the clone it's made in and the commit."""
+    m = os.path.join(w.td, "merger")
+    w.git("clone", "-q", w.origin, m)
+    w.git("-C", m, "merge", "-q", "--no-ff", "-m", "Merge pull request #99", "origin/release-v0.3.0")
+    w.git("-C", m, "push", "-q", "origin", "main")
+    return m, w.git("-C", m, "rev-parse", "HEAD")
+
+
 def tag(w):
     print("--tag after the merge")
     before = w.state()
     r = w.release("0.3.0", "--tag")
     check("--tag before the PR is merged is refused", r.returncode != 0 and "no merged pull request" in r.stderr
           and w.state() == before, r.stderr[-300:])
-    # GitHub merges the PR: a merge commit on origin's main
-    m = os.path.join(w.td, "merger")
-    w.git("clone", "-q", w.origin, m)
-    w.git("-C", m, "merge", "-q", "--no-ff", "-m", "Merge pull request #99", "origin/release-v0.3.0")
-    w.git("-C", m, "push", "-q", "origin", "main")
-    sha = w.git("-C", m, "rev-parse", "HEAD")
+    m, sha = merged(w)
     write(w.prs, json.dumps([{"number": 99, "state": "MERGED", "mergeCommit": {"oid": "1" * 40},
                               "url": "https://example.invalid/pull/99"}]))
     r = w.release("0.3.0", "--tag")
@@ -448,6 +460,28 @@ def tag(w):
     check("a second --tag is refused (the tag exists)", r.returncode != 0 and "already exists" in r.stderr, r.stderr[-200:])
 
 
+def long_list(td):
+    print("a list of changes that's longer than GitHub takes (its stand-in here refuses those too)")
+    entry = "- A new thing, and what it's for.\n"
+    for size, whole in ((90_000, True), (130_000, False)):         # (a pull request's text: 65,536; a release's: 125,000)
+        w = World(os.path.join(td, f"long-{size}"))
+        write(os.path.join(w.work, "CHANGELOG.md"), CHANGELOG.replace("- A new thing.\n", entry * (size // len(entry) + 1)))
+        w.git("-C", w.work, "commit", "-q", "-am", "a long list")
+        w.git("-C", w.work, "push", "-q", "origin", "main")
+        body = w.logs["gh"] + ".body"
+        r = w.release("0.3.0")
+        said = open(body).read() if os.path.exists(body) else ""
+        check(f"{size:,} characters: the PR is opened, and its text says where they are", r.returncode == 0
+              and entry not in said and "Read it in CHANGELOG.md, among this pull request's changes." in said, r.stderr[-300:])
+        _, sha = merged(w)
+        write(w.prs, json.dumps([{"number": 99, "state": "MERGED", "mergeCommit": {"oid": sha}, "url": "https://example.invalid/pull/99"}]))
+        r = w.release("0.3.0", "--tag", "--draft-release")
+        said = open(body).read() if os.path.exists(body) else ""
+        check("…and the draft release " + ("has them all" if whole else "says so too"), r.returncode == 0
+              and (said.count(entry) * len(entry) > size) == whole
+              and ("Read it in CHANGELOG.md at v0.3.0." in said) != whole, (r.stderr[-300:], said[:200]))
+
+
 def checklist(w, out, sha, when):
     """--tag's channel list (scripts/release-channels.py), from the channels of this checkout's coding-agents/ (the
     fixture's copy): the generator checks on the merge commit's files, the versioned files, every channel's lines."""
@@ -499,6 +533,7 @@ def main():
         refusals(w)
         prepare(w)
         tag(w)
+        long_list(td)
         bash32_arrays()
     finally:
         shutil.rmtree(td, ignore_errors=True)

@@ -3682,7 +3682,7 @@ update the row with the doc's new wording. What it pins:
 
 ## Releases: `tests/test_release.py`
 
-`python3 tests/test_release.py` needs no VM, no network and no GitHub (about 10 s). A bare
+`python3 tests/test_release.py` needs no VM, no network and no GitHub (about a minute). A bare
 repository in a temporary folder stands in for origin and a clone of it for the checkout,
 with a copy of `scripts/release.sh`, a CHANGELOG, and stand-ins for `check-public.sh`,
 get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It checks:
@@ -3695,6 +3695,8 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   more on its own, the logs of both runs kept), an [Unreleased] with no entries, `--skip-tests` without `--dry-run`;
 - the suites run side by side, each with a sessions folder of its own and without `MCOMP_CONFIG` and `CLAUDECODE`; one
   that failed there and passes on its own lets the release go on, and its output and the PR's text name it;
+- a list of changes longer than GitHub takes, in a pull request's text or in a release's (the stand-in `gh` refuses
+  those as GitHub does): the text says where to read it instead, and both steps go through;
 - the dry run runs every check, shows the CHANGELOG change and server.json's (its version, and
   `packages[0]`: the MCP Bundle, `mcpb`, the release asset's URL, its SHA-256, stdio) and changes
   nothing;
