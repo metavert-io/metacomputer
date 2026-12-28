@@ -2938,21 +2938,18 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       fi
       # The contract's checks, once, if none has run yet (`task verify` itself: its gates apply); not-run when they
       # can't. The action log isn't copied: artifacts.json references this task's records in it (lib/tasks.py).
-      if [ "$contract" = verify ]; then
-        case "$(vm_state_word)" in
-          running)
-            # Written means a new verdict file is there, whatever the exit status said (1 is also how a crash ends).
-            local nv; nv="$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')"
-            rc=0; "$SELF" task verify "$name" || rc=$?
-            if [ "$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')" -le "$nv" ]; then
-              case "$rc" in
-                4) tasks_py not-run "$name" --why handoff || true ;;
-                *) warn "task verify ended with exit $rc and wrote no verdict"; tasks_py not-run "$name" --why error || true ;;
-              esac
-            fi ;;
-          unknown) tasks_py not-run "$name" --why unknown || true ;;
-          *) tasks_py not-run "$name" --why off || true ;;
-        esac
+      if [ "$contract" = verify ] && [ "$state" != running ]; then
+        tasks_py not-run "$name" --why off || true
+      elif [ "$contract" = verify ]; then
+        # Written means a new verdict file is there, whatever the exit status said (1 is also how a crash ends).
+        local nv; nv="$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')"
+        rc=0; "$SELF" task verify "$name" || rc=$?
+        if [ "$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')" -le "$nv" ]; then
+          case "$rc" in
+            4) tasks_py not-run "$name" --why handoff || true ;;
+            *) warn "task verify ended with exit $rc and wrote no verdict"; tasks_py not-run "$name" --why error || true ;;
+          esac
+        fi
       fi
       local v
       while IFS= read -r -d '' v; do
@@ -3294,7 +3291,9 @@ view_forget() { # view --forget: remove Screen Sharing's saved live-view passwor
 view_open() {
   local why secs="${MCOMP_VIEW_CLIPBOARD_S:-${VIEW_CLIPBOARD_S:-45}}" saved=0 failed=0
   [[ "$secs" =~ ^[0-9]{1,4}$ ]] || secs=45
-  # (A runner that still can't tell keeps nobody out: its run process is there, and Screen Sharing says if nothing answers.)
+  # (A runner that still can't tell keeps nobody out: its run process is there, and Screen Sharing says if nothing answers.
+  # A computer elsewhere is asked in this shell, which keeps its answer: view_tunnel, below, goes by it too.)
+  [ "${MC_REMOTE:-0}" != 1 ] || remote_status_load
   [ "$(vm_state_word)" != off ] || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
   if ! why="$("$PY" "$LAB_ROOT/lib/liveview.py" gui)"; then
     cat <<EOF

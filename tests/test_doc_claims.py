@@ -3073,7 +3073,8 @@ CLAIMS = [
     ("CHANGELOG.md", r"`view --open` opens even then, and `task finish` stops there",
      lambda m: '[ "$(vm_state_word)" != off ] || die "the virtual computer is off' in fn_src("bin/metacomputer", "view_open")
      and (lambda f: 0 < f.find('[ "$state" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied')
-          < f.find('mkdir -p "$host/guest"') < f.find('if [ "$state" = running ]; then') and "vm_running" not in f)(function_text("do_task"))
+          < f.find('mkdir -p "$host/guest"') < f.find('if [ "$state" = running ]; then') and "vm_running" not in f
+                and f.count("$(vm_state_word)") == 2)(function_text("do_task"))     # (`verify`'s and `finish`'s, one each)
      and not any("vm_running" in fn_src("bin/metacomputer", f) for f in ("view_open", "do_security"))),
     ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
      lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")

@@ -451,6 +451,20 @@ def lifecycle_cases(td):
             check(f"...{what} when it sees the VM at the first look and never again: it goes ahead", r.returncode == 0
                   and r.stdout.strip() == "GOES", (r.returncode, r.stdout, r.stderr[-300:]))
             shutil.rmtree(os.path.join(lab, "results"), ignore_errors=True)
+        # A finished task's own checks go by that answer too: `task verify` (this command, run again) asks for itself.
+        write(os.path.join(home, "self"), "#!/bin/sh\necho \"SELF $*\"; mkdir -p \"$HOME/lab/results/$3/verdicts\"\n"
+              "echo '{}' > \"$HOME/lab/results/$3/verdicts/001.json\"\n", 0o755)
+        checked = (past + 'set +eE; export_options() { echo DONE; exit 0; }; capture_excludes() { return 1; }; SELF="$HOME/self"\n'
+                   'tasks_py() { case "$1" in finishing) echo verify ;; *) echo "$*" ;; esac; }\n'
+                   f'mkdir -p "$LAB_ROOT/results/{task}"; : > "$LAB_ROOT/results/{task}/task.json"; do_task finish {task}')
+        for status, pid, more, how, says in (
+                ("running", vm.pid, {}, "that runs", f"SELF task verify {task}"),
+                ("running", vm.pid, {"FAKE_WRONG_FROM": "2"}, "its runner sees at the first look only", f"SELF task verify {task}"),
+                ("stopped", None, {}, "that is off", f"not-run {task} --why off")):
+            r, done = run(checked, status, pid, **more)
+            check(f"task finish of a task with its own checks, on a VM {how}: " + ("they're run" if "SELF" in says else "not run, and noted"),
+                  r.stdout.split("\n") == [says, "DONE", ""], (r.returncode, r.stdout, r.stderr[-300:]))
+            shutil.rmtree(os.path.join(lab, "results"), ignore_errors=True)
         r, done = run(past + "do_security apply", "stopped", None)
         check("security apply of a VM that is off: refused, saying so", r.returncode != 0
               and "the virtual computer is off; start it" in r.stderr, (r.returncode, r.stderr[-300:]))
