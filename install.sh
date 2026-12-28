@@ -66,6 +66,9 @@
 #   7. builds the VM: about 1.5 GB of downloads, then a few minutes unattended
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+# git, here and in what this runs, gets none of the caller's GIT_* variables: GIT_DIR alone would point it at another
+# repository.
+unset ${!GIT_@}
 YES=0; CHROME=""; BUILD=""; UNINSTALL=0; LUME_CHOICE=""; REPLACE_VM=0; FRESH_SOURCES=0
 SWITCH=0; ALLOW_DOWNGRADE=0; ONLY_AGENTS=0
 # The command-line rules every metacomputer program follows (scripts/strictargs.sh): each option once, nothing else.
@@ -721,12 +724,13 @@ space_check() {
   done
 }
 # git that also works for a private fork or mirror: when plain git can't reach it, retry with the
-# GitHub CLI's credentials (gh auth login), if gh is installed and logged in.
+# GitHub CLI's credentials (gh auth login), if gh is installed and logged in. From /, never with the settings of the
+# folder this is run from.
 git_net() {
   local gh
-  GIT_TERMINAL_PROMPT=0 git "$@" && return 0
+  GIT_TERMINAL_PROMPT=0 git -C / "$@" && return 0
   gh="$(command -v gh)" && "$gh" auth status >/dev/null 2>&1 || return 1
-  GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c "credential.helper=!'$gh' auth git-credential" "$@"
+  GIT_TERMINAL_PROMPT=0 git -C / -c credential.helper= -c "credential.helper=!'$gh' auth git-credential" "$@"
 }
 # The builds of mcomp-vm, the host tools and the vault print hundreds of lines (Swift's compiler warnings, Go's
 # downloads) that are harmless and nothing to act on. quiet_build sends all of it, both streams, to a log in this

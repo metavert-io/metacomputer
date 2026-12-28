@@ -315,6 +315,11 @@ All notable changes to metacomputer are recorded here. The format follows
   what goes into a new computer's setup (its accounts, ports, packages and versions) plain characters. One that isn't is
   refused by name, and a build refuses before it changes anything, `build --replace` included. Setup's disk-space check
   never reads part of a folder's name as a number either.
+- **Setup asks a repository the same from any folder** (`get.sh`, `install.sh`, `scripts/build-tools.sh`;
+  docs/install.md). Its git runs from `/`, so the git settings of the folder you start it in no longer count, nor do the
+  shell's `GIT_*` variables. Your own `~/.gitconfig` does: if you set `GIT_SSH_COMMAND` or `GIT_SSL_CAINFO`, put it there
+  (`core.sshCommand`, `http.sslCAInfo`). `setup` from the plugin also refuses a checkout whose git settings it can't read,
+  and one with settings beyond a plain clone's before any command they name runs.
 
 ## [0.10.0] - 2026-12-23
 

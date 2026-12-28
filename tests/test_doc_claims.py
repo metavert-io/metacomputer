@@ -4019,6 +4019,17 @@ CLAIMS = [
      and "urllib" not in raw("lib/update.py")),
     ("config/defaults.env", r"UPDATE_CHECK=(\w+) # on: metacomputer status says when a newer release is out",
      lambda m: m[1] == "on" and D["UPDATE_CHECK"] == "on"),
+    # Setup (get.sh, install.sh; tests/test_install.py runs both of these)
+    ("docs/install.md", r"each line is blank, a comment or one plain `NAME=value`, and a number, a port, a size or a time has to look like "
+                        r"one, in quotes or not\. `setup` names the line it can't take, never what's on it",
+     lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
+                and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
+     (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"Setup runs git from `/`, so the git settings of the folder you're in \(a project you just unpacked, say\) don't count, "
+                        r"and neither do the shell's `GIT_\*` variables",
+     lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
+     and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
+     and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself

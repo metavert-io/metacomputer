@@ -100,8 +100,11 @@ ask() { # QUESTION DEFAULT(Y|N) -> 0 = yes. --yes answers yes; with no terminal,
   case "${a:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
-# git on a checkout never runs its hooks or a file-system monitor (a checkout's own settings could name them).
-git_local() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# git reads the settings of the folder it's run from, and this is run from anywhere, an unpacked project included, whose
+# settings could name a command or send a question elsewhere. So git runs from / (a checkout is named with -C), without
+# the caller's GIT_* variables; and on a checkout it never runs the hooks or a file-system monitor its settings could name.
+unset ${!GIT_@}
+git_local() { git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 # git that also works for a private fork or mirror: when plain git can't reach it, retry
 # with the GitHub CLI's credentials (gh auth login), if gh is installed and logged in.
 git_net() {
@@ -431,7 +434,8 @@ lume_locations() {
 confirm_problems() {
   local d="$1" p="" bad hooks others e real loc why
   if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
-  bad="$(git config --file "$d/.git/config" --name-only --list 2>/dev/null \
+  bad="$(git_local config --file "$d/.git/config" --name-only --list 2>/dev/null)" || p="its git settings can't be read"
+  bad="$(printf '%s\n' "$bad" \
     | grep -Ev '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)|remote\.origin\.(url|fetch)|branch\.[^.]+\.(remote|merge))$' \
     | grep -v '^$' | head -3 | paste -sd, - || true)"
   [ -z "$bad" ] || p="${p:+$p; }git settings beyond a plain clone's ($bad)"
@@ -514,7 +518,9 @@ checkout() {
     [ "$CONFIRM" = 0 ] || why="$(confirm_problems "$DIR")"
     origin_is_project "$DIR" || [ "$REPO" != "$MC_REPO" ] \
       || why="${why:+$why; }its origin isn't github.com/$MC_SLUG ($(git_local -C "$DIR" remote get-url origin 2>/dev/null || echo none))"
-    [ -z "$(git_local -C "$DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] || why="${why:+$why; }it has local changes"
+    # (Not asked of one --confirm refuses already: to tell what changed, git runs the filters a checkout's settings name.)
+    [ "$CONFIRM" = 1 ] && [ -n "$why" ] || [ -z "$(git_local -C "$DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] \
+      || why="${why:+$why; }it has local changes"
     cur="$(git_local -C "$DIR" symbolic-ref -q --short HEAD 2>/dev/null || true)"
     if [ -n "$cur" ] && [ -z "$REF" ]; then
       local def; def="$(git_local -C "$DIR" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
@@ -772,6 +778,7 @@ main() {
     exit 99                                       # (never 0)
   fi
   case "$DIR" in '') ;; /*) ;; *) DIR="$PWD/$DIR" ;; esac
+  case "${REPO%%/*}" in ''|*:*) ;; *) REPO="$PWD/$REPO" ;; esac   # a folder, not a URL or host:path: from here too
   # When piped into bash, stdin is the rest of this script: nothing below may read it.
   [ -t 0 ] || exec </dev/null
 

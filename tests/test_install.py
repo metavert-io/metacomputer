@@ -4,8 +4,8 @@ checks and VM decisions, the VM folder lookup the build relies on, and the live-
 No VM, no network, no Homebrew. Every command that looks at the Mac or reaches out (uname, sw_vers, sysctl,
 df, curl, xcode-select, brew, ssh, security, the VM runner) is a stub on PATH that logs how it was called,
 in a temporary HOME; git is the real one behind a wrapper that refuses network URLs (and GIT_ALLOW_PROTOCOL=
-file), so repositories are local folders. One check uses the real `security`, on a throwaway keychain that
-exists only inside a temporary HOME.
+file), so repositories are local folders (one test's are on this Mac's loopback). One check uses the real
+`security`, on a throwaway keychain that exists only inside a temporary HOME.
 
     python3 tests/test_install.py
 
@@ -34,7 +34,10 @@ exists only inside a temporary HOME.
   file, keeps a usable earlier file (made 0600), and never writes through a link; `view` says how to read it.
 - metacomputer setup in a checkout with no terminal asks for --yes; the installers name no one's machine.
 """
+import base64
+import concurrent.futures
 import fcntl
+import http.server
 import json
 import os
 import pty
@@ -46,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -153,9 +157,11 @@ STUBS = {
     "go": "exit 0\n", "gpg": "exit 0\n", "ffmpeg": "exit 0\n", "swift": "exit 0\n", "swiftc": "exit 0\n",
     "sudo": 'echo "SUDO WAS RUN" >&2\nexit 1\n',
     "dscl": '[ -n "${STUB_NO_ACCT:-}" ] && exit 1\necho "NFSHomeDirectory: $STUB_ACCT_HOME"\n',
-    # git: the real one, without the network. STUB_GIT_FAIL_LSREMOTE makes ls-remote fail; STUB_GIT_FAKE_SHA
-    # makes it name other commits (a tag that moved, or a push in between).
-    "git": ('for a; do case "$a" in http://*|https://*|git://*|ssh://*|git@*) echo "test: no network ($a)" >&2; exit 128 ;; esac; done\n'
+    # git: the real one, without the network or this Mac's git settings, which it says itself (the installers drop the
+    # caller's GIT_* variables). STUB_GIT_FAIL_LSREMOTE makes ls-remote fail; STUB_GIT_FAKE_SHA makes it name other
+    # commits (a tag that moved, or a push in between); STUB_GIT_PROTOCOLS: more than file.
+    "git": ('export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL="${STUB_GIT_PROTOCOLS:-file}"\n'
+            'for a; do case "$a" in http://*|https://*|git://*|ssh://*|git@*) echo "test: no network ($a)" >&2; exit 128 ;; esac; done\n'
             'for a; do [ "$a" = ls-remote ] || continue\n'
             '  [ -z "${STUB_GIT_FAIL_LSREMOTE:-}" ] || { echo "test: ls-remote failed" >&2; exit 128; }\n'
             '  if [ -n "${STUB_GIT_FAKE_SHA:-}" ]; then /usr/bin/git "$@" | sed -E "s/^[0-9a-f]{40}/1111111111111111111111111111111111111111/"; exit "${PIPESTATUS[0]}"; fi\n'
@@ -212,10 +218,10 @@ class Box:
                 e[k] = v
         return e
 
-    def run(self, argv, **env):
+    def run(self, argv, cwd=None, **env):
         if os.path.exists(self.log):
             os.remove(self.log)
-        p = subprocess.run(argv, env=self.environ(env), capture_output=True, text=True, timeout=180,
+        p = subprocess.run(argv, env=self.environ(env), capture_output=True, text=True, timeout=180, cwd=cwd,
                            stdin=subprocess.DEVNULL, start_new_session=True)   # no terminal: nothing can prompt
         calls = [json.loads(x) for x in open(self.log)] if os.path.exists(self.log) else []
         return p, calls
@@ -549,6 +555,227 @@ def test_get_full_offline():
         dest4 = os.path.join(b.t, "inst4")
         p, _ = b.get("--repo", repo, "--dir", dest4, STUB_GIT_FAIL_LSREMOTE="1")
         check("full run, the release lookup fails: stops before cloning", p.returncode == 1 and not os.path.exists(dest4), p.stderr)
+    finally:
+        b.close()
+
+
+# --- git, whatever folder it's run from ---------------------------------------------------------------------
+# Setup is started from anywhere, an unpacked project included, and git reads the settings of the folder it's run from.
+# The scripts that ask a repository something, and the function each asks with.
+GIT_ASKS = {"get.sh": "git_net", "install.sh": "git_net", "scripts/build-tools.sh": "G"}
+
+
+def git_part(rel):
+    """What a script has around git: the caller's variables it drops, and the functions it runs git with."""
+    src = open(os.path.join(LAB, rel)).read()
+    return "\n".join(m.group(0) for m in re.finditer(
+        r"^(?:unset \$\{!GIT_@\}|(?:git_local|git_net|G)\(\) \{(?:.*\}|[\s\S]*?^\}))$", src, re.M))
+
+
+class Shelf:
+    """Repositories over HTTP on this Mac's loopback: real.git, another one (other.git), and private.git, which is real.git
+    for who knows its password. The commit each has, and the X-Folder headers that came with a request."""
+
+    def __init__(self, t):
+        www, self.headers, self.commit = os.path.join(t, "www"), [], {}
+        for name in ("real", "other"):
+            work, bare = os.path.join(t, name), os.path.join(www, name + ".git")
+            make_repo(work, tags=["v1.0.0"])
+            git("-C", work, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", name)
+            git("-C", work, "tag", "v1.1.0")
+            git("clone", "-q", "--bare", work, bare)
+            git("-C", bare, "update-server-info")
+            self.commit[name] = git("-C", work, "rev-parse", "HEAD")
+        os.symlink("real.git", os.path.join(www, "private.git"))
+        shelf, password = self, "Basic " + base64.b64encode(b"me:mine").decode()
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *a, **k):
+                super().__init__(*a, directory=www, **k)
+
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                shelf.headers.append(self.headers.get("X-Folder"))
+                if self.path.startswith("/private.git/") and self.headers.get("Authorization") != password:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="x"')
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    super().do_GET()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def git_settings(pairs):
+    """(key, value) pairs as a git settings file has them."""
+    out = ""
+    for k, v in pairs:
+        section, name = k.split(".", 1)[0], k.rsplit(".", 1)[1]
+        part, v = k[len(section) + 1:-len(name) - 1], v.replace("\\", "\\\\").replace('"', '\\"')
+        out += f'[{section}' + (f' "{part}"' if part else "") + f']\n\t{name} = "{v}"\n'
+    return out
+
+
+# What git settings can do to a question, and each way a folder or the environment gives git settings.
+HARMS = ("a command for ssh, and the address turned into an ssh one", "another repository in its place", "a header for every request",
+         "a credential helper", "a settings file it includes")
+WAYS = ("a .git folder", "a folder below one", "a .git file", "a bare repository's own files", "GIT_DIR", "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS")
+
+
+def hostile_folder(d, shelf, harm, way):
+    """A folder d for one of HARMS given in one of WAYS: (the repository to ask about, the folder to ask from, the
+    environment to ask with). d/ran is there once a command of its settings ran; its header is d's name."""
+    ssh = [("url.ssh://folder.invalid/.insteadOf", shelf.url), ("core.sshCommand", f"touch '{d}/ran'; false")]
+    pairs = {HARMS[0]: ssh, HARMS[1]: [(f"url.{shelf.url}other.git.insteadOf", shelf.url + "real.git")],
+             HARMS[2]: [("http.extraHeader", "X-Folder: " + os.path.basename(d))],
+             HARMS[3]: [("credential.helper", f"!touch '{d}/ran'; false")], HARMS[4]: [("include.path", d + "/more")]}[harm]
+    write(d + "/more", git_settings(ssh))
+    write(d + "/settings", git_settings(pairs))
+    os.makedirs(d + "/empty")
+    from_dir, env = d + "/empty", {}
+
+    def repository(p):   # as little as git takes for one
+        write(p + "/HEAD", "ref: refs/heads/main\n")
+        write(p + "/config", "[core]\n\trepositoryformatversion = 0\n" + git_settings(pairs))
+        os.makedirs(p + "/objects")
+        os.makedirs(p + "/refs")
+    if way in ("a .git folder", "a folder below one", "GIT_DIR"):
+        repository(d + "/project/.git")
+        os.makedirs(d + "/project/src/deep")
+        if way == "GIT_DIR":
+            env = {"GIT_DIR": d + "/project/.git"}
+        else:
+            from_dir = d + ("/project" if way == "a .git folder" else "/project/src/deep")
+    elif way == "a .git file":
+        repository(d + "/elsewhere")
+        write(d + "/project/.git", "gitdir: ../elsewhere\n")
+        from_dir = d + "/project"
+    elif way == "a bare repository's own files":
+        repository(d + "/project")
+        from_dir = d + "/project"
+    elif way == "GIT_CONFIG_COUNT":
+        env = {"GIT_CONFIG_COUNT": str(len(pairs))}
+        for i, (k, v) in enumerate(pairs):
+            env.update({f"GIT_CONFIG_KEY_{i}": k, f"GIT_CONFIG_VALUE_{i}": v})
+    elif way == "GIT_CONFIG_PARAMETERS":
+        env = {"GIT_CONFIG_PARAMETERS": " ".join("'%s'='%s'" % (k, v.replace("'", "'\\''")) for k, v in pairs)}
+    else:
+        env = {way: d + "/settings"}
+    return ("private.git" if harm == HARMS[3] else "real.git"), from_dir, env
+
+
+def test_git_from_any_folder():
+    """The questions get.sh, install.sh and build-tools.sh ask a repository, with the scripts' own functions: neither the
+    settings of the folder they're run from nor any the environment gives git run a command, answer for another
+    repository or go with a request. Plain git, asked the same from the same folders, does all three."""
+    t = tempfile.mkdtemp(prefix="mcomp-install-")
+    shelf = Shelf(t)
+    try:
+        stubs, home = os.path.join(t, "stubs"), os.path.join(t, "home")
+        # The real git, no further than the loopback, and never with the settings Apple's comes with (the Keychain's helper).
+        write(os.path.join(stubs, "git"), '#!/bin/bash\n[ -n "${GIT_CONFIG_SYSTEM:-}" ] || export GIT_CONFIG_NOSYSTEM=1\n'
+              'export GIT_ALLOW_PROTOCOL=file:http:ssh\nexec /usr/bin/git "$@"\n', 0o755)
+        write(os.path.join(stubs, "ssh"), '#!/bin/bash\ntouch "$STUB_D/ran"\nexit 1\n', 0o755)
+        write(os.path.join(stubs, "gh"), '#!/bin/bash\n[ "$3" != get ] || printf "username=me\\npassword=mine\\n"\nexit 0\n', 0o755)
+        write(os.path.join(home, ".gitconfig"), git_settings([(f"url.{shelf.url}.insteadOf", "mine:")]))   # the user's own
+        asks = {"plain git": "ask() { git \"$@\"; }", **{rel: f"{git_part(rel)}\nask() {{ {fn} \"$@\"; }}" for rel, fn in GIT_ASKS.items()}}
+
+        def ask(who, d, repo, from_dir, env):
+            p = subprocess.run(["/bin/bash", "-c", f'set -uo pipefail\n{asks[who]}\nask ls-remote --tags "$1"', "_", repo], cwd=from_dir,
+                               env={"PATH": f"{stubs}:/usr/bin:/bin", "HOME": home, "TMPDIR": t, "STUB_D": d, **env},
+                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            said = "real" if shelf.commit["real"] in p.stdout else "other" if shelf.commit["other"] in p.stdout else "nothing"
+            did = [w for w, yes in (("ran a command", os.path.exists(d + "/ran")), ("sent its header", os.path.basename(d) in shelf.headers),
+                                    ("another repository's answer", said == "other")) if yes]
+            return did, said, p.stderr[-200:]
+
+        def one(job):
+            n, who, harm, way = job
+            d = os.path.join(t, f"f{n}")
+            repo, from_dir, env = hostile_folder(d, shelf, harm, way)
+            return who, harm, way, ask(who, d, shelf.url + repo, from_dir, env)
+        jobs = [(n, *x) for n, x in enumerate((who, harm, way) for who in asks for harm in HARMS for way in WAYS)]
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            out = list(pool.map(one, jobs))
+        spared = [(harm, way) for who, harm, way, (did, _, _) in out if who == "plain git" and not did]
+        check("plain git, run from a project's folder, does what the folder's settings (or the environment's) say: a command, another "
+              "repository's answer, a header", {way for _, way in spared} <= {"a bare repository's own files"}, spared)   # (a git may refuse that by itself)
+        for rel in GIT_ASKS:
+            # (a private repository: with the GitHub CLI's credentials, where the script asks for them)
+            bad = [x for x in out if x[0] == rel and (x[3][0] or x[3][1] != ("nothing" if rel.startswith("scripts/") and x[1] == HARMS[3] else "real"))]
+            check(f"{rel}: a repository is asked the same from any folder: no git settings of that folder's or the environment's run a "
+                  f"command, change who answers or go with the question ({len(HARMS)} settings, {len(WAYS)} ways each)", not bad, bad[:4])
+            d = os.path.join(t, "mine-" + os.path.basename(rel))
+            _, from_dir, _ = hostile_folder(d, shelf, HARMS[1], WAYS[0])
+            got = ask(rel, d, "mine:real.git", from_dir, {})
+            check(f"{rel}: ... and the user's own ~/.gitconfig still counts", got[:2] == ([], "real"), got)
+    finally:
+        shelf.close()
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def test_every_git_goes_through():
+    """No script asks a repository anything with a git of its own: clone, fetch and ls-remote only through the functions
+    test_git_from_any_folder runs, once the caller's GIT_* variables are gone."""
+    start = r"^[^#\n]*?(?:^|[;&|({!]|\b(?:then|do|else|if|while|exec|act)\b)\s*(?:\w+=\S*\s+)*"   # where a command can begin
+    asks = re.compile(start + r"git\s[^|;&\n]*\b(?:clone|fetch|ls-remote|pull|submodule|remote update)\b", re.M)
+    # Not setup's: a release's own steps, in the maintainer's checkout; a host's first checkout, from a file in its home folder.
+    mine, found = ("scripts/release.sh", "providers/aws/mac-host-setup.zsh"), []
+    for rel in shell_files():
+        if rel not in mine and rel != "plugin/get.sh" and not rel.startswith("tests/"):
+            src = open(os.path.join(LAB, rel), errors="replace").read()
+            found += [f"{rel}: {m.group(0).strip()[:100]}" for m in asks.finditer(src) if "download metacomputer into" not in m.group(0)]
+    sees = [x for x in ('  x="$(git ls-remote "$R")"', "if git -C x fetch -q; then", "GIT_TERMINAL_PROMPT=0 git clone x") if not asks.search(x)]
+    check("every clone, fetch and ls-remote in the scripts goes through the functions above", not found and not sees, (found, sees))
+    for rel in GIT_ASKS:
+        src = open(os.path.join(LAB, rel)).read()
+        drop, first = src.find("\nunset ${!GIT_@}\n"), re.search(start + r"(?:git_local|git_net|git|G)\s", src, re.M)
+        check(f"{rel} drops the caller's GIT_* variables before it runs git", 0 < drop < first.start(), (drop, first.group(0)))
+
+
+def test_get_from_any_folder():
+    """get.sh run in a folder with git settings of its own, or with a git hook's environment (GIT_DIR): it installs what the
+    repository it was given names, and leaves that folder's repository alone."""
+    b = Box()
+    try:
+        repo, other, project = b.repo(), os.path.join(b.t, "other"), os.path.join(b.t, "project")
+        make_repo(other, tags=["v9.9.9"])
+        make_repo(project)
+        commit = git("-C", repo, "rev-parse", "v0.11.0^{commit}")
+        write(os.path.join(b.stubs, "ssh"), f'#!/bin/bash\ntouch "{b.t}/ran"\nexit 1\n', 0o755)
+        config = os.path.join(project, ".git", "config")
+        plain = open(config).read()
+        for what, pairs in (("a command for ssh, and the address turned into an ssh one", [("url.ssh://folder.invalid/.insteadOf", repo),
+                                                                                       ("core.sshCommand", f"touch '{b.t}/ran'; false")]),
+                            ("another repository in its place", [(f"url.{other}.insteadOf", repo)])):
+            write(config, plain + git_settings(pairs))
+            p, _ = b.get("--dry-run", "--repo", repo, cwd=project, STUB_GIT_PROTOCOLS="file:ssh")
+            check(f"get.sh in a folder whose git settings have {what}: the repository it was given is asked, and nothing of the folder's runs",
+                  p.returncode == 0 and f"release v0.11.0, commit {commit[:12]}" in p.stdout and not os.path.exists(b.t + "/ran"),
+                  (p.returncode, p.stdout[-300:], p.stderr[-300:], os.path.exists(b.t + "/ran")))
+        write(config, plain)
+        state = lambda: (git("-C", project, "rev-parse", "HEAD"), git("-C", project, "for-each-ref"), git("-C", project, "status", "--porcelain"),
+                         open(config).read())
+        before = state()
+        for i, what in enumerate(("a new download", "again, over the checkout that's there")):
+            p, _ = b.get("--repo", repo, "--dir", os.path.join(b.t, "inst"), cwd=project, GIT_DIR=os.path.join(project, ".git"))
+            check(f"get.sh with GIT_DIR naming another repository ({what}): installs from the one it was given, and leaves that one alone",
+                  p.returncode == 0 and f"at v0.11.0, commit {commit[:12]}" in p.stdout and state() == before
+                  and git("-C", os.path.join(b.t, "inst"), "rev-parse", "HEAD") == commit, (p.returncode, p.stdout[-300:], p.stderr[-300:]))
+        os.makedirs(os.path.join(b.t, "here"))
+        for given, cwd in (("repo", b.t), ("../repo", os.path.join(b.t, "here")), ("./repo", b.t), (f"file://{repo}", b.t)):
+            p, _ = b.get("--dry-run", "--repo", given, "--dir", "x", cwd=cwd)
+            check(f"--repo {'file:// and its path' if given.startswith('file') else given} still names the folder it did, from where get.sh is run",
+                  p.returncode == 0 and f"release v0.11.0, commit {commit[:12]}" in p.stdout, (p.stdout[-200:], p.stderr[-300:]))
     finally:
         b.close()
 
@@ -1314,7 +1541,8 @@ def test_build_tools_stamps():
               "patch in patches/netgw/ applied, built as mcomp-netgw", any(" archive " in f" {c} " and commit in c for c in calls)
               and len([c for c in calls if " apply " in f" {c} "]) == len(patches) >= 1
               and any(c.startswith("go build") and "vendor/bin/mcomp-netgw" in c and "+mcomp." in c for c in calls), calls)
-        check("build-tools: git runs with hooks and fsmonitor off", all("core.hooksPath=/dev/null" in c for c in calls if c.startswith("git ")), calls)
+        check("build-tools: git runs from / (a checkout is named), with hooks and fsmonitor off",
+              all(c.startswith("git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false ") for c in calls if c.startswith("git ")), calls)
         p, calls = run("--check")
         check("build-tools --check after a build: up to date (exit 0), nothing run", p.returncode == 0 and not calls, calls)
         p, calls = run()
@@ -1452,6 +1680,11 @@ def test_get_confirm_local_state():
             ("a file-system monitor in its git settings", lambda d: git("-C", d, "config", "core.fsmonitor", "/bin/echo"), "git settings beyond"),
             ("a URL rewrite in its git settings", lambda d: git("-C", d, "config", "url.https://example.invalid/.insteadOf", "https://github.com/"),
              "git settings beyond"),
+            ("a command in its git settings that git runs to tell what changed (a filter)", lambda d: [
+                git("-C", d, "config", "filter.x.clean", f"touch '{b.t}/filter-ran'; cat"),
+                write(os.path.join(d, ".git", "info", "attributes"), "* filter=x\n"), os.utime(os.path.join(d, "install.sh"), (1, 1))],
+             "git settings beyond"),
+            ("git settings that can't be read", lambda d: write(os.path.join(d, ".git", "config"), "[core\n"), "its git settings can't be read"),
             ("a file git doesn't know", lambda d: write(os.path.join(d, "extra.sh"), "#!/bin/sh\n"), "files git doesn't know"),
             ("build outputs in vendor/", lambda d: write(os.path.join(d, "vendor", "bin", "cua-netgw"), "#!/bin/sh\n", 0o755), "vendor/"),
             ("an unknown .cache entry", lambda d: write(os.path.join(d, ".cache", "mystuff", "notes.txt"), "mine\n"), ".cache/mystuff"),
@@ -1479,6 +1712,15 @@ def test_get_confirm_local_state():
             check(f"--confirm refuses a checkout with {why}, changing nothing in it",
                   p.returncode == 1 and words in p.stderr and "INSTALL-RAN" not in p.stdout and tree(d) == before
                   and "fresh copy" in p.stderr and not re.search(r"pwned|a\[1\]", p.stdout + p.stderr), (p.returncode, p.stderr[-400:]))
+        check("... and no command a checkout's git settings name runs before it's refused", not os.path.exists(b.t + "/filter-ran"))
+        # The folder setup is run from has settings that don't parse: the checkout's own are read all the same.
+        d, broken = clean_clone("monitor"), os.path.join(b.t, "broken")
+        git("-C", d, "config", "core.fsmonitor", "/bin/echo")
+        make_repo(broken)
+        write(os.path.join(broken, ".git", "config"), "[core\n")
+        p, _ = b.get("--confirm", "--yes", "--dir", d, cwd=broken)
+        check("--confirm run from a folder whose own git settings don't parse: the checkout's are still read, and refused",
+              p.returncode == 1 and "git settings beyond a plain clone's (core.fsmonitor)" in p.stderr, (p.returncode, p.stderr[-400:]))
         # A Lume storage location inside the checkout (here in .cache), holding a VM: refused, and nothing is deleted.
         d = clean_clone("vmstore")
         vms = os.path.join(d, ".cache", "vms")
@@ -1850,7 +2092,7 @@ def test_install_existing():
     """An install that's already here: the metacomputer command runs another checkout (not switched without --switch
     or a yes at a terminal, --only-claude included; the same checkout reached another way isn't another), or it's
     newer than this checkout by history (refused without --allow-downgrade)."""
-    def go(extra=(), link_to=None, relative=False, downgrade=False, forward=False):
+    def go(extra=(), link_to=None, relative=False, downgrade=False, forward=False, other_git=False):
         b, root = vm_box("mctest,mctest-baseline")
         try:
             link = os.path.join(b.home, ".local", "bin", "metacomputer")
@@ -1874,7 +2116,10 @@ def test_install_existing():
                 write(os.path.join(b.home, ".local", "share", "metacomputer", "installed.json"),
                       json.dumps({"version": "v0.5.0", "tag": None, "after": "v0.5.0", "commit": stamp_commit,
                                   "checkout": root}, indent=2))
-            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", *extra])
+            if other_git:
+                make_repo(os.path.join(b.t, "other"), tags=["v9.9.9"])
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", *extra],
+                         GIT_DIR=os.path.join(b.t, "other", ".git") if other_git else None)
             return p, (os.readlink(link) if os.path.islink(link) else None), root, od
         finally:
             b.close()
@@ -1896,6 +2141,9 @@ def test_install_existing():
     p, target, root, od = go(downgrade=True)
     check("this checkout behind what was installed from it (by history, with no exact tag recorded): refused",
           p.returncode != 0 and "older than what's installed" in p.stderr and "--allow-downgrade" in p.stderr, p.stderr[-300:])
+    p, target, root, od = go(downgrade=True, other_git=True)
+    check("…with GIT_DIR naming another repository too: this checkout's own history is read, and it's refused",
+          p.returncode != 0 and "older than what's installed" in p.stderr, (p.returncode, p.stderr[-300:]))
     p, target, root, od = go(downgrade=True, extra=("--allow-downgrade",))
     check("…with --allow-downgrade: it goes ahead", p.returncode == 0, p.stderr[-300:])
     p, target, root, od = go(forward=True)
@@ -2815,6 +3063,9 @@ test_get_refusals()
 test_get_space()
 test_get_dry_run()
 test_get_full_offline()
+test_git_from_any_folder()
+test_every_git_goes_through()
+test_get_from_any_folder()
 test_get_health_kept_vm()
 test_get_homebrew_and_confirm()
 test_get_existing()

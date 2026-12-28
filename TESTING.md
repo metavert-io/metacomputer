@@ -1323,7 +1323,8 @@ runner) is a stub on `PATH` that logs its calls (one JSON line each, written who
 append, so stubs running at once never split each other's; checked first), in a temporary home, with its own
 lock folder (`MCOMP_LOCK_DIR`) and account home (so the real `~/.config/lume` is never
 read). git is the real one behind a wrapper that refuses network URLs (with
-`GIT_ALLOW_PROTOCOL=file`), so every repository is a local folder. One check uses the
+`GIT_ALLOW_PROTOCOL=file`), so every repository is a local folder (one test serves its own on
+this Mac's loopback). One check uses the
 real `security`, on a throwaway keychain that exists only inside a temporary home
 (skipped where `security` doesn't keep to that home).
 - `get.sh`: `--help`; option errors exit 2; cut off anywhere before its last line it
@@ -1345,8 +1346,16 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   or a pin are refused, every file kept; install.sh then gets `--fresh-sources`. Storage:
   rclone's verified download (signed sums, keys, the pinned zip) and the value-only storage
   settings are accepted; the unpacked rclone program (in its folder or below it) and every
-  `RCLONE_*` pin or source are refused. Homebrew: never without a terminal; on a terminal (a pty) its
+  `RCLONE_*` pin or source are refused. What `--confirm` takes for a settings file that only sets values is
+  then sourced by bash: it sets what was read and runs nothing; every form bash reads otherwise is refused
+  with its line. Homebrew: never without a terminal; on a terminal (a pty) its
   installer is downloaded whole first and a cut-off download never runs.
+- git from any folder: the questions `get.sh`, `install.sh` and `scripts/build-tools.sh` ask a repository, with
+  the scripts' own functions, from folders (and environments) whose git settings name a command, another
+  repository or a header: none of it counts, where plain git does all three. No script asks with a git of its own.
+- Settings where they're used: every sum with a setting in it, in every shell file, has its check before it
+  (found by reading them), and what a build writes for a new computer's setup is plain text in quotes; a build
+  refuses before it changes anything.
 - The health check never acts on a VM the run kept: install.sh reports a VM it built
   (`vm_built=1` in the file get.sh names in `MCOMP_INSTALL_REPORT`; never through a
   link, never after a failed build, never for a kept VM), and only then does get.sh run
