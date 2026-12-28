@@ -560,6 +560,44 @@ def command_checks(td):
     rep, rc, err = gi.import_from_command([sys.executable, prod, "quiet"], d, max_bytes=10_000_000)
     check("a stream that arrives whole: every file, the command's own exit code",
           rep.failure is None and sorted(os.listdir(d)) == ["a.bin", "b.bin", "c.bin"] and rc == 0, (rep.failure, rc))
+    # The idle limit is about the VM. What this Mac does with a copy that has arrived (its pictures and videos checked,
+    # its files put in place) isn't counted: here its clock is 20 minutes on when the files are put in place.
+    ahead, merge, clock = [0], gi.merge, gi.time
+
+    class Clock:
+        monotonic = staticmethod(lambda: time.monotonic() + ahead[0])
+
+    def slow_merge(*a, **k):
+        ahead[0] = 1200
+        time.sleep(1.2)                  # (the watcher looks twice a second)
+        return merge(*a, **k)
+    d = os.path.join(td, "cmd4")
+    gi.merge, gi.time = slow_merge, Clock
+    try:
+        rep, rc, err = gi.import_from_command([sys.executable, prod, "quiet"], d, max_bytes=10_000_000, timeout=None, idle=300)
+    finally:
+        gi.merge, gi.time = merge, clock
+    check("the idle limit counts only waiting for the VM: a whole copy this Mac is slow to put in place is a whole copy",
+          rep.failure is None and sorted(os.listdir(d)) == ["a.bin", "b.bin", "c.bin"] and rc == 0, (rep.failure, rc))
+    stall = (f"import sys, subprocess, time; out = subprocess.run([sys.executable, {prod!r}, 'quiet'], capture_output=True)"
+             ".stdout; sys.stdout.buffer.write(out[:400_000]); sys.stdout.flush(); time.sleep(600)")
+    d = os.path.join(td, "cmd5")
+    t0 = time.time()
+    rep, rc, err = gi.import_from_command([sys.executable, "-c", stall], d, max_bytes=10_000_000, timeout=None, idle=4)
+    check("...a VM that sends part of it and nothing more is given up on, and says so", isinstance(rep.failure, gi.ImportLimit)
+          and "sent nothing" in str(rep.failure) and rc != 0 and time.time() - t0 < 120, (rep.failure, rc, time.time() - t0))
+    run = os.path.join(td, "run-unread")
+    os.makedirs(os.path.join(run, "capture-shields.jsonl"))              # (a record that can't be read)
+    saved = os.environ.get("MCOMP_RUN_DIR")
+    os.environ["MCOMP_RUN_DIR"] = run
+    d = os.path.join(td, "cmd6")
+    try:
+        rep, rc, err = gi.import_from_command([sys.executable, "-c", stall], d, max_bytes=10_000_000, timeout=None, idle=4,
+                                              media=True)
+    finally:
+        os.environ.pop("MCOMP_RUN_DIR") if saved is None else os.environ.__setitem__("MCOMP_RUN_DIR", saved)
+    check("...and when nothing of it was kept, because its pictures couldn't be checked, it says that",
+          isinstance(rep.failure, gi.MediaWithheld) and os.listdir(d) == [], (rep.failure, os.listdir(d)))
     check("limits for Python callers come from the settings (VM_DISK_BYTES, IMPORT_MIN_FREE_GB)",
           gi.limits_from_config({"VM_DISK_BYTES": "1000", "IMPORT_MIN_FREE_GB": "2"}) == (1000, 2 << 30)
           or bool(os.environ.get("MCOMP_IMPORT_MAX_BYTES")))

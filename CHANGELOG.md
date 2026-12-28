@@ -295,6 +295,14 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **A video copied from a computer is judged by the whole time it was being recorded** (`lib/capture_gate.py`,
+  `lib/guest_import.py`; SECURITY.md "Keys a site makes (capture)"). `recordings --sync`, `task finish` and the copies made
+  while a task runs leave out a video when a window showed a key at any time while it was being recorded, or when its
+  length can't be read and a window had shown one before it ended. More kinds of video are recognised, and what's left out
+  is named, with why. The length is read with ffprobe, which comes with ffmpeg.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

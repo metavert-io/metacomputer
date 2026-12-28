@@ -51,9 +51,9 @@ folders under DEST. The VM is untrusted, so:
   bytes each or MAX_EXT_CHAIN in a row, before Python's tarfile reads them into
   memory; GNU sparse entries (never made by `tar -cf`) are refused;
 - with `--sweep-media` (keys a site made: SECURITY.md "Keys a site makes (capture)"), the pictures and videos in the
-  staging folder made while a window showed a secret are left out before anything lands in DEST (lib/capture_gate.py
-  media_in_spans, deleted through lib/safedelete.py); when that can't be told (the hub runs and doesn't answer, the
-  shields' record can't be read), nothing lands and the copy fails.
+  staging folder made while a window showed a secret are left out before anything lands in DEST, each named with why
+  (lib/capture_gate.py media_in_spans, deleted through lib/safedelete.py); when that can't be told (the hub runs and
+  doesn't answer, the shields' record can't be read), nothing lands and the copy fails.
 
 Exit 0 when the stream was read (even with items left out), 1 when nothing could
 be read (no stream, not a tar stream) or the copy failed.
@@ -104,13 +104,14 @@ def sweep_media(stage, report):
     (through lib/safedelete.py) before anything is merged; MediaWithheld when it can't be told or they won't go."""
     import capture_gate  # noqa: E402  (only with --sweep-media)
     try:
-        hits = capture_gate.media_in_spans(stage)
+        why = {}
+        hits = capture_gate.media_in_spans(stage, why=why)
         if hits:
             rels = {os.path.relpath(h, stage) for h in hits}
             safedelete.prune_files(stage, lambda files: [rel for _m, _s, rel in files if rel in rels])
-            if capture_gate.media_in_spans(stage):
+            if any(os.path.lexists(h) for h in hits):
                 raise MediaWithheld("they couldn't be left out")
-            report.media_left_out += len(hits)
+            report.media_left_out += [(os.path.relpath(h, stage), why[h]) for h in hits]
     except MediaWithheld:
         raise
     except Exception as e:      # noqa: BLE001  (capture_gate.Unknown, safedelete.Refused, an OSError: fail closed)
@@ -215,7 +216,7 @@ class Report:
         self.kept = 0          # files under --keep-existing that the Mac already had: kept
         self.kept_changed = [] # ...of those, the first MAX_DROPPED_KEPT whose copy in the VM differs now
         self.kept_changed_count = 0
-        self.media_left_out = 0  # --sweep-media: pictures and videos left out (made while a window showed a secret)
+        self.media_left_out = [] # --sweep-media: (name, why) of the pictures and videos left out (a window showed a secret)
 
     def drop(self, name, why):
         self.dropped_count += 1
@@ -585,15 +586,18 @@ def limits_from_config(config=None):
 
 
 class _Watched:
-    """A command's stdout that notes when bytes last arrived (read1: whatever has arrived, at once)."""
+    """A command's stdout that notes since when a read of it has waited (read1: whatever has arrived, at once); None
+    while none does, so what this Mac takes to write a copy, or to check and place it, isn't the VM's silence."""
 
-    def __init__(self, f, last):
-        self.f, self.last = f, last
+    def __init__(self, f, since):
+        self.f, self.since = f, since
 
     def read(self, n=-1):
-        b = self.f.read1(n if n and n > 0 else 1 << 16)
-        self.last[0] = time.monotonic()
-        return b
+        self.since[0] = time.monotonic()
+        try:
+            return self.f.read1(n if n and n > 0 else 1 << 16)
+        finally:
+            self.since[0] = None
 
 
 def import_from_command(cmd, dest, max_bytes=None, min_free=0, timeout=600, env=None, keep=None, only=None,
@@ -612,14 +616,15 @@ def import_from_command(cmd, dest, max_bytes=None, min_free=0, timeout=600, env=
         timer = threading.Timer(timeout, proc.kill)
         timer.daemon = True
         timer.start()
-    last, quiet, done = [time.monotonic()], [], threading.Event()
+    since, quiet, done = [None], [], threading.Event()
     stream = proc.stdout
     if idle is not None:
-        stream = _Watched(proc.stdout, last)
+        stream = _Watched(proc.stdout, since)
 
         def watch():
             while not done.wait(0.5):
-                if time.monotonic() - last[0] > idle:
+                t = since[0]
+                if t is not None and time.monotonic() - t > idle:
                     quiet.append(True)
                     proc.kill()
                     return
@@ -627,7 +632,7 @@ def import_from_command(cmd, dest, max_bytes=None, min_free=0, timeout=600, env=
     report = None
     try:
         report = import_tar(stream, dest, max_bytes, min_free, keep, only, media=media)
-        if quiet:
+        if quiet and not isinstance(report.failure, MediaWithheld):
             report.failure = ImportLimit(f"the VM sent nothing for {idle:g} s")
     finally:
         done.set()
@@ -744,8 +749,10 @@ def main(argv):
             print(f"metacomputer: the copy from the VM stopped part-way ({escape_for_terminal(str(report.failure))}); "
                   f"{report.files} file(s) arrived whole and were kept", file=sys.stderr)
     if report.media_left_out:
-        print(f"metacomputer: left out {report.media_left_out} picture(s) or video(s) made while a window showed a secret "
-              "a site made (they stay in the computer, quarantined)", file=sys.stderr)
+        import capture_gate
+        print(f"metacomputer: left out {len(report.media_left_out)} picture(s) or video(s) made, or maybe made, while a "
+              "window showed a secret a site made (they stay in the computer, quarantined):\n"
+              + capture_gate.left_out(report.media_left_out), file=sys.stderr)
     if report.dropped_count:
         print(f"metacomputer: left out {report.dropped_count} item(s) from the VM that aren't plain files or folders:",
               file=sys.stderr)

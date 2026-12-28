@@ -4368,9 +4368,12 @@ screenshot and the refusals name each window still to read and why its last read
   stopped by the hub when a window goes on display or a shield starts, whether or not this hub started it, and its
   folder is quarantined (`RUN_DIR/capture-quarantine.jsonl`): `metacomputer get`, `task finish`, the task copier and
   `recordings --sync` leave it out (you can copy it at your own terminal). A picture or a video those copy that was
-  made while a window was on display is left out too (`get` refuses): each copy is checked before any of it lands
-  (`lib/guest_import.py --sweep-media`), and when that can't be told, nothing lands and the copy fails; a task's copies
-  checked again later have every picture and video withheld when they can't be;
+  made while a window was on display is left out too (`get` refuses), each named with why. A picture goes by its time in
+  the computer; a video by the whole time it was being recorded, from that time back by its length (read with a time
+  limit), and one whose length can't be read is left out when a window went on display at any time before it ended. Each
+  copy is checked before any of it lands (`lib/guest_import.py --sweep-media`), and when that can't be told, nothing
+  lands and the copy fails; a task's copies checked again later have every picture and video withheld when they can't
+  be;
 - `metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display (they ask the hub:
   one that runs and can't answer refuses);
 - **the desktop recording** (`metacomputer record`) is blanked, picture and sound: the hub records each shielded
@@ -4537,6 +4540,9 @@ no client connected, no call running, no recording, nothing held or shown.
   this Mac until `record stop` blanks it: the `.mkv` the stream writes holds the key's pixels while it records (as any
   file of yours, it's readable by programs running as you), and the copy made in the VM with `RECORD_TO=guest` holds them
   until `record stop` deletes it.
+- **A picture or a video's time is the computer's word.** One made there from another (a video converted or cut, a
+  picture copied) goes by when that was written, so a copy can bring one that shows a key from before; and what was made
+  before the hub's record begins (two days, or more) isn't judged by it.
 
 ### Keys made on the Mac (mint)
 

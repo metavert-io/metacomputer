@@ -396,6 +396,19 @@ def finalize_keeps_reserve():
             and "os.unlink(a.mp4)" in fin and chunks_claimed())
 
 
+def media_by_whole_time():
+    """A copied video is judged from its end back by its length; one whose length can't be read by any stretch that began
+    before it ended; each one left out is named with why."""
+    import capture_gate
+    import inspect
+    ms = inspect.getsource(capture_gate.media_in_spans)
+    return ("begun = [(a, b) for a, b in sp if a - margin <= end]" in ms
+            and "started = end - length - st.st_size / LAST_WRITE" in ms
+            and "if not any(started <= b + margin for _a, b in begun):" in ms and "if length is not None:" in ms
+            and "timeout=min(PROBE_S, left)" in inspect.getsource(capture_gate.video_length)
+            and "capture_gate.left_out(" in raw("lib/guest_import.py") and "named = left_out(" in raw("lib/capture_gate.py"))
+
+
 def chunks_claimed():
     """Every copy from the VM (guest_import's unpack) and every stream (recording.py save) claims its next stretch
     through guest_import.ChunkClaim before writing it, under the claims' lock, counting every other claim."""
@@ -7277,9 +7290,11 @@ def capture_claims():
          lambda m: '"seq": self.capture.next_seq()}' in hub and '"seq": self.capture.next_seq()' in hub
          and 'fresh = dw is not None and seq > dw.get("seq", 0)' in sm and 'if every is not None and seq > every["seq"]:' in sm
          and 'if d is not None and seq is not None and seq > d["seq"]:' in sm and 'self.displays[w]["seq"] = mark' in sm),
-        ("SECURITY.md", r"each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
+        ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
+        ("SECURITY.md", r"each named with why\. A picture goes by its time in the computer; a video by the whole time it was being recorded, from that time back by its length \(read with a time limit\), and one whose length can't be read is left out when a window went on display at any time before it ended",
+         lambda m: media_by_whole_time()),
         ("SECURITY.md", r"its end taken when the recorder stopped and the margin widened by how long\s+that took",
          lambda m: 'said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")"' in cli
          and "margin=2.0 + max(0.0, a.uncertain)" in rec),
