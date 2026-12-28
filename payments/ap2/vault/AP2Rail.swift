@@ -102,6 +102,7 @@ enum AP2Rail: PaymentRail {
         }
     }
     static var withdrawableOps: Set<String> { ["ap2_sign"] }
+    static var lockedUses: Set<String> { ["ap2_sign"] }
     static var successEvents: [String: String] { ["ap2_sign": "payment.mandate"] }
     static var help: [RailHelp] {
         [RailHelp(section: .yourTerminal, order: 10,

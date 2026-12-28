@@ -3742,6 +3742,10 @@ desktop account's human-mode script) and a stand-in for osascript (`MCOMP_VAULT_
 only), so no dialog is ever shown:
 - **stdin only:** a value on `give`'s or `code`'s command line is a usage error and never echoed; a line over
   4096 bytes and a value that isn't a code are refused before anything reaches the VM;
+- **while the vault is locked:** every place in the vault's Swift (the payment rails' too) that writes an audit
+  record without the vault's key is found, and each is a refusal of a kind on the one list of what may lack its MAC;
+  each of them, written by its own command and as an earlier version left it, passes `audit --verify` and reaches a
+  sink marked as not verified, with no notice of a changed log, while one that says the use went ahead is a problem;
 - **by hand:** `ask` returns the id at once, `requests` lists it, `needs_you.code_requested` reaches the spool
   with the site, kind, id and `why`; `give` from a pipe with no rule exits 7 naming `secrets approve ID`, and
   `approve ID` (the test build's Touch ID stand-in) fills it, with the value only on the stub's stdin; single
@@ -4230,8 +4234,9 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
 - a test build: every rail's commands are the vault's forms and in its help, the selftest passes with every rail's
   checks; what the rails declare as the vault evaluates it (`_payment_rails`, test builds only): the core's requests
   are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
-  none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
-  `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
+  none is the core's, its withdrawable requests, the refusals it records while the vault is locked and its success events
+  are among its own, and a probe rail that declares `lock`, `pay` and `status` as its own takes none of them (served,
+  withdrawn, recorded while locked or given an event); and each rail's
   own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
   rules it can't read, "unclear": a permission with a condition or a "but" after it, a list's restricting item, a
   condition wrapped onto the next line or after a ";", a restricting word in another paragraph, list item or

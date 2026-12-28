@@ -134,7 +134,7 @@ with clean_env():
 PROXY, CMDS, IMPORT, APPROVALS, CRYPTO, SERVER = (f"vault/{f}.swift" for f in
                                                   ("Proxy", "Commands", "Import", "Approvals", "Crypto", "Server"))
 FILL = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill"
-CODES, HUMAN = "vault/Codes.swift", "vault/Human.swift"
+CODES, HUMAN, SINKS = "vault/Codes.swift", "vault/Human.swift", "vault/Sinks.swift"
 
 
 def human_script():
@@ -1440,6 +1440,14 @@ CLAIMS = [
     ("SECURITY.md", r"PBKDF2-HMAC-SHA256, ([\d,]+) rounds",
      lambda m: int(m[1].replace(",", "")) == swift_num(CRYPTO, r"let kdfIterations = ([^\n]+)")
      == swift_num(CRYPTO, r"let kdfMinIterations = ([^\n]+)")),
+    # Records without the vault's key: refusals while locked, of the kinds on one list, wherever a record is checked
+    ("SECURITY.md", r"Refusals written while the vault is locked \(any command's: a fill, a token, a one-time code, a payment\) come from a "
+                    r"client without the key; they carry no MAC and are counted as unverified",
+     lambda m: {"fill", "token", "code_request", "code_relay", "pay", "pay_fill"} <= set(re.findall(
+         r'"(\w+)"', swift(SINKS, r"let coreLockedUses: Set<String> = \[([^\]]+)\]")))
+     and "let lockedUses: Set<String> = coreLockedUses.union(railLockedUses())" in raw(SINKS)
+     and '(e["result"] as? String) == "locked" && lockedUses.contains(e["op"] as? String ?? "")' in raw(SINKS)
+     and "!clientMayWrite(e)" in raw(SINKS) and "clientMayWrite(e)" in raw(SERVER)),
     ("SECURITY.md", r"The built-in list \(`vault/Approvals\.swift`\)",
      lambda m: idp_table_matches()),
     # The API proxy (vault/Proxy.swift, vault/Commands.swift, vault/Server.swift)

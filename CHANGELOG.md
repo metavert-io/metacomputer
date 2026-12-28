@@ -294,6 +294,11 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A one-time code or a payment asked for while the vault is locked no longer reads as a changed audit log**
+  (`vault/Sinks.swift`, `vault/PaymentRails.swift`; SECURITY.md "The audit log, and sending it off this Mac"). `secrets ask`,
+  `code`, `relay`, `pay`, `ap2 sign`, `shop-complete` and `shop-card` record their refusal then without the vault's key, as
+  a fill does, but `audit --verify` failed on it and the audit sinks got an `audit_tamper` notice in its place. They're
+  counted as unverified now, like a fill's, in logs that already hold them too.
 
 ### Security
 

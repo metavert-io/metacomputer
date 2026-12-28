@@ -5222,10 +5222,11 @@ you've just given the passphrase.
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a line that isn't a record, or
   an empty log, as a failure; it says "checks out" only when the check ran and found
-  nothing. Refusals written while the vault is locked come from a client without the
-  key; they carry no MAC and are counted as unverified. A record of a kind only the vault
-  writes (a fill that went ahead, a token, a `begin`, an unlock) without a valid MAC is a
-  forgery, and so is any record whose `mac` is present but isn't a matching string.
+  nothing. Refusals written while the vault is locked (any command's: a fill, a token, a
+  one-time code, a payment) come from a client without the key; they carry no MAC and are
+  counted as unverified. A record of a kind only the vault writes (a fill that went ahead,
+  a token, a `begin`, an unlock) without a valid MAC is a forgery, and so is any record
+  whose `mac` is present but isn't a matching string.
 - **Upgrading.** A vault made by an earlier version gets its audit key on its first
   change after the upgrade, and records the log's last seq then: records up to it are
   **legacy** (no MAC expected; counted, and sent to sinks, as unverified), never

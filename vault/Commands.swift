@@ -1009,7 +1009,8 @@ func useOptions(_ a: Args, _ req: inout [String: Any]) throws {
     }
 }
 
-/// A use refused because the vault is locked: recorded, and said in the client's output.
+/// A use refused because the vault is locked: recorded (without the vault key, so `op` is one of Sinks.swift's lockedUses),
+/// and said in the client's output.
 func lockedUse(_ paths: Paths, _ op: String, _ fields: [String: Any]) -> Int32 {
     var rec = fields
     rec["op"] = op

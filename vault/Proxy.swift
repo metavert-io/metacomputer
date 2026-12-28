@@ -585,7 +585,7 @@ final class ProxyHub: @unchecked Sendable {
             if let t = token { rec["token_id"] = t.id; rec["requester"] = t.requester }
             if let w = why { rec["reason"] = w }
             if redacted > 0 { rec["key_withheld"] = true }
-            if let r = recorder { _ = r(rec) } else { audit(paths, rec) }
+            if let r = recorder { _ = r(rec) } else { audit(paths, rec, macKey: vaultAuditKey(paths, key)) }
         }
         guard let p = try? loadPayload(paths, key), let s = p.secrets[name], s.kind == "api", let host = s.api_host,
               let template = s.api_header, let (hName, hPrefix, hSuffix) = splitTemplate(template) else {
