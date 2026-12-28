@@ -2389,6 +2389,7 @@ udp   UNCONN 0      0                 127.0.0.53%lo:53         0.0.0.0:*    user
 udp   UNCONN 0      0            203.0.113.5%enp0s1:68         0.0.0.0:*    users:(("systemd-network",pid=590,fd=22))
 udp   UNCONN 0      0    [fe80::5054:ff:fe12:3456]%enp0s1:546     [::]:*    users:(("systemd-network",pid=590,fd=23))
 udp   UNCONN 0      0                       0.0.0.0:123        0.0.0.0:*    users:(("ntpd",pid=700,fd=17))
+udp   UNCONN 0      0                       0.0.0.0:45678      0.0.0.0:*    users:(("systemd-timesyn",pid=602,fd=12))
 udp   UNCONN 0      0                       0.0.0.0:111        0.0.0.0:*    users:(("rpcbind",pid=500,fd=5),("systemd",pid=1,fd=90))
 udp   UNCONN 0      0                       0.0.0.0:41641      0.0.0.0:*    users:(("tailscaled",pid=800,fd=17))
 tcp   LISTEN 0      4096                    0.0.0.0:111        0.0.0.0:*    users:(("systemd",pid=1,fd=89))

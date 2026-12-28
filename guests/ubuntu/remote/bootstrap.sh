@@ -78,12 +78,12 @@ look_first() {
   sockets="$(trap - ERR; ss -Hantup)" \
     || fail "couldn't list what this server's programs do on the network (ss), so what the setup would end isn't known"
   list() { LC_ALL=C awk -v egress="$EGRESS" -v ssh=" $(printf '%s ' $ports "$PORT")" "$LIST$1"; }     # PROGRAM
-  # Not counted: SSH, a DHCP client's port, the clock's, the one that NFS's programs are found through, the resolver's and
-  # Tailscale's own (it works without them; what it serves is asked below).
+  # Not counted: SSH, a DHCP client's port, the clock's (timesyncd asks from whatever port is free), the one that NFS's
+  # programs are found through, the resolver's and Tailscale's own (it works without them; what it serves is asked below).
   got="$(printf '%s\n' "$sockets" | list '
     $2 !~ /^(LISTEN|UNCONN)$/ || itself(host($5)) { next }
     { p = port($5); who = name($0) }
-    p == 111 || who == "tailscaled" || who == "systemd-resolve" { next }
+    p == 111 || who == "tailscaled" || who ~ /^systemd-(resolve|timesyn)$/ { next }
     $1 == "tcp" ? index(ssh, " " p " ") : p == 68 || p == 123 || p == 546 { next }
     { add(who, $1 == "tcp" ? p : p "/" $1) }')"
   found "$got" "programs that other computers can reach: $got. The setup closes every port but SSH's"
