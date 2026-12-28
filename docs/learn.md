@@ -318,6 +318,9 @@ comparison spent. The per-task table goes to `results/bench/compare-*.md`.
 - **It spends your Claude usage.** A full comparison is 40 headless sessions,
   about $20 and an hour. It says so and asks first; `--yes` skips the question.
   `--tasks` takes a subset, `--budget` caps each task and `--cap` each run.
+- **Stopping it** (Ctrl-C, `kill`, a closed terminal) stops the benchmark with it: the
+  agent's session is ended and the VM stopped before `learn bench` ends, the second
+  run isn't started, and it says how to pick the run up where it stopped.
 - One run of each is noisy. For a decision, repeat it and compare the totals.
 
 The benchmark's switch is also available directly: `bench/bench.py run

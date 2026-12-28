@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1000,7 +1001,8 @@ def cmd_bench(a):
         print(f"\n== {variant} lessons: bench/bench.py run --lessons {sw} --run-id {esc(rid)}", flush=True)
         r = run_bench(cmd, env)
         if r.returncode != 0:
-            die(f"the {variant}-lessons run stopped (exit {r.returncode}); to pick it up where it stopped: {again}")
+            die(f"the {variant}-lessons run stopped (exit {r.returncode}); to pick it up where it stopped: {again}",
+                code=r.returncode if r.returncode > 128 else 1)
         runs[variant] = os.path.join(bench_results_dir(), rid)
         # The benchmark stops early without failing when it's refused (another controller using the VM, the
         # cap, a usage limit): a comparison then has nothing, or only part of a run, to compare. Say why and stop.
@@ -1014,8 +1016,26 @@ def cmd_bench(a):
 
 
 def run_bench(cmd, env):
-    """One benchmark run (bench/bench.py run ...), its output on this terminal."""
-    return subprocess.run(cmd, env=env)
+    """One benchmark run (bench/bench.py run ...), its output on this terminal. A stop (Ctrl-C, a kill, a closed terminal) is
+    passed on to it and it's waited for, however long that takes: it ends the agent's session, puts back what it changed
+    and stops the VM. The return code is then 128 + the signal's number."""
+    came, run = [], []
+
+    def pass_on(num, _frame):
+        came.append(num)
+        for p in run:
+            p.send_signal(num)
+    were = {s: signal.signal(s, pass_on) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+            if signal.getsignal(s) != signal.SIG_IGN}      # one that's ignored stays so (nohup)
+    try:
+        run.append(subprocess.Popen(cmd, env=env))
+        for num in came:              # one that came while it was started
+            run[0].send_signal(num)
+        rc = run[0].wait()
+    finally:
+        for s, h in were.items():
+            signal.signal(s, h)
+    return subprocess.CompletedProcess(cmd, 128 + came[0] if came else rc)
 
 
 def run_stopped(rdir):

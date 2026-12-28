@@ -49,6 +49,7 @@ baseline before every task). Switches (flag or environment variable):
                                    secrets manager); nothing else of your environment is passed
 """
 import argparse
+import contextlib
 import datetime
 import glob
 import gzip
@@ -131,6 +132,52 @@ def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def note(msg):
+    """log() on the way out: what read this run's output can be gone (a closed terminal), which must end no clean-up."""
+    try:
+        log(msg)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())     # nor may the next line
+
+
+class Stops:
+    """A stop asked for during a run: Ctrl-C, a kill, a closed terminal. The first one raises wherever the run is
+    (KeyboardInterrupt, or SystemExit with 128 + the signal's number), so what it holds is given back on the way out. While
+    something is held() it's only noted, and raised at its end: bench waits for the metacomputer command it runs, for a
+    session's end and for the run's own clean-up. Later ones change nothing."""
+
+    def __init__(self):
+        self.asked, self.raised, self.depth = None, False, 0
+
+    def catch(self):
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(s) != signal.SIG_IGN:      # one that's ignored stays so (nohup)
+                signal.signal(s, self.came)
+
+    def came(self, num, _frame):
+        self.asked = self.asked or num
+        if not self.depth:
+            self.go()
+
+    def go(self):
+        if self.asked and not self.raised:
+            self.raised = True
+            raise KeyboardInterrupt if self.asked == signal.SIGINT else SystemExit(128 + self.asked)
+
+    @contextlib.contextmanager
+    def held(self):
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self.depth -= 1
+        if not self.depth:
+            self.go()
+
+
+STOPS = Stops()
+
+
 # --- the VM, through this checkout's CLI ------------------------------------------------------
 # The variables named with --pass-env (a model key, say) are for the agent sessions only. metacomputer's own commands
 # that bench runs get bench's environment without them: reset and start, whose VM runner, gateway and hub keep running
@@ -149,12 +196,16 @@ def own_env():
     return {k: v for k, v in os.environ.items() if k not in SESSION_ONLY}
 
 
-def mc(*args, input=None, timeout=300):
-    try:
-        r = subprocess.run([CLI, *args], input=input, capture_output=True, text=True, timeout=timeout, env=own_env())
-        return r.returncode, r.stdout, r.stderr
-    except subprocess.TimeoutExpired:
-        return 124, "", f"timed out after {timeout} s: metacomputer {' '.join(args[:2])}"
+def mc(*args, input=None, timeout=300, alone=False):
+    """(exit status, output, errors) of a metacomputer command. ALONE: in a session of its own, where a second Ctrl-C at the
+    terminal doesn't reach it."""
+    with STOPS.held():
+        try:
+            r = subprocess.run([CLI, *args], input=input, capture_output=True, text=True, timeout=timeout, env=own_env(),
+                               start_new_session=alone)
+            return r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired:
+            return 124, "", f"timed out after {timeout} s: metacomputer {' '.join(args[:2])}"
 
 
 def guest(script, timeout=300):
@@ -551,21 +602,61 @@ def read_or_none(path):
 
 
 def run_session(t, sw, work, cfg, shim, tdir, prog=None):
+    """One headless session, start to end. A stop asked for meanwhile ends it, and is raised once all of it is over."""
     agent = sw.get("agent") or DEFAULT_AGENT
     prog = prog or trusted_prog(os.environ.get("PATH", ""), prog_of(agent))   # before the shim goes first
-    if not hooks(agent).ISOLATED:
-        return _session(t, sw, work, cfg, shim, tdir, prog, None)
-    home = tempfile.mkdtemp(prefix="mcomp-bench-home-")      # private (0700), removed when the session ends
-    try:
-        return _session(t, sw, work, cfg, shim, tdir, prog, home)
-    finally:
-        end_isolated(agent, prog, home)
+    with STOPS.held():
+        if not hooks(agent).ISOLATED:
+            return _session(t, sw, work, cfg, shim, tdir, prog, None)
+        home = tempfile.mkdtemp(prefix="mcomp-bench-home-")      # private (0700), removed when the session ends
+        try:
+            return _session(t, sw, work, cfg, shim, tdir, prog, home)
+        finally:
+            end_isolated(agent, prog, home)
+
+
+# What's left of a session gets this long to end (s): its helpers, once the agent has ended by itself; all of it once it's
+# asked to (SIGTERM); and once it's killed.
+SESSION_END_S = (5, 15, 5)
+
+
+def end_session(proc):
+    """End what's left of a session: the agent and every process of its group (it has one of its own, so a stop at the
+    terminal reaches none of them). True once there's none."""
+    def left():
+        try:
+            os.killpg(proc.pid, 0)
+            return True
+        except (ProcessLookupError, PermissionError):      # none, or only ones that have ended (macOS)
+            return False
+    by_itself = proc.poll() is not None
+    for sig, wait in list(zip((None, signal.SIGTERM, signal.SIGKILL), SESSION_END_S))[0 if by_itself else 1:]:
+        if sig is not None:
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if proc.poll() is not None and not left():
+                return True
+            time.sleep(0.05)
+    return False
 
 
 def _session(t, sw, work, cfg, shim, tdir, prog, home):
+    h = hooks(sw.get("agent") or DEFAULT_AGENT)
+    kept = h.before(B) if hasattr(h, "before") else None     # what its launcher puts back after the session (after)
+    try:
+        return _agent_run(t, sw, work, cfg, shim, tdir, prog, home)
+    finally:
+        if hasattr(h, "after"):
+            h.after(B, kept, cfg)
+
+
+def _agent_run(t, sw, work, cfg, shim, tdir, prog, home):
     agent = sw.get("agent") or DEFAULT_AGENT
     h = hooks(agent)
-    kept = h.before(B) if hasattr(h, "before") else None     # what its launcher puts back after the session (after)
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
     if home:
         args, env = isolate_session(agent, dict(sw, _task=t), work, cfg, home, prog, session_env(sw, home))
@@ -582,12 +673,6 @@ def _session(t, sw, work, cfg, shim, tdir, prog, home):
     env.update(lessons_env(sw))
     timeout = int(t.get("timeout_s", 600))
     events, times = [], []
-    t0 = time.time()
-    tr = gzip.open(os.path.join(tdir, "transcript.jsonl.gz"), "wt")
-    err = open(os.path.join(tdir, "session.stderr"), "w")
-    proc = subprocess.Popen([prog, *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=err, text=True, start_new_session=True)
-
     state = {"cwd": work, "calls": 0}
     mapper = (lambda ev, st: h.events(B, ev, st)) if hasattr(h, "events") else None
     envelope = getattr(h, "ENVELOPE", False)
@@ -609,41 +694,41 @@ def _session(t, sw, work, cfg, shim, tdir, prog, home):
                 times.append(dt)
                 tr.write(json.dumps({"t": dt, **small}) + "\n")
 
-    th = threading.Thread(target=reader, daemon=True)
-    th.start()
     timed_out = False
-    try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        log(f"  timeout after {timeout} s; stopping the session")
-        for sig, wait in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
-                break
-            try:
-                proc.wait(timeout=wait)
-                break
-            except subprocess.TimeoutExpired:
-                continue
-    th.join(timeout=10)
-    if envelope:
+    t0, deadline = time.time(), time.monotonic() + timeout
+    with gzip.open(os.path.join(tdir, "transcript.jsonl.gz"), "wt") as tr, open(os.path.join(tdir, "session.stderr"), "w") as err:
+        proc = subprocess.Popen([prog, *args], cwd=work, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=err, text=True, start_new_session=True)
+        th = threading.Thread(target=reader, daemon=True)
         try:
-            env_obj = json.loads("".join(whole))
-        except ValueError:
-            env_obj = None
-        for e in h.envelope_events(env_obj, state):
-            small = metrics.compact(e)
-            dt = round(time.time() - t0, 2)
-            events.append(small)
-            times.append(dt)
-            tr.write(json.dumps({"t": dt, **small}) + "\n")
-    tr.close()
-    err.close()
-    if hasattr(h, "after"):
-        h.after(B, kept, cfg)
-    return events, times, {"exit": proc.returncode, "timed_out": timed_out, "wall_s": round(time.time() - t0, 1),
+            th.start()
+            while proc.poll() is None and not STOPS.asked and not timed_out:
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    timed_out = time.monotonic() > deadline
+            wall = round(time.time() - t0, 1)
+            if timed_out:
+                log(f"  timeout after {timeout} s; stopping the session")
+            elif proc.poll() is None:
+                note("  a stop was asked for: ending the agent's session first")
+        finally:
+            if not end_session(proc):
+                note(f"  some of the session's processes didn't end (process group {proc.pid})")
+            if th.ident:
+                th.join(timeout=10)
+        if envelope:
+            try:
+                env_obj = json.loads("".join(whole))
+            except ValueError:
+                env_obj = None
+            for e in h.envelope_events(env_obj, state):
+                small = metrics.compact(e)
+                dt = round(time.time() - t0, 2)
+                events.append(small)
+                times.append(dt)
+                tr.write(json.dumps({"t": dt, **small}) + "\n")
+    return events, times, {"exit": proc.returncode, "timed_out": timed_out, "wall_s": wall,
                            "timeout_s": timeout, "budget_usd": budget, "max_turns": int(t.get("max_turns", 60))}
 
 
@@ -901,10 +986,12 @@ def cmd_run(a):
     log(f"run {run_id}: {len(tasks)} task(s) on VM {vc['vm']}, model {sw['model']}, cap ${sw['cap']}"
         + (f"; ${spent:.2f} spent already, {len(meta['reservations'])} unsettled reservation(s) counted"
            if old else ""))
-    work, cfg, shim = prepare_workdir(run_id, sw)
     # done = the latest record of each task, unless that was an infrastructure failure (retried)
     done = {r["task"] for r in report.latest(all_recs) if not infra_reason(r)}
+    work = None
     try:
+        with STOPS.held():
+            work, cfg, shim = prepare_workdir(run_id, sw)
         for i, t in enumerate(tasks, 1):
             if t["id"] in done:
                 log(f"[{i}/{len(tasks)}] {t['id']}: already in this run, skipped")
@@ -954,13 +1041,19 @@ def cmd_run(a):
                 meta["stopped"] = why
                 break
     finally:
-        meta["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
-        meta["spent_usd"] = round(spent, 4)
-        write_meta(rdir, meta)
-        shutil.rmtree(work, ignore_errors=True)
-        if not a.keep_running:
-            log(f"stopping {vc['vm']}")
-            mc("stop", timeout=300)
+        with STOPS.held():
+            try:
+                if STOPS.raised:
+                    meta["stopped"] = "interrupted"
+                meta["finished"] = datetime.datetime.now().isoformat(timespec="seconds")
+                meta["spent_usd"] = round(spent, 4)
+                write_meta(rdir, meta)
+            finally:
+                if work:
+                    shutil.rmtree(work, ignore_errors=True)
+                if not a.keep_running:
+                    note(f"stopping {vc['vm']}")
+                    mc("stop", timeout=300, alone=True)
     path = report.write_summary(rdir)
     log(f"summary: {path}")
 
@@ -1095,6 +1188,16 @@ def main():
     rm = sub.add_parser("remetric")
     rm.add_argument("run_id")
     a = ap.parse_args()
+    if a.cmd in ("run", "check"):
+        STOPS.catch()
+    try:
+        command(a)
+    except KeyboardInterrupt:
+        note("stopped")
+        sys.exit(128 + signal.SIGINT)
+
+
+def command(a):
     if a.cmd == "run":
         cmd_run(a)
     elif a.cmd == "remetric":

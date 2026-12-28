@@ -1406,6 +1406,28 @@ CLAIMS = [
     ("bench/README.md", r"\*\*The VM is checked again before every reset\*\*, by the same rules",
      lambda m: "verify_target()                     # right before every reset\n            ok, msg, st = reset_vm()"
      in function_src("bench/bench.py", "run_task")),
+    ("bench/README.md", r"You can stop a run at any time, with Ctrl-C, `kill` or by closing the terminal\.\s+It ends the agent's "
+                        r"session first, with the programs that session started \(its\s+process group\), puts back what the agent's "
+                        r"launcher changed in your settings \(for\s+Codex, the trust it saved for the run's folder\), and then stops "
+                        r"the VM\. A\s+`metacomputer` command under way, such as a reset, is waited for",
+     lambda m: 'if a.cmd in ("run", "check"):\n        STOPS.catch()' in function_src("bench/bench.py", "main")
+     and "for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):" in function_src("bench/bench.py", "Stops.catch")
+     and "        finally:\n            if not end_session(proc):" in function_src("bench/bench.py", "_agent_run")
+     and "os.killpg(proc.pid, sig)" in function_src("bench/bench.py", "end_session")
+     and '    finally:\n        if hasattr(h, "after"):\n            h.after(B, kept, cfg)' in function_src("bench/bench.py", "_session")
+     and "    with STOPS.held():\n        try:\n            r = subprocess.run([CLI, *args]" in function_src("bench/bench.py", "mc")
+     and '    finally:\n        with STOPS.held():' in function_src("bench/bench.py", "cmd_run")
+     and 'mc("stop", timeout=300, alone=True)' in function_src("bench/bench.py", "cmd_run")),
+    ("bench/README.md", r"A\s+session that ends by itself, or at its time limit, is cleaned up the same way\s+before its task is checked",
+     lambda m: function_src("bench/bench.py", "run_task").index("run_session(t, sw, work, cfg, shim, tdir)")
+     < function_src("bench/bench.py", "run_task").index('rec["check"] = check_task(t)')),
+    ("docs/learn.md", r"\*\*Stopping it\*\* \(Ctrl-C, `kill`, a closed terminal\) stops the benchmark with it: the\s+agent's session is "
+                      r"ended and the VM stopped before `learn bench` ends, the second\s+run isn't started, and it says how to pick "
+                      r"the run up where it stopped",
+     lambda m: "for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)" in function_src("lib/learn.py", "run_bench")
+     and "p.send_signal(num)" in function_src("lib/learn.py", "run_bench")
+     and "rc = run[0].wait()" in function_src("lib/learn.py", "run_bench")
+     and "if r.returncode != 0:\n            die(" in function_src("lib/learn.py", "cmd_bench")),
     ("docs/learn.md", r"It refuses the VMs you use: the one your own\s+`config/local.env` names, the one named `metacomputer`, your "
                       r"default computer\s+and an operating system's \(`metacomputer default`\)\. While it can't tell which\s+"
                       r"those are, it refuses every VM",
@@ -1417,7 +1439,7 @@ CLAIMS = [
      lambda m: all("ISOLATED = True" in raw(f"coding-agents/{n}/bench.py") for n in ("gemini", "hermes", "openclaw"))
      and all("ISOLATED = False" in raw(f"coding-agents/{n}/bench.py") for n in ("claude-code", "codex"))
      and 'home = tempfile.mkdtemp(prefix="mcomp-bench-home-")' in function_src("bench/bench.py", "run_session")
-     and "finally:\n        end_isolated(agent, prog, home)" in function_src("bench/bench.py", "run_session")
+     and "finally:\n            end_isolated(agent, prog, home)" in function_src("bench/bench.py", "run_session")
      and "safedelete.rmtree(home, quiet=True)" in function_src("bench/bench.py", "end_isolated")
      and all("yolo" not in function_src(f"coding-agents/{n}/bench.py", "isolate").split('"""')[2]
              for n in ("gemini", "hermes", "openclaw"))

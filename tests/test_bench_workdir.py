@@ -23,15 +23,19 @@ a variable or under `bash -lc` counts as one (and whatever the plain pattern cou
 is read without git, or said as unknown.
 
 And which VM a benchmark may reset (bench/bench.py and `metacomputer learn bench`, in a copy of the checkout with settings
-of its own): never this checkout's main VM or a default computer, nor any while one of those can't be told.
+of its own): never this checkout's main VM or a default computer, nor any while one of those can't be told. In the same kind
+of copy, with stand-ins for the agents and for metacomputer's command: a benchmark that's stopped (Ctrl-C, a kill, a closed
+terminal), or whose task ends in any other way, leaves no process of the agent's session behind.
 """
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "bench"))
@@ -663,7 +667,7 @@ def bench_checkout(td):
     metacomputer command is the caller's to put there. Returns its path."""
     co = os.path.join(os.path.realpath(td), "co")
     for d in ("scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers", "payments", "bench",
-              os.path.join("skills", "metacomputer")):
+              os.path.join("config", "codex"), os.path.join("skills", "metacomputer")):
         shutil.copytree(os.path.join(LAB, d), os.path.join(co, d), ignore=shutil.ignore_patterns("__pycache__", "runs"))
     os.makedirs(os.path.join(co, "config", "vms"))
     for f in ("defaults.env", "netgw-rules.json"):
@@ -780,6 +784,167 @@ def test_which_vm():
         went_on, said = bench_says(os.path.join(co, "config", "defaults.env"))
         check("...and with no config/local.env the main VM is the defaults' one, which is refused", bench_says(spare)[0] == "spare"
               and went_on is None and "main VM" in said, (went_on, said[-400:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+# The agents of these runs: a program that starts a helper in its own process group, leaves the trust Codex would save in its
+# settings, says its processes' ids and does what HOW says (ends: at once, by itself; stubborn: its helper ignores being asked
+# to end), and waits a minute otherwise. And metacomputer's command: it logs what it's asked, and whether the session is still
+# there then; its reset and its stop take a second.
+AGENT = """#!/bin/sh
+case "$*" in *--version*) echo "agent 1.0"; exit 0 ;; esac
+how="$(cat '{td}/how')"
+case "$how" in *stubborn*) (trap '' TERM; exec sleep 60) >/dev/null 2>&1 & ;; *) sleep 60 >/dev/null 2>&1 & ;; esac
+printf '\\n[projects."%s"]\\ntrust_level = "trusted"\\n' "$(pwd -P)" >> '{td}/codex/config.toml'
+echo "$$ $!" > '{td}/pids.new'; mv '{td}/pids.new' '{td}/pids'
+case "$how" in *ends*) echo '{{"type": "turn.completed", "usage": {{}}}}'; exit 0 ;; esac
+exec sleep 60 >/dev/null 2>&1
+"""
+COMMAND = """#!/bin/sh
+still=""; for p in $(cat '{td}/pids' 2>/dev/null); do ! kill -0 $p 2>/dev/null || still=" (its session still there)"; done
+echo "$*$still" >> '{td}/asked'
+case "$1" in
+  status) echo '{{"ready": true, "guest": {{}}}}' ;;
+  who) echo '{{"sessions": [], "direct": []}}' ;;
+  reset|stop) : > '{td}/'"$1"; sleep 1; echo "$1 is done" >> '{td}/asked' ;;
+esac
+exit 0
+"""
+STOPPED = ["stop", "stop is done"]          # what that command logs last: asked with no session left, and left to end
+
+
+def test_stopped_runs():
+    """However a session ends, all of it ends, before the benchmark does anything else: its whole process group, what its
+    launcher changed put back, and then the VM is stopped. `learn bench` waits for that. (Every program is a stand-in; what
+    a check finds left is ended here.)"""
+    td = os.path.realpath(tempfile.mkdtemp(prefix="mcomp-bench-stop-"))
+    co = bench_checkout(td)
+    spare, own, tmp = os.path.join(co, "config", "vms", "spare.env"), os.path.join(td, "own"), os.path.join(td, "tmp")
+    codex, mine = os.path.join(td, "codex", "config.toml"), 'model = "mine"\n'
+    for d in (own, tmp, os.path.dirname(codex), os.path.join(co, "bin")):
+        os.makedirs(d)
+    for path, text in ((os.path.join(own, "codex"), AGENT), (os.path.join(own, "claude"), AGENT),
+                       (os.path.join(co, "bin", "metacomputer"), COMMAND)):
+        with open(path, "w") as f:
+            f.write(text.format(td=td))
+        os.chmod(path, 0o755)
+    with open(spare, "w") as f:
+        f.write("SSH_PORT=2401\nVNC_PORT=6101\n")
+    with open(os.path.join(co, "bench", "tasks", "short.toml"), "w") as f:
+        f.write('id = "short"\ntitle = "a short one"\nroute = "ax"\ntimeout_s = 3\nprompt = "Wait."\ncheck = "C.add(\'x\', 1.0, False)"\n')
+    env = checkout_env(td, MCOMP_CONFIG=spare, CODEX_HOME=os.path.dirname(codex), TMPDIR=tmp)
+    env["PATH"] = own + os.pathsep + env["PATH"]
+
+    def text(name):
+        p = os.path.join(td, name)
+        if not os.path.exists(p):
+            return ""
+        with open(p) as f:
+            return f.read()
+
+    def until(cond, limit):
+        end = time.monotonic() + limit
+        while not cond():
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def gone(pid):
+        try:
+            os.kill(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+
+    def go(argv, how="", stop=None, alone=False, on=("pids",), lost=False):
+        """Run ARGV, its agent doing HOW, and send it STOP once each of the files ON is there: to its process group, as a
+        terminal's Ctrl-C goes, or to it ALONE (LOST: what read its output is gone by then, as a closed terminal is).
+        Returns its exit status, its output, what metacomputer was asked, and the session's processes that are left."""
+        for n in ("pids", "asked", "reset", "stop", "out"):
+            if os.path.exists(os.path.join(td, n)):
+                os.remove(os.path.join(td, n))
+        for path, words in ((os.path.join(td, "how"), how), (codex, mine)):
+            with open(path, "w") as f:
+                f.write(words)
+        shutil.rmtree(env["BENCH_RESULTS"], ignore_errors=True)
+        session = lambda: [int(x) for x in text("pids").split()]     # noqa: E731
+        with open(os.path.join(td, "out"), "w") as out:
+            p = subprocess.Popen(argv, env=env, cwd=td, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if lost else out,
+                                 stderr=subprocess.STDOUT, start_new_session=True,
+                                 preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])
+        try:
+            for n in on if stop else ():
+                until(lambda n=n: os.path.exists(os.path.join(td, n)) or p.poll() is not None, 90)
+                if lost:
+                    p.stdout.close()
+                if p.poll() is None:      # (one that ended before it could be stopped has said why)
+                    (os.kill if alone else os.killpg)(p.pid, stop)
+            rc = p.wait(timeout=120)
+            left = [pid for pid in session() if not until(lambda pid=pid: gone(pid), 5)]
+            return rc, text("out"), text("asked").splitlines(), left
+        finally:
+            for end, ids in ((os.kill, session()), (os.killpg, [p.pid])):
+                for pid in ids:
+                    try:
+                        end(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+            p.wait()
+
+    def put_back():
+        with open(codex) as f:
+            return f.read() == mine and not [n for n in os.listdir(tmp) if n.startswith("mcomp-bench-")]
+
+    bench_py = [sys.executable, "-B", os.path.join(co, "bench", "bench.py"), "run", "--agent", "codex", "--run-id", "r"]
+    # The same, with shorter waits for what's left of a session, and with a reader for its output that can't be started.
+    drive = ("import sys; sys.path.insert(0, sys.argv[1] + '/bench'); import bench\n"
+             "bench.SESSION_END_S = (1, 1, 5)\n"
+             "if sys.argv[2] == 'broken':\n"
+             "    def start(self): raise RuntimeError('no thread today')\n"
+             "    bench.threading.Thread.start = start\n"
+             "sys.argv = ['bench.py', 'run', '--agent', 'codex', '--run-id', 'r', '--tasks', sys.argv[3]]\n"
+             "bench.main()\n")
+    learn = ("import sys; sys.path.insert(0, sys.argv[1] + '/lib'); import learn\n"
+             "learn.learn_store.summary = lambda *a: {'problem': None, 'approved': 1, 'delivered': 0}\n"
+             "learn.main(['bench', '--config', sys.argv[2], '--yes', '--tasks', 'calc-arith', '--run-id', 'r'])\n")
+    try:
+        for what, sig, how in (("Ctrl-C", signal.SIGINT, {}), ("a kill", signal.SIGTERM, {"alone": True}),
+                               ("a closed terminal", signal.SIGHUP, {"alone": True, "lost": True})):
+            rc, out, asked, left = go([*bench_py, "--tasks", "calc-arith,calc-chart"], stop=sig, **how)
+            check(f"{what} during a session: every process of the agent's session ends, then the VM is stopped, and no other "
+                  "task starts", left == [] and asked[-2:] == STOPPED and asked.count("reset --yes") == 1, (rc, left, asked, out[-400:]))
+            check("...what its launcher had changed is put back, no work folder is left, and it ends as one that was stopped",
+                  put_back() and (rc == 128 + sig or how.get("lost") and rc != 0) and "Traceback" not in out, (rc, out[-600:]))
+            meta = json.loads(text(os.path.join("results", "r", "run.json")) or "{}")
+            check("...its run.json says so, and keeps the task's budget as spent for a later resume", meta.get("stopped") == "interrupted"
+                  and [r["task"] for r in meta.get("reservations") or []] == ["calc-arith"], meta)
+        rc, out, asked, left = go([*bench_py, "--tasks", "calc-arith"], stop=signal.SIGTERM, alone=True, on=("reset",))
+        check("a stop while the VM is being reset: that command ends first, no session starts, and the VM is stopped",
+              rc == 143 and "reset is done" in asked and asked[-2:] == STOPPED and not text("pids"), (rc, asked, out[-400:]))
+        rc, out, asked, left = go([*bench_py, "--tasks", "calc-arith"], stop=signal.SIGINT, on=("pids", "stop"))
+        check("Ctrl-C again while the VM is being stopped: it's stopped all the same", rc == 130 and left == []
+              and asked[-2:] == STOPPED and put_back(), (rc, left, asked, out[-400:]))
+        rc, out, asked, left = go([sys.executable, "-B", "-c", drive, co, "", "short"], "stubborn")
+        rec = json.loads(text(os.path.join("results", "r", "short", "result.json")) or "{}")
+        check("a task's time limit: a helper of the session that doesn't end when asked is ended too, before the check",
+              rc == 0 and left == [] and asked[-2:] == STOPPED and not [a for a in asked if "still there" in a]
+              and (rec.get("session") or {}).get("timed_out") is True, (rc, left, asked, out[-400:]))
+        rc, out, asked, left = go([sys.executable, "-B", "-c", drive, co, "", "short"], "ends")
+        rec = json.loads(text(os.path.join("results", "r", "short", "result.json")) or "{}")
+        check("a session that ends by itself and leaves a helper behind: the same, and it counts as ended by itself",
+              rc == 0 and left == [] and not [a for a in asked if "still there" in a] and put_back()
+              and (rec.get("session") or {}).get("timed_out") is False and rec["session"].get("exit") == 0, (rc, left, asked, out[-400:]))
+        rc, out, asked, left = go([sys.executable, "-B", "-c", drive, co, "broken", "short"])
+        check("an error of the benchmark's own once the session has started: the session ends all the same", rc != 0
+              and "no thread today" in out and left == [] and asked[-2:] == STOPPED and put_back(), (rc, left, asked, out[-400:]))
+        for what, sig, how in (("Ctrl-C", signal.SIGINT, {}), ("a kill", signal.SIGTERM, {"alone": True})):
+            rc, out, asked, left = go([sys.executable, "-B", "-c", learn, co, spare], stop=sig, **how)
+            check(f"{what} during learn bench: it waits until the benchmark has ended the session and stopped the VM",
+                  left == [] and asked[-2:] == STOPPED and rc == 128 + sig, (rc, left, asked, out[-400:]))
+            check("...and doesn't start the run with the lessons: it says how to go on", asked.count("reset --yes") == 1
+                  and "to pick it up where it stopped" in out and "Traceback" not in out, (asked, out[-600:]))
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -1060,6 +1225,7 @@ def main():
     test_own_commands_env()
     test_session_launchers_env()
     test_which_vm()
+    test_stopped_runs()
     test_hermes_gateway_identity()
     test_cli_counting()
     td = tempfile.mkdtemp(prefix="mcomp-bench-test-")

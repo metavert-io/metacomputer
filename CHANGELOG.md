@@ -335,6 +335,12 @@ All notable changes to metacomputer are recorded here. The format follows
   (`metacomputer default`) they took that one for it, and the VM your `config/local.env` names could be reset. Now that VM
   is refused whichever computer is the default, and so are your default computer and an operating system's; while it can't
   be told which those are, every VM is. `--allow-main-vm` still lets `bench/bench.py` use one of them.
+- **Stopping a benchmark ends the agent's session too** (`bench/bench.py`, `lib/learn.py`; bench/README.md). After Ctrl-C
+  the headless session went on by itself: it spent until its budget was used up, and what its launcher had changed in
+  Codex's settings stayed. Now Ctrl-C, `kill` and a closed terminal end the session first, with the programs it started,
+  then put those settings back and stop the VM, and `learn bench` waits for all of it. What a session leaves running when
+  it ends by itself, or at its time limit, is ended before its task is checked. `run.json` says when a run was
+  interrupted.
 - **What says to rebuild a VM names that VM** (`status`, `start`, `volume create`, `secrets bind`, `claude`, `update`,
   the event for an interrupted build). Beside other VMs, some said `metacomputer build --replace`, which is the main or
   default VM's; now it's `metacomputer --vm NAME build --replace`.
