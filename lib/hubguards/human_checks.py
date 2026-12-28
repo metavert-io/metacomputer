@@ -1,23 +1,26 @@
 """Human checks on screen (BOT_CHECK; SECURITY.md "Human checks on screen"; lib/botcheck.py recognises them).
 
-A window read that shows a CAPTCHA or a bot check gets the hub's note telling the agent to hand it to the user, and an
+A window read (get_window_state's, what a run_steps batch observed, a window's state that a run_script returned:
+window_reads) that shows a CAPTCHA or a bot check gets the hub's note telling the agent to hand it to the user, and an
 event (needs_you.captcha); with BOT_CHECK=on the window is marked, and acting calls that could reach it (by window,
 element token (the token's own read's window too), pid, an app or title that could resolve to it, each run_steps step by
 the step model, each drag of parallel_mouse_drag, a page tool's target by the window it was bound to) are refused, as
 are run_script and a page tool the hub can't place while any window is marked, until a whole read of it no longer shows
-the check, or any read does after a handoff opened. When the person ends a `handoff --why captcha` with Hand back or
-`handoff done` (owners.handed_back: the handoff record, which only their own routes end as done), each window marked
-then, whose check the hub saw in a whole read, is cleared by them instead (bot_handed_back): a read that still shows
-the same check (its kind, the window's title and site, the check's wording) gets a note rather than a mark, and only
-what could reach the check's widget stays refused (cleared_why: its rows by element token, pixel input aimed there, page
-input there, a script, and what the hub can't place). BOT_CHECK=note notes only; off does neither."""
+the check, or any get_window_state does after a handoff opened. When the person ends a `handoff --why captcha` with
+Hand back or `handoff done` (owners.handed_back: the handoff record, which only their own routes end as done), each
+window marked then, whose check the hub saw in a whole read, is cleared by them instead (bot_handed_back): a read that
+still shows the same check (its kind, the window's title and site, the check's wording) gets a note rather than a mark,
+and only what could reach the check's widget stays refused (cleared_why: its rows by element token, pixel input aimed
+there, page input there, a script, and what the hub can't place). BOT_CHECK=note notes only; off does neither."""
 import collections
+import itertools
 import re
 import time
 
 import botcheck
 import hub_notes
 import owners
+import secretmask
 from hubguards import Refusal, fails_closed, name_of
 from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, TOKEN_RE, names_target, window_keys
 
@@ -26,6 +29,7 @@ BOT_CHECK_HINT = "metacomputer handoff --why captcha; when it returns, read the 
 MAX_ROW_READS = 64                 # reads whose widget rows are kept (bot_rows), oldest out first
 MAX_SEEN = 64                      # windows whose last check is kept (bot_seen), and windows cleared (bot_cleared)
 MAX_MARKS = 64                     # windows marked (bot_marks), oldest out first (drop_mark)
+MAX_SCRIPT_READS = 8               # windows' states in what a script returned that are looked at (window_reads)
 # A window cleared by the person's hand-back: what its refusals' structured hint says, by why (cleared_why).
 CLEARED_HINTS = {
     "widget": "don't click, tick or type into the check; the person ticks it again, and submits, when the site needs it",
@@ -48,6 +52,11 @@ PAGE_TOOLS = PAGE_INPUT + ("browser_navigate", "browser_dialog")
 # The acting calls the bot check looks at.
 ACTING = tuple(sorted(INPUT_TOOLS)) + ("set_value", "run_steps", "run_script") + PAGE_TOOLS
 UNPLACED = {"unplaced": True}      # a part of a call the hub can't place (a page tool's unknown target, a drag's window)
+# A read of a window in a call's answer (window_reads): the window (None: it can't tell) and its pid, the read as
+# get_window_state answers one, whether it's of the whole window, and whether it lifts a mark after a handoff when it
+# isn't; then what look saw in it: botcheck.scan's answer (None: not looked at) and the check's widget rows; and the pid
+# the call named for it, for a read that doesn't say.
+WindowRead = collections.namedtuple("WindowRead", "wid pid res whole lifts scan rows named", defaults=(None, None, None))
 
 
 def _int(v):
@@ -62,23 +71,23 @@ class HumanChecks:
     bot_marks, bot_seen, bot_cleared and bot_missed are cleared for a new driver runtime, but not for the hub's own
     reconnect after an input reset (the same windows); bot_rows always."""
 
-    def mark_bot_check(self, r):
-        """A window read (r, the RESULT point's context) that shows a human check (a CAPTCHA, a site's "verify you are
-        human" page): a note telling the agent to hand it to the user, needs_you.captcha (once per window per 10 min),
-        and with BOT_CHECK=on the window is marked, so acting calls aimed at it are refused (bot_target). A whole read
-        of it without the check (no query, no since) lifts the mark, as does any read without it after a handoff opened.
+    def mark_bot_check(self, r, read):
+        """A window read (one of window_reads) in an answer (r, the RESULT point's context) that shows a human check (a
+        CAPTCHA, a site's "verify you are human" page): a note telling the agent to hand it to the user,
+        needs_you.captcha (once per window per 10 min), and with BOT_CHECK=on the window is marked, so acting calls
+        aimed at it are refused (bot_target). A whole read of it without the check (no query, no since) lifts the mark,
+        as does any get_window_state read without it after a handoff opened.
         Only a whole read records the check it shows (bot_seen: what a hand-back clears); a narrow one never replaces
         it. A window the person cleared (bot_handed_back) that shows the same check again gets cleared_note instead of
         a mark; any change (the kind, the title, the site, a text the marks match that wasn't there) ends that and
         marks it again, and a whole read without the check ends it.
-        The decision is taken on what look saw (r.bot_scan: the read as the VM sent it, before any RESULT step reshaped
+        The decision is taken on what look saw (read.scan: the read as the VM sent it, before any RESULT step reshaped
         it); a read the check couldn't look at, or one look didn't get to, lifts nothing and says so; when this raises,
-        mark's failure step does the same, unless the decision was made (r.decided) before it raised."""
-        pend, res, args, sc = r.pend, r.res, r.args, r.sc
-        wid = window_of(sc, args)
+        mark does the same, unless the decision was made (r.decided) before it raised."""
+        pend, res, wid = r.pend, r.res, read.wid
         if wid is None:
             return
-        kind, checked, matches = r.bot_scan if r.bot_scan is not None else (None, False, None)
+        kind, checked, matches = read.scan if read.scan is not None else (None, False, None)
         with self.bot_lock:                     # the bot check's state (lib/mcp_hub.py): this read's decision, one step
             now = time.time()
             self.bot_handed_back(now)
@@ -87,7 +96,7 @@ class HumanChecks:
             if clear is not None and not self.clearance_holds(wid, clear, now):
                 self.drop_clearance(wid)
                 clear = None
-            whole = whole_read(args, res)
+            whole = read.whole and not r.withheld     # (what the client doesn't get lifts nothing)
             if not checked and not kind:
                 held = self.bot_marks.get(wid)
                 hub_notes.add(res, botcheck.unchecked_note(wid, held[0] if held else None,
@@ -96,11 +105,11 @@ class HumanChecks:
                 self.note(f"bot check: a read of window {wid} couldn't be checked"
                           + ("; its mark stays" if held else ""), kind="bot check failed")
             elif kind:
-                title, site = botcheck.title_of(res), self.page_site(wid)
+                title, site = botcheck.title_of(read.res), self.page_site(wid)
                 if clear is not None:
                     if (kind == clear["kind"] and title == clear["title"] and site == clear["site"] and checked
                             and matches is not None and set(matches) <= clear["matches"]):
-                        self.keep_rows(sc, args, res, wid, r.bot_rows)
+                        self.keep_rows(read)
                         hub_notes.add(res, botcheck.cleared_note(kind, wid, clear["at"],
                                                                  self.host_of(pend.get("client"))), front=True)
                         r.decided.add(name_of(mark))
@@ -109,7 +118,8 @@ class HumanChecks:
                         return
                     self.drop_clearance(wid)
                     self.note(f"bot check: window {wid} changed since the person handled its check", kind="bot check")
-                pid = args.get("pid") if isinstance(args.get("pid"), int) else self.window_pid.get(wid)
+                # (None when none of them says: the window list does then, for a call that names a process: bot_snapshot)
+                pid = next((p for p in (read.pid, self.window_pid.get(wid), read.named) if _int(p)), None)
                 on = self.bot_mode == "on"
                 missed, unseen = None, False
                 if on:
@@ -121,7 +131,7 @@ class HumanChecks:
                         self._remember(self.bot_seen, wid, {
                             "kind": kind, "title": title, "site": site,
                             "matches": frozenset(matches) if checked and matches is not None else None}, MAX_SEEN)
-                    self.keep_rows(sc, args, res, wid, r.bot_rows)
+                    self.keep_rows(read)
                     seen = self.bot_seen.get(wid)
                     unseen = seen is None or seen["matches"] is None or seen["kind"] != kind
                     # A hand-back that couldn't clear it (bot_missed) is settled only once a whole read has shown the
@@ -139,7 +149,7 @@ class HumanChecks:
                                       "your agent (or run `metacomputer handoff done` if it handed you the computer)",
                                data=data, debounce=f"botcheck{wid}")
             elif wid in self.bot_marks:
-                if whole or (self.handoff_seen > self.bot_marks[wid][2] and not res.get("isError")):
+                if whole or (self.handoff_seen > self.bot_marks[wid][2] and read.lifts and not r.withheld):
                     self.drop_mark(wid)
                     r.decided.add(name_of(mark))
                     self.note(f"human check gone from window {wid}", kind="bot check")
@@ -189,14 +199,13 @@ class HumanChecks:
             self.bot_seen.pop(wid, None)
             self.bot_missed.pop(wid, None)
 
-    def keep_rows(self, sc, args, res, wid, rows):
-        """Which rows of this read are the check's widget and which it can't place (look's r.bot_rows:
+    def keep_rows(self, read):
+        """Which rows of this read are the check's widget and which it can't place (look's read.rows:
         botcheck.widget_rows), by its snapshot id, for the element tokens it handed out. Kept only for a whole read
         whose tree showed the widget's rows: a token from any other read (a query, a diff, a tree that couldn't be read,
         a check shown only by the title or a page's own wording) can't be told apart from the widget (cleared_why)."""
-        sid = sc.get("snapshot_id")
-        if (rows is not None and rows.widget and isinstance(sid, str) and SNAPSHOT_RE.fullmatch(sid)
-                and whole_read(args, res)):
+        wid, rows, sid = read.wid, read.rows, structured(read.res).get("snapshot_id")
+        if rows is not None and rows.widget and isinstance(sid, str) and SNAPSHOT_RE.fullmatch(sid) and read.whole:
             self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)
 
     def page_site(self, wid):
@@ -298,7 +307,8 @@ class HumanChecks:
         again, a window the list doesn't show is gone, but only for a mark or clearance that was there before the
         request, is unchanged since and was recorded before the list was asked for (the record's asked_at); anything
         newer stays. The snapshot is taken in that same hold, so a window moving from cleared to marked meanwhile is in
-        one of the two (bot_target, bot_cleared_target decide on it alone)."""
+        one of the two (bot_target, bot_cleared_target decide on it alone). In it, a window whose process no read said
+        has the one the list shows; None stays when the list doesn't say either, and counts as any."""
         if name not in ACTING:
             return None
         now = time.time()
@@ -324,12 +334,17 @@ class HumanChecks:
                         self.drop_clearance(w)                # the window has gone (closed, or a new runtime)
             if not self.bot_marks and not self.bot_cleared:
                 return None
-            return (collections.OrderedDict(self.bot_marks), collections.OrderedDict(self.bot_cleared),
+            of = {w["window_id"]: w["pid"] for w in rec.windows or () if _int(w.get("pid"))}
+            return (collections.OrderedDict((w, m if _int(m[1]) else (m[0], of.get(w), m[2]))
+                                            for w, m in self.bot_marks.items()),
+                    collections.OrderedDict((w, c if _int(c["pid"]) else dict(c, pid=of.get(w)))
+                                            for w, c in self.bot_cleared.items()),
                     dict(self.bot_rows))
 
     def bot_target(self, name, args, marks):
         """(window id, kind) of a marked window (marks: bot_marks as bot_snapshot took it) an acting call could reach,
-        else None: a window_id, an element token's window (whatever window_id says), a pid with a marked window, or an
+        else None: a window_id, an element token's window (whatever window_id says), a pid with a marked window (any pid,
+        when nothing says whose window it is), or an
         app or title that could resolve to one (every match, off-screen ones too); a part it can't place (call_specs, an
         element token whose read it can't place), pixel input aimed at the desktop (desktop_pixels) and run_script reach
         every marked window."""
@@ -354,7 +369,7 @@ class HumanChecks:
             pid = spec.get("pid")
             if _int(pid):
                 for w, (kind, mpid, _t) in marks.items():
-                    if mpid == pid:
+                    if mpid is None or mpid == pid:
                         return w, kind
             if any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in ("app", "window")):
                 for w in self.resolve_named(spec, every=True) or []:
@@ -412,7 +427,7 @@ class HumanChecks:
         out = []
         pid = spec.get("pid")
         if _int(pid):
-            out += [w for w, c in cleared.items() if c["pid"] == pid]
+            out += [w for w, c in cleared.items() if c["pid"] is None or c["pid"] == pid]
         if any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in ("app", "window")):
             rec = self.named_record()
             found = self.resolve_named(spec, every=True, rec=rec)
@@ -480,6 +495,44 @@ def whole_read(args, res):
     """A read of the whole window: no query, no since, its tree asked for, and not an error."""
     return (args.get("query") in (None, "") and args.get("since") in (None, "")
             and args.get("include_accessibility_tree", True) is not False and not res.get("isError"))
+
+
+def structured(res):
+    """A read's structured part, or nothing when it isn't an object."""
+    sc = res.get("structuredContent")
+    return sc if isinstance(sc, dict) else {}
+
+
+def window_reads(r):
+    """The reads of a window in an answer (r: hubguards.Result), as the VM sent them: a get_window_state's own; what a
+    run_steps batch observed, which the driver reads after a step that failed too; and each window's state a run_script
+    returned (what it returned, or what's right inside that), at most MAX_SCRIPT_READS and one more. A batch observes
+    what changed, in at most 250 rows, unless told otherwise: it's a read of the whole window only when nothing was left
+    out by the driver's own count (secretmask.read_problem). What a script asked the driver for isn't known: never."""
+    args, res = r.args, r.res
+    if r.tool == "get_window_state":
+        return [WindowRead(window_of(r.sc, args), args.get("pid"), res, whole_read(args, res), not res.get("isError"))]
+    if r.tool == "run_script":
+        value = r.sc.get("value")
+        inside = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+        states = (st for st in itertools.chain((value,), inside) if isinstance(st, dict) and _int(st.get("window_id"))
+                  and (st.get("tree_markdown") is not None or st.get("tree_diff") is not None))
+        return [WindowRead(st["window_id"], st.get("pid"), {"structuredContent": st}, False, False)
+                for st in itertools.islice(states, MAX_SCRIPT_READS + 1)]
+    seen = r.sc.get("observation") if r.tool == "run_steps" else None
+    if seen is None or (isinstance(seen, dict) and seen.get("ok") is False):
+        return []                                 # (nothing was read)
+    state, content = (seen.get("state") if isinstance(seen, dict) else seen), res.get("content")
+    # The answer's first text is the batch's own (what each step did, by the elements' names); the read's follow it.
+    read = {"content": content[1:] if isinstance(content, list) else content, "structuredContent": state}
+    asked = args.get("observe") if isinstance(args.get("observe"), dict) else {}
+    st = structured(read)
+    whole = isinstance(st.get("tree_markdown"), str) and secretmask.read_problem(asked, read) is None
+    wid = window_of(st, {**args, **asked})
+    # Whose window it is, when the read doesn't say: the process observe names, or the batch's own when it's the batch's
+    # window (a step, or observe, can have gone on to another program's). Else nobody said (bot_snapshot asks the list).
+    says = asked if "pid" in asked else args if wid == window_of({}, args) else {}
+    return [WindowRead(wid, st.get("pid"), read, whole, False, named=says.get("pid"))]
 
 
 def drag_specs(args):
@@ -554,9 +607,8 @@ def gate(hub, call):
     return None
 
 
-def mark_failed(hub, r):
-    """mark's failure step (run_each): the read says it wasn't checked, and a mark the window has stays."""
-    wid = window_of(r.sc, r.args)
+def say_unchecked(hub, r, wid):
+    """The answer says that its read of window wid wasn't checked; a mark the window has stays."""
     held = hub.bot_marks.get(wid) if wid is not None else None
     now = time.time()
     start = max(held[2], hub.bot_life.get(wid, held[2])) if held else 0.0
@@ -565,25 +617,43 @@ def mark_failed(hub, r):
     hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
 
 
+def mark_failed(hub, r):
+    """mark's failure step (run_each): the answer says it wasn't checked, for the window it's of when it's of one."""
+    say_unchecked(hub, r, r.bot_reads[0].wid if r.bot_reads and len(r.bot_reads) == 1 else window_of(r.sc, r.args))
+
+
 def look(hub, r):
-    """RESULT, first: the bot check looks at a window read as the VM sent it (masked at MESSAGE), before any step
-    reshapes it: the hidden-text marks and the hub's notes put a list where the VM's content wasn't one, which would
-    look like a read the check could read. mark decides on what this saw (r.bot_scan: botcheck.scan's (kind,
-    checked, matches); r.bot_rows: the check's widget rows in a whole tree, botcheck.widget_rows); when this doesn't
-    run or fails, mark counts the read as unchecked."""
-    if hub.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:
-        r.bot_scan = botcheck.scan(r.res)
-        sc, args = r.sc, r.args
-        if (isinstance(sc.get("tree_markdown"), str) and sc.get("tree_diff") is None
-                and args.get("query") in (None, "") and args.get("since") in (None, "")):
-            r.bot_rows = botcheck.widget_rows(sc["tree_markdown"])
+    """RESULT, first: the bot check looks at each window read in the answer (window_reads) as the VM sent it (masked at
+    MESSAGE), before any step reshapes it: the hidden-text marks and the hub's notes put a list where the VM's content
+    wasn't one, which would look like a read the check could read. mark decides on what this saw (r.bot_reads: each with
+    its scan, botcheck.scan's (kind, checked, matches), and its rows, the check's widget rows in a whole tree,
+    botcheck.widget_rows); when this doesn't run or fails, mark counts the reads as unchecked."""
+    if hub.bot_mode != "off" and not r.orphan:
+        reads = window_reads(r)
+        for i, read in enumerate(reads[:MAX_SCRIPT_READS]):    # (one past that stays unlooked at, and says so)
+            sc = structured(read.res)
+            tree = sc.get("tree_markdown") if read.whole and sc.get("tree_diff") is None else None
+            reads[i] = read._replace(scan=botcheck.scan(read.res, bare=r.tool == "run_script"),
+                                     rows=botcheck.widget_rows(tree) if isinstance(tree, str) else None)
+        r.bot_reads = reads
     return None
 
 
 @fails_closed(mark_failed)
 def mark(hub, r):
     """RESULT: a window read that shows a human check: the note, the event, the mark (or the mark lifted), as look saw
-    the read."""
-    if hub.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:
-        hub.mark_bot_check(r)
+    the read. Each read in the answer on its own: when it fails on one, the answer says that one wasn't checked, unless
+    it was decided (r.decided) by then, and the reads after it are still looked at. When saying so fails, this step has
+    failed (run_each)."""
+    if hub.bot_mode != "off" and not r.orphan:
+        for read in window_reads(r) if r.bot_reads is None else r.bot_reads:
+            r.decided.discard(name_of(mark))
+            try:
+                hub.mark_bot_check(r, read)
+            except Exception as e:                # (logged as run_each does: the exception's type, never its text)
+                decided = name_of(mark) in r.decided
+                hub.note(f"{name_of(mark)} failed ({type(e).__name__})" + (" after its check was made" if decided else "")
+                         + "; the reads after it are still looked at", kind="result step failed")
+                if not decided:
+                    say_unchecked(hub, r, read.wid)
     return None

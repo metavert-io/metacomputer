@@ -166,9 +166,8 @@ class ChromeGuard:
                 args["delivery_mode"] = "foreground"
                 notes.append(f"batch sent in the foreground (background input to {G} is ignored)")
             for t, a in guarded_steps:
-                # explicit background, or no mode in a batch whose default isn't foreground
-                if t in INPUT_TOOLS and a.get("delivery_mode") != "foreground" and (
-                        a.get("delivery_mode") == "background" or args.get("delivery_mode") != "foreground"):
+                # a step's own mode counts, else its batch's: anything but foreground
+                if t in INPUT_TOOLS and (a if "delivery_mode" in a else args).get("delivery_mode") != "foreground":
                     a["delivery_mode"] = "foreground"
                     if not top_guarded and not notes:
                         notes.append(f"{G} steps sent in the foreground (background input to {G} is ignored)")

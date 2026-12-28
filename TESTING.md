@@ -1670,7 +1670,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (111 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (112 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1939,27 +1939,31 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   responsive --device, the Firefox page tools on the form fixture (and a password field refused), a trace
   exported as a Playwright test, and the hub's human-check note and refusal.
 - `python3 tests/test_botcheck.py`: `lib/botcheck.py`: each common human check (reCAPTCHA, hCaptcha, Cloudflare's
-  widget, wording and "Just a moment..." title, press-and-hold, DataDome, Arkose, Google's "unusual traffic" page)
-  is recognised from a window read, pages that only talk about CAPTCHAs aren't, a huge tree is read only so far, and
-  the event carries the kind only; a read it can't look at in full (content that isn't a list, a tree or title that
-  isn't text and other shapes; text past `MAX_SCAN` characters or content past `MAX_BLOCKS` parts, the challenge just
-  past the limit; no text at all) is told apart from one with nothing in it, a read right at the limits is checked, a
-  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays;
-  the texts the marks matched (each once, in the order found; at most `MAX_MATCHES`, each cut to `MATCH_MAX`
-  characters; none given past the cap or for a read it didn't look at in full); which rows of a whole tree are the
-  check's widget, on `tests/fixtures/bot_check/form-with-check.md` (a real reCAPTCHA widget's rows on an invented
-  form): the rows the marks match, the rows inside them and those they sit in up to the page's document, the whole of
-  the check's own frame inside the page, never the form's other fields, the box beside the check or the submit button;
-  a press-and-hold check the page draws (its button and box beside the matched headings: their container, not the
-  page); a matched row that is itself the check's frame (a numbered frame named for reCAPTCHA, hCaptcha or Cloudflare,
-  or an unnumbered one whose document is matched too) as the widget with its rows and the rows it sits in, never the
-  form around it (its entry and submit button stay usable); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`)
-  read row by row; a role with a digit and a row with
-  a value and no name read as rows; a line it can't read making only its own rows and those under it unknown
-  ("unclear"), as are a row number on two lines, a number no line has and one past the highest; none told apart for
-  more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES`
-  matched rows; and the words for a check the person handled (the note, each refusal, a host without a shell). The
-  hub's note and refusal are in `test_hub.py` ("human checks on screen", "a human check the person handled").
+  widget, wording and "Just a moment..." title, press-and-hold, DataDome, Arkose, Google's "unusual traffic" page) is
+  recognised from a window read (a title with each browser's name after it, a private window's too, and not one that
+  only has those words in it), pages that only talk about CAPTCHAs aren't, in a read of what changed a check in a row
+  that came or changed counts, in any line of its text, and one only in the rows that went (the last ones, as many as
+  the driver counted) doesn't, a huge tree is read only so far, and the event carries the kind only; a read it can't
+  look at in full (content that isn't a list, a tree or title that isn't text and other shapes; text past `MAX_SCAN`
+  characters or content past `MAX_BLOCKS` parts, the challenge just past the limit; no text at all) is told apart from
+  one with nothing in it (a window's state alone whose tree is empty, as a script's search that found nothing returns
+  it, is one of those), a read right at the limits is checked, a check found in the parts it could read still counts,
+  and the note on an unchecked read says a window's mark stays; the texts the marks matched (each once, in the order
+  found; at most `MAX_MATCHES`, each cut to `MATCH_MAX` characters; none given past the cap or for a read it didn't
+  look at in full); which rows of a whole tree are the check's widget, on
+  `tests/fixtures/bot_check/form-with-check.md` (a real reCAPTCHA widget's rows on an invented form): the rows the
+  marks match, the rows inside them and those they sit in up to the page's document, the whole of the check's own
+  frame inside the page, never the form's other fields, the box beside the check or the submit button; a
+  press-and-hold check the page draws (its button and box beside the matched headings: their container, not the page);
+  a matched row that is itself the check's frame (a numbered frame named for reCAPTCHA, hCaptcha or Cloudflare, or an
+  unnumbered one whose document is matched too) as the widget with its rows and the rows it sits in, never the form
+  around it (its entry and submit button stay usable); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`) read
+  row by row; a role with a digit and a row with a value and no name read as rows; a line it can't read making only
+  its own rows and those under it unknown ("unclear"), as are a row number on two lines, a number no line has and one
+  past the highest; none told apart for more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or
+  more than `MAX_WIDGET_MATCHES` matched rows; and the words for a check the person handled (the note, each refusal, a
+  host without a shell). The hub's note and refusal are in `test_hub.py` ("human checks on screen", "a human check the
+  person handled").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
   and narrowing a list without a terminal, widening it and lifting it early refused without one and accepted at a
@@ -2708,7 +2712,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (548 checks, about 4 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (614 checks, about 5 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2792,6 +2796,10 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   acting call after it is refused); and the ordinary flow, no call during the handoff: the hand-back counts as a
   handoff since the mark, so a narrow read without the check lifts it, while a mark made after that handoff isn't
   lifted so;
+- a human check in what a batch observed: one that came with the batch's last step gets the note and marks the window
+  (the next click there is refused, nothing sent), and so does one in the read the driver makes after a failed step; a
+  check among the rows that went gives no new note and lifts nothing, and an observation of the whole window without
+  the check lifts the mark;
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2825,6 +2833,13 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   answer over one driver connection, the driver sees distinct rewritten ids,
   `initialize` and `tools/list` never reach it, `tools/list_changed` reaches the
   clients, `status` from inside and `hub status` from outside;
+- the driver's handshake and its tool, resource and prompt lists, looked at before the hub uses or saves them: with no
+  tool in the list, or one of the wrong shape (7 kinds), the list from before stays, nothing of the new one is saved,
+  a hub that starts later starts, and the next good list is used; a handshake of the wrong shape (5 kinds) fails that
+  call, which says so, and the next call connects; a saved copy of the wrong shape or without its tools (25 kinds) is
+  passed over, by the hub and the bridge, for the one metacomputer comes with, and the next connection replaces it;
+  what speaks in the hub's name there is marked as the VM's (such a key moved, nothing left out, nothing marked
+  twice), in lists an earlier version saved too, whether the hub or the bridge gives them;
 - driver sessions: a Claude Code session gets its own and it ends when the
   session disconnects; `call --session` carries an element token from one call
   to the next (and with `MCP_HUB=off` it doesn't); a recording started by a
@@ -2833,6 +2848,20 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   with other settings refused while another client uses the hub, and the hub
   restarting for it when it's alone; the driver dropping fails the pending
   request clearly and the next call reconnects;
+- the stops the hub decides on itself: idle exit waits for a key a site made that's held, for a window that shows one
+  and for a `secrets capture --begin` shield, its idle time starts when that ends (the hub still knows a released
+  value then), and a client with other settings is told that one of these, or a driver recording, keeps the hub; a
+  restart decided on while nothing used the hub is off, not put off, once a client has connected, while a call still
+  runs or when the dispatch lock can't be had, and the client that wanted it hears so within seconds; one whose hub
+  never restarts says that it didn't, and one whose hub takes seconds to go starts the next only once it has gone; and
+  a look at whether it's idle that fails doesn't end the hub;
+- a hub that closes a client's connection once it has read the hello, without an answer: the client asks again and is
+  let in, by the same hub or by the next one when that hub ends; after three times it says so; a refusal is final at
+  once;
+- a driver recording the driver can't be asked about: refused in the session that started it (one the driver ended),
+  it's asked without a session, and the hub goes by that; an odd answer, an error, one that says nothing or none
+  leaves the recording counted as running nine asks in a row, any answer that says it runs starts the count again, and
+  the tenth ends it for idle exit, a restart for other settings and `hub stop --if-idle`, with a line in `hub.log`;
 - limits: a client message over the limit gets an error and its connection
   closes while the others carry on; a driver message over the limit, and a driver
   line that never ends, fail the request and drop the driver connection (memory
@@ -2844,6 +2873,11 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   while another session acts (nothing reaches the driver; `needs_you.in_use`
   with the project), reads allowed, a call claims the computer for its holder,
   an acting call waits for the owners lock and a read doesn't;
+- a read keeps only its own session's claim: fresh while the session has the computer, without waiting for the owners
+  lock; after `metacomputer release` reads still work and claim nothing, and the next acting call is refused while
+  another session has the computer and claims it when it's free; a claim gone idle isn't renewed once another session
+  has the computer (with nobody there it is), nor is one a later connection in the same name wrote; a damaged claim
+  file, or one that can't be written, fails no read;
 - a handoff (`metacomputer handoff`): while the user has the computer, Claude Code's,
   `call`'s and a script's acting calls are refused (`user_has_computer`, nothing reaches
   the driver, no `needs_you.in_use`), the session that asked included, and so is a
@@ -2909,6 +2943,10 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   `type_text_chars` and `run_actions` are guarded as type_text and run_steps, typing pauses written as `{type: ...}`
   or a string count in pacing's budget, a mixed batch of shorthand forms is paced and guarded step by step, and
   `triple_click` and pixels sent as strings reach the coordinate guard. (Against the hub of dba0af9 these fail.)
+  A `delivery_mode` is read as the driver's dispatch reads it, in a call and for a batch (`foreground` in any case,
+  anything else as background, its old name `dispatch` only without one). A step's own is `foreground` or `background`,
+  in every form of a step; null, like none, takes the batch's, and the device guard judges the step by that; any other
+  mode, or `dispatch`, is refused with the step's number and nothing is sent.
   Rewrites chain to a fixed point (a key name, hotkey or press alias with a symbol key ends as type_text: 1,007
   cases); 200,000-digit near-numbers are read in linear time and strings over 64 characters aren't tried; a batch over
   64 items is refused on the list as sent, before folding, by the normaliser and by the hub.
@@ -3067,7 +3105,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (390 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (432 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -3147,14 +3185,27 @@ bullet; architecture.md, "The hub").
   reviewers' case through MESSAGE, RESULT and ANSWER (that read with a clean tree and an element addressing AI agents,
   which the hidden-text marks put in a content list) keeps the mark, and the next click there is refused; a read whose
   structured `window_id` is a boolean marks the call's window, and its failure note names it;
+- what a batch observed, or a window's state a script returned, as a read of its window (the bot check on the real
+  Hub; the driver's own answers from `tests/fixtures/hidden_text/` with rows added): a check in the whole window,
+  among the rows that came or changed (after a line that starts like a row that went, too), shown by the title alone,
+  in the read after a failed step, in a script's state or in one of several gets the note first, the mark and one
+  event; one named only in the batch's own lines, among the rows that went or in a script's other values gets none of
+  them; an observation of the whole window lifts a mark, and what changed, a read cut short, fewer rows than the
+  window has, a query's rows, a read that failed and a script's state don't; with an observation the hub can't look
+  at, or a look or a mark that raises, the answer says it wasn't checked and the mark stays; a script with more states
+  than the hub looks at gets that note too, once; a script's empty tree is a read with nothing there; with two windows
+  in one answer and a check that raises at the first, the second is still marked, the first gets that note unless it
+  was marked by then, and the answer is withheld when the note fails too; whose a marked window is, for a call that
+  names only a process: never a boolean, the process the call or its `observe` named when neither the read nor the hub
+  knows, then the window list's, and any process when nothing says;
 - a check that made its decision and then raised (the bot check's note, its unchecked note, a mark it lifted, and the
   hidden-text marks, each followed by a log line, a limiter or an event that raises): the answer keeps the check's
   word and gets no note saying it wasn't checked;
-- an answer from the driver with both a result and an error (the error addressing AI agents), or a result that isn't an
-  object: the client gets only the hub's words, made anew, and the message counts as unusable; one with only a result
-  or only an error goes as before; a withheld answer (observe raising, a check and its failure step both raising)
-  beside another field of the driver's is made anew from the call's id and the hub's words; the hub's own request
-  answered with both gets the hub's failure;
+- an answer from the driver with both a result and an error (the error addressing AI agents), a result that isn't an
+  object, or a structured part that isn't one (an empty one and null go as before): the client gets only the hub's
+  words, made anew, and the message counts as unusable; one with only a result or only an error goes as before; a
+  withheld answer (observe raising, a check and its failure step both raising) beside another field of the driver's is
+  made anew from the call's id and the hub's words; the hub's own request answered with both gets the hub's failure;
 - an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
   callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log;
   nor does one from the dispatch lock or a step at SEND (an `OSError`: the call is refused in the hub's words), an
@@ -3224,7 +3275,9 @@ against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity
 hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it; the
 instructions' habits line says the hub refuses a replay after an uncertain outcome; and eleven steps while a key a site
 made is held, a screenshot withheld or refused, a script, a zoom, a recording and the capture requests' answers, carry
-what holds the computer: why(), `held`'s fields, `mask`'s strong and why), through the hub and a stand-in
+what holds the computer: why(), `held`'s fields, `mask`'s strong and why; and in two steps a read doesn't bring back a
+claim that's gone: the event that a session has the computer, `controller_connected`, comes with its first acting call
+after the handoff, not with its read during it), through the hub and a stand-in
 driver (with the key guard at its default, `note`, and the replay guard at its own, `on`: the corpus was recorded again
 when the key guard came, so the window lists it asks for at reads and before keys are in the driver's messages), in
 8 scenarios (standard; bounded mode; a computer without background input; the
@@ -3274,6 +3327,12 @@ the other usual ways of hiding text, beside visible text), kept in `tests/fixtur
 - limits: 5,000 rows of 4 KB trigger words within the time budget, the note under 8 KB with at most 20
   quotes, nothing dropped, 2 MB pathological texts, wording after filler found and quoted, control and
   direction characters out of the quotes, the event limiter;
+- a list with more than the check reads (rows, references, windows, blocks of text, lines in one block): what's inside
+  the limit is marked, so is what comes after the list, and the note still says what was cut; only a used-up budget
+  ends the check (5,000 pieces of text, its time), and the note says that;
+- page text in the read the driver makes after a batch's failed step is marked; an answer the hub can't finish
+  reserving its own names in (a look that fails part way; 500 keys made to collide with each other's marks, given up
+  quickly) is withheld whole, and a progress notice like that isn't passed on;
 - the first audit's findings, each failing on the audited code: answers that use the hub's names (structured
   `metacomputer_*` keys on reads, clicks, zooms and errors; text and JSON-RPC errors opening like a hub note)
   are marked as the VM's through the hub's own path (`on_upstream`); the hub's bridge note keeps its key and

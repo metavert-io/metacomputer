@@ -186,11 +186,22 @@ marker), and at a call's result after the bot check's marks.
   in a minute the rest are counted, with a few examples, in a summary line written
   when the minute ends, a driver connection closes or the hub stops) and waits for
   its socket. A client whose settings differ (another `ACTION_LOG`,
-  `DRIVER_MODE`, `COORD_GUARD`, …) is refused while others use the hub; when
-  it's alone the hub restarts with that client's settings.
-- **When it ends.** After `HUB_IDLE` (10 minutes) with no client, no call in
-  flight and no driver recording (it asks the driver before exiting while one
-  was started through it), on `metacomputer stop`, or on `metacomputer hub stop`.
+  `DRIVER_MODE`, `COORD_GUARD`, …) is refused while anything uses the hub, and
+  told what; otherwise the hub restarts with that client's settings. That's looked
+  at again when the restart is made: with something using the hub by then, the
+  restart is off (never kept for later). The client asks again every second while
+  it waits, so it's told then what uses the hub. A hub that closes the connection
+  before it answers is going too, and the client waits for the next one the same
+  way; after three such ends it says so.
+- **When it ends.** After `HUB_IDLE` (10 minutes) with nothing using it, on
+  `metacomputer stop`, or on `metacomputer hub stop`. What uses it (`in_use`, the
+  same for idle exit, a restart for other settings and `hub stop --if-idle`): a
+  client, a call in flight or left running, a driver recording (it asks the driver
+  before exiting while one was started through it; one the driver gives no word on
+  counts until it has been asked 10 times in a row, once a minute), and a key a
+  site made that's held or on display in a window (`metacomputer secrets held`
+  lists them), which would be dropped and its window's shield ended with the hub.
+  The idle time starts when the last of these ends.
 - **Multiplexing.** Each client's JSON-RPC ids are rewritten on the way to the
   driver (`c<client>.<n>`) and restored on the way back, so each answer reaches
   only its client. `initialize`, `tools/list`, `ping` and `logging/setLevel` are
@@ -236,14 +247,17 @@ marker), and at a call's result after the bot check's marks.
   none), that request is answered at once with an error (`answer_too_complex`);
   otherwise it's a bad line, skipped, and no request is touched. So is a
   message of the wrong shape (an id, method or params of the wrong type), and an
-  answer that isn't one result or one error, as an object, or has params too
+  answer that isn't one result or one error, as an object, or has params too or a
+  structured part that isn't an object
   (`hubguards.answer_ok`: its call's client gets the hub's words instead, and the
   relay records it as malformed); past
   50 bad lines in a minute on one driver connection (each counted on its own)
   the hub closes it like an oversized one. What
   the driver can make the hub keep is capped regardless of message size: a tool
   list refresh stops after 50 pages, 2,000 tools, 16 MB, 60 s or a repeated
-  cursor (the earlier list stays); pid, window and snapshot maps and screenshot
+  cursor (the earlier list stays, as it does when the new one isn't a list of
+  tools: `driver_list`, which every list and handshake goes through before the
+  hub keeps it, and again when a saved copy is read); pid, window and snapshot maps and screenshot
   layouts keep the newest few thousand entries, and a layout keeps only checked
   geometry, at most 256 windows each (a longer list is marked incomplete) and
   32,768 in all. The driver connection's stderr
@@ -286,7 +300,9 @@ against 20.2 turns, no refusals; per-task records in
 - **One controller at a time** (`lib/owners.py`). Acting calls are refused
   while another session acted within 10 minutes; reads are always allowed.
   The check and the claim are one step under this VM's owners lock, shared with
-  `metacomputer sh`. Claims are written per client in `.run/owners/`: a Claude
+  `metacomputer sh`. A read renews its connection's claim under the same lock
+  (`renew_claim`), only while it's still on file and still that connection's, and
+  without waiting. Claims are written per client in `.run/owners/`: a Claude
   Code session's under its bridge's pid (dropped when it disconnects), a
   one-shot `metacomputer call`'s under its Claude Code process, or else, like
   `metacomputer sh`'s, the shell that ran it (kept for the activity window, and

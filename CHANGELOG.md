@@ -329,6 +329,28 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A `run_steps` step's `delivery_mode` can be null** (`lib/batch_steps.py`; SECURITY.md "The call as the driver reads
+  it"): the step takes its batch's mode, as one that leaves it out does. For a mode that isn't one, the hub says which step
+  it's in and sends nothing. What the hub checks before input (a browser that ignores background input, a computer that
+  has none, input devices that were reset) goes by the mode the driver runs the step in, for the batch and for each of its
+  steps.
+- **A restart of the hub for other settings no longer cuts off a client that connected meanwhile** (`lib/mcp_hub.py`).
+  What uses the hub is looked at again when the restart is made. If something does, the restart is off, instead of being
+  made as soon as no call is running, and the client that wanted it is told why within a second or so. A client that
+  connects just as the hub ends waits for the next one.
+- **A session you released doesn't take the computer back by reading** (`lib/hubguards/controller.py` renew_claim;
+  SECURITY.md "The hub and its guards"). After `metacomputer release`, or once another session has taken over from one
+  that went idle, the earlier session's reads leave its claim alone, so the session that has the computer isn't refused
+  for it and one `release` is enough. The `controller_connected` event comes with its next acting call, not with a read;
+  two steps of the hub parity corpus change with that (`tests/fixtures/hub_parity/corpus.json`), and no other. A read no
+  longer fails when its claim can't be written.
+- **A human check that comes up during a batch is noticed** (`lib/hubguards/human_checks.py` window_reads,
+  `lib/botcheck.py`; SECURITY.md "Human checks on screen"). What `run_steps` observes, after a step that failed too, and
+  a window's state a `run_script` returns get what any window read gets: the note to hand the check to you, the event
+  and, with `BOT_CHECK=on`, the window's mark. When an answer holds several windows, each is looked at on its own, and
+  one whose process the read doesn't say is matched by the driver's window list. A check known by its page's title
+  ("Just a moment...") is recognised with the browser's name after it, and a read of what changed no longer counts a
+  check it lists as gone. Page text in the read after a failed step gets the hidden-text check too.
 - **A computer's volumes stay its own whatever language or time zone your programs run in** (`lib/procinfo.py`,
   `lib/storage.py`; docs/storage.md). Whether a volume was in use was told by its computer's start time as `ps` words it,
   which reads differently in another language or time zone, or not at all when `ps` fails for a moment: a volume in use
@@ -366,6 +388,29 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **An odd answer from the virtual computer fails only its own call** (`lib/mcp_hub.py` driver_list,
+  `lib/hubguards/__init__.py` answer_ok; SECURITY.md "The hub and its guards"). The handshake and the tool, resource and
+  prompt lists are checked before the hub uses or saves them: one of the wrong shape, or a tool list with no tools in
+  it, isn't used and the one from before stays, and a saved copy that's damaged, of the wrong shape or without its
+  tools, from an earlier version too, is passed over and replaced at the next connection, with nothing to delete by
+  hand. An answer whose structured part isn't an object is malformed like the others the hub passes on to no one. A
+  driver recording counts as running until the driver says it isn't, or has given no word on it ten times in a row, a
+  minute apart: a look at it that gets no answer in time, or an error, doesn't end the hub in the middle of it.
+- **Nothing in the driver's lists speaks in the hub's name** (`lib/hub_notes.py` reserve, `lib/mcp_hub.py`; SECURITY.md
+  "Hidden page text"). Words that open like the hub's notes and keys named like its own are marked as the virtual
+  computer's in tool, resource and prompt lists and in the handshake too, as in every other answer: fresh from the
+  driver, from a saved copy, and in what the bridge answers before its first call. An answer the hub can't finish
+  marking is withheld (the client gets only the hub's words), and the marking takes work in proportion to the answer.
+- **The hub stays while it holds a key a site made, or a window still shows one** (`lib/mcp_hub.py` in_use; SECURITY.md
+  "What holds the computer, and ending a hold"). Its exit when idle (`HUB_IDLE`) and its restart for a client with other
+  settings look at the same things as `metacomputer hub stop --if-idle` now, so neither drops the key or ends the
+  window's shield. That client is told what keeps the hub; `metacomputer secrets held` lists it, and `metacomputer secrets
+  release` ends it. The hub's idle time starts then, so what you released stays released for the next client. On a cloud
+  computer that pauses when nothing is connected, the hub's connection keeps it running until then.
+- **A very long answer is checked for hidden text as far as the check reads** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). More rows, windows or blocks of text than its limit no longer end the check early: what's inside the limit
+  is looked at and marked, and so is what follows the list, until the check's totals or its time are used up. The note
+  still says what was left out ("Scan incomplete").
 - **A macOS computer's approval holds it until its setup run is closed** (`guests/macos/cli.sh`, `lib/owners.py`,
   `bin/metacomputer`; SECURITY.md, docs/macos.md). Leaving `metacomputer macos approve` early (`q`, Ctrl-C, closing the
   terminal, an error) now shuts the computer down before agents can reach it again, and says so; start it again with

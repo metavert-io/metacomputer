@@ -23,8 +23,9 @@ a Unix socket). The hub serves only peers that run as this user (LOCAL_PEERCRED 
 SO_PEERCRED), and a client checks the socket's folder and the hub's user id the
 same way before it sends anything. A lock on RUN_DIR/hub/hub.pid keeps it to one
 hub per VM. A client starts it when it isn't running; it exits after HUB_IDLE
-with no client, no recording and no call still running, or on
-`metacomputer stop` / `metacomputer hub stop`.
+with nothing using it (in_use: a client, a call still running, a recording, a key
+a site made that's held or on display), or on `metacomputer stop` / `metacomputer
+hub stop`.
 
 With MCP_HUB=off the same core runs inside each client process instead
 (lib/mcomp_sdk.py), with its own connection: today's direct path, the same guards.
@@ -97,6 +98,8 @@ WRITE_TIMEOUT_S = 30                # a driver that doesn't take a message withi
 LOG_MAX = 5 << 20                   # hub.log is rotated (one old copy) past this, at start and while it runs
 NOTE_REPEAT_MAX = 5                 # the same kind of note at most this often per NOTE_WINDOW_S, then one summary
 NOTE_WINDOW_S = 60.0
+RECORDING_ASK_S = 60                # the driver is asked whether a recording still runs at most this often, and one it gives no
+RECORDING_ASKS = 10                 # word on this many times in a row (about ten minutes) doesn't count as running any more
 BAD_UPSTREAM_MAX = 50               # unusable messages from the driver within BAD_UPSTREAM_WINDOW_S: the hub hangs up
 BAD_UPSTREAM_WINDOW_S = 60.0
 LEASE_TICK_S = 1.0                  # how often the lease keeper looks
@@ -510,12 +513,61 @@ def pinned_version():
     return labconfig.CONFIG.get("CUA_DRIVER_VERSION")
 
 
+def _list_shaped(kind, got):
+    """Is this in the shape the hub and its clients read it in: the answer to `kind`/list (tools, resources, prompts),
+    or to initialize?"""
+    def fits(d, key, of):
+        return key not in d or isinstance(d[key], of)
+    if not isinstance(got, dict):
+        return False
+    if kind == "initialize":
+        return (fits(got, "capabilities", dict) and fits(got.get("capabilities", {}), "tools", dict)
+                and fits(got, "serverInfo", dict) and fits(got, "protocolVersion", str)
+                and fits(got, "instructions", (str, type(None))))
+    items = got.get(kind)
+    if not isinstance(items, list) or not all(isinstance(x, dict) and fits(x, "name", str) for x in items):
+        return False
+    # (a driver has tools: a list with none in it would leave every client without them)
+    return kind != "tools" or bool(items) and all(
+        t.get("name") and fits(t, "description", str) and isinstance(t.get("inputSchema"), dict)
+        and fits(t["inputSchema"], "properties", dict) for t in items)
+
+
+def driver_list(kind, got):
+    """The driver's answer to `kind`/list (tools, resources, prompts) or to initialize, or what an earlier hub saved of
+    one, ready to be used, kept and given to clients: in the shape they're read in, and with nothing in it that speaks in
+    the hub's name (lib/hub_notes.py reserve). None when it isn't, or that can't be told: then none of it is used. Every
+    one the hub or the bridge keeps comes through here (Hub.connect, Hub.refresh_cache, load_cache)."""
+    if not _list_shaped(kind, got):
+        return None
+    try:
+        hub_notes.reserve({"result": got})
+    except Exception:      # noqa: BLE001  (not finished: the rest could still pass for the hub's words)
+        return None
+    return got
+
+
+def _saved_lists(c):
+    """A saved copy of the driver's handshakes and lists, every part through driver_list, or None: one that isn't whole
+    (a VM's odd answer that an earlier version kept, a damaged file) is passed over, not repaired. Its tools have to be
+    there; a driver may have no resources or prompts."""
+    if not isinstance(c, dict) or not isinstance(c.get("initialize", {}), dict):
+        return None
+    parts = [("initialize", v) for v in c.get("initialize", {}).values()]
+    parts += [(k, c.get(k)) for k in ("tools", "resources", "prompts") if k == "tools" or c.get(k) is not None]
+    return c if all(driver_list(k, v) is not None for k, v in parts) else None
+
+
 def load_cache(live_path=None):
+    """The driver's handshake and lists as they were last saved (this computer's own, else the ones metacomputer comes
+    with), for the pinned driver when there are any for it."""
     want, fallback = pinned_version(), None
     for path in (live_path or paths()["cache"], SEED_CACHE):
         try:
-            c = json.load(open(path))
-        except (OSError, ValueError):
+            c = _saved_lists(json.load(open(path)))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if c is None:
             continue
         if c.get("driver_version") == want:
             return c
@@ -590,8 +642,7 @@ def initialize_result(cache, want=None, live_init=None, lessons_env=None, host="
                "serverInfo": {"name": "cua-driver", "version": pinned_version() or "unknown"}}
     res = json.loads(json.dumps(res))
     driver = res.get("instructions") if isinstance(res.get("instructions"), str) else ""
-    if hub_notes.looks_like_hub(driver):         # the driver's words, after the hub's: never in the hub's name
-        driver = hub_notes.UPSTREAM_TAG + driver
+    driver = hub_notes.tagged(driver)            # the driver's words, after the hub's: never in the hub's name
     identity, habits = (IDENTITY, HABITS) if host != "no-shell" else (IDENTITY_NO_SHELL, HABITS_NO_SHELL)
     habits = habits_for(host, replay)
     res["instructions"] = identity + "\n\n" + habits + "\n\n" + learned_notes(lessons_env) + driver
@@ -942,6 +993,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.zooms = collections.OrderedDict()       # (session, window_id) -> the last zoom region (screenshot pixels)
         self.recordings = {}        # driver session label ("" = the default) -> when it started recording
         self._rec_checked = 0.0
+        self._rec_unsure = {}       # (label, when it started) -> asks in a row with no word on it (recording_active)
         self.progress = {}          # upstream progress token -> (client, the client's token)
         self.act_seq = 0            # acting calls passed on (a cached list_windows is valid only within one)
         self._live = (0.0, -1, None)
@@ -1107,8 +1159,9 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             mine, theirs = self.settings, p["settings"]
             differs = sorted(k for k in set(mine) | set(theirs) if str(mine.get(k, "")) != str(theirs.get(k, "")))
             if differs:
-                others = [c for c in self.active_clients() if c is not client]
-                if self.server and not others and not self.pending and not self.recordings and self.held_for_handoff():
+                use = self.use_report(but=client)
+                why = in_use(use)
+                if self.server and not why and self.held_for_handoff():
                     client.send({"jsonrpc": "2.0", "id": mid, "error": {
                         "code": -32002, "data": {"code": "hub_settings_differ", "differs": differs},
                         "message": ("The metacomputer hub for this VM has other settings (" + ", ".join(differs) +
@@ -1116,17 +1169,24 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                                     "handoff): restarting it now could close what they're working in. Try again once "
                                     "the handoff has ended.")}})
                     return False
-                if self.server and not others and not self.pending and not self.recordings:
+                if self.server and not why:
                     client.send({"jsonrpc": "2.0", "id": mid, "error": {
                         "code": -32001, "message": "the hub is restarting with this client's settings",
                         "data": {"code": "hub_restarting", "differs": differs}}})
                     self.note(f"settings changed ({', '.join(differs)}); restarting for client pid {client.peer_pid}")
-                    self.server.stop("settings changed", gated=True)   # under the dispatch lock, if no handoff opened
+                    self.server.stop("settings changed", gated=True)   # under the dispatch lock, if still unused then
+                elif why and not use["clients"]:
+                    client.send({"jsonrpc": "2.0", "id": mid, "error": {
+                        "code": -32002, "data": {"code": "hub_settings_differ", "differs": differs},
+                        "message": (f"The metacomputer hub for this VM has other settings ({', '.join(differs)}) and can't "
+                                    f"restart with this client's now: {why}. Try again once that's over, or ask the user "
+                                    f"before running `{CLI} hub stop` (it ends a running call or recording and drops a "
+                                    "held key).")}})
                 else:
                     client.send({"jsonrpc": "2.0", "id": mid, "error": {
                         "code": -32002, "data": {"code": "hub_settings_differ", "differs": differs},
-                        "message": (f"The metacomputer hub for this VM serves {len(others)} other client(s) with different "
-                                    f"settings ({', '.join(differs)}). Let them finish, or ask the user before running "
+                        "message": (f"The metacomputer hub for this VM serves {len(use['clients'])} other client(s) with "
+                                    f"different settings ({', '.join(differs)}). Let them finish, or ask the user before running "
                                     f"`{CLI} hub stop` (it disconnects them).")}})
                 return False
         sess = p.get("session")
@@ -1732,7 +1792,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             threading.Thread(target=self._reader, args=(proc, gen), daemon=True, name=f"hub-upstream-{gen}").start()
             params = DEFAULT_INIT
             r = self.ask_up("initialize", params, timeout=60, force=True)
-            if not r or "result" not in r:
+            init = driver_list("initialize", (r or {}).get("result"))
+            if init is None:
                 self._close_input(proc)
                 self._end_transport(proc, False)     # (its reader may be doing the same: it's done once)
                 if self.up is proc:
@@ -1740,12 +1801,14 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 tail = self.stderr_tail
                 classes = tail.classes(wait=2.0) if tail is not None else {}
                 err = tail.text(pin=self.pin) if tail is not None else ""
+                if r and "result" in r:              # it answered, but not in the handshake's shape (driver_list)
+                    err = "Cua Driver's answer to the handshake was malformed"
                 self.note(f"connect failed: {err[:200]}")
                 if "vm not running" in classes:
                     return OFF_MSG
                 return ("Could not connect to the virtual computer (" + (err or "no answer from Cua Driver")
                         + f"). Check `{CLI} status`.")
-            self.live_init = r["result"]
+            self.live_init = init
             self.send_up({"jsonrpc": "2.0", "method": "notifications/initialized"})
             self.ready = True
             self.up_since = time.time()
@@ -1799,7 +1862,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def refresh_cache(self, params):
         """Ask the driver for its tools (every page) and save the handshake. Pages, tools, bytes, time and repeated
-        cursors are capped: past any of them the earlier list stays."""
+        cursors are capped: past any of them the earlier list stays, as it does when the new one isn't a list of tools
+        (driver_list)."""
         tools, cursor, seen, size, pages = [], None, set(), 0, 0
         end = time.monotonic() + REFRESH_DEADLINE_S
         while True:
@@ -1807,12 +1871,14 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             r = self.ask_up("tools/list", {"cursor": cursor} if cursor else {}, timeout=max(0.1, min(25.0, left)))
             if not r or not isinstance(r.get("result"), dict):
                 return
-            page = r["result"].get("tools", [])
+            page = r["result"].get("tools")
             if not isinstance(page, list):
+                self.note("the driver's tool list was malformed; keeping the list from before",
+                          kind="driver list malformed")
                 return
             pages += 1
             size += len(json.dumps(page))
-            tools.extend(t for t in page if isinstance(t, dict))
+            tools.extend(page)
             cursor = r["result"].get("nextCursor")
             problem = ("more than {} pages".format(MAX_TOOL_PAGES) if pages > MAX_TOOL_PAGES
                        else "more than {} tools".format(MAX_TOOLS) if len(tools) > MAX_TOOLS
@@ -1826,6 +1892,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             if not cursor:
                 break
             seen.add(cursor)
+        if driver_list("tools", {"tools": tools}) is None:
+            self.note("the driver's tool list was empty or malformed; keeping the list from before",
+                      kind="driver list malformed")
+            return
         old = self.cache if self.cache.get("driver_version") == pinned_version() else {}
         inits = dict(old.get("initialize") or {})
         inits[params.get("protocolVersion") or "default"] = self.live_init
@@ -1834,8 +1904,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         caps = (self.live_init or {}).get("capabilities") or {}
         for kind, method in (("resources", "resources/list"), ("prompts", "prompts/list")):
             if kind in caps:
-                rr = self.ask_up(method, {})
-                cache[kind] = rr.get("result") if rr and "result" in rr else None
+                cache[kind] = driver_list(kind, (self.ask_up(method, {}) or {}).get("result")) or old.get(kind)
         try:
             tmp = self.paths["cache"] + f".{self.pid}.tmp"
             with open(tmp, "w") as f:
@@ -2026,8 +2095,14 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.note(f"driver connection closed (generation {gen}{', ' + why if why else ''})")
 
     def reserve_names(self, msg):
-        """The hub's names, reserved in an answer from the VM (lib/hub_notes.py); returns the bytes that added."""
-        changed, added = hub_notes.reserve(msg)
+        """The hub's names, reserved in an answer from the VM (lib/hub_notes.py); returns the bytes that added. None when
+        that couldn't be finished: the rest of the answer could still speak in the hub's name, so none of it goes on."""
+        try:
+            changed, added = hub_notes.reserve(msg)
+        except Exception as e:      # noqa: BLE001
+            self.note(f"the hub's names couldn't be reserved in an answer ({type(e).__name__}): it isn't passed on",
+                      kind="hub's names not reserved")
+            return None
         if changed:
             self.note("an answer used the hub's names (keys or note openings); marked as the VM's",
                       kind="answer used the hub's names")
@@ -2084,8 +2159,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             key = mid if isinstance(mid, str) else json.dumps(mid)
             ok = hubguards.answer_ok(msg)
             if not ok:
-                self.note("the driver's answer to a request was malformed (not one result or one error, as an object): "
-                          "none of it is passed on", kind="driver answer malformed")
+                self.note("the driver's answer to a request was malformed (not one result or one error, as an object, or "
+                          "its structured part isn't one): none of it is passed on", kind="driver answer malformed")
             slot = self.internal.pop(key, None)
             if slot and not ok:
                 msg = hubguards.malformed_error(mid)  # the hub's own request: a failure, none of the driver's words
@@ -2108,10 +2183,13 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     return True
                 self._pend_finished(key, pend)
                 added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name
-                # What goes instead of the driver's answer, in the hub's words only: a malformed one (no RESULT step
-                # runs on it: nothing is learnt from it, no mark is lifted), or one whose result is withheld.
+                # What goes instead of the driver's answer, in the hub's words only: a malformed one, or one the hub's
+                # names couldn't be reserved in (no RESULT step runs on either: nothing is learnt from it, no mark is
+                # lifted), or one whose result is withheld.
                 instead = None if ok else hubguards.MALFORMED
-                if ok:
+                if ok and added is None:
+                    instead = hubguards.WITHHELD
+                if instead is None:
                     try:
                         if self.observe(pend, msg, key):
                             instead = hubguards.WITHHELD
@@ -2163,6 +2241,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             target = self.progress.get(json.dumps(tok))
             if target and not target[0].closed:
                 added = self.reserve_names(msg)
+                if added is None:
+                    return True                      # (dropped)
                 out = hub_notes.fit_notification({**msg, "params": {**msg["params"], "progressToken": target[1]}},
                                                  None if size is None else size + added, MAX_UPSTREAM_MSG,
                                                  wirelimits.MAX_JSON_NODES)
@@ -2758,46 +2838,81 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     # --- state ---------------------------------------------------------------------------
     def recording_active(self):
-        """Is a driver recording running? Checked against the driver at most once a minute."""
+        """Is a driver recording running? The driver is asked, at most once in RECORDING_ASK_S, and one it says has ended
+        doesn't count any more. One it gives no word on may still run, so it counts, but only until the driver has been
+        asked RECORDING_ASKS times in a row: a look that fails doesn't end a recording, and a lost one doesn't keep the
+        hub for good."""
         if not self.recordings:
             return False
         if not self.connected():
             self.recordings.clear()
             return False
-        if time.time() - self._rec_checked < 60:
+        if time.time() - self._rec_checked < RECORDING_ASK_S:
             return True
         self._rec_checked = time.time()
-        for label in list(self.recordings):
-            r = self.ask_up("tools/call", {"name": "get_recording_state",
-                                           "arguments": {"session": label} if label else {}}, timeout=10)
-            sc = (((r or {}).get("result") or {}).get("structuredContent") or {})
-            if not sc.get("recording") and not sc.get("video_active"):
-                self.recordings.pop(label, None)
+        before, self._rec_unsure = self._rec_unsure, {}
+        for label, began in list(self.recordings.items()):
+            on, asks = self.still_recording(label), before.get((label, began), 0) + 1
+            if on or self.recordings.get(label) != began:    # (or it has ended, or another begun, in the meantime)
+                continue
+            if on is None and asks < RECORDING_ASKS:
+                self._rec_unsure[label, began] = asks
+                continue
+            self.recordings.pop(label, None)
+            if on is None:
+                self.note(f"the driver has said nothing about a recording {asks} times in a row: it doesn't count as "
+                          "running any more", kind="recording")
         return bool(self.recordings)
+
+    def still_recording(self, label):
+        """What the driver says of a recording that this driver session started: True, False, or None when that can't be
+        told (no answer in time, an error, no state). It's asked in that session first, which keeps the session, and the
+        recording with it, from ending unused. It has one recorder, whatever session asks, so when it refuses to answer
+        there (it has ended the session, say) it's asked once more without one."""
+        for args in ([{"session": label}] if label else []) + [{}]:
+            r = self.ask_up("tools/call", {"name": "get_recording_state", "arguments": args}, timeout=10)
+            if not r:
+                return None                          # (another question would wait as long again)
+            res = r.get("result")
+            if isinstance(res, dict) and not res.get("isError"):
+                sc = res.get("structuredContent")
+                on = sc.get("recording") if isinstance(sc, dict) else None
+                return on or sc.get("video_active") is True if isinstance(on, bool) else None
+        return None
 
     def busy(self):
         return bool(self.active_clients()) or bool(self.pending)
 
+    def use_report(self, but=None):
+        """What uses this hub now, as its status says it (what in_use reads). but: a client to leave out."""
+        self.capture.sweep()                         # a key past its time isn't held any more
+        return {"clients": [c.describe() for c in self.active_clients() if c is not but],
+                "driver": {"pending": len(self.pending),
+                           "left_running": sum(len(lease["keys"]) for lease in list(self.leases.values()))},
+                "secrets_held": len(self.capture.held_values()), "secrets_shown": self.capture.any_shield(),
+                "recordings": len(self.recordings)}
+
     def idle_for(self):
-        if self.busy() or self.recording_active():
-            return 0.0
-        if self.held_for_handoff():
-            self.last_activity = time.time()     # the idle time starts again once the handoff has ended
+        """How long nothing has used the hub. What uses it now counts up to now: the idle time starts when that ends (a
+        client leaves, a recording stops, a key is let go, a handoff ends), never before."""
+        if self.busy() or self.recording_active() or in_use(self.use_report()) or self.held_for_handoff():
+            self.last_activity = time.time()
             return 0.0
         return time.time() - self.last_activity
 
     def status(self):
+        use = self.use_report()
         return {"pid": self.pid, "mode": "local" if self.local else "hub", "vm": self.settings.get("vm_name"),
                 "started": self.started, "uptime_s": int(time.time() - self.started),
                 "idle_s": int(self.idle_for()) if not self.busy() else 0,
                 "idle_exit_s": int(self.server.idle_s) if self.server else None,
-                "clients": [c.describe() for c in self.active_clients()],
+                "clients": use["clients"],
                 "driver": {"connected": self.connected(), "since": self.up_since if self.connected() else None,
-                           "pending": len(self.pending),
+                           "pending": use["driver"]["pending"],
                            "acting": sum(1 for p in list(self.pending.values()) if p.get("acting")),
-                           "left_running": sum(len(lease["keys"]) for lease in list(self.leases.values()))},
-                "recordings": len(self.recordings), "coord_guard": "on" if self.coord_on else "off",
-                "secrets_held": len(self.capture.held_values()), "secrets_shown": self.capture.any_shield(),
+                           "left_running": use["driver"]["left_running"]},
+                "recordings": use["recordings"], "coord_guard": "on" if self.coord_on else "off",
+                "secrets_held": use["secrets_held"], "secrets_shown": use["secrets_shown"],
                 "key_guard": self.key_mode, "replay_guard": self.replay_mode,
                 "browser_pacing": self.settings["browser_pacing"],
                 "socket": None if self.local else self.paths["sock"], "lessons": lessons_status(self.env)}
@@ -2952,8 +3067,8 @@ class Server:
 
     def stop(self, why="stopped", gated=False):
         """Stop serving. gated: the hub's own decision (a restart for other settings; idle exit goes the same way): the
-        run loop makes it only under the dispatch lock with no handoff open, and keeps the lock through the
-        connection's end; with a handoff open, the restart is dropped and idle exit waits. An explicit stop (a
+        run loop makes it only under the dispatch lock with no handoff open and nothing using the hub, and keeps the
+        lock through the connection's end; else the restart is dropped and idle exit waits. An explicit stop (a
         signal: `metacomputer hub stop`, `metacomputer stop`, which look for a handoff themselves) isn't gated."""
         if gated:
             self.gated_why = why
@@ -2962,22 +3077,33 @@ class Server:
             self.why = why
             self.stopping = True
 
+    def _idle_for(self):
+        """The hub's idle time (hub.idle_for); 0.0, so not idle, when it can't be told: a look that fails doesn't end the
+        loop that serves every client."""
+        try:
+            return self.hub.idle_for()
+        except Exception as e:      # noqa: BLE001
+            self.hub.note(f"couldn't tell whether the hub is idle: {type(e).__name__}", kind="idle look failed")
+            return 0.0
+
     def _gated_stop(self, why):
-        """True once the stop is made: the dispatch lock held (until close()) and no handoff open."""
-        hold = contextlib.ExitStack()
+        """True once the stop is made: the dispatch lock held (until close()), no handoff open and nothing using the
+        hub (in_use; a client that came since counts). One that can't be made now is off, never kept for later: idle
+        exit is decided anew, and a client that still wants other settings asks again."""
+        idle, hold = why.startswith("idle"), contextlib.ExitStack()
         try:
             hold.enter_context(owners.acting())
+            used = in_use(self.hub.use_report())
+            if idle and not used and self._idle_for() < self.idle_s:
+                used = "it was used moments ago"
         except owners.HandoffOpen:
+            used = "the user has the computer (a handoff)"
+        except Exception as e:      # noqa: BLE001  (what can't be checked isn't stopped)
+            used = f"it couldn't be checked ({type(e).__name__})"
+        if used:
             hold.close()
-            if self.gated_why:
-                self.hub.note(f"not stopping ({self.gated_why}): the user has the computer (a handoff)")
-                self.gated_why = None
-            return False
-        except (OSError, TimeoutError):
-            hold.close()
-            return False
-        if self.hub.pending or self.hub.recordings or (why.startswith("idle") and self.hub.idle_for() < self.idle_s):
-            hold.close()                         # it's no longer idle, or a call started meanwhile
+            if not idle:
+                self.hub.note(f"not stopping ({why}): {used}")
             return False
         self.teardown_hold, self.why, self.stopping = hold, why, True
         return True
@@ -3031,12 +3157,14 @@ class Server:
         try:
             while not self.stopping:
                 why = self.gated_why
-                if why and self._gated_stop(why):
-                    break
+                if why:
+                    self.gated_why = None        # made now, or off
+                    if self._gated_stop(why):
+                        break
                 try:
                     conn, _ = s.accept()
                 except socket.timeout:
-                    if self.hub.idle_for() >= self.idle_s:
+                    if self._idle_for() >= self.idle_s:
                         self._gated_stop(f"idle for {int(self.idle_s)} s")
                     continue
                 except OSError:
@@ -3320,10 +3448,10 @@ IDLE_STOP_MIN_S = 5
 IDLE_STOP_LOCK_S = 10
 
 
-def idle_reason(st):
-    """Why a running hub (its own status report, as query_status returns it) isn't idle, or None when it is: no client
-    connected, no call pending or left running, no recording, no key a site made held or shown (its secrets_held and
-    secrets_shown), and nothing for IDLE_STOP_MIN_S."""
+def in_use(st):
+    """What uses a hub now, by its own report (query_status, use_report), or None: a client connected, a call pending or
+    left running, a recording, a key a site made held or shown (its secrets_held and secrets_shown). What every stop
+    nobody asked for looks at: `hub stop --if-idle` (idle_reason), idle exit, a restart for other settings."""
     if not isinstance(st, dict):
         return "its status couldn't be read"
     drv = st.get("driver") if isinstance(st.get("driver"), dict) else {}
@@ -3340,6 +3468,15 @@ def idle_reason(st):
         # (stopping it would drop a key a site made before it's captured; a hub from before this field says nothing)
         return secretmask.for_this_computer("it holds a key a site made, or a window shows one (`metacomputer secrets "
                                             "held` lists them)")
+    return None
+
+
+def idle_reason(st):
+    """Why a running hub (its own status report, as query_status returns it) isn't idle, or None when it is: nothing
+    uses it (in_use), and nothing has for IDLE_STOP_MIN_S."""
+    why = in_use(st)
+    if why:
+        return why
     idle = st.get("idle_s")
     if not isinstance(idle, (int, float)) or idle < IDLE_STOP_MIN_S:
         return "it was used moments ago"
