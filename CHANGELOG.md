@@ -320,7 +320,8 @@ All notable changes to metacomputer are recorded here. The format follows
   recording or the live view works with (`VM_DISK_BYTES`, `MCOMP_RECORD_WAIT` and the like) have to be whole numbers, and
   what goes into a new computer's setup (its accounts, ports, packages and versions) plain characters. One that isn't is
   refused by name, and a build refuses before it changes anything, `build --replace` included. Setup's disk-space check
-  never reads part of a folder's name as a number either.
+  never reads part of a folder's name as a number either, and what `install.sh` is told on its command line or works out
+  itself (`--replace-vm`, the space a build needs) isn't the settings file's to change.
 - **Setup asks a repository the same from any folder** (`get.sh`, `install.sh`, `scripts/build-tools.sh`;
   docs/install.md). Its git runs from `/`, so the git settings of the folder you start it in no longer count, nor do the
   shell's `GIT_*` variables. Your own `~/.gitconfig` does: if you set `GIT_SSH_COMMAND` or `GIT_SSL_CAINFO`, put it there

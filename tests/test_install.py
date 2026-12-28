@@ -1593,6 +1593,20 @@ def test_install_tools_and_space():
               and "this run needs 14 GB there" in p.stderr and not os.path.exists(b.t + "/ran"), (p.returncode, p.stderr[-400:]))
     finally:
         b.close()
+    # ... nor for the last look, when the runner this run installed turns out to keep VMs on another disk.
+    b, root = vm_box("")
+    try:
+        repo, pins = runner_source(b, f"""/usr/bin/sed -i '' "s|/vms (default)|/far (default)|" "$HOME/.local/bin/mcomp-vm"\n""")
+        os.makedirs(b.t + "/far")
+        with open(b.env["MCOMP_CONFIG"], "a") as f:
+            f.write(f"MCOMP_VM_REPO={repo}\nMCOMP_VM_{pins[0]}\nMCOMP_VM_{pins[1]}\nVM_FS_GB='a[$(>{b.t}/ran)]'\n")
+        p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"], STUB_DF=f"{b.t}/far|disk-far|3")
+        check("... also when the runner it just installed keeps VMs on another disk: that disk needs the same, and nothing is built on it",
+              p.returncode == 1 and "only 3 GB free" in p.stderr and "this run needs 10 GB there" in p.stderr
+              and not os.path.exists(b.t + "/ran") and not os.path.exists(os.path.join(b.t, "mc.log")),
+              (p.returncode, os.path.exists(b.t + "/ran"), p.stdout[-300:], p.stderr[-400:]))
+    finally:
+        b.close()
 
 
 def test_get_confirm_local_state():
@@ -1984,6 +1998,46 @@ def vm_box(vms="", marker=False, ls="ok"):
     return b, root
 
 
+def runner_source(b, install):
+    """A repository for mcomp-vm's source, in b.t/runner, whose install.sh runs INSTALL. -> its path, and the ends of the two
+    settings lines that pin it (TAG=..., COMMIT=...)."""
+    path = os.path.join(b.t, "runner")
+    write(os.path.join(path, "install.sh"), "#!/bin/bash\n" + install, 0o755)
+    git("-C", path, "init", "-q", "-b", "main")
+    git("-C", path, "add", "-A")
+    git("-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+    git("-C", path, "tag", "v0-test")
+    return path, ("TAG=v0-test", "COMMIT=" + git("-C", path, "rev-parse", "HEAD"))
+
+
+def test_install_runner_source():
+    """mcomp-vm's source as a setting names it (MCOMP_VM_REPO, or LUME_SECURE_REPO in a file from before the rename): a folder
+    from where install.sh is started, a whole path and a URL each reach it."""
+    b, root = vm_box("mctest,mctest-baseline")
+    try:
+        repo, pins = runner_source(b, f': > "{b.t}/built"\n')
+        os.makedirs(os.path.join(b.t, "here"))
+        conf = open(b.env["MCOMP_CONFIG"]).read()
+
+        def go(name, given, cwd):
+            write(b.env["MCOMP_CONFIG"], conf + "".join(f"{name}_{x}\n" for x in (f"REPO={given}", *pins)))
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", "--no-build"], cwd=cwd)
+            built = os.path.exists(b.t + "/built")
+            if built:
+                os.remove(b.t + "/built")
+            return p, built
+        for name, given, cwd in (("MCOMP_VM", "runner", b.t), ("MCOMP_VM", "../runner", b.t + "/here"), ("LUME_SECURE", "./runner", b.t),
+                                 ("MCOMP_VM", repo, "/"), ("LUME_SECURE", f"file://{repo}", "/")):
+            p, built = go(name, given, cwd)
+            check(f"{name}_REPO={given.replace(b.t, '...')}: the runner is built from the repository that names, seen from where install.sh is started",
+                  p.returncode == 0 and built, (p.returncode, built, p.stderr[-400:]))
+        p, built = go("MCOMP_VM", "host.invalid:runner.git", b.t)
+        check("... and one on another host is asked for as it's written", p.returncode == 1 and not built
+              and "couldn't download mcomp-vm's source (host.invalid:runner.git, v0-test)" in p.stderr, (p.returncode, p.stderr[-400:]))
+    finally:
+        b.close()
+
+
 def test_install_vm_decisions():
     """P1: a rerun never deletes a VM on its own. Only --replace-vm replaces, and --yes doesn't imply it."""
     seen = {}
@@ -2049,6 +2103,42 @@ def test_install_vm_decisions():
     i_base = src.find('ok "baseline $BASELINE_NAME created"')
     check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline",
           0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm, (i_mark, i_create, i_base, i_rm))
+
+
+def test_install_own_values():
+    """What install.sh is told on its command line, and what it finds out for itself, isn't the settings file's to change: with
+    a line in it for each of those names, a run does what it does without them."""
+    src = open(INSTALL).read()
+    told, after = src[src.index('\nfor a in "$@"; do'):src.index("\nmc_only=0")], src[src.index('. "$ROOT/config/defaults.env"\n# This Mac'):]
+    options = set(re.findall(r"\b([A-Z_]+)=", told))
+    found = set(re.findall(r"(?:^|;) *([A-Za-z_]\w*)=", after, re.M))
+    settings = {n for f in ("defaults.env", "local.env.example") for n in re.findall(r"^#?([A-Z]\w*)=", open(os.path.join(LAB, "config", f)).read(), re.M)}
+    own = sorted((options | found | {"ROOT", "CONF"}) - settings)
+    check("(the search finds this script's options, and what it works out after it reads the settings)",
+          {"YES", "BUILD", "REPLACE_VM", "FRESH_SOURCES", "SWITCH", "ALLOW_DOWNGRADE", "LUME_CHOICE"} <= options
+          and {"VM_FS_GB", "CHECKOUT_FS_GB", "LUME_BIN", "VM_MARKER", "vm_state", "vm_replace", "build_vm", "vault_ok"} <= found
+          and not {"VM_NAME", "LUME", "BROWSERS"} & set(own), own)
+
+    def go(vms, value, extra):
+        b, root = vm_box(vms)
+        try:
+            if value is not None:
+                with open(b.env["MCOMP_CONFIG"], "a") as f:
+                    f.write("".join(f"{n}={value}\n" for n in own))
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *extra])
+            did = {n: open(os.path.join(b.t, n)).read() if os.path.exists(os.path.join(b.t, n)) else "" for n in ("mc.log", "tools.log")}
+            return p.returncode, did, p.stderr.replace(b.t, "T"), "already built" in p.stdout
+        finally:
+            b.close()
+    cases = (("a VM that's there", "mctest,mctest-baseline", ()), ("no VM", "", ()), ("one without its snapshot", "mctest", ()),
+             ("a VM to replace", "mctest,mctest-baseline", ("--replace-vm",)), ("--no-build", "", ("--no-build",)))
+    values = (None, "1", "0", "no")
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        out = list(pool.map(lambda x: go(x[0][1], x[1], x[0][2]), [(case, v) for case in cases for v in values]))
+    for i, (what, _, _) in enumerate(cases):
+        want, *got = out[i * len(values):(i + 1) * len(values)]
+        check(f"a settings file with a line for each of install.sh's own names ({what}): the run does what it does without them",
+              all(x == want for x in got), (want, {v: x for v, x in zip(values[1:], got) if x != want}))
 
 
 def test_install_other_default():
@@ -3111,7 +3201,9 @@ test_get_confirm_provenance()
 test_get_confirm_local_state()
 test_get_settings_as_bash_reads_them()
 test_install_refusals()
+test_install_runner_source()
 test_install_vm_decisions()
+test_install_own_values()
 test_install_other_default()
 test_printed_commands()
 test_install_lock()

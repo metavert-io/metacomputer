@@ -627,14 +627,23 @@ ok "${mem_gb} GB of memory"
 # (LUME_SECURE_REPO, _TAG, _COMMIT): those still count; the new names win over them.
 pin_repo="$MCOMP_VM_REPO" pin_tag="$MCOMP_VM_TAG" pin_commit="$MCOMP_VM_COMMIT"
 unset MCOMP_VM_REPO MCOMP_VM_TAG MCOMP_VM_COMMIT
-# shellcheck source=/dev/null
-[ ! -f "$CONF" ] || . "$CONF"
+# They're read here and nowhere else, before what this script works out for itself, so no line in them changes that; nor
+# does one change what it was told on its command line, or where it is: while they're read, those are copies.
+read_settings() {
+  local ROOT="$ROOT" CONF="$CONF" YES="$YES" CHROME="$CHROME" BUILD="$BUILD" LUME_CHOICE="$LUME_CHOICE" REPLACE_VM="$REPLACE_VM" \
+        FRESH_SOURCES="$FRESH_SOURCES" SWITCH="$SWITCH" ALLOW_DOWNGRADE="$ALLOW_DOWNGRADE"
+  # shellcheck source=/dev/null
+  [ ! -f "$CONF" ] || . "$CONF"
+}
+read_settings
 MCOMP_VM_REPO="${MCOMP_VM_REPO:-${LUME_SECURE_REPO:-$pin_repo}}"
 MCOMP_VM_TAG="${MCOMP_VM_TAG:-${LUME_SECURE_TAG:-$pin_tag}}"
 MCOMP_VM_COMMIT="${MCOMP_VM_COMMIT:-${LUME_SECURE_COMMIT:-$pin_commit}}"
+# A folder (not a URL or host:path) is one from here, where this was started: git_net's git runs from /.
+case "${MCOMP_VM_REPO%%/*}" in ''|*:*) ;; *) MCOMP_VM_REPO="$PWD/$MCOMP_VM_REPO" ;; esac
 # Free space, on the disks that will hold it (measured: the VM and its clean snapshot about 5 GB, which grow as
 # the VM is used; the checkout's downloads and build caches about 1 GB): VM_FS_GB where Lume keeps VMs and
-# CHECKOUT_FS_GB under this checkout; their sum when that's one disk. After the settings: these aren't settings.
+# CHECKOUT_FS_GB under this checkout; their sum when that's one disk.
 VM_FS_GB=10; CHECKOUT_FS_GB=2
 
 # Apple's Command Line Tools, checked without running /usr/bin/git, swift or python3: without the
@@ -1023,8 +1032,6 @@ if ! grep -qx "$lume_line" "$CONF"; then
   { grep -v '^LUME=' "$CONF"; echo "$lume_line"; } > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
   ok "Lume: $LUME_BIN"
 fi
-# shellcheck source=/dev/null
-. "$CONF"
 
 # --- 5. the agents (lib/agentkit/registry.py's, in its order) ------------------------------------------------------
 step "Coding agents"
