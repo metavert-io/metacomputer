@@ -3506,7 +3506,7 @@ CLAIMS = [
     ("skills/metacomputer/SKILL.md", r"a place \(\"a computer on this Mac\", \"the one in the cloud\"\) → the computer there, by where `list_computers` says each is",
      lambda m: placement.PROVIDERS and all(placement.at(p, placement.CLOUD) for p in placement.PROVIDERS)
      and '"place": v.get("place"), "where": v.get("where")' in raw("lib/mcp_lazy.py")),
-    ("skills/metacomputer/SKILL.md", r"`--on PLACE` alone before a command only checks the place: it never switches computers",
+    ("skills/metacomputer/SKILL.md", r"`--on PLACE` alone only checks the place: it never switches computers",
      lambda m: on_only_checks()),
     ("docs/commands.md", r"By itself it checks the place and never switches computers: when the one there isn't the one the command would act on "
                          r"without it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\); with `--os`, below, it narrows the choice",
