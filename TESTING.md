@@ -1363,6 +1363,10 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   `list_windows` (every call checked against the hub's `READ_ONLY` list), `start` only
   when it's stopped, and no test when the read-only check fails; a report file from
   the environment is ignored, and get.sh's own is removed.
+- It acts on the computer that run set up, with another one the user's default (`config/default-vm`) and from an
+  agent's session that holds another: every command it runs, new VM or kept, running or stopped. install.sh leaves the
+  default out too (one whose settings are gone doesn't stop the tools' build), and what both say to run next names
+  the VM while another is the default.
 - Locks: killing the install that holds the lock while its child works doesn't free
   it, and it's free once everything has exited; a daemon started under a lock doesn't
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save

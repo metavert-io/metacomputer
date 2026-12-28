@@ -2544,6 +2544,15 @@ CLAIMS = [
      lambda m: "if ! mc_read_default; then\n    why+=(" in fn_src("scripts/vm-commands.sh", "vm_delete_plan")),
     ("docs/commands.md", r"the main VM, chosen because there's no default, as\s+`MCOMP_NO_DEFAULT_VM=1`\), so a default set meanwhile never moves a build",
      lambda m: 'elif [ -z "${MCOMP_CONFIG:-}" ]; then\n  export MCOMP_NO_DEFAULT_VM=1\nfi' in raw("scripts/lib.sh")),
+    ("docs/commands.md", r"`setup`, `update`, `version`,\s+`each`'s `main`, `install\.sh` and `get\.sh`, the health check it ends with included, always\s+"
+                         r"mean `config/local\.env`'s VM, whatever the default is",
+     lambda m: re.search(r"^  default\|help\|-h\|--help\|setup\|update\|version\|host\) MC_DEFAULT_MODE=off ;;", raw("bin/metacomputer"), re.M)
+     and 'env["MCOMP_NO_DEFAULT_VM"] = "1"' in raw("lib/each.py")
+     and 0 < raw("install.sh").find("\nexport MCOMP_NO_DEFAULT_VM=1\n") < raw("install.sh").find('\n. "$ROOT/scripts/strictargs.sh"\n')
+     and 0 < fn_src("get.sh", "main").find("\n  export MCOMP_NO_DEFAULT_VM=1\n") < fn_src("get.sh", "main").find("\n  install\n  health\n")),
+    ("docs/install.md", r"Always the computer this setup is about, never another one you made your default",
+     lambda m: 0 < fn_src("get.sh", "health").find("\n  own_vm\n") < fn_src("get.sh", "health").find('"$mc" ')
+     and 'export MCOMP_EXPECT_VM="$vm"' in fn_src("get.sh", "own_vm")),
     ("docs/commands.md", r"It holds `NAME`'s lock \(the one a build or `vm delete` of it holds\) from the check to the write",
      lambda m: 0 < fn_src("scripts/vm-commands.sh", "vm_default").find('lock_hold "$(vm_lock_name "$name")"')
      < fn_src("scripts/vm-commands.sh", "vm_default").find('mc_load_settings "$name"')

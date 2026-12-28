@@ -618,11 +618,25 @@ install() {
 }
 
 # --- 5. health check -----------------------------------------------------------------------------
+# The computer this run set up, by the name its settings give it: every command below is told it's for that one
+# (MCOMP_EXPECT_VM), so it neither lands on another nor is stopped because an agent's session holds another. ON is what
+# you'd add to a command to reach it: " --vm NAME" while config/default-vm makes another computer your default.
+own_vm() {
+  local vm
+  ON=""
+  [ "$DRY" = 0 ] || return 0
+  vm="$("$DIR/bin/metacomputer" where 2>/dev/null | sed -n 's/^vm  *\([A-Za-z0-9_][A-Za-z0-9._-]*\) (.*/\1/p' | head -1)"
+  [ -n "$vm" ] || return 0
+  export MCOMP_EXPECT_VM="$vm"
+  [ -n "${MCOMP_CONFIG:-}" ] || [ ! -f "$DIR/config/default-vm" ] \
+    || [ "$(cat "$DIR/config/default-vm" 2>/dev/null)" = "$vm" ] || ON=" --vm $vm"
+}
 health() {
   local mc="$DIR/bin/metacomputer"
+  own_vm
   if [ "$NO_BUILD" = 1 ]; then
     step "Checking it" "skipped: --no-build"
-    note "build the VM when you're ready: $mc build  (about 1.5 GB of downloads, then a few minutes)"
+    note "build the VM when you're ready: $mc$ON build  (about 1.5 GB of downloads, then a few minutes)"
     return 0
   fi
   if [ "$DRY" = 1 ]; then
@@ -637,11 +651,11 @@ health() {
   if [ "$VM_NEW" = 1 ]; then
     # A VM this run built holds nothing of the user's yet: the self-test may open and close windows in it.
     step "Checking it: start the VM, metacomputer status, a quick self-test" "under half a minute"
-    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc start, then $mc status"; return 0; }
+    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc$ON start, then $mc$ON status"; return 0; }
     if "$mc" status; then ok "metacomputer status: ready"
     else HEALTH=failed; warn "metacomputer status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
     if "$mc" test A >/dev/null 2>&1; then ok "self-test passed: Claude's tools read the VM's desktop (test A)"
-    else HEALTH=partial; warn "the self-test (metacomputer test A) didn't pass; run it again to see why"; fi
+    else HEALTH=partial; warn "the self-test (metacomputer$ON test A) didn't pass; run it again to see why"; fi
     return 0
   fi
   # A VM this run kept may hold the user's work: only reads. No self-test (test A closes an editor and
@@ -652,13 +666,13 @@ health() {
   local st
   st="$("$mc" status --json 2>/dev/null)"
   if grep -qx '  "vm": "stopped",' <<<"$st"; then
-    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc start, then $mc status"; return 0; }
+    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc$ON start, then $mc$ON status"; return 0; }
   fi
   if "$mc" status; then ok "metacomputer status: ready"
   else HEALTH=failed; warn "metacomputer status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
   # list_windows is one of the hub's read-only tools: it claims nothing, and its answer (the VM's text) isn't shown.
   if "$mc" call list_windows '{}' >/dev/null 2>&1; then ok "Claude's tools read the VM's desktop (a read-only check)"
-  else HEALTH=partial; warn "the read-only check (metacomputer call list_windows) didn't answer; run it again to see why"; fi
+  else HEALTH=partial; warn "the read-only check (metacomputer$ON call list_windows) didn't answer; run it again to see why"; fi
 }
 
 finish() {
@@ -676,8 +690,9 @@ EOF
     say "or type ~/.local/bin/metacomputer. Claude Code and Codex always use the full path." ;;
   esac
   if [ "$NO_BUILD" = 0 ] && [ "${HEALTH:-}" != failed ]; then
+    if [ -z "$ON" ]; then say "The VM is running (metacomputer stop to stop it; Claude starts it again when it needs it)."
+    else say "The VM is running (metacomputer$ON stop to stop it). Coding agents use your default computer, which is another one (metacomputer default says which)."; fi
     cat <<EOF
-The VM is running (metacomputer stop to stop it; Claude starts it again when it needs it).
 
 Open Claude Code or Codex (start a new session: an open Claude Code one needs a restart, or /mcp, to load the tools) and try:
   "Get yourself a virtual computer and tell me what's on its screen."
@@ -779,6 +794,9 @@ main() {
   fi
   case "$DIR" in '') ;; /*) ;; *) DIR="$PWD/$DIR" ;; esac
   case "${REPO%%/*}" in ''|*:*) ;; *) REPO="$PWD/$REPO" ;; esac   # a folder, not a URL or host:path: from here too
+  # Everything below is about this checkout's own computer (config/local.env's), whichever one config/default-vm makes
+  # the default for other commands: the installer's steps, and the check at the end, which starts it and tests it.
+  export MCOMP_NO_DEFAULT_VM=1
   # When piped into bash, stdin is the rest of this script: nothing below may read it.
   [ -t 0 ] || exec </dev/null
 

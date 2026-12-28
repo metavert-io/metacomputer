@@ -16,10 +16,12 @@ file), so repositories are local folders (one test's are on this Mac's loopback)
   clones, checks out and verifies the commit before running install.sh, and one that refuses when the
   checkout isn't the commit the repository named; the health check's self-test only on a VM install.sh
   reports it built this run, and on a kept VM only reads (status, the hub's read-only list_windows, start
-  only when it's stopped); existing checkouts (local changes, a branch of its own, a
-  folder that isn't a checkout); with --confirm (the plugin's setup) only a clean checkout of the project's
-  own repository runs; Homebrew's installer is downloaded whole and run only then (on a terminal, through a
-  pty), and never without a terminal. No sudo, no password reading of its own.
+  only when it's stopped), always on the computer the run set up, whichever is the user's default; existing
+  checkouts (local changes, a branch of its own, a folder that isn't a checkout); with --confirm (the
+  plugin's setup) only a clean checkout of the project's own repository runs, with settings that bash reads
+  as they were read; git from a folder whose own settings would change what it asks; Homebrew's installer is
+  downloaded whole and run only then (on a terminal, through a pty), and never without a terminal. No sudo,
+  no password reading of its own.
 - install.sh: refusals before changing anything (no Homebrew, no Command Line Tools, too little disk where the
   VM or the checkout goes, no network, a VM listing that fails); a stage that fails partway gives its advice;
   the VM: built is left alone, missing is built, and a VM without its clean snapshot (interrupted build or
@@ -41,6 +43,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import stat
 import subprocess
@@ -257,9 +260,17 @@ def make_repo(path, tags=(), branch="main"):
     write(os.path.join(path, "install.sh"),
           '#!/bin/bash\necho "INSTALL-RAN $*"\n'
           '[ -z "${STUB_BUILT:-}" ] || [ -z "${MCOMP_INSTALL_REPORT:-}" ] || echo vm_built=1 >> "$MCOMP_INSTALL_REPORT"\n', 0o755)
-    # bin/metacomputer: logs each call to STUB_MC_LOG; `status --json` names the VM's state (STUB_VM_STATE).
+    # bin/metacomputer: logs each call to STUB_MC_LOG, after "NAME: " when it would act on the user's default computer
+    # (config/default-vm) instead of the main one, mctest (scripts/lib.sh picks it). In an agent's session that holds
+    # another computer (STUB_HELD), it refuses to act when it isn't told which one is meant (lib/sessionvm.py). `status
+    # --json` names the VM's state (STUB_VM_STATE), and STUB_MC_FAIL is a command that fails.
     write(os.path.join(path, "bin", "metacomputer"),
-          '#!/bin/bash\n[ -z "${STUB_MC_LOG:-}" ] || echo "$*" >> "$STUB_MC_LOG"\n'
+          '#!/bin/bash\n[ "${1:-}" != where ] || { echo "vm        mctest (baseline mctest-baseline; settings: config/local.env)"; exit 0; }\n'
+          'd="$(dirname "$0")/../config/default-vm"; on=""\n'
+          '[ -n "${MCOMP_CONFIG:-}${MCOMP_NO_DEFAULT_VM:-}" ] || [ ! -f "$d" ] || on="$(cat "$d"): "\n'
+          '[ -z "${STUB_MC_LOG:-}" ] || echo "$on$*" >> "$STUB_MC_LOG"\n'
+          '[ -z "${STUB_HELD:-}" ] || [ "${1:-}" = status ] || [ "${MCOMP_EXPECT_VM:-}" = mctest ] || exit 1\n'
+          '[ "${1:-}" != "${STUB_MC_FAIL:-none}" ] || exit 1\n'
           'if [ "${1:-}" = status ] && [ "${2:-}" = --json ]; then\n'
           '  printf \'{\\n  "vm": "%s",\\n  "ready": false\\n}\\n\' "${STUB_VM_STATE:-running}"; exit 1\nfi\n'
           '[ "${1:-}" = call ] && [ -n "${STUB_CALL_FAIL:-}" ] && exit 1\nexit 0\n', 0o755)
@@ -721,6 +732,58 @@ def test_get_health_kept_vm():
               p.returncode == 0 and log == ["start", "status", "test A"], (log, p.stderr[-300:]))
         left = [n for n in os.listdir(b.t) if n.startswith("mcomp-install")]
         check("the report file get.sh made is removed afterwards", not left, left)
+    finally:
+        b.close()
+
+
+def test_get_health_other_default():
+    """The user's default computer is another one (config/default-vm): the health check starts, tests and reads the one
+    this run installed and never that one, and the commands it says to run name it."""
+    b = Box()
+    try:
+        repo, mc_log, made = b.repo(), os.path.join(b.t, "mc-calls.log"), []
+
+        def go(*args, default="work", **env):
+            dest = os.path.join(b.t, f"inst{len(made)}")
+            made.append(dest)
+            git("clone", "-q", repo, dest)
+            if default:
+                write(os.path.join(dest, "config", "default-vm"), default + "\n")
+            if os.path.exists(mc_log):
+                os.remove(mc_log)
+            p, _ = b.get("--repo", repo, "--dir", dest, *args, **{"MCOMP_CONFIG": None, "STUB_MC_LOG": mc_log, **env})
+            log = open(mc_log).read().splitlines() if os.path.exists(mc_log) else []
+            return p.returncode, log, (p.stdout + p.stderr).replace(dest + "/", "")
+        for what, env, want in (("kept, running", {}, ["status --json", "status", "call list_windows {}"]),
+                                ("kept, stopped", {"STUB_VM_STATE": "stopped"}, ["status --json", "start", "status", "call list_windows {}"]),
+                                ("built this run", {"STUB_BUILT": "1"}, ["start", "status", "test A"])):
+            rc, log, out = go(**env)
+            check(f"another computer is the user's default, the installed VM {what}: every command of the health check acts on the "
+                  "installed one", rc == 0 and log == want, (rc, log, out[-300:]))
+            check("... and it says how to stop that one, and which one Claude uses", "metacomputer --vm mctest stop to stop it" in out
+                  and "metacomputer stop" not in out and "your default computer, which is another one" in out, out[-900:])
+        rc, log, out = go(STUB_HELD="1", STUB_VM_STATE="stopped")
+        check("... from an agent's session that holds another computer too: each command says which one it's for", rc == 0
+              and log == ["status --json", "start", "status", "call list_windows {}"] and "(a read-only check)" in out, (rc, log, out[-900:]))
+        # (its name comes from `metacomputer where`: here the real one)
+        write(b.env["MCOMP_CONFIG"], f'VM_NAME=mctest\nRUN_DIR="{b.t}/run"\nLOG_DIR="{b.t}/logs"\nSSH_DIR="{b.t}/keys"\n')
+        own_vm = re.search(r"^own_vm\(\) \{\n.*?^\}\n", open(GET).read(), re.M | re.S).group(0)
+        p, _ = b.run(["/bin/bash", "-uc", f'DRY=0; DIR={shlex.quote(LAB)}\n{own_vm}own_vm; echo "$MCOMP_EXPECT_VM"'])
+        check("... by the name metacomputer gives it", p.stdout == "mctest\n", p.stdout + p.stderr)
+        rc, log, out = go(STUB_BUILT="1", STUB_MC_FAIL="start")
+        check("... it doesn't start: exit 1, and what to try names it", rc == 1 and log == ["start"]
+              and "try: bin/metacomputer --vm mctest start, then bin/metacomputer --vm mctest status" in out, (rc, log, out[-500:]))
+        rc, log, out = go(STUB_BUILT="1", STUB_MC_FAIL="test")
+        check("... its self-test fails: what to run again names it", rc == 0 and log == ["start", "status", "test A"]
+              and "metacomputer --vm mctest test A" in out, (rc, log, out[-900:]))
+        rc, log, out = go("--no-build")
+        check("... --no-build: how to build it later names it", rc == 0 and not log and "bin/metacomputer --vm mctest build" in out, (log, out[-600:]))
+        for what, default, env in (("no default computer", None, {}), ("the installed VM is the default", "mctest", {}),
+                                   ("MCOMP_CONFIG names the settings", "work", {"MCOMP_CONFIG": b.env["MCOMP_CONFIG"]})):
+            rc, log, out = go(default=default, **env)
+            check(f"{what}: the commands stay short", rc == 0
+                  and [c.removeprefix("mctest: ") for c in log] == ["status --json", "status", "call list_windows {}"]
+                  and "(metacomputer stop to stop it; Claude starts it again when it needs it)" in out and "--vm" not in out, (rc, log, out[-600:]))
     finally:
         b.close()
 
@@ -1985,6 +2048,44 @@ def test_install_vm_decisions():
           0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm, (i_mark, i_create, i_base, i_rm))
 
 
+def test_install_other_default():
+    """config/default-vm makes another computer the default, here one whose settings are gone: that has nothing to do with
+    this checkout's main VM, which install.sh sets up, so its steps leave it out, and the commands it says to run name
+    the VM they're about."""
+    def go(vms, default="gone", extra=()):
+        b, root = vm_box(vms)
+        try:
+            os.rename(b.env["MCOMP_CONFIG"], os.path.join(root, "config", "local.env"))
+            write(os.path.join(root, "config", "default-vm"), default + "\n")
+            # The tools' build, as far as its settings: scripts/lib.sh and what it reads them with.
+            for f in os.listdir(os.path.join(LAB, "lib")):
+                if f.endswith(".py"):
+                    shutil.copy2(os.path.join(LAB, "lib", f), os.path.join(root, "lib", f))
+            write(os.path.join(root, "scripts", "build-tools.sh"), '#!/bin/bash\n[ "${1:-}" != --check ] || exit 1\n'
+                  f'. "$(dirname "$0")/lib.sh"\necho "tools: $VM_NAME" >> "{b.t}/steps.log"\n', 0o755)
+            write(os.path.join(root, "bin", "metacomputer"), '#!/bin/bash\necho "$*: ${MCOMP_NO_DEFAULT_VM:+not the default, }'
+                  f'${{MCOMP_EXPECT_VM:-none named}}" >> "{b.t}/steps.log"\n', 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *extra], MCOMP_CONFIG=None)
+            log = os.path.join(b.t, "steps.log")
+            return p.returncode, open(log).read().splitlines() if os.path.exists(log) else [], p.stdout + p.stderr
+        finally:
+            b.close()
+    rc, calls, out = go("")
+    check("a default computer whose settings are gone doesn't stop an install: the host tools are built with this checkout's "
+          "settings, and its VM's build says which VM it's for", rc == 0 and calls == ["tools: mctest", "build: not the default, mctest"],
+          (rc, calls, out[-600:]))
+    check("... and the commands it ends with name its VM", "metacomputer --vm mctest start " in out and "metacomputer start" not in out, out[-900:])
+    for vms, extra, want in (("mctest", (), "metacomputer --vm mctest baseline"), ("mctest-baseline", (), "metacomputer --vm mctest reset"),
+                             ("mctest-baseline", ("--no-build",), "restore it with metacomputer --vm mctest reset"),
+                             ("", ("--no-build",), "Build it later with: metacomputer --vm mctest build")):
+        rc, _, out = go(vms, extra=extra)
+        check(f"... what to do about {'a VM without its snapshot' if vms == 'mctest' else 'a snapshot without its VM' if vms else 'no VM'}"
+              f"{' (--no-build)' if extra else ''} names it: a bare command would act on the default", want in out
+              and not re.search(r"metacomputer (?:baseline|reset|build)\b", out.replace("metacomputer build --replace", "")), out[-900:])
+    rc, _, out = go("mctest,mctest-baseline", default="mctest")
+    check("the default is this VM: the commands stay short", rc == 0 and "  metacomputer start      boot the VM" in out and "--vm" not in out, out[-600:])
+
+
 def test_install_existing():
     """An install that's already here: the metacomputer command runs another checkout (not switched without --switch
     or a yes at a terminal, --only-claude included; the same checkout reached another way isn't another), or it's
@@ -2964,6 +3065,7 @@ test_git_from_any_folder()
 test_every_git_goes_through()
 test_get_from_any_folder()
 test_get_health_kept_vm()
+test_get_health_other_default()
 test_get_homebrew_and_confirm()
 test_get_existing()
 test_get_confirm_provenance()
@@ -2971,6 +3073,7 @@ test_get_confirm_local_state()
 test_get_settings_as_bash_reads_them()
 test_install_refusals()
 test_install_vm_decisions()
+test_install_other_default()
 test_install_lock()
 test_build_vm_locks()
 test_lock_lifetime()

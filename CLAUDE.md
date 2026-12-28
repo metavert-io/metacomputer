@@ -381,7 +381,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   never another VM; what a command chose is passed on to its children, the main VM as `MCOMP_NO_DEFAULT_VM=1`;
   `default NAME` holds NAME's VM lock; `lib/labconfig.py` resolves it with lib.sh's `mc_load_settings`);
   `MCOMP_NO_DEFAULT_VM=1` leaves it out, and what means the main VM (`setup`, `update`, `version`, `each`'s main,
-  install.sh's build) leaves it out too. Places and providers: `lib/placement.py` (`--on`, `list`) and `lib/cloud/` (the framework: the adapter interface,
+  install.sh, get.sh and its health check) leaves it out too. Places and providers: `lib/placement.py` (`--on`, `list`) and `lib/cloud/` (the framework: the adapter interface,
   manifests, `PERSIST`, the feature map, the transport, the shared VPS base, the stand-ins, and the registry, an explicit
   list; `local-lume` hands actions to the existing commands, never reroutes them; each manifest's `os` says which guest
   operating systems a place offers, with what differs for each: `capabilities.for_os`, and `lib/placement.py os-ok`,

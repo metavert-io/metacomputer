@@ -1045,7 +1045,7 @@ otherwise).
   "no such file" means there's no pointer. `default NAME` holds NAME's
   lock (as `vm delete` does) from the check to the write. Without a pointer, the main VM
   (`config/local.env`) is the default, as before. `MCOMP_NO_DEFAULT_VM=1` leaves it
-  out; `setup`, `update`, `version`, `each`'s `main` and `install.sh`'s build leave it out
+  out; `setup`, `update`, `version`, `each`'s `main`, `install.sh` and `get.sh` leave it out
   too, so they always mean the main VM.
 - **Which computer.** `lib/placement.py` resolves what was said: a computer's name;
   else a provider's name (its one computer, or the default if it's among several there);

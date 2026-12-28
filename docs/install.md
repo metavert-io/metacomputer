@@ -42,10 +42,11 @@ its own SSH command or certificate, set it there.
 | 2. Prerequisites | Homebrew and Apple's Command Line Tools, only if they're missing (see below) | answer one question, then Homebrew asks for your password | none if you have them; 5-15 minutes on a new Mac |
 | 3. Download | `git clone` into `~/metacomputer` (about 3 MB), at the latest release, or `main` before the first release | nothing | seconds |
 | 4. Install | `./install.sh --yes`: Go, GnuPG and ffmpeg from Homebrew if they're missing, the VM runner (mcomp-vm) and the secrets vault built from source, this Mac's settings, the Claude Code plugin and MCP server, then the VM | nothing | about 5 minutes on a fast connection |
-| 5. Check | a VM it just built: starts it, runs `metacomputer status` and a short self-test. A VM you already had: only reads (`metacomputer status` and a read-only look at its windows; started only if it's stopped), so nothing open in it is closed or typed into | nothing | under half a minute |
+| 5. Check | a VM it just built: starts it, runs `metacomputer status` and a short self-test. A VM you already had: only reads (`metacomputer status` and a read-only look at its windows; started only if it's stopped), so nothing open in it is closed or typed into. Always the computer this setup is about, never another one you made your default | nothing | under half a minute |
 
 Then it prints three prompts to try in Claude Code. The VM is left running;
-`metacomputer stop` stops it, and Claude starts it again when it needs it.
+`metacomputer stop` stops it, and Claude starts it again when it needs it. (While another
+computer is your default, the commands it prints name this one: `metacomputer --vm NAME stop`.)
 
 ### What you click or answer
 

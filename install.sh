@@ -69,6 +69,9 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 # git, here and in what this runs, gets none of the caller's GIT_* variables: GIT_DIR alone would point it at another
 # repository.
 unset ${!GIT_@}
+# Everything here is about this checkout's own computer, config/local.env's (or MCOMP_CONFIG's), whichever one
+# config/default-vm makes the default for other commands: every step leaves that out.
+export MCOMP_NO_DEFAULT_VM=1
 YES=0; CHROME=""; BUILD=""; UNINSTALL=0; LUME_CHOICE=""; REPLACE_VM=0; FRESH_SOURCES=0
 SWITCH=0; ALLOW_DOWNGRADE=0; ONLY_AGENTS=0
 # The command-line rules every metacomputer program follows (scripts/strictargs.sh): each option once, nothing else.
@@ -656,6 +659,13 @@ report_vm_built() {
   [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || return 0
   printf 'vm_built=1\n' >> "$f" 2>/dev/null || true
 }
+# The command to type for this VM, in what's said to do next: named while config/default-vm makes another computer the
+# default, since that's the one a bare `metacomputer` would act on.
+own_cmd() {
+  local d="$ROOT/config/default-vm"
+  if [ -n "${MCOMP_CONFIG:-}" ] || [ ! -f "$d" ] || [ "$(cat "$d" 2>/dev/null)" = "$VM_NAME" ]; then echo metacomputer
+  else echo "metacomputer --vm $VM_NAME"; fi
+}
 account_home() { # Lume's ~: the account's home folder, whatever $HOME says; status 1 if it can't be told
   local h; h="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
   case "$h" in /*) printf '%s' "$h" ;; *) return 1 ;; esac
@@ -908,9 +918,9 @@ case "$vm_state:$build_vm:$vm_replace" in
   *:1:1) todo+=("${b}delete${o} the VM $VM_NAME and its clean snapshot (--replace-vm), then build them again: about 1.5 GB of downloads, then a few minutes") ;;
   interrupted:0:*) todo+=("leave the VM $VM_NAME alone: an earlier build of it didn't finish (--replace-vm rebuilds it)") ;;
   nobaseline:0:*) todo+=("leave the VM $VM_NAME alone: it has no clean snapshot and may hold your work (see the last step)") ;;
-  snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there (metacomputer reset restores it)") ;;
+  snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there ($(own_cmd) reset restores it)") ;;
   unknown:*) todo+=("leave the VM alone (Lume couldn't list the VMs)") ;;
-  *) todo+=("not build the VM yet (--no-build; later: metacomputer build)") ;;
+  *) todo+=("not build the VM yet (--no-build; later: $(own_cmd) build)") ;;
 esac
 existing_checks main
 echo "  This run will:"
@@ -1034,14 +1044,14 @@ fi
 step "The virtual computer ($VM_NAME)" "$([ "$build_vm" = 1 ] && echo "about 3 minutes on a fast connection, 10 or more on a slow one; about 1.5 GB of downloads" || echo "no build")"
 FAIL_HINT=("The VM build stopped; its log is the newest build-*.log in ${LOG_DIR:-$ROOT/logs}."
            "Finished downloads are kept. To delete the unfinished VM and build it again: ./install.sh --replace-vm"
-           "If provisioning failed inside the VM, the VM is left running so you can look: metacomputer ssh admin")
+           "If provisioning failed inside the VM, the VM is left running so you can look: $(own_cmd) ssh admin")
 # metacomputer build [--replace]. A build that stops before it begins (no build marker: a refusal, such as settings whose
 # folders are another VM's, or a failed download) makes and deletes no VM, so --replace-vm and the VM to look at aren't
 # offered; its own message says why it stopped.
 vm_build() {
   local rc=0
-  # config/local.env's VM, whichever computer config/default-vm makes the default for other commands.
-  MCOMP_NO_DEFAULT_VM=1 "$ROOT/bin/metacomputer" build "$@" || rc=$?
+  # MCOMP_EXPECT_VM: it's this VM that's meant, so an agent's session that holds another one isn't in the way.
+  MCOMP_EXPECT_VM="$VM_NAME" "$ROOT/bin/metacomputer" build "$@" || rc=$?
   [ "$rc" != 0 ] || return 0
   [ -e "${RUN_DIR:-$ROOT/.run}/build-unfinished-$VM_NAME" ] \
     || FAIL_HINT=("The VM build stopped before it began, so no VM was made or deleted; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs}).")
@@ -1051,10 +1061,10 @@ if [ "$BUILD" = no ]; then
   # --no-build: whatever the VM's state, it's left as it is and this run succeeds; say what's there.
   case "$vm_state" in
     built) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;
-    none) echo "  Build it later with: metacomputer build" ;;
+    none) echo "  Build it later with: $(own_cmd) build" ;;
     interrupted) warn "left as it is (--no-build): an earlier build of $VM_NAME didn't finish; when you're ready: ./install.sh --replace-vm" ;;
-    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it with metacomputer baseline" ;;
-    snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with metacomputer reset" ;;
+    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it with $(own_cmd) baseline" ;;
+    snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with $(own_cmd) reset" ;;
     *) warn "left as it is (--no-build): Lume couldn't list the VMs" ;;
   esac
 else
@@ -1076,11 +1086,11 @@ else
     nobaseline:*)
       die "$VM_NAME exists without its clean snapshot ($BASELINE_NAME), and nothing says a build of it was under way," \
           "so it may hold your work: it was left as it is." \
-          "To keep it and make its current state the clean snapshot: metacomputer baseline" \
+          "To keep it and make its current state the clean snapshot: $(own_cmd) baseline" \
           "To delete it and build a new one: ./install.sh --replace-vm" ;;
     snapshotonly:*)
       die "$VM_NAME is missing, but its clean snapshot $BASELINE_NAME is there; it was left as it is." \
-          "To restore the VM from the snapshot: metacomputer reset" \
+          "To restore the VM from the snapshot: $(own_cmd) reset" \
           "To delete the snapshot and build both again: ./install.sh --replace-vm" ;;
     *) die "couldn't list the VMs with ${vm_runner:-the runner}; the VM was left alone" ;;
   esac
@@ -1091,11 +1101,12 @@ FAIL_HINT=()
 echo
 echo "${b}==> Done${o}"
 for t in ${STAGE_TIMES[@]+"${STAGE_TIMES[@]}"}; do [ "${t##*|}" -lt 5 ] || printf '  %-58s %s\n' "${t%|*}" "$(dur "${t##*|}")"; done
+mc="$(own_cmd)"
 cat <<EOF
-  metacomputer start      boot the VM (about 12 s)
-  metacomputer status     check every layer; exit code 0 means ready
-  metacomputer view       watch or take over the desktop
-  metacomputer help       everything else
+  $mc start      boot the VM (about 12 s)
+  $mc status     check every layer; exit code 0 means ready
+  $mc view       watch or take over the desktop
+  $mc help       everything else
 $(agent_hook_line done "Try:")
   "Get yourself a virtual computer and tell me what's on its screen."
 EOF

@@ -265,9 +265,10 @@ regular file through that same descriptor, and exactly the bytes read are checke
 is checked is what is used. `metacomputer list`, `vm list`, `default` and
 `help` still work then, and say what's wrong. `MCOMP_NO_DEFAULT_VM=1` leaves it out (a
 command that names no VM acts on `config/local.env`'s VM); `setup`, `update`, `version`,
-`each`'s `main` and `install.sh`'s build always mean `config/local.env`'s VM, whatever the
-default is. Whatever a command chose is passed on to what it starts (a VM chosen by name or
-as the default as its settings file; the main VM, chosen because there's no default, as
+`each`'s `main`, `install.sh` and `get.sh`, the health check it ends with included, always
+mean `config/local.env`'s VM, whatever the default is. Whatever a command chose is passed on
+to what it starts (a VM chosen by name or as the default as its settings file; the main VM,
+chosen because there's no default, as
 `MCOMP_NO_DEFAULT_VM=1`), so a default set meanwhile never moves a build, a hub or a script
 it started to another VM. `lib/labconfig.py` makes the same choice for the Python side,
 with the same checks: it reads the pointer with the same reader and resolves it with
