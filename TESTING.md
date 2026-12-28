@@ -1843,7 +1843,8 @@ checks:
 - the token is in no command line (`ps`, tmux's arguments), no file but the fake
   vault's (the signed action log with `ACTION_LOG_TEXT=keep` included), no output, and
   not in the environment of the `rm` the launcher runs (a recording `rm`);
-- the signed action log: each step of a start in a file of its own, and every one verifies;
+- the signed action log: each step of a start in a file of its own, also when they begin in one second, and every one
+  verifies;
 - the VM's fields: each takes only its own shape, and `workdir` isn't read at all (the
   Mac's record holds the folder asked for);
 - the keeper: a live process with an owners claim of kind `inner` that another session
