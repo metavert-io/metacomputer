@@ -47,7 +47,7 @@ package to add to `EXTRA_PACKAGES` (and the VM then needs a rebuild; see
 
 | You say | What happens |
 | --- | --- |
-| "Log me into github.com on the virtual computer with my saved login, then open my notifications." | Claude opens the page in page-mode Chrome and runs `metacomputer secrets login`; the vault types the username and password, under one approval when the login asks (imported logins do), confirmed with Touch ID on a Mac that has it. Claude gets back the outcome, never the password. |
+| "Log me into github.com on the virtual computer with my saved login, then open my notifications." | Claude opens the page in the VM's Firefox, clicks into each field and runs `metacomputer secrets fill ... --human`; the vault types the username and the password, asking you first when the login does (imported logins do), confirmed with Touch ID on a Mac that has it. Claude gets back the outcome, never the password. |
 | "Sign in to the demo dashboard with my `demo` login and its 2FA code from the vault, then download this month's report." | The vault types the username, password and current code; Claude never sees them. You approve in your terminal if you asked to. |
 | "Bring my Chrome passwords into the vault." | Claude can't do this one for you: it gives you `metacomputer secrets import-passwords --browser chrome` for your own terminal. macOS asks whether the vault may use Chrome's key, and imported logins ask before every use. |
 | "Use my GitHub session from my own Chrome on the virtual computer, so it doesn't have to sign in again." | You bring that one site's cookies in from your terminal (`import-session`); Claude loads them into a VM profile, with your approval. Cookies only. |
@@ -316,9 +316,11 @@ that site gets). It needs Chrome 130 or later, whose cookie values name their ow
 stops if any value names another one. Delete a CSV export once it's in.
 
 Then Claude:
-1. opens the site in page-mode Chrome;
-2. runs `metacomputer secrets login example --username-selector '#user' --password-selector '#pass'`, which fills both fields under one approval, or clicks into each field and runs `metacomputer secrets fill example --field username`, then `--field password`;
-3. for the 2FA code, clicks into its field and runs `metacomputer secrets fill example-otp --field otp`.
+1. opens the site in the VM's Firefox, in human mode (sites flag an automated Chrome more often);
+2. clicks into each field and runs `metacomputer secrets fill example --field username --human`, then `--field password --human`;
+3. for the 2FA code, clicks into its field and runs `metacomputer secrets fill example-otp --field otp --human`.
+
+In page-mode Chrome it leaves out `--human`, and `metacomputer secrets login example --username-selector '#user' --password-selector '#pass'` fills both fields under one approval.
 
 How it works:
 - **The unlock terminal:** it prints each request, who asked and the outcome, never the values. Close it, or press Ctrl-C, and the vault locks.
@@ -330,15 +332,15 @@ How it works:
 - **Presence mode:** on a Mac with Touch ID (and a finger enrolled), every approval and every `NAME session` / `NAME unlock` grant needs Touch ID (or your login password in macOS's dialog) or the passphrase; what you type at the unlock terminal only chooses how far it reaches, since any program that can type into that terminal could type it too, and the dialog or the passphrase prompt names that scope (`approve ID --scope session|unlock` asks for a wider one explicitly). It stays on when Touch ID can't be checked, and once the vault has seen Touch ID enrolled, until you turn it off. On a Mac without Touch ID, typed answers stay the default and `unlock` warns once. Switch it for one unlock with `--require-presence` / `--no-require-presence`, or keep a setting with `metacomputer secrets presence on|off|auto`; `secrets status` and `metacomputer security` show which is in force. A program that controls your terminal still sees the passphrase as you type it: only the system dialog defends against that ([SECURITY.md](../SECURITY.md#approving-from-elsewhere-request-ids-touch-id-the-passphrase)).
 - **Unattended rules:** `metacomputer secrets rule add --secret NAME --project DIR --for 8h` (or `--site https://...`, or `--session NAME`) lets that use happen without asking for Claude Code sessions in that folder, until it expires (at most 30 days). A rule only decides whether to ask: the value still goes only to the site checked in the VM. Making one takes Touch ID or the passphrase; `rule list` and `rule remove ID` manage them. `policy NAME --approval session|each` changes whether a secret asks at all.
 - **Identity providers always ask:** a fill on Google's, Microsoft's, Apple's or Okta's sign-in pages asks every time, whatever the secret, the unlock or a rule says (the list is in [SECURITY.md](../SECURITY.md#identity-providers-always-ask)).
-- **One approval per sign-in:** `metacomputer secrets login NAME --username-selector CSS --password-selector CSS` fills both fields under one question.
-- **Coming from Cua Spaces?** If you used its Keyvault, the names you know work here today: `metacomputer secrets requests`, `approve`, `deny`, `lock` and `import-passwords` (and `status`, `init`, `unlock`), and the audit log carries its event names. An MCP tool in the style of its `request_site_login` is coming in a point release; until then Claude signs in with `secrets login` and `fill`. [moving-from-spaces.md](moving-from-spaces.md) maps the rest and says what differs.
+- **One approval per sign-in:** `metacomputer secrets login NAME --username-selector CSS --password-selector CSS` fills both fields under one question, in page-mode Chrome. With `--human` each field is a use of its own: `NAME session` covers the ones after the first.
+- **Coming from Cua Spaces?** If you used its Keyvault, the names you know work here today: `metacomputer secrets requests`, `approve`, `deny`, `lock` and `import-passwords` (and `status`, `init`, `unlock`), and the audit log carries its event names. There's no MCP tool like its `request_site_login`: Claude signs in with `secrets fill` and `login`. [moving-from-spaces.md](moving-from-spaces.md) maps the rest and says what differs.
 - **Limiting a secret to a project:** `set ... --project DIR` refuses requests from Claude Code sessions working outside that folder. Like the "who asked" line, this keeps honest sessions apart; it isn't a wall, since any program of yours can pose as a Claude Code session.
-- **Keeping a login:** `metacomputer secrets session save NAME --profile P` seals a signed-in Chrome profile into the vault (it asks first), and `session load NAME` brings it back after a reset. A whole profile may hold any sign-in, so loading one asks every time and no rule covers it. For now this needs `SSH_AUTH=key` (the default): the vault signs in with the VM's static desktop key, which `SSH_AUTH=cert` turns off, so both commands refuse at once under `cert`. Fills and API tokens use their own accounts and work either way.
+- **Keeping a login:** `metacomputer secrets session save NAME --profile P` seals a signed-in Chrome profile into the vault (it asks first), and `session load NAME` brings it back after a reset. A whole profile may hold any sign-in, so loading one asks every time and no rule covers it. For now this needs `SSH_AUTH=key` (the default): the vault signs in with the VM's static desktop key, which `SSH_AUTH=cert` turns off, so both commands refuse at once under `cert`. Fills with `--human` use that key too, and refuse. Page-mode fills and API tokens use their own accounts and work either way.
 - **What Claude can see:** `metacomputer secrets list` shows names, kinds, sites, usernames, approval, project limits, ages and use counts, never values. `metacomputer secrets audit` shows the history.
 
 Limits to know:
-- Fills need the page-mode Chrome that Cua Driver starts, not Firefox.
-- The VM needs to be built with this version, which adds the locked fill account. Older VMs say so and refuse.
+- A fill works in two kinds of browser: with `--human`, the VM's regular Firefox or a Chrome started normally (one field at a time, the site read from the address bar); without it, page-mode Chrome, which Cua Driver starts. `login`, relays and sign-in links are page mode only.
+- The VM needs the locked fill account, which builds add. Older VMs say so and refuse.
 - Usernames and one-time codes are visible on the page once typed; passwords show as dots.
 - Unlock in a plain terminal window. Inside tmux or screen, another program could answer for you, so uses that need your answer are refused there unless you unlock with `--touch-id` (answer with Touch ID instead) or `--allow-multiplexer`. That detection is a list: an editor's built-in terminal or a terminal scripted through AppleScript isn't caught, and there too a program could type the answer.
 
@@ -1232,7 +1234,7 @@ behaves the way Cua Driver does on its own. Turn on any of them in
 | Setting | What it adds |
 | --- | --- |
 | `ACTION_LOG=on` | A signed, hash-chained log of every tool call sent to the VM, and of every `metacomputer sh` run. Each record carries the hash of the one before it, and the chain's head is signed with an SSH key (`ssh-keygen -Y sign`) every 20 records, every minute with new activity, and at the end. By default, typed text is recorded as its length, and scripts and shell output as sizes and hashes. `metacomputer actions verify` finds edited, inserted, reordered or removed records. |
-| `SSH_AUTH=cert` | A fresh key and a 5-minute SSH certificate for every connection, limited to one role and to the Mac's side of the VM network. Its key ID (`mcomp:ROLE:USER:PROJECT:pidN`) appears in the VM's auth log. The static `ops` and `mcp` keys stop working, and with them sealed browser sessions (`secrets session save` and `load`), for now. |
+| `SSH_AUTH=cert` | A fresh key and a 5-minute SSH certificate for every connection, limited to one role and to the Mac's side of the VM network. Its key ID (`mcomp:ROLE:USER:PROJECT:pidN`) appears in the VM's auth log. The static `ops` and `mcp` keys stop working, and with them sealed browser sessions (`secrets session save` and `load`) and human-mode fills (`secrets fill --human`), for now. |
 | `DRIVER_MODE=bounded` | Cua Driver's bounded mode: every call must fit a capability manifest of tools, apps, folders and websites, with a time limit. Profiles `readonly`, `desktop` (no terminal) and `browser` (only the sites you list), or your own manifest. The Mac asks for the manifest by its SHA-256, and the VM refuses a manifest that doesn't match and, while bounded, any standard session. The shell channel is off while bounded (`VM_SHELL=auto`), since a shell isn't held to the manifest. |
 | An event sink | `metacomputer events sink add` sends events as they happen; with no sink, nothing leaves the Mac. [events.md](events.md) has the details. |
 
@@ -1340,7 +1342,7 @@ plain process that `start` and `stop` manage.
 - It limits the driver, not `metacomputer ssh ops` or programs already running in the VM; that's why it turns the shell channel off.
 
 **Secrets** (`metacomputer secrets`; [SECURITY.md](../SECURITY.md#what-doesnt-hold) has the full list):
-- Fills need page-mode Chrome and a VM built with the locked fill account; API tokens need the proxy account too. Older VMs say so; rebuild them. See [Use saved passwords and 2FA codes](#use-saved-passwords-and-2fa-codes).
+- Fills need a VM built with the locked fill account; API tokens need the proxy account too. Older VMs say so; rebuild them. Fills with `--human` also need `SSH_AUTH=key` (the default) and a driver that isn't bounded. See [Use saved passwords and 2FA codes](#use-saved-passwords-and-2fa-codes).
 - It isn't a wall against a deliberately hostile agent. With a shell in the VM (the default), code can pose as Chrome's DevTools to receive a fill, or read a filled field back. Driving the browser can reveal a field too: a "show password" button, Chrome's developer tools, a `javascript:` address.
 - One user and one operator. Everything runs as your macOS user, so who asked, `NAME session` and `--project` are attribution that any program of yours can fake, and the person who unlocks also approves.
 - No hardware module holds the data key. The Secure Enclave key takes part only in opening the vault; while it's unlocked, the unlock process holds the data key.

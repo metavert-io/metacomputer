@@ -186,11 +186,22 @@ marker), and at a call's result after the bot check's marks.
   in a minute the rest are counted, with a few examples, in a summary line written
   when the minute ends, a driver connection closes or the hub stops) and waits for
   its socket. A client whose settings differ (another `ACTION_LOG`,
-  `DRIVER_MODE`, `COORD_GUARD`, …) is refused while others use the hub; when
-  it's alone the hub restarts with that client's settings.
-- **When it ends.** After `HUB_IDLE` (10 minutes) with no client, no call in
-  flight and no driver recording (it asks the driver before exiting while one
-  was started through it), on `metacomputer stop`, or on `metacomputer hub stop`.
+  `DRIVER_MODE`, `COORD_GUARD`, …) is refused while anything uses the hub, and
+  told what; otherwise the hub restarts with that client's settings. That's looked
+  at again when the restart is made: with something using the hub by then, the
+  restart is off (never kept for later). The client asks again every second while
+  it waits, so it's told then what uses the hub. A hub that closes the connection
+  before it answers is going too, and the client waits for the next one the same
+  way; after three such ends it says so.
+- **When it ends.** After `HUB_IDLE` (10 minutes) with nothing using it, on
+  `metacomputer stop`, or on `metacomputer hub stop`. What uses it (`in_use`, the
+  same for idle exit, a restart for other settings and `hub stop --if-idle`): a
+  client, a call in flight or left running, a driver recording (it asks the driver
+  before exiting while one was started through it; one the driver gives no word on
+  counts until it has been asked 10 times in a row, once a minute), and a key a
+  site made that's held or on display in a window (`metacomputer secrets held`
+  lists them), which would be dropped and its window's shield ended with the hub.
+  The idle time starts when the last of these ends.
 - **Multiplexing.** Each client's JSON-RPC ids are rewritten on the way to the
   driver (`c<client>.<n>`) and restored on the way back, so each answer reaches
   only its client. `initialize`, `tools/list`, `ping` and `logging/setLevel` are
@@ -236,14 +247,17 @@ marker), and at a call's result after the bot check's marks.
   none), that request is answered at once with an error (`answer_too_complex`);
   otherwise it's a bad line, skipped, and no request is touched. So is a
   message of the wrong shape (an id, method or params of the wrong type), and an
-  answer that isn't one result or one error, as an object, or has params too
+  answer that isn't one result or one error, as an object, or has params too or a
+  structured part that isn't an object
   (`hubguards.answer_ok`: its call's client gets the hub's words instead, and the
   relay records it as malformed); past
   50 bad lines in a minute on one driver connection (each counted on its own)
   the hub closes it like an oversized one. What
   the driver can make the hub keep is capped regardless of message size: a tool
   list refresh stops after 50 pages, 2,000 tools, 16 MB, 60 s or a repeated
-  cursor (the earlier list stays); pid, window and snapshot maps and screenshot
+  cursor (the earlier list stays, as it does when the new one isn't a list of
+  tools: `driver_list`, which every list and handshake goes through before the
+  hub keeps it, and again when a saved copy is read); pid, window and snapshot maps and screenshot
   layouts keep the newest few thousand entries, and a layout keeps only checked
   geometry, at most 256 windows each (a longer list is marked incomplete) and
   32,768 in all. The driver connection's stderr
@@ -286,7 +300,9 @@ against 20.2 turns, no refusals; per-task records in
 - **One controller at a time** (`lib/owners.py`). Acting calls are refused
   while another session acted within 10 minutes; reads are always allowed.
   The check and the claim are one step under this VM's owners lock, shared with
-  `metacomputer sh`. Claims are written per client in `.run/owners/`: a Claude
+  `metacomputer sh`. A read renews its connection's claim under the same lock
+  (`renew_claim`), only while it's still on file and still that connection's, and
+  without waiting. Claims are written per client in `.run/owners/`: a Claude
   Code session's under its bridge's pid (dropped when it disconnects), a
   one-shot `metacomputer call`'s under its Claude Code process, or else, like
   `metacomputer sh`'s, the shell that ran it (kept for the activity window, and
@@ -445,8 +461,10 @@ against 20.2 turns, no refusals; per-task records in
   `lib/actionlog.py`), a process of its own that waits on a pipe the relay
   announces each record on, and sends the `actions` events. Only with no
   follower does the relay close it when the VM's side closes too, and send them
-  itself. The log keeps which calls have no result yet, and gives them one under
-  the same lock as its end, so another thread's record never comes in between.
+  itself. A command with a log of its own (`sh`, `claude`, `secrets`, a refusal
+  outside the hub) closes it, and gives it a follower only while a sink takes
+  those events. The log keeps which calls have no result yet, and gives them one
+  under the same lock as its end, so another thread's record never comes in between.
 - **Events** (docs/events.md): `in_use`, `chrome_input_refused`, `refused`
   (bounded) and the controller events, with the client's own folder.
 
@@ -788,14 +806,20 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   `REFDISKS`, refuses missing images, unknown names, disallowed or overlapping mount
   points and a VM without storage support (`SSH_DIR/guest-features`, written by a
   finished build), leaves out what a bounded manifest doesn't list, takes a lock per
-  read-write volume (held by the start command, then by the `lume run` process), and
+  read-write volume (held by the start command, then by the `lume run` process, each
+  named by its pid and the kernel's start time: `procinfo.whether`), and
   writes the extra `lume run` arguments and the VM's plan to `RUN_DIR`.
 - Once SSH is up, the plan goes to `sudo metacomputer-admin storage attach`. The
   helper finds each volume among the extra read-write virtio disks in order and checks
   its size, formats only a blank disk (ext4 with the volume's UUID), runs `e2fsck -p`,
   grows the filesystem after `volume resize`, finds reference disks by volume label,
-  and mounts through descriptors opened without following links. It mounts all of it
-  or nothing; on failure, `start` stops the VM again.
+  and mounts on descriptors opened without following links: each mount is made under
+  `/run/metacomputer/stage` (0700), its flags set there, and goes onto the opened folder whole
+  (`put_mount`: `open_tree`, `move_mount`). It mounts all of it
+  or nothing; on failure, `start` stops the VM again. On a VM that was running already it asks
+  the helper's `status` first (`mounted_already`): with everything mounted as planned nothing
+  changes, with nothing mounted (its system was restarted from inside) the plan is attached
+  again, and anything else is refused, the VM left running.
 - **Folder volumes** go to `lume run --shared-dir PATH:ro|rw`. Lume puts every shared
   folder in one virtiofs device (tag `com.apple.virtio-fs.automount`), a subfolder each,
   named after its last path component; the helper mounts it at `/run/metacomputer/vfs`
@@ -816,7 +840,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   process is gone.
 - **S3 volumes** are folder volumes over a local copy (the shared copy). `start` takes a
   per-volume sync lock (one VM syncs a volume), syncs once before the VM boots, and the
-  watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own; `stop` syncs once more after
+  watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own (with nothing else to do, for
+  volumes attached read-only, it never ends the VM's process); `stop` syncs once more after
   the VM is off. A sync (`s3_sync`), serialized per volume by an flock: reserve the shared copy
   (a lock record, so no read-write folder around it can be attached meanwhile), open it after
   checking it's still shareable and still the folder recorded at creation (path, device,
@@ -853,10 +878,17 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   each `openat(..., O_NOFOLLOW | O_DIRECTORY)` relative to the last, so no link anywhere in a
   path is followed. Paths are registered as the kernel spells them (`fd_path` of the checked
   descriptor), and a record in any other spelling is refused. Images (disk volumes, reference
-  disks), S3 local copies and their staging folders record their device and inode when made
-  (there's no re-binding: an item without one is deleted and created again), and
-  `open_image` checks them at every start, checkpoint, restore, resize and delete. A staging
-  folder is a `stage` item for the lock rules: no folder record of any VM may overlap it, while
+  disks) and S3 local copies record their device and inode number when made (`made_at`; there's
+  no re-binding: an item without them is deleted and created again), and their drive (`drive_of`:
+  the UUID its filesystem holds; for a network drive without one, its type and what it's mounted
+  from), as macOS may give a drive another device number each time it's connected. `is_made`
+  compares the drive and the inode number (for a record without a drive, the device number) at
+  every start, checkpoint, restore, resize, delete and sync. Where one of them differs, what the
+  item holds decides (`says_whose`: the filesystem's UUID, a reference disk's label, a file of an
+  S3 copy that's as the last sync left it), except that on a filesystem whose files keep their
+  numbers another number is another file. The record is brought up to date once the item is held
+  (`remember`). A staging folder records its device and inode number (`is_stage`), and is a
+  `stage` item for the lock rules: no folder record of any VM may overlap it, while
   a create or a sync holds it. Its temporary names carry a session prefix recorded in
   `storage/s3/NAME/stage-sessions.json` before use; cleanup removes only those. A new
   item's folder (`destination`: `--dir` or `STORAGE_DIR`, resolved once, then walked) is
@@ -867,7 +899,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   has, or hold an image anything uses (reference disks take shared records). Operations
   (checkpoint save, restore and delete, resize, delete, S3 sync) take records too, held until
   their last change. The folders holding images are refused as shares outright.
-- **A storage failure after `lume run`** (a changed path, no watcher, a failed mount) ends
+- **A storage failure after `lume run`** (a changed path, no watcher, a failed mount; on a VM
+  that was running already, only no watcher over a folder it can write to) ends
   the VM from the Mac: `vm_kill` runs `storage.py kill-vm` (the `lume run` pid from
   `RUN_DIR/lume.pid`, checked by its command line; SIGTERM, then SIGKILL) and then Lume's
   stop, each with a host deadline; the guest is never asked. An ordinary `vm_stop` sends the
@@ -1134,7 +1167,9 @@ otherwise).
   the computer's record (`RUN_DIR/remote.json`, 0600: the instance and the address it was
   given, and a launch in progress, by its operation tag, so a lost one is found again, and what that operation
   found there, so a failed build's `abort --op` deletes only what it made) and
-  identity (`computer-id`, which the vault's binding names);
+  identity (`computer-id`, which the vault's binding names). Where the provider holds a network
+  allowlist, `RUN_DIR/net-told.json` (0600) is what the event stream was last told of it
+  (`lib/netpolicy.py` Elsewhere);
   `scripts/remote-build.sh` sets it up the same way wherever it is: a provider's computer
   boots with cloud-init user-data (`guests/ubuntu/guest.py`: the host key made here, no default
   account, `guests/ubuntu/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over
@@ -1200,8 +1235,9 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
 
 - **Where it runs.** In the process that emits: commands emit before they
   return (at most about 3 s, sinks in parallel); the hub emits on a background
-  thread, and the action log's follower is a process beside the connection, so a
-  tool call never waits. A sink in its backoff isn't tried at all.
+  thread, and the action log's follower is a process beside the connection, or
+  beside a command with a log of its own (`sh`, `claude`, `secrets`), so neither a
+  tool call nor such a command waits. A sink in its backoff isn't tried at all.
 - **Kinds.** Each kind of sink is a folder, `sinks/<kind>/` (sinks/README.md,
   [docs/sinks.md](docs/sinks.md)): its manifest says what shared code needs (its
   words, settings, batch, whether it's signed or reaches a phone, the format the

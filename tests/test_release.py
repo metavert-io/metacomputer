@@ -186,7 +186,8 @@ class World:
         self.git("-C", self.work, "push", "-q", "origin", "main", "v0.2.0")
 
     def git(self, *args, cwd=None):
-        r = subprocess.run(["git", *args], cwd=cwd, env=self.env, capture_output=True, text=True)
+        # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+        r = subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=cwd, env=self.env, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"git {' '.join(args)}: {r.stderr}")
         return r.stdout.strip()

@@ -82,7 +82,8 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **The idle stop is the session's timeout.** Vercel ends a session at its timeout, whatever's running. metacomputer
   keeps it `IDLE_STOP` minutes (15) ahead while anything of yours is connected (the hub, a command, the live view),
   renewing it once a minute of it is used (half of it for `IDLE_STOP=1`): the
-  hub lets go after `HUB_IDLE` (10 minutes) with no client, and the session ends at most `IDLE_STOP` minutes later,
+  hub lets go after `HUB_IDLE` (10 minutes) with nothing using it (a client, a recording, or a key a site made that's
+  held or on display: `metacomputer secrets held`), and the session ends at most `IDLE_STOP` minutes later,
   even if your Mac is off. `IDLE_STOP=off` keeps it to the plan's cap. Nothing extends it past the cap: on Hobby, 45
   minutes after it started the computer stops, apps and all; `status` says when the session ends.
 - **`metacomputer stop`** closes this Mac's connections, then Vercel snapshots the disk and powers it off (a few

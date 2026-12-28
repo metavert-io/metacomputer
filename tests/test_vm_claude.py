@@ -724,6 +724,29 @@ def session_checks(td):
     os.remove(os.path.join(home, "fake-claude-mode"))
     st_dies = os.path.join(home, ".local", "state", "metacomputer", "claude", "dies")
     check("... and its token's file was removed", not os.path.exists(os.path.join(st_dies, "env")))
+    one_second_checks(td)
+
+
+# vm_claude.py with its action log's clock standing still: all its logs begin in one second, however busy this Mac is.
+ONE_SECOND = ("import sys, time; sys.path[:0] = sys.argv[1:3]; import actionlog, test_actionlog, vm_claude\n"
+              "actionlog.time = test_actionlog.Clock(int(time.time())); sys.exit(vm_claude.main(sys.argv[3:]))")
+
+
+def one_second_checks(td):
+    """The steps of a start are one process's, each with a signed log of its own, and often begin within a second."""
+    mode, logs = os.path.join(td, "home", "fake-claude-mode"), os.path.join(td, "one-second")
+    env = env_for(td, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs)
+    set_mode(td, "oauth")
+    open(mode, "w").write("die")                # (over once its two steps are)
+    r = subprocess.run([sys.executable, "-c", ONE_SECOND, os.path.join(LAB, "lib"), os.path.dirname(os.path.abspath(__file__)),
+                        "--transport", "2", "bash", "-c", "--session", "quick"], capture_output=True, text=True, timeout=120, env=env)
+    os.remove(mode)
+    v = subprocess.run([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "verify", "--all"], capture_output=True,
+                       text=True, env=env)
+    names = [os.path.basename(p) for p in every_file(logs)]
+    check("a start whose steps all begin in one second: a signed log for each, and every one verifies", r.returncode == 6
+          and len(names) == 2 and len({n[:6] for n in names}) == 1 and v.returncode == 0 and v.stdout.count("OK  ") == 2,
+          (r.returncode, r.stderr[-300:], names, v.stdout + v.stderr))
 
 
 def refusal_checks(td):

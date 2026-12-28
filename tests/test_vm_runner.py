@@ -222,6 +222,11 @@ def state_cases(td):
         check("...and start refuses to start it again, saying it can't tell", r.returncode != 0
               and "can't tell whether the virtual computer is running" in r.stderr and "not starting it again" in r.stderr
               and str(vm.pid) in r.stderr, (r.returncode, r.stderr[-300:]))
+        r = state("", vm.pid, 'vm_mac() { echo 02:00:00:00:00:01; }; netgw_start() { echo GATEWAY; exit 7; }; '
+                  'vm_start fake-runner-vm')
+        check("...nor when the runner gives no answer about it: nothing is started, and a gateway it may be using stays",
+              r.returncode not in (0, 7) and "didn't say whether" in r.stderr and "GATEWAY" not in r.stdout,
+              (r.returncode, r.stdout, r.stderr[-300:]))
         sb = "/usr/bin/sandbox-exec"
         if os.path.exists(sb) and subprocess.run([sb, "-p", "(version 1)(allow default)", "/usr/bin/true"]).returncode == 0:
             r = state("stopped", vm.pid, wrap=(sb, "-p", "(version 1)(allow default)"))
@@ -250,7 +255,7 @@ handoff_hold_unless_override() { :; }; handoff_hold_unless_user() { :; }; emit_e
 runner_delete() { note "DELETE $1"; }
 sync_or_stop() { note "SYNC $1"; }
 events_watcher_stop() { note "WATCHER-STOP"; }; hub_stop() { note "HUB-STOP"; }; netgw_stop() { note "GATEWAY-STOP"; }
-netgw_alive() { return 0; }
+netgw_alive() { return 0; }; netgw_gone() { return 1; }
 vm_stop() { note "VM-STOP $*"; }; vm_start() { note "VM-START $*"; }
 storage_release() { note "STORAGE-RELEASE"; }; storage_prepare() { note "STORAGE-PREPARE"; }; storage_started() { :; }
 storage_py() { note "STORAGE $*"; }; storage_abort() { :; }

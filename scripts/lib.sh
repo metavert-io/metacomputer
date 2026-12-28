@@ -870,9 +870,10 @@ vm_settled_status() {
 }
 # NAME WHAT [DONE]: refuse (die) while NAME's state can't be told (vm_settled_status "unknown"): it may be running, so it
 # is never taken for stopped (deleted, copied, replaced, or its gateway and storage let go). WHAT says what was about
-# to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
+# to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing). MC_VM_STATE is the state
+# it was told, for a caller that goes by it more than once.
 vm_known_or_die() {
-  local st; st="$(vm_settled_status "$1")"
+  local st; st="$(vm_settled_status "$1")"; MC_VM_STATE="$st"
   case "$st" in running|stopped) return 0 ;; esac
   if [ "$st" != unknown ]; then
     # No answer, or one it doesn't know: only a VM the runner's list says isn't there goes ahead (its caller says so);
@@ -895,11 +896,11 @@ mc_export_provider_env() { # in a subshell, before it runs what needs them: lib/
   local k; for k in $MC_PROVIDER_ENV; do [ -z "${!k:-}" ] || export "$k"; done
 }
 remote_py() { # lib/remote.py with the Python that has the provider's SDK (the setting its manifest names: python;
-  # it needs nothing else)
+  # it needs nothing else), and this computer's own event spool beside its log (MCOMP_LOG_DIR), for the events it sends
   local py="$PY" k=""
   k="$(mc_pv "${PROVIDER:-}" python || true)"        # (|| inside: no ERR trap of a caller's fires in it)
   [ -z "$k" ] || [ -z "${!k:-}" ] || py="${!k}"
-  ( mc_export_provider_env; exec "$py" "$LAB_ROOT/lib/remote.py" "$@" )
+  ( export MCOMP_VM_EVENTS_SPOOL="${EVENTS_SPOOL:-}"; mc_export_provider_env; exec "$py" "$LAB_ROOT/lib/remote.py" "$@" )
 }
 # Every connection made as your own account to your own server (the setup's checks, its bootstrap, the uninstall):
 # your ssh config and agent sign it in, but it never shares a connection you have open (each check authenticates on
@@ -1320,6 +1321,15 @@ netgw_pid() {
   return 0
 }
 netgw_alive() { local p; p="$(netgw_pid)"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+# Whether this VM's gateway is certainly gone: no pid kept for it, no process under that pid, or another program by now.
+# One that's there and can't be told (a ps that fails) isn't: `start` powers a running VM off for a gateway that's gone.
+netgw_gone() {
+  local p=""
+  if [ -s "$RUN_DIR/netgw.pid" ]; then p="$(head -1 "$RUN_DIR/netgw.pid" 2>/dev/null | tr -cd '0-9')" || p=""; fi
+  { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; } || return 0
+  case "$(proc_field command "$p")" in ""|*" -config $RUN_DIR/gw.json"*) return 1 ;; esac
+  return 0
+}
 netgw_stop() {
   local p; p="$(netgw_pid)"
   if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
@@ -1556,8 +1566,9 @@ runner_vnc_args() {
 STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/metacomputer storage_prepare)
 # How a run shows the VM, and what more it's given (a macOS setup run, guests/macos/: its window on this Mac's screen,
 # with its setup help): MC_RUN_DISPLAY (none: headless, the default) and MC_RUN_ARGS, set only by the caller that wants
-# them, for that one start. The network is always the gateway's, whatever they say.
-MC_RUN_DISPLAY=none; MC_RUN_ARGS=()   # never from the environment
+# them, for that one start. The network is always the gateway's, whatever they say. MC_RUN_STARTED: a function of the
+# caller's that gets the run process's pid as soon as there is one.
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""   # never from the environment
 vm_start() { # NAME [seed.iso]
   local name="$1" seed="${2:-}" mac st
   # Its storage location (VM_STORAGE), checked again now: a drive that isn't there refuses, saying so.
@@ -1565,6 +1576,7 @@ vm_start() { # NAME [seed.iso]
   st="$(vm_settled_status "$name")"     # a run process that is finishing (a stop just now) gets 10 s to go
   [ "$st" = running ] && { ok "$name already running"; return 0; }
   [ "$st" != unknown ] || die "$(vm_unknown_says "$name"); not starting it again"
+  [ -n "$st" ] || die "the VM runner didn't say whether $name is running, so nothing was started: check the runner (metacomputer status), then run this again"
   vm_running_limit_ok "$name" || die "not starting $name: $MC_REFUSAL"
   mac="$(vm_mac "$name")"; [ -n "$mac" ] || die "cannot read $name's MAC address from lume"
   case "$MC_RUN_DISPLAY" in none|native) ;; *) die "MC_RUN_DISPLAY: none or native" ;; esac
@@ -1578,6 +1590,7 @@ vm_start() { # NAME [seed.iso]
   daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_SA[@]+"${MC_SA[@]}"} "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
+  [ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"
   local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
   vm_running "$name" || { tail -5 "$LOG_DIR/lume-$name.log" >&2; netgw_stop; die "VM $name did not start"; }
 }
@@ -1662,14 +1675,18 @@ export_options() {
 mc_background_input() { mc_pv "${PROVIDER:-local-lume}" background_input || printf on; }
 
 # --- the optional event stream (docs/events.md; off until a sink is added) ------
-# Best effort: it never fails the command, and waits at most about 3 s per sink.
+# Best effort: it never fails the command, and waits at most about 3 s per sink. One that lib/events.py doesn't take (its
+# type, its severity) is a line of `metacomputer events status`; tests/test_events.py tries every call there is.
 emit_event() { # FAMILY TYPE SEVERITY MESSAGE ACTION [KEY=VALUE ...] (ACTION may be "")
   local fam="$1" typ="$2" sev="$3" msg="$4" act="$5" kv f=()
   shift 5
   for kv in "$@"; do f+=(--field "$kv"); done
-  ( export_options
+  ( export_options; rc=0
     "$PY" "$LAB_ROOT/lib/events.py" emit "$fam" "$typ" --severity "$sev" --message "$msg" \
-      ${act:+--action "$act"} ${f[@]+"${f[@]}"} --quiet ) >/dev/null 2>&1 || true
+      ${act:+--action "$act"} ${f[@]+"${f[@]}"} --quiet || rc=$?
+    [ "$rc" != 2 ] || "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import events
+events.note_error("not sent: " + " ".join(sys.argv[2:]) + " (metacomputer events emit says why)")' \
+      "$LAB_ROOT/lib" "$fam" "$typ" "$sev" ) >/dev/null 2>&1 || true
 }
 # The user's own terminal: standard input is a terminal and no agent session is above this process (lib/owners.py
 # at_user_terminal). An agent can give its commands a pseudo-terminal, so `[ -t 0 ]` alone can't
@@ -1871,4 +1888,5 @@ if [ "${MC_REMOTE:-0}" = 1 ]; then
   vm_exists() { [ "$1" = "$VM_NAME" ] && grep -q "^mcomp-$VM_NAME " "$KNOWN_HOSTS" 2>/dev/null; }
   vm_lookup() { echo "metacomputer: $VM_NAME is a computer reached over SSH, not one of the runner's VMs" >&2; return 1; }
   netgw_alive() { return 0; }    # no gateway on this Mac: its own firewall is the boundary
+  netgw_gone() { return 1; }
 fi

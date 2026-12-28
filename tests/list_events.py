@@ -1,0 +1,238 @@
+"""What changing a network allowlist sends to the event stream when the computer's provider holds the list
+(lib/netpolicy.py Elsewhere): `net allow`, `net remove`, `net clear` and `net egress`, through lib/remote.py and the
+provider's hooks, on its stand-in. Each such provider's suite runs the same changes:
+
+    changes(check, remote, hooks, s, widens, policy)
+
+s: the settings of a computer the stand-in has, its record in RUN_DIR; widens: the adapter's own word on whether a change
+lets out more; policy: its policy for "internet", "off" or (allow=) a list of names."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import tempfile
+
+STARTED, CHANGED, LIFTED = "net_allowlist_started", "net_allowlist_changed", "net_allowlist_lifted"
+A, B, C = "a.example.com", "b.example.com", "c.example.com"
+# The commands in order, from EGRESS=internet with no list, and the event of each (none: the list stays as it was).
+STEPS = [("allow", (A, B), (STARTED, "info", {"names": 2})),
+         ("allow", (B,), None),
+         ("show", (), None),
+         ("allow", (C,), (CHANGED, "warn", {"names": 3, "added": 1})),
+         ("remove", (A, C), (CHANGED, "info", {"names": 1, "removed": 2})),
+         ("remove", (A,), None),
+         ("remove", (B,), (CHANGED, "info", {"names": 0, "removed": 1})),
+         ("allow", (A,), (CHANGED, "warn", {"names": 1, "added": 1})),
+         ("clear", (), (LIFTED, "warn", {"why": "cleared"})),
+         ("clear", (), None),
+         ("off", (), None),
+         ("allow", (A,), (STARTED, "warn", {"names": 1})),
+         ("clear", (), (LIFTED, "info", {"why": "cleared"})),
+         ("internet", (), None),
+         ("allow", (A,), (STARTED, "info", {"names": 1})),
+         ("internet", (), (LIFTED, "warn", {"why": "cleared"})),
+         ("allow", (A,), (STARTED, "info", {"names": 1})),
+         ("setup", (), (LIFTED, "warn", {"why": "cleared"}))]
+# A list with no name left lets nothing out, as EGRESS=off does: which of the two is in force isn't told by the setting
+# ("by hand": EGRESS written in the settings file; "upgraded": the computer comes from a version without the record).
+IN_FORCE = [("off", (), None),
+            ("allow", (A,), (STARTED, "warn", {"names": 1})),
+            ("remove", (A,), (CHANGED, "info", {"names": 0, "removed": 1})),
+            ("clear", (), (LIFTED, "info", {"why": "cleared"})),
+            ("clear", (), None),
+            ("allow", (B,), (STARTED, "warn", {"names": 1})),
+            ("remove", (B,), (CHANGED, "info", {"names": 0, "removed": 1})),
+            ("internet", (), (LIFTED, "warn", {"why": "cleared"})),
+            ("off", (), None),
+            ("by hand", ("internet",), None),
+            ("internet", (), None),
+            ("off", (), None),
+            ("by hand", ("internet",), None),
+            ("allow", (A,), (STARTED, "warn", {"names": 1})),
+            ("by hand", ("off",), None),
+            ("remove", (A,), (CHANGED, "info", {"names": 0, "removed": 1})),
+            ("clear", (), (LIFTED, "info", {"why": "cleared"})),
+            ("by hand", ("internet",), None),
+            ("upgraded", (), None),
+            ("internet", (), None),
+            ("off", (), None),
+            ("by hand", ("internet",), None),
+            ("upgraded", (), None),
+            ("allow", (A, B), (STARTED, "warn", {"names": 2})),
+            ("upgraded", (), None),
+            ("allow", (C,), (CHANGED, "warn", {"names": 3, "added": 1})),
+            ("upgraded", (), None),
+            ("show", (), None),
+            ("remove", (A, B, C), (CHANGED, "info", {"names": 0, "removed": 3})),
+            ("upgraded", (), None),
+            ("clear", (), (LIFTED, "warn", {"why": "cleared"}))]
+# A change that fails: its command, how it fails, and the events it sends (each with whether it says "at the terminal").
+#   refused: before the provider took it; lost: after (its answer didn't come); unread: after, and nothing can be read
+#   either; cut off: the command itself ends there. "at the provider": the list changed there, by no command here.
+LOST = [("allow", (A, B), "lost", [(STARTED, "info", {"names": 2}, False)]),
+        ("allow", (A, B), None, []),
+        ("allow", (C,), "refused", []),
+        ("allow", (C,), "lost", [(CHANGED, "warn", {"names": 3, "added": 1}, True)]),
+        ("allow", (C,), None, []),
+        ("show", (), None, []),
+        ("remove", (C,), "lost", [(CHANGED, "info", {"names": 2, "removed": 1}, False)]),
+        ("remove", (C,), None, []),
+        ("clear", (), "lost", [(LIFTED, "warn", {"why": "cleared"}, True)]),
+        ("clear", (), None, []),
+        ("allow", (A,), None, [(STARTED, "info", {"names": 1}, False)]),
+        ("internet", (), "refused", []),
+        ("internet", (), "lost", [(LIFTED, "warn", {"why": "cleared"}, True)]),
+        ("internet", (), None, []),
+        ("off", (), None, []),
+        ("allow", (A,), "lost", [(STARTED, "warn", {"names": 1}, True)]),
+        ("clear", (), "lost", [(LIFTED, "info", {"why": "cleared"}, False)]),
+        ("clear", (), None, []),
+        ("allow", (A,), None, [(STARTED, "warn", {"names": 1}, True)]),
+        ("remove", (A,), "lost", [(CHANGED, "info", {"names": 0, "removed": 1}, False)]),
+        ("clear", (), "refused", []),
+        ("clear", (), None, [(LIFTED, "info", {"why": "cleared"}, False)]),
+        ("internet", (), None, [])]
+LATER = [("upgraded", (), None, []),
+         ("allow", (A,), "unread", []),
+         ("show", (), None, [(STARTED, "info", {"names": 1}, False)]),
+         ("allow", (B,), "unread", []),
+         ("show", (), None, [(CHANGED, "warn", {"names": 2, "added": 1}, False)]),
+         ("show", (), None, []),
+         ("allow", (B,), None, []),
+         ("clear", (), "unread", []),
+         ("allow", (A,), None, [(LIFTED, "warn", {"why": "cleared"}, False), (STARTED, "info", {"names": 1}, False)]),
+         ("at the provider", (A, C), None, []),
+         ("allow", (B,), None, [(CHANGED, "warn", {"names": 2, "added": 1}, False),
+                                (CHANGED, "warn", {"names": 3, "added": 1}, True)]),
+         ("remove", (B,), "cut off", []),
+         ("remove", (B,), None, [(CHANGED, "info", {"names": 2, "removed": 1}, False)]),
+         ("internet", (), "unread", []),
+         ("internet", (), None, [(LIFTED, "warn", {"why": "cleared"}, False)]),
+         ("internet", (), None, [])]
+
+
+class CutOff(BaseException):
+    """The command ends here, as one that's killed or interrupted does."""
+
+
+def changes(check, remote, hooks, s, widens, policy):
+    import owners
+    td = tempfile.mkdtemp(prefix="mcomp-list-")
+    own = {"MCOMP_EVENTS_DIR": td, "MCOMP_EVENTS_SPOOL": os.path.join(td, "spool"), "MCOMP_LOG_DIR": td}
+    kept, real_term = {k: os.environ.get(k) for k in own}, owners.at_user_terminal
+    s, log, real_for = dict(s, EGRESS="off"), os.path.join(td, "events.jsonl"), remote.adapter_for
+
+    def there():
+        return real_for(s, remote.read_state(remote.run_dir(s)))
+
+    def in_force():
+        return there().egress(s["VM_NAME"])
+
+    def failing(a, how):
+        take = a.set_policy
+
+        def no_answer(*_):
+            raise remote.AdapterError("no answer")
+
+        def set_policy(name, new):
+            if how != "refused":
+                take(name, new)
+            if how == "unread":
+                a.egress = no_answer
+            if how == "cut off":
+                raise CutOff
+            no_answer()
+        a.set_policy = set_policy
+        return a
+
+    def run(what, names=(), fails=None):
+        """One command, as lib/remote.py runs it: the events it sent, and what was in force before and after it."""
+        n, was, failed = len(sent()), in_force(), None
+        if what == "by hand":
+            s["EGRESS"] = names[0]
+        elif what == "upgraded":
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(remote.run_dir(s), "net-told.json"))
+        elif what == "at the provider":
+            there().set_policy(s["VM_NAME"], policy(allow=list(names)))
+        else:
+            opt = type("Args", (), dict(set="off" if what == "off" else "internet", setup=what == "setup", names=list(names),
+                                        exact=True, remove=what == "remove", clear=what == "clear", show=what == "show"))()
+            if fails:
+                remote.adapter_for = lambda *a: failing(real_for(*a), fails)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    if what in ("internet", "off", "setup"):
+                        remote.cmd_egress(s, opt)
+                        s["EGRESS"] = opt.set                # (the command writes the setting next)
+                    else:
+                        st = remote.read_state(remote.run_dir(s))
+                        hooks.cmd_allow(remote, s, remote.adapter_for(s, st), st, opt)
+            except (CutOff, remote.AdapterError) as e:
+                failed = "cut off" if isinstance(e, CutOff) else str(e)
+            finally:
+                remote.adapter_for = real_for
+            if failed != (fails and ("cut off" if fails == "cut off" else "no answer")):
+                raise AssertionError(f"{what} {names}: {failed or 'no error'}, not the one its provider gave")
+        return sent()[n:], was, in_force()
+
+    def sent():
+        return [json.loads(x) for x in open(log)] if os.path.exists(log) else []
+
+    def play(steps):
+        """These commands' events, and what's wrong with their severities and words (by the adapter's own word)."""
+        got, wrong = [], []
+        for what, names, _want in steps:
+            evs, was, now = run(what, names)
+            got.append((what, names, (evs[0]["type"], evs[0]["severity"], evs[0]["data"]) if len(evs) == 1 else evs or None))
+            wider = widens(was["outside"], was["allow"],
+                           policy(allow=now["allow"]) if now["outside"] == "allowlist" else policy(now["outside"]))
+            wrong += [(what, names, e["severity"], e["message"]) for e in evs if (e["severity"] == "warn") != wider
+                      or ("at the terminal" in e["message"]) != (wider and what != "setup")]
+        return got, wrong
+
+    def play_failing(steps):
+        return [(what, names, fails, [(e["type"], e["severity"], e["data"], "at the terminal" in e["message"])
+                                      for e in run(what, names, fails)[0]]) for what, names, fails, _want in steps]
+
+    def differ(got, want):
+        return [x for x in zip(got, want) if x[0] != x[1]] or got
+
+    os.environ.update(own)
+    owners.at_user_terminal = lambda fds=(0,): True
+    try:
+        run("off")
+        run("internet")
+        check("no list before or after a change of EGRESS: no event of one", not sent(), sent())
+        got, wrong = play(STEPS)
+        check("each change of its allowlist is one event, as one of a list on this Mac is (names, added, removed, why), and "
+              "nothing is sent when the list stays as it was", got == STEPS, differ(got, STEPS))
+        check("...a warning exactly when the adapter says the change lets out more, and then it's said to be made at the "
+              "terminal, the setup's own aside", sent() and not wrong, wrong)
+        got, wrong = play(IN_FORCE)
+        check("...whatever EGRESS says: a list with no name left is one until it's cleared, and no list is one that nobody "
+              "made", got == IN_FORCE and not wrong, (differ(got, IN_FORCE), wrong))
+        got = play_failing(LOST)
+        check("...a change the provider took is told, once, when its answer is lost too (the command fails as it did), and "
+              "one it didn't take isn't", got == LOST, differ(got, LOST))
+        got = play_failing(LATER)
+        check("...and one that couldn't be read then, or that was made at the provider, by the next command that reads the "
+              "list", got == LATER, differ(got, LATER))
+        check("...a security event of this computer's, from the command itself, and never a name of the list",
+              sent() and all(e["family"] == "security" and e["origin"] == "cli" and e["vm"] == s["VM_NAME"] for e in sent())
+              and "example.com" not in open(log).read(), sent()[-1:])
+        run("allow", (A,))
+        n, owners.at_user_terminal = len(sent()), lambda fds=(0,): False
+        refused = []
+        for what, names in (("allow", (B,)), ("clear", ()), ("internet", ())):
+            try:
+                run(what, names)
+            except remote.Refused:
+                refused.append(what)
+        check("...and none for a change that's refused", refused == ["allow", "clear", "internet"] and len(sent()) == n, refused)
+    finally:
+        owners.at_user_terminal, remote.adapter_for = real_term, real_for
+        for k, v in kept.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        shutil.rmtree(td, ignore_errors=True)
