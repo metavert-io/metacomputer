@@ -801,7 +801,10 @@ vm_cmd() {
     printf 'MCOMP_CONFIG=%q metacomputer' "$dir/$(basename "$CONF")"; return 0
   fi
   if [ -e "$ptr" ] || [ -L "$ptr" ]; then
-    default="$("${PY311:-python3}" -I -B "$ROOT/lib/defaultvm.py" read "$ptr" 2>/dev/null || echo "?")"
+    default="?"
+    if [ -n "${PY311:-}" ] || tool_ok python3; then
+      default="$("${PY311:-python3}" -I -B "$ROOT/lib/defaultvm.py" read "$ptr" 2>/dev/null || echo "?")"
+    fi
   fi
   case "$default" in ""|"$VM_NAME") printf 'metacomputer' ;; *) printf 'metacomputer --vm %s' "$VM_NAME" ;; esac
 }

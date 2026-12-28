@@ -1021,7 +1021,7 @@ def main(argv):
         if any(w in ("-h", "--help") for w in transport):     # never a word of the command that reaches the VM
             print(USAGE)
             return 0
-    want_json = "--json" in argv
+    o = {}
     stop_like_ctrl_c()
     try:
         o = parse(argv)
@@ -1031,13 +1031,13 @@ def main(argv):
         _parsed_end(argv)
         script = read_script(o)
     except Usage as e:
-        if want_json:
+        if o.get("json", "--json" in argv):      # (the word anywhere in a command line that isn't understood)
             print(json.dumps({"status": "usage", "exit": EXIT_USAGE, "message": str(e)}))
         else:
             print(f"metacomputer sh: {clean(str(e))}\n\n{USAGE}", file=sys.stderr)
         return EXIT_USAGE
     except KeyboardInterrupt:        # while it read the script
-        return interrupted({"json": want_json}, None)
+        return interrupted({"json": o.get("json")}, None)
     if not transport:
         return finish(o, {"status": "error", "message": "no way to reach the VM (run it as metacomputer sh)"}, EXIT_FAILED)
 

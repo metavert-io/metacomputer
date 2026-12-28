@@ -1248,6 +1248,11 @@ def handler_checks(td):
     r = stopped(td, signal.SIGINT, "reading", "--json", "-")
     check("stopped while it reads the script: 130, and it wasn't run", r.returncode == 130 and "Traceback" not in r.stderr
           and "wasn't run" in js(r).get("message", ""), (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+    r = stopped(td, signal.SIGINT, "reading", "-", "--", "--json")
+    u = sh(td, "--file", os.path.join(td, "no-such-script"), "--", "--json")
+    check("...and a --json that is the script's own argument asks for nothing: it's said in words, as is a script that isn't there",
+          r.returncode == 130 and u.returncode == 2 and r.stdout == u.stdout == "" and "wasn't run" in r.stderr
+          and "can't read" in u.stderr, (r.returncode, r.stdout, r.stderr[-300:], u.returncode, u.stdout, u.stderr[:300]))
     got = {}
     for name, sig in SIGNALS[:2]:           # the script's output fills the pipe, and what it wrote to stderr has no room left
         p = subprocess.Popen(cmd(td, ["-c", "head -c 65536 /dev/zero | tr '\\0' x; head -c 4000 /dev/zero | tr '\\0' y >&2"]),

@@ -2436,6 +2436,19 @@ def test_hints_name_the_vm():
                   "  metacomputer status     check every layer; exit code 0 means ready\n"
                   "  metacomputer view       watch or take over the desktop\n"
                   "  metacomputer help       everything else\n" in out, out[-900:])
+    # No Python yet but Apple's stand-in for one, which opens a dialog to install the tools: it isn't asked who the default is.
+    src, t = open(os.path.join(LAB, "install.sh")).read(), tempfile.mkdtemp()
+    try:
+        write(os.path.join(t, "config", "default-vm"), "mctest\n")
+        os.symlink(os.path.join(LAB, "lib"), os.path.join(t, "lib"))
+        parts = [re.search(rf"^{f}\(\) \{{.*?\}}$", src, re.M | re.S).group(0) for f in ("clt_ok", "tool_ok", "vm_cmd")]
+        for tools, words in (("return 2", "metacomputer --vm mctest"), ("echo /Library/Developer/CommandLineTools", "metacomputer")):
+            p = subprocess.run(["/bin/bash", "-c", "\n".join([f"xcode-select() {{ {tools}; }}", *parts, "vm_cmd"])], text=True,
+                               capture_output=True, env={"PATH": "/usr/bin:/bin", "ROOT": t, "VM_NAME": "mctest", "PY311": ""})
+            check(f"no python3 but macOS's own, {'without' if 'return' in tools else 'with'} the Command Line Tools: `{words}`",
+                  p.stdout == words, (p.stdout, p.stderr[-300:]))
+    finally:
+        shutil.rmtree(t)
     got, said, out = go("mctest", "built", (), None, "work\n", config=True)
     check("settings in a file of their own (MCOMP_CONFIG): it's named, as an absolute path",
           got == 1 and said == [("MCOMP_CONFIG=BOX/local.env metacomputer", "baseline")], (got, said, out[-600:]))
