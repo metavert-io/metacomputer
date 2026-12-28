@@ -3827,10 +3827,10 @@ in the test, so no file holds one whole.
 - **copies from the computer:** a real video of five kinds left out when a window showed a secret while it was being
   recorded, though it ended well after, and kept when that was before or after; one whose length can't be read left out
   when a window had shown one before it ended; ffprobe asked only about videos by their bytes, with a time limit, never
-  about a file that only has a video's name; without it a new copy leaves the video out, a task's copy loses that one
-  alone, and one the Mac already had is otherwise kept, the check failing; each file left out named with why; a folder that
-  can't be read is never "nothing found"; a copy from the VM that failed part-way blanked or removed, the VM's own
-  quarantined;
+  about a file that only has a video's name; without it, or once the time for all of them is up, a new copy leaves the
+  video out, alone, and one the Mac already had stays, named, the check failing, while what a window did show goes; `task
+  finish` makes no contact sheet then; each file left out named with why; a folder that can't be read is never "nothing
+  found"; a copy from the VM that failed part-way blanked or removed, the VM's own quarantined;
 - **captures:** by handle (fan-out to two destinations, the value only on their standard input, their environment
   free of it and of the agent's variables), `--to` one of the rule's, by field, clipboard (cleared) and selection (the
   copy key in the foreground), the vault as a destination; a field's value with quotes, a backslash and a line break

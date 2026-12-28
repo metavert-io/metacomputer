@@ -512,7 +512,7 @@ def videos_opened_alone():
 
 def media_by_whole_time():
     """A copied video is judged from its end back by its length; one whose length can't be read by any stretch that began
-    before it ended, alone (never the rest of a task's copy with it); each one left out is named with why."""
+    before it ended, alone (never the rest of a copy with it); each one left out is named with why."""
     import capture_gate
     import inspect
     ms = inspect.getsource(capture_gate.media_in_spans)
@@ -520,8 +520,22 @@ def media_by_whole_time():
             and "started = end - length - st.st_size / LAST_WRITE" in ms
             and "if not any(started <= b + margin for _a, b in begun):" in ms and "if length is not None:" in ms
             and videos_opened_alone()
-            and "media_in_spans(a.dir, why=why, kept=a.remove and not a.all_if_unknown)" in raw("lib/capture_gate.py")
+            and "capture_gate.media_in_spans(stage, why=why)" in raw("lib/guest_import.py")
             and "capture_gate.left_out(" in raw("lib/guest_import.py") and "named = left_out(" in raw("lib/capture_gate.py"))
+
+
+def untold_videos_stay():
+    """On this Mac already, and ffprobe can't tell: a video is never among those to remove (media-sweep --remove), it's named
+    and the check fails; the copy that has one gets no contact sheets."""
+    import capture_gate
+    import inspect
+    ms, main, fin = inspect.getsource(capture_gate.media_in_spans), inspect.getsource(capture_gate.main), function_text("do_task")
+    return ("if untold is not None:\n                    untold[p] = str(e)\n                    continue\n" in ms
+            and "hits = media_in_spans(a.dir, why=why, untold=untold if a.remove else None)" in main
+            and main.count("return stay()") == 2 and "return UNKNOWN if untold else 0" in main
+            and 'capture_sweep "$host/guest" --all-if-unknown || { copied=no; unchecked=1; }' in fin
+            and '[ -z "$unchecked" ] || case "$v" in "$host/guest/"*) continue ;; esac\n        [ -n "$v" ] && ( do_contact_sheet'
+            in fin)
 
 
 def chunks_claimed():
@@ -7462,6 +7476,13 @@ def capture_claims():
         ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
+        ("SECURITY.md", r"when the hub or its record can't be asked, every picture and video of a task's copies is withheld\. A "
+                        r"video there whose length ffprobe can't read now \(it's slow, or doesn't run\) stays, as it may be all "
+                        r"that's left of it: it's named with why, the command says not everything could be checked, and `task "
+                        r"finish` makes no contact sheet from that copy",
+         lambda m: untold_videos_stay() and "couldn't check all of $1" in cli
+         and "hits, untold = [p for p, _st, _kind in media_files(a.dir, lambda _e: None)], {}" in raw("lib/capture_gate.py")
+         and cli.count('capture_sweep "$host" --all-if-unknown') == 2),
         ("SECURITY.md", r"each named with why\. A picture goes by its time in the computer; a video by the whole time it was being recorded, from that time back by its length \(read with a time limit\), and one whose length can't be read is left out when a window went on display at any time before it ended",
          lambda m: media_by_whole_time()),
         ("SECURITY.md", r"its end taken when the recorder stopped and the margin widened by how long\s+that took",

@@ -1122,6 +1122,19 @@ def task_sync_checks():
               fin and fin[-1]["data"].get("videos") == "1-9" and fin[-1]["data"].get("recording_turns") == "10-99"
               and "CALL" not in flat and "hunter2" not in flat and "seconds" not in flat
               and "12 recording" not in flat, (r.stderr[-300:], fin))
+        # A video on this Mac that can't be checked for what a window showed stays (media-sweep): no picture is made of it.
+        got = {}
+        for told, rc in (("it can't be told", 4), ("it can", 0)):
+            sheets = os.path.join(td, f"sheets{rc}")
+            r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_excludes",
+                                         "capture_sweep", "capture_sweep_flag", "do_task"),
+                                    'vm_running() { return 0; }\nvm_tar_copy() { :; }\n'
+                                    f'capture_gate() {{ [ "$1" != media-sweep ] || return {rc}; }}\n'
+                                    f'do_contact_sheet() {{ echo "$1" >> "{sheets}"; }}\ndo_task finish {tname}'),
+                         {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
+            got[told] = r.returncode, os.path.exists(sheets), "hunter2.mp4" in r.stdout, "couldn't check" in r.stderr
+        check("task finish: a video of the task's that can't be checked is listed, with a warning, and gets no contact sheet",
+              got == {"it can't be told": (0, False, True, True), "it can": (0, True, True, False)}, got)
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_on", "task_sync_start"),
                                 f'TASK_SYNC_INTERVAL=0 task_sync_start {name}; ls "$RUN_DIR"; cat "$TD/calls" 2>/dev/null'))
         check("TASK_SYNC_INTERVAL=0 starts no copier", "DAEMONIZE" not in r.stdout and "task-sync.mcomp" not in r.stdout,

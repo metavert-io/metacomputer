@@ -4398,8 +4398,10 @@ screenshot and the refusals name each window still to read and why its last read
   the computer; a video by the whole time it was being recorded, from that time back by its length (read with a time
   limit), and one whose length can't be read is left out when a window went on display at any time before it ended. Each
   copy is checked before any of it lands (`lib/guest_import.py --sweep-media`), and when that can't be told, nothing
-  lands and the copy fails; a task's copies checked again later have every picture and video withheld when they can't
-  be;
+  lands and the copy fails. What's on this Mac is then checked again: when the hub or its record can't be asked, every
+  picture and video of a task's copies is withheld. A video there whose length ffprobe can't read now (it's slow, or
+  doesn't run) stays, as it may be all that's left of it: it's named with why, the command says not everything could be
+  checked, and `task finish` makes no contact sheet from that copy;
 - `metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display (they ask the hub:
   one that runs and can't answer refuses);
 - **the desktop recording** (`metacomputer record`) is blanked, picture and sound: the hub records each shielded

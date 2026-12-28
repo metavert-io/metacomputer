@@ -31,8 +31,9 @@ A hub that runs but can't answer, or a record that can't be read, refuses (fails
                                          the computer's) made while a window showed a secret: exit 3 and listed, or
                                          with --remove removed (they stay, quarantined, in the computer), each named
                                          with why on stderr; 4 when it can't be told, after removing every one with
-                                         --all-if-unknown. (A video ffprobe can't tell the length of in time: with
-                                         --all-if-unknown that one goes, never the others with it; without, it's a 4)
+                                         --all-if-unknown. (A video whose length ffprobe can't read in time is listed.
+                                         With --remove, which is for files this Mac has already, it stays and is named,
+                                         the rest goes on, and it's a 4)
 """
 import json
 import os
@@ -396,12 +397,13 @@ def media_files(top, unread):
                 yield p, st, kind
 
 
-def media_in_spans(top, env=None, margin=5.0, why=None, kept=False):
+def media_in_spans(top, env=None, margin=5.0, why=None, untold=None):
     """The pictures and videos under top made during a shielded stretch (both records'), as paths: a picture by its time, a
     video by the whole time it was recorded, from its length before its time to it. One whose length can't be read counts
-    when any stretch began before it ended. why (a dict) gets each one's reason. Unknown when a folder or a file can't be
-    read, and, with kept (files this Mac has had since an earlier copy: maybe the only ones left), when ffprobe couldn't be
-    asked about one: those aren't deleted because ffprobe is slow or missing."""
+    when any stretch began before it ended. why (a dict) gets each one's reason. One that ffprobe couldn't be asked about,
+    or not in time, counts too: a new copy goes on without it. With untold (a dict; for files this Mac has already, which
+    may be all that's left of them) it isn't among the paths but in there, with the reason: nothing is deleted because
+    ffprobe is slow or missing. Unknown when a folder or a file can't be read."""
     def unread(e):
         raise Unknown(f"part of the copy can't be read ({type(e).__name__})")
     sp, hits, until = all_spans(env), [], time.monotonic() + PROBE_ALL_S
@@ -417,8 +419,9 @@ def media_in_spans(top, env=None, margin=5.0, why=None, kept=False):
             try:
                 length = video_length(p, kind, until)
             except NotNow as e:
-                if kept:
-                    raise Unknown(str(e))
+                if untold is not None:
+                    untold[p] = str(e)
+                    continue
                 length, reason = None, f"{e}, and a window had shown a secret before it ended"
             if length is not None:
                 started = end - length - st.st_size / LAST_WRITE
@@ -546,21 +549,29 @@ def main(argv):
         if a.cmd == "in-quarantine":
             return REFUSED if in_quarantine(a.path, a.home) else 0
         if a.cmd == "media-sweep":
-            unknown, why = None, {}
+            unknown, why, untold = None, {}, {}
             try:
-                # (Where what can't be told is withheld, a video ffprobe takes too long over is withheld by itself: the
-                # computer chose it, and must not have every other picture and video of the copy removed with it.)
-                hits = media_in_spans(a.dir, why=why, kept=a.remove and not a.all_if_unknown)
+                # (The computer chooses how long ffprobe takes over a video, and so how many are left once the time is up:
+                # none of those this Mac has already goes for that. A new copy's do, before it lands: lib/guest_import.py.)
+                hits = media_in_spans(a.dir, why=why, untold=untold if a.remove else None)
             except Exception as e:      # noqa: BLE001  (any failure of the check: it can't be told)
                 if not (a.remove and a.all_if_unknown):
                     raise
                 # It can't be told which were made while a secret showed: every picture and video goes (withheld).
                 unknown = e if isinstance(e, Unknown) else Unknown(f"the check failed ({type(e).__name__})")
-                hits = [p for p, _st, _kind in media_files(a.dir, lambda _e: None)]
+                hits, untold = [p for p, _st, _kind in media_files(a.dir, lambda _e: None)], {}
+
+            def stay():
+                """4, naming the videos that stay because it can't be told now; 0 with none."""
+                if untold:
+                    print(f"{len(untold)} video(s) couldn't be checked for a secret a window showed while they were being "
+                          "recorded. They stay here; don't open or share them until this check has passed (run it again):\n"
+                          + left_out((os.path.relpath(p, a.dir), untold[p]) for p in untold), file=sys.stderr)
+                return UNKNOWN if untold else 0
             if not hits:
                 if unknown is not None:
                     raise unknown
-                return 0
+                return stay()
             named = left_out((os.path.relpath(h, a.dir), why.get(h, "")) for h in hits)
             if a.remove:
                 # Through lib/safedelete.py (the one way a walk deletes on this Mac): the folder checked, its files
@@ -580,7 +591,7 @@ def main(argv):
                     raise unknown
                 print(f"removed {len(hits)} picture(s) or video(s) made, or maybe made, while a window showed a secret a "
                       f"site made (they stay in the computer, quarantined):\n{named}", file=sys.stderr)
-                return 0
+                return stay()
             for h in hits[:50]:
                 print(h)
             print(f"made, or maybe made, while a window showed a secret a site made:\n{named}", file=sys.stderr)

@@ -7952,8 +7952,8 @@ def copied_media_checks():
               "its format; and only when a window had shown a secret before it ended", none and hits == []
               and len(asked) == 1 and asked[0].endswith("a.mp4") and "-f mov " in asked[0], (none, hits, asked))
 
-        # What ffprobe can't say in time, or because it isn't here: left out of a new copy; a file the Mac has had since
-        # an earlier copy isn't deleted for it, the check says it can't tell.
+        # What ffprobe can't say in time, or because it isn't here: left out of a new copy. What this Mac has already isn't
+        # deleted for it (it may be all that's left of it): the check names it, and fails.
         why = {}
         p = copied("a.mp4")
         open(seen + ".hang", "w").close()
@@ -7961,16 +7961,52 @@ def copied_media_checks():
         t0 = time.time()
         try:
             hits = capture_gate.media_in_spans(top, env, why=why)
-            try:
-                capture_gate.media_in_spans(top, env, kept=True)
-                kept = "passed"
-            except capture_gate.Unknown:
-                kept = "unknown"
         finally:
             capture_gate.PROBE_S = saved
         check("a video ffprobe takes too long over is given up on: left out of a new copy, with the reason",
               hits == [p] and "too long" in why.get(p, "") and time.time() - t0 < 30, (hits, why, time.time() - t0))
         os.remove(seen + ".hang")
+
+        def timed(*args):
+            """media-sweep, with half a second for a video and one for all of them; the stand-in never answers for
+            those called slow."""
+            saved, was = (capture_gate.PROBE_S, capture_gate.PROBE_ALL_S), os.environ.get("MCOMP_RUN_DIR")
+            capture_gate.PROBE_S, capture_gate.PROBE_ALL_S = 0.5, 1.0
+            os.environ["MCOMP_RUN_DIR"], err = run, io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    rc = capture_gate.main(["media-sweep", top, "--remove", *args])
+            finally:
+                capture_gate.PROBE_S, capture_gate.PROBE_ALL_S = saved
+                os.environ.pop("MCOMP_RUN_DIR") if was is None else os.environ.__setitem__("MCOMP_RUN_DIR", was)
+            return rc, sorted(f for _d, _s, fs in os.walk(top) for f in fs), err.getvalue()
+
+        with open(os.path.join(bindir, "ffprobe"), "w") as f:
+            f.write(f"#!/bin/bash\ncase \"$*\" in *slow*) exec sleep 60 ;; esac\nexec '{real}' \"$@\"\n")
+        got = {}
+        for args in (), ("--all-if-unknown",):
+            shutil.rmtree(os.path.join(top, "turn-2"), ignore_errors=True)
+            copied("a.mp4")
+            os.makedirs(os.path.join(top, "turn-2"))
+            for name, src_, ago in (("slow1.mp4", "a.mp4", 100), ("slow2.mp4", "a.mp4", 100), ("turn-2/late.mp4", "a.mp4", 100),
+                                    ("turn-2/shown.png", "", 250), ("turn-2/other.png", "", 400)):
+                q = os.path.join(top, name)
+                with open(q, "wb") as f:
+                    f.write(open(os.path.join(src, src_), "rb").read() if src_ else png)
+                os.utime(q, (now - ago, now - ago))
+            got[args] = timed(*args)
+        rest = ["a.mp4", "late.mp4", "other.png", "slow1.mp4", "slow2.mp4"]
+        check("what this Mac has already: once a few videos have used up the time to read lengths, no video goes for it. Each "
+              "one it can't tell stays and is named with why, and the check fails; what a window did show goes",
+              all(v[0] == 4 and v[1] == rest and "slow1.mp4 (reading how long" in v[2] and "turn-2/late.mp4 (reading how long"
+                  in v[2] and "turn-2/shown.png (made while" in v[2] for v in got.values()), got)
+        for name in ("slow1.mp4", "slow2.mp4"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(top, name))
+        got = timed("--all-if-unknown")
+        check("...and once there's time for them again, the check passes, and they're still there",
+              got[:2] == (0, ["a.mp4", "late.mp4", "other.png"]), got)
+        shutil.rmtree(os.path.join(top, "turn-2"))
         said = {}
         for name, text in (("it doesn't run", "exit 1\n"), ("this file ends it", f"case \"$*\" in *a.mp4) kill -SEGV $$ ;; esac\n"
                                                                                 f"exec '{real}' \"$@\"\n")):
@@ -7985,16 +8021,24 @@ def copied_media_checks():
         why = {}
         hits = capture_gate.media_in_spans(top, env, why=why)
         check("...and without ffprobe too", hits == [p] and "ffprobe" in why.get(p, ""), (hits, why))
-        r = sweep("--remove")
-        check("...but one the Mac already had isn't deleted because ffprobe is slow or isn't here: the check can't tell",
-              kept == "unknown" and r.returncode == 4 and os.path.exists(p) and "ffprobe" in r.stderr, (kept, r.returncode, r.stderr))
-        turn = os.path.join(top, "turn.png")
-        open(turn, "wb").write(png)
-        os.utime(turn, (now - 400, now - 400))
-        r = sweep("--remove", "--all-if-unknown")
-        check("...and in a task's copy that one video is withheld, never the pictures and videos beside it (the computer "
-              "chooses what a video costs ffprobe)", r.returncode == 0 and not os.path.exists(p) and os.path.exists(turn)
-              and "a.mp4 (ffprobe" in r.stderr, (r.returncode, os.listdir(top), r.stderr))
+        got = {}
+        for args in ("--remove",), ("--remove", "--all-if-unknown"):
+            r = sweep(*args)
+            got[args] = r.returncode, os.path.exists(p), "a.mp4 (ffprobe" in r.stderr, r.stderr
+        check("...but one the Mac already had stays, in a task's copy too, and the check fails",
+              all(v[:3] == (4, True, True) for v in got.values()), got)
+        buf, dest = io.BytesIO(), os.path.join(TD, "gi-no-ffprobe")
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in (("./clip.mp4", open(os.path.join(src, "a.mp4"), "rb").read()), ("./shot.png", png),
+                               ("./action.json", b"{}")):
+                ti = tarfile.TarInfo(name)
+                ti.size, ti.mtime = len(data), now - 100
+                tf.addfile(ti, io.BytesIO(data))
+        r = subprocess.run([PY, os.path.join(LAB, "lib", "guest_import.py"), dest, "--sweep-media"], input=buf.getvalue(),
+                           capture_output=True, env=dict(os.environ, MCOMP_RUN_DIR=run))
+        check("...and a new copy goes on without the one it can't tell, never without what's beside it (the computer chooses "
+              "what a video costs ffprobe)", r.returncode == 0 and sorted(os.listdir(dest)) == ["action.json", "shot.png"]
+              and b"clip.mp4 (ffprobe" in r.stderr, (r.returncode, os.listdir(dest), r.stderr))
     finally:
         os.environ["PATH"] = path
 
