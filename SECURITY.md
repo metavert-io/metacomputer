@@ -4819,8 +4819,8 @@ a purchase sends one.
    opacity and every opacity and filter around it; when it's clearly lighter or darker than what's drawn right behind it;
    and when nothing is over it: the browser's own hit test lands on it, and a cover that lets clicks through counts by what
    it draws. When one isn't seen (clipped away or out of view too), when digits are drawn in another order than they're
-   read in, when the total has `pointer-events: none`, or when something can't be told (a mask, a blend, an SVG filter, a
-   colour that can't be read), the total isn't shown. This is for ordinary pages, whose layout may hide, fade, cover, cut
+   read in, when the total has `pointer-events: none`, or when something can't be told (a mask that does more than leave a
+   line at a box's edge, a blend, an SVG filter, a colour that can't be read), the total isn't shown. This is for ordinary pages, whose layout may hide, fade, cover, cut
    off, shrink or recolour a total, or where the element named isn't the one on show; it isn't proof against a page built
    to show a person one amount and give the vault another ("Accepted limits" above). In human mode, the browser's showing
    text from the start of each line that says "total" or "due" (at most 10 lines), with the 40 characters before it (the

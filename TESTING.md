@@ -3913,7 +3913,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (237 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (239 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -3974,6 +3974,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     to its text, once an animation has settled, a little faded, light on dark whatever makes it dark, in a box with a line of
     its colour at the edge, in one whose ellipsis or limit of lines cuts nothing of it, between layers that let clicks through
     and draw nothing there, on a background such a layer draws, and with a closed drawer, a folded menu or the next slide about;
+    on a page scrolled to it, whatever the page's root and body draw; and on 15 whole checkouts the way shops, themes and
+    component libraries build them (a dialog over an inert page, a drawer, a page that scrolls in a box, a bar along the bottom);
   - reads the same, and puts the same scroll back, when a form's fields and the page's pictures have every name a form and a
     document have of their own; and looks through the source of its reads by a selector (a total, a text, links, the field to
     fill) for anything asked right off an element or the document instead of by its prototype;

@@ -4445,7 +4445,7 @@ CLAIMS = [
     ("SECURITY.md", r"when nothing is over it: the browser's own hit test lands on it, and a cover that lets clicks through counts by what\s+it draws",
      lambda m: all(raw(FILL).count(x) == 1 for x in (
          "yes = 'pointer-events: auto !important;", "look(yes, yes, yes,", "if (!p.whose.includes(p.top) &&", "object(e) || words(e, x, y) ? 1 : hides(s, e)",
-         "const hides = (s, e) => bars(s, e) ||", "|| lines(s) || /list-item|table/", "if (q) unfound.push([e, part, q, part && !all]); }", "const a = open * uncovered(p);"))),
+         "const hides = (s, e) => rim(s) ? 0 : bars(s, e) ||", "|| lines(s) || /list-item|table/", "if (q && q.width && q.height) unfound.push([e, part, q, !all]); }", "const a = open * uncovered(p);"))),
     ("SECURITY.md", r"when digits are drawn in another order than they're\s+read in, when the total has `pointer-events: none`, or when something can't be told",
      lambda m: all(raw(FILL).count(x) == 1 for x in (
          "(b.q.bottom < p.q.top || (b.q.left < p.q.left + 0.5 && b.q.top < p.q.bottom - 2)); })) return false;", "if (style(el).pointerEvents === 'none') return false;",

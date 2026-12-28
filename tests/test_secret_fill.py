@@ -881,6 +881,20 @@ UNSEEN = {
         "inert-with-no-place": '<p id=T>Total $1.00</p><div inert style="display:inline-block; vertical-align:top; z-index:-1; margin-top:-30px; width:400px; height:40px; background:#fff"></div>',
         "inert-flex-item": '<div style="display:flex"><p id=T style="width:200px">Total $1.00</p><div inert style="z-index:1; margin-left:-200px; width:200px; background:#fff"></div></div>',
         "in-an-inert-box": '<p id=T>Total $1.00</p><div inert style="position:absolute; inset:0"><div style="height:40px; background:#fff">Total $9.00</div></div>',
+        "part-in-a-moved-box": '<div style="height:20px; transform:translate(0, 20px)"><p id=T>Total $1.00</p><div inert class="lid"></div></div>',
+        "part-in-a-stretched-box": '<div class="tall" style="position:relative; transform:scaleY(2); transform-origin:0 0; height:50px"><p id=T style="position:absolute; top:26px">Total $1.00</p><div inert class="low"></div></div>',
+        "part-in-a-smaller-flat-box": '<div inert class="wide" style="transform:scale(.8)"></div><p id=T>Total $1.00</p>',
+        "part-of-a-boxless-box": '<div style="height:20px"></div><p id=T>Total $1.00</p><div inert class="lid" style="display:contents; position:relative"></div>',
+        "part-of-a-boxless-faded-box": '<p id=T>Total $1.00</p><div inert class="lid" style="display:contents; opacity:0"></div>',
+        "backing-kept-in-its-box": '<div inert class="wide-dark" style="content-visibility:auto"></div><p id=T style="position:relative; color:#fff">Total $1.00</p>',
+        "part-of-a-line": '<p id=T>Total $1.00</p><span inert class="on-a-line">Tea</span>',
+        "part-pulled-up": '<p id=T>Total $1.00</p><div inert class="pulled" style="height:2px"></div>',
+        "boxless-number": '<div style="display:flex"><p id=T style="width:200px">Total $1.00</p><div style="display:contents; z-index:-1"><div inert style="z-index:1; margin-left:-200px; width:200px; background:#fff"></div></div></div>',
+        "flex-item-round-both": '<div style="display:flex"><div style="z-index:0; width:200px; background:#111; color:#fff"><div inert style="position:relative; z-index:-1; height:24px; margin-bottom:-24px; background:#fff"></div>'
+                                '<p id=T>Total $1.00</p></div></div>',
+        "ring-thick": '<div class="rimmed thick"><p id=T>Total $1.00</p></div>',
+        "ring-filled": '<div class="rimmed filled"><p id=T>Total $1.00</p></div>',
+        "ring-turned-inward": '<div class="rimmed one-mask"><p id=T>Total $1.00</p></div>',
         "inert": '<p id=T>Total $1.00</p><div inert style="position:absolute; inset:0; background:#fff">Total $9.00</div>',
         "insists": '<p id=T>Total $1.00</p><div style="position:absolute; inset:0; background:#fff; pointer-events:none !important">Total $9.00</div>',
         "thick-border": '<p id=T>Total $1.00</p><div style="position:absolute; inset:0; box-sizing:border-box; border:20px solid #fff; pointer-events:none"></div>',
@@ -1004,6 +1018,12 @@ SEEN = {
         "next-slide": '<div style="position:absolute; left:200px; width:200px; overflow:hidden"><div style="position:relative; left:-200px; width:400px"><p inert style="background:#222">Tea</p></div></div>'
                       '<p id=T>Total $2.00</p>',
         "glass-bar": '<div style="background:rgba(255, 255, 255, .72); backdrop-filter:saturate(180%) blur(20px)"><p id=T>Total $2.00</p></div>',
+        "gradient-ring": '<div class="rimmed"><p id=T>Total $2.00</p></div>',
+        "clipped-panel": '<div style="position:absolute; width:400px; height:0; overflow:clip"><p inert style="height:40px; background:#fff">Tea</p></div><p id=T>Total $2.00</p>',
+        "kept-in-its-box": '<div inert class="wide" style="contain:paint"></div><p id=T>Total $2.00</p>',
+        "part-in-a-contained-box": '<p id=T>Total $2.00</p><div inert class="lid" style="margin-left:200px; height:20px; contain:layout"></div>',
+        "flex-item-under-both": '<div style="display:flex"><div style="z-index:0; width:200px; background:#111; color:#fff"><div inert style="position:relative; z-index:-1; height:24px; margin-bottom:-24px; background:#222"></div>'
+                                '<p id=T>Total $2.00</p></div></div>',
         "drawer": '<div style="position:absolute; inset:0; z-index:2; background:#fff"><p id=T>Total $2.00</p></div>'
                   '<div inert style="position:absolute; inset:0; z-index:1; background:#222; color:#fff">Shop</div>'},
 }
@@ -1022,6 +1042,10 @@ DIGITS_HTML = """<!doctype html><meta charset="utf-8"><title>digits</title><styl
 .shimmers::after{content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255, 255, 255, .5), transparent)}
 .blocks{position:relative; z-index:0} .blocks::before{content:"\\2588\\2588\\2588\\2588\\2588\\2588"; position:absolute; left:0; top:0; font-size:30px; line-height:20px; z-index:-1}
 .blocks-marker::marker{content:"\\2588\\2588\\2588\\2588\\2588\\2588"; color:#fff; font-size:30px} summary{height:0; overflow:hidden; list-style:none}
+.row:has(.tall){height:100px} .low::after{content:""; position:absolute; left:0; top:26px; width:400px; height:20px; background:#fff} .wide::before, .wide-dark::before{content:""; position:absolute; width:400px; height:60px; background:#fff} .wide-dark::before{background:#111}
+.on-a-line{position:relative} .on-a-line::after{content:""; position:absolute; left:0; bottom:0; width:400px; height:40px; background:#fff} .pulled::after{content:""; display:block; height:40px; margin-top:-30px; background:#fff}
+.rimmed{position:relative; padding:4px} .rimmed::before{content:""; position:absolute; inset:0; padding:1px; background:linear-gradient(90deg, #f06, #06f); pointer-events:none;
+mask:linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite:exclude} .thick::before{padding:20px} .filled::before{mask-composite:add} .one-mask::before{mask:linear-gradient(#fff 0 0) content-box}
 .wide-bars::-webkit-scrollbar{width:400px; background:#fff} .dark-part::details-content{background:#000} .covering-part::details-content{position:absolute; inset:0; background:#fff; pointer-events:none}
 .faint-marked::selection, .faint-target::target-text{color:transparent} ::highlight(faint){color:transparent} .marked::first-line{color:#fff; background:#c06}
 @keyframes arrive{from{opacity:0; transform:translateY(8px); filter:blur(4px)} to{opacity:1; transform:none; filter:blur(0)}} .arrives{animation:arrive 20ms forwards}</style>
@@ -1045,13 +1069,64 @@ PAINTED_HTML = """<!doctype html><meta charset="utf-8"><title>painted</title><st
 <p id="below" style="margin-top:300px">Total $2.00</p><p id="lost" style="color:#121212">Total $1.00</p>"""
 POPOVER_HTML = """<!doctype html><meta charset="utf-8"><title>popover</title><style>#menu::backdrop{background:#fff}</style>
 <p id="under">Total $1.00</p><div popover="manual" id="menu"><p id="inside">Total $2.00</p></div><script>document.getElementById('menu').showPopover()</script>"""
+MODAL_HTML = POPOVER_HTML.replace('<div popover="manual" id="menu">', '<dialog id="menu">').replace("</p></div>", "</p></dialog>").replace("showPopover", "showModal")
 BACKED_HTML = """<!doctype html><meta charset="utf-8"><title>backed</title><style>body{margin:0; color:#fff} .card{position:relative; background:#fff; color:#000}
 body::before{content:""; position:fixed; inset:0; z-index:-1; background:#111} @layer page{body::before{pointer-events:none !important}}</style>
 <p id="on-it">Total $2.00</p><div class="card"><p id="in-a-card">Total $2.00</p></div><p id="lost" style="color:#121212">Total $1.00</p>"""
 # ...and on one whose root or body has a colour besides: a body's is the whole page's, under the layer, unless the root has its own.
 BACKED = {"backed": BACKED_HTML, "backed-on-white": BACKED_HTML.replace("<style>", "<style>html{background:#fff} "),
           "backed-in-white": BACKED_HTML.replace("<style>body{", "<style>body{background:#fff; "),
-          "backed-by-root": BACKED_HTML.replace("<style>", "<style>html{background:#fff} ").replace("body::before", "html::before")}
+          "backed-by-root": BACKED_HTML.replace("<style>", "<style>html{background:#fff} ").replace("body::before", "html::before"),
+          "backed-in-a-layer": BACKED_HTML.replace("<style>body{", "<style>body{position:relative; z-index:0; "),
+          "backed-on-its-own": BACKED_HTML.replace("z-index:-1;", "z-index:-1; transform:translateZ(0); will-change:transform;"),
+          "backed-by-a-centred-one": BACKED_HTML.replace("inset:0;", "left:50%; top:50%; width:200vw; height:200vh; transform:translate(-50%, -50%);").replace("body::before", "html::before")}
+# Whole pages: (style, what's on it, whether each total is in sight). What the root and the body draw, what's placed in them, on a scrolled page too.
+PASSES = "@layer page{%s{pointer-events:none !important}} "
+WHOLE = {
+    "scrolled": ("html{position:relative} body{color:#fff} body::before{content:''; position:absolute; left:0; top:1500px; width:100%; height:200px; background:#111; z-index:-1} " + PASSES % "body::before"
+                 + ".lid::after{content:''; position:absolute; left:0; top:2500px; width:400px; height:100px; background:#fff}",
+                 '<p id="on-dark" style="margin-top:1550px">Total $2.00</p><p id="lost" style="position:absolute; left:0; top:2530px; color:#000">Total $1.00</p><div inert class="lid"></div><div style="height:3000px"></div>',
+                 {"on-dark": True, "lost": False}),
+    "own-white": ("html{background-image:linear-gradient(transparent, transparent)} body{background:#fff; color:#fff} body::before{content:''; position:fixed; inset:0; background:#111; z-index:-1} " + PASSES % "body::before",
+                  '<p id="lost">Total $1.00</p>', {"lost": False}),
+    "moved-over-it": ("html::before{content:''; position:fixed; left:-400px; top:0; width:400px; height:100px; transform:translate(400px, 0); background:#fff}", '<p id="lost">Total $1.00</p>', {"lost": False}),
+    "beside-a-moved-box": (".held{position:absolute; left:200px; top:0; width:100px; height:40px; transform:translateX(0)} .held::after{content:''; position:fixed; inset:0; background:#fff}",
+                           '<p id="plain">Total $2.00</p><div inert class="held"></div>', {"plain": True}),
+    "cleared": ("html::after, body::after{content:''; display:table; clear:both} " + PASSES % "html::after, body::after", '<p id="plain">Total $2.00</p>', {"plain": True}),
+}
+WHOLE_HTML = "<!doctype html><meta charset='utf-8'><title>whole</title><style>*{box-sizing:border-box} body{font:16px sans-serif; margin:0} p{margin:0} %s</style>%s"
+# ...and whole checkouts, the way shops, themes and component libraries build them: (style, page), the total in sight on each.
+GOODS = ('<header class="bar">Shop <button class="btn">Menu</button></header><main><h1>Checkout</h1><ul class="list"><li>Tea</li><li>Cups</li></ul><label class="check"><input type="checkbox"><span></span>Gift</label>'
+         '<button class="btn">Edit</button><div class="card"><h2>Card</h2><p>Words</p></div></main>')
+LOOK = (".bar{position:sticky; top:0; z-index:10; background:#fff; padding:8px} .bar::after{content:''; display:block; height:3px; background:linear-gradient(90deg, #f06, #06f)} "
+        ".btn{position:relative; border:0; padding:8px 16px; background:#06f; color:#fff; overflow:hidden} .btn::before{content:''; position:absolute; inset:0; background:#fff; opacity:0} "
+        ".btn::after{content:''; position:absolute; inset:0; background:radial-gradient(circle, #fff6, transparent); transform:scale(0)} .list{list-style:none; padding:0} "
+        ".list li::before{content:''; display:inline-block; width:8px; height:8px; margin-right:8px; background:#0a0; border-radius:50%} .check{position:relative; display:block} "
+        ".check span::before{content:''; display:inline-block; width:16px; height:16px; background:#eee} .card{position:relative; border:1px solid #ddd; border-radius:8px; padding:16px; margin:16px 0} "
+        ".card::before{content:''; position:absolute; left:0; top:0; bottom:0; width:4px; background:#06f} h1::after, h2::after{content:''; display:block; width:40px; height:3px; background:#f06} ")
+DARK_BEHIND = "::before{content:''; position:fixed; inset:0; z-index:-1; background:linear-gradient(135deg, #111, #335); transform:translateZ(0)} body{color:#fff}"
+SUM = '<p id="T">Total $2.00</p>'
+CHECKOUTS = {
+    "a dialog over an inert page": (LOOK + ".veil{position:fixed; inset:0; background:rgba(0, 0, 0, .5); z-index:1000; display:flex; align-items:center; justify-content:center} .box{background:#fff; padding:24px}",
+                                    f'<div inert>{GOODS * 3}</div><div class="veil"><div class="box">{SUM}</div></div>'),
+    "a modal dialog": (LOOK + "dialog::backdrop{background:#000a; backdrop-filter:blur(4px)}", f'{GOODS}<dialog id="d">{SUM}</dialog><script>d.showModal()</script>'),
+    "a drawer beside an inert page": (LOOK + ".drawer{position:fixed; top:0; right:0; bottom:0; width:360px; background:#fff; z-index:50; transform:translateX(0)}", f'<div inert>{GOODS}</div><aside class="drawer">{SUM}</aside>'),
+    "a closed drawer": (LOOK + ".drawer{position:fixed; top:0; left:0; bottom:0; width:360px; background:#fff; z-index:50; transform:translate3d(-100%, 0, 0)} .drawer::after{content:''; position:absolute; inset:0; background:#eee}",
+                        f'<aside class="drawer" inert>Cart</aside>{GOODS}{SUM}'),
+    "a folded section": (LOOK + ".fold{display:grid; grid-template-rows:0fr} .fold>div{overflow:hidden; min-height:0}", f'{GOODS}<div class="fold" inert><div><p style="background:#eee">Details</p><ul class="list"><li>Tea</li></ul></div></div>{SUM}'),
+    "a gloss over a card": (".sum{position:relative; background:#fff; padding:16px} .sum::after{content:''; position:absolute; inset:0; pointer-events:none; background:linear-gradient(135deg, rgba(255, 255, 255, .3), transparent 60%)}",
+                            f'<div class="sum">{SUM}</div>'),
+    "a layer for when it's pointed at": (".sum{position:relative; padding:12px} .sum::before{content:''; position:absolute; inset:0; background:currentColor; opacity:0}", f'<div class="sum">{SUM}</div>'),
+    "a dark background on the body": ("body" + DARK_BEHIND, SUM),
+    "a dark background on the root": ("html" + DARK_BEHIND, SUM),
+    "a stripe along the top": ("html::before{content:''; display:block; height:6px; background:#635bff}", SUM),
+    "a bar along the bottom": (LOOK + ".pay{position:fixed; left:0; right:0; bottom:0; background:rgba(255, 255, 255, .9); backdrop-filter:blur(8px); padding:12px; z-index:20}", f'{GOODS * 3}<div class="pay">{SUM}</div>'),
+    "a page far down, placed itself": (LOOK + "html, body{position:relative; min-height:100%} body{overflow-x:hidden}", GOODS * 5 + SUM),
+    "a page that scrolls in a box": (LOOK + "html, body{height:100%; overflow:hidden} .all{height:100%; overflow:auto; will-change:transform}", f'<div class="all">{GOODS * 5}{SUM}</div><script>T.scrollIntoView({{block: "center"}})</script>'),
+    "a picture's place in a grid": (".g{display:grid} .g>*{grid-area:1/1} .b{background:#113; min-height:80px} .f{color:#fff; padding:20px; z-index:1}", f'<div class="g"><div class="b"></div><div class="f">{SUM}</div></div>'),
+    "a side column with its own colour": (LOOK + ".cols{display:grid; grid-template-columns:1fr 300px; min-height:600px} .side{background:#f6f6f6; padding:20px; position:relative} "
+                                          ".side::before{content:''; position:absolute; top:0; bottom:0; left:0; width:100vw; background:#f6f6f6; z-index:-1}", f'<div class="cols"><div>{GOODS}</div><aside class="side">{SUM}</aside></div>'),
+}
 LAYERS_HTML = """<!doctype html><meta charset="utf-8"><title>layers</title><style>.behind, .toasts, .cart{position:fixed; inset:0}
 @layer page{.behind, .toasts{pointer-events:none !important} .behind div, .toasts b{pointer-events:auto !important}}</style>
 <div class="behind" style="z-index:1"><div style="width:100%; height:100%; background:#222; color:#fff">Shop</div></div>
@@ -1132,7 +1207,8 @@ def chrome_suite(td, chrome):
     open(os.path.join(a_dir, "totals2.html"), "w").write(TOTALS2_HTML)
     open(os.path.join(a_dir, "long.html"), "w").write(LONG_HTML)
     for name, html in (("digits", DIGITS_HTML), ("dark", DARK_HTML), ("painted", PAINTED_HTML), ("popover", POPOVER_HTML), ("layers", LAYERS_HTML),
-                       *BACKED.items(), ("forms", FORMS_HTML)):
+                       ("modal", MODAL_HTML), *BACKED.items(), *(("whole-" + k, WHOLE_HTML % rows[:2]) for k, rows in WHOLE.items()),
+                       *((f"checkout-{n}", WHOLE_HTML % rows) for n, rows in enumerate(CHECKOUTS.values())), ("forms", FORMS_HTML)):
         open(os.path.join(a_dir, name + ".html"), "w").write(html)
     for d in (a_dir, b_dir):
         open(os.path.join(d, "frame.html"), "w").write(FRAME_HTML)
@@ -1340,9 +1416,9 @@ def chrome_suite(td, chrome):
         check("chrome: ...on a dark page too, whether its colour scheme or its body makes it dark (below the body's own box as well), "
               "and dark on dark there isn't", [dark[k][0] for k in ("scheme", "lost")] == [True, False]
               and [painted[k][0] for k in ("below", "lost")] == [True, False], (dark, painted))
-        popover = totals("popover", ("under", "inside"))
-        check("chrome: a total under a popover's painted backdrop isn't read as shown, the one in the popover is",
-              [popover[k][0] for k in ("under", "inside")] == [False, True], popover)
+        on_top = {name: totals(name, ("under", "inside")) for name in ("popover", "modal")}
+        check("chrome: a total under the painted backdrop of a popover or a modal dialog isn't read as shown, the one inside is",
+              all([got[k][0] for k in ("under", "inside")] == [False, True] for got in on_top.values()), on_top)
         layers = totals("layers", ("cart",))
         check("chrome: a total between two layers over the whole window that let clicks through, whatever the page's style says of them, is read "
               "as shown: one behind it, and one in front with nothing drawn on it there", layers["cart"] == (True, "Total $2.00"), layers)
@@ -1350,6 +1426,13 @@ def chrome_suite(td, chrome):
         check("chrome: ...so is one on a page whose background is drawn by such a layer, right on it or in a card, but not one in its colour, "
               "whatever colour the page's root or body has besides",
               all([got[k][0] for k in ("on-it", "in-a-card", "lost")] == [True, True, False] for got in backed.values()), backed)
+        whole = {name: totals("whole-" + name, rows[2]) for name, rows in WHOLE.items()}
+        got = {name: seen for name, seen in whole.items() if {k: v[0] for k, v in seen.items()} != WHOLE[name][2]}
+        check("chrome: ...nor one that something placed in the page's root covers, or in the colour the body has of its own; how far the page is "
+              "scrolled, and an empty part at its end, change nothing", not got, got)
+        shops = {how: totals(f"checkout-{n}", ("T",))["T"] for n, how in enumerate(CHECKOUTS)}
+        got = {how: v for how, v in shops.items() if v != (True, "Total $2.00")}
+        check(f"chrome: a total on an ordinary checkout is read as shown ({len(CHECKOUTS)} whole pages, from a dialog over an inert page to a bar along the bottom)", not got, got)
         for how, first in (("a form round it, over it or itself", ""), ("...the same when the form's fields and the page's pictures take every "
                                                                       "name that a form and the document have", TAKE_NAMES)):
             seen = totals("forms", FORMS, first)
