@@ -105,11 +105,12 @@ def title_of(res):
     return t[:500] if isinstance(t, str) else ""
 
 
-def scan(res):
+def scan(res, bare=False):
     """(kind, checked, matches): the kind of human check a window read shows, or None, whether the whole read was
     looked at, and the texts the marks matched in it. checked is False when a part that holds its text isn't in a
     read's shape or isn't looked at (_texts), when the read holds no text at all (no text part, no tree: nothing of
-    the window to look at), when its text runs past MAX_SCAN (what's past it isn't looked at), or when the scan failed:
+    the window to look at; bare: a window's state alone, which has no text part, so an empty tree is a read that found
+    nothing), when its text runs past MAX_SCAN (what's past it isn't looked at), or when the scan failed:
     then None means "couldn't tell", never "nothing there" (a kind found in what was looked at still counts). The kind
     is the first one found, in the read's order and then MARKS's; a row that a read of what changed lists as gone shows
     none. matches: every distinct text a mark (the title's included) matched, each cut to MATCH_MAX characters, in the
@@ -136,7 +137,7 @@ def scan(res):
         if m:
             kind = "cloudflare_title"
             add(m.group(0).strip())
-        if not any(texts):
+        if not any(texts) and not (bare and texts and res["structuredContent"].get("tree_markdown") == ""):
             return (None, False, None) if kind is None else (kind, whole, tuple(found) if whole else None)
         budget, cut, sc = MAX_SCAN, False, res.get("structuredContent")
         diff = isinstance(sc, dict) and isinstance(sc.get("tree_diff"), str) and sc.get("tree_markdown") is None

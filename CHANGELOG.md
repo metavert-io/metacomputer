@@ -310,10 +310,11 @@ All notable changes to metacomputer are recorded here. The format follows
   longer fails when its claim can't be written.
 - **A human check that comes up during a batch is noticed** (`lib/hubguards/human_checks.py` window_reads,
   `lib/botcheck.py`; SECURITY.md "Human checks on screen"). What `run_steps` observes, after a step that failed too, and
-  a window's state a `run_script` returns get what any window read gets: the note to hand the check to you, the event and,
-  with `BOT_CHECK=on`, the window's mark. A check known by its page's title ("Just a moment...") is recognised with the
-  browser's name after it, and a read of what changed no longer counts a check it lists as gone. Page text in the read
-  after a failed step gets the hidden-text check too.
+  a window's state a `run_script` returns get what any window read gets: the note to hand the check to you, the event
+  and, with `BOT_CHECK=on`, the window's mark. When an answer holds several windows, each is looked at on its own, and
+  one whose process the read doesn't say is matched by the driver's window list. A check known by its page's title
+  ("Just a moment...") is recognised with the browser's name after it, and a read of what changed no longer counts a
+  check it lists as gone. Page text in the read after a failed step gets the hidden-text check too.
 
 ### Security
 

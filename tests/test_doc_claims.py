@@ -4037,7 +4037,7 @@ CLAIMS = [
                     r"it, so the hidden-text marks and the hub's notes, which put a list where the content wasn't one, "
                     r"can't make a read it couldn't look at seem whole",
      lambda m: pipeline("RESULT")[0] == "human_checks.look" and masks_first()
-     and "reads[i] = read._replace(scan=botcheck.scan(read.res)," in step_src("human_checks.look")
+     and 'reads[i] = read._replace(scan=botcheck.scan(read.res, bare=r.tool == "run_script"),' in step_src("human_checks.look")
      and "kind, checked, matches = read.scan if read.scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
     ("SECURITY.md", r"What a `run_steps` batch observes is a read of that window too \(its `observe`, and the read\s+the "
@@ -4048,6 +4048,16 @@ CLAIMS = [
                     r"of the whole window \(`\"since\": null`, no `query`, and nothing left out by the driver's\s+own "
                     r"count\); a script's never does",
      lambda m: int(m[1]) == human_checks_mod().MAX_SCRIPT_READS and other_window_reads()),
+    ("SECURITY.md", r"Each window in an answer is looked at on its own: where the\s+check fails, the answer says that window "
+                    r"wasn't checked, and the others still are", lambda m: each_read_on_its_own()),
+    ("SECURITY.md", r"A call that names only a process reaches that process's marked windows\. Which process a marked "
+                    r"window belongs to comes from the read, from what the hub knew or from the call it was read in, else "
+                    r"from the driver's window list; when none of them says, such a call is refused whatever process it names",
+     lambda m: "for p in (read.pid, self.window_pid.get(wid), read.named) if _int(p)" in hub_fn("mark_bot_check")
+     and "m if _int(m[1]) else (m[0], of.get(w), m[2])" in hub_fn("bot_snapshot")
+     and 'if _int(w.get("pid"))}' in hub_fn("bot_snapshot")
+     and "if mpid is None or mpid == pid:" in hub_fn("bot_target")
+     and 'if c["pid"] is None or c["pid"] == pid' in hub_fn("cleared_reach")),
     ("SECURITY.md", r"Cloudflare's \"Just a moment\.\.\.\" title\s+\(a browser's window adds the browser's name to it\)",
      lambda m: titles_in_browsers()),
     ("SECURITY.md", r"In any read of what changed \(`since`\), a row listed as gone\s+doesn't count as shown",
@@ -5891,7 +5901,7 @@ def mark_life_with_handoff():
             and "self.handoff_seen > self.bot_marks[wid][2]" in hub_fn("mark_bot_check")
             and "self.bot_life.pop(wid, None)" in hub_fn("mark_bot_check")
             and "self.bot_life.pop(wid, None)" in hub_fn("drop_mark")
-            and "mark_ended(start, now, open_captcha(now))" in hc_fn("mark_failed"))
+            and "mark_ended(start, now, open_captcha(now))" in hc_fn("say_unchecked"))
 
 
 def targets_learned_from_binds():
@@ -6039,7 +6049,8 @@ def checks_fail_closed():
     return (hidden_marks.mark.on_failure is hidden_marks.mark_failed
             and human_checks.mark.on_failure is human_checks.mark_failed
             and chrome_guard.devices_used.on_failure is chrome_guard.devices_used_failed
-            and "botcheck.unchecked_note(" in step_src("human_checks.mark_failed")
+            and "say_unchecked(hub, r, " in step_src("human_checks.mark_failed")
+            and "botcheck.unchecked_note(" in step_src("human_checks.say_unchecked")
             and "hub.mpx_dirty = True" in step_src("chrome_guard.devices_used_failed")
             and r.withheld and res == {"content": [{"type": "text", "text": hubguards.WITHHELD}], "isError": True})
 
@@ -6091,10 +6102,37 @@ def other_window_reads():
             and reads("run_steps", {"observation": {"ok": True, "state": dict(state, total_element_count=9)}}) == part
             and reads("run_steps", {"ok": True}) == [] and reads("click", seen) == []
             and reads("run_script", {"value": state}) == part
+            and botcheck_mod().scan({"structuredContent": dict(state, tree_markdown="")}, bare=True) == (None, True, ())
             and len(reads("run_script", {"value": [state] * 20})) == hc.MAX_SCRIPT_READS + 1
             and "reads = window_reads(r)" in step_src("human_checks.look")
             and "for read in window_reads(r) if r.bot_reads is None else r.bot_reads:" in step_src("human_checks.mark")
             and "read.lifts and not r.withheld" in hub_fn("mark_bot_check"))
+
+
+def each_read_on_its_own():
+    """human_checks.mark: a read whose check raises gets the note that it wasn't checked, and the ones after it are looked
+    at; when the note fails too, the step fails (and has a failure step: checks_fail_closed)."""
+    import hubguards
+    hc, seen, notes = human_checks_mod(), [], []
+
+    class Hub:
+        bot_mode = "on"
+
+        def note(self, text, kind=None):
+            pass
+
+        def mark_bot_check(self, r, read):
+            seen.append(read)
+            if len(seen) == 1:
+                raise RuntimeError("x")
+    r = hubguards.Result({"client": None, "tool": "run_script"}, {}, {}, None)
+    r.bot_reads = [hc.WindowRead(w, None, {}, False, False) for w in (7, 8)]
+    real, hc.say_unchecked = hc.say_unchecked, lambda hub, r, wid: notes.append(wid)
+    try:
+        hc.mark(Hub(), r)
+    finally:
+        hc.say_unchecked = real
+    return [x.wid for x in seen] == [7, 8] and notes == [7]
 
 
 def titles_in_browsers():

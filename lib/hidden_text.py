@@ -454,7 +454,7 @@ def scan_elements(scan, state):
         i = e["element_index"]
         scan.covered.add(i)
         anc, p, hops = None, e.get("parent_index"), 0
-        while isinstance(p, int) and hops < 64:
+        while isinstance(p, int) and not isinstance(p, bool) and hops < 64:
             if p in marked:
                 anc = p
                 break

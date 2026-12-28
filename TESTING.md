@@ -1918,14 +1918,15 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   responsive --device, the Firefox page tools on the form fixture (and a password field refused), a trace
   exported as a Playwright test, and the hub's human-check note and refusal.
 - `python3 tests/test_botcheck.py`: `lib/botcheck.py`: each common human check (reCAPTCHA, hCaptcha, Cloudflare's
-  widget, wording and "Just a moment..." title, press-and-hold, DataDome, Arkose, Google's "unusual traffic" page)
-  is recognised from a window read (a title with each browser's name after it, a private window's too, and not one that
+  widget, wording and "Just a moment..." title, press-and-hold, DataDome, Arkose, Google's "unusual traffic" page) is
+  recognised from a window read (a title with each browser's name after it, a private window's too, and not one that
   only has those words in it), pages that only talk about CAPTCHAs aren't, in a read of what changed a check among the
   rows that came or changed counts and one only among the rows that went doesn't, a huge tree is read only so far, and
   the event carries the kind only; a read it can't look at in full (content that isn't a list, a tree or title that
   isn't text and other shapes; text past `MAX_SCAN` characters or content past `MAX_BLOCKS` parts, the challenge just
-  past the limit; no text at all) is told apart from one with nothing in it, a read right at the limits is checked, a
-  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays;
+  past the limit; no text at all) is told apart from one with nothing in it (a window's state alone whose tree is
+  empty, as a script's search that found nothing returns it, is one of those), a read right at the limits is checked,
+  a check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays;
   the texts the marks matched (each once, in the order found; at most `MAX_MATCHES`, each cut to `MATCH_MAX`
   characters; none given past the cap or for a read it didn't look at in full); which rows of a whole tree are the
   check's widget, on `tests/fixtures/bot_check/form-with-check.md` (a real reCAPTCHA widget's rows on an invented
@@ -1935,12 +1936,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   page); a matched row that is itself the check's frame (a numbered frame named for reCAPTCHA, hCaptcha or Cloudflare,
   or an unnumbered one whose document is matched too) as the widget with its rows and the rows it sits in, never the
   form around it (its entry and submit button stay usable); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`)
-  read row by row; a role with a digit and a row with
-  a value and no name read as rows; a line it can't read making only its own rows and those under it unknown
-  ("unclear"), as are a row number on two lines, a number no line has and one past the highest; none told apart for
-  more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES`
-  matched rows; and the words for a check the person handled (the note, each refusal, a host without a shell). The
-  hub's note and refusal are in `test_hub.py` ("human checks on screen", "a human check the person handled").
+  read row by row; a role with a digit and a row with a value and no name read as rows; a line it can't read making
+  only its own rows and those under it unknown ("unclear"), as are a row number on two lines, a number no line has and
+  one past the highest; none told apart for more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS`
+  rows or more than `MAX_WIDGET_MATCHES` matched rows; and the words for a check the person handled (the note, each
+  refusal, a host without a shell). The hub's note and refusal are in `test_hub.py` ("human checks on screen", "a
+  human check the person handled").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
   and narrowing a list without a terminal, widening it and lifting it early refused without one and accepted at a
@@ -3097,14 +3098,19 @@ bullet; architecture.md, "The hub").
   reviewers' case through MESSAGE, RESULT and ANSWER (that read with a clean tree and an element addressing AI agents,
   which the hidden-text marks put in a content list) keeps the mark, and the next click there is refused; a read whose
   structured `window_id` is a boolean marks the call's window, and its failure note names it;
-- what a batch observed, or a window's state a script returned, as a read of its window (the bot check on the real Hub;
-  the driver's own answers from `tests/fixtures/hidden_text/` with rows added): a check in the whole window, among the
-  rows that came or changed, shown by the title alone, in the read after a failed step, in a script's state or in one
-  of several gets the note first, the mark and one event; one named only in the batch's own lines, among the rows that
-  went or in a script's other values gets none of them; an observation of the whole window lifts a mark, and what
-  changed, a read cut short, fewer rows than the window has, a query's rows, a read that failed and a script's state
-  don't; with an observation the hub can't look at, or a look or a mark that raises, the answer says it wasn't checked
-  and the mark stays; a script with more states than the hub looks at gets that note too, once;
+- what a batch observed, or a window's state a script returned, as a read of its window (the bot check on the real
+  Hub; the driver's own answers from `tests/fixtures/hidden_text/` with rows added): a check in the whole window,
+  among the rows that came or changed, shown by the title alone, in the read after a failed step, in a script's state
+  or in one of several gets the note first, the mark and one event; one named only in the batch's own lines, among the
+  rows that went or in a script's other values gets none of them; an observation of the whole window lifts a mark, and
+  what changed, a read cut short, fewer rows than the window has, a query's rows, a read that failed and a script's
+  state don't; with an observation the hub can't look at, or a look or a mark that raises, the answer says it wasn't
+  checked and the mark stays; a script with more states than the hub looks at gets that note too, once; a script's
+  empty tree is a read with nothing there; with two windows in one answer and a check that raises at the first, the
+  second is still marked, the first gets that note unless it was marked by then, and the answer is withheld when the
+  note fails too; whose a marked window is, for a call that names only a process: never a boolean, the process the
+  call or its `observe` named when neither the read nor the hub knows, then the window list's, and any process when
+  nothing says;
 - a check that made its decision and then raised (the bot check's note, its unchecked note, a mark it lifted, and the
   hidden-text marks, each followed by a log line, a limiter or an event that raises): the answer keeps the check's
   word and gets no note saying it wasn't checked;

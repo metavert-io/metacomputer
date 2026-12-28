@@ -98,6 +98,17 @@ check("scan: content past MAX_BLOCKS parts, the challenge in the next one: unche
 check("scan: a read with no text at all (only its window id): unchecked",
       botcheck.scan({"structuredContent": {"window_id": 7}})[:2] == (None, False)
       and botcheck.scan({"content": [], "structuredContent": {"window_id": 7, "tree_markdown": ""}})[:2] == (None, False))
+# A window's state alone, as a script returns one, has no text part: an empty tree (a search nothing matched) is a read
+# with nothing there. Without a tree, or with one that isn't text, there was nothing to look at.
+state = {"window_id": 7, "window_title": "Sign in"}
+check("scan: a window's state alone whose tree is empty: checked, nothing there; a title it shows still counts",
+      botcheck.scan({"structuredContent": dict(state, tree_markdown="")}, bare=True) == (None, True, ())
+      and botcheck.scan({"structuredContent": dict(state, tree_markdown="", window_title="Just a moment...")}, bare=True)
+      == ("cloudflare_title", True, ("Just a moment...",)))
+check("…with no tree, or one that isn't text: unchecked",
+      [botcheck.scan({"structuredContent": s}, bare=True)[:2] for s in
+       (state, dict(state, tree_markdown=None), dict(state, tree_markdown=5), dict(state, tree_markdown=[""]))]
+      == [(None, False)] * 4)
 check("…and a read right at those limits, not past them, is checked",
       botcheck.scan({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN}]})[:2] == (None, True)
       and botcheck.scan({"content": [plain] * botcheck.MAX_BLOCKS})[:2] == (None, True))

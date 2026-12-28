@@ -1430,6 +1430,10 @@ tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the 
 `get_browser_state` bound its target to. While any window is marked, `run_script`, a page
 tool whose target the hub didn't see bound and an element token whose read it can't place (one
 out of its memory, or a read that named no window) are refused too: the hub can't place them.
+A call that names only a process reaches that process's marked windows. Which process a marked
+window belongs to comes from the read, from what the hub knew or from the call it was read in, else
+from the driver's window list; when none of them says, such a call is refused whatever process it
+names.
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
 at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
@@ -1456,8 +1460,9 @@ the driver makes by itself after a step that failed), and so is a window's state
 a read the hub couldn't check): a check one of them shows gets the same note, event and mark. A
 batch normally observes only what changed, so its read lifts a mark, after a handoff too, only
 when it's of the whole window (`"since": null`, no `query`, and nothing left out by the driver's
-own count); a script's never does. In any read of what changed (`since`), a row listed as gone
-doesn't count as shown.
+own count); a script's never does. Each window in an answer is looked at on its own: where the
+check fails, the answer says that window wasn't checked, and the others still are. In any read of
+what changed (`since`), a row listed as gone doesn't count as shown.
 
 A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
 page whether it's ticked or not, so a whole read never stops showing it. When you end a

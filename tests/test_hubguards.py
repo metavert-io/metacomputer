@@ -11,6 +11,7 @@ import collections
 import io
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -1822,7 +1823,9 @@ def batch_read_checks():
                 ("a check listed only among the rows that went", "run_steps", batch("diff", "\n- " + box), observed),
                 ("a batch that observed nothing", "run_steps", {"content": [{"type": "text", "text": "run_steps: 1/1 steps ok"}],
                                                                 "structuredContent": {"ok": True, "executed": 1}}, asked),
-                ("a script that returned no window's state", "run_script", script({"title": box, "rows": [box]}), {})):
+                ("a script that returned no window's state", "run_script", script({"title": box, "rows": [box]}), {}),
+                ("a script that searched the window for something that isn't there (an empty tree)", "run_script",
+                 script(dict(clean_script, tree_markdown="")), {})):
             fresh()
             res = rh.answer(tool, res, args)
             check(f"{label}: no note, no mark", not bot_notes(res) and not hub.bot_marks and not events,
@@ -1839,7 +1842,8 @@ def batch_read_checks():
                 ("fewer rows than the window has", "run_steps", batch("scrolled", total_element_count=300), observed),
                 ("the rows a query asked for", "run_steps", batch("scrolled"), dict(asked, observe={"query": "Save"})),
                 ("a read that failed", "run_steps", unread, observed),
-                ("(a script) the window's state", "run_script", script(clean_script), {})):
+                ("(a script) the window's state", "run_script", script(clean_script), {}),
+                ("(a script) an empty tree", "run_script", script(dict(clean_script, tree_markdown="")), {})):
             fresh("recaptcha")
             res = rh.answer(tool, res, args)
             check(f"a marked window, no check in what was observed: {label}: the mark stays, no note",
@@ -1870,6 +1874,101 @@ def batch_read_checks():
                   bot_notes(res) == [botcheck.unchecked_note(win, "recaptcha")] and win in hub.bot_marks
                   and any("failed (RuntimeError)" in x for x in rh.logged) and not leaked(rh.logged),
                   (bot_notes(res), dict(hub.bot_marks), rh.logged))
+        # Several windows in one answer: each is looked at on its own, whatever happens at the one before it.
+        two = script([shows_script, dict(shows_script, window_id=100, pid=60)])
+        logging, marking, unchecked = hub.note, hub.mark_bot_check, botcheck.unchecked_note
+
+        def log_fails(text, kind=None):
+            if text.startswith(f"human check in window {win}:"):
+                secret_boom()
+            return logging(text, kind=kind)
+
+        def first_fails(r, read):
+            return secret_boom() if read.wid == win else marking(r, read)
+
+        def shown_in(wid, res):
+            return sum(x.startswith(f"metacomputer hub: bot check: window {wid} shows") for x in bot_notes(res))
+        fresh()
+        hub.note = log_fails
+        res = rh.answer("run_script", json.loads(json.dumps(two)))
+        hub.note = logging
+        check("a script's answer with two windows that show a check, the first one's log line raises once it's marked: both "
+              "are marked and noted, and nothing says that one wasn't checked", set(hub.bot_marks) == {win, 100}
+              and len(bot_notes(res)) == 2 and shown_in(win, res) == shown_in(100, res) == 1
+              and any("human_checks.mark failed (RuntimeError) after its check was made" in x for x in rh.logged)
+              and not leaked(rh.logged), (dict(hub.bot_marks), bot_notes(res), rh.logged))
+        fresh()
+        hub.mark_bot_check = first_fails
+        res = rh.answer("run_script", json.loads(json.dumps(two)))
+        check("…the first one's check raises before it's made: the answer says that window wasn't checked, and the second "
+              "is marked and noted", set(hub.bot_marks) == {100} and len(bot_notes(res)) == 2 and shown_in(100, res) == 1
+              and unchecked(win) in bot_notes(res) and any("human_checks.mark failed (RuntimeError)" in x for x in rh.logged)
+              and not leaked(rh.logged), (dict(hub.bot_marks), bot_notes(res), rh.logged))
+        fresh()
+        botcheck.unchecked_note = secret_boom
+        res = rh.answer("run_script", json.loads(json.dumps(two)))
+        botcheck.unchecked_note, hub.mark_bot_check = unchecked, marking
+        check("…and when saying so fails too, the answer is withheld", res == {
+            "content": [{"type": "text", "text": hubguards.WITHHELD}], "isError": True} and not leaked(rh.logged),
+              (res, rh.logged))
+
+        # Whose window it is, for a call that names only a process: what the read says (never a boolean), what the hub
+        # knows, what the call it was read in named, then the window list the check asks for anyway.
+        def aimed(at, tool="press_key", listed=None):
+            """Whether a call aimed like this is refused (bot_check), the driver listing these windows (None: no list)."""
+            hub.call_seq += 1
+            rec = targets.NamedList(hub.call_seq, listed, listed is not None, time.time())
+            real, hub.named_record = hub.named_record, lambda: rec
+            try:
+                call = hubguards.Call(rh.client, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
+                call.name, call.args = tool, dict({"key": "Return"} if tool == "press_key" else {"x": 1, "y": 1}, **at)
+                out = human_checks.gate(hub, call)
+            finally:
+                hub.named_record = real
+            return out is not None and out.structured.get("code") == "bot_check"
+
+        def unknown(res):
+            """The same answer, its window's state without a pid (nor its steps, which name their window's)."""
+            st = res["structuredContent"]
+            st.pop("steps", None)
+            (st["observation"]["state"] if "observation" in st else st["value"]).pop("pid")
+            return res
+        steps = [{"tool": "press_key", "args": {"key": "Return"}}]
+        shown = batch("scrolled", "\n  - " + box)
+        for label, tool, res, args, known in (
+                ("a batch's read that says `true` for it, in a window the hub knows", "run_steps",
+                 batch("scrolled", "\n  - " + box, pid=True), observed, True),
+                ("…a script's", "run_script", script(dict(shows_script, pid=True)), {}, True),
+                ("a batch's read that doesn't say, in a window the hub doesn't know: the call's own", "run_steps",
+                 unknown(json.loads(json.dumps(shown))), observed, False),
+                ("…or its observe's", "run_steps", unknown(json.loads(json.dumps(shown))),
+                 {"steps": steps, "observe": {"pid": pid, "window_id": win}}, False)):
+            fresh()
+            hub.window_pid.clear()
+            if known:
+                hub.window_pid[win] = pid
+            rh.answer(tool, res, args)
+            got = (hub.bot_marks.get(win, (None, None))[1], aimed({"pid": pid}), aimed({"pid": 1}), aimed({"pid": 60}))
+            check(f"the marked window's process: {label}: a call by that process is refused, one by another isn't",
+                  got == (pid, True, False, False), got)
+        named = [{"pid": pid, "window_id": win, "app": "firefox", "title": "Sign in", "on_screen": True, "z": 1, "order": 0},
+                 {"pid": 60, "window_id": 100, "app": "mousepad", "title": "Notes", "on_screen": True, "z": 0, "order": 1}]
+        for label, res in (("no pid", unknown(script(dict(shows_script)))), ("`true`", script(dict(shows_script, pid=True)))):
+            fresh()
+            hub.window_pid.clear()
+            rh.answer("run_script", res)
+            got = (win in hub.bot_marks, aimed({"pid": pid}, listed=named), aimed({"pid": 60}, listed=named),
+                   aimed({"pid": pid}), aimed({"pid": 60}))
+            check(f"…a script's read that says {label}, in a window the hub doesn't know: the window list tells; without one, "
+                  "a call by any process is refused", got == (True, True, False, True, True), got)
+        hub.bot_cleared[win] = {"kind": "recaptcha", "pid": None, "at": time.time(), "title": "Sign in", "site": None,
+                                "matches": frozenset(), "mode": "on", "since": time.time()}
+        hub.bot_marks.clear()
+        got = (aimed({"pid": pid}, "click", named), aimed({"pid": 60}, "click", named), aimed({"pid": 60}, "click"))
+        check("…and so for a window whose check the person handled: its pixels stay refused by process too",
+              got == (True, False, True), got)
+        hub.bot_cleared.clear()
+
         fresh()
         res = rh.answer("run_script", script([dict(clean_script, window_id=100 + i) for i in range(20)]))
         check("a script that returned more windows' states than the hub looks at: the answer says so, once",
