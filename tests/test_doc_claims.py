@@ -565,8 +565,9 @@ def kept_any_spelling():
 
 
 def recording_events_fixed():
-    """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration and a
-    size bound; task.finished: count classes. A sidecar spelling a value in its numbers doesn't reach the event."""
+    """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration (none when
+    only the video says it) and a size bound; task.finished: count classes. A sidecar spelling a value in its numbers
+    doesn't reach the event."""
     rec = raw("bin/metacomputer")
     fail = re.search(r"^      rec_fail\(\) \{.*?^      \}$", rec, re.M | re.S).group(0)
     import tempfile
@@ -574,10 +575,14 @@ def recording_events_fixed():
     try:
         mp4 = os.path.join(td, "r.mp4")
         open(mp4, "wb").close()
+        side = {"name": "r", "mode": "host", "duration_s": 4242.0, "bytes": 123456789, "moments": [{}] * 7,
+                "started_at": "2026-11-18T20:00:00-0500", "ended_at": "2026-11-18T20:00:30-0500"}
         with open(os.path.join(td, "r.json"), "w") as f:
-            json.dump({"name": "r", "mode": "host", "duration_s": 4242.0, "bytes": 123456789,
-                       "started_at": "2026-11-18T20:00:00-0500", "ended_at": "2026-11-18T20:00:30-0500"}, f)
+            json.dump(side, f)
         ev = events.recording_event(mp4)
+        with open(os.path.join(td, "r.json"), "w") as f:      # (record stop was cut short: its end is the video's word)
+            json.dump({**side, "end_estimated": "..."}, f)
+        late = events.recording_event(mp4)
     finally:
         import shutil
         shutil.rmtree(td, ignore_errors=True)
@@ -585,6 +590,8 @@ def recording_events_fixed():
     return ("detail=" not in fail and '"reason=$reason"' in fail and "reason=other" in fail
             and ev["data"]["duration_s"] == 30 and ev["data"]["size_bound"] == 1 << 28
             and "4242" not in flat and "123456789" not in flat
+            and late["data"]["duration_s"] is None and late["data"]["key_moments"] is None and "30" not in late["message"]
+            and '"end_estimated": ' in raw("lib/recording.py").split("if a.ended_late else {}")[0]
             and 'cc(items["recording_turns"])' in rec and '"seconds": v["seconds"]' not in rec), ev["data"]
 
 
@@ -1712,8 +1719,13 @@ CLAIMS = [
     ("SECURITY.md", r"`task.recording_failed` gives a fixed reason category, never what the recorder said",
      lambda m: recording_events_fixed()),
     ("docs/events.md", r"Nothing the VM's recorder said is sent", lambda m: recording_events_fixed()),
+    ("SECURITY.md", r"gives the length this Mac's clock measured \(record start to stop; none when an interrupted `record "
+                    r"stop` left only the video to say when it ended\) and the size only as one of eight bounds",
+     lambda m: recording_events_fixed()),
     ("docs/events.md", r"duration \(this Mac's clock, record start to record stop, never the video's own\)",
      lambda m: recording_events_fixed()),
+    ("docs/events.md", r"key-moment count \(this and the duration are `null` when `record stop` had been interrupted and only "
+                       r"the video says when the recording ended\)", lambda m: recording_events_fixed()),
     # The VM's SSH key lists: root-owned, outside every home (guests/ubuntu/provision; tests/test_ssh_options.py
     # resolves the config with sshd -T)
     ("SECURITY.md", r"the VM reads its SSH keys from root-owned files, so nothing running as the desktop user can add "

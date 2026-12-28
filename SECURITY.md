@@ -2108,7 +2108,8 @@ say which mode is.
   could spell it in a file name, a size, a video's own length or its recorder's
   reply. So `task.recording_failed` gives a fixed reason category, never what the
   recorder said; `task.recording_stopped` gives the length this Mac's clock measured
-  (record start to stop) and the size only as one of eight bounds; and
+  (record start to stop; none when an interrupted `record stop` left only the video to
+  say when it ended) and the size only as one of eight bounds; and
   `task.finished` gives what the task made as count classes (`none`, `1-9`, `10-99`,
   `100 or more`), with no file names or video lengths. The files themselves, their
   description files and `artifacts.json` keep the exact values on your Mac.

@@ -2362,10 +2362,11 @@ def count_class(n):
 def recording_event(mp4):
     """task.recording_stopped from a desktop recording and its description file. The video's content, and so its
     size and its own idea of its length, is the VM's: the event carries the length as this Mac's clock measured it
-    (record start to record stop) and the size only as a class, never the numbers the file holds."""
+    (record start to record stop) and the size only as a class, never the numbers the file holds. When only the video says
+    when it ended (end_estimated), there's no length, nor how many key moments fall in it."""
     side = read_json(mp4[:-4] + ".json" if mp4.endswith(".mp4") else mp4 + ".json", {})
-    a, b = parse_ts(side.get("started_at")), parse_ts(side.get("ended_at"))
-    dur = round(b - a) if a is not None and b is not None and b >= a else None
+    a, b, timed = parse_ts(side.get("started_at")), parse_ts(side.get("ended_at")), not side.get("end_estimated")
+    dur = round(b - a) if timed and a is not None and b is not None and b >= a else None
     name = side.get("name") or os.path.basename(mp4)[:-4]
     early = bool(side.get("stream_ended_early"))    # the VM stopped sending before record stop
     return {"family": "task", "type": "recording_stopped", "severity": "warn" if early else "info",
@@ -2373,7 +2374,7 @@ def recording_event(mp4):
             + ("; the VM stopped sending before record stop" if early else ""),
             "data": {"name": name, "duration_s": dur, "path": mp4,
                      "description_file": (mp4[:-4] + ".json") if side else None,
-                     "key_moments": len(side.get("moments") or []), "audio": bool(side.get("audio")),
+                     "key_moments": len(side.get("moments") or []) if timed else None, "audio": bool(side.get("audio")),
                      "mode": side.get("mode") if side.get("mode") in ("host", "guest") else None,
                      "size_bound": size_bound(side.get("bytes")), "ended_early": early}}
 

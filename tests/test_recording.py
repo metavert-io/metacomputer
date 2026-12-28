@@ -1697,8 +1697,12 @@ def own_name_checks():
                 "--quality", "standard", "--mode", "host", "--vm", "t", "--ended-late")
         side = json.load(open(os.path.join(rec, "live.json")))
         at = [time.mktime(time.strptime(side[k][:19], "%Y-%m-%dT%H:%M:%S")) for k in ("started_at", "ended_at")]
-        check("a recording that had ended by the time it was stopped again: its end is told from its length",
-              r.returncode == 0 and 4 <= at[1] - at[0] <= 6, (r.stderr, side))
+        import events
+        ev = events.recording_event(mp4)
+        check("a recording that had ended by the time it was stopped again: its end is told from its length, which the "
+              "description file says, and which its event leaves out", r.returncode == 0 and 4 <= at[1] - at[0] <= 6
+              and "video's own length" in str(side.get("end_estimated")) and ev["message"] == "Recording 'live' saved"
+              and ev["data"]["duration_s"] is None and ev["data"]["key_moments"] is None, (r.stderr, side, ev))
 
         # vm delete: the record of what was on screen goes with the computer, so its recording is finished first.
         vmc = open(os.path.join(LAB, "scripts", "vm-commands.sh")).read()

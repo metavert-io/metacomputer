@@ -417,6 +417,10 @@ def cmd_sidecar(a):
         **({"stream_ended_early": "the VM stopped sending before record stop (its recorder ended or was "
                                   "stopped, the VM went away, or the Mac's disk reached its reserve); the "
                                   "video covers what arrived until then"} if a.ended_early else {}),
+        # (Said here, so nothing takes it for a time this Mac's clock measured: lib/events.py recording_event.)
+        **({"end_estimated": "record stop had been interrupted, so this Mac's clock doesn't say when the recording ended: "
+                             "ended_at is its start and the video's own length, or when record stop ran again"}
+           if a.ended_late else {}),
         "action_log": ({"files": files, "verify": "metacomputer actions verify " + " ".join(files)} if files
                        else "none (ACTION_LOG=off, or no tool calls on this VM while recording)"),
         "moments": found,

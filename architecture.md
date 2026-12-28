@@ -990,7 +990,8 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    space within 512 MiB of the reserve, an MP4 past its limit (`-fs` is only advice),
    a failure or a signal stops it, deletes the partial MP4 and keeps the `.mkv`. A
    stream whose Mac side ended before `record stop` is marked `stream_ended_early` in
-   the description file. With `RECORD_TO=guest` the MP4 is written in
+   the description file, and one whose end only the video says (`record stop` was cut short)
+   `end_estimated`. With `RECORD_TO=guest` the MP4 is written in
    `~/metacomputer-runs/manual/` and copied at stop (`vm_copy_video`: `recording.py
    save` with the reserve, `VM_DISK_BYTES` and deadlines: 60 s without a byte, an hour
    in all); `record start` and `record status` in that mode run under `run_until` (60
