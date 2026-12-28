@@ -3247,6 +3247,11 @@ CLAIMS = [
      lambda m: (lambda s: "usermod -L -e 1" in s and not re.search(r"userdel|\bapt|dpkg|lightdm|set-default|cloud-init|swap|locale", s))(
          "\n".join(ln for ln in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall").splitlines()
                    if not ln.lstrip().startswith("#")))),
+    ("docs/remote.md", r"Your own files from before are beside\s+`/var/lib/metacomputer/replaced`, in a folder with the date in its name "
+                       r"\(the command says which\), under their paths",
+     lambda m: (lambda s: 'to="$REPLACED-$(date +%Y%m%d-%H%M%S)"\n      mv "$REPLACED" "$to"\n      echo ' in s
+                and "in $to, to copy back" in s and "\nREPLACED=/var/lib/metacomputer/replaced\n" in s)(
+         raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall"))),
     ("SECURITY.md", r"Setup takes no package off it \(apt is told to refuse whatever would\), no\s+snap and no data, stops and switches off "
                     r"no service", lambda m: owner_keeps()),
     ("SECURITY.md", r"it looks\s+for before its first change, and when there's any it names it and stops with nothing changed",

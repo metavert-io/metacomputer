@@ -72,7 +72,7 @@ LIST='
     of[who] = of[who] (of[who] == "" ? "" : ", ") (many[who] > 8 ? "..." : what) }
   END { for (i = 1; i <= n; i++) printf "%s%s (%s)", (i > 1 ? "; " : ""), order[i], of[order[i]] }'
 look_first() {
-  local out="to private addresses" sockets got others="" taken="" u w home f c
+  local out="to private addresses" sockets got others="" taken="" u w home f c conf
   ! nft list table inet metacomputer >/dev/null 2>&1 || return 0
   [ "$EGRESS" = internet ] || out="(EGRESS=off)"
   sockets="$(trap - ERR; ss -Hantup)" \
@@ -131,13 +131,14 @@ look_first() {
   found "$taken" "accounts named $taken that aren't metacomputer's. The setup makes its own under these names"
   grep -Eiq '^[[:space:]]*Include[[:space:]].*sshd_config\.d/' /etc/ssh/sshd_config \
     || found yes "an /etc/ssh/sshd_config without the line 'Include /etc/ssh/sshd_config.d/*.conf', which Ubuntu's has at its top. The setup's SSH settings go in that folder"
-  # (A list with the maintenance account on it is the setup's own, from one that was cut off.)
-  got="$(sshd -T 2>/dev/null | list '
+  conf="$(sshd -T 2>/dev/null)"
+  # (A list of users with the maintenance account on it is the setup's own, from one that was cut off.)
+  if printf '%s\n' "$conf" | grep -x "allowusers $AUSER" >/dev/null; then conf="$(printf '%s\n' "$conf" | grep -v '^allowusers ')"; fi
+  got="$(printf '%s\n' "$conf" | list '
     $1 == "allowusers" { add("AllowUsers", $2) }
     $1 == "allowgroups" { add("AllowGroups", $2) }
     $1 == "usepam" && $2 == "no" { add("UsePAM", "no") }')"
-  case "$got" in *"$AUSER"*) ;;
-    *) found "$got" "sshd settings that keep metacomputer's accounts out: $got. The setup brings a list of its own, with theirs and $OWNER" ;; esac
+  found "$got" "sshd settings that keep metacomputer's accounts out: $got. The setup brings a list of its own, with theirs and $OWNER"
   # sshd keeps the first value it reads, and a Match block's over that: what the server's own files say can hold over the
   # setup's 10-metacomputer.conf. sshd is asked, about a copy of them with the setup's words on passwords in their place.
   w="$DIR/look"
@@ -145,9 +146,10 @@ look_first() {
   for c in /etc/ssh/sshd_config.d/*.conf; do if [ -f "$c" ]; then cp "$c" "$w/sshd_config.d/"; fi; done
   printf '%s\n' "PasswordAuthentication no" "KbdInteractiveAuthentication no" > "$w/sshd_config.d/10-metacomputer.conf"
   awk -v at="$w/" 'tolower($1) ~ /^include(=|$)/ { gsub("(/etc/ssh/)?sshd_config[.]d/", at "sshd_config.d/") } { print }' /etc/ssh/sshd_config > "$w/sshd_config"
-  got="$(sshd -T -f "$w/sshd_config" -C "user=$OWNER,host=localhost,addr=127.0.0.1" \
-    | awk '$1 ~ /^(password|kbdinteractive)authentication$/ && $2 != "no" { printf "%s%s", (n++ ? ", " : ""), $1 }')" \
-    || fail "couldn't ask sshd whether it would still take passwords after the setup"
+  got="$(trap - ERR; sshd -T -f "$w/sshd_config" -C "user=$OWNER,host=localhost,addr=127.0.0.1" \
+    | awk '$1 ~ /^(password|kbdinteractive)authentication$/ && $2 != "no" { printf "%s%s", (n++ ? ", " : ""), $1 }')" || got="?"
+  rm -rf "$w"          # root's, in the owner's folder: the build, which clears that as the owner, couldn't take it away
+  [ "$got" != "?" ] || fail "couldn't ask sshd whether it would still take passwords after the setup"
   found "$got" "SSH sign-in with a password, which the server's own settings would keep on ($got): in a file that sshd reads before the setup's 10-metacomputer.conf, or in a Match block. The setup lets accounts in with a key only"
   systemctl is-enabled --quiet systemd-networkd.service 2>/dev/null || systemctl is-enabled --quiet NetworkManager.service 2>/dev/null \
     || found yes "a network that isn't run by systemd-networkd or NetworkManager. The setup's firewall needs one of the two"

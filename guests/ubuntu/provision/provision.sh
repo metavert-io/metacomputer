@@ -241,7 +241,8 @@ if [ "$TARGET" = remote ]; then
   install -m 0755 "$PAYLOAD/remote/rootfs/opt/metacomputer/bin/remote-uninstall" /opt/metacomputer/bin/remote-uninstall
 fi
 # Your own server: each settings file of its own that the setup writes over (or takes away) is kept first, once, under its
-# path in $STATE/replaced. Of a server that an earlier version set up nothing is kept: what's there is that setup's.
+# path in $STATE/replaced (until the setup is taken off: remote-uninstall all sets that folder aside, so the next setup
+# keeps its own). Of a server that an earlier version set up nothing is kept: what's there is that setup's.
 keep_replaced() {
   local f new="$STATE/replaced.new"
   if [ -e "$STATE/replaced" ] || [ -e /etc/metacomputer/remote ]; then return 0; fi

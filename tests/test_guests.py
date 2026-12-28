@@ -2312,8 +2312,24 @@ def home_checks(td):
         homes = ".ssh/authorized_keys .ssh/authorized_keys2"
         check("own: a rollback puts the server's own SSH settings back, and keeps the maintenance account's keys (the Mac reads "
               "the setup's log as it)", [first_step, *got] == [0, 0, ["09-metacomputer-bootstrap.conf"], lists, homes, homes], got)
-        got = [g.run(uninstall + "all\n")[0], ours(), s.keys_from("cuaadmin")]
+        rc, said = g.run(uninstall + "all\n")
+        got = [rc, ours(), s.keys_from("cuaadmin")]
         check("own: taken off whole, none of the setup's SSH settings stays", got == [0, [], homes], got)
+        # Set up once more, after its owner changed a settings file.
+        def kept_in():
+            return sorted(f for f in os.listdir(g.p("/var/lib/metacomputer")) if f.startswith("replaced"))
+        aside, mine = kept_in(), "LANG=fr_FR.UTF-8\n"
+        copies = {f: g.read(f"/var/lib/metacomputer/{aside[0]}{f}") for f in OWNERS} if aside else {}
+        check("own: ...and the copies of its owner's settings files are set aside, in a folder with the date, which it says",
+              len(aside) == 1 and re.fullmatch(r"replaced-\d{8}-\d{6}", aside[0]) and f"/var/lib/metacomputer/{aside[0]}," in said
+              and copies == OWNERS, (aside, copies, said[-400:]))
+        g.write("/etc/default/locale", mine)
+        got = [s.bootstrap()[0], s.provision()[0]]
+        check("own: ...then set up once more: a settings file that its owner changed meanwhile is kept too, and the copies "
+              "from before are as they were", got == [0, 0] and kept_in() == ["replaced", *aside]
+              and g.read("/var/lib/metacomputer/replaced/etc/default/locale") == mine != g.read("/etc/default/locale")
+              and {f: g.read(f"/var/lib/metacomputer/{aside[0]}{f}") for f in OWNERS} == OWNERS,
+              (got, kept_in(), g.read("/var/lib/metacomputer/replaced/etc/default/locale"), g.read("/etc/default/locale")))
 
     g_uid = {"cua": 1001, "cuaadmin": 1002}
     from concurrent.futures import ThreadPoolExecutor
@@ -2445,7 +2461,9 @@ def first_look_checks(td):
         for n in ("etc", "opt", "run"):        # the bootstrap's own folder, as the build puts it there
             was.pop(n, None)
         now = {f: v for f, v in tree(s.g).items() if not f.startswith("run/metacomputer-bootstrap") and f not in ("etc", "opt", "run")}
-        return {"s": s, "rc": rc, "said": said, "same": now == was, "seen": (rc, said[-900:], sorted(
+        left = sorted(set(os.listdir(s.g.p("/run/metacomputer-bootstrap"))) - {
+            "bootstrap.sh", "guest-firewall", "keys-guest", "keys-admin", "egress"}) if kind == "own" else []
+        return {"s": s, "rc": rc, "said": said, "same": now == was, "left": left, "seen": (rc, said[-900:], sorted(
             f for f in set(was) | set(now) if was.get(f) != now.get(f))[:8])}
 
     def link(to, at):
@@ -2501,6 +2519,11 @@ def first_look_checks(td):
         "sshd settings that let in only the accounts and groups they name": (dict(files={
             "/etc/ssh/sshd_config.d/50-mine.conf": "AllowUsers jon deploy\nAllowGroups staff\n"}),
             ["AllowUsers (jon, deploy)", "AllowGroups (staff)"]),
+        "...and an account of its own that's named much like one of metacomputer's": (dict(files={
+            "/etc/ssh/sshd_config.d/50-mine.conf": "AllowUsers jon my-cuaadmin\n"}), ["AllowUsers (jon, my-cuaadmin)"]),
+        "...and a group, beside the list of who signs in from a setup that was cut off": (dict(files={
+            "/etc/ssh/sshd_config.d/10-metacomputer.conf": "AllowUsers cua cuaadmin mcfill mcproxy jon\n",
+            "/etc/ssh/sshd_config.d/50-mine.conf": "AllowGroups staff\n"}), ["accounts out: AllowGroups (staff)."]),
         "an sshd that lets in no account without a password, as metacomputer's are": (dict(prepare=no_pam), ["UsePAM (no)"]),
         "passwords that a settings file sshd reads before the setup's keeps on": (dict(files={
             "/etc/ssh/sshd_config.d/00-mine.conf": "PasswordAuthentication yes\n"}), ["(passwordauthentication)", "10-metacomputer.conf"]),
@@ -2538,6 +2561,8 @@ def first_look_checks(td):
           "git, deploy" in r, r[-500:])
     for what, r in went.items():
         check(f"{what}: the setup goes on", r["rc"] == 0 and "HOSTKEY ssh-ed25519" in r["said"], r["seen"])
+    left = {what: r["left"] for what, r in [*stopped.items(), *went.items()] if r["left"]}
+    check("the look leaves nothing of root's in the bootstrap's folder, which the build clears as the server's owner", not left, left)
     s = went["nothing but SSH"]["s"]
     s.g.answers["ss -Hantup"] = FRESH + NGINX
     rc, said, _root = s.bootstrap()

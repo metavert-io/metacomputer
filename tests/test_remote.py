@@ -4500,6 +4500,7 @@ else:
     elif cmd == "egress":
         print(rest[-1] if "--set" in rest else "off")
     elif cmd == "after-first-boot":
+        no_answer("after-first-boot")
         print("nothing")
     elif cmd == "key-lists":
         for k in ("keys-guest", "keys-admin"):
@@ -4595,6 +4596,7 @@ def build_again(td):
                 got["start's answer lost"] = build(kind, "stopped", False, fails=["wake"])
             if kind == "oci":
                 got["set up, stopped, no shutdown call"] = build(kind, "stopped", True, soft_stop="guest")
+                got["first boot's end fails"] = build(kind, "awake", False, fails=["after-first-boot"])
             else:
                 got["recorded"] = build(kind, "stopped", True, fails=["look"], record={"setup_done": "2026-12-01"})
                 got["SSH lost"] = build(kind, "awake", False, fails=["ssh"])
@@ -4634,15 +4636,20 @@ def build_again(td):
                 check(f"{kind}: whether it runs gets no answer: nothing is started, stopped or changed, and it says so",
                       g["rc"] != 0 and g["couldnt_tell"] and g["ops"] == ["status --json"], g["seen"])
                 g = got["start's answer lost"]
-                check(f"{kind}: a start whose answer is lost: the computer is stopped again (it may be running)",
-                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] and not any(
-                          o.startswith("egress --set internet") for o in g["ops"]), g["seen"])
+                check(f"{kind}: a start whose answer is lost: the computer is stopped again (it may be running), and nothing "
+                      "else of it is changed, its provider's rules included",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] and not g["changed"]
+                      and "downloads" not in g["out"], g["seen"])
             if kind == "oci":
                 g = got["set up, stopped, no shutdown call"]
                 check("a provider with no call that asks a computer to shut down: one the build only looked at is asked over "
                       "SSH, never cut off", g["said_set_up"] and g["slept"] == ["sleep --asked"]
                       and "ssh poweroff" in g["ops"] and g["ops"].index("ssh poweroff") < g["ops"].index("sleep --asked"),
                       g["seen"])
+                g = got["first boot's end fails"]
+                check("a build that stops before it has asked whether the computer is set up leaves its provider's rules alone",
+                      g["rc"] != 0 and "after-first-boot" in g["ops"] and not g["changed"] and g["after"] == "awake"
+                      and "downloads" not in g["out"], g["seen"])
             else:
                 g = got["recorded"]
                 check(f"{kind}: a finished setup in this Mac's own record: it says set up already without starting or asking "

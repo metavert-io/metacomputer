@@ -97,8 +97,9 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers.
   The desktop's sign-in still starts with the server (`sudo systemctl set-default multi-user.target` and `sudo systemctl
   disable lightdm` end that), cloud-init stays off (`sudo rm /etc/cloud/cloud-init.disabled` lets it run again), and the
-  language and the swap file stay as the setup made them. Your own files from before are in
-  `/var/lib/metacomputer/replaced`, under their paths, to copy back.
+  language and the swap file stay as the setup made them. Your own files from before are beside
+  `/var/lib/metacomputer/replaced`, in a folder with the date in its name (the command says which), under their paths,
+  to copy back.
 
 ## Oracle Cloud (OCI)
 

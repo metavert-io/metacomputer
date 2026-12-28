@@ -294,7 +294,6 @@ elif [ "$KIND" = made ]; then
   else
     say "the instance exists: setting it up again, if it isn't set up"
     look_running
-    open_setup
     remote_py wake --vm "$VM_NAME" >/dev/null || die "couldn't start the instance (above)"
     RESUMING=1
   fi
@@ -308,6 +307,7 @@ elif [ "$KIND" = made ]; then
   [ "$afb" = nothing ] || ok "after its first boot, at $WHERE: $(printf '%s' "$afb" | tr '\n' ' ')"
   if [ "$RESUMING" = 1 ]; then
     check_unfinished ssh
+    open_setup               # not before: what stops the build up to here leaves its firewall and its provider's rules alone
     # Its identity, from its recorded instance and the host key pinned for it: a launch whose answer was lost (kept by
     # --keep-on-failure) never got one, and the vault binds nothing without it.
     remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity (its instance and pinned host key)"
