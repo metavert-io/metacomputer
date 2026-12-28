@@ -13,7 +13,8 @@ exactly as they were, so SSH to the existing VM keeps working.
 that keeps its VMs in a file and never makes one (so each build ends right after the deletes) and a stand-in for the VM
 over SSH. It must name the VM and say what's lost, ask (or take --yes, and refuse without a terminal), and before it
 deletes anything finish a running recording, copy the VM's recordings whole and see both VMs stopped. When it can't, the
-VM, its keys, known_hosts and its features file are as they were.
+VM, its keys, known_hosts and its features file are as they were. Only from the VM of a build that didn't finish is what
+can't be copied given up.
 
 The build's last steps (last_steps) run in the same kind of copy, with a VM that is made, set up and ready at once. One
 that doesn't stop gets no baseline, but what this Mac keeps of a VM that's built is there (what it can do, which version
@@ -270,19 +271,24 @@ def replace_checks(td):
         check("a stopped VM: the question says that recordings still in it aren't copied, and how to keep them", rc != 0
               and "is stopped" in out and "metacomputer recordings --sync" in out and asked == [] and old.untouched(),
               (rc, out[-700:], asked))
-        old.set(running=False, vms=("",), unfinished=True)
-        rc, out, asked = old.build("--replace")
-        check("a build that didn't finish: the question says so, and names no baseline", rc != 0 and "'mainvm'" in out
-              and "didn't finish" in out and "'mainvm-baseline'" not in out and asked == [], (rc, out[-700:], asked))
+        for state in (False, True):
+            old.set(running=state, vms=("",), unfinished=True)
+            rc, out, asked = old.build("--replace")
+            check(f"a build that didn't finish, its VM {'running' if state else 'stopped'}: the question says so, names no baseline, "
+                  "and says that recordings in it that can't be copied are lost, not that they're copied first", rc != 0
+                  and "'mainvm'" in out and "didn't finish" in out and "'mainvm-baseline'" not in out and "can't be copied" in out
+                  and "copied here first" not in out and "recordings --sync" not in out and asked == [], (rc, out[-700:], asked))
         old.set(vms=("-baseline",))
         rc, out, asked = old.build("--replace")
         check("only its baseline there: the question names that alone, and `reset`, which makes the VM again from it", rc != 0
               and "Delete the baseline 'mainvm-baseline'" in out and "metacomputer reset" in out and asked == []
               and old.untouched("mainvm-baseline"), (rc, out[-700:], asked))
-        old.set(vms=())
-        rc, out, asked = old.build("--replace")
-        check("nothing there: nothing to ask, and the build goes ahead", "is lost" not in out and asked == ["create mainvm"],
-              (rc, out[-700:], asked))
+        for marked in (False, True):
+            old.set(vms=(), unfinished=marked)
+            rc, out, asked = old.build("--replace")
+            check("nothing there" + (", only the mark of a build that didn't finish" if marked else "") + ": nothing to ask, nothing "
+                  "said of recordings, and the build goes ahead", "is lost" not in out and "recordings" not in out
+                  and asked == ["create mainvm"], (rc, out[-700:], asked))
 
         print("\nbuild --replace: what it saves, and what it does first")
         old.set()
@@ -318,6 +324,30 @@ def replace_checks(td):
             check(f"...as does typing 'discard' at the terminal, where it asks (typed: {reply})", "Type 'discard'" in out
                   and (in_order(asked, "stop mainvm", *gone) if goes else "delete mainvm" not in asked and old.untouched()),
                   (rc, asked, out[-700:]))
+
+        print("\nbuild --replace of a VM whose build didn't finish")
+        unfinished = {"vms": ("",), "unfinished": True}
+        old.set(**unfinished)
+        rc, out, asked = old.build("--replace", "--yes", FAKE_SSH="down")
+        check("what can't be copied from it doesn't stop it: the copy is tried, what's missing is said, and it's deleted and built "
+              "again", in_order(asked, "ssh copy", "stop mainvm", "delete mainvm", "create mainvm")
+              and "weren't copied in full" in out and "didn't finish" in out, (rc, asked, out[-900:]))
+        old.set(**unfinished)
+        rc, out = at_terminal(old.cmd("build", "--replace"), old.env(FAKE_SSH="down"),
+                              [("[y/N]", "y"), ("Type 'discard'", "no")])
+        check("...nor asks a second question at the terminal", "Type 'discard'" not in out
+              and in_order(old.asked(), "ssh copy", "stop mainvm", "delete mainvm", "create mainvm"), (rc, out[-900:], old.asked()))
+        old.set(**unfinished)
+        rc, out, asked = old.build("--replace", "--yes")
+        check("...and what can be copied is", in_order(asked, "ssh copy", "ssh poweroff", "delete mainvm") and "weren't copied" not in out
+              and os.path.exists(old.copy) and open(old.copy).read() == old.recorded, (rc, asked, out[-700:]))
+        old.set(unfinished=True)
+        marked = open(old.marker).read()
+        rc, out, asked = old.build("--replace", "--yes", FAKE_SSH="down")
+        check("a finished VM behind such a marker (its baseline is there: a --replace that got no further than the old VM, then a "
+              "reset) is like any other: refused, nothing stopped or deleted", rc != 0 and "nothing was deleted" in out
+              and not {"ssh poweroff", "stop mainvm", *gone} & set(asked) and open(old.marker).read() == marked
+              and snapshot(old.ssh) == old.keys, (rc, asked, out[-700:]))
 
         print("\nbuild --replace: when something goes wrong first")
         old.set()
@@ -428,6 +458,11 @@ def last_steps(td):
         check("...build --replace doesn't call it a build that didn't finish", rc != 0 and "Delete the VM 'second'" in out
               and "didn't finish" not in out, out[-600:])
         was = marker()
+        n = len(old.asked())
+        rc, out, asked = old.build("--replace", "--yes", FAKE_SSH="down")
+        check("...and stops when its recordings can't be copied, as for any finished VM", rc != 0 and "nothing was deleted" in out
+              and not {"ssh poweroff", "stop second", "delete second"} & set(asked[n:]) and marker() == was,
+              (rc, out[-600:], asked[n:], marker()))
         rc, out, asked = old.build("--replace", "--yes", **guest, FAKE_NO_DELETE="second")
         check("...and one that can't delete it leaves that as it was", rc != 0 and "wasn't deleted" in out
               and marker() == was and told() == (True,) * 4, (rc, out[-500:], was, marker()))
@@ -463,6 +498,11 @@ def last_steps(td):
         rc, out = baseline()
         check("...and a `baseline` of it doesn't make it complete", rc == 0 and marker() == was and os.path.exists(seed)
               and told() == (False,) * 4, (rc, out[-500:], marker(), told()))
+        r = subprocess.run(old.cmd("reset", "--yes"), env=old.env(**guest), capture_output=True, text=True, timeout=300,
+                           stdin=subprocess.DEVNULL)
+        out = r.stdout + r.stderr
+        check("...and a VM made again from a baseline (`reset`) is no build in progress", "restored from baseline" in out
+              and "second" in b.vms() and marker() is None and not os.path.exists(seed), (r.returncode, out[-700:], marker(), b.vms()))
     finally:
         old.close()
 

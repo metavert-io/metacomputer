@@ -2070,7 +2070,8 @@ say which mode is.
   list what the
   VM holds that this Mac doesn't (from the VM's own listing), and go on only with
   `--discard-unsynced`, or when you type `discard` at the prompt that names the
-  loss. `--yes` never does.
+  loss. `--yes` never does. (Rebuilding a VM whose build didn't finish is the one
+  exception, below.)
 - **It keeps its reserve while it converts.** The MP4 is made only if a copy of the
   stream fits above `IMPORT_MIN_FREE_GB`, and that space is claimed while ffmpeg
   writes it: every copy from the VM (the task copier's included), every stream
@@ -2122,8 +2123,9 @@ say which mode is.
   going until you stop them (Ctrl-C); what arrived whole stays on the Mac.
 - A VM that's stopped when `reset`, `restore` or `build --replace` runs isn't started to
   copy its recordings: what's only inside it goes with it (the prompt says so). And
-  `install.sh --replace-vm` goes on without what it can't copy from a VM whose build
-  didn't finish.
+  `build --replace` (so `install.sh --replace-vm`) goes on without what it can't copy
+  from a VM whose build didn't finish, which often can't be reached: one that has no
+  baseline and that its build never called finished. The prompt says that too.
 - The reservation covers metacomputer's own writers. Another program filling the
   disk at the same time isn't counted; each copy still checks the real free space
   before every stretch, and the MP4 conversion's watchdog stops it.

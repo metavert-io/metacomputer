@@ -2073,7 +2073,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (55 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (63 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
   with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
@@ -2081,12 +2081,15 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   finish, or of which only the baseline is there too. Before it deletes anything a running recording is finished, the
   VM's recordings are copied, and it's shut down; when they can't be copied (`--discard-unsynced`, or `discard` typed
   at the terminal, goes on), when it doesn't stop, and when the runner doesn't delete it, the VM, its keys,
-  `known_hosts` and features file are as they were. A baseline that appears during the downloads, which nobody was
+  `known_hosts` and features file are as they were. From the VM of a build that didn't finish it copies what it can and
+  goes on, with no second question, and the first one says so; a finished VM behind the mark of such a build is saved like
+  any other. A baseline that appears during the downloads, which nobody was
   asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM. The build's end, with a
   VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
   and what makes it, but what the Mac keeps of a finished VM is there (its features file, which version built it) and its
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
-  fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it.
+  fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
+  a VM made again from a baseline (`reset`) is no build in progress.
 - `python3 tests/test_handoff.py` (433 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit

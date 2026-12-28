@@ -324,7 +324,8 @@ All notable changes to metacomputer are recorded here. The format follows
   `bin/metacomputer`; SECURITY.md "Recordings"). They went with it, unsaid. Now it first does what `reset` does: it
   finishes a desktop recording, copies the recordings to this Mac and shuts the VM down, and it stops with nothing
   deleted when that copy isn't whole (`--discard-unsynced` goes on without what's missing). `./install.sh --replace-vm`
-  copies them too. A VM that couldn't be saved, stopped or deleted keeps its keys and is reached as before.
+  copies them too. From the VM of a build that didn't finish, which often can't be reached, both copy what they can and
+  go on. A VM that couldn't be saved, stopped or deleted keeps its keys and is reached as before.
 - **A `build` that couldn't make the baseline leaves a finished VM, and `metacomputer baseline` finishes the build**
   (`scripts/build-vm.sh`, `bin/metacomputer`, `install.sh`; docs/commands.md). When the VM didn't stop at the build's end,
   or couldn't be copied, the VM was fine, but `start` refused its volumes and reference disks ("built before storage

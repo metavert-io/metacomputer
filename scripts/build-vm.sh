@@ -94,15 +94,21 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
   found="$found$vm "
 done
 was_found() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }
+# The VM of a build that didn't finish: marked, never called built, and with no baseline (install.sh's "interrupted"). It
+# holds no work yet and often can't be reached to look, so what can't be copied from it doesn't stop --replace. With a
+# baseline there, the VM is a finished one whatever the marker says.
+unfinished=0
+if [ -n "$was_marked" ] && [ "${was_marked#*built=}" = "$was_marked" ] && [ "$found" = " $VM_NAME " ]; then unfinished=1; fi
 # --replace asks first, as reset does (--yes: agreed already), naming what it deletes and saying what is lost with it.
 # Without a terminal to ask on, or with any answer but y, nothing was changed: no failed build.
 if [ "$found" != " " ] && [ $YES = 0 ]; then
   if was_found "$VM_NAME"; then
     q="Delete the VM '$VM_NAME'"
     if was_found "$BASELINE_NAME"; then q="$q and its baseline '$BASELINE_NAME'"
-    elif [ -n "$was_marked" ] && [ "${was_marked#*built=}" = "$was_marked" ]; then q="$q (a build that didn't finish)"; fi
+    elif [ $unfinished = 1 ]; then q="$q (a build that didn't finish)"; fi
     q="$q, then build again from scratch? Everything in the VM is lost: files, apps and sign-ins (volumes, and the recordings and results on this Mac, are kept"
-    if [ "$vm_state" = running ]; then q="$q; recordings still in the VM are copied here first)"
+    if [ $unfinished = 1 ]; then q="$q; recordings in this one that can't be copied here are lost too)"
+    elif [ "$vm_state" = running ]; then q="$q; recordings still in the VM are copied here first)"
     else q="$q; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them)"; fi
   else
     q="Delete the baseline '$BASELINE_NAME', then build the VM and its baseline from scratch? ($VM_NAME isn't there: $(mc_cmd) reset makes it again from that baseline instead)"
@@ -131,7 +137,11 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
 done
 if [ $REPLACE = 1 ]; then
   # What reset does before it deletes a VM (bin/metacomputer save_and_stop): it stops here, nothing deleted, unless the VM's
-  # recordings are on this Mac and it's shut down.
+  # recordings are on this Mac and it's shut down. From an unfinished build's VM what can be copied is.
+  if [ $unfinished = 1 ] && [ -z "$DISCARD" ]; then
+    DISCARD=--discard-unsynced
+    say "the build of $VM_NAME didn't finish: recordings in it that can't be copied don't stop this"
+  fi
   MCOMP_EXPECT_VM="$VM_NAME" "$LAB_ROOT/bin/metacomputer" _build-save ${DISCARD:+"$DISCARD"} 2>&"$ASK_FD" 3>&- || exit 1
   build_identity_check     # once more: the copy can take a while
   # A hub still serving the VM being replaced pinned its host key (lib/mcp_hub.py pin_identity) and would refuse the

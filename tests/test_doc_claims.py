@@ -448,6 +448,19 @@ def replace_asks():
             < build.index("ssh-keygen -q -t ed25519") < build.index('> "$KNOWN_HOSTS"'))
 
 
+def unfinished_goes_on():
+    """The VM of a build that didn't finish is one that's marked, never called built, and there without a baseline. Only from it
+    does build --replace give up what can't be copied, trying the copy all the same, and its question says so; `reset`
+    unmarks the VM it makes (tests/test_build_refusals.py runs them)."""
+    build = raw("scripts/build-vm.sh")
+    return ('if [ -n "$was_marked" ] && [ "${was_marked#*built=}" = "$was_marked" ] && [ "$found" = " $VM_NAME " ]; then unfinished=1; fi' in build
+            and build.count("unfinished=1") == 1 and build.count("DISCARD=--discard-unsynced") == 1
+            and "  if [ $unfinished = 1 ] && [ -z \"$DISCARD\" ]; then\n    DISCARD=--discard-unsynced\n" in build
+            and build.index("DISCARD=--discard-unsynced") < build.index("_build-save ${DISCARD")
+            and "if [ $unfinished = 1 ]; then q=\"$q; recordings in this one that can't be copied here are lost too)\"" in build
+            and 0 < function_text("restore_from").find('"$LUME" clone') < function_text("restore_from").find("build-unfinished-$VM_NAME"))
+
+
 def replace_vm_saves():
     """install.sh --replace-vm: `build --replace` without a second question; what can't be copied stops it, but for a VM
     whose build didn't finish."""
@@ -1708,8 +1721,11 @@ CLAIMS = [
      and all("$(unsynced_note)" in function_text(f) for f in ("do_reset", "do_restore"))
      and "the VM is stopped, so recordings still inside it are not copied" in function_text("unsynced_note")
      and "the VM is stopped, so recordings still inside it are not copied" in raw("scripts/build-vm.sh")),
-    ("SECURITY.md", r"`install\.sh --replace-vm` goes on without what it can't copy from a VM whose build didn't finish",
-     lambda m: replace_vm_saves()),
+    ("SECURITY.md", r"`build --replace` \(so `install\.sh --replace-vm`\) goes on without what it can't copy from a VM whose build "
+                    r"didn't finish, which often can't be reached: one that has no baseline and that its build never called "
+                    r"finished\. The prompt says that too", lambda m: replace_vm_saves() and unfinished_goes_on()),
+    ("SECURITY.md", r"`--yes` never does\. \(Rebuilding a VM whose build didn't finish is the one exception, below\.\)",
+     lambda m: sync_before_delete() and unfinished_goes_on()),
     ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
                         r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
     ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
@@ -1717,6 +1733,8 @@ CLAIMS = [
     ("docs/commands.md", r"Before it deletes anything it finishes a running desktop recording, copies a running VM's recordings and "
                          r"shuts it down, as `reset` does, and stops there if that copy isn't whole \(`--discard-unsynced` goes on\)",
      lambda m: sync_before_delete() and stops_checked()),
+    ("docs/commands.md", r"From the VM of a build that didn't finish it copies what it can and goes on",
+     lambda m: unfinished_goes_on()),
     ("README.md", r"`reset`, `restore`, `baseline`, `build --replace` and deleting a checkpoint ask first",
      lambda m: replace_asks() and all('\n  confirm "' in function_text(f) for f in ("do_reset", "do_restore", "do_baseline"))
      and 'confirm "Delete checkpoint' in function_text("do_checkpoint")),

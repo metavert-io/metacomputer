@@ -1881,6 +1881,7 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   mc_clone_args "$src" "$VM_NAME"
   "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
   ok "restored from $label"
+  rm -f "$RUN_DIR/build-unfinished-$VM_NAME" "$RUN_DIR/seed.iso"     # it's $label's copy now, not a build under way
   emit_event lifecycle "$evtype" info "The virtual computer $VM_NAME was replaced by $label" "" "from=$src"
   do_start
 }
