@@ -765,23 +765,103 @@ def run(td, procs):
         check("init without a Secure Enclave: passphrase only", rc == 0 and "passphrase only" in out, out)
     olddir = os.path.join(td, "vold")
     oenv = {"MCOMP_VAULT_DIR": olddir}
+    olog = os.path.join(olddir, "audit.jsonl")
+    os.mkdir(olddir, 0o700)
+    with open(olog, "w") as f:              # a line as the first versions wrote them, before the chain: no seq, no hash
+        f.write('{"name": "old0", "op": "fill", "result": "ok", "time": "2026-01-01T00:00:00Z"}\n')
     tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")],
         extra=dict(oenv, MCOMP_VAULT_TEST_OLD_VAULT="1"))
     rc, out = tty([BIN, "set", "old1", "--kind", "text", "--origin", SITE], [("Vault passphrase", PASS + "\n"), ("Value for old1", TEXT_O + "\n")],
                   extra=oenv)
-    orecs = [json.loads(l) for l in open(os.path.join(olddir, "audit.jsonl"))]
+    orecs = [json.loads(l) for l in open(olog)]
     check("a vault from before the audit key (test switch) gets one on its next change; its earlier record has no MAC, the new one has",
-          rc == 0 and "mac" not in orecs[0] and "mac" in orecs[-1], [sorted(r) for r in orecs])
+          rc == 0 and orecs[1].get("seq") == 1 and "mac" not in orecs[1] and "mac" in orecs[-1], [sorted(r) for r in orecs])
     po = ts.Pty([BIN, "unlock", *allow], dict(env, **oenv))
     procs.append(po)
     po.expect("Vault passphrase: ")
     po.send(PASS + "\n")
     po.expect("unlocked until")
     r = client("audit", "--verify", extra=oenv)
-    check("audit --verify on the upgraded vault: its older record is legacy (from before the audit key), not a forgery",
-          r.returncode == 0 and "1 from before the vault had an audit key" in r.stdout and "checks out" in r.stdout, r.stdout + r.stderr)
+    check("audit --verify on the upgraded vault: its older records (one from before the chain, one from before the audit key) are "
+          "legacy, not forgeries", r.returncode == 0 and "2 from before the vault had an audit key" in r.stdout and "checks out" in r.stdout,
+          r.stdout + r.stderr)
+    r = subprocess.run([sys.executable, "-I", verify, olog], capture_output=True, text=True)
+    check("verify-audit.py counts a line from before the chain, and says that nothing proves it", r.returncode == 0
+          and "1 line without a hash before them" in r.stdout and "the 1 line without a hash" in r.stdout.split("Doesn't prove")[-1], r.stdout)
+
+    # What can happen to the end of the log outside the vault: half a line (the power went, or the writer was killed), and
+    # a line made up by another program with a number no count reaches.
+    def odd_end(text):
+        """Add text to the log's end; then two uses (refused: this vault has no VM). The records the two wrote."""
+        n_ = len(open(olog).read().splitlines())
+        with open(olog, "a") as f:
+            f.write(text)
+        for _ in range(2):
+            client("fill", "old1", "--vm", "opsvm", "--field", "text", extra=oenv)
+        out_ = []
+        for l_ in open(olog).read().splitlines()[n_:]:
+            try:
+                out_.append(json.loads(l_))
+            except ValueError:
+                pass
+        return [e_ for e_ in out_ if e_.get("op") == "fill"]
+    as_was = open(olog).read()
+    top = json.loads(as_was.splitlines()[-1])["seq"]
+    got = odd_end('{"approval":"-","chars":')
+    check("half a line at the end of the audit log doesn't take the next record with it: that one is whole, on a line of its own, "
+          "and the numbers go on", [e.get("seq") for e in got] == [top + 1, top + 2], got)
+    got = odd_end('{"hash":"x","seq":9223372036854775807}\n')
+    alive = json.loads(client("status", "--json", extra=oenv).stdout or "{}").get("unlocked") is True
+    check("a made-up line whose number no count reaches stops nothing: the vault stays unlocked and goes on writing its records",
+          alive and [e.get("seq") for e in got] == [top + 3, top + 4], (alive, got, po.text()[-300:]))
+    r = client("audit", "--verify", "--json", extra=oenv)
+    got = json.loads(r.stdout) if r.stdout.startswith("{") else {}
+    check("audit --verify names those two lines, once each, and nothing else", r.returncode == 4 and got.get("problem_count") == 2
+          and all("isn't a record" in x for x in got.get("problems", [])), got or r.stdout + r.stderr)
+    # Numbers near the largest one that counts (2**53), in made-up lines: the vault's own go on from its last record, so they
+    # never get past what everything that reads them takes. The upper half (past 2**52) is for records with the vault's own MAC.
+    made_up = lambda n_: canon({"hash": "x", "seq": n_}) + "\n"  # noqa: E731
+    got = {n_: [e.get("seq") for e in odd_end(made_up(n_))] for n_ in (2 ** 53 + 1, 2 ** 53, 2 ** 52 + 1)}
+    check("made-up lines with the largest numbers don't move the vault's: its records go on from its last one",
+          list(got.values()) == [[top + i, top + i + 1] for i in (5, 7, 9)], (top, got))
+    last = got[2 ** 52 + 1][-1]
+    got = [e.get("seq") for e in odd_end(("x" * 1000 + "\n") * 300)]
+    check("nor do 300 KB of lines that aren't records: the numbers don't start again", got == [last + 1, last + 2], (last, got))
+    problems = lambda: json.loads(client("audit", "--verify", "--json", extra=oenv).stdout or "{}").get("problem_count")  # noqa: E731
+    got = [e.get("seq") for e in odd_end(made_up(2 ** 52))]
+    before = problems()
+    got += [e.get("seq") for e in odd_end("")]
+    check("after a line with the largest number one without that MAC can have, the vault's own records still are records: audit "
+          "--verify has nothing against them", got == [2 ** 52 + i for i in (1, 2, 3, 4)] and before and problems() == before, (got, before, problems()))
+    if alive:
+        po.send("\x03")
+    po.wait(15)
+    # The same while the vault is locked: a program without its key can't check that MAC, and goes by the number of the record before.
+    end = json.loads(open(olog).read().splitlines()[-1])
+    head = client("audit", "--head", extra=oenv).stdout.strip()
+    odd = canon({"seq": end["seq"] + 3})        # (a line with a number and no hash is no record, but the numbers go on from it)
+    got = odd_end("") + odd_end(odd + "\n")
+    po = ts.Pty([BIN, "unlock", *allow], dict(env, **oenv))
+    procs.append(po)
+    po.expect("Vault passphrase: ")
+    po.send(PASS + "\n")
+    po.expect("unlocked until")
+    r = json.loads(client("audit", "--verify", "--json", extra=oenv).stdout or "{}")
     po.send("\x03")
     po.wait(15)
+    check("...and while it's locked, for programs without its key: audit --head gives the log's last record, each refusal takes the "
+          "next number and links to the line before it, and audit --verify has nothing against them",
+          end["seq"] > 2 ** 52 + 4 and head == f"{end['seq']}:{end['hash']}" and [e.get("result") for e in got] == ["locked"] * 4
+          and [e.get("seq") for e in got] == [end["seq"] + i for i in (1, 2, 4, 5)]
+          and [e.get("prev") for e in got] == [end["hash"], got[0]["hash"], hashlib.sha256(odd.encode()).hexdigest(), got[2]["hash"]]
+          and r.get("problem_count") == (before or 0) + 1 and r.get("unverified") == 4,
+          (end["seq"], [e.get("seq") for e in got], head[:24], before, r.get("problem_count"), r.get("unverified"), r.get("problems"), got))
+    with open(olog, "w") as f:
+        f.write(as_was + made_up(2 ** 53))
+    r = client("fill", "old1", "--vm", "opsvm", "--field", "text", extra=oenv)
+    last = json.loads(open(olog).read().splitlines()[-1])
+    check("...and a refusal written while the vault is locked, by a program without its key, goes on from the last record too",
+          r.returncode == 3 and last.get("result") == "locked" and last.get("seq") == top + 1, (r.returncode, top, last))
     st = client("status")
     check("status says how the vault is keyed", "keys:" in st.stdout and (("Secure Enclave" in st.stdout) == enclave), st.stdout)
 
@@ -1083,6 +1163,39 @@ def run(td, procs):
     r = client("audit", "--verify")
     open(alog, "w").write(saved_log)
     check("audit --verify: an empty log is a problem", r.returncode == 4 and "no records" in r.stdout, r.stdout)
+    os.rename(alog, alog + ".away")
+    r, r2, r3 = client("audit", "--verify"), client("audit", "--head"), client("audit")
+    os.rename(alog + ".away", alog)
+    check("a log that's gone is a failure for audit --verify, --head and the plain list, never 'no records yet'",
+          [x.returncode for x in (r, r2, r3)] == [4, 4, 4] and "isn't there" in r.stdout and "written by this unlock, is missing" in r.stdout
+          and "checks out" not in r.stdout and all(not x.stdout.strip() and "isn't there" in x.stderr for x in (r2, r3)),
+          [(x.returncode, x.stdout[-300:], x.stderr[-200:]) for x in (r, r2, r3)])
+
+    def verified_after(change):
+        """audit --verify with the log's lines as change() makes them (the log is put back): its exit code and what it said."""
+        with open(alog, "w") as f:
+            f.write("".join(l_ + "\n" for l_ in change(saved_log.splitlines())))
+        r_ = client("audit", "--verify")
+        with open(alog, "w") as f:
+            f.write(saved_log)
+        return r_.returncode, r_.stdout
+    early = '{"op":"fill","result":"ok","time":"2026-01-01T00:00:00Z"}'
+    got = verified_after(lambda ls: ls[5:])
+    got2 = verified_after(lambda ls: [early] + ls)
+    check("audit --verify: a log whose beginning was cut off, or that a line was put in front of, doesn't check out", got[0] == 4
+          and "starts at seq 6" in got[1] and got2[0] == 4 and "seq 1: doesn't link to the line before" in got2[1], (got, got2))
+    # Each of these reads as the record the vault wrote, and as something else to another program that reads the file.
+    misread = {"a key given twice, the other value last": lambda l_: l_.replace('"result":"ok"', '"result":"ok","result":"denied"', 1),
+               "a key given twice, the other value first": lambda l_: l_.replace('"result":"ok"', '"result":"denied","result":"ok"', 1),
+               "a fraction added to a number": lambda l_: re.sub(r'"chars":(\d+)', r'"chars":\1.9', l_, count=1),
+               "a space": lambda l_: "{ " + l_[1:]}
+    at = max(i for i, l_ in enumerate(saved_log.splitlines()) if '"chars":' in l_ and '"result":"ok"' in l_)
+    got = {}
+    for what, f_ in misread.items():
+        rc_, out_ = verified_after(lambda ls: ls[:at] + [f_(ls[at])] + ls[at + 1:])
+        got[what] = rc_ == 4 and f"seq {at + 1}: isn't as the vault writes it" in out_
+    check("audit --verify: a record whose line isn't exactly what the vault wrote doesn't check out, also where it reads the same",
+          got and all(got.values()) and client("audit", "--verify").returncode == 0, got)
     check("no sink received a value", not any(v in g["body"] for g in rx.got for v in VALUES)
           and not any(v in m for m in (sl.got if sl else []) for v in VALUES))
 
@@ -1137,6 +1250,20 @@ def run(td, procs):
     r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
     check("verify-audit.py: a removed event fails (gap)", r.returncode == 1 and "missing" in r.stdout, r.stdout)
 
+    got = {}
+    for what, f_ in misread.items():
+        open(bad, "w").write("\n".join(lines[:at] + [f_(lines[at])] + lines[at + 1:]) + "\n")
+        r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
+        got[what] = r.returncode == 1 and any(f"seq {at + 1}: {w}" in r.stdout for w in ("not as the vault writes it", "hash doesn't match"))
+    check("verify-audit.py: an event whose line isn't exactly what the vault wrote fails, also where it reads the same", all(got.values()), got)
+    open(bad, "w").write("\n".join([early] + lines) + "\n")
+    r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
+    check("verify-audit.py: a line put in front of the log's first event fails", r.returncode == 1 and "seq 1: prev" in r.stdout, r.stdout)
+    one = rehash({"op": "fill", "seq": True, "prev": "0" * 64})
+    open(bad, "w").write(canon(one) + "\n" + canon(rehash({"op": "fill", "seq": 2, "prev": one["hash"]})) + "\n")
+    r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
+    check("verify-audit.py: true isn't a number", r.returncode == 1 and "bad seq True" in r.stdout, r.stdout)
+
     # M6: capture mode needs every event signed; local mode keeps order; checkpoints pin the ends
     def vrun(*args):
         return subprocess.run([sys.executable, "-I", verify, *args], capture_output=True, text=True)
@@ -1154,6 +1281,15 @@ def run(td, procs):
         open(bad, "w").write("\n".join(content) + "\n")
         r = vrun(bad)
         check(f"verify-audit.py, local log: {what} fails", r.returncode == 1, r.stdout)
+    twice = []                 # a webhook's body with a key given twice, signed by a vault that didn't look
+    for l_ in hook_lines:
+        b_ = json.loads(l_)["body"]
+        b_ = b_.replace('"result":"ok"', '"result":"denied","result":"ok"', 1)
+        twice.append(json.dumps({"signature": "sha256=" + hmac.new(base64.b64decode(keys["hook"]), b_.encode(), hashlib.sha256).hexdigest(), "body": b_}))
+    open(mixed, "w").write("\n".join(twice) + "\n")
+    r = vrun("--key", keys["hook"], mixed)
+    check("verify-audit.py, capture: a signed event whose bytes aren't what the vault wrote fails, also where it reads the same",
+          r.returncode == 1 and "not as the vault writes it" in r.stdout and "signature" not in r.stdout, r.stdout[-400:])
     rep_cap = os.path.join(td, "cap-repeat.jsonl")
     open(rep_cap, "w").write("\n".join(hook_lines + [hook_lines[-1]]) + "\n")
     r = vrun("--key", keys["hook"], rep_cap)
@@ -1462,6 +1598,24 @@ def run(td, procs):
           and not any("forged by the agent" in json.dumps(d) for d in hook_data), at_seq)
     check("...the unlock terminal says so, and the local log records it", "AUDIT LOG CHANGED" in u.text()
           and any(x.get("op") == "audit_tamper" and x.get("target_seq") == forged["seq"] for x in audit_recs()))
+    got = {}
+    for what, f_ in misread.items():
+        rx.down.add("/hook")
+        client("fill", "web-login", "--vm", "opsvm", "--field", "password")
+        ls_ = open(alog).read().splitlines()
+        with open(alog, "w") as f:
+            f.write("".join(l_ + "\n" for l_ in ls_[:-1] + [f_(ls_[-1])]))
+        n_ = len(rx.got)
+        rx.down.discard("/hook")
+        client("audit-sink", "test", "hook")
+        now_ = open(alog).read().splitlines()
+        with open(alog, "w") as f:
+            f.write("".join((ls_[-1] if l_ == f_(ls_[-1]) else l_) + "\n" for l_ in now_))
+        q_ = json.loads(ls_[-1])["seq"]
+        sent = [json.loads(g["body"])["data"] for g in rx.got[n_:] if g["path"] == "/hook"]
+        got[what] = f_(ls_[-1]) != ls_[-1] and [d.get("op") for d in sent if d.get("seq") == q_] == ["audit_tamper"]
+    check("nor is one whose line isn't exactly what the vault wrote, also where it reads the same: a key given twice, a fraction, a space",
+          got and all(got.values()), got)
     r = client("audit", "--verify")
     check("audit --verify finds the changed record (exit 4)", r.returncode == 4 and f"seq {forged['seq']}" in r.stdout, r.stdout)
     rc, out = tty([BIN, "audit-sink", "add", "req2", "--kind", "webhook", "--url", f"http://127.0.0.1:{hp}/second", "--required"],
@@ -1969,6 +2123,56 @@ def run(td, procs):
     st, _, _ = vm_request("GET", "/api1/v1", bearer)
     check("path /api1/v1 (the prefix itself): allowed", st == 200 and up.got[-1]["path"] == "/v1", (st, up.got[-1:]))
 
+    # The path that was checked is the path that's sent, byte for byte: a target that could go out as another one is refused
+    # before anything reaches the API, and one that passes arrives as it was written.
+    def target_request(target):
+        return raw_request(b"GET " + target + b" HTTP/1.1\r\nHost: x\r\n" + auth + b"\r\n")
+    for what, target, want in [
+            ("a '#' after a dot segment", b"/api1/v1/..#x", 400),
+            ("a '#' after an encoded dot segment", b"/api1/v1/%2e%2e#x", 400),
+            ("a '#' after a whole path", b"/api1/v1/echo#x", 400),
+            ("a '#' in the query", b"/api1/v1/echo?q=1#/../x", 400),
+            ("a '?' after a dot segment", b"/api1/v1/..?q=1", 403),
+            ("a '?' right after the secret's name", b"/api1?/v1/echo", 403),
+            ("a ';' after a dot segment", b"/api1/v1/..;x/admin", 403),
+            ("a ';' after an encoded dot segment", b"/api1/v1/%2e%2E;x/admin", 403),
+            ("an encoded ';' after a dot segment", b"/api1/v1/..%3Bx/admin", 403),
+            ("a ';' after a single dot", b"/api1/v1/.;x/echo", 403),
+            ("a half-encoded dot segment at the end", b"/api1/v1/.%2e", 403),
+            ("an encoded slash after dots", b"/api1/v1/..%2Fadmin", 403),
+            ("a backslash after dots", b"/api1/v1/..\\admin", 403),
+            ("an encoded backslash after dots", b"/api1/v1/..%5cadmin", 403),
+            ("a double slash before the prefix", b"/api1//v1/echo", 403),
+            ("a double slash before the secret's name", b"//api1/v1/echo", 403),
+            ("a malformed escape", b"/api1/v1/%zz", 403),
+            ("an escape cut short", b"/api1/v1/a%", 403),
+            ("an escape that isn't text", b"/api1/v1/%ff", 403),
+            ("an absolute address", b"http://api.example/api1/v1/echo", 400),
+            ("a target with no slash first", b"api1/v1/echo", 400),
+            ("a '*' target", b"*", 400),
+            ("a control byte", b"/api1/v1/a\x01b", 400),
+            ("a tab", b"/api1/v1/a\tb", 400),
+            ("a DEL byte", b"/api1/v1/a\x7fb", 400),
+            ("a letter outside ASCII", "/api1/v1/\u00e9".encode(), 400),
+            ("a byte that isn't UTF-8", b"/api1/v1/\xe9", 400)] + [
+            (f"a {chr(c)!r} left unescaped", b"/api1/v1/a%cb" % c, 400) for c in b'"<>[]^`{|}']:
+        n_up = len(up.got)
+        st = target_request(target)
+        check(f"request target: {what} is refused ({want}), nothing forwarded", st == want and len(up.got) == n_up,
+              (st, [g["path"] for g in up.got[n_up:]]))
+    for what, target, sent in [
+            ("a double slash inside the prefix", b"/api1/v1//echo", "/v1//echo"),
+            ("a trailing slash", b"/api1/v1/echo/", "/v1/echo/"),
+            ("a ';' parameter", b"/api1/v1/echo;v=1/x;y", "/v1/echo;v=1/x;y"),
+            ("a segment of three dots", b"/api1/v1/.../echo", "/v1/.../echo"),
+            ("escapes, as they were written", b"/api1/v1/%41%7e%3a%5B1%5d%23", "/v1/%41%7e%3a%5B1%5d%23"),
+            ("every other character a path may hold", b"/api1/v1/-._~!$&'()*+,=:@", "/v1/-._~!$&'()*+,=:@"),
+            ("a query with dots and slashes", b"/api1/v1/echo?a=/../..?b;c", "/v1/echo?a=/../..?b;c")]:
+        n_up = len(up.got)
+        st = target_request(target)
+        check(f"request target: {what} arrives as it was sent", st == 200 and [g["path"] for g in up.got[n_up:]] == [sent],
+              (st, [g["path"] for g in up.got[n_up:]]))
+
     # A7: the token is checked right after the head, before any body is read
     sk = socket.create_connection(("127.0.0.1", mport), timeout=15)
     t0 = time.time()
@@ -2095,7 +2299,7 @@ def run(td, procs):
     st, _, _ = vm_request("GET", "/api1/v1/echo", {"Authorization": "Bearer " + tok6.get("token", "")})
     check("...a new token carries the new value", st == 200 and up.got[-1]["headers"].get("authorization") == "Bearer " + UPSTREAM_VALUE2,
           st)
-    rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--header", "Authorization: Bearer {value}", "--replace"],
+    rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--api-path-prefix", "/", "--replace"],
                   [("Vault passphrase", current + "\n"), ("API key for api1", UPSTREAM_VALUE2 + "\n")])
     n_up = len(up.got)
     st, _, _ = vm_request("GET", "/api1/v2/other", {"Authorization": "Bearer " + tok6.get("token", "")})
@@ -2107,6 +2311,79 @@ def run(td, procs):
     r = client("tokens")
     check("deleting a secret ends its tokens (refused, and gone from the list)", rc == 0 and st in (401, 404)
           and tok8.get("token_id", "?") not in r.stdout, (st, r.stdout))
+
+    # --- 8b. a new value keeps the rest: only an option typed again changes --------------------------------------
+    def as_listed(name):
+        got_ = {x["name"]: x for x in json.loads(client("list", "--json").stdout or "{}").get("secrets", [])}.get(name, {})
+        return {k: got_.get(k) for k in ("approval", "projects", "username", "origins", "api_host", "api_header", "api_path_prefix", "answer_timeout_s")}
+
+    def put(name, *args, meanwhile=None):
+        """`set NAME --kind ...` with its value typed (after meanwhile()): the exit code, and what it said."""
+        p_ = ts.Pty([BIN, "set", name, "--kind", *args], env)
+        procs.append(p_)
+        try:
+            p_.expect("Vault passphrase")
+            p_.send(current + "\n")
+            p_.expect("Password for" if args[0] == "password" else "API key for")
+            if meanwhile:
+                meanwhile()
+            p_.send(PW_VALUE + "\n")
+            if args[0] == "password":
+                p_.expect("same password again")
+                p_.send(PW_VALUE + "\n")
+            return p_.wait(60), " ".join(p_.text().split())
+        finally:
+            p_.close()
+
+    def part(text, start):
+        """The words of one of the lines about what stayed or changed (empty: there's none)."""
+        return (re.findall(re.escape(start) + r" (.*?)\.(?= [A-Z(]|$)", text) or [""])[0]
+    login, apikey = ["password", "--origin", SITE], ["api", "--api-host", upstream]
+    put("keep-pw", *login, "--username", "dummy-user", "--approval", "each", "--project", proj1)
+    put("keep-api", *apikey, "--header", "x-api-key: {value}", "--api-path-prefix", "/v1", "--answer-timeout", "30s", "--approval", "each",
+        "--project", proj1)
+    was = as_listed("keep-pw"), as_listed("keep-api")
+    rc, out = put("keep-pw", *login, "--replace")
+    rc2, out2 = put("keep-api", *apikey, "--replace")
+    now = as_listed("keep-pw"), as_listed("keep-api")
+    kept, kept2 = part(out, "Kept from before:"), part(out2, "Kept from before:")
+    check("set --replace with only a new value keeps the secret's protections: its approval, projects and username, an API secret's header, "
+          "path prefix and answer time", rc == rc2 == 0 and now == was and was[0]["approval"] == was[1]["approval"] == "each"
+          and was[0]["projects"] == was[1]["projects"] == [proj1] and was[1]["api_path_prefix"] == "/v1" and was[1]["answer_timeout_s"] == 30,
+          (was, now))
+    check("...and says which it kept", all(x in kept for x in ("--approval each", f"--project {proj1}", "--username dummy-user"))
+          and all(x in kept2 for x in ("--approval each", f"--project {proj1}", "--header x-api-key: {value}", "--api-path-prefix /v1",
+                                       "--answer-timeout 30 s")) and "Changed:" not in out + out2 and "Allows more" not in out + out2, (out, out2))
+    rc, out = put("keep-api", *apikey, "--approval", "session", "--api-path-prefix", "/", "--answer-timeout", "40s", "--project", proj1,
+                  "--project", proj2, "--replace")
+    now, more = as_listed("keep-api"), part(out, "Allows more than before:")
+    check("...an option typed again does change, and each one that allows more than before is named, with what it was", rc == 0
+          and (now["approval"], now["api_path_prefix"], now["answer_timeout_s"], now["projects"]) == ("session", None, 40, [proj1, proj2])
+          and all(x in more for x in ("--approval session (was each)", "--api-path-prefix / (was /v1)", "--answer-timeout 40 s (was 30 s)",
+                                      f"--project {proj1}, {proj2} (was {proj1})"))
+          and part(out, "Kept from before:") == "--header x-api-key: {value}", (now, out))
+    rec = [x for x in audit_recs() if x.get("op") == "rotate" and x.get("name") == "keep-pw"][-1]
+    check("the audit record of a replacement says what holds now, kept or typed", rec.get("approval_mode") == "each"
+          and rec.get("projects") == [proj1] and rec.get("origins") == [SITE], rec)
+    rc, out = put("keep-pw", *login, "--approval", "session", "--replace")
+    rc2, out2 = put("keep-pw", *login, "--approval", "each", "--replace")
+    check("an approval typed again is named with what allows more when it stops asking, and only as a change when it starts to",
+          rc == rc2 == 0 and part(out, "Allows more than before:") == "--approval session (was each)" and "Changed:" not in out
+          and part(out2, "Changed:") == "--approval each (was session)" and "Allows more" not in out2, (out, out2))
+    # Another terminal's change, made while the value is typed here, isn't undone.
+    ways = []
+    tty([BIN, "policy", "keep-pw", "--approval", "session"], [("Vault passphrase", current + "\n")])
+    rc, out = put("keep-pw", *login, "--replace", meanwhile=lambda: ways.append(
+        tty([BIN, "policy", "keep-pw", "--approval", "each"], [("Vault passphrase", current + "\n")])[0]))
+    check("a policy set in another terminal while the new value is typed holds after it", ways == [0] and rc == 0
+          and as_listed("keep-pw")["approval"] == "each", (ways, rc, as_listed("keep-pw"), out))
+    ways = []
+    rc, out = put("keep-new", *login, "--username", "second", meanwhile=lambda: ways.append(put("keep-new", *login, "--username", "first")[0]))
+    rc2, out2 = put("keep-pw", *login, "--replace", meanwhile=lambda: ways.append(
+        tty([BIN, "delete", "keep-pw"], [("Vault passphrase", current + "\n")])[0]))
+    check("a secret saved under the name in the meantime isn't replaced without --replace, and one deleted in the meantime doesn't come back",
+          ways == [0, 0] and rc != 0 and as_listed("keep-new")["username"] == "first" and rc2 != 0 and as_listed("keep-pw")["origins"] is None
+          and "in the meantime" in out and "in the meantime" in out2, (ways, rc, out, rc2, out2))
     tok4 = js(client("token", "api1", "--vm", "opsvm").stdout)
 
     # --- 9. sealed sessions and rotate-session-key -------------------------------------------------------
@@ -2184,6 +2461,27 @@ def run(td, procs):
     os.chmod(sealed2, 0o600)
     check("a sealed session that can't be read stops rotate-session-key, with nothing changed", rc != 0 and "can't be read" in out
           and "nothing changed" in out and open(os.path.join(vdir, "vault.json")).read() == vault_before, out)
+
+    # A standing answer for a sealed session goes on through its own saves, and ends when it's made to ask or deleted.
+    def save_s3(answer, *more):
+        """Save s3; whether it asked, and the exit code. (Answered `answer` when it asks.)"""
+        h = detached_start("session", "save", "s3", "--vm", "opsvm", "--profile", "prof1", *more)
+        got = wait_for(lambda: json.loads(client("requests", "--json").stdout or "{}").get("requests")
+                       or (os.path.exists(h + ".rc") and [None]), 30)
+        if got and got[0]:
+            u.expect("Type s3 to allow")
+            u.send(answer + "\n")
+        return bool(got and got[0]), detached_wait(h)[0]
+    first, second = save_s3("s3 unlock"), save_s3("no", "--replace")
+    check("'s3 unlock' at a session's first save covers its own next save, without a question", (first, second) == ((True, 0), (False, 0)),
+          (first, second))
+    rc, out = tty([BIN, "session", "policy", "s3", "--approval", "each"], [("Vault passphrase", current + "\n")])
+    third, fourth = save_s3("s3 unlock", "--replace"), save_s3("no", "--replace")
+    rc2, _ = tty([BIN, "session", "delete", "s3"], [("Vault passphrase", current + "\n")])
+    fifth = save_s3("no")
+    check("...session policy --approval each ends that answer, and says so; a session saved under a deleted one's name asks too",
+          rc == rc2 == 0 and "approvals already given for it have ended" in out and (third, fourth, fifth) == ((True, 0), (False, 0), (True, 2)),
+          (out[-300:], third, fourth, fifth))
 
     # --- 9b. a VM that remembers a password it was given: nothing it says reaches any output, ever -----------------
     # It spells the last password, hex-encoded, into a later check's reason and every other field, onto its stderr with no
@@ -2372,8 +2670,38 @@ def run(td, procs):
     check("an unlock with such sinks saved keeps running, and its terminal says which can't be sent to and how to fix them",
           told and "vault:    unlocked until" in st.stdout,
           ([l for l in st.stdout.splitlines() if l.startswith("vault:")], u2.text()[-300:]))
+    # A made-up line in the log, its number past the largest. (There's a required sink, so a use right after a change to the log is
+    # refused. The next one isn't.)
+    wait_for(lambda: caught_up(["hook", "req"]), 30)
+    n_ = len(rx.got)
+    with open(alog, "a") as f:
+        f.write(canon({"hash": "x", "seq": 2 ** 53 + 1}) + "\n")
+    uses = [client("fill", "web-login", "--vm", "opsvm", "--field", "password") for _ in range(2)]
+    sent = lambda: [json.loads(g["body"])["data"] for g in rx.got[n_:] if g["path"] == "/hook"]  # noqa: E731
+    wait_for(lambda: any(d.get("op") == "fill" and d.get("result") == "ok" for d in sent()), 30)
+    check("a made-up line with a number past the largest: uses go on (the required sink refuses the first at most, since the log was "
+          "changed), and the sinks get their records and a notice", uses[1].returncode == 0 and (uses[0].returncode == 0 or "was changed" in uses[0].stdout)
+          and any(d.get("op") == "fill" and d.get("result") == "ok" for d in sent()) and any(d.get("op") == "audit_tamper" for d in sent()),
+          ([(x.returncode, x.stdout[-300:]) for x in uses], sent()[-6:]))
+    # The largest number one can have without the vault's MAC, then a refusal while the vault is locked: no sink misses it.
+    with open(alog, "a") as f:
+        f.write(canon({"hash": "x", "seq": 2 ** 52}) + "\n")
+    for _ in range(2):
+        client("fill", "web-login", "--vm", "opsvm", "--field", "password")
     client("lock")
     u2.wait(20)
+    r = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
+    refusal = audit_recs()[-1]
+    listed = json.loads(client("audit-sink", "list", "--json").stdout or "{}").get("sinks", [])
+    listed = next((x for x in listed if x.get("name") == "hook"), {})
+    n_ = len(rx.got)
+    rc, out = tty([BIN, "audit-sink", "test", "hook"], [("Vault passphrase", PASS + "\n")])
+    ces = [json.loads(g["body"]) for g in rx.got[n_:] if g["path"] == "/hook"]
+    check("a refusal while the vault is locked, after a made-up line with the largest number one can have: audit-sink list (locked) "
+          "counts it as waiting, and the sink gets it as it is, marked unverified", r.returncode == 3 and refusal.get("result") == "locked"
+          and listed.get("backlog") == refusal["seq"] - listed.get("delivered", 0) >= 1 and rc == 0
+          and [(c.get("mcompverified"), c["data"]) for c in ces if c["data"].get("id") == refusal["id"]] == [(False, refusal)],
+          (r.returncode, refusal.get("seq"), listed, rc, [[c["data"].get(k) for k in ("op", "seq", "reason")] for c in ces], out[-300:]))
     if sl6514:
         sl6514.sock.close()
     fills = [c for c in calls() if c.get("user") == "mcfill"]

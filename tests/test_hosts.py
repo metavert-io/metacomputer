@@ -10,7 +10,9 @@ The host's own metacomputer is a stand-in here (it records what the agent asks a
 agent, the controller's commands and sshd are the real ones. Nothing here builds or starts a VM.
 
 Run: python3 tests/test_hosts.py"""
+import contextlib
 import glob
+import io
 import json
 import os
 import re
@@ -254,6 +256,8 @@ if a[:1] == ["--vm"] and a[2:3] == ["build"]:
     open(os.path.join(vd, "disk.img"), "w").write("x"); json.dump({"macAddress": mac}, open(os.path.join(vd, "config.json"), "w"))
     save(load() + [{"name": n, "status": "stopped", "os": "macOS" if g == "macos" else "linux", "macAddress": mac}])
     print(f"built {n}"); sys.exit(0)
+if a[:1] == ["--vm"] and a[2:3] == ["stop"] and os.path.exists(os.path.join(LAB, "stub-stays")):
+    print("stopped"); sys.exit(0)       # says so, and the VM runs on (its state is what's read after)
 if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
     n = a[1]; d = load()
     for v in d:
@@ -1466,6 +1470,24 @@ def _controller_and_sshd(td, host, sd):
           rc == 0 and any(x["level"] == "note" and os.path.join(sd["dir"], "sshd_config") in x["what"]
                           and "sshd -T" in x["what"] for x in st.get("agent", {}).get("checks", []))
           and not [x for x in st["agent"]["checks"] if x["level"] == "stop"], (rc, out[-500:]))
+    # What comes back when the host is only out of order, through sshd and the account's real login shell: the line's
+    # checkout isn't there (moved, or being updated), and an agent that can't list its VMs. The key stays.
+    write(os.path.join(sd["dir"], "authorized_keys"),
+          test_line.replace(f"{host.co}/lib/hostkit/agent.py", f"{host.co}/moved/lib/hostkit/agent.py") + "\n", 0o600)
+    rc, out, err = c.run("host", "status", "h1")
+    check("host status when the line's checkout isn't there: not working, said so with what the host said, and this Mac's "
+          "key for it stays", rc == 1 and "can't open file" in out and "key for it stays" in out and "REMOVE" not in out
+          and os.path.exists(keyf), (rc, out[-700:]))
+    write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
+    write(os.path.join(host.co, "runner.json"), "not a list")
+    rc, out, err = c.run("host", "status", "h1")
+    rc2, out2, err2 = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                            "--python", PY)
+    check("...when its agent answers that it couldn't list the host's VMs: the same, from host status and host add (exit 3)",
+          rc == 1 and "couldn't list this host's VMs" in out and "key for it stays" in out and rc2 == 3
+          and "couldn't list this host's VMs" in out2 and "REMOVE" not in out + out2 + err2 and os.path.exists(keyf)
+          and os.path.exists(hostfile), (rc, out[-700:], rc2, out2[-700:]))
+    write(os.path.join(host.co, "runner.json"), "[]")
     rc, out, err = c.run("host", "doctor", "--json")
     doc = json.loads(out) if out.strip().startswith("{") else {}
     check("host doctor says to restart Remote Login after changing sshd's settings (sshd -T reads the files as they "
@@ -1528,9 +1550,9 @@ def _controller_and_sshd(td, host, sd):
           rc == 0 and all(x in text for x in ("PLACE=h1\n", "PROVIDER=mac-host\n", "TRANSPORT=host\n", "SSH_HOST=h1\n",
                                               "VNC_PASSWORD_STORE=file\n")), (rc, out, err, text))
     # REMOVE THE LINE NOW with a computer on the host: this Mac's key is deleted all the same (its computers wait for a
-    # new key and line); its settings stay, so they're the controller's computers again after host add.
-    write(os.path.join(sd["dir"], "authorized_keys"),
-          'command="/bin/echo hi",restrict ' + test_line.split('",restrict ', 1)[1] + "\n", 0o600)
+    # new key and line); its settings stay, so they're the controller's computers again after host add. Here the line has
+    # no command at all: the key gets the account's login shell, which takes the request for a program.
+    write(os.path.join(sd["dir"], "authorized_keys"), "restrict " + test_line.split('",restrict ', 1)[1] + "\n", 0o600)
     rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
                          "--python", PY)
     check("host add that finds the line unsafe while this checkout has a computer there: REMOVE THE LINE NOW, and this "
@@ -1662,6 +1684,11 @@ def _controller_and_sshd(td, host, sd):
     check("view --tunnel twice within its 20 s: the second uses the relay the first opened (one listener, the same "
           "process)", rc1 == 0 and rc2 == 0 and "the one open already" in (out2 + err2) and pid and lsn == [str(pid)]
           and int(open(rp).read()) == pid, (rc1, out1[-300:], err1[-300:], rc2, out2[-300:], err2[-300:], lsn, pid))
+    write(os.path.join(host.co, "stub-stays"), "")
+    rc, out, err = c.run("--vm", "hv", "stop")
+    check("a hosted computer still running after its stop: stop fails and says so, never \"stopped\"",
+          rc != 0 and "still running" in err and "stopped" not in out, (rc, out[-300:], err[-400:]))
+    os.remove(os.path.join(host.co, "stub-stays"))
     rc, out, err = c.run("--vm", "hv", "stop")
     time.sleep(0.5)
     try:
@@ -2511,7 +2538,7 @@ def doctor_checks(td):
     check("...saying what each one reads before the line (bash: BASH_ENV, SHELLOPTS; zsh: ZDOTDIR, HOME)",
           "BASH_ENV" in doctor.shell_findings("/bin/bash")[0]["what"] and "SHELLOPTS" in doctor.shell_findings("/bin/bash")[0]["what"]
           and "ZDOTDIR" in doctor.shell_findings("/bin/zsh")[0]["what"])
-    # check_agent: an answer with no checks at all isn't taken either.
+    # check_agent: an answer with no checks at all isn't taken (what every other answer means: agent_answers).
     from hostkit import hosts
     real = hosts.run_request
     hello = {"protocol": W.PROTOCOL, "controller": "abc123", "checks": []}
@@ -2520,7 +2547,264 @@ def doctor_checks(td):
         v = hosts.check_agent({"name": "t", "HOST_CONTROLLER": "abc123", "HOST_SSH": "u@192.0.2.1", "port": 22})
     finally:
         hosts.run_request = real
-    check("an agent's hello with no checks at all (checks=[]): REMOVE THE LINE NOW", v["verdict"] == "remove", v)
+    check("an agent's hello with no checks at all (checks=[]): not taken as set up, and no proof against the line either",
+          v["verdict"] == "again" and "without its own check" in v["why"], v)
+
+
+# ssh's own lines at LogLevel=VERBOSE (host add's and host status's hello): the key got in; how it ended.
+GOT_IN = 'Authenticated to 192.0.2.9 ([192.0.2.9]:22) using "publickey".\n'
+SSH_END = "Transferred: sent 2100, received 2500 bytes, in 0.2 seconds\nBytes per second: sent 10500.0, received 12500.0\n"
+AGENT_PY = "/Users/u/metacomputer/lib/hostkit/agent.py"
+
+
+def a_hello(cid="abc123", checks=(("note", "nothing in the way"),), **kw):
+    """The line a host's agent answers a hello with."""
+    d = {"protocol": W.PROTOCOL, "controller": cid, "host": {"system": "26.1", "arch": "arm64"}, "limits": [], "vms": 0,
+         "features": [], "shell": "zsh", "env_from_client": False,
+         "checks": checks and [dict({"level": c[0], "what": c[1]}, **(c[2] if len(c) > 2 else {})) for c in checks]}
+    d.update(kw)
+    return json.dumps({k: v for k, v in d.items() if v is not None}, sort_keys=True) + "\n"
+
+
+UNSURE = "launchd's gui/501 jobs can't be listed (launchctl print gui/501: TimeoutExpired): the host isn't taken"
+# What can come back, and what each means (docs/hosts.md, "What comes back, and what it means"): why it came, what ssh
+# showed on stderr, what came on stdout, ssh's exit (None: it never ended), the verdict, and words its reason has.
+ANSWERS = (
+    ("the key isn't taken yet", "u@192.0.2.9: Permission denied (publickey).\n", "", 255, "pending", "doesn't take this Mac's key"),
+    ("the host can't be reached", "ssh: connect to host 192.0.2.9 port 22: Connection refused\n", "", 255, "pending", "couldn't reach"),
+    ("no answer in time, before the key got in", "", "", None, "pending", "didn't answer in time"),
+    ("the agent's hello, nothing in the line's way", GOT_IN + SSH_END, a_hello(), 0, "ok", ""),
+    ("the agent's hello after what the login shell printed", GOT_IN + SSH_END, "welcome\n" + a_hello(), 0, "ok", ""),
+    # proof: the line isn't safe there
+    ("the host's own check found what gets in before the line", GOT_IN + SSH_END,
+     a_hello(checks=(("stop", "sshd takes BASH_ENV from the connecting computer (AcceptEnv)"),)), 0, "remove", "BASH_ENV"),
+    ("...said before the connection dropped", GOT_IN + "Connection to 192.0.2.9 closed by remote host.\n",
+     a_hello(checks=(("stop", "forcecommand /x: sshd runs that instead"),)), 255, "remove", "forcecommand"),
+    ("this Mac's variables get through the host's sshd", GOT_IN + SSH_END, a_hello(env_from_client=True), 0, "remove", "AcceptEnv"),
+    # proof: something else answered
+    ("another program answered (exit 0)", GOT_IN + SSH_END, "hi\n", 0, "remove", "isn't the host agent the line names"),
+    ("something that says nothing answered (exit 0)", GOT_IN + SSH_END, "", 0, "remove", "isn't the host agent the line names"),
+    ("the agent of another line (another controller's id)", GOT_IN + SSH_END, a_hello(cid="zzz999"), 0, "remove",
+     "isn't the host agent the line names"),
+    ("the key got a shell, which took the request for a program (zsh)", GOT_IN + "zsh:1: no such file or directory: mchost/1\n"
+     + SSH_END, "", 127, "remove", "no such file or directory: mchost/1"),
+    ("...(bash)", GOT_IN + "bash: line 1: mchost/1: No such file or directory\n" + SSH_END, "", 127, "remove", "mchost/1"),
+    ("...a shell for one other thing", GOT_IN + "fatal: unrecognized command 'mchost/1 hello'\n" + SSH_END, "", 128, "remove",
+     "unrecognized command"),
+    ("...after a screenful of its own", GOT_IN + "a line of the login shell's\n" * 60 + "zsh:1: no such file or directory: "
+     "mchost/1\n" + SSH_END, "", 127, "remove", "mchost/1"),
+    ("sshd let the key do another thing only", GOT_IN + SSH_END, "This service allows sftp connections only.\n", 1, "remove",
+     "sftp connections only"),
+    # no proof either way: the key stays, and it's asked again
+    ("the connection dropped once the key was in", GOT_IN + "Connection to 192.0.2.9 closed by remote host.\n", "", 255, "again",
+     "closed by remote host"),
+    ("...halfway through the agent's answer", GOT_IN + "client_loop: send disconnect: Broken pipe\n", a_hello()[:-20], 255,
+     "again", "ended before"),
+    ("...right after the agent's answer", GOT_IN + "client_loop: send disconnect: Broken pipe\n", a_hello(), 255, "again",
+     "ended before"),
+    ("...after 60 lines of the login shell's", GOT_IN + "a line of the login shell's\n" * 60, "", 255, "again", "key got in"),
+    ("no answer in time, with the key in", GOT_IN, "", None, "again", "didn't answer in"),
+    ("...after 60 lines of the login shell's", GOT_IN + "a line of the login shell's\n" * 60, "", None, "again",
+     "didn't answer in"),
+    ("the agent can't list its VMs", GOT_IN + "metacomputer host: couldn't list this host's VMs\n" + SSH_END, "", 1, "again",
+     "couldn't list this host's VMs"),
+    ("the agent has no runner", GOT_IN + "metacomputer host: this host has no VM runner (mcomp-vm): ./install.sh on the host "
+     "installs it\n" + SSH_END, "", 1, "again", "no VM runner"),
+    ("the agent failed", GOT_IN + "metacomputer host: hello failed on this host (OSError); its log: logs/host-agent.log\n"
+     + SSH_END, "", 1, "again", "hello failed on this host"),
+    ("the agent's Python is too old", GOT_IN + "metacomputer host: this host's agent needs Python 3.9 or later (its key line's "
+     "python3)\n" + SSH_END, "", 1, "again", "needs Python 3.9"),
+    ("the agent wasn't started by the line it knows", GOT_IN + "metacomputer host: it was started with variables its key line "
+     "doesn't give it (SHLVL)\n" + SSH_END, "", 1, "again", "variables its key line doesn't give it"),
+    ("the line's Python isn't there", GOT_IN + "env: /opt/homebrew/bin/python3: No such file or directory\n" + SSH_END, "", 127,
+     "again", "No such file or directory"),
+    ("...with words of the login shell's", GOT_IN + "env: /opt/homebrew/bin/python3: No such file or directory\n" + SSH_END,
+     "welcome\n", 127, "again", "No such file or directory"),
+    ("the line's checkout isn't there", GOT_IN + f"python3: can't open file '{AGENT_PY}': [Errno 2] No such file or directory\n"
+     + SSH_END, "", 2, "again", "can't open file"),
+    ("the agent's own code doesn't load (an update under way)", GOT_IN + "Traceback (most recent call last):\n  File "
+     f"\"{AGENT_PY}\", line 60, in <module>\nImportError: cannot import name 'words'\n" + SSH_END, "", 1, "again", "ImportError"),
+    ("the agent was killed", GOT_IN + SSH_END, "welcome\n", 137, "again", "exit 137"),
+    ("it failed and said nothing", GOT_IN + SSH_END, "", 1, "again", "exit 1"),
+    ("words after the agent's answer", GOT_IN + SSH_END, a_hello() + "bye\n", 0, "again", "after its agent's answer"),
+    ("the agent of another version", GOT_IN + SSH_END, a_hello(protocol="mchost/2"), 0, "again", "mchost/2"),
+    # the agent answered, but its own check of the line couldn't be made: not taken as safe, and no proof it isn't
+    ("the host's own check couldn't be made", GOT_IN + SSH_END, a_hello(checks=(("stop", UNSURE, {"unsure": True}),)), 0, "again",
+     "couldn't tell"),
+    ("...as an older host's agent says it", GOT_IN + SSH_END, a_hello(checks=(("stop", UNSURE),)), 0, "again", "couldn't tell"),
+    ("...with something else it did find", GOT_IN + SSH_END,
+     a_hello(checks=(("stop", UNSURE, {"unsure": True}), ("stop", "this account's login shell is /x/fish"))), 0, "remove", "/x/fish"),
+    ("no checks in its answer", GOT_IN + SSH_END, a_hello(checks=()), 0, "again", "without its own check"),
+    ("...not even the word", GOT_IN + SSH_END, a_hello(checks=None), 0, "again", "without its own check"),
+)
+
+
+@contextlib.contextmanager
+def hosts_apart(td, tag):
+    """lib/hostkit/hosts.py on a checkout, home and records of this test's own (in this process): (the module, its
+    folder, a run of one of its commands: (exit status, stdout, stderr))."""
+    from hostkit import hosts
+    root = os.path.join(td, tag)
+    write(os.path.join(root, "config", "defaults.env"), "VM_NAME=metacomputer\n")
+    keep = hosts.LAB, hosts.HOSTS_DIR, hosts.RECORDS_DIR, hosts.SSH, hosts.check_agent, hosts.run_request
+    old_home = os.environ.get("HOME")
+    hosts.LAB, hosts.HOSTS_DIR = root, os.path.join(root, "config", "hosts")
+    hosts.RECORDS_DIR = os.path.join(root, ".run-hosts")
+    os.environ["HOME"] = os.path.join(root, "home")
+
+    def run(*args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = hosts.main(list(args))
+        return rc, out.getvalue(), err.getvalue()
+    try:
+        yield hosts, root, run
+    finally:
+        hosts.LAB, hosts.HOSTS_DIR, hosts.RECORDS_DIR, hosts.SSH, hosts.check_agent, hosts.run_request = keep
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+
+
+def a_host(hosts, name, **more):
+    """Host NAME as host add leaves it, pinned and with this Mac's key for it: its settings (MORE among them) and the
+    arguments that name the same host to host add."""
+    kd = hosts.key_dir(name)
+    os.makedirs(kd, mode=0o700, exist_ok=True)
+    if not os.path.exists(os.path.join(kd, "known_hosts")):
+        hosts.make_key(os.path.join(kd, "hostkey"), "a host's own key")
+        write(os.path.join(kd, "known_hosts"), f"mchost-{name} {hosts.public_key(os.path.join(kd, 'hostkey.pub'))}\n", 0o600)
+        for f in ("hostkey", "hostkey.pub"):
+            os.remove(os.path.join(kd, f))
+    hosts.make_key(os.path.join(kd, "controller"), "metacomputer-controller-abc123")
+    hosts.write_host(name, dict({"HOST_SSH": "u@192.0.2.9", "HOST_PORT": "22", "HOST_CONTROLLER": "abc123",
+                                 "HOST_PYTHON": W.DEFAULT_PYTHON, "HOST_CHECKOUT": "/Users/u/metacomputer"}, **more))
+    return ["add", name, "--ssh", "u@192.0.2.9"]
+
+
+def agent_answers(td):
+    """What answers this Mac's key on a host, and what it means here: every row of ANSWERS through run_request (an ssh
+    stood in for, which shows and says what the row has). This Mac's key goes only on proof that the line isn't safe
+    there, or that something else answered; anything it can't tell leaves the key, and says to try again."""
+    with hosts_apart(td, "answers") as (hosts, root, run):
+        add = a_host(hosts, "h9")
+        hostfile, keyf = hosts.host_file("h9"), os.path.join(hosts.key_dir("h9"), "controller")
+        fake = hosts.SSH = os.path.join(root, "ssh")
+        real = hosts.run_request
+        hosts.run_request = lambda h, op, *w, timeout=120, **kw: real(h, op, *w, timeout=min(timeout, 1.5), **kw)
+        for why, err, out, rc, verdict, words in ANSWERS:
+            write(os.path.join(root, "err"), err)
+            write(os.path.join(root, "out"), out)
+            write(fake, f"#!/bin/sh\ncat {root}/err >&2\ncat {root}/out\n"
+                  + (f"exit {rc}\n" if rc is not None else "exec sleep 30\n"), 0o755)
+            v = hosts.check_agent(hosts.read_host("h9"))
+            check(f"what answers a host's key: {why}: {verdict}", v["verdict"] == verdict and words in v["why"], v)
+            got, shown, _e = run("status", "h9", "--json")
+            st = json.loads(shown)
+            gone = not os.path.exists(keyf)
+            check(f"...host status: this Mac's key {'deleted, REMOVE THE LINE NOW' if verdict == 'remove' else 'kept'}"
+                  + (", and to try again" if verdict == "again" else ""),
+                  gone == (verdict == "remove") == bool(st.get("key_deleted")) == ("REMOVE THE LINE NOW" in st.get("problem", ""))
+                  and got == (0 if verdict == "ok" else 1) and os.path.exists(hostfile)
+                  and (verdict != "again" or "this Mac's key for it stays" in st["problem"]
+                       and "metacomputer host status h9" in st["problem"]), (got, st, gone))
+            a_host(hosts, "h9")                         # (its key again, where the row's answer cost it)
+            got, shown, said = run(*add)
+            gone = not os.path.exists(keyf)
+            check("...host add: " + {"ok": "works", "pending": "not working yet, the key kept", "again": "not working yet, the "
+                                     "key kept", "remove": "REMOVE THE LINE NOW, nothing kept"}[verdict],
+                  got == {"ok": 0, "remove": 1}.get(verdict, 3) and gone == (verdict == "remove")
+                  and os.path.exists(hostfile) == (verdict != "remove") and said.startswith("metacomputer: REMOVE THE LINE NOW")
+                  == (verdict == "remove") and ("Not working yet" in shown) == (verdict in ("pending", "again")),
+                  (got, shown[-400:], said[-400:], gone))
+            a_host(hosts, "h9")
+
+
+def provider_made(td):
+    """A host a provider made for this Mac (its settings' HOST_PROVIDER): host add run again on it keeps every setting it
+    had, so it stays that provider's to end and to bill, and it's never just forgotten here."""
+    from cloud import manifests, registry
+    from hostkit import computer
+    prov = next(p for p in registry.PROVIDERS if manifests.cli(p)["mac_host_os"])
+    label = manifests.manifest(prov)["label"]
+    ok = {"verdict": "ok", "answer": json.loads(a_hello()), "why": ""}
+    bad = {"verdict": "remove", "answer": None, "why": "something else answered"}
+    no_hooks = type("R", (), {"hooks_for": staticmethod(lambda p, need=None: None)})
+    with hosts_apart(td, "made") as (hosts, root, run):
+        # (its own way to be there, for host_billing's settings of a computer on it)
+        billing = lambda name: computer.host_billing(no_hooks, {"SSH_HOST": name, "VM_NAME": "w1"})      # noqa: E731
+        add = a_host(hosts, "made-1", HOST_PROVIDER=prov)
+        f, keyf = hosts.host_file("made-1"), os.path.join(hosts.key_dir("made-1"), "controller")
+        before = open(f).read()
+        hosts.check_agent = lambda h: ok
+        rc, out, err = run(*add)
+        check("host add again on a host a provider made: every setting it had is kept, HOST_PROVIDER among them",
+              rc == 0 and open(f).read() == before and f"HOST_PROVIDER={prov}\n" in before, (rc, err, open(f).read()))
+        rc, out, err = run("made-by", "made-1")
+        check("...so it's still that provider's: made-by says so, host remove hands it on, and its computers' billing says "
+              "it's billed", out.strip() == prov and run("remove", "made-1")[0] == 1 and os.path.exists(f)
+              and label in str(billing("made-1")), (out, err, billing("made-1")))
+        # What an earlier version left: the five settings alone, its HOST_PROVIDER dropped by a host add run again.
+        write(f, before.replace(f"HOST_PROVIDER={prov}\n", ""), 0o600)
+        write(os.path.join(root, ".run-hosts", "made-1", "remote.json"),
+              json.dumps({"provider": prov, "controller": "abc123", "state": "ready"}), 0o600)
+        rc, out, err = run("made-by", "made-1")
+        rm = run("remove", "made-1")
+        check("a host whose settings lost HOST_PROVIDER that way: its record still says who made it (made-by, host remove, "
+              "host list, its computers' billing)", out.strip() == prov and rm[0] == 1 and f"made by {label}" in rm[2]
+              and os.path.exists(f) and json.loads(run("list", "--json")[1])["hosts"][0]["made_by"] == prov
+              and label in str(billing("made-1")), (out, rm, billing("made-1")))
+        rc, out, err = run(*add)
+        check("...and host add writes it back", rc == 0 and open(f).read() == before, open(f).read())
+        # Your own host under the name of one a provider made before: its record isn't this host's.
+        a_host(hosts, "made-1")
+        write(f, open(f).read().replace("abc123", "own789"), 0o600)
+        rc, out, err = run("made-by", "made-1")
+        check("another host under that name (its own controller id) isn't the provider's", rc == 0 and out == ""
+              and billing("made-1") is None, (rc, out, err))
+        os.remove(f)
+        a_host(hosts, "made-1", HOST_PROVIDER=prov)
+        # Unsafe, with no computer of this checkout's on it: its key goes, the host stays (it bills until it's ended).
+        hosts.check_agent = lambda h: bad
+        rc, out, err = run(*add)
+        check("host add that finds a provider's host's line unsafe: REMOVE THE LINE NOW first and the key deleted, but the "
+              "host isn't forgotten: its settings stay, and it says who bills it and what ends it", rc == 1
+              and err.startswith("metacomputer: REMOVE THE LINE NOW") and not os.path.exists(keyf) and os.path.exists(f)
+              and open(f).read() == before and label in err and "metacomputer host remove made-1" in err, (rc, err[-700:]))
+        a_host(hosts, "made-1", HOST_PROVIDER=prov)
+        rc, out, err = run("status", "made-1", "--json")
+        st = json.loads(out)
+        check("...host status says the same", st.get("key_deleted") is True and label in st["problem"]
+              and "metacomputer host remove made-1" in st["problem"] and open(f).read() == before, st)
+        rc, out, err = run("status", "made-1", "--json")
+        st = json.loads(out)
+        check("...and, asked again without its key, still says what ends it (nobody can add a new line there)", rc == 1
+              and "no key for it" in st["problem"] and "metacomputer host remove made-1" in st["problem"]
+              and "new key and line" not in st["problem"], st)
+
+        def asked(name):
+            try:
+                return f"answered: {hosts.run_request(hosts.read_host(name), 'list')}"
+            except hosts.Refused as e:
+                return str(e)
+        why = asked("made-1")
+        check("...and so does any request to it, a computer's there (a start, a build)", "no key for the host" in why
+              and label in why and "metacomputer host remove made-1" in why and "new key and line" not in why, why)
+        hosts.drop_key(a_host(hosts, "h7")[1])
+        why = asked("h7")
+        check("...while for your own host without its key it's host add again, with every setting it has",
+              "no key for the host" in why and "metacomputer host add h7 --ssh" in why and "--checkout" in why
+              and "new key and line" in why, why)
+        # A computer's settings that can't be read are no reason to say nothing, nor to forget the host.
+        add = a_host(hosts, "h8")
+        write(os.path.join(root, "config", "vms", "x.env"), "VM_NAME=x\nPLACE=$(which host)\n")
+        rc, out, err = run(*add)
+        check("host add that finds a line unsafe while a computer's settings here can't be read: REMOVE THE LINE NOW and the "
+              "key deleted all the same, and the host's settings stay (a computer may be on it)", rc == 1
+              and err.startswith("metacomputer: REMOVE THE LINE NOW") and "couldn't be read" in err
+              and not os.path.exists(os.path.join(hosts.key_dir("h8"), "controller")) and os.path.exists(hosts.host_file("h8")),
+              (rc, err[-700:]))
 
 
 def pre_empted(td):
@@ -2564,6 +2848,8 @@ def main():
     td = tempfile.mkdtemp(prefix="mcho-", dir="/tmp")      # short: Unix socket paths on macOS
     try:
         doctor_checks(td)
+        agent_answers(td)
+        provider_made(td)
         ask_deadlines(td)
         agent_requests(td)
         macos_live_view(td)

@@ -28,7 +28,7 @@ func requesterLeft() -> Bool {
 /// and its end, which every program it runs on the main thread is held to as well as its caller's (runProcess): no
 /// program the vault runs for a request starts, or is given any more of its input, once the vault is locking.
 nonisolated(unsafe) var vaultStop: (() -> String?)? = nil
-nonisolated(unsafe) var vaultDeadline: (() -> Date)? = nil
+nonisolated(unsafe) var vaultDeadline: (() -> Moment)? = nil
 #if MCOMP_VAULT_TESTING
 /// Test builds: start the vault locking now, as a `lock` would (set by the unlock process while it serves).
 nonisolated(unsafe) var testLockNow: (() -> Void)? = nil
@@ -45,14 +45,14 @@ nonisolated(unsafe) var testLockNow: (() -> Void)? = nil
 /// closes its outputs, and every early end (the time, a signal, `stop`, a refused release, a failed wait, too much
 /// output, a requester gone) kills it before its stdin closes; the last wait for it is bounded too.
 func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [UInt8],
-                timeout: TimeInterval, deadline: Date? = nil, maxStdout: Int = 1 << 20, cwd: String? = nil,
+                timeout: TimeInterval, deadline: Moment? = nil, maxStdout: Int = 1 << 20, cwd: String? = nil,
                 release: (() -> String?)? = nil, stop: (() -> String?)? = nil) -> ProcResult {
     var res = ProcResult()
     // The vault's own stop and end (vaultStop, vaultDeadline) hold too, whatever the caller passes.
     let own = Thread.isMainThread ? vaultStop : nil
     let halt: (() -> String?)? = stop == nil && own == nil ? nil : { stop?() ?? own?() }
     let end = min(deadline ?? .distantFuture, (Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture,
-                  Date().addingTimeInterval(timeout))
+                  Moment().addingTimeInterval(timeout))
     // A request whose requester went away starts no further step.
     if requesterLeft() { res.cancelled = true; return res }
     #if MCOMP_VAULT_TESTING
@@ -64,7 +64,7 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
     #endif
     // Right before the spawn: work that has expired, or that the caller's stop refuses, never starts.
     if let why = halt?() { res.refused = why; return res }
-    if Date() >= end { res.timedOut = true; return res }
+    if Moment() >= end { res.timedOut = true; return res }
     var inPipe: [Int32] = [0, 0], outPipe: [Int32] = [0, 0], errPipe: [Int32] = [0, 0]
     guard pipe(&inPipe) == 0, pipe(&outPipe) == 0, pipe(&errPipe) == 0 else { return res }
 
@@ -149,7 +149,7 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
         if receivedSignal != 0 { res.interrupted = true; break }
         if requesterLeft() { res.cancelled = true; break }
         if let why = halt?() { res.refused = why; break }
-        if Date() > end { res.timedOut = true; break }
+        if Moment() > end { res.timedOut = true; break }
         var fds: [pollfd] = []
         if inFD >= 0 { fds.append(pollfd(fd: inFD, events: Int16(POLLOUT), revents: 0)) }
         if outOpen { fds.append(pollfd(fd: outPipe[0], events: Int16(POLLIN), revents: 0)) }
@@ -168,7 +168,7 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
             if f.fd == inFD {
                 // The last word before anything of the input goes: asked here, after the hook and the poll.
                 if let why = halt?() ?? release?() { res.refused = why; break }
-                if Date() > end { res.timedOut = true; break }
+                if Moment() > end { res.timedOut = true; break }
                 let n = input.withUnsafeBytes { p in write(inFD, p.baseAddress! + written, min(input.count - written, 1 << 16)) }
                 if n > 0 { written += n }
                 if (n < 0 && errno != EAGAIN && errno != EINTR) || written >= input.count {
@@ -201,8 +201,8 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
     close(outPipe[0]); close(errPipe[0])
     wipe(&buf)
     // It has ended, or was just killed: reaped within a few seconds, never waited for without an end.
-    let reapBy = Date().addingTimeInterval(5)
-    while !reaped() && Date() < reapBy { usleep(10_000) }
+    let reapBy = Moment().addingTimeInterval(5)
+    while !reaped() && Moment() < reapBy { usleep(10_000) }
     if exited {
         if (status & 0x7F) == 0 { res.status = (status >> 8) & 0xFF } else { res.status = 128 + (status & 0x7F) }
     }
@@ -493,6 +493,11 @@ struct GuestRead {
     var cut = false                 // the text was cut where it was read (the helper says so, or it reaches relayTextMax)
 }
 
+/// No Chrome the fill account can reach. The second is only for a fill that human mode can make (Server.swift, opFill):
+/// `login`, a `text` secret, a relay and a page-mode purchase take no --human, so they're never told to add it.
+let noPageChrome = "no Chrome with DevTools is running: open the page in page-mode Chrome (browser_prepare)"
+let noPageChromeOrHuman = "no Chrome with DevTools is running: add --human to fill the focused field of the VM's Firefox (or a Chrome started normally), or open the page in page-mode Chrome (browser_prepare)"
+
 /// Why a fill or a check failed, in this process's words: the reasons secret-fill gives, matched by what they say,
 /// never copied, since the VM has every value it was ever given and could put one in any form into its answer.
 func fillReason(_ guest: String) -> String {
@@ -519,7 +524,7 @@ func fillReason(_ guest: String) -> String {
         ("the focus moved while filling", "the focus moved while filling; the text may have gone to another field (check the page)"),
         ("the field holds", "the field doesn't hold as many characters as were typed (a length limit, or the page changed it)"),
         ("no open tab on", "no open tab on the secret's sites in the driver's Chrome; open the site first"),
-        ("no Chrome with DevTools", "no Chrome with DevTools is running; fills need page-mode Chrome (browser_prepare)"),
+        ("no Chrome with DevTools", noPageChrome),
         ("no Chrome is running on profile", "no Chrome is running on that profile"),
         ("the selector isn't valid CSS", "the selector isn't valid CSS (it searches the page itself, not frames or shadow roots)"),
         ("the selector matches", "the selector doesn't match exactly one element"),
@@ -767,8 +772,8 @@ func endTunnelGroup(_ pgid: pid_t, leaderReaped: Bool) {
     var st: Int32 = 0
     for (sig, wait) in [(SIGTERM, 3.0), (SIGKILL, 1.0)] {
         if kill(-pgid, sig) != 0 && errno == ESRCH { break }
-        let deadline = Date().addingTimeInterval(wait)
-        while Date() < deadline {
+        let deadline = Moment().addingTimeInterval(wait)
+        while Moment() < deadline {
             if !reaped && waitpid(pgid, &st, WNOHANG) == pgid { reaped = true }
             if kill(-pgid, 0) != 0 && errno == ESRCH { return }
             usleep(50_000)

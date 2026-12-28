@@ -248,16 +248,14 @@ def recheck(name, want, env=None):
 
 def main(argv):
     import strictargs           # its command line, by metacomputer's rules, before anything is done
-    strictargs.expect(argv, ["user-get NAME --root CHECKOUT --link LINK", "user-recheck NAME"], prog="claude_mcp.py",
-                      usage=__doc__.split("\n\n")[1])
-    if len(argv) == 6 and argv[0] == "user-get" and argv[2] == "--root" and argv[4] == "--link":
-        print(line(shutil.which("claude"), argv[1], argv[3], argv[5]))
-        return 0
-    if len(argv) == 2 and argv[0] == "user-recheck":
-        print(recheck(argv[1], sys.stdin.read().strip()))
-        return 0
-    print(__doc__.split("\n\n")[1], file=sys.stderr)
-    return 2
+    p = strictargs.expect(argv, ["user-get NAME --root CHECKOUT --link LINK", "user-recheck NAME"], prog="claude_mcp.py",
+                          usage=__doc__.split("\n\n")[1])
+    cmd, name = p.words
+    if cmd == "user-get":
+        print(line(shutil.which("claude"), name, p.opts["--root"], p.opts["--link"]))
+    else:
+        print(recheck(name, sys.stdin.read().strip()))
+    return 0
 
 
 if __name__ == "__main__":

@@ -259,7 +259,9 @@ def collect_guest(cmd, dest, limits=None, timeout=600):
         problems.append(f"copy from the VM incomplete: {termsafe.escape_for_terminal(str(rep.failure))[:200]}")
     if rep.dropped_count:
         problems.append(f"left out {rep.dropped_count} link(s) or special file(s) from the VM")
-    complete = rc == 0 and rep.failure is None
+    if rep.clashed_count:
+        problems.append(f"left out {rep.clashed_count} file(s) from the VM whose names are taken on this Mac's disk")
+    complete = rc == 0 and rep.failure is None and not rep.clashed_count
     return complete, problems
 
 

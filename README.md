@@ -407,19 +407,18 @@ code, then download this month's report."
 **The agent:**
 1. Lists what's stored (`metacomputer secrets list`: names, sites and usernames,
    never values).
-2. Opens the sign-in page in page-mode Chrome and finds the two fields.
-3. Runs `metacomputer secrets login demo --username-selector '#email'
-   --password-selector '#password'`. The vault checks, from the browser's own
-   view, that the page is on the login's site and each field is the right kind,
-   then types both values through a locked account in the VM. The agent gets back
-   the fields filled, a masked username and the character counts.
+2. Opens the sign-in page in the VM's Firefox (human mode: real clicks and keys).
+3. Clicks into the first field and runs `metacomputer secrets fill demo --field
+   username --human`, then the same for the password. The vault reads the site from
+   the browser's address bar, checks it's the login's and that the field is the
+   right kind, then types the value itself. The agent gets back the outcome and the
+   character count, never the value.
 4. Because the login asks first (`--approval each`; imported logins do too), your
-   unlock terminal shows the request and who asked, and on a Mac with Touch ID you
+   unlock terminal shows each request and who asked, and on a Mac with Touch ID you
    approve with your finger. Without it, uses go ahead once the vault is unlocked.
 5. On the 2FA page, clicks into the code field and runs `metacomputer secrets
-   fill demo-otp --field otp`; the vault works out the current code.
-6. Checks the signed-in page with a fresh read, then downloads the report in page
-   mode.
+   fill demo-otp --field otp --human`; the vault works out the current code.
+6. Checks the signed-in page with a fresh read, then downloads the report.
 
 **You get:** the report on your Mac, and a line per use in the vault's audit log.
 The password and code never pass through the chat, the transcript or the logs.
@@ -828,7 +827,7 @@ they're here for when you want to yourself.
 | `agents`, `update [--check]` | Which coding agents are set up; move to the latest release |
 | `test`, `help` | Six recorded GUI checks; every command |
 
-`reset`, `restore`, `baseline` and deleting a checkpoint ask first, `vm delete`
+`reset`, `restore`, `baseline`, `build --replace` and deleting a checkpoint ask first, `vm delete`
 wants the VM's name typed, and the agent runs them only with your OK. [docs/commands.md](docs/commands.md) has every
 command and option.
 
@@ -880,7 +879,7 @@ metadata and private networks, and its live view is reached only through SSH
 ([docs/remote.md](docs/remote.md)):
 
 ```bash
-metacomputer vm create box --on server --host 203.0.113.5 --user ubuntu   # your server, set up over your SSH
+metacomputer vm create box --on server --host 203.0.113.5 --user ubuntu   # your server: it's taken over (read docs/remote.md first)
 metacomputer vm create arm1 --on oci --size arm-2x12                       # with OCI_* in the environment
 metacomputer vm create arm2 --on hetzner                                    # with HCLOUD_TOKEN (Arm, cax11)
 metacomputer vm create x86a --on digitalocean --region nyc3                 # with DIGITALOCEAN_TOKEN

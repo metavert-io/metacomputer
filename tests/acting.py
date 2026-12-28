@@ -221,7 +221,8 @@ PROGRAMS = {
     "tools/qcow2raw": NONE,                                 # a disk image file on the Mac, while a build holds it
 }
 for _p in ("guests/ubuntu/provision/finalize.sh", "guests/ubuntu/provision/provision.sh", "guests/ubuntu/remote/bootstrap.sh",
-           "providers/sprites/guest/bootstrap.sh", G + "desktop-record", G + "driver-mcp", G + "guest-status",
+           "providers/sprites/guest/bootstrap.sh", G + "desktop-prepare", G + "desktop-record", G + "driver-mcp",
+           G + "guest-status",
            G + "input-reset", G + "secret-fill", G + "session-init", G + "session-run", G + "storage-helper",
            "guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin", R + "guest-firewall", R + "idle-stop",
            R + "remote-uninstall", S + "hide-sprite-api", S + "in-session", S + "services", S + "svc-desktop",
@@ -263,7 +264,8 @@ def _first(args):
 BIN = {
     "start": lambda a, remote=False: LIFECYCLE if remote else ACTS,
     "put": ACTS, "rename": ACTS, "ssh": ACTS,
-    "_vnc-install": USER, "_vnc-push": USER,     # metacomputer's own: from a build, or at the user's own terminal
+    # metacomputer's own: from a build, or at the user's own terminal
+    "_vnc-install": USER, "_vnc-push": USER, "_build-save": USER,
     "stop": LIFECYCLE, "restart": LIFECYCLE, "reset": LIFECYCLE, "restore": LIFECYCLE, "baseline": LIFECYCLE,
     "checkpoint": LIFECYCLE, "desktop-restart": LIFECYCLE, "test": LIFECYCLE,
     "build": ACTS,                                          # scripts/build-vm.sh, scripts/remote-build.sh

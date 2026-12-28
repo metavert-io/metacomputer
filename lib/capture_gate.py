@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Keys a site made, for the commands that reach a computer outside the hub (SECURITY.md, "Keys a site makes
-(capture)"): `metacomputer sh` and `inspect` (their output masked), `shot`, `get` and `task finish` (refused while the
-hub holds a value or a window shows one), `record stop` (the stretches to blank) and the copies of recordings (the
-driver recordings a shield stopped left out).
+(capture)"): `metacomputer sh` and `inspect` (their output masked), `claude` (the inner Claude's screens) and `task
+verify` (what a check prints) likewise, `shot`, `get` and `task finish` (refused while the hub holds a value or a window
+shows one), `record stop` (the stretches to blank) and the copies of recordings (the driver recordings a shield stopped
+left out).
 
 The hub (lib/mcp_hub.py, metacomputer/capture's state and mask) is the authority: it holds the values and knows which
 windows show one. A command asks it over its socket, as a status connection, and never starts it: no hub running means
@@ -146,7 +147,7 @@ def stale_hint(env=None):
     """STALE_HUB when this computer's hub runs older code than this checkout (mcp_hub.runs_other_code), else ""."""
     try:
         import mcp_hub  # noqa: E402
-        return secretmask.for_this_computer(STALE_HUB) if mcp_hub.runs_other_code(env) else ""
+        return secretmask.for_this_computer(STALE_HUB, env) if mcp_hub.runs_other_code(env) else ""
     except Exception:       # noqa: BLE001  (the hint is extra)
         return ""
 

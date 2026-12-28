@@ -14,12 +14,10 @@ pv_sprites_build_first_step() {
     open_setup
     remote_py create --vm "$VM_NAME" --op "$op" || die "the Sprite wasn't made (above); metacomputer --vm $VM_NAME status shows what's there"
   else
-    say "the Sprite exists: setting it up again"
+    say "the Sprite exists: setting it up again, if it isn't set up"
     # One that's set up isn't set up again (and its policy isn't opened): asked through Fly's channel, before anything.
-    if remote_py exec --vm "$VM_NAME" --timeout 60 -- test -f /var/lib/metacomputer/finalized >/dev/null 2>&1; then
-      BUILD_QUIET_EXIT=1
-      die "$VM_NAME is set up already (metacomputer --vm $VM_NAME status). To set it up from scratch: metacomputer vm delete $VM_NAME, then vm create it again"
-    fi
+    # Nothing here starts or stops it: it wakes for a connection and sleeps by itself.
+    check_unfinished exec
     open_setup
     RESUMING=1
     # The setup's downloads: Fly's network policy lets every name out until the setup ends (then EGRESS).
@@ -48,10 +46,6 @@ pv_sprites_build_first_step() {
   remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"
   MC_T_USER=""
   wait_ssh admin 120 || die "metacomputer's own key doesn't sign in to the Sprite as $ADMIN_USER (through Fly's tunnel)"
-  if gssh admin 'test -f /var/lib/metacomputer/finalized'; then
-    BUILD_QUIET_EXIT=1; SETUP_OPEN=0
-    die "$VM_NAME is set up already (metacomputer --vm $VM_NAME status). To set it up from scratch: metacomputer vm delete $VM_NAME, then vm create it again"
-  fi
   keep_awake_start
   setup_deadline_check
   ARCH_SEEN="$(gssh admin 'dpkg --print-architecture')"

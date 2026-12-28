@@ -61,6 +61,10 @@ Claude Code or Codex. For a reusable card it prints the warning above.
   can't check them, and a card with neither is treated as reusable.
 - `--pay agent` and the caps below can be given here or later with `policy`.
 - `--project DIR` limits it to Claude Code sessions in that folder, as for other secrets.
+- For a new number, run it again with `--replace`. The card keeps its label, sites, limits and caps unless you type one
+  again, and what it spent goes on counting; the command says what stayed and what allows more now. An agent card given
+  a site it didn't have asks about every purchase again, until you add `--pay agent`. A single-use card's new number has
+  its own one purchase, and can start it while one with the old number is still open: that one's end leaves it in the vault.
 
 `metacomputer secrets list` shows each card's label, policy, caps and what it spent in its period; never its number, not
 even the last digits.
@@ -117,7 +121,9 @@ support, only a part of the price ("Sub-total", "Sub total", "Items total"), or 
 but `[currency] number [currency]` and one phrase (`incl. VAT`, `tax included`, `2 items`, ...): the whole line must
 match, so `$1.2345`, `$1e3`, `1 USD million`, `$5 hundred`, `$10 x 100` and `$12.34, GBP` are refused, never read as
 $1.00 or $12.34, while `Total $12.34`, `Total: USD 12.34`, `Total €1 234,56`, `Total $12.34 incl. VAT` and `Total $12 2
-items` read. The page is read by whole lines: every line that says "total" or "due" (`Subtotal` too) must be the
+items` read. A sign that several currencies share isn't guessed: `¥1,200` is refused unless the page says which it means
+beside it (`¥1,200 JPY`), and a plain `$` is read as US dollars, or refused for a card whose caps are in another dollar
+currency (there `$7.50 CAD` or `CA$7.50` reads). The page is read by whole lines: every line that says "total" or "due" (`Subtotal` too) must be the
 label alone with its amount (on the line, or exactly the next line) or a part of the price the same way (`Subtotal
 $10.00`, `Tax total`, `Total savings`), and exactly one line may be the label. Anything else is refused and handed to
 you: `Free shipping. Total $999.00`, `Total: tax included`, `Total summary`, `Due today $10.00`, a one-line `Subtotal
@@ -164,7 +170,10 @@ metacomputer secrets policy agentvisa --pay agent --currency USD --max-purchase 
 
 - `--max-purchase AMOUNT`: the most one purchase may be.
 - `--max-per AMOUNT/PERIOD`: the most in any rolling period (1h to 366d), across merchants.
-- `--merchant-max https://site=AMOUNT/PERIOD` (repeatable): the most at one merchant in a period.
+- `--merchant-max https://site=AMOUNT/PERIOD` (repeatable): the most at one merchant in a period. Given again, it changes
+  that merchant's cap and leaves the others.
+- `--currency CODE`: the currency the caps are in (unless you say: the one the card's caps have, or USD for its first).
+  To change it, give every cap again in the new one: `policy` names any you left out, and changes nothing.
 - `--allow-frame https://pay.example` (repeatable): a payment form's site the agent card may give parts to; with no
   question asked, it refuses any other. `--no-frames` clears them.
 - `--no-caps` clears the caps; `--pay ask` makes it ask again. `policy` needs your own terminal, prints the warning
@@ -175,9 +184,10 @@ asked. A purchase counts against them from before its first part leaves the vaul
 then fails (the part may have reached the page); a Shop checkout counts once it's approved, an AP2 mandate before it's
 signed. Purchases still open hold their amount meanwhile. If the spending record can't be written, nothing is sent. A
 total in another currency than the caps', with no currency, or one the vault can't read, is refused for a card with
-caps. Spending the caps can't count (Shop charging in another currency than the caps') stops that card's or entry's
-purchases until it ages out of the caps' period. `unlock --confirm each` makes agent cards ask too. An agent card also
-refuses a store whose rules it can't read whole.
+caps. Spending the caps can't count (Shop charging in another currency than the caps', or what the card spent in another
+one before you set them) stops that card's or entry's purchases until it ages out of the caps' period; `policy` says so
+when you set them, and a cap on each purchase alone (`--max-purchase`) isn't held up. `unlock --confirm each` makes
+agent cards ask too. An agent card also refuses a store whose rules it can't read whole.
 
 The caps check the total the page shows. A dishonest page can show a smaller total than it charges, and a site that has
 a reusable card can charge it again later: that's why the card's own limits, at your bank, are the ones that hold
@@ -195,7 +205,7 @@ not a guarantee against a deceptive one.
 |---|---|
 | The card's number, expiry, security code, name, postal code | Never from the vault: not in `pay`'s output, `list`, the audit log or the events |
 | A card number read back from the page after a fill | Masked by the hub in everything the driver sends (`[card number hidden by metacomputer]`), as text, split across values, or a JSON number; the action log and the hub's own logs keep it masked too |
-| The other parts read back while a purchase is open on that VM | Masked by shape and by what names them (an expiry, the security code and postal code in a field, a JSON field or after a label that names them, `CVC:123` too, a postal code with letters anywhere) and the name by its fingerprint; meanwhile any run of 12 or more digits in that VM's results is masked, card or not |
+| The other parts read back while a purchase is open on that VM | Masked by shape and by what names them (an expiry, the security code and postal code in a field, a JSON field or after a label that names them, `CVC:123` too, a postal code with letters anywhere) and the name by its fingerprint; meanwhile any run of 12 or more digits in that VM's results is masked, card or not (inside a file sent as base64, only one that passes the card check) |
 | The same parts after the purchase ends (still on the page) | Visible, like any text on the page, except a card number |
 | The page in a screenshot or a desktop recording, or a number spelled some other way | Visible: the hub can't mask pixels, and masks are patterns. Don't screenshot or record a filled card form |
 | The card's label, policy, caps, what it spent | Yes (`list`) |
@@ -226,7 +236,8 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   compare, search or fill a cart isn't permission to check out ("Agents may check out our catalog." is looking, not
   buying: "check out" counts only on its own). A non-empty file with no explicit checkout permission (only a title or a
   documentation link, say), one that asks it as a question ("Agents may buy?") or leads on to something else ("Agents
-  may buy:", "Agents may buy...", "Agents may buy. . .", a closing ";"), or a file past 256 KiB, is "can't tell" too.
+  may buy:", "Agents may buy...", "Agents may buy. . .", a closing ";"), or a file past 256 KiB, is "can't tell" too, and
+  so is one of more than 2,000 lines or 2,000 sentences, or a permission longer than 300 characters.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 

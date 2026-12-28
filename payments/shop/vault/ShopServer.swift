@@ -338,7 +338,7 @@ extension UnlockServer {
         // ...and nothing is counted or completed once the vault is locking (an approval or a read that ran into its end).
         if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }
         let pu = Purchase(name: name, s: s, vm: vm, origin: origin, frameOrigins: [], human: false, profile: nil, browserPID: nil, windowID: nil,
-                          money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "shop", expires: Date())
+                          money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "shop", expires: Moment())
         if let why = reserveAccountCompletion(pu, s, tag: fields["checkout"] as? String ?? "shop") {
             return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)
         }

@@ -11,6 +11,12 @@ is the previous event's hash) and that seq goes up by one, line by line, with no
 signed capture is refused here (give --key). This proves the file is self-consistent; it can't
 prove that nobody rewrote the whole file, since your account can recompute every hash. Only the
 unlock process can check each record's creation MAC: `metacomputer secrets audit --verify`.
+Lines without a hash before the first event (the first versions wrote them so) are counted, and
+nothing about them is proved but that the first event links to the last one.
+
+In both modes an event's line must be exactly what the vault writes, its canonical JSON: with a
+key given twice, a space or a number in another form it fails, even where it reads the same here,
+since another program could read it differently.
 
 Capture mode (--key, the sink's key as `audit-sink add` printed it: 32 bytes in base64, hex also
 accepted; the HMAC uses the decoded bytes) reads what a sink received. Every event must come
@@ -89,7 +95,7 @@ class Checker:
         self.problems = []
         self.signed = 0
         self.unverified = []     # seqs marked unverified by the sink's wrapping
-        self.legacy = set()      # hashes of pre-chain lines (local mode)
+        self.legacy = []         # hashes of the lines before the chain (local mode)
         self.dups = 0
 
     def bad(self, where, what):
@@ -121,12 +127,14 @@ class Checker:
             elif self.order:
                 self.bad(where, "a line without seq and hash after the chain began")
             else:
-                self.legacy.add(hashlib.sha256(raw.encode()).hexdigest())
+                self.legacy.append(hashlib.sha256(raw.encode()).hexdigest())
             return
         seq = ev.get("seq")
-        if not isinstance(seq, int) or seq < 1:
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
             self.bad(where, f"bad seq {seq!r}")
             return
+        if canonical(ev) != raw:
+            self.bad(where, f"seq {seq}: not as the vault writes it (changed after it was written)")
         if ev["hash"] != event_hash(ev):
             self.bad(where, f"seq {seq}: hash doesn't match the event (changed after it was written)")
         if seq in self.seen:
@@ -140,8 +148,8 @@ class Checker:
                             + (f"..{seq - 1}" if seq - 1 > self.order[-1][0] + 1 else "") + " missing")
         if self.order and self.order[-1][0] == seq - 1 and ev.get("prev") != self.order[-1][1]["hash"]:
             self.bad(where, f"seq {seq}: prev isn't seq {seq - 1}'s hash (the chain is broken here)")
-        if not self.order and seq == 1 and ev.get("prev") not in (ZERO, *self.legacy):
-            self.bad(where, "seq 1: prev is neither the zero hash nor an earlier line's hash")
+        if not self.order and seq == 1 and ev.get("prev") != (self.legacy[-1] if self.legacy else ZERO):
+            self.bad(where, "seq 1: prev isn't " + ("the hash of the line before it" if self.legacy else "the zero hash"))
         if self.capture and verified is not True:
             # Only an authenticated true counts: false, absent (an older capture) or malformed is unverified.
             self.unverified.append(seq)
@@ -177,6 +185,9 @@ class Checker:
             if doc.get("id") != (data.get("id") or data.get("hash")):
                 self.bad(where, "CloudEvent id isn't the event's id")
             v = doc.get("mcompverified")
+            # The body holds the event as an object. A body that is its own canonical JSON holds the event's line.
+            if canonical(doc) != body:
+                self.bad(where, f"seq {data.get('seq')}: not as the vault writes it (changed after it was written)")
             self.event(where, canonical(data), v if isinstance(v, bool) else None)
             return
         if isinstance(doc, dict) and "resourceLogs" in doc:
@@ -314,8 +325,9 @@ def main(argv):
         return 1
     if not a.quiet:
         mode = "capture" if c.capture else "local log"
+        early = f"{len(c.legacy)} line" + ("s" if len(c.legacy) != 1 else "") + " without a hash" if c.legacy else ""
         print(f"OK   {mode}: {len(seqs)} event(s), seq {seqs[0]}..{seqs[-1]}"
-              + (f", {c.dups} repeated delivery(ies) dropped" if c.dups else ""))
+              + (f", {c.dups} repeated delivery(ies) dropped" if c.dups else "") + (f"; {early} before them" if early else ""))
         proves = ["each event's hash and its link to the one before", "no gaps or reordering between them"]
         if c.capture:
             proves.append(f"every event signed with this sink's key ({c.signed} signature(s))")
@@ -327,6 +339,8 @@ def main(argv):
             proves.append(f"it ends at the expected head {head[0]}")
         print("     Proves: " + "; ".join(proves) + ".")
         not_proven = []
+        if early:
+            not_proven.append(f"anything about the {early} (the first versions wrote such lines, and anybody can add one)")
         if a.expect_start is None:
             not_proven.append("that nothing came before the first event (--expect-start)")
         if not head:

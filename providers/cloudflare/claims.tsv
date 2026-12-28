@@ -72,3 +72,5 @@ docs/mint.md	The vault adds only a name and the expiry	mint.py	body = {"name": n
 docs/mint.md	The vault adds only a name and the expiry	mint.py	extra = sorted(set(t) - {"policies", "condition"})
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
+docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	manifest.py	"account": ("CLOUDFLARE_ACCOUNT_ID",)
+docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	remote.py	worker=worker, **R.where_made(a)))

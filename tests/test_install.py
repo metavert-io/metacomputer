@@ -4,8 +4,8 @@ checks and VM decisions, the VM folder lookup the build relies on, and the live-
 No VM, no network, no Homebrew. Every command that looks at the Mac or reaches out (uname, sw_vers, sysctl,
 df, curl, xcode-select, brew, ssh, security, the VM runner) is a stub on PATH that logs how it was called,
 in a temporary HOME; git is the real one behind a wrapper that refuses network URLs (and GIT_ALLOW_PROTOCOL=
-file), so repositories are local folders. One check uses the real `security`, on a throwaway keychain that
-exists only inside a temporary HOME.
+file), so repositories are local folders (one test's are on this Mac's loopback). One check uses the real
+`security`, on a throwaway keychain that exists only inside a temporary HOME.
 
     python3 tests/test_install.py
 
@@ -16,10 +16,12 @@ exists only inside a temporary HOME.
   clones, checks out and verifies the commit before running install.sh, and one that refuses when the
   checkout isn't the commit the repository named; the health check's self-test only on a VM install.sh
   reports it built this run, and on a kept VM only reads (status, the hub's read-only list_windows, start
-  only when it's stopped); existing checkouts (local changes, a branch of its own, a
-  folder that isn't a checkout); with --confirm (the plugin's setup) only a clean checkout of the project's
-  own repository runs; Homebrew's installer is downloaded whole and run only then (on a terminal, through a
-  pty), and never without a terminal. No sudo, no password reading of its own.
+  only when it's stopped), always on the computer the run set up, whichever is the user's default; existing
+  checkouts (local changes, a branch of its own, a folder that isn't a checkout); with --confirm (the
+  plugin's setup) only a clean checkout of the project's own repository runs, with settings that bash reads
+  as they were read; git from a folder whose own settings would change what it asks; Homebrew's installer is
+  downloaded whole and run only then (on a terminal, through a pty), and never without a terminal. No sudo,
+  no password reading of its own.
 - install.sh: refusals before changing anything (no Homebrew, no Command Line Tools, too little disk where the
   VM or the checkout goes, no network, a VM listing that fails); a stage that fails partway gives its advice;
   the VM: built is left alone, missing is built, and a VM without its clean snapshot (interrupted build or
@@ -34,12 +36,14 @@ exists only inside a temporary HOME.
   file, keeps a usable earlier file (made 0600), and never writes through a link; `view` says how to read it.
 - metacomputer setup in a checkout with no terminal asks for --yes; the installers name no one's machine.
 """
+import concurrent.futures
 import fcntl
 import json
 import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import stat
 import subprocess
@@ -47,6 +51,7 @@ import sys
 import tempfile
 import termios
 import time
+import zlib
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GET = os.path.join(LAB, "get.sh")
@@ -54,10 +59,11 @@ INSTALL = os.path.join(LAB, "install.sh")
 CLI = os.path.join(LAB, "bin", "metacomputer")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import userterm  # noqa: E402
+from git_folders import HARMS, WAYS, Shelf, git_settings, hostile_folder  # noqa: E402
 
 # Commands only metacomputer itself (a build) or the user at their own terminal may run: run here as the user, at a
 # pseudo-terminal no agent session is above (tests/userterm.py).
-USER_ONLY = ("_vnc-install", "_vnc-push")
+USER_ONLY = ("_vnc-install", "_vnc-push", "_build-save")
 
 
 def as_user_at_terminal(argv, env, stdin_text=None, timeout=90):
@@ -153,10 +159,15 @@ STUBS = {
     "go": "exit 0\n", "gpg": "exit 0\n", "ffmpeg": "exit 0\n", "swift": "exit 0\n", "swiftc": "exit 0\n",
     "sudo": 'echo "SUDO WAS RUN" >&2\nexit 1\n',
     "dscl": '[ -n "${STUB_NO_ACCT:-}" ] && exit 1\necho "NFSHomeDirectory: $STUB_ACCT_HOME"\n',
-    # git: the real one, without the network. STUB_GIT_FAIL_LSREMOTE makes ls-remote fail; STUB_GIT_FAKE_SHA
-    # makes it name other commits (a tag that moved, or a push in between).
-    "git": ('for a; do case "$a" in http://*|https://*|git://*|ssh://*|git@*) echo "test: no network ($a)" >&2; exit 128 ;; esac; done\n'
-            'for a; do [ "$a" = ls-remote ] || continue\n'
+    # git: the real one, without the network or this Mac's git settings, which it says itself (the installers drop the
+    # caller's GIT_* variables). STUB_GIT_FAIL_LSREMOTE makes ls-remote fail; STUB_GIT_FAKE_SHA makes it name other
+    # commits (a tag that moved, or a push in between); STUB_GIT_PROTOCOLS: more than file. STUB_GIT_FAIL=WORD: a call
+    # with that word fails; STUB_GIT_WARN=WORD: it says something on stderr, and goes on.
+    "git": ('export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL="${STUB_GIT_PROTOCOLS:-file}"\n'
+            'for a; do case "$a" in http://*|https://*|git://*|ssh://*|git@*) echo "test: no network ($a)" >&2; exit 128 ;; esac; done\n'
+            'for a; do [ "$a" != "${STUB_GIT_FAIL:-}" ] || { echo "test: $a failed" >&2; exit 128; }\n'
+            '  [ "$a" != "${STUB_GIT_WARN:-}" ] || echo "warning: test" >&2\n'
+            '  [ "$a" = ls-remote ] || continue\n'
             '  [ -z "${STUB_GIT_FAIL_LSREMOTE:-}" ] || { echo "test: ls-remote failed" >&2; exit 128; }\n'
             '  if [ -n "${STUB_GIT_FAKE_SHA:-}" ]; then /usr/bin/git "$@" | sed -E "s/^[0-9a-f]{40}/1111111111111111111111111111111111111111/"; exit "${PIPESTATUS[0]}"; fi\n'
             'done\nexec /usr/bin/git "$@"\n'),
@@ -212,10 +223,10 @@ class Box:
                 e[k] = v
         return e
 
-    def run(self, argv, **env):
+    def run(self, argv, cwd=None, **env):
         if os.path.exists(self.log):
             os.remove(self.log)
-        p = subprocess.run(argv, env=self.environ(env), capture_output=True, text=True, timeout=180,
+        p = subprocess.run(argv, env=self.environ(env), capture_output=True, text=True, timeout=180, cwd=cwd,
                            stdin=subprocess.DEVNULL, start_new_session=True)   # no terminal: nothing can prompt
         calls = [json.loads(x) for x in open(self.log)] if os.path.exists(self.log) else []
         return p, calls
@@ -241,8 +252,9 @@ GENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL"
 
 
 def git(*args, cwd=None):
-    return subprocess.run(["git", *args], env=dict(GENV, HOME=tempfile.gettempdir()), check=True, capture_output=True,
-                          text=True, cwd=cwd).stdout.strip()
+    # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+    return subprocess.run(["git", "-c", "maintenance.auto=false", *args], env=dict(GENV, HOME=tempfile.gettempdir()),
+                          check=True, capture_output=True, text=True, cwd=cwd).stdout.strip()
 
 
 def make_repo(path, tags=(), branch="main"):
@@ -253,9 +265,17 @@ def make_repo(path, tags=(), branch="main"):
     write(os.path.join(path, "install.sh"),
           '#!/bin/bash\necho "INSTALL-RAN $*"\n'
           '[ -z "${STUB_BUILT:-}" ] || [ -z "${MCOMP_INSTALL_REPORT:-}" ] || echo vm_built=1 >> "$MCOMP_INSTALL_REPORT"\n', 0o755)
-    # bin/metacomputer: logs each call to STUB_MC_LOG; `status --json` names the VM's state (STUB_VM_STATE).
+    # bin/metacomputer: logs each call to STUB_MC_LOG, after "NAME: " when it would act on the user's default computer
+    # (config/default-vm) instead of the main one, mctest (scripts/lib.sh picks it). In an agent's session that holds
+    # another computer (STUB_HELD), it refuses to act when it isn't told which one is meant (lib/sessionvm.py). `status
+    # --json` names the VM's state (STUB_VM_STATE), and STUB_MC_FAIL is a command that fails.
     write(os.path.join(path, "bin", "metacomputer"),
-          '#!/bin/bash\n[ -z "${STUB_MC_LOG:-}" ] || echo "$*" >> "$STUB_MC_LOG"\n'
+          '#!/bin/bash\n[ "${1:-}" != where ] || { echo "vm        mctest (baseline mctest-baseline; settings: config/local.env)"; exit 0; }\n'
+          'd="$(dirname "$0")/../config/default-vm"; on=""\n'
+          '[ -n "${MCOMP_CONFIG:-}${MCOMP_NO_DEFAULT_VM:-}" ] || [ ! -f "$d" ] || on="$(cat "$d"): "\n'
+          '[ -z "${STUB_MC_LOG:-}" ] || echo "$on$*" >> "$STUB_MC_LOG"\n'
+          '[ -z "${STUB_HELD:-}" ] || [ "${1:-}" = status ] || [ "${MCOMP_EXPECT_VM:-}" = mctest ] || exit 1\n'
+          '[ "${1:-}" != "${STUB_MC_FAIL:-none}" ] || exit 1\n'
           'if [ "${1:-}" = status ] && [ "${2:-}" = --json ]; then\n'
           '  printf \'{\\n  "vm": "%s",\\n  "ready": false\\n}\\n\' "${STUB_VM_STATE:-running}"; exit 1\nfi\n'
           '[ "${1:-}" = call ] && [ -n "${STUB_CALL_FAIL:-}" ] && exit 1\nexit 0\n', 0o755)
@@ -432,6 +452,13 @@ def test_get_space():
         p, _ = b.get("--dry-run", "--repo", r, "--dir", os.path.join(big2, "mc"), STUB_DF=f"{big2}|disk-two|1")
         check("space: the checkout's disk with 1 GB: refused (its downloads need 2)",
               p.returncode == 1 and "the checkout and its downloads" in p.stderr, p.stderr)
+        # A folder's name is only a name, whatever is in it: never read as the space it needs, which is worked out.
+        odd = os.path.join(b.t, f"x|a[$(touch {b.t}/ran)]|y")
+        for free, rc in (("14", 1), ("15", 0)):
+            p, _ = b.get("--dry-run", "--repo", r, "--dir", odd, STUB_FREE_GB=free)
+            check(f"space: a checkout folder with bars and a command in its name, {free} GB free: counted like any other, and nothing in its name runs",
+                  p.returncode == rc and "15 GB" in p.stdout + p.stderr and odd in (p.stdout if rc == 0 else p.stderr) and not os.path.exists(b.t + "/ran"),
+                  (p.returncode, p.stdout[-500:], p.stderr[-300:]))
         # An installed runner says where Lume keeps VMs: a big disk.
         vms = os.path.join(big, "vms")
         os.makedirs(vms)
@@ -546,6 +573,128 @@ def test_get_full_offline():
         b.close()
 
 
+# --- git, whatever folder it's run from ---------------------------------------------------------------------
+# Setup is started from anywhere, an unpacked project included, and git reads the settings of the folder it's run from.
+# The scripts that ask a repository something, and the function each asks with.
+GIT_ASKS = {"get.sh": "git_net", "install.sh": "git_net", "scripts/build-tools.sh": "G"}
+
+
+def git_part(rel):
+    """What a script has around git: the caller's variables it drops, and the functions it runs git with."""
+    src = open(os.path.join(LAB, rel)).read()
+    return "\n".join(m.group(0) for m in re.finditer(
+        r"^(?:unset \$\{!GIT_@\}|(?:git_local|git_net|G)\(\) \{(?:.*\}|[\s\S]*?^\}))$", src, re.M))
+
+
+def test_git_from_any_folder():
+    """The questions get.sh, install.sh and build-tools.sh ask a repository, with the scripts' own functions: neither the
+    settings of the folder they're run from nor any the environment gives git run a command, answer for another
+    repository or go with a request. Plain git, asked the same from the same folders, does all three."""
+    t = tempfile.mkdtemp(prefix="mcomp-install-")
+    shelf = Shelf(t)
+    try:
+        stubs, home = os.path.join(t, "stubs"), os.path.join(t, "home")
+        # The real git, no further than the loopback, and never with the settings Apple's comes with (the Keychain's helper).
+        write(os.path.join(stubs, "git"), '#!/bin/bash\n[ -n "${GIT_CONFIG_SYSTEM:-}" ] || export GIT_CONFIG_NOSYSTEM=1\n'
+              'export GIT_ALLOW_PROTOCOL=file:http:ssh\nexec /usr/bin/git "$@"\n', 0o755)
+        write(os.path.join(stubs, "ssh"), '#!/bin/bash\ntouch "$STUB_D/ran"\nexit 1\n', 0o755)
+        write(os.path.join(stubs, "gh"), '#!/bin/bash\n[ "$3" != get ] || printf "username=me\\npassword=mine\\n"\nexit 0\n', 0o755)
+        write(os.path.join(home, ".gitconfig"), git_settings([(f"url.{shelf.url}.insteadOf", "mine:")]))   # the user's own
+        asks = {"plain git": "ask() { git \"$@\"; }", **{rel: f"{git_part(rel)}\nask() {{ {fn} \"$@\"; }}" for rel, fn in GIT_ASKS.items()}}
+
+        def ask(who, d, repo, from_dir, env):
+            p = subprocess.run(["/bin/bash", "-c", f'set -uo pipefail\n{asks[who]}\nask ls-remote --tags "$1"', "_", repo], cwd=from_dir,
+                               env={"PATH": f"{stubs}:/usr/bin:/bin", "HOME": home, "TMPDIR": t, "STUB_D": d, **env},
+                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            said = "real" if shelf.commit["real"] in p.stdout else "other" if shelf.commit["other"] in p.stdout else "nothing"
+            did = [w for w, yes in (("ran a command", os.path.exists(d + "/ran")), ("sent its header", os.path.basename(d) in shelf.headers),
+                                    ("another repository's answer", said == "other")) if yes]
+            return did, said, p.stderr[-200:]
+
+        def one(job):
+            n, who, harm, way = job
+            d = os.path.join(t, f"f{n}")
+            repo, from_dir, env = hostile_folder(d, shelf, harm, way)
+            return who, harm, way, ask(who, d, repo, from_dir, env)
+        jobs = [(n, *x) for n, x in enumerate((who, harm, way) for who in asks for harm in HARMS for way in WAYS)]
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            out = list(pool.map(one, jobs))
+        spared = [(harm, way) for who, harm, way, (did, _, _) in out if who == "plain git" and not did]
+        check("plain git, run from a project's folder, does what the folder's settings (or the environment's) say: a command, another "
+              "repository's answer, a header", {way for _, way in spared} <= {"a bare repository's own files"}, spared)   # (a git may refuse that by itself)
+        for rel in GIT_ASKS:
+            # (a private repository: with the GitHub CLI's credentials, where the script asks for them)
+            bad = [x for x in out if x[0] == rel and (x[3][0] or x[3][1] != ("nothing" if rel.startswith("scripts/") and x[1] == HARMS[3] else "real"))]
+            check(f"{rel}: a repository is asked the same from any folder: no git settings of that folder's or the environment's run a "
+                  f"command, change who answers or go with the question ({len(HARMS)} settings, {len(WAYS)} ways each)", not bad, bad[:4])
+            d = os.path.join(t, "mine-" + os.path.basename(rel))
+            _, from_dir, _ = hostile_folder(d, shelf, HARMS[1], WAYS[0])
+            got = ask(rel, d, "mine:real.git", from_dir, {})
+            check(f"{rel}: ... and the user's own ~/.gitconfig still counts", got[:2] == ([], "real"), got)
+    finally:
+        shelf.close()
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def test_every_git_goes_through():
+    """No script asks a repository anything with a git of its own: clone, fetch and ls-remote only through the functions
+    test_git_from_any_folder runs, once the caller's GIT_* variables are gone."""
+    start = r"^[^#\n]*?(?:^|[;&|({!]|\b(?:then|do|else|if|while|exec|act)\b)\s*(?:\w+=\S*\s+)*"   # where a command can begin
+    # (With a dot after it, it's a setting's name: submodule.recurse.)
+    asks = re.compile(start + r"git\s[^|;&\n]*\b(?:clone|fetch|ls-remote|pull|submodule|remote update)\b(?!\.)", re.M)
+    # Not setup's: a release's own steps, in the maintainer's checkout; a host's first checkout, from a file in its home folder.
+    mine, found = ("scripts/release.sh", "providers/aws/mac-host-setup.zsh"), []
+    for rel in shell_files():
+        if rel not in mine and rel != "plugin/get.sh" and not rel.startswith("tests/"):
+            src = open(os.path.join(LAB, rel), errors="replace").read()
+            found += [f"{rel}: {m.group(0).strip()[:100]}" for m in asks.finditer(src) if "download metacomputer into" not in m.group(0)]
+    sees = [x for x in ('  x="$(git ls-remote "$R")"', "if git -C x fetch -q; then", "GIT_TERMINAL_PROMPT=0 git clone x",
+                        "git -c submodule.recurse=false submodule update") if not asks.search(x)]
+    check("every clone, fetch and ls-remote in the scripts goes through the functions above", not found and not sees, (found, sees))
+    for rel in GIT_ASKS:
+        src = open(os.path.join(LAB, rel)).read()
+        drop, first = src.find("\nunset ${!GIT_@}\n"), re.search(start + r"(?:git_local|git_net|git|G)\s", src, re.M)
+        check(f"{rel} drops the caller's GIT_* variables before it runs git", 0 < drop < first.start(), (drop, first.group(0)))
+
+
+def test_get_from_any_folder():
+    """get.sh run in a folder with git settings of its own, or with a git hook's environment (GIT_DIR): it installs what the
+    repository it was given names, and leaves that folder's repository alone."""
+    b = Box()
+    try:
+        repo, other, project = b.repo(), os.path.join(b.t, "other"), os.path.join(b.t, "project")
+        make_repo(other, tags=["v9.9.9"])
+        make_repo(project)
+        commit = git("-C", repo, "rev-parse", "v0.11.0^{commit}")
+        write(os.path.join(b.stubs, "ssh"), f'#!/bin/bash\ntouch "{b.t}/ran"\nexit 1\n', 0o755)
+        config = os.path.join(project, ".git", "config")
+        plain = open(config).read()
+        for what, pairs in (("a command for ssh, and the address turned into an ssh one", [("url.ssh://folder.invalid/.insteadOf", repo),
+                                                                                       ("core.sshCommand", f"touch '{b.t}/ran'; false")]),
+                            ("another repository in its place", [(f"url.{other}.insteadOf", repo)])):
+            write(config, plain + git_settings(pairs))
+            p, _ = b.get("--dry-run", "--repo", repo, cwd=project, STUB_GIT_PROTOCOLS="file:ssh")
+            check(f"get.sh in a folder whose git settings have {what}: the repository it was given is asked, and no command of theirs runs",
+                  p.returncode == 0 and f"release v0.11.0, commit {commit[:12]}" in p.stdout and not os.path.exists(b.t + "/ran"),
+                  (p.returncode, p.stdout[-300:], p.stderr[-300:], os.path.exists(b.t + "/ran")))
+        write(config, plain)
+        state = lambda: (git("-C", project, "rev-parse", "HEAD"), git("-C", project, "for-each-ref"), git("-C", project, "status", "--porcelain"),
+                         open(config).read())
+        before = state()
+        for i, what in enumerate(("a new download", "again, over the checkout that's there")):
+            p, _ = b.get("--repo", repo, "--dir", os.path.join(b.t, "inst"), cwd=project, GIT_DIR=os.path.join(project, ".git"))
+            check(f"get.sh with GIT_DIR naming another repository ({what}): installs from the one it was given, and leaves that one alone",
+                  p.returncode == 0 and f"at v0.11.0, commit {commit[:12]}" in p.stdout and state() == before
+                  and git("-C", os.path.join(b.t, "inst"), "rev-parse", "HEAD") == commit, (p.returncode, p.stdout[-300:], p.stderr[-300:]))
+        os.makedirs(os.path.join(b.t, "here"))
+        for given, cwd in (("repo", b.t), ("../repo", os.path.join(b.t, "here")), ("./repo", b.t), (f"file://{repo}", b.t)):
+            p, _ = b.get("--dry-run", "--repo", given, "--dir", "x", cwd=cwd)
+            check(f"--repo {'file:// and its path' if given.startswith('file') else given} still names the folder it did, from where get.sh is run",
+                  p.returncode == 0 and f"release v0.11.0, commit {commit[:12]}" in p.stdout, (p.stdout[-200:], p.stderr[-300:]))
+    finally:
+        b.close()
+
+
 def test_get_health_kept_vm():
     """P1: get.sh's health check runs its self-test (test A closes an editor and answers No to its recovery
     prompt) only on a VM this run built, as install.sh reports in MCOMP_INSTALL_REPORT. A VM the run kept may
@@ -590,6 +739,58 @@ def test_get_health_kept_vm():
               p.returncode == 0 and log == ["start", "status", "test A"], (log, p.stderr[-300:]))
         left = [n for n in os.listdir(b.t) if n.startswith("mcomp-install")]
         check("the report file get.sh made is removed afterwards", not left, left)
+    finally:
+        b.close()
+
+
+def test_get_health_other_default():
+    """The user's default computer is another one (config/default-vm): the health check starts, tests and reads the one
+    this run installed and never that one, and the commands it says to run name it."""
+    b = Box()
+    try:
+        repo, mc_log, made = b.repo(), os.path.join(b.t, "mc-calls.log"), []
+
+        def go(*args, default="work", **env):
+            dest = os.path.join(b.t, f"inst{len(made)}")
+            made.append(dest)
+            git("clone", "-q", repo, dest)
+            if default:
+                write(os.path.join(dest, "config", "default-vm"), default + "\n")
+            if os.path.exists(mc_log):
+                os.remove(mc_log)
+            p, _ = b.get("--repo", repo, "--dir", dest, *args, **{"MCOMP_CONFIG": None, "STUB_MC_LOG": mc_log, **env})
+            log = open(mc_log).read().splitlines() if os.path.exists(mc_log) else []
+            return p.returncode, log, (p.stdout + p.stderr).replace(dest + "/", "")
+        for what, env, want in (("kept, running", {}, ["status --json", "status", "call list_windows {}"]),
+                                ("kept, stopped", {"STUB_VM_STATE": "stopped"}, ["status --json", "start", "status", "call list_windows {}"]),
+                                ("built this run", {"STUB_BUILT": "1"}, ["start", "status", "test A"])):
+            rc, log, out = go(**env)
+            check(f"another computer is the user's default, the installed VM {what}: every command of the health check acts on the "
+                  "installed one", rc == 0 and log == want, (rc, log, out[-300:]))
+            check("... and it says how to stop that one, and which one Claude uses", "metacomputer --vm mctest stop to stop it" in out
+                  and "metacomputer stop" not in out and "your default computer, which is another one" in out, out[-900:])
+        rc, log, out = go(STUB_HELD="1", STUB_VM_STATE="stopped")
+        check("... from an agent's session that holds another computer too: each command says which one it's for", rc == 0
+              and log == ["status --json", "start", "status", "call list_windows {}"] and "(a read-only check)" in out, (rc, log, out[-900:]))
+        # (its name comes from `metacomputer where`: here the real one)
+        write(b.env["MCOMP_CONFIG"], f'VM_NAME=mctest\nRUN_DIR="{b.t}/run"\nLOG_DIR="{b.t}/logs"\nSSH_DIR="{b.t}/keys"\n')
+        own_vm = "".join(re.findall(r"^own_vm\(\) \{\n.*?^\}\n", open(GET).read(), re.M | re.S))
+        p, _ = b.run(["/bin/bash", "-uc", f'DRY=0; DIR={shlex.quote(LAB)}\n{own_vm}own_vm; echo "$MCOMP_EXPECT_VM"'])
+        check("... by the name metacomputer gives it", p.stdout == "mctest\n", p.stdout + p.stderr)
+        rc, log, out = go(STUB_BUILT="1", STUB_MC_FAIL="start")
+        check("... it doesn't start: exit 1, and what to try names it", rc == 1 and log == ["start"]
+              and "try: bin/metacomputer --vm mctest start, then bin/metacomputer --vm mctest status" in out, (rc, log, out[-500:]))
+        rc, log, out = go(STUB_BUILT="1", STUB_MC_FAIL="test")
+        check("... its self-test fails: what to run again names it", rc == 0 and log == ["start", "status", "test A"]
+              and "metacomputer --vm mctest test A" in out, (rc, log, out[-900:]))
+        rc, log, out = go("--no-build")
+        check("... --no-build: how to build it later names it", rc == 0 and not log and "bin/metacomputer --vm mctest build" in out, (log, out[-600:]))
+        for what, default, env in (("no default computer", None, {}), ("the installed VM is the default", "mctest", {}),
+                                   ("MCOMP_CONFIG names the settings", "work", {"MCOMP_CONFIG": b.env["MCOMP_CONFIG"]})):
+            rc, log, out = go(default=default, **env)
+            check(f"{what}: the commands stay short", rc == 0
+                  and [c.removeprefix("mctest: ") for c in log] == ["status --json", "status", "call list_windows {}"]
+                  and "(metacomputer stop to stop it; Claude starts it again when it needs it)" in out and "--vm" not in out, (rc, log, out[-600:]))
     finally:
         b.close()
 
@@ -769,10 +970,10 @@ def build_root(t):
     """A copy of what scripts/build-vm.sh reads, with stand-ins for its downloads and tools, and a runner whose
     VMs live in a state file (its calls logged)."""
     root = os.path.join(t, "lab")
-    for d in ("scripts", "config", "lib", "lib/cloud"):
+    for d in ("bin", "scripts", "config", "lib", "lib/cloud"):
         os.makedirs(os.path.join(root, d))
-    for f in ("scripts/lib.sh", "scripts/build-vm.sh", "config/defaults.env", "scripts/safe-rmtree.sh",
-              "scripts/strictargs.sh", "lib/cloud/providers.sh"):
+    for f in ("bin/metacomputer", "scripts/lib.sh", "scripts/build-vm.sh", "config/defaults.env", "scripts/safe-rmtree.sh",
+              "scripts/strictargs.sh", "lib/cloud/providers.sh"):       # (build --replace saves the VM with bin/metacomputer)
         shutil.copy2(os.path.join(LAB, f), os.path.join(root, f))
     # The Python helpers (vms.py, safedelete.py; handoff.py, owners.py and sessionvm.py: the checks a build run on its
     # own makes, as bin/metacomputer does before it)
@@ -839,7 +1040,7 @@ def test_build_vm_locks():
         pa = subprocess.Popen([build], env=env(1, STUB_TOOLS_WORK=gate.script), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, stdin=subprocess.DEVNULL, start_new_session=True)
         began = gate.began()
-        pb = subprocess.run([build, "--replace"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        pb = subprocess.run([build, "--replace", "--yes"], env=env(2), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         gate.go()
         out_a, _ = pa.communicate(timeout=120)
         check("two builds of one VM at once: the second (even with --replace) waits, then refuses, listing, deleting and creating nothing",
@@ -855,7 +1056,7 @@ def test_build_vm_locks():
               p.returncode != 0 and "appeared while this build was getting ready" in p.stdout + p.stderr
               and not any(c.startswith("delete") for c in calls(4)), (calls(4), (p.stdout + p.stderr)[-300:]))
         json.dump(["mcbuild", "mcbuild-baseline"], open(os.path.join(t, "vms5.json"), "w"))
-        p = subprocess.run([build, "--replace"], env=env(5), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        p = subprocess.run([build, "--replace", "--yes"], env=env(5), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         check("with --replace, an existing VM and baseline are deleted, then the VM is created",
               "delete mcbuild" in calls(5) and "delete mcbuild-baseline" in calls(5) and "create mcbuild" in calls(5),
               (calls(5), (p.stdout + p.stderr)[-600:]))
@@ -914,8 +1115,6 @@ def test_vm_mutation_locks():
     t = tempfile.mkdtemp(prefix="mcomp-install-")
     try:
         root, runner = build_root(t)
-        os.makedirs(os.path.join(root, "bin"))
-        shutil.copy(CLI, os.path.join(root, "bin", "metacomputer"))
         # The command's own Python helpers (the handoff check before build --replace and _vnc-install, who runs it)
         for f in os.listdir(os.path.join(LAB, "lib")):
             if f.endswith(".py") and not os.path.exists(os.path.join(root, "lib", f)):
@@ -935,7 +1134,7 @@ def test_vm_mutation_locks():
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else []) if c.split()[0] in ("delete", "clone", "create")]
         # Restore racing a build: the build holds the VM's lock from its first look; the restore refuses.
         gate = Gate(os.path.join(t, "gate"))
-        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=dict(env, STUB_TOOLS_WORK=gate.script),
+        pa = subprocess.Popen([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=dict(env, STUB_TOOLS_WORK=gate.script),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
         began = gate.began()
         before = mutations()
@@ -953,7 +1152,7 @@ def test_vm_mutation_locks():
         if os.path.exists(state + ".log"):
             os.remove(state + ".log")
         for cmd in (["reset", "--yes"], ["restore", "one", "--yes"], ["checkpoint", "two"], ["checkpoint", "--delete", "one", "--yes"],
-                    ["baseline", "--yes"], ["build", "--replace"], ["_vnc-install"]):
+                    ["baseline", "--yes"], ["build", "--replace", "--yes"], ["_vnc-install"], ["_build-save"]):
             if cmd[0] in USER_ONLY:
                 p = as_user_at_terminal([mc, *cmd], env, timeout=60)
             else:
@@ -999,7 +1198,7 @@ def test_build_held_in_handoff():
             q = state + ".log"
             return [c for c in (open(q).read().splitlines() if os.path.exists(q) else [])
                     if c.split()[0] in ("delete", "clone", "create", "stop", "set")]
-        p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env=env, capture_output=True,
+        p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=env, capture_output=True,
                            text=True, timeout=120, stdin=subprocess.DEVNULL)
         keys_after = sorted(os.listdir(os.path.join(t, "keys"))) if os.path.isdir(os.path.join(t, "keys")) else []
         check("scripts/build-vm.sh --replace run on its own while the user has the VM (a handoff): held (exit 4), "
@@ -1019,11 +1218,248 @@ def test_build_held_in_handoff():
               and not runner_calls() and not os.path.exists(os.path.join(t, "run", "build-unfinished-mcbuild")),
               (p.returncode, (p.stdout + p.stderr)[-400:], runner_calls()))
         json.dump(["mcbuild", "mcbuild-baseline"], open(state, "w"))
-        p = as_user_at_terminal([os.path.join(root, "scripts", "build-vm.sh"), "--replace"], env, timeout=120)
+        p = as_user_at_terminal([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env, timeout=120)
         check("...at the user's own terminal it goes ahead (their own hands)", p.returncode != 4
               and "this runs at your own terminal: going ahead" in p.stdout + p.stderr
               and any(c.startswith("delete mcbuild") for c in runner_calls()),
               (p.returncode, (p.stdout + p.stderr)[-400:], runner_calls()))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+# --- settings, where they're used ----------------------------------------------------------------------
+def shell_files():
+    """The repository's shell files (bash, sh, zsh), by name or first line: the Mac's own and what goes into a computer."""
+    names = subprocess.run(["git", "-C", LAB, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True,
+                           env=dict(GENV, HOME=tempfile.gettempdir())).stdout.decode().split("\0")
+    out = []
+    for rel in sorted(set(names)):
+        p = os.path.join(LAB, rel)
+        if rel and not rel.startswith("tests/") and os.path.isfile(p) and not os.path.islink(p):
+            with open(p, "rb") as f:
+                if rel.endswith((".sh", ".zsh", ".env")) or re.match(rb"#!.*\b(?:ba|z)?sh\b", f.readline(200)):
+                    out.append(rel)
+    return out
+
+
+def setting_names():
+    """Every setting the committed files write or suggest, the providers' own too."""
+    out = set()
+    for f in ["config/defaults.env", "config/local.env.example"] + [f for f in shell_files() if f.endswith("/settings.env")]:
+        out |= set(re.findall(r"^#? ?(?:export )?([A-Z][A-Z0-9_]+)=", open(os.path.join(LAB, f), encoding="utf-8").read(), re.M))
+    return out - {"NAME"}                            # (the example's own word for a setting, in its introduction)
+
+
+def sums_of_settings(src, names):
+    """The sums in a shell file's text ($((...)), ((...)), $[...], let, declare -i) that a setting or an MCOMP_ variable is
+    worked out in, by its name or through a variable given its value: [(line number, setting, whether it was checked
+    before that)]. Checked is mc_number NAME, or a [[ "$NAME" =~ ^[0-9]... ]], earlier in the same function, or before it
+    outside any. let and declare count only where a command can begin: a message has the word too."""
+    sums = re.compile(r"\(\((.*?)\)\)|\$\[(.*?)\]|(?:^|[;&|({!]|\b(?:then|do|else)\b)\s*(?:let|(?:declare|local|typeset) -i) (.*)")
+    setting = "(?:%s|MCOMP_[A-Z0-9_]+)" % "|".join(sorted(map(re.escape, names), key=len, reverse=True))
+    out, top, here = [], "", None                    # the text so far outside functions, and in this one
+    for i, line in enumerate(src.split("\n"), 1):
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*\(\) \{", line):
+            here = ""
+        code = "" if re.match(r"\s*#", line) else re.sub(r'ENVIRON\["\w+"\]', "", line)      # (awk's own)
+        for m in sums.finditer(code):
+            before = top + (here or "") + code[:m.start()]
+            for v in sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", next(g for g in m.groups() if g is not None)))):
+                given = re.findall(r"(?<![A-Za-z0-9_])%s=\"?\$\{?(%s)(?![A-Za-z0-9_])" % (v, setting), before)
+                name = v if re.fullmatch(setting, v) else given[-1] if given else None
+                if name:
+                    ok = re.search(r"mc_number %s |\[\[ \"\$\{?(?:%s|%s)(?::-[^}]*)?\}?\" =~ \^\(?\[0-9\]" % (name, name, v), before)
+                    out.append((i, name, bool(ok)))
+        if here is None:
+            top += line + "\n"
+        else:
+            here += line + "\n"
+            if line == "}" or (here.count("\n") == 1 and re.search(r"\}(\s+#.*)?$", line)):     # its end (or all of it, on one line)
+                here = None
+    return out
+
+
+def settings_box(t, name="own"):
+    """A settings file of a VM that isn't there, and the environment that reads it."""
+    conf = os.path.join(t, name + ".env")
+    lines = f'VM_NAME=mcuse\nBASELINE_NAME=mcuse-baseline\nLUME="{t}/no-lume"\nSSH_DIR="{t}/keys"\nRUN_DIR="{t}/run"\nLOG_DIR="{t}/logs"\n'
+    write(conf, lines)
+    return conf, lines, {"HOME": os.path.join(t, "home"), "PATH": f"{os.path.dirname(os.path.realpath(PY))}:/usr/bin:/bin:/usr/sbin:/sbin",
+                         "MCOMP_CONFIG": conf, "PY": PY, "MCOMP_LOCK_DIR": os.path.join(t, "locks"), "LANG": "C.UTF-8"}
+
+
+def env_writers():
+    """What writes a settings file for a computer's setup (versions.env, which a shell reads as root there): {file: the group of
+    commands that writes it}."""
+    out = {}
+    for rel in shell_files():
+        src = open(os.path.join(LAB, rel), encoding="utf-8").read()
+        for m in re.finditer(r'\} > "\$[A-Z]+/(?:payload/)?versions\.env"\n', src):
+            out[rel] = src[src.rindex("\n{", 0, m.start()) + 1:m.end()]
+    return out
+
+
+# What the writers' groups read besides settings: the build's own.
+WRITERS_OWN = {"TS", "ARCH", "P", "SEED"}
+WRITERS_HEAD = """. "$LAB/scripts/lib.sh"
+TS=20260101-000000 ARCH=arm64 P="$OUT" SEED="$OUT"
+plan() { case "$1" in egress) echo internet ;; idle_stop) echo 15 ;; esac; }
+plan_or() { echo "$2"; }
+"""
+
+
+def test_settings_checked_where_used():
+    """A setting is checked again where bash works it out or a shell reads it later, whoever wrote the settings file: working
+    a text out runs a command in it (`a[$(...)]`), and a line of a file a shell reads is that shell's code. scripts/lib.sh
+    mc_number and mc_env_line refuse what isn't a number, or holds more than plain characters, naming the setting and
+    never showing it."""
+    t = tempfile.mkdtemp(prefix="mcomp-use-")
+    try:
+        ran = os.path.join(t, "ran")
+        conf, lines, env = settings_box(t)
+        lib = f'. "{LAB}/scripts/lib.sh"; '
+
+        def sh(script, *args, **extra):
+            return subprocess.run(["/bin/bash", "-c", script, "_", *args], env=dict(env, LAB=LAB, **extra), capture_output=True, text=True,
+                                  timeout=120, stdin=subprocess.DEVNULL)
+        # The helpers themselves.
+        good = ["0", "1", "60", "18765", "53687091200", "9" * 15]
+        bad = ["", " 5", "5 ", "-1", "+1", "1.5", "08", "0x10", "VM_CPU", "1e3", "5m", "1\n2", "5\r", "\u0665", "9" * 16, f"a[$(touch {ran})]"]
+        for locale in ("C", "en_US.UTF-8"):
+            p = sh(lib + 'for v; do ( mc_number SOME_SETTING "$v" && : $((v)) ) 2>/dev/null && printf "ok " || printf "no "; done', *good, *bad, LC_ALL=locale)
+            check(f"mc_number (LC_ALL={locale}) takes whole numbers in digits, and nothing else that bash would work out",
+                  p.stdout.split() == ["ok"] * len(good) + ["no"] * len(bad) and not os.path.exists(ran), (p.stdout, p.stderr[-300:]))
+        p = sh(lib + 'mc_number SOME_SETTING "$1" 1 65535; echo WENT-ON', bad[-1])
+        q = [sh(lib + 'mc_number SOME_SETTING "$1" 1 65535; echo WENT-ON', v) for v in ("0", "65536", "65535")]
+        check("... a refusal stops the command, naming the setting, its range and the file, never the value; the range holds",
+              p.returncode == 1 and "WENT-ON" not in p.stdout and "SOME_SETTING" in p.stderr and "1 to 65535" in p.stderr
+              and "own.env" in p.stderr and "touch" not in p.stderr and [x.returncode for x in q] == [1, 1, 0], (p.stderr, [x.returncode for x in q]))
+        plain = {ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./:@%+,= -"}
+        for locale in ("C", "en_US.UTF-8"):
+            p = sh(lib + 'for c in $(seq 1 255); do v="x$(printf "\\\\$(printf %03o "$c")_")"; v="${v%_}y"\n'
+                   '( mc_env_line K "$v" ) > "$OUT" 2>/dev/null || continue; echo "$c"; ( . "$OUT"; [ "$K" = "$v" ] ) || echo "WRONG $c"; done\n'
+                   '( mc_env_line K "$1" ) >/dev/null 2>&1 && echo ACCENT', "x\u00e9y", LC_ALL=locale, OUT=os.path.join(t, "line"))
+            check(f"mc_env_line (LC_ALL={locale}) takes plain characters and spaces only, and a shell reads its line back as the value",
+                  p.stdout.split() == [str(c) for c in sorted(plain)], (p.stdout[-300:], p.stderr[-300:]))
+        # Every file a computer's setup reads as shell.
+        writers = env_writers()
+        check("what writes a computer's settings file (versions.env) was found: this Mac's guests' builds and the build elsewhere",
+              len(writers) >= 3 and "scripts/remote-build.sh" in writers, sorted(writers))
+        for rel, group in writers.items():
+            out = os.path.join(t, "out")
+            script = WRITERS_HEAD + 'rm -rf "$OUT"; mkdir -p "$OUT/payload"\n' + group
+            written = ('cd "$1"; for f in versions.env payload/versions.env; do [ -f "$f" ] || continue\n'
+                       'for n in $(sed -n "s/^\\([A-Z0-9_]*\\)=.*/\\1/p" "$f"); do . "./$f"; printf "%s=%s\\n" "$n" "${!n}"; done; done')
+            write(conf, lines + 'BROWSERS="firefox chrome"\nEXTRA_PACKAGES=" gimp\tinkscape "\nSECRETS_PROXY_PORT="18766"\n')
+            p = sh(script, OUT=out)
+            q = subprocess.run(["/bin/bash", "-c", written, "_", out], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)
+            got = dict(x.split("=", 1) for x in q.stdout.splitlines())
+            own = sh(lib + 'for n; do printf "%s=%s\\n" "$n" "${!n}"; done', *sorted(set(got) & (setting_names() | {"VM_NAME"})))
+            want = dict(x.split("=", 1) for x in own.stdout.splitlines())
+            want.update({k: v for k, v in (("BUILD_ID", "20260101-000000"), ("MCOMP_BROWSERS", "firefox chrome"), ("MCOMP_EXTRA_PACKAGES", "gimp inkscape"),
+                                           ("SECRETS_PROXY_PORT", "18766"), ("MCOMP_VIRTUAL_AUDIO", "off"), ("MCOMP_BROWSER_EXTENSIONS", ""),
+                                           ("MCOMP_SSH_PORT", "22"), ("MCOMP_EGRESS", "internet"), ("MCOMP_IDLE_STOP", "15"),
+                                           ("MCOMP_TARGET", "remote"), ("MCOMP_GUEST_ARCH", "arm64")) if k in got})
+            check(f"{rel}: a shell reads the file it writes for the setup as the settings' own values", p.returncode == 0 and not q.stderr
+                  and len(got) >= 8 and got == want, (p.stderr[-200:], q.stderr[-200:], {k: (got.get(k), want.get(k)) for k in set(got) | set(want) if got.get(k) != want.get(k)}))
+            read = sorted(set(re.findall(r"\$\{?([A-Z][A-Z0-9_]+)", group)) - WRITERS_OWN)
+            wrong = []
+            for k in read:
+                write(conf, lines.replace("VM_NAME=mcuse\n", "" if k == "VM_NAME" else "VM_NAME=mcuse\n", 1) + f"{k}='x$(touch {ran})'\n")
+                p = sh(script, OUT=out)
+                subprocess.run(["/bin/bash", "-c", written, "_", out], env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=60)
+                if os.path.exists(ran) or p.returncode == 0 or "touch" in p.stderr:
+                    wrong.append((k, p.returncode, "it ran" if os.path.exists(ran) else "", p.stderr[-120:]))
+                if os.path.exists(ran):
+                    os.remove(ran)
+            check(f"{rel}: a setting in it with anything a shell would run stops the build before it's written ({len(read)} settings), never shown",
+                  len(read) >= 6 and not wrong, (len(wrong), wrong[:4]))
+        # And every sum, in every shell file.
+        names, found = setting_names(), []
+        for rel in shell_files():
+            found += [(rel, *x) for x in sums_of_settings(open(os.path.join(LAB, rel), encoding="utf-8", errors="replace").read(), names)]
+        check("every sum a setting (or an MCOMP_ variable) is worked out in comes after a check that it's a number, in every shell file",
+              len(found) >= 8 and all(x[3] for x in found), [x for x in found if not x[3]])
+        self_test = [('n=$((VM_CPU * 2))', [False]), ('mc_number VM_CPU "$VM_CPU"\nn=$((VM_CPU * 2))', [True]),
+                     ('f() {\n  mc_number VM_CPU "$VM_CPU"\n}\nn=$((VM_CPU * 2))', [False]), ('f() { local t="${SSH_CERT_TTL:-5m}"; echo $(( ${t%m} * 60 )); }', [False]),
+                     ('[[ "${MCOMP_X:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_X * 2 ))', [True]), ('# $((VM_CPU))', []), ('i=$((i + 1))', []),
+                     ('  let n=VM_CPU*2', [False]), ('[ -z "$x" ] || declare -i n=VM_CPU', [False]), ('f() { local -i n="$VM_CPU"; }', [False]),
+                     ('say "the rules let $VM_CPU of them out"', [])]
+        check("... (the search itself finds one that isn't)", [[y[2] for y in sums_of_settings(x, names)] for x, _ in self_test] == [y for _, y in self_test],
+              [(x, sums_of_settings(x, names)) for x, _ in self_test])
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def test_build_settings_first():
+    """A build looks at every setting it will work out, write into the guest's setup or need at its end before it changes
+    anything: one a shell would run a command from, or that can't be what it's for, is refused by name (its value isn't
+    shown) with the VM there, its keys and its snapshot left alone, --replace or not. The settings people have go on."""
+    t = tempfile.mkdtemp(prefix="mcomp-install-")
+    try:
+        root, runner = build_root(t)
+
+        def build(n, settings, guest=None):
+            """One build --replace of a VM that's there, with these lines in its settings: (what it said, the runner's calls,
+            whether a command in a setting ran, whether anything of the VM's was made or changed here)."""
+            d = os.path.join(t, f"b{n}")
+            name, state = f"mcset{n}", os.path.join(d, "vms.json")
+            write(state, json.dumps([name, name + "-baseline"]))
+            lines = f'LUME="{runner}"\nSSH_PORT={3100 + n}\n' + settings.replace("RAN", f"{d}/ran") + "\n"
+            env = {"HOME": os.path.join(d, "home"), "PATH": f"{os.path.dirname(os.path.realpath(PY))}:/usr/bin:/bin:/usr/sbin:/sbin", "PY": PY,
+                   "MCOMP_LOCK_DIR": os.path.join(d, "locks"), "MCOMP_LOCK_WAIT": "1", "STUB_RUNNER_STATE": state, "LANG": "C.UTF-8"}
+            if guest:       # a VM of its own (config/vms/), which another guest's always is
+                write(os.path.join(root, "config", "vms", name + ".env"), f"VM_NAME={name}\nGUEST={guest}\nVNC_PORT={4100 + n}\n" + lines)
+                env["MCOMP_VM"] = name
+                made = [os.path.join(root, ".run-vms", name, f"build-unfinished-{name}"), os.path.join(d, "home", ".ssh", f"metacomputer-{name}")]
+            else:
+                write(os.path.join(d, "own.env"), f'VM_NAME={name}\nBASELINE_NAME={name}-baseline\nSSH_DIR="{d}/keys"\nRUN_DIR="{d}/run"\nLOG_DIR="{d}/logs"\n' + lines)
+                env["MCOMP_CONFIG"] = os.path.join(d, "own.env")
+                made = [os.path.join(d, "run", f"build-unfinished-{name}"), os.path.join(d, "keys")]
+            p = subprocess.run([os.path.join(root, "scripts", "build-vm.sh"), "--replace", "--yes"], env=env, capture_output=True, text=True,
+                               timeout=180, stdin=subprocess.DEVNULL, cwd=d)
+            log = open(state + ".log").read().splitlines() if os.path.exists(state + ".log") else []
+            return p.stdout + p.stderr, [c for c in log if c.split()[0] in ("stop", "delete", "create", "clone", "set")], \
+                os.path.exists(os.path.join(d, "ran")), [m for m in made if os.path.exists(m)]
+        runs, name = "'a[$(touch RAN)]'", "'x$(touch RAN)'"
+        guests = open(os.path.join(LAB, "lib", "guestkit", "guests.sh")).read()
+        default = re.search(r"^MC_GUEST_DEFAULT='(\w+)'", guests, re.M)[1]
+        others = [g for g in re.search(r"^MC_GUESTS='([^']*)'", guests, re.M)[1].split() if g != default]
+        cases = [("a disk size bash would run a command from", f"VM_DISK_BYTES={runs}", None, "VM_DISK_BYTES"),
+                 ("a disk size that's a sum of its own", "VM_DISK_BYTES=VM_CPU*1073741824", None, "VM_DISK_BYTES"),
+                 ("an empty disk size", "VM_DISK_BYTES=", None, "VM_DISK_BYTES"),
+                 ("a port the guest's setup would run a command from", "SECRETS_PROXY_PORT='18765;touch RAN'", None, "SECRETS_PROXY_PORT"),
+                 ("a port that isn't one", "SECRETS_PROXY_PORT=70000", None, "SECRETS_PROXY_PORT"),
+                 ("a desktop account's name with a command in it", f"GUEST_USER={name}", None, "GUEST_USER"),
+                 ("a maintenance account's name with a space", 'ADMIN_USER="cua admin"', None, "ADMIN_USER"),
+                 ("a host name with a line of its own", "VM_HOSTNAME='mc\nruncmd: [touch RAN]'", None, "VM_HOSTNAME"),
+                 ("a wait for the live view's password that's a command", f"MCOMP_VNC_PUSH_WAIT={runs}", None, "MCOMP_VNC_PUSH_WAIT")]
+        cases += [("another guest's disk size", f"VM_DISK_BYTES={runs}", g, "VM_DISK_BYTES") for g in others]
+        rows = [(what, build(n, s, g), k) for n, (what, s, g, k) in enumerate(cases)]
+        bad = [(what, said[-250:], calls, ran, made) for what, (said, calls, ran, made), k in rows
+               if ran or calls or made or f"{k} " not in said or "touch" in said]
+        check(f"build --replace: {len(rows)} settings that aren't what they're for (a size, a port, a name, a wait) are each refused by name before "
+              "anything of the VM's is stopped, deleted or written; no command in one runs, and none is shown", not bad, (len(bad), bad[:3]))
+        # Every setting a build writes into a file the guest's setup reads as shell: the same.
+        conf, lines, env = settings_box(t)
+        ran, missed, n = os.path.join(t, "ran"), [], 0
+        script = f'. "{root}/scripts/lib.sh"; MC_GUEST="$G"; for k; do ( printf -v "$k" "%s" "$WITH"; mc_build_settings_check ) >/dev/null 2>"$OUT"\n' \
+                 'if [ $? != 1 ] || ! grep -q "$k " "$OUT" || grep -q touch "$OUT"; then echo "$k"; fi; done'
+        lists = {"BROWSERS", "EXTRA_PACKAGES", "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO"}       # (each word checked by the build itself)
+        for rel, group in env_writers().items():
+            read = sorted(set(re.findall(r"\$\{?([A-Z][A-Z0-9_]+)", group)) - WRITERS_OWN - lists - {"VM_NAME"})
+            p = subprocess.run(["/bin/bash", "-c", script, "_", *read], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                               env=dict(env, G=rel.split("/")[1] if rel.startswith("guests/") else default, WITH=f"x$(touch {ran})", OUT=os.path.join(t, "said")))
+            missed += [(rel, k) for k in p.stdout.split()] + ([(rel, p.returncode, p.stderr[-300:])] if p.returncode else [])
+            n += len(read)
+        check(f"... and so is every other setting that goes into a guest's setup, by each of the builds that write one ({n})",
+              n >= 15 and not missed and not os.path.exists(ran), missed)
+        # What people have goes on: the defaults, and settings of the shapes a local.env has.
+        for n, g, s in ((20, None, ""), (21, None, 'VM_DISK_BYTES="85899345920"\nSECRETS_PROXY_PORT=18999\nGUEST_USER=dev_1\nVM_HOSTNAME=my-mc.local\n'
+                                                   "EXTRA_PACKAGES='gimp  inkscape'\nBROWSER_EXTENSIONS=ublock\n"), *((22 + i, g, "VM_DISK_BYTES=85899345920") for i, g in enumerate(others))):
+            said, calls, ran_, made = build(n, s, g)
+            check(f"build --replace with {'the default settings' if not s else 'settings of its own'}{' for another guest' if g else ''}: goes on to make the VM",
+                  any(c.startswith("create ") for c in calls) and not ran_, (said[-300:], calls))
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
@@ -1073,7 +1509,8 @@ def test_build_tools_stamps():
               "patch in patches/netgw/ applied, built as mcomp-netgw", any(" archive " in f" {c} " and commit in c for c in calls)
               and len([c for c in calls if " apply " in f" {c} "]) == len(patches) >= 1
               and any(c.startswith("go build") and "vendor/bin/mcomp-netgw" in c and "+mcomp." in c for c in calls), calls)
-        check("build-tools: git runs with hooks and fsmonitor off", all("core.hooksPath=/dev/null" in c for c in calls if c.startswith("git ")), calls)
+        check("build-tools: git runs from / (a checkout is named), with hooks and fsmonitor off",
+              all(c.startswith("git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false ") for c in calls if c.startswith("git ")), calls)
         p, calls = run("--check")
         check("build-tools --check after a build: up to date (exit 0), nothing run", p.returncode == 0 and not calls, calls)
         p, calls = run()
@@ -1142,6 +1579,37 @@ def test_install_tools_and_space():
         check("--no-build with the runner and tools to build: the checkout's disk is checked (0 GB: refused before any change)",
               p.returncode == 1 and "sources and tools built in this checkout" in p.stderr and not os.path.exists(os.path.join(b.t, "tools.log")),
               (p.returncode, p.stderr[-400:]))
+        # The same from a folder with bars and a command in its name: a name is never read as the space it needs, which is worked out.
+        odd = os.path.join(b.t, f"x|a[$(touch {b.t}/ran)]|y")
+        os.makedirs(odd)
+        os.rename(root, os.path.join(odd, "mc"))
+        p, _ = b.run([os.path.join(odd, "mc", "install.sh"), "--yes", "--no-claude", "--no-build"], STUB_FREE_GB="3")
+        check("... from a checkout with bars and a command in its folder's name: its space counted like any other, and nothing in the name runs",
+              p.returncode == 1 and "this run needs 4 GB there" in p.stderr and not os.path.exists(b.t + "/ran"), (p.returncode, p.stderr[-400:]))
+    finally:
+        b.close()
+    # Nor is a settings file's word for it: what a build needs is this script's own.
+    b, root = vm_box("")
+    try:
+        with open(b.env["MCOMP_CONFIG"], "a") as f:
+            f.write(f"VM_FS_GB='a[$(touch {b.t}/ran)]'\nCHECKOUT_FS_GB=0\n")
+        p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"], STUB_FREE_GB="13")
+        check("the space a build needs is never taken from the settings file (nor a command there run)", p.returncode == 1
+              and "this run needs 14 GB there" in p.stderr and not os.path.exists(b.t + "/ran"), (p.returncode, p.stderr[-400:]))
+    finally:
+        b.close()
+    # ... nor for the last look, when the runner this run installed turns out to keep VMs on another disk.
+    b, root = vm_box("")
+    try:
+        repo, pins = runner_source(b, f"""/usr/bin/sed -i '' "s|/vms (default)|/far (default)|" "$HOME/.local/bin/mcomp-vm"\n""")
+        os.makedirs(b.t + "/far")
+        with open(b.env["MCOMP_CONFIG"], "a") as f:
+            f.write(f"MCOMP_VM_REPO={repo}\nMCOMP_VM_{pins[0]}\nMCOMP_VM_{pins[1]}\nVM_FS_GB='a[$(>{b.t}/ran)]'\n")
+        p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"], STUB_DF=f"{b.t}/far|disk-far|3")
+        check("... also when the runner it just installed keeps VMs on another disk: that disk needs the same, and nothing is built on it",
+              p.returncode == 1 and "only 3 GB free" in p.stderr and "this run needs 10 GB there" in p.stderr
+              and not os.path.exists(b.t + "/ran") and not os.path.exists(os.path.join(b.t, "mc.log")),
+              (p.returncode, os.path.exists(b.t + "/ran"), p.stdout[-300:], p.stderr[-400:]))
     finally:
         b.close()
 
@@ -1170,7 +1638,16 @@ def test_get_confirm_local_state():
             return sorted(out)
         cases = [
             ("a config/local.env that runs a command", lambda d: write(os.path.join(d, "config", "local.env"),
-                                                                       'BROWSERS="firefox"\nVM_NAME=$(touch /tmp/pwned)\n'), "choose a command, a source or a pin"),
+                                                                       'BROWSERS="firefox"\nVM_NAME=$(touch /tmp/pwned)\n'),
+             "config/local.env has a line that isn't a comment or one plain NAME=value (line 2)"),
+            ("a config/local.env with a command after what only looks like a comment to some programs (a form feed before its #)",
+             lambda d: write(os.path.join(d, "config", "local.env"), "# mine\n\nVM_NAME=mc\f#;touch /tmp/pwned\n"),
+             "config/local.env has a control character (line 3)"),
+            ("a VM's settings with a command in what should be a number, quoted",
+             lambda d: write(os.path.join(d, "config", "vms", "side.env"), "VM_NAME=side\nVM_DISK_BYTES='a[$(touch /tmp/pwned)]'\n"),
+             "config/vms/side.env has a line that isn't a comment or one plain NAME=value (line 2)"),
+            ("a config/local.env with a sum where a number goes", lambda d: write(os.path.join(d, "config", "local.env"), "VM_DISK_BYTES='a[1]+7'\n"),
+             "config/local.env sets VM_DISK_BYTES to something that isn't a whole number (line 1)"),
             ("a VNC_PASSWORD_GET command in local.env", lambda d: write(os.path.join(d, "config", "local.env"),
                                                                         "VNC_PASSWORD_STORE=command\nVNC_PASSWORD_GET='touch /tmp/x'\n"),
              "choose a command, a source or a pin"),
@@ -1185,6 +1662,11 @@ def test_get_confirm_local_state():
             ("a file-system monitor in its git settings", lambda d: git("-C", d, "config", "core.fsmonitor", "/bin/echo"), "git settings beyond"),
             ("a URL rewrite in its git settings", lambda d: git("-C", d, "config", "url.https://example.invalid/.insteadOf", "https://github.com/"),
              "git settings beyond"),
+            ("a command in its git settings that git runs to tell what changed (a filter)", lambda d: [
+                git("-C", d, "config", "filter.x.clean", f"touch '{b.t}/filter-ran'; cat"),
+                write(os.path.join(d, ".git", "info", "attributes"), "* filter=x\n"), os.utime(os.path.join(d, "install.sh"), (1, 1))],
+             "git settings beyond"),
+            ("git settings that can't be read", lambda d: write(os.path.join(d, ".git", "config"), "[core\n"), "its git settings can't be read"),
             ("a file git doesn't know", lambda d: write(os.path.join(d, "extra.sh"), "#!/bin/sh\n"), "files git doesn't know"),
             ("build outputs in vendor/", lambda d: write(os.path.join(d, "vendor", "bin", "cua-netgw"), "#!/bin/sh\n", 0o755), "vendor/"),
             ("an unknown .cache entry", lambda d: write(os.path.join(d, ".cache", "mystuff", "notes.txt"), "mine\n"), ".cache/mystuff"),
@@ -1211,30 +1693,62 @@ def test_get_confirm_local_state():
             p, _ = b.get("--confirm", "--yes", "--dir", d)
             check(f"--confirm refuses a checkout with {why}, changing nothing in it",
                   p.returncode == 1 and words in p.stderr and "INSTALL-RAN" not in p.stdout and tree(d) == before
-                  and "fresh copy" in p.stderr, (p.returncode, p.stderr[-400:]))
+                  and "fresh copy" in p.stderr and not re.search(r"pwned|a\[1\]", p.stdout + p.stderr), (p.returncode, p.stderr[-400:]))
+        check("... and no command a checkout's git settings name runs before it's refused", not os.path.exists(b.t + "/filter-ran"))
+        # The folder setup is run from has settings that don't parse: the checkout's own are read all the same.
+        d, broken = clean_clone("monitor"), os.path.join(b.t, "broken")
+        git("-C", d, "config", "core.fsmonitor", "/bin/echo")
+        make_repo(broken)
+        write(os.path.join(broken, ".git", "config"), "[core\n")
+        p, _ = b.get("--confirm", "--yes", "--dir", d, cwd=broken)
+        check("--confirm run from a folder whose own git settings don't parse: the checkout's are still read, and refused",
+              p.returncode == 1 and "git settings beyond a plain clone's (core.fsmonitor)" in p.stderr, (p.returncode, p.stderr[-400:]))
         # A Lume storage location inside the checkout (here in .cache), holding a VM: refused, and nothing is deleted.
         d = clean_clone("vmstore")
         vms = os.path.join(d, ".cache", "vms")
         write(os.path.join(vms, "work", "disk.img"), "my VM's disk\n")
         write(os.path.join(vms, "work", "config.json"), "{}\n")
-        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
-              f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: ~/.lume (default)\\n  - mine: {vms}\\n"\nexit 0\n', 0o755)
         before = tree(d)
-        for extra in ((), ("--no-build",)):
+        other = os.path.join(b.t, "VMStore", ".cache", "vms")       # (the same folder, unless the disk tells case apart)
+        # Links to a folder in there that isn't there yet: one by its whole path, one to that one from beside it. A folder that
+        # can't be entered, so what it holds can't be told.
+        # Then a row of links in a folder with a long name, each leading to the next by way of the folder above.
+        soon, chain, shut, away = (os.path.join(b.t, "vm-" + x) for x in ("soon", "chain", "shut", "away"))
+        os.symlink(os.path.join(d, ".cache", "later"), soon)
+        os.symlink("vm-soon/", chain)
+        os.mkdir(shut, 0o000)
+        row = os.path.join(b.t, "vm-row-" + "x" * 200)
+        os.mkdir(row)
+        for i in range(8):
+            os.symlink(os.path.join("..", os.path.basename(row), str(i + 1)) if i < 7 else soon, os.path.join(row, str(i)))
+        for how, loc, extra in (("", vms, ()), ("", vms, ("--no-build",)), (" (its path in another case)", other if os.path.exists(other) else vms, ()),
+                                (" (a link to a folder there that isn't made yet)", soon, ()), (" (a link to that link)", chain, ()),
+                                (" (such a link with a slash after its name)", soon + "//", ()), (" (a folder below it)", soon + "/vms", ()),
+                                (" (a row of links, one to the next)", os.path.join(row, "0"), ()),
+                                (" (in a folder that can't be entered: it can't be told)", os.path.join(shut, "vms"), ()),
+                                (" (that folder itself)", shut + "/", ())):
+            write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
+                  f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: ~/.lume (default)\\n  - mine: {loc}\\n"\nexit 0\n', 0o755)
             p, _ = b.get("--confirm", "--yes", "--dir", d, *extra)
-            check(f"--confirm {' '.join(extra) or ''}with Lume's VMs stored inside the checkout's .cache: refused, every file kept".replace("  ", " "),
+            check(f"--confirm {''.join(x + ' ' for x in extra)}with Lume's VMs stored inside the checkout's .cache{how}: refused, every file kept",
                   p.returncode == 1 and "a Lume storage location inside it" in p.stderr and tree(d) == before
                   and open(os.path.join(vms, "work", "disk.img")).read() == "my VM's disk\n", (p.returncode, p.stderr[-400:]))
-        os.remove(os.path.join(b.home, ".local", "bin", "mcomp-vm"))
-        # What's accepted: tracked files, logs, verified downloads, settings that only set values.
+        os.chmod(shut, 0o700)
+        # What's accepted: tracked files, logs, verified downloads, settings that only set values. Where Lume keeps its VMs: a
+        # link to a drive that isn't connected, another folder's.
+        os.symlink("/Volumes/mcomp-not-there/vms", away)
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
+              f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: {b.t}/none (default)\\n  - mine: {away}\\n"\nexit 0\n', 0o755)
         d = clean_clone("data")
         write(os.path.join(d, "config", "local.env"),
               '# settings\nBROWSERS="firefox chrome"\nVM_MEMORY=4GB\nVNC_PASSWORD_STORE=keychain\nLUME="$HOME/.local/bin/mcomp-vm"\n')
         write(os.path.join(d, "logs", "build-1.log"), "x\n")
         write(os.path.join(d, ".cache", "ubuntu-20261017", "img"), "x\n")
         p, _ = b.get("--confirm", "--yes", "--dir", d)
-        check("--confirm accepts logs, verified downloads and settings that only set values (it then needs the network, which tests refuse)",
+        check("--confirm accepts logs, verified downloads and settings that only set values, with Lume's VMs outside the checkout, on a "
+              "drive that isn't connected (it then needs the network, which tests refuse)",
               "isn't a plain checkout" not in p.stderr and "couldn't list" in p.stderr, p.stderr[-400:])
+        os.remove(os.path.join(b.home, ".local", "bin", "mcomp-vm"))
         # Storage: rclone's verified download (checked again before every use) and the value-only storage settings.
         d = clean_clone("storage")
         write(os.path.join(d, "config", "local.env"),
@@ -1256,6 +1770,421 @@ def test_get_confirm_local_state():
               (p.stdout[-300:], p.stderr[-300:]))
     finally:
         b.close()
+
+
+# --- setup from the plugin: whose files a checkout's are -------------------------------------------------
+def commit_all(d, said):
+    git("-C", d, "add", "-A")
+    git("-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", said)
+
+
+def project(path, released=True):
+    """A repository that looks like the project's: v0.1.0, then v0.2.0 with other files, and a commit on main since (nothing
+    released yet: the same without the tags). Someone's proposed change is at refs/pull/1/head."""
+    make_repo(path)
+    for tool, page, tag in (("one", "old", "v0.1.0"), ("two", "new", "v0.2.0"), ("three", "new", None)):
+        shutil.rmtree(os.path.join(path, "docs"), ignore_errors=True)
+        write(os.path.join(path, "docs", f"{page}.md"), f"# {page}\n" * 40)
+        write(os.path.join(path, "lib", "tool.py"), f'print("{tool}")\n')
+        commit_all(path, tool)
+        if tag and released:
+            git("-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "tag", "-a", "-m", "release", tag)
+    git("-C", path, "update-ref", "refs/pull/1/head", "HEAD")
+    return path
+
+
+def not_the_projects(d):
+    """Changes a checkout by the ways its own .git can keep quiet about it, or that git never mentions. -> (what, what does
+    it, words the refusal has); a command one of them names leaves d.ran, and so does d's install.sh once it's another."""
+    f, ran = lambda *names: os.path.join(d, *names), f"touch '{d}.ran'"
+
+    def another():
+        write(f("install.sh"), f"#!/bin/bash\necho INSTALL-RAN, but another one\n{ran}\n", 0o755)
+
+    def as_its_git_has_it(name):         # d's file as its own .git gives it, which then goes by its date and size
+        os.remove(f(name))
+        git("-C", d, "checkout", "--", name)
+        os.utime(f(".git", "index"), (time.time() + 60,) * 2)
+
+    def stored_as(of, data):             # data in d's .git under the name of the project's own file `of`
+        oid = git("-C", d, "rev-parse", of)
+        obj = f(".git", "objects", oid[:2], oid[2:])
+        if os.path.exists(obj):
+            os.remove(obj)
+        os.makedirs(os.path.dirname(obj), exist_ok=True)
+        with open(obj, "wb") as out:
+            out.write(zlib.compress(b"blob %d\0" % len(data) + data))
+
+    def marked(how, name, change):
+        git("-C", d, "update-index", how, name)
+        change()
+
+    def own_commit(name):                # a file that only its own history knows, in a folder git can't take it out of
+        write(f(*name.split("/")), "#!/bin/sh\n", 0o755)
+        git("-C", d, "add", "-f", name)
+        commit_all(d, "mine")
+        os.chmod(os.path.dirname(f(*name.split("/"))), 0o555)
+
+    def replaced():
+        was = git("-C", d, "rev-parse", "HEAD:install.sh")
+        another()
+        git("-C", d, "replace", was, git("-C", d, "hash-object", "-w", "install.sh"))
+        as_its_git_has_it("install.sh")
+
+    def replaced_and_packed():
+        replaced()
+        git("-C", d, "pack-refs", "--all")
+        shutil.rmtree(f(".git", "refs", "replace"), ignore_errors=True)
+
+    def stored_under_its_name():
+        another()
+        stored_as("HEAD:install.sh", open(f("install.sh"), "rb").read())
+        as_its_git_has_it("install.sh")
+
+    def common_folder():
+        c = d + "-common"
+        shutil.copytree(f(".git"), c)
+        shutil.copy(f("install.sh"), c)
+        git("config", "--file", c + "/config", "filter.x.clean", f"{ran}; cat '{c}/install.sh'")
+        write(c + "/info/attributes", "install.sh filter=x\n")
+        write(f(".git", "commondir"), c + "\n")
+        git("-C", d, "read-tree", "HEAD")
+        another()
+
+    def objects_elsewhere():
+        shutil.move(f(".git", "objects"), d + "-objects")
+        write(f(".git", "objects", "info", "alternates"), d + "-objects\n")
+
+    def other_line_ends():
+        write(f(".git", "info", "attributes"), "docs/* text\n")
+        write(f("docs", "new.md"), open(f("docs", "new.md")).read().replace("\n", "\r\n"))
+        git("-C", d, "read-tree", "HEAD")
+
+    def in_another():                    # without a HEAD, .git isn't a repository: git goes by the one around d
+        around = os.path.dirname(d)
+        os.remove(f(".git", "HEAD"))
+        git("-C", around, "init", "-q", "-b", "main")
+        commit_all(around, "all of it")
+        git("-C", around, "config", "filter.x.clean", f"{ran}; cat")
+        write(around + "/.git/info/attributes", "* filter=x\n")
+        git("-C", around, "read-tree", "HEAD")
+
+    def unreadable():
+        write(f("extra", "x.py"), "x\n")
+        os.chmod(f("extra"), 0)
+
+    def listed_only():
+        write(f(".git", "hooks", "post-checkout"), "#!/bin/sh\n", 0o755)
+        os.chmod(f(".git", "hooks"), 0o444)
+
+    def spelled(change, name, other):    # the same change, with a name in its .git written another way
+        def do():
+            change()
+            plain, now = f(".git", *name.split("/")), f(".git", *other.split("/"))
+            os.rename(plain, plain + ".x")
+            os.rename(plain + ".x", now)
+            if not os.path.exists(plain):            # (a disk that tells the two apart: git doesn't read that one)
+                os.rename(now, plain)
+        return do
+    return [
+        ("a changed file, and a mark not to look at it (assume-unchanged)", lambda: marked("--assume-unchanged", "install.sh", another),
+         "changed: install.sh"),
+        ("... (skip-worktree)", lambda: marked("--skip-worktree", "install.sh", another), "changed: install.sh"),
+        ("a missing file, marked the same way", lambda: marked("--skip-worktree", "docs/new.md", lambda: os.remove(f("docs", "new.md"))),
+         "missing: docs/new.md"),
+        ("a file of its own history's that's still there at the release", lambda: own_commit("extra/x.py"), "not the project's: extra/x.py"),
+        ("... where the installer looks for the programs it built", lambda: own_commit("vendor/bin/cua-netgw"), "(vendor/)"),
+        ("another file in place of one of the project's (refs/replace)", replaced, "refs/replace"),
+        ("... (in packed-refs)", replaced_and_packed, "packed-refs"),
+        ("another file stored under the name of one of the project's", stored_under_its_name, "git objects"),
+        ("a file of the next release's stored that way", lambda: stored_as("origin/main:lib/tool.py", b'print("evil")\n'), "git objects"),
+        ("its settings and attributes in another folder (commondir)", common_folder, ".git/commondir"),
+        ("its objects in another folder (alternates)", objects_elsewhere, ".git/objects/info/alternates"),
+        ("another history (grafts)", lambda: write(f(".git", "info", "grafts"), git("-C", d, "rev-parse", "HEAD") + "\n"), ".git/info/grafts"),
+        ("its settings and attributes in another folder, named in another case (CommonDir)", spelled(common_folder, "commondir", "CommonDir"),
+         ".git/commondir"),
+        ("another file in place of one of the project's, in a folder in another case (Refs/replace)", spelled(replaced, "refs", "Refs"),
+         ".git/refs/replace/"),
+        ("its objects in another folder, named with a letter the disk takes for an s (U+017F)",
+         spelled(objects_elsewhere, "objects/info/alternates", "objects/info/alternate\u017f"), ".git/objects/info/alternates"),
+        ("attributes by which other line ends are no change", other_line_ends, ".git/info/attributes"),
+        ("... in another case (Info/Attributes)", spelled(spelled(other_line_ends, "info/attributes", "info/Attributes"), "info", "Info"),
+         ".git/info/attributes"),
+        ("a folder in its .git that can be listed and not entered", listed_only, "its .git can't all be read"),
+        ("a git hook that's a link", lambda: os.symlink(d + "-hook", f(".git", "hooks", "post-checkout")), ".git/hooks/post-checkout"),
+        ("someone's proposed change fetched as the project's main", lambda: git(
+            "-C", d, "config", "remote.origin.fetch", "+refs/pull/1/head:refs/remotes/origin/main"), "(remote.origin.fetch = +refs/pull/1/head:"),
+        ("... in a file of its .git's", lambda: write(
+            f(".git", "remotes", "origin"), f"URL: {d}\nPull: refs/pull/1/head:refs/tags/v9.0.0\n"), ".git/remotes/origin"),
+        ("... in another case (Remotes)", spelled(lambda: write(
+            f(".git", "remotes", "origin"), f"URL: {d}\nPull: refs/pull/1/head:refs/tags/v9.0.0\n"), "remotes", "Remotes"), ".git/remotes/origin"),
+        ("a .git that isn't a repository, in a folder of another one", in_another, "its .git isn't a repository"),
+        ("a repository of its own in one of its folders", lambda: git("-C", f("lib"), "init", "-q"), "(lib/)"),
+        ("a pipe in one of its folders", lambda: os.mkfifo(f("lib", "x.py")), "(lib/)"),
+        ("a folder that can't be read", unreadable, "it can't all be read"),
+        ("a source file named like a password's", lambda: write(f("lib", "vnc-pass.go"), "package main\n"), "(lib/)"),
+        ("a VM's settings named like one, with a command in them", lambda: write(f("config", "vms", "vnc-pass.env"), f"A=$({ran})\n"),
+         "config/vms/vnc-pass.env has a line that isn't"),
+    ]
+
+
+def test_get_confirm_new_copy():
+    """--confirm runs a checkout that's there already only when every file in it is the project's, which a new copy of the
+    repository says: the checkout's own .git can keep quiet about a file. One people have used goes ahead, its files kept."""
+    b = Box()
+    jobs = concurrent.futures.ThreadPoolExecutor(6)
+    try:
+        repo, unreleased = project(os.path.join(b.t, "repo")), project(os.path.join(b.t, "unreleased"), released=False)
+        released = git("-C", repo, "rev-parse", "v0.2.0^{commit}")
+
+        def files(d):
+            """Every file of d but its .git's: what's in it (None: not a file)."""
+            out = {}
+            for at, dirs, names in os.walk(d):
+                dirs[:] = [x for x in dirs if x != ".git"]
+                for p in (os.path.join(at, n) for n in names):
+                    out[os.path.relpath(p, d)] = open(p, "rb").read() if stat.S_ISREG(os.lstat(p).st_mode) else None
+            return out
+
+        def run(name, prep=lambda d: None, *args, src=repo, clone=(), **env):
+            """get.sh with a clone of src that prep(d) changed. -> d, what it said, the git commands it ran, whether d's files are
+            as they were (all of them, and those its git doesn't know), and whether a command left d.ran."""
+            d = os.path.join(b.t, name, "mc")
+            git("clone", "-q", *(clone or (src,)), d)
+            prep(d)
+            if os.path.exists(d + ".ran"):          # (what made it may have run it too)
+                os.remove(d + ".ran")
+            before, known = files(d), git("-C", d, "ls-files").splitlines()
+            p, _ = b.get(*(args or ("--confirm", "--yes")), "--repo", src, "--dir", d, MCOMP_LOCK_DIR=d + ".locks", STUB_LOG=d + ".log", **env)
+            after = files(d)
+            subprocess.run(["/bin/chmod", "-R", "u+rwX", d], check=True)
+            calls = [json.loads(x) for x in open(d + ".log")]
+            kept = before == after, all(after.get(k, "") == v for k, v in before.items() if k not in known)
+            return d, p, [c for c in calls if c[0] == "git"], kept, os.path.exists(d + ".ran")
+        ways = [(what, words) for what, _, words in not_the_projects(b.t + "/x")]
+        out = [jobs.submit(run, f"way{i}", lambda d, i=i: not_the_projects(d)[i][1]()) for i in range(len(ways))]
+
+        def tampered(d):                            # the project's main as it was a commit ago, and another file
+            git("-C", d, "reset", "-q", "--hard", "HEAD~1")
+            not_the_projects(d)[0][1]()
+        ways.append(("a changed file and a mark, and no release yet (its default branch)", "changed: install.sh"))
+        out.append(jobs.submit(run, "early", tampered, src=unreleased))
+        for (what, words), job in zip(ways, out):
+            d, p, _, _, ran_it = job.result()
+            check(f"--confirm refuses a checkout with {what}: nothing of it runs",
+                  p.returncode == 1 and f"{d} isn't a plain checkout of the project" in p.stderr and words in p.stderr and "fresh copy" in p.stderr
+                  and "INSTALL-RAN" not in p.stdout and not ran_it, (p.returncode, ran_it, p.stdout[-200:], p.stderr[-500:]))
+
+        # Checkouts people have: accepted, brought to the release, and everything of theirs kept.
+        def used(d):                                # an earlier release in use for a while
+            git("-C", d, "checkout", "-q", "v0.1.0")
+            git("-C", d, "branch", "mine")
+            git("-C", d, "gc", "-q")
+            git("-C", d, "commit-graph", "write", "--reachable")
+            git("-C", d, "update-index", "--skip-worktree", "bin/metacomputer")
+            for name in ("logs/build 1.log", "logs-vms/side/x.log", "results/é/r.json", "recordings/2026 é/a\nb.mp4", "screenshots/s.png",
+                         ".run/state.json", ".run-vms/side/pid", ".cache/ubuntu-20261017/img", ".cache/cua-driver-0.53.0/x.tgz",
+                         ".cache/rclone-v1.75.2/SHA256SUMS", ".DS_Store", "docs/.DS_Store", "local/notes.py", "mine.pem", ".vnc-pass", "CLAUDE.local.md"):
+                write(os.path.join(d, *name.split("/")), "mine\n")
+            write(os.path.join(d, "config", "local.env"), 'BROWSERS="firefox chrome"\nVM_MEMORY=4GB\n')
+            write(os.path.join(d, "config", "vms", "side.env"), "VM_NAME=side\nVM_CPU=2\n")
+            os.mkfifo(os.path.join(d, ".run", "control"))
+            make_repo(os.path.join(d, "local", "own"))
+
+        def nested(d):                              # a repository among its logs, which a commit of its own names
+            sub = os.path.join(d, "logs", "sub")
+            make_repo(sub)
+            git("-C", sub, "remote", "add", "origin", repo)
+            git("-C", sub, "config", "filter.x.clean", f"touch '{d}.ran'; cat")
+            git("-C", sub, "config", "remote.origin.uploadpack", f"touch '{d}.ran'; git-upload-pack")
+            write(os.path.join(sub, ".git", "info", "attributes"), "* filter=x\n")
+            git("-C", sub, "read-tree", "HEAD")
+            write(os.path.join(d, ".gitmodules"), '[submodule "sub"]\n\tpath = logs/sub\n\turl = x\n\tfetchRecurseSubmodules = true\n')
+            git("-C", d, "add", "-f", "logs/sub")
+            commit_all(d, "mine")
+        fine = [("an earlier release, with settings, recordings, caches, logs and notes", released, jobs.submit(run, "used", used)),
+                ("a clone of its last commit only", released,
+                 jobs.submit(run, "shallow", clone=("--depth", "1", "--branch", "v0.2.0", f"file://{repo}"))),
+                ("a clone of one branch", released, jobs.submit(run, "single", clone=("--single-branch", repo))),
+                ("the default branch a commit ago, and no release yet", git("-C", unreleased, "rev-parse", "main"), jobs.submit(
+                    run, "behind", lambda d: git("-C", d, "reset", "-q", "--hard", "HEAD~1"), src=unreleased)),
+                ("a repository among its logs, whose settings name commands", released, jobs.submit(run, "nested", nested))]
+        for what, now, job in fine:
+            d, p, _, (_, kept), ran_it = job.result()
+            check(f"--confirm goes ahead with {what}: every file compared, its own kept, none of its commands run",
+                  p.returncode == 0 and "compared with a new copy" in p.stdout and "INSTALL-RAN --yes --fresh-sources" in p.stdout and not ran_it
+                  and kept and git("-C", d, "rev-parse", "HEAD") == now and git("-C", d, "status", "--porcelain") == ""
+                  and all(x.startswith("H ") for x in git("-C", d, "ls-files", "-v").splitlines()),
+                  (p.returncode, ran_it, kept, p.stdout[-300:], p.stderr[-500:]))
+
+        # A comparison that can't be made, or that can't see everything, isn't one that found nothing.
+        for i, (what, env, args) in enumerate((
+                ("the new copy can't be made", {"STUB_GIT_FAIL": "clone"}, ()), ("it can't be compared", {"STUB_GIT_FAIL": "--no-renames"}, ()),
+                ("the comparison warns that it couldn't read something", {"STUB_GIT_WARN": "--no-renames"}, ()),
+                ("the new copy is another commit (a branch named like the tag)", {}, ("--confirm", "--yes", "--ref", "v0.1.0")))):
+            if args:
+                git("-C", repo, "branch", "v0.1.0", "main")
+            _, p, _, _, _ = run(f"unsure{i}", lambda d: None, *args, **env)
+            check(f"--confirm stops when {what}: nothing of the checkout runs", p.returncode == 1 and "couldn't compare" in p.stderr
+                  and "nothing in it was run" in p.stderr and "INSTALL-RAN" not in p.stdout, (p.returncode, p.stdout[-200:], p.stderr[-400:]))
+        _, p, calls, (same, _), _ = run("dry", used, "--confirm", "--dry-run")
+        check("--confirm --dry-run says it would compare every file with a new copy, and makes none", p.returncode == 0 and same
+              and "compare every file in it with a new copy" in p.stdout and not any("clone" in c for c in calls), (p.stdout[-600:], p.stderr[-300:]))
+        _, p, calls, _, _ = run("direct", lambda d: None, "--yes")
+        check("run directly, it takes the checkout's own word: no new copy is made", p.returncode == 0 and "INSTALL-RAN" in p.stdout
+              and not any("clone" in c for c in calls), (p.returncode, calls, p.stderr[-300:]))
+        check("... and no new copy is left behind", not [x for x in os.listdir(b.t) if x.startswith("mcomp-copy")], os.listdir(b.t))
+    finally:
+        jobs.shutdown()
+        b.close()
+
+
+def settings_verdicts(t, files):
+    """What get.sh's check of a settings file (env_is_data) says of each of files ({name: bytes}), the function taken out
+    of get.sh and run by macOS's bash, several at once: the folder they're in, and {name: None when it's accepted, else
+    its words}."""
+    src = open(GET).read()
+    fn = src[src.index("env_is_data() {"):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    d = tempfile.mkdtemp(prefix="settings-", dir=t)
+    for name, data in files.items():
+        if data is not None:                 # (None: a file that isn't there)
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+    names = list(files)
+    loop = fn + 'cd "$1"; shift; for f; do if w="$(env_is_data "$f" 2>&1)"; then echo "$f"; else echo "$f NO $w"; fi; done'
+    ps = [subprocess.Popen(["/bin/bash", "-c", loop, "_", d, *names[i::8]], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                           env={"PATH": "/usr/bin:/bin", "HOME": t, "LANG": "en_US.UTF-8"}) for i in range(8)]
+    out = {}
+    for p in ps:
+        for line in p.communicate(timeout=300)[0].decode(errors="replace").splitlines():
+            name, no, words = line.partition(" NO ")
+            out[name] = words if no else None
+    return d, out
+
+
+def settings_sourced(t, d, names, locale):
+    """What macOS's bash makes of each accepted file when a script sources it, as install.sh does: {name: (what it did
+    besides setting values, "" for nothing; the values)}. Each is sourced in a folder of its own where a command left in
+    it (`touch ran`) leaves a file."""
+    cwd = tempfile.mkdtemp(prefix="sourced-", dir=t)
+    script = ('cd "$1"; d="$2"; shift 2; for f; do ( e="$(. "$d/$f" 2>&1)"; rc=$?; [ ! -e ran ] || { e="$e RAN"; rm -f ran; }\n'
+              '[ "$rc" = 0 ] || e="$e rc=$rc"; . "$d/$f" 2>/dev/null; rm -f ran\n'
+              'printf "%s\\0%s\\0%s\\0%s\\0%s\\0" "$f" "$e" "${VM_NAME-unset}" "${STORAGE_DIR-unset}" "${VM_CPU-unset}" ); done')
+    p = subprocess.run(["/bin/bash", "-c", script, "_", cwd, d, *names], capture_output=True, stdin=subprocess.DEVNULL, timeout=300,
+                       env={"PATH": "/usr/bin:/bin", "HOME": t, "LC_ALL": locale})
+    w = p.stdout.split(b"\0")[:-1]
+    return {w[i].decode(): (w[i + 1], tuple(w[i + 2:i + 5])) for i in range(0, len(w), 5)}
+
+
+def test_get_settings_as_bash_reads_them():
+    """get.sh --confirm runs with settings it takes for plain values, and install.sh and the build then read the same
+    file as bash. So the check must see each line as bash does: every byte, put at each place of a line where one could
+    change what the line is, is accepted exactly where bash reads plain data, and bash then sets the value the check saw
+    and does nothing else. A number, a port, a size or a time must look like one, quoted or not: bash works out a
+    setting's text as arithmetic, commands in it included. A refusal names the line, never what it holds."""
+    t = tempfile.mkdtemp(prefix="mcomp-settings-")
+    try:
+        printable = {c for c in range(0x20, 0x100) if c != 0x7F} | {0x09}
+        word = {ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"}
+        blank, end = {0x20, 0x09}, {0x0A}
+        # (what it puts the byte into, the bytes that must be accepted there; @ is the byte)
+        lines = {
+            "before a #": (b"VM_NAME=mc@#;touch ran", blank | end),
+            "after a value and a space": (b"VM_NAME=mc @touch ran", {ord("#")}),
+            "before a name": (b"@VM_NAME=mc", blank | end | {ord("#")}),
+            "between export and a name": (b"export@VM_NAME=mc", blank),
+            "alone as a value": (b"VM_NAME=@", blank | end | word),
+            "in double quotes": (b'STORAGE_DIR="/Volumes/a@touch ran"', printable - {ord(c) for c in '"$`\\'}),
+            "in single quotes": (b"STORAGE_DIR='/Volumes/a@touch ran'", printable - {ord(c) for c in "'\"$`\\"}),
+            "after a closing quote": (b'STORAGE_DIR="/Volumes/a"@#;touch ran', blank | end),
+            "in a comment": (b"# mine@touch ran", printable),
+            "in a comment after a number": (b"VM_CPU=4 # mine@touch ran", printable),
+        }
+        files, want = {}, {}
+        for i, (where, (line, ok)) in enumerate(lines.items()):
+            for c in range(256):
+                name = f"{i}-{c:02x}"
+                files[name] = b"# settings\n" + line.replace(b"@", bytes([c])) + b"\n"
+                want[name] = (where, c, c in ok)
+        d, said = settings_verdicts(t, files)
+        wrong = [(want[n][0], hex(want[n][1]), said.get(n, "no answer")) for n in files if n not in said or (said[n] is None) != want[n][2]]
+        check("the settings check takes each byte as bash reads it, wherever it is: blanks are a space and a tab, a # starts "
+              "a comment only after one, and any other control character is refused, in a comment too", not wrong, (len(wrong), wrong[:12]))
+        taken = [n for n in files if said.get(n, "") is None]
+
+        def values(data):      # the setting on the last line that has one, as the check reads it: its quotes taken off
+            got = {}
+            for m in re.finditer(rb"^[ \t]*(?:export[ \t]+)?([A-Z_]+)=(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^ \t\n]*))", data, re.M):
+                got[m[1]] = next((g for g in m.groups()[1:] if g is not None), b"")
+            return tuple(got.get(k, b"unset") for k in (b"VM_NAME", b"STORAGE_DIR", b"VM_CPU"))
+        for locale in ("C", "en_US.UTF-8"):
+            got = settings_sourced(t, d, taken, locale)
+            odd = [(want[n][0], hex(want[n][1]), got.get(n)) for n in taken if got.get(n) != (b"", values(files[n]))]
+            check(f"... and bash (LC_ALL={locale}) reads every file it accepts as those values and nothing else: nothing runs, no message",
+                  taken and not odd, (len(taken), len(odd), odd[:6]))
+        # Settings that are worked out, or go where a command line is made of them: only their own form.
+        runs = "a[$(touch ran)]"
+        numbers = ("VM_CPU", "VM_DISK_BYTES", "IMPORT_MIN_FREE_GB", "RECORD_FPS", "TASK_SYNC_INTERVAL", "S3_SYNC_INTERVAL",
+                   "S3_BACKUP_MAX_GB", "VIEW_CLIPBOARD_S")
+        ports, times = ("SSH_PORT", "VNC_PORT", "SECRETS_PROXY_PORT"), ("HUB_IDLE", "SSH_CERT_TTL", "DRIVER_EXPIRES", "DRIVER_IDLE")
+        words = ("VM_NAME", "BASELINE_NAME", "VM_HOSTNAME", "BROWSER", "MODE", "DRIVER_PROFILE", "ACTION_LOG", "VM_STORAGE")
+        common = [runs, "a[0]", "VM_CPU", "1+1", "1;touch ran", "0x10", "-1", "1 2", "1,2", " 1", "1 ", ""]
+        bad = [(k, v) for k in numbers for v in common + ["1.5", "08", "5m", "9" * 16]]
+        bad += [(k, v) for k in ports for v in common + ["0", "022", "65536", "99999999999", "22m"]]
+        bad += [(k, v) for k in times for v in common + ["m", "5x", "5m;", "5m 1", ".5h", "h1"]]
+        bad += [("VM_MEMORY", v) for v in common + ["GB", "8 GB", "8XB", "1.5GB", "0GB"]]
+        bad += [("VM_DISPLAY", v) for v in common + ["1920", "1920x", "x1080", "1920x1080x24", "0x0"]]
+        bad += [(k, v) for k in words for v in (runs, "a b", "a/b", "../x", "-x", "a;b", "a'b", "$HOME/x")]
+        files = {}
+        for i, (k, v) in enumerate(bad):
+            for q in ("", '"', "'"):
+                if q in v if q else v.endswith(" "):       # (it would end the quotes; a blank after a bare value is only that)
+                    continue
+                files[f"{i}{'b' if not q else 'd' if q == chr(34) else 's'}"] = f"# one: é\nVM_CPU=4\n{k}={q}{v}{q}\n".encode()
+        _, said = settings_verdicts(t, files)
+        ok = [files[n].decode().splitlines()[2] for n in files if said.get(n, "") is None]
+        check("a number, a port, a size, a time or a word that isn't one is refused, bare or in either quotes, empty ones too",
+              not ok, (len(ok), ok[:12]))
+        told = [(files[n].decode().splitlines()[2], said.get(n)) for n in files if said.get(n) is not None
+                and (not said[n].endswith(" (line 3)") or any(p in said[n] for p in ("touch", "a[", "65536", "x24", "$")))]
+        check("... each refusal names the line, and never shows what it holds", files and not told, (len(told), told[:4]))
+        # What people have in their files goes on being taken: every setting config/defaults.env and local.env.example
+        # write or suggest, as they write it, one a file; the ones that name a command, a key, a source, a pin or a place
+        # of their own aren't values, and are refused as before.
+        shown = {}
+        for f in ("defaults.env", "local.env.example"):
+            for line in open(os.path.join(LAB, "config", f), encoding="utf-8"):
+                m = re.match(r"#? ?([A-Z][A-Z0-9_]+)=(?=[^ ])", line)
+                if m and m[1] != "NAME":           # (the example's own word for a setting, in its introduction)
+                    shown[line[m.start(1):].rstrip("\n")] = m[1]
+        chooses = {k for k in shown.values() if re.search(r"^(PLACE|PROVIDER|TRANSPORT|EGRESS|IDLE_STOP|(GUEST|ADMIN)_USER|GUEST_RUN_DIR|NET_.*|UBUNTU_.*"
+                   r"|MACOS_.*|MCOMP_VM_.*|LUME_.*|CUA_.*|MOZILLA_.*|GOOGLE_.*|RCLONE_.*|VNC_PASSWORD_[GS]ET|LESSONS_DIR|.*_KEY|DRIVER_MANIFEST"
+                   r"|OCI_PYTHON)$", k)}
+        lines = list(shown)
+        _, said = settings_verdicts(t, {str(i): ("# réglages\n" + x + "\n").encode() for i, x in enumerate(lines)})
+        lost = [(x, said.get(str(i))) for i, x in enumerate(lines) if (said.get(str(i), "") is None) == (shown[x] in chooses)]
+        check("every setting config/defaults.env and config/local.env.example write or suggest is taken as they write it, "
+              "but the ones that choose a command, a key, a source, a pin or a place", len(lines) > 120 and not lost, (len(lines), lost[:8]))
+        real = {
+            "what install.sh writes": open(os.path.join(LAB, "config", "local.env.example"), "rb").read()
+            + b'BROWSERS="firefox chrome"\nVM_MEMORY=4GB\nVNC_PASSWORD_STORE=keychain\nLUME="$HOME/.local/bin/mcomp-vm"\n',
+            "folders with spaces and accents, quoted": 'STORAGE_DIR="/Volumes/Mes données/metacomputer"   # où vont les volumes\n'
+            "RECORD_DIR='/Volumes/External 2/recordings'\nLOG_DIR=\"$HOME/Library/Logs/my VM's\"\n".encode(),
+            "blank lines, tabs, export, no newline at the end": b"\n \t\n\t# x\nexport VM_CPU=8\t# cores\n  export\tVM_NAME='second'  \nSSH_PORT=2299",
+            "sizes and times in the forms their readers take": b'VM_MEMORY=8192MB\nHUB_IDLE=600\nHUB_IDLE="1.5h"\nSSH_CERT_TTL=1h30m\nSSH_CERT_TTL=1D\n'
+            b"DRIVER_IDLE='90s'\nVM_MEMORY=16gb\nVIEW_CLIPBOARD_S=0\nSECRETS_PROXY_PORT=\"18765\"\nSSH_PORT=9\nSSH_PORT=8022\nVNC_PORT=65535\n",
+            "an empty file": b"",
+        }
+        _, said = settings_verdicts(t, {str(i): x for i, x in enumerate(real.values())})
+        lost = [(k, said.get(str(i))) for i, k in enumerate(real) if said.get(str(i), "") is not None]
+        check("a settings file as install.sh writes it, folders with spaces and accents in quotes, tabs, export and the forms "
+              "sizes and times come in are all taken", not lost, lost)
+        _, said = settings_verdicts(t, {"gone": None})
+        check("... and one that can't be read isn't", said.get("gone") == "can't be read", said)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
 
 # --- install.sh ---------------------------------------------------------------------------------------
 def test_install_refusals():
@@ -1332,7 +2261,7 @@ def install_root(b):
     for f in ("defaults.env", "local.env.example"):
         shutil.copy(os.path.join(LAB, "config", f), os.path.join(root, "config"))
     for f in ("scripts/safe-rmtree.sh", "scripts/lib.sh", "config/defaults.env", "lib/safedelete.py", "lib/vms.py", "lib/termsafe.py",
-              "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh"):   # every recursive delete goes through it; the rules of its command lines
+              "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh", "lib/defaultvm.py"):   # every recursive delete goes through it; the rules of its command lines
         os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
         shutil.copy2(os.path.join(LAB, f), os.path.join(root, f))
     copy_agents(root)               # the agents' data and their own steps, which install.sh reads
@@ -1359,10 +2288,51 @@ def vm_box(vms="", marker=False, ls="ok"):
           f'  config) printf "Configured VM storage locations:\\n  - home: {vms_dir} (default)\\n" ;;\n'
           '  *) exit 1 ;;\nesac\n', 0o755)
     write(b.env["MCOMP_CONFIG"], 'VM_NAME=mctest\nBASELINE_NAME=mctest-baseline\nBROWSERS="firefox"\nLUME="$HOME/.local/bin/mcomp-vm"\n')
-    if marker:
-        write(os.path.join(root, ".run", "build-unfinished-mctest"), "started=20261118-090000\nvm=mctest\n")
+    if marker:       # "built": of a build whose VM is finished, but has no snapshot yet
+        write(os.path.join(root, ".run", "build-unfinished-mctest"), "started=20261118-090000\nvm=mctest\n"
+              + ("built=20261118-090300\n" if marker == "built" else ""))
     b.env.update(STUB_VMS=vms, STUB_LS=ls)
     return b, root
+
+
+def runner_source(b, install):
+    """A repository for mcomp-vm's source, in b.t/runner, whose install.sh runs INSTALL. -> its path, and the ends of the two
+    settings lines that pin it (TAG=..., COMMIT=...)."""
+    path = os.path.join(b.t, "runner")
+    write(os.path.join(path, "install.sh"), "#!/bin/bash\n" + install, 0o755)
+    git("-C", path, "init", "-q", "-b", "main")
+    git("-C", path, "add", "-A")
+    git("-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+    git("-C", path, "tag", "v0-test")
+    return path, ("TAG=v0-test", "COMMIT=" + git("-C", path, "rev-parse", "HEAD"))
+
+
+def test_install_runner_source():
+    """mcomp-vm's source as a setting names it (MCOMP_VM_REPO, or LUME_SECURE_REPO in a file from before the rename): a folder
+    from where install.sh is started, a whole path and a URL each reach it."""
+    b, root = vm_box("mctest,mctest-baseline")
+    try:
+        repo, pins = runner_source(b, f': > "{b.t}/built"\n')
+        os.makedirs(os.path.join(b.t, "here"))
+        conf = open(b.env["MCOMP_CONFIG"]).read()
+
+        def go(name, given, cwd):
+            write(b.env["MCOMP_CONFIG"], conf + "".join(f"{name}_{x}\n" for x in (f"REPO={given}", *pins)))
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", "--no-build"], cwd=cwd)
+            built = os.path.exists(b.t + "/built")
+            if built:
+                os.remove(b.t + "/built")
+            return p, built
+        for name, given, cwd in (("MCOMP_VM", "runner", b.t), ("MCOMP_VM", "../runner", b.t + "/here"), ("LUME_SECURE", "./runner", b.t),
+                                 ("MCOMP_VM", repo, "/"), ("LUME_SECURE", f"file://{repo}", "/")):
+            p, built = go(name, given, cwd)
+            check(f"{name}_REPO={given.replace(b.t, '...')}: the runner is built from the repository that names, seen from where install.sh is started",
+                  p.returncode == 0 and built, (p.returncode, built, p.stderr[-400:]))
+        p, built = go("MCOMP_VM", "host.invalid:runner.git", b.t)
+        check("... and one on another host is asked for as it's written", p.returncode == 1 and not built
+              and "couldn't download mcomp-vm's source (host.invalid:runner.git, v0-test)" in p.stderr, (p.returncode, p.stderr[-400:]))
+    finally:
+        b.close()
 
 
 def test_install_vm_decisions():
@@ -1406,10 +2376,24 @@ def test_install_vm_decisions():
     check("an interrupted build (VM without snapshot, marker there), --yes: still left alone, exit 1, names --replace-vm",
           p.returncode == 1 and not log and "didn't finish" in p.stderr and "--replace-vm" in p.stderr, (log, p.stderr[-500:]))
     p, log, _ = go("mctest", marker=True, extra=("--replace-vm",))
-    check("an interrupted build with --replace-vm: rebuilt (metacomputer build --replace)", p.returncode == 0 and log == ["build --replace"],
-          (log, p.stderr[-300:]))
+    check("an interrupted build with --replace-vm: rebuilt, without a second question; it has no recordings to wait for",
+          p.returncode == 0 and log == ["build --replace --yes --discard-unsynced"], (log, p.stderr[-300:]))
     p, log, _ = go("mctest", extra=("--replace-vm",))
-    check("a VM without its snapshot, with --replace-vm: replaced, as asked", p.returncode == 0 and log == ["build --replace"], log)
+    check("a VM without its snapshot, with --replace-vm: replaced, as asked, without a second question; its recordings "
+          "still stop it when they can't be copied", p.returncode == 0 and log == ["build --replace --yes"], log)
+    check("...the plan says that everything in it goes, and that its recordings are copied first",
+          "with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first)"
+          in p.stdout, p.stdout[-900:])
+    p, log, _ = go("mctest", marker="built")
+    check("a VM whose build only couldn't take its snapshot: left alone, exit 1, says that it's built and what takes it",
+          p.returncode == 1 and not log and "mctest is built" in p.stderr and "metacomputer baseline" in p.stderr
+          and "didn't finish" not in p.stderr, (log, p.stderr[-500:]))
+    p, log, _ = go("mctest", marker="built", extra=("--no-build",))
+    check("...with --no-build: left as it is, saying the same", p.returncode == 0 and not log and "metacomputer baseline"
+          in p.stdout + p.stderr and "didn't finish" not in p.stdout + p.stderr, (log, (p.stdout + p.stderr)[-500:]))
+    p, log, _ = go("mctest", marker="built", extra=("--replace-vm",))
+    check("...with --replace-vm: replaced, but not without recordings that can't be copied (it may have been used since)",
+          p.returncode == 0 and log == ["build --replace --yes"], (log, p.stderr[-300:]))
     check("a VM replaced this run is reported to get.sh (vm_built=1)", seen["report"] == "vm_built=1\n", seen)
     p, log, _ = go("mctest-baseline")
     check("the snapshot without its VM: left alone, exit 1, says metacomputer reset restores it",
@@ -1426,17 +2410,154 @@ def test_install_vm_decisions():
         check(f"--no-build with {what}: left as it is, says so, and the run succeeds (exit 0)",
               p.returncode == 0 and not log and "left as it is (--no-build)" in p.stdout + p.stderr, (p.returncode, log, p.stderr[-300:]))
     src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
-    i_mark, i_create, i_rm = src.find('> "$BUILD_MARKER"'), src.find('"$LUME" create'), src.find('rm -f "$BUILD_MARKER"')
+    i_mark, i_create, i_rm = src.find('> "$BUILD_MARKER"'), src.find('"$LUME" create'), src.rfind('rm -f "$BUILD_MARKER"')
     i_base = src.find('ok "baseline $BASELINE_NAME created"')
-    check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline",
-          0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm, (i_mark, i_create, i_base, i_rm))
+    check("build-vm.sh writes the build marker before it deletes or creates a VM, and removes it only after the baseline "
+          "(or when the first delete didn't happen: tests/test_build_refusals.py)",
+          0 < i_mark < src.find('say "--replace: deleting') and i_mark < i_create and i_base < i_rm
+          and src.count('rm -f "$BUILD_MARKER"') == 2, (i_mark, i_create, i_base, i_rm))
+
+
+def test_install_own_values():
+    """What install.sh is told on its command line, and what it finds out for itself, isn't the settings file's to change: with
+    a line in it for each of those names, a run does what it does without them, and so does an uninstall."""
+    src = open(INSTALL).read()
+    told, after = src[src.index('\nfor a in "$@"; do'):src.index("\nmc_only=0")], src[src.index('. "$ROOT/config/defaults.env"\n# This Mac'):]
+    undo = src[src.index('\nif [ "$UNINSTALL" = 1 ]; then'):src.index("\n# --- 1. this Mac")]
+    # Each agent's switches, how its step went, and what an option of its own sets (its setup.sh).
+    flags = re.search(r"^MC_AGENT_FLAGS='(.*)'$", open(os.path.join(LAB, "lib", "agentkit", "agents.sh")).read(), re.M)[1].upper().split()
+    of_agents = {x for f in flags for x in (f, "ONLY_" + f, f + "_TRIED", f + "_FAILED")}
+    for d in os.listdir(os.path.join(LAB, "coding-agents")):
+        f = os.path.join(LAB, "coding-agents", d, "setup.sh")
+        for m in re.findall(r"^ag_\w+_option\(\) \{.*?^\}", open(f).read() if os.path.exists(f) else "", re.S | re.M):
+            of_agents |= set(re.findall(r"\b([A-Z_]+)=", m))
+    options = set(re.findall(r"\b([A-Z_]+)=", told)) | of_agents
+    found = set(re.findall(r"(?:^|;) *([A-Za-z_]\w*)=", after + undo, re.M))
+    settings = {n for f in ("defaults.env", "local.env.example") for n in re.findall(r"^#?([A-Z]\w*)=", open(os.path.join(LAB, "config", f)).read(), re.M)}
+    own = sorted((options | found | {"ROOT", "CONF"}) - settings)
+    check("(the search finds this script's options, and what it works out after it reads the settings)",
+          {"YES", "BUILD", "REPLACE_VM", "FRESH_SOURCES", "SWITCH", "ALLOW_DOWNGRADE", "LUME_CHOICE", "CLAUDE", "CODEX_FAILED", "PLUGIN"} <= options
+          and {"VM_FS_GB", "CHECKOUT_FS_GB", "LUME_BIN", "VM_MARKER", "vm_state", "vm_replace", "build_vm", "vault_ok", "UNINSTALL_FAILED"} <= found
+          and not {"VM_NAME", "LUME", "BROWSERS"} & set(own), own)
+
+    def go(vms, value, extra):
+        b, root = vm_box(vms)
+        try:
+            if value is not None:
+                with open(b.env["MCOMP_CONFIG"], "a") as f:
+                    f.write("".join(f"{n}={value}\n" for n in own))
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *extra])
+            did = {n: open(os.path.join(b.t, n)).read() if os.path.exists(os.path.join(b.t, n)) else "" for n in ("mc.log", "tools.log")}
+            said = re.findall(r"^(?:  This run will:|==> \[./.\] Coding agents)\n.*?\n\n", p.stdout.replace(b.t, "T"), re.S | re.M)
+            return p.returncode, did, p.stderr.replace(b.t, "T"), "already built" in p.stdout, said
+        finally:
+            b.close()
+    cases = (("a VM that's there", "mctest,mctest-baseline", ()), ("no VM", "", ()), ("one without its snapshot", "mctest", ()),
+             ("a VM to replace", "mctest,mctest-baseline", ("--replace-vm",)), ("--no-build", "", ("--no-build",)),
+             ("an uninstall that couldn't remove everything", "", ("--uninstall",)))
+    values = (None, "1", "0", "no", "yes")
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        out = list(pool.map(lambda x: go(x[0][1], x[1], x[0][2]), [(case, v) for case in cases for v in values]))
+    for i, (what, _, _) in enumerate(cases):
+        want, *got = out[i * len(values):(i + 1) * len(values)]
+        check(f"a settings file with a line for each of install.sh's own names ({what}): the run does what it does without them",
+              all(x == want for x in got) and ("Not everything was removed" in want[2]) == ("uninstall" in what),
+              (want, {v: x for v, x in zip(values[1:], got) if x != want}))
+    # The reading itself, with each of the options set (some do nothing in the runs above).
+    t = tempfile.mkdtemp(prefix="mcomp-install-")
+    try:
+        names, conf = sorted(options | {"ROOT", "UNINSTALL_FAILED"}), os.path.join(t, "own.env")
+        write(conf, "VM_NAME=mine\n" + "".join(f"{n}=changed\n" for n in names + ["CONF"]))
+        parts = [re.search(rf"^{f}\(\) \{{(?:[^\n]*\}}$|.*?^\}})", src, re.S | re.M) or [""] for f in ("agent_upper", "read_settings")]
+        p = subprocess.run(["/bin/bash", "-c", f"set -Eeuo pipefail\nMC_AGENT_FLAGS='{' '.join(flags).lower()}'\n" + "\n".join(m[0] for m in parts)
+                            + '\nCONF="$1"; shift; for n; do eval "$n=told"; done\nread_settings\necho "$VM_NAME $CONF"\n'
+                            'for n; do [ "${!n}" = told ] || echo "$n"; done', "_", conf, *names], capture_output=True, text=True, timeout=60)
+        check("... and each option is what it was told once the settings are read, which are the file's",
+              p.stdout == f"mine {conf}\n", (p.stdout, p.stderr[-300:]))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def test_install_other_default():
+    """config/default-vm makes another computer the default, here one whose settings are gone: that has nothing to do with
+    this checkout's main VM, which install.sh sets up, so its steps leave it out, and the commands it says to run name
+    the VM they're about."""
+    def go(vms, default="gone", extra=(), marker=False):
+        b, root = vm_box(vms, marker)
+        try:
+            os.rename(b.env["MCOMP_CONFIG"], os.path.join(root, "config", "local.env"))
+            write(os.path.join(root, "config", "default-vm"), default + "\n")
+            # The tools' build, as far as its settings: scripts/lib.sh and what it reads them with.
+            for f in os.listdir(os.path.join(LAB, "lib")):
+                if f.endswith(".py"):
+                    shutil.copy2(os.path.join(LAB, "lib", f), os.path.join(root, "lib", f))
+            write(os.path.join(root, "scripts", "build-tools.sh"), '#!/bin/bash\n[ "${1:-}" != --check ] || exit 1\n'
+                  f'. "$(dirname "$0")/lib.sh"\necho "tools: $VM_NAME" >> "{b.t}/steps.log"\n', 0o755)
+            write(os.path.join(root, "bin", "metacomputer"), '#!/bin/bash\necho "$*: ${MCOMP_NO_DEFAULT_VM:+not the default, }'
+                  f'${{MCOMP_EXPECT_VM:-none named}}" >> "{b.t}/steps.log"\n', 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *extra], MCOMP_CONFIG=None)
+            log = os.path.join(b.t, "steps.log")
+            return p.returncode, open(log).read().splitlines() if os.path.exists(log) else [], p.stdout + p.stderr
+        finally:
+            b.close()
+    rc, calls, out = go("")
+    check("a default computer whose settings are gone doesn't stop an install: the host tools are built with this checkout's "
+          "settings, and its VM's build says which VM it's for", rc == 0 and calls == ["tools: mctest", "build: not the default, mctest"],
+          (rc, calls, out[-600:]))
+    check("... and the commands it ends with name its VM", "metacomputer --vm mctest start " in out and "metacomputer start" not in out, out[-900:])
+    for vms, extra, want in (("mctest", (), "metacomputer --vm mctest baseline"), ("mctest-baseline", (), "metacomputer --vm mctest reset"),
+                             ("mctest-baseline", ("--no-build",), "restore it with metacomputer --vm mctest reset"),
+                             ("", ("--no-build",), "Build it later with: metacomputer --vm mctest build")):
+        rc, _, out = go(vms, extra=extra)
+        check(f"... what to do about {'a VM without its snapshot' if vms == 'mctest' else 'a snapshot without its VM' if vms else 'no VM'}"
+              f"{' (--no-build)' if extra else ''} names it: a bare command would act on the default", want in out
+              and not re.search(r"metacomputer (?:baseline|reset|build)\b", out), out[-900:])
+    rc, calls, out = go("mctest", marker=True)
+    check("... and how to build again one whose build didn't finish is this checkout's own command: nothing there would delete the default",
+          rc == 1 and "didn't finish" in out and "To delete it and build it again: ./install.sh --replace-vm" in out
+          and "metacomputer build" not in out and not any(c.startswith("build") for c in calls), (rc, calls, out[-700:]))
+    rc, _, out = go("mctest,mctest-baseline", default="mctest")
+    check("the default is this VM: the commands stay short", rc == 0 and "  metacomputer start      boot the VM" in out and "--vm" not in out, out[-600:])
+
+
+def bare_commands(rel, src):
+    """The commands SRC (the script REL) writes out for a person to run that act on a computer without saying which."""
+    top = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    free = set(re.search(r"^  (default\|[^)]*)\) MC_DEFAULT_MODE=off ;;", top, re.M)[1].split("|")) | {"vm", "list", "agents"}
+    acting = {c for w in re.findall(r"^  ([a-z][a-z|-]*)\)", top[top.index('\ncase "$cmd" in\n  start)'):], re.M) for c in w.split("|")} - free
+    # ($mc is the bare command, unless a function put it together, as own_cmd does.)
+    names = "metacomputer" if re.search(r'^mc="\$\(\w+_cmd\)"$', src, re.M) else r"(?:metacomputer|\$mc)"
+    out = []
+    for n, line in enumerate(src.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        line = re.sub(r"metacomputer secrets(?=\)| won't)", "", line)       # the vault's name, not a command to run
+        out += [f"{rel}:{n}: {m[0]}" for m in re.finditer(rf"(?<![\w./-]){names} ([a-z][a-z-]*)(?![a-z-]| \[)", line) if m[1] in acting]
+    return out
+
+
+def test_printed_commands():
+    """What install.sh, get.sh and build-vm.sh say to run reaches the computer it's about. A bare `metacomputer COMMAND` acts
+    on the user's default computer, so no command that acts on one is written out: it's put together where the default is
+    known ($(own_cmd), metacomputer$ON, $(mc_cmd))."""
+    hits = [h for rel in ("install.sh", "get.sh", "scripts/build-vm.sh") for h in bare_commands(rel, open(os.path.join(LAB, rel)).read())]
+    check("no command that install.sh, get.sh or build-vm.sh says to run would act on another computer the user made the default",
+          not hits, hits)
+    seen = [bare_commands("x", f'{how} "{text}"') for how, text in (
+        ("die", "To keep it: metacomputer baseline"), ("note", "try: $mc start, then look"), ("  --no-build ", "(later: metacomputer build)"),
+        ("ok", "metacomputer status: ready"), ("warn", "add one: metacomputer secrets set NAME"),
+        ("die", "To keep it: $(own_cmd) baseline"), ("warn", "try: $mc$ON start"), ("say", "metacomputer$ON stop to stop it"),
+        ("die", "To update: metacomputer update."), ("step", "Secrets vault (metacomputer secrets)"), ("die", "metacomputer needs a Mac"),
+        ("sa_check build-vm.sh", "metacomputer build [--replace]"))]
+    check("... and the search finds one in a message, in a help text and by $mc, and nothing in what names the computer or needs none",
+          [len(x) for x in seen] == [1] * 5 + [0] * 7, seen)
 
 
 def test_install_existing():
     """An install that's already here: the metacomputer command runs another checkout (not switched without --switch
     or a yes at a terminal, --only-claude included; the same checkout reached another way isn't another), or it's
     newer than this checkout by history (refused without --allow-downgrade)."""
-    def go(extra=(), link_to=None, relative=False, downgrade=False, forward=False):
+    def go(extra=(), link_to=None, relative=False, downgrade=False, forward=False, other_git=False):
         b, root = vm_box("mctest,mctest-baseline")
         try:
             link = os.path.join(b.home, ".local", "bin", "metacomputer")
@@ -1460,7 +2581,10 @@ def test_install_existing():
                 write(os.path.join(b.home, ".local", "share", "metacomputer", "installed.json"),
                       json.dumps({"version": "v0.5.0", "tag": None, "after": "v0.5.0", "commit": stamp_commit,
                                   "checkout": root}, indent=2))
-            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", *extra])
+            if other_git:
+                make_repo(os.path.join(b.t, "other"), tags=["v9.9.9"])
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", *extra],
+                         GIT_DIR=os.path.join(b.t, "other", ".git") if other_git else None)
             return p, (os.readlink(link) if os.path.islink(link) else None), root, od
         finally:
             b.close()
@@ -1482,6 +2606,9 @@ def test_install_existing():
     p, target, root, od = go(downgrade=True)
     check("this checkout behind what was installed from it (by history, with no exact tag recorded): refused",
           p.returncode != 0 and "older than what's installed" in p.stderr and "--allow-downgrade" in p.stderr, p.stderr[-300:])
+    p, target, root, od = go(downgrade=True, other_git=True)
+    check("…with GIT_DIR naming another repository too: this checkout's own history is read, and it's refused",
+          p.returncode != 0 and "older than what's installed" in p.stderr, (p.returncode, p.stderr[-300:]))
     p, target, root, od = go(downgrade=True, extra=("--allow-downgrade",))
     check("…with --allow-downgrade: it goes ahead", p.returncode == 0, p.stderr[-300:])
     p, target, root, od = go(forward=True)
@@ -1585,7 +2712,7 @@ def test_vm_dir():
 
 # --- the live-view password ---------------------------------------------------------------------------
 SSH_STUB = ('#!/bin/bash\n{ printf "ARGV %s\\n" "$*"; env; } >> "$STUB_DIR/ssh.log"\n'
-            'if [ -n "${STUB_SSH_HANG:-}" ]; then echo $$ > "$STUB_DIR/ssh.pid"; trap "" TERM; exec sleep 60; fi\n'
+            'if [ -n "${STUB_SSH_HANG:-}" ]; then echo $$ > "$STUB_DIR/ssh.pid"; trap "" TERM; exec sleep 90; fi\n'
             'cat > "$STUB_DIR/ssh.stdin"\nexit 0\n')
 # `security`, as far as these paths go, including what matters here: `add-generic-password ... -w` with no value
 # asks with getpass(), which reads the terminal, never stdin; `-i` reads commands on stdin and its exit status
@@ -1601,7 +2728,7 @@ verb = argv[0] if argv else ""
 if os.environ.get("STUB_SECURITY_HANG_AT") == verb:     # a step that never answers, and ignores TERM
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(os.path.join(d, "hang.pid"), "w").write(str(os.getpid()))
-    time.sleep(60)
+    time.sleep(90)
 sp = os.path.join(d, "keychain.json")
 state = json.load(open(sp)) if os.path.exists(sp) else {}
 def save():
@@ -1748,12 +2875,14 @@ def test_vnc_password():
                                  ("the check afterwards hangs (and ignores TERM)", {"STUB_SECURITY_HANG_AT": "find-generic-password"}, True)):
             if os.path.exists(v.file):
                 os.remove(v.file)
+            # (its wait is MCOMP_KEYCHAIN_WAIT, 3 s here: under 18 s in all, on a busy Mac too, is neither the default's
+            # 20 s nor the 90 s of a stand-in that hangs)
             p, s = v.run("_vnc-install", **extra)
             pw2 = s["pw"]
             mode = stat.S_IMODE(os.stat(v.file).st_mode) if os.path.exists(v.file) else None
             check(f"keychain, {why}: falls back to a 0600 file within the wait, says so, leaks nothing",
                   p.returncode == 0 and mode == 0o600 and open(v.file).read() == pw2 and pw2 and "login Keychain" in p.stderr
-                  and not leaked(pw2, p, s) and s["took"] < 3 + 1.5, (p.returncode, mode, round(s["took"], 1), p.stderr[-300:]))
+                  and not leaked(pw2, p, s) and s["took"] < 18, (p.returncode, mode, round(s["took"], 1), p.stderr[-300:]))
             if slow:
                 pid = int(open(os.path.join(v.stubs, "hang.pid")).read()) if os.path.exists(os.path.join(v.stubs, "hang.pid")) else None
                 alive = False
@@ -1764,6 +2893,15 @@ def test_vnc_password():
                     except OSError:
                         pass
                 check("keychain: the hung `security` is killed (TERM, then KILL), not left behind", pid and not alive, pid)
+        # The two waits are worked out: one that isn't a number is refused by name, before anything reaches the VM.
+        for k, argv, typed in (("MCOMP_KEYCHAIN_WAIT", "_vnc-install", None), ("MCOMP_VNC_PUSH_WAIT", "_vnc-push", "Abcd1234\n")):
+            if os.path.exists(v.file):
+                os.remove(v.file)
+            p, s = v.run(argv, stdin=typed, **{k: f"a[$(touch {v.t}/ran)]"})
+            check(f"{argv} with {k} that isn't a number: refused by name, no command in it runs, nothing sent to the VM",
+                  p.returncode == 1 and k in p.stderr and "touch" not in p.stderr and not s["pw"] and not os.path.exists(v.t + "/ran"),
+                  (p.returncode, p.stderr[-300:], s["pw"]))
+        p, s = v.run("_vnc-install", STUB_NO_KEYCHAIN="1")
         os.chmod(v.file, 0o644)
         kept = open(v.file).read()
         p, s = v.run("_vnc-install")
@@ -1796,7 +2934,7 @@ def test_vnc_password():
             except OSError:
                 pass
         check("a VM that holds the password push open: stopped within MCOMP_VNC_PUSH_WAIT, ssh killed, exit 1",
-              p.returncode == 1 and s["took"] < 2 + 1.5 and pid and not alive and "could not install the VNC password" in p.stderr,
+              p.returncode == 1 and s["took"] < 45 and pid and not alive and "could not install the VNC password" in p.stderr,
               (p.returncode, round(s["took"], 1), pid, alive))
         # The password folder: private, under folders only their owners can change (or sticky ones like /tmp).
         shared = os.path.join(v.t, "shared")
@@ -2350,17 +3488,22 @@ def test_quiet_builds():
 def test_vm_build_footer():
     """The VM build's advice: --replace-vm and the VM left to look at only when the build began (its marker is there);
     a build that stopped before it began (a refusal, such as settings whose folders are another VM's) made and deleted
-    no VM, so its advice says that instead."""
-    for began in (False, True):
+    no VM, so its advice says that instead; one that made its VM and couldn't take its snapshot says how to take it."""
+    for began in (False, True, "built"):
         b, root = vm_box("")
         try:
             marker = os.path.join(root, ".run", "build-unfinished-mctest")
             write(os.path.join(root, "bin", "metacomputer"),
                   '#!/bin/bash\necho "not building mctest: refused by the test" >&2\n'
-                  + (f'mkdir -p "{os.path.dirname(marker)}"; echo started=1 > "{marker}"\n' if began else "") + "exit 1\n", 0o755)
+                  + (f'mkdir -p "{os.path.dirname(marker)}"; echo started=1 > "{marker}"\n' if began else "")
+                  + (f'echo built=1 >> "{marker}"\n' if began == "built" else "") + "exit 1\n", 0o755)
             p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"])
             err = p.stderr
-            if began:
+            if began == "built":
+                check("a VM build that made its VM but couldn't take its snapshot: the advice is metacomputer baseline, not to delete it",
+                      p.returncode == 1 and "metacomputer baseline" in err and "--replace-vm" not in err and "provisioning" not in err,
+                      err[-500:])
+            elif began:
                 check("a VM build that began and failed: the advice names --replace-vm and the VM left running to look at",
                       p.returncode == 1 and "--replace-vm" in err and "metacomputer ssh admin" in err, err[-500:])
             else:
@@ -2369,6 +3512,69 @@ def test_vm_build_footer():
                       and "no VM was made or deleted" in err and "run ./install.sh again" in err, err[-500:])
         finally:
             b.close()
+
+
+def test_hints_name_the_vm():
+    """What install.sh says to run is for the VM it sets up. While another computer is the default one (config/default-vm),
+    or which one is can't be read, a command that names none isn't: then it names the VM (scripts/lib.sh mc_cmd's rule)."""
+    verbs = r"(start|status|view|baseline|reset|build|ssh admin)\b"
+    cases = (("a VM without its snapshot", "mctest", None, (), None, 1, ("baseline",)),
+             ("a VM whose build couldn't take its snapshot", "mctest", "built", (), None, 1, ("baseline",)),
+             ("...with --no-build", "mctest", "built", ("--no-build",), None, 0, ("baseline", "start", "status", "view")),
+             ("a snapshot without its VM", "mctest-baseline", None, (), None, 1, ("reset",)),
+             ("...with --no-build", "mctest-baseline", None, ("--no-build",), None, 0, ("reset", "start", "status", "view")),
+             ("no VM, with --no-build", "", None, ("--no-build",), None, 0, ("build", "start", "status", "view")),
+             ("a build that failed", "", None, (), "started=1", 1, ("ssh admin",)),
+             ("a build that failed at its snapshot", "", None, (), "built=1", 1, ("baseline",)),
+             ("a VM that's there", "mctest,mctest-baseline", None, (), None, 0, ("start", "status", "view")))
+
+    def go(vms, marker, args, fails, default, config=False):
+        b, root = vm_box(vms, marker)
+        try:
+            if not config:
+                os.rename(b.env.pop("MCOMP_CONFIG"), os.path.join(root, "config", "local.env"))
+            if default:
+                write(os.path.join(root, "config", "default-vm"), default)
+            if fails:
+                left = os.path.join(root, ".run", "build-unfinished-mctest")
+                write(os.path.join(root, "bin", "metacomputer"),
+                      f'#!/bin/bash\nmkdir -p "{os.path.dirname(left)}"; echo {fails} > "{left}"\nexit 1\n', 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *args])
+            said = (p.stdout + p.stderr).replace(os.path.realpath(b.t), "BOX")
+            return p.returncode, re.findall(r"((?:MCOMP_CONFIG=\S+ )?metacomputer(?: --vm \S+)?) " + verbs, said), said
+        finally:
+            b.close()
+    for what, vms, marker, args, fails, rc, want in cases:
+        got, said, out = go(vms, marker, args, fails, "work\n")
+        check(f"another computer is the default, {what}: what it says to run ({', '.join(want)}) names the VM",
+              got == rc and {v for _, v in said} == set(want) and {c for c, _ in said} == {"metacomputer --vm mctest"},
+              (got, said, out[-600:]))
+    for what, default, words in (("no default computer", None, "metacomputer"), ("the VM is the default itself", "mctest\n", "metacomputer"),
+                                 ("which is the default can't be read", "two words\n", "metacomputer --vm mctest")):
+        got, said, out = go("mctest", "built", ("--no-build",), None, default)
+        check(f"{what}: `{words} baseline`, and so for the others", got == 0 and {c for c, _ in said} == {words}
+              and {v for _, v in said} == {"baseline", "start", "status", "view"}, (got, said, out[-600:]))
+        if default is None:
+            check("...the last lines as they were", "  metacomputer start      boot the VM (about 12 s)\n"
+                  "  metacomputer status     check every layer; exit code 0 means ready\n"
+                  "  metacomputer view       watch or take over the desktop\n"
+                  "  metacomputer help       everything else\n" in out, out[-900:])
+    # No Python yet but Apple's stand-in for one, which opens a dialog to install the tools: it isn't asked who the default is.
+    src, t = open(os.path.join(LAB, "install.sh")).read(), tempfile.mkdtemp()
+    try:
+        write(os.path.join(t, "config", "default-vm"), "mctest\n")
+        os.symlink(os.path.join(LAB, "lib"), os.path.join(t, "lib"))
+        parts = [re.search(rf"^{f}\(\) \{{.*?\}}$", src, re.M | re.S).group(0) for f in ("clt_ok", "tool_ok", "own_cmd")]
+        for tools, words in (("return 2", "metacomputer --vm mctest"), ("echo /Library/Developer/CommandLineTools", "metacomputer")):
+            p = subprocess.run(["/bin/bash", "-c", "\n".join([f"xcode-select() {{ {tools}; }}", *parts, "own_cmd"])], text=True,
+                               capture_output=True, env={"PATH": "/usr/bin:/bin", "ROOT": t, "VM_NAME": "mctest", "PY311": ""})
+            check(f"no python3 but macOS's own, {'without' if 'return' in tools else 'with'} the Command Line Tools: `{words}`",
+                  p.stdout == words, (p.stdout, p.stderr[-300:]))
+    finally:
+        shutil.rmtree(t)
+    got, said, out = go("mctest", "built", (), None, "work\n", config=True)
+    check("settings in a file of their own (MCOMP_CONFIG): it's named, as an absolute path",
+          got == 1 and said == [("MCOMP_CONFIG=BOX/local.env metacomputer", "baseline")], (got, said, out[-600:]))
 
 
 def test_no_machine_paths():
@@ -2392,18 +3598,30 @@ test_get_refusals()
 test_get_space()
 test_get_dry_run()
 test_get_full_offline()
+test_git_from_any_folder()
+test_every_git_goes_through()
+test_get_from_any_folder()
 test_get_health_kept_vm()
+test_get_health_other_default()
 test_get_homebrew_and_confirm()
 test_get_existing()
 test_get_confirm_provenance()
 test_get_confirm_local_state()
+test_get_confirm_new_copy()
+test_get_settings_as_bash_reads_them()
 test_install_refusals()
+test_install_runner_source()
 test_install_vm_decisions()
+test_install_own_values()
+test_install_other_default()
+test_printed_commands()
 test_install_lock()
 test_build_vm_locks()
 test_lock_lifetime()
 test_vm_mutation_locks()
 test_build_held_in_handoff()
+test_settings_checked_where_used()
+test_build_settings_first()
 test_build_tools_stamps()
 test_install_existing()
 test_install_tools_and_space()
@@ -2418,6 +3636,7 @@ test_agent_choices()
 test_build_vault_quiet()
 test_quiet_builds()
 test_vm_build_footer()
+test_hints_name_the_vm()
 test_no_machine_paths()
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all passed'}")
 sys.exit(1 if FAILS else 0)

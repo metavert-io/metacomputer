@@ -43,7 +43,7 @@ docs/aws.md	so a computer can't be called `network` there: `vm create` refuses t
 docs/aws.md	allocates one only with\s+`--allocate-host`	machost.py	if reuse is None and not a.allocate_host:
 docs/aws.md	`--allocate-host` \(never implied by `--yes`\), at your own terminal	machost.py	if not owners.at_user_terminal((0,)):
 docs/aws.md	`--allocate-host` \(never implied by `--yes`\), at your own terminal	cli.sh	[ -z "${opt_allocate_host:-}" ] || args+=(--allocate-host)
-docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        h = self.dedicated_host(hid)
+docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        h = self.host_shown(hid)
 docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if h["instances"]:
 docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if after is None or self._wall() < after:
 docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	HOST_TAG = "dedicated-host"
@@ -85,3 +85,22 @@ docs/mint.md	Only `iam:CreateAccessKey`, `iam:ListAccessKeys` and `iam:DeleteAcc
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
 SECURITY.md	AWS can limit it to making, listing and deleting access keys for users under one path	mint.py	"Action": list(POLICY_ACTIONS),
+docs/aws.md	an instance that isn't found is gone only while its security group or its network is still found with the\s+same key, or EC2 still shows the instance as ended	adapter.py	return (super().witness(name, st) or bool(st.get("vpc") and self.api.network_by_id(st["vpc"]))
+docs/aws.md	an instance that isn't found is gone only while its security group or its network is still found with the\s+same key, or EC2 still shows the instance as ended	adapter.py	or bool(st.get("instance") and self.api.shown(st["instance"])))
+docs/aws.md	every later command for it works in the one it was made in, which its record keeps	adapter.py	made = {st["region"] for st in self.states.values()
+SECURITY.md	a computer's record keeps the region it was made in and the\s+account's number, as EC2's answers give them: never the key	adapter.py	self.account = account_number(d.get("ownerId"))
+SECURITY.md	a computer's record keeps the region it was made in and the\s+account's number, as EC2's answers give them: never the key	adapter.py	**({"account": api.account} if api.account else {})}
+SECURITY.md	commands\s+look after it there whatever region they work in	machost.py	done += sweep_others(R, ad.api.region)
+SECURITY.md	commands\s+look after it there whatever region they work in	remote.py	regions = [here, *(r for r in machost.regions(R) if r != here)]
+SECURITY.md	a command printed for a region names it	adapter.py	return f"AWS_REGION={self.region} metacomputer cloud {what} aws"
+SECURITY.md	a command printed for a region names it	machost.py	{api.cloud('teardown')} deletes it once nothing uses it
+SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	and not known_here(api, name, rec):\n        raise Unseen(unseen_words(name, rec))
+SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	if not known_here(api, name, rec):\n            raise Refused(unseen_words(name, rec))
+SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	unseen(R, name, rec, again)\n                    continue
+SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	if cut_off and isinstance(e, Unseen):\n            raise
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	    with R.mac_lock(LOCK):\n        for name, rec in records(R).items():\n            if rec.get("host") == hid and rec.get("region") == region:
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	released=lambda hid: note_released(R, api.region, hid))
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	tell(release_due(R, ad.api, keep))
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	if rec.get("host") and not is_released(rec):\n                if api.dedicated_host(rec["host"]) is not None:
+docs/aws.md	gone only once a command here released it, which its record\s+says from then on	adapter.py	            if ok and released is not None:\n                released(h["id"])
+docs/aws.md	drops\s+the record and what your Mac keeps of the host; it's refused while anything of it shows	machost.py	if shown:\n            raise Refused(f"operation {op} ({name}) has

@@ -10,7 +10,8 @@ pseudo-terminal, every value a dummy. Covered:
   - an expired, revoked or unknown token isn't renewed; a shorter --ttl never shortens a token;
   - who renews: the token's own Claude Code session and you at a terminal (the client in a pseudo-terminal of its
     own, started by an orphaned helper, so no Claude Code process is among its parents whoever runs this test)
-    follow the secret's policy; another session or a background program is asked about, even for `session`;
+    follow the secret's policy; another session or a background program is asked about, even for `session`, and so
+    is an agent that sends the renewal to the socket itself;
   - approval: an `each` secret's renewal asks again (no -> unchanged, yes -> renewed), `NAME session` covers
     the next renewal from that Claude Code session; a `session` secret doesn't ask, unless the unlock says
     --confirm each; --project applies to whoever renews; a required audit sink gets the renewal's record first;
@@ -20,6 +21,8 @@ pseudo-terminal, every value a dummy. Covered:
   - an answer in flight ends with its token (revoked, expired without a renewal, its secret replaced); a renewal
     keeps it going; a VM that stops reading can't hold one open past a revoke;
   - the longest life (MCOMP_VAULT_TEST_TOKEN_MAX_LIFETIME here) and the unlock's end are never passed;
+  - the unlock and its tokens end after the time they were given, whatever happens to the Mac's date, and also when the Mac
+    slept through it (tests/clockshift.py: this process's clocks alone, never the Mac's);
   - a vault the unlock can't open any more (damaged, or rekeyed while a question waits) ends every token and answer
     and locks, with no other request;
   - `set|policy --answer-timeout`: its range, `list`, and the proxy honouring it per secret;
@@ -29,6 +32,7 @@ pseudo-terminal, every value a dummy. Covered:
 Run: python3 tests/test_vault_tokens.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_vault_tokens.py   (skip building)
 """
+import datetime
 import http.client
 import json
 import os
@@ -44,8 +48,10 @@ import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS)
+import clockshift  # noqa: E402
 import test_secrets as ts  # noqa: E402
 import test_vault_ops as tvo  # noqa: E402
+import userterm  # noqa: E402
 
 LAB = ts.LAB
 check = ts.check
@@ -296,8 +302,8 @@ def run(td, procs):
 
     unlocks = []
 
-    def start_unlock(args=(), extra=None):
-        p = ts.Pty([BIN, "unlock", *args, *allow], dict(env, **T, **(extra or {})))
+    def start_unlock(args=(), extra=None, program=BIN):
+        p = ts.Pty([program, "unlock", *args, *allow], dict(env, **T, **(extra or {})))
         procs.append(p)
         unlocks.append(p)
         p.expect("Vault passphrase: ")
@@ -640,6 +646,21 @@ def run(td, procs):
           and lst2.get("api1", {}).get("answer_timeout_s") == 3 and r3.returncode == 64, (out[-200:], out2[-200:], r3.stderr))
     rc, out = tty([BIN, "policy", "api-each", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
     check("policy NAME --approval still works on its own", rc == 0 and "asks first" in out, out[-200:])
+    # Made to ask, a secret's tokens end: the VM can't go on with one it got without a question.
+    tokR = js(client("token", "api-long", "--vm", "opsvm", "--ttl", "10m").stdout)
+    st1, _ = vm_request("GET", "/api-long/v1/echo", bearer(tokR))
+    rc, out = tty([BIN, "policy", "api-long", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
+    st2, body = vm_request("GET", "/api-long/v1/echo", bearer(tokR))
+    listed = tokR.get("token_id") in tokens_json()
+    check("policy NAME --approval each ends the API tokens already given: refused at once (401), gone from tokens, and it says so",
+          st1 == 200 and rc == 0 and "API tokens already given for it have ended" in out and st2 == 401 and not listed,
+          (st1, out[-300:], st2, body[-200:], listed))
+    rc, out = tty([BIN, "policy", "api-long", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    tokR = js(client("token", "api-long", "--vm", "opsvm", "--ttl", "10m").stdout)
+    rc2, _ = tty([BIN, "policy", "api-long", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    st1, _ = vm_request("GET", "/api-long/v1/echo", bearer(tokR))
+    check("...policy --approval session, which only loosens, ends none", rc == rc2 == 0 and st1 == 200, (rc, rc2, st1))
+    client("revoke", tokR.get("token_id", "00000000"))
     # Replacing the secret ends its tokens, and an answer streaming on one of them, without any other request.
     tokG = js(client("token", "api-long", "--vm", "opsvm", "--ttl", "10m").stdout)
     hold = {}
@@ -758,6 +779,85 @@ def run(td, procs):
           "the unlock's end, and a renewal with nothing left to give is refused, naming the unlock", q and rc == 0
           and res.get("expires_in_s", 99) <= 15 and rc2 == 2 and "unlock ends" in res2.get("reason", ""), (q, out, text2))
     lock(u)
+
+    # A program that sends the renewal to the socket itself, at a terminal of its own with nothing above it but launchd, to
+    # an unlock that checks for agents (as a real one always does: no MCOMP_VAULT_TEST_IGNORE_AGENT).
+    u = ts.Pty(userterm.on_terminal([BIN, "unlock", "--for", "20m", *allow]),
+               dict({k: x for k, x in env.items() if k != "MCOMP_VAULT_TEST_IGNORE_AGENT"}, **T))
+    procs.append(u)
+    unlocks.append(u)
+    u.expect("Vault passphrase: ")
+    u.send(PASS + "\n")
+    u.expect("unlocked until")
+    tvo.wait_for(lambda: os.path.exists(sock), 5, 0.05)
+    tokK = js(client("token", "api1", "--vm", "opsvm", "--ttl", "5m").stdout)
+
+    def renew_itself(program):
+        """The vault's answer to a renewal of tokK by a program named `program` that says it's at a terminal (as it is)."""
+        q, a = (os.path.join(td, f"{program}.{x}") for x in ("request", "answer"))
+        with open(q, "w") as f:
+            f.write(json.dumps({"op": "renew", "vm": "opsvm", "id": tokK.get("token_id"), "ttl_s": 1200, "interactive": True}) + "\n")
+        p = ts.Pty(userterm.on_terminal([userterm.socket_client(program), sock, q, a]), env)
+        procs.append(p)
+        tvo.wait_for(lambda: os.path.exists(a), 30, 0.1)
+        return js(open(a).read()) if os.path.exists(a) else {}
+
+    agents = renew_itself("codex")
+    n_keep = u.text().count("Keep token")
+    yours = renew_itself("asker")
+    check("an agent that sends the renewal to the socket itself isn't you at a terminal, though nothing above it is one: it's "
+          "asked about (no answer refuses it); any other program there is you, and isn't",
+          tokK.get("token_id") and agents.get("ok") is False and n_keep == 1 and yours.get("extended") is True
+          and u.text().count("Keep token") == 1 and last_renew().get("renewer") == "terminal", (tokK.get("token_id"), agents, yours, n_keep))
+    client("lock")
+    tvo.wait_for(lambda: not os.path.exists(sock), 15, 0.1)
+    os.kill(u.pid, signal.SIGKILL)                    # (the shell that held its terminal)
+
+    # --- 6a. the unlock and its tokens end by a clock that no date moves and that goes on while the Mac sleeps ---------
+    clocks = clockshift.Clocks(os.path.join(td, "clocks"), BIN)
+
+    def on_time(tok):
+        """The seconds left of the unlock and of its token, how far off the end that `status` shows is by the vault's date, and
+        what the proxy answers the token."""
+        st = js(client("status", "--json").stdout) if os.path.exists(sock) else {}
+        left, shown = st.get("expires_in_s"), st.get("expires")
+        off = shown and datetime.datetime.fromisoformat(shown.replace("Z", "+00:00")).timestamp() - left - time.time() - clocks.date
+        return (left, tokens_json().get(tok.get("token_id"), {}).get("expires_in_s"), off,
+                vm_request("GET", "/api1/v1/echo", bearer(tok))[0])
+    u = start_unlock(["--for", "1h"], clocks.env, clocks.program)
+    tokN = js(client("token", "api1", "--vm", "opsvm", "--ttl", "30m").stdout)
+    proxy_port()
+    clocks.set(date=-7200)
+    left, tok_left, off, st = on_time(tokN)
+    check("the Mac's date set back two hours: an unlock for 1 h and a token for 30 min still end after that, and `status` shows "
+          "the end by the new date", st == 200 and left and 0 < left <= 3600 and tok_left and 0 < tok_left <= 1800
+          and off is not None and abs(off) < 60, (left, tok_left, off, st))
+    clocks.set(date=-7200, asleep=2400)
+    left, tok_left, off, st = on_time(tokN)
+    check("...the Mac then sleeps for 40 minutes: the token has ended (401), and the unlock has under 20 minutes left",
+          st == 401 and tok_left is None and left and 0 < left <= 1200, (left, tok_left, off, st))
+    clocks.set(date=-7200, asleep=4000)
+    ended = tvo.wait_for(lambda: not os.path.exists(sock), 20, 0.1)
+    check("...and one that slept past the unlock's end finds the vault locked, with nothing asking for it", ended
+          and seen(u, "locked (time is up)", 5), u.text()[-300:])
+    if not ended:
+        lock(u)
+    clocks.set()
+    u = start_unlock(["--for", "1h", "--confirm", "each"], clocks.env, clocks.program)
+    h = detached_start("token", "api1", "--vm", "opsvm", "--ttl", "30m")
+    q = seen(u, "Type api1 to allow")
+    clocks.set(date=7200)
+    if not tvo.wait_for(lambda: not os.path.exists(sock), 1, 0.1):       # (it looks at the time several times a second)
+        u.send("api1\n")
+    rc, out = detached_wait(h)
+    tokF = js(out)
+    proxy_port()
+    left, tok_left, off, st = on_time(tokF)
+    check("the Mac's date set two hours ahead while a question waits: the question still takes its answer, and the unlock and "
+          "the token have the time they were given", q and rc == 0 and st == 200 and left and 3000 < left <= 3600
+          and tok_left and 1500 < tok_left <= 1800 and off is not None and abs(off) < 60, (q, out[-200:], left, tok_left, off, st))
+    if os.path.exists(sock):
+        lock(u)
 
     # --- 6b. a computer elsewhere: a token is for the computer it was made for, not the name --------------------------
     # Its binding names its identity (lib/remote.py identity: beside its keys); deleted, or made again under the same
@@ -981,7 +1081,7 @@ def run(td, procs):
           and all(x.get("renewer") in (None, "same", "terminal", "other") for x in ren),
           [sorted(set(x) - RENEW_FIELDS) for x in ren if not set(x) <= RENEW_FIELDS][:3])
     toks = [t.get("token") for t in (tok, tokE, tokR, tokS, tokA, tokW, tokZ, tokB, tokB2, tokC, tokP, tokD, tokX, tokY, tokV, tokL, tokG,
-                                     tokQ, tokT, tokM, tokU, tokK, tokK2) if t.get("token")]
+                                     tokQ, tokT, tokM, tokU, tokN, tokF, tokK, tokK2) if t.get("token")]
     raw = open(alog).read()
     term_text = "".join(p.text() for p in unlocks)
     check("the audit log holds no key and no token", not any(v in raw for v in VALUES) and not any(t in raw for t in toks))
