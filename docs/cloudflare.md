@@ -61,7 +61,9 @@ secret exec metacomputer-cloud/CLOUDFLARE_API_TOKEN metacomputer-cloud/CLOUDFLAR
    **Only `vm create` and `vm delete` need them.** Starting, stopping, checkpoints, the egress, the logs and every
    connection use the computer's own key instead, which `vm create` makes on your Mac (64 random hex digits, kept 0600
    beside its SSH keys in `~/.ssh/metacomputer-work/cloudflare-key`, like its SSH keys and its live-view password) and
-   gives the Worker as its secret.
+   gives the Worker as its secret. The account's ID, which isn't a secret, is kept in the computer's record on your Mac
+   too, so a `vm delete` with another account's is refused, naming the one to use, rather than told the Worker is gone
+   ([gone, or only not found](remote.md#gone-or-only-not-found)).
 
 `vm create` writes `config/vms/work.env`, says the rate and what's kept, and asks before anything is made (`--yes`
 agrees). The build (`metacomputer --vm work build`, about 5 minutes):
@@ -97,7 +99,7 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   the boot script (sshd, the X server, the desktop) and the broker on your Mac. **A stop closes every program**: the
   desktop's programs are ended first (so they save), the disk is snapshotted while the container still runs (about 20
   s for a desktop's 1-2 GB), and only then is the container ended. Files and installed packages are kept; open apps are
-  closed (the boot script clears the locks they left). `start` and `stop` say so. If Cloudflare doesn't end the
+  closed (the boot script clears the locks they left, in every browser profile). `start` and `stop` say so. If Cloudflare doesn't end the
   container after the snapshot, `stop` says that, as an error: the disk is saved, the container still runs (`status`:
   stopping), and the Worker tries to end it again every minute; a `start` then ends it and starts from the snapshot, or,
   if it still won't end, takes it up again as it is.

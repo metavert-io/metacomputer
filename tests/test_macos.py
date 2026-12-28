@@ -7,6 +7,9 @@
 - `macos approve`: from an agent it opens a handoff that says what the owner runs and changes nothing (no sitting, no
   start, stop or baseline, no approved mark), and it ends as the handoff and Cua Driver's own check say; on an Ubuntu
   computer, with no VM, or with the VM off it's refused. `macos consents` reads the driver's check as it says it.
+- `macos approve` left early, at a real terminal (q, Ctrl-C, the terminal closed, a kill): the setup run it opened, with
+  its typing channel and the clipboard shared for it, ends before the computer is let go; one that can't be ended, or
+  whose command was killed outright, keeps it held.
 - `vm create --os macos --from`: an unapproved source, one whose baseline runs or is missing, and a non-macOS source
   are refused before anything is copied; a running source is not (its baseline is what's copied).
 - What else a macOS computer refuses or says without a VM: `view --open` from an agent, `vm create --os macos`'s options
@@ -29,7 +32,9 @@ import json
 import os
 import pty
 import re
+import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -470,6 +475,264 @@ def approve_checks():
         b.close()
 
 
+# --- macos approve, left early ----------------------------------------------------------------------------------------
+# What a setup run needs of the stand-ins: a runner whose run lasts (its typing channel's socket, the state it had when
+# it ended: whether the owner's sitting still held the computer), a gateway, a guest that shuts down when asked.
+# FAKE_STUCK names a file that makes the run impossible to end while it's there.
+SETUP_RUN = r"""elif a[:1] == ["run"] and a[1:2] != ["--help"]:
+    import signal, socket, time
+    def state_is(word):
+        d = load()
+        for v in d:
+            if v["name"] == a[1]:
+                v["status"] = word
+        with open(state + ".new", "w") as f:
+            json.dump(d, f)
+        os.replace(state + ".new", state)
+    def end(*_):
+        if os.path.exists(os.environ["FAKE_STUCK"]):
+            return
+        with open(log, "a") as f:
+            f.write("run-ended " + ("held" if os.path.exists(os.environ["FAKE_SITTING"]) else "free") + "\n")
+        state_is("stopped")
+        os._exit(0)
+    signal.signal(signal.SIGTERM, end)
+    if "--setup-typing-socket" in a:
+        p = a[a.index("--setup-typing-socket") + 1]
+        if os.path.exists(p):
+            os.unlink(p)
+        s = socket.socket(socket.AF_UNIX)
+        s.bind(p)
+    with open(os.environ["FAKE_RUN_PID"], "w") as f:
+        f.write(str(os.getpid()))
+    state_is("running")
+    while True:
+        time.sleep(0.1)
+elif a[:1] == ["stop"] and os.path.exists(os.environ["FAKE_RUN_PID"]):
+    import signal
+    try:
+        os.kill(int(open(os.environ["FAKE_RUN_PID"]).read()), signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+"""
+GATEWAY = r"""#!/usr/bin/env python3
+import json, os, socket, sys, time
+if sys.argv[1] == "-check-rules":
+    sys.exit(0)
+c = json.load(open(sys.argv[2]))
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+s.bind(c["listen"]["vfkit"][len("unixgram://"):])
+open(c["pid_file"], "w").write(str(os.getpid()))
+while True:
+    time.sleep(1)
+"""
+GUEST_OFF = r"""if "metacomputer-admin poweroff" in cmd:
+    import signal
+    try:
+        os.kill(int(open(os.environ["FAKE_RUN_PID"]).read()), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+    sys.exit(0)
+"""
+AT_TERMINAL = ("import fcntl, os, sys, termios\nos.setsid()\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+               "os.dup2(0, 1)\nos.dup2(0, 2)\nos.execv(sys.argv[1], sys.argv[1:])\n")
+
+
+class Terminal:
+    """A command at a terminal of its own (its controlling terminal, so /dev/tty, Ctrl-C and closing it work), with no
+    agent session above it."""
+
+    def __init__(self, b, *args, env=None):
+        self.master, slave = pty.openpty()
+        self.p = userterm.spawn([PY, "-c", AT_TERMINAL, b.mc, *args], env=env or b.env(), stdin=slave)
+        self.text, self.open = "", True
+        os.close(slave)
+
+    def read(self, seconds, until=None):
+        """What it wrote, read for so long, until it shows `until`, or until it ends; whether it showed it."""
+        end = time.time() + seconds
+        while time.time() < end and self.open and not (until and until in self.text):
+            if select.select([self.master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    self.close()
+                self.text += chunk.decode(errors="replace")
+            elif self.p.poll() is not None:
+                break
+        return bool(until) and until in self.text
+
+    def type(self, text):
+        os.write(self.master, text.encode())
+
+    def close(self):
+        if self.open:
+            self.open = False
+            os.close(self.master)
+
+    def finish(self, seconds=120):
+        """Its exit status once it has ended (None when it hasn't)."""
+        end = time.time() + seconds
+        while time.time() < end and self.p.poll() is None:
+            self.read(0.5) if self.open else time.sleep(0.1)
+        self.read(1)
+        self.close()
+        return self.p.poll()
+
+
+class SetupBox(MacBox):
+    """A MacBox whose macOS VM really runs (the stand-ins above), for `macos approve` at a terminal."""
+
+    def __init__(self, td, tag):
+        super().__init__(td, tag)
+        plain = 'elif a[:1] == ["stop"]:\n'
+        check(f"({tag}: the stand-in runner, guest and power-off took this suite's additions)", RUNNER.count(plain) == 1
+              and FAKE_SSH.count("ALL = 1") == 0 and FAKE_SSH.count('if "/opt/metacomputer/bin/input-reset" in cmd:') == 1)
+        write(os.path.join(self.home, ".local", "bin", "mcomp-vm"),
+              RUNNER.replace(plain, SETUP_RUN + plain, 1).replace("/usr/bin/env python3", PY), 0o755)
+        write(os.path.join(self.fakebin, "ssh"), FAKE_SSH.replace(
+            'if "/opt/metacomputer/bin/input-reset" in cmd:', GUEST_OFF + 'if "/opt/metacomputer/bin/input-reset" in cmd:',
+            1).replace("/usr/bin/env python3", PY), 0o755)
+        write(os.path.join(self.fakebin, "security"), "#!/bin/sh\nexit 44\n", 0o755)       # never this Mac's Keychain
+        write(os.path.join(self.fakebin, "sleep"), '#!/bin/sh\n[ ! -e "$FAKE_STUCK" ] || exec /bin/sleep 0.02\n'
+              'exec /bin/sleep "$@"\n', 0o755)                    # (waiting for a run that won't end, without the wait)
+        write(os.path.join(self.co, "vendor", "bin", "mcomp-netgw"), GATEWAY.replace("/usr/bin/env python3", PY), 0o755)
+        for lib, line in (("liveview.py", "def gui_reason():\n"),            # a window can open on this Mac's screen
+                          ("storage.py", "def stop_vm(vm_pid, vm_start, grace=10.0):\n")):
+            path = os.path.join(self.co, "lib", lib)
+            text = open(path).read()
+            check(f"({tag}: lib/{lib} is where this suite steps in)", text.count(line) == 1)
+            write(path, text.replace(line, line + ("    return None\n" if lib == "liveview.py" else
+                                                   '    if os.path.exists(os.environ["FAKE_STUCK"]):\n        return False\n')))
+        self.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(self, "mac1")
+        write(os.path.join(self.storage, "mac1", "config.json"), json.dumps({"macAddress": "aa:bb:cc:dd:ee:07"}))
+        write(os.path.join(self.home, ".ssh", "metacomputer-mac1", "admin-password"), "acorn-amber-anchor-arch-07\n", 0o600)
+        self.sitting = os.path.join(self.co, ".run-vms", "mac1", "owners", "sitting")
+        self.run_pid, self.stuck = os.path.join(self.root, "run.pid"), os.path.join(self.root, "stuck")
+        self.off()
+
+    def off(self):
+        """The VM off, as before an approval (whatever an earlier check left running ends)."""
+        if os.path.exists(self.stuck):
+            os.unlink(self.stuck)
+        if self.runs():
+            os.kill(int(open(self.run_pid).read()), signal.SIGKILL)
+        r = subprocess.run(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; netgw_stop', "_", self.co],
+                           env=self.env(MCOMP_VM="mac1"), capture_output=True, text=True, timeout=60)
+        for f in (self.sitting, self.run_pid):
+            if os.path.exists(f):
+                os.unlink(f)
+        self.set_vms([dict(vm("mainvm"), os="linux"),
+                      dict(vm("mac1"), os="macOS", macAddress="aa:bb:cc:dd:ee:07"), dict(vm("mac1-baseline"), os="macOS")])
+        return r
+
+    def env(self, **extra):
+        e = super().env(**extra)
+        for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+            e.pop(k, None)
+        e.update(FAKE_RUN_PID=getattr(self, "run_pid", ""), FAKE_STUCK=getattr(self, "stuck", ""),
+                 FAKE_SITTING=getattr(self, "sitting", ""))
+        return e
+
+    def runs(self):
+        try:
+            os.kill(int(open(self.run_pid).read()), 0)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def ended(self):
+        """How the runs ended: whether the owner's sitting still held the computer then ("held") or not ("free")."""
+        return [c[1] for c in self.runner_calls() if c[:1] == ["run-ended"]]
+
+    def approve(self, env=None):
+        """`macos approve` at a terminal, once its setup run is open and it waits for the first switch."""
+        t = Terminal(self, "--vm", "mac1", "macos", "approve", env=env)
+        t.read(90, "turn on CuaDriver")
+        return t
+
+    def agent(self):
+        """What an agent's read gets: its exit code and words (4: the computer is held)."""
+        r = self.run("--vm", "mac1", "sh", "--read-only", "-c", "true")
+        return r.returncode, " ".join(r.stderr.split())
+
+
+def leaving_checks():
+    print("\nmacos approve, left early: the setup run (typing channel, shared clipboard) ends before the hold does")
+    b = SetupBox(TD, "leave")
+    b.set_consents(NONE_ON)
+    t = None
+    try:
+        for what, leave, rc in (("q", lambda t: t.type("q\n"), 1), ("Ctrl-C", lambda t: t.type("\x03"), 130),
+                                ("its terminal closed", lambda t: t.close(), 129),
+                                ("a kill", lambda t: os.kill(json.load(open(b.sitting))["pid"], signal.SIGTERM), 143)):
+            b.off()
+            t = b.approve()
+            up = (b.runs(), any("--setup-typing-socket" in c and "--no-share-clipboard" not in c for c in b.runner_calls()),
+                  b.agent())
+            check(f"({what}: its setup run is open, with the typing channel and the shared clipboard, and an agent's read "
+                  "is refused)", up[:2] == (True, True) and up[2][0] == 4, (up, t.text[-500:]))
+            leave(t)
+            got = t.finish()
+            check(f"left early by {what}: the setup run ends first, with the computer still held, then it's let go",
+                  got == rc and b.ended() == ["held"] and not b.runs() and not os.path.exists(b.sitting),
+                  (got, b.ended(), b.runs(), os.path.exists(b.sitting), t.text[-600:]))
+            if what == "q":
+                check("...and it says that the computer is off now, and how to go on or start it",
+                      "macos approve goes on from here" in t.text and "metacomputer --vm mac1 start" in t.text, t.text[-600:])
+        rc, words = b.agent()
+        check("...then an agent's command isn't held any more (the computer is off)", rc != 4 and "off" in words, (rc, words))
+
+        b.off()
+        t = b.approve()
+        write(b.stuck, "")
+        t.type("q\n")
+        got = t.finish(300)
+        rc, words = b.agent()
+        check("a setup run that can't be ended: the computer stays held after the command, which says what to do",
+              got == 1 and b.runs() and rc == 4 and "metacomputer --vm mac1 stop --force" in t.text
+              and "stop --force" in words, (got, b.runs(), rc, words, t.text[-700:]))
+        os.unlink(b.stuck)
+        r = as_user(b, "--vm", "mac1", "stop", "--force", timeout=120)
+        rc, words = b.agent()
+        check("...and `stop --force` at the owner's terminal ends it, and the hold with it", r[0] == 0 and not b.runs()
+              and rc != 4, (r, b.runs(), rc, words))
+
+        b.off()
+        t = b.approve()
+        os.kill(json.load(open(b.sitting))["pid"], signal.SIGKILL)
+        t.finish()
+        rc, words = b.agent()
+        check("a command killed outright leaves its setup run open: the computer stays held, saying how to close it",
+              b.runs() and rc == 4 and "still open" in words and "stop --force" in words, (b.runs(), rc, words))
+        n = len(b.ended())
+        t = b.approve()
+        same = b.runs() and len(b.ended()) == n
+        t.type("q\n")
+        got = t.finish()
+        check("...and macos approve again goes on in that window; left early, it ends that setup run the same way",
+              same and got == 1 and b.ended()[n:] == ["held"] and not b.runs() and not os.path.exists(b.sitting),
+              (same, got, b.ended(), b.runs(), t.text[-500:]))
+
+        b.off()
+        port = open(os.path.join(b.co, "config", "vms", "mac1.env")).read()
+        b.settings("config/vms/mac1.env", port + "MACOS_SETUP_HELP=none\n")
+        t = b.approve()
+        t.type("q\n")
+        got = t.finish()
+        check("with no setup help there's no channel or clipboard to close: left early, the computer goes on running and "
+              "is let go", got == 1 and b.runs() and not b.ended() and not os.path.exists(b.sitting) and b.agent()[0] != 4,
+              (got, b.runs(), b.ended(), t.text[-500:]))
+    finally:
+        if t:
+            t.close()
+        b.off()
+        b.close()
+
+
 def consents_checks():
     print("\nmacos consents: Cua Driver's own check (as cua), as it says it")
     b = MacBox(TD, "consents")
@@ -571,7 +834,7 @@ def from_checks():
 
 # guests/macos/cli.sh gs_macos_clone_from under /bin/bash with stand-ins for the runner, the start, SSH and Cua Driver's
 # check: each step is logged. LIMIT=refused: two macOS VMs run; YES_AT=N: the driver's check can tell (all three on)
-# from its Nth answer (before that, its daemon isn't up: "? ? no").
+# from its Nth answer (before that, its daemon isn't up: "? ? no"). STAYS=1: the copy still runs after its stop.
 CLONE_HARNESS = r"""
 set -u
 LOG="$1"; TD="$2"
@@ -589,6 +852,7 @@ vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC
 lume_field() { echo none; }
 mc_sa() { MC_SA=(); }; mc_clone_args() { MC_CA=(); }; mc_create_args() { MC_CR=(); }   # no VM_STORAGE: as before
 vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
+vm_stopped_or_die() { [ -z "${STAYS:-}" ] || die "the virtual computer $1 is still running. Not $2. $3"; step "stopped $1"; }
 wait_ssh() { return 0; }; wait_session() { return 0; }
 sleep() { step "sleep $1"; SECONDS=$(( SECONDS + ${1%.*} )); }      # the harness's clock moves with its sleeps
 gs_macos_admin_password() { echo ADMIN-PW; }
@@ -616,7 +880,7 @@ def clone_run(**env):
         write(os.path.join(td, "src-ssh", "known_hosts"), "[127.0.0.1]:2999 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIx\n")
         write(os.path.join(td, "lume"), f'#!/bin/sh\necho "lume $*" >> "{log}"\n', 0o755)
         write(os.path.join(td, "fakebin", "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
-        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO")}
+        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO", "STAYS")}
         e.update(PATH=os.path.join(td, "fakebin") + ":" + e.get("PATH", "/usr/bin:/bin"),
                  FAKE_SSH_LOG=os.path.join(td, "ssh.log"), **{k: str(v) for k, v in env.items()})
         r = subprocess.run(["/bin/bash", "-c", CLONE_HARNESS, "harness", log, td], cwd=LAB, env=e, capture_output=True,
@@ -645,12 +909,16 @@ def clone_flow_checks():
     check("the copy's consents asked again while Cua Driver can't tell yet (its daemon not up): the third answer has all "
           "three, and only then its baseline and its mark", r.returncode == 0 and cons == ["consents 1", "consents 2",
                                                                                          "consents 3"]
-          and in_order(steps, "consents 3", "stop copy", "lume clone copy copy-baseline") and marked,
+          and in_order(steps, "consents 3", "stop copy", "stopped copy", "lume clone copy copy-baseline") and marked,
           (r.returncode, steps, r.stderr[-300:]))
     check("...the limit checked before the clone, and the clone made from the source's baseline, then started",
           in_order(steps, "limit copy", "lume clone src-baseline copy", "start copy"), steps)
     check("...each ask bounded (at most 15 s, SSH included)", set(x for x in steps if x.startswith("asked for"))
           == {"asked for at most 15 s"}, steps)
+    r, steps, marked, keys = clone_run(STAYS=1)
+    check("a copy that still runs after its stop: no baseline of it (its disk is changing) and no mark, saying so",
+          r.returncode == 3 and "stop copy" in steps and "lume clone copy copy-baseline" not in steps and not marked
+          and "still running" in r.stderr and "No baseline was taken" in r.stderr, (r.returncode, steps, r.stderr[-300:]))
     r, steps, marked, keys = clone_run(YES_AT=999)
     cons = [x for x in steps if x.startswith("consents")]
     waited = 3 * sum(1 for x in steps[steps.index("consents 1"):] if x == "sleep 3") if "consents 1" in steps else 0
@@ -1011,6 +1279,7 @@ def main():
         limit_checks()
         live_view_checks()
         approve_checks()
+        leaving_checks()
         consents_checks()
         from_checks()
         clone_flow_checks()

@@ -30,8 +30,9 @@ def check(label, cond, detail=""):
 
 
 def git(*args, cwd):
-    return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args], env=GENV, cwd=cwd,
-                          check=True, capture_output=True, text=True).stdout.strip()
+    # (maintenance.auto off: a commit starts it in the background, and a clone right after can lose files it repacks)
+    return subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "maintenance.auto=false",
+                           *args], env=GENV, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def write(path, text, mode=None):
@@ -71,7 +72,8 @@ for i, v in enumerate(["0.1.0", "0.2.0", "0.3.0"]):
     if i == 0:
         os.makedirs(os.path.join(origin, "lib"))
         shutil.copy(os.path.join(LAB, "lib", "update.py"), os.path.join(origin, "lib", "update.py"))
-        shutil.copy(os.path.join(LAB, "lib", "strictargs.py"), os.path.join(origin, "lib", "strictargs.py"))   # its parser
+        for f in ("strictargs.py", "defaultvm.py"):         # its parser, and the reader of config/default-vm
+            shutil.copy(os.path.join(LAB, "lib", f), os.path.join(origin, "lib", f))
         for d in (os.path.join("lib", "agentkit"), "coding-agents",        # the agents' words (lib/agentkit/manifests.py)
                   os.path.join("lib", "guestkit"), "guests"):            # and the guests' (lib/guestkit/manifests.py)
             shutil.copytree(os.path.join(LAB, d), os.path.join(origin, d), ignore=shutil.ignore_patterns("__pycache__"))
@@ -293,10 +295,28 @@ check("a VM on an earlier gateway, restarts not allowed: not stopped, and told h
 check("the gateway changed and a vault exists: told to bind it again", any("secrets bind" in t for t in res.get("todo", [])), res)
 check("a VM with no build record: a rebuild note; one built from the same guest files: none",
       res.get("rebuild") == ["main"], res)
+check("…saying what the rebuild does first and what goes with it", "main: a rebuild (metacomputer build --replace: it asks "
+      "first, copies a running VM's recordings to this Mac and replaces everything in the VM; your volumes and vault stay) "
+      "would add" in out, out)
 st = json.load(open(stamp))
 check("what's installed is recorded (version, commit, the gateway program)", st["version"] == "v0.3.0"
       and st["commit"] == tags["0.3.0"] and st["gateway"]["program"].endswith("mcomp-netgw") and st["gateway"]["sha"], st)
 check("…and the update is summed up with what's new since v0.1.0", "Updated: v0.1.0 → v0.3.0" in out and "0.2.0:" in out, out)
+# Another computer the default (config/default-vm), or one that can't be read: what's left to do for the main VM names it.
+pointer = os.path.join(co, "config", "default-vm")
+for how, words in (("names b", "b\n"), ("can't be read", "two words\n")):
+    write(pointer, words)
+    old_stamp()
+    out, calls, res = after(co, "no")
+    todo = "\n".join(res.get("todo", []))
+    check(f"config/default-vm {how}: the main VM's restart, bind and rebuild commands name it",
+          "metacomputer --vm main stop && metacomputer --vm main start" in todo and "metacomputer --vm main secrets bind" in todo
+          and "main: a rebuild (metacomputer --vm main build --replace" in out
+          and "metacomputer build --replace" not in out, (res, out))
+write(pointer, "main\n")
+out, calls, res = after(co, "no")
+check("…and not while the main VM is itself the default", "main: a rebuild (metacomputer build --replace" in out, out)
+os.remove(pointer)
 old_stamp()
 out, calls, res = after(co, "yes")
 check("restarts allowed (update --restart): the VM is stopped and started", "stop" in calls and "start" in calls
@@ -376,6 +396,25 @@ check("two updates of one checkout at once: the second is refused (nothing moved
       and git("rev-parse", "HEAD", cwd=fresh_lock_co) == tags["0.1.0"], out2)
 check("a VM another session is using (stop refuses): not restarted, and that's reported, with what to run later",
       any("not restarted" in t and "stop && metacomputer start" in t for t in res.get("todo", [])), res)
+
+# When a running program started (to tell whether it runs older code), for people whose Mac writes dates another way.
+wco = fresh("0.3.0")
+shutil.copy(os.path.join(LAB, "lib", "procinfo.py"), os.path.join(wco, "lib", "procinfo.py"))
+prog = subprocess.Popen(["sleep", "120"])
+try:
+    since = {}
+    for loc in ("C", "en_GB.UTF-8", "fr_FR.UTF-8"):
+        _, out, _ = upd(wco, "_runinfo-json", "main", "running", os.path.join(TD, "run-main"), NETGW, "", "", str(prog.pid),
+                        "", "", LC_ALL=loc)
+        try:
+            since[loc] = json.loads(out.strip().splitlines()[-1])["watcher"]["started"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            since[loc] = out[-300:]
+finally:
+    prog.kill()
+    prog.wait()
+check("when a running program started is read the same whatever language the Mac writes dates in",
+      all(isinstance(v, float) and abs(time.time() - v) < 60 for v in since.values()), since)
 
 # --- status's update line ----------------------------------------------------------------------------------------
 SL = r'''

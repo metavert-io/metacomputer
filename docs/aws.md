@@ -29,11 +29,17 @@ An IAM user's access key, from the environment of the command that needs it (`vm
 nothing writes it to disk, puts it on a command line or prints it, and only `lib/remote.py` (the one program that talks
 to EC2) gets it. metacomputer never reads `~/.aws`, a profile or a credentials file.
 
+An access key doesn't say which account it's for, and another account's gets the same "not found" from EC2 for a computer
+of yours. So an instance that isn't found is gone only while its security group or its network is still found with the
+same key, or EC2 still shows the instance as ended, or your Mac saw it end; otherwise nothing is changed ([gone, or only
+not found](remote.md#gone-or-only-not-found)). EC2's answer to the launch gives the account's number, which the
+computer's record keeps, so what you're told then can name it.
+
 | Variable | What |
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the IAM user's access key (the policy below) |
 | `AWS_SESSION_TOKEN` | only with a temporary key |
-| `AWS_REGION` | the region `cloud ... aws` looks in, and `vm create`'s default region; us-east-2 otherwise. A computer's own region is its `REGION` setting, used by every command for it |
+| `AWS_REGION` | the region `cloud ... aws` works in, and `vm create`'s default region; us-east-2 otherwise. `cloud status aws` and `cloud teardown aws` cover every other region something recorded on your Mac was made in too, and say which each thing is in. A computer is made in its `REGION` setting's region, and every later command for it works in the one it was made in, which its record keeps |
 
 The secret key is never sent anywhere: each request is signed with it (Signature Version 4, Python's standard library:
 no SDK, no `aws` command), and the requests go only to the region's own API address, `ec2.REGION.amazonaws.com`,
@@ -393,18 +399,24 @@ the disk's charge.
   terminal: it says what it deletes first).
 - `metacomputer cloud status aws` lists what metacomputer has in `AWS_REGION`'s region (else us-east-2): instances,
   the network, each computer's subnet, network ACL (and whether it refuses the private ranges) and security group,
-  and any key pair, Elastic IP, disk or internet gateway left tagged `metacomputer`. `cloud doctor aws` checks the key,
+  and any key pair, Elastic IP, disk or internet gateway left tagged `metacomputer`. The same is listed, under the
+  region's name (`other_regions`), for every other region something recorded on your Mac was made in: a computer of this
+  checkout's, a launch that got no answer, an EC2 Mac host. `cloud doctor aws` checks the key,
   every network of metacomputer's in the region (its gateway and route out), no gateway left attached to nothing, and
   for each instance what's on it now, never what's found by its name: every security group attached to it (its own,
   and only its own: SSH only in, its egress), the network ACL associated with its subnet in its own VPC, its metadata
   service off, no instance profile. `cloud setup aws` makes the network. `cloud teardown aws` (your own terminal)
   deletes every network of metacomputer's in the region once no computer is left, with any gateway of metacomputer's
   attached to nothing and any Elastic IP tagged `metacomputer`; it refuses while a computer's security group, subnet or
-  network ACL is there (`vm delete NAME` first). Each of these is safe to run again.
+  network ACL is there (`vm delete NAME` first). Then it does the same in each other region recorded here, where a
+  computer that's still there only keeps its network (it's named). A region that can't be asked is said, and the command
+  fails once the rest is done. When it's the one the command works in, `cloud status aws` still lists the others, and
+  `cloud teardown aws` deletes no network in any: it lists what's in the others too, with the command for one alone
+  (`AWS_REGION=eu-west-1 metacomputer cloud teardown aws`). Each of these is safe to run again.
 - `metacomputer cloud status` (no provider) lists every place and the operating systems it offers.
 - `cloud status aws` also lists metacomputer's EC2 Mac dedicated hosts (each one's state, what runs on it, when it can be
-  released) and this Mac's record of the hosts it set up; `cloud teardown aws` releases each that's due first, and says
-  which it kept and until when.
+  released) and this Mac's record of the hosts it set up, each with its region; `cloud teardown aws` releases each that's
+  due first, in every region recorded here, and says which it kept, where and until when.
 
 ## macOS: an EC2 Mac host
 
@@ -441,11 +453,13 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   (no `--os macos`, no `--mac-host`): they'd do nothing there.
 - **Every other check comes first.** `vm create` checks all it can before a host is picked or set up: its options (a
   hosted VM's refusals, `--from`, other places' options), the name (free here and in the runner, and held for the
-  create), the ports, `MCOMP_HOSTED_VM`, the guest's own check. Nothing is allocated or launched for a create those
-  refuse. If the create still fails after a host was set up for it, before the VM's settings are written, its place
-  there is let go of and that host is ended there and then (its instance terminated; its dedicated host kept until its
-  24 hours are over, then released), and said; unless another create was given a place on it meanwhile: then it's
-  kept for that one, and said. A create that fails on a host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
+  create), the ports, `MCOMP_HOSTED_VM`, the guest's own check, and the new VM's settings, written and loaded once as
+  they will be. Nothing is allocated or launched for a create those refuse. If the create still fails after a host was
+  set up for it, before the VM's settings are written, its place there is let go of and that host is ended there and
+  then (its instance terminated; its dedicated host kept until its 24 hours are over, then released), and said; unless
+  another create was given a place on it meanwhile: then it's kept for that one, and said. A create that fails on a
+  host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its
+  approved VM is on, `--on ec2-mac-N`.)
 - **No host free in a zone:** EC2 often has no Mac host free in one zone while another has one. A new host is asked
   for in each zone of the region that offers its size, in turn, moving on only when EC2 answers that it had none
   (`InsufficientHostCapacity`: nothing allocated) and a look by the operation's tag finds no host; each zone's
@@ -459,12 +473,13 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
 - **Deleting the host's last VM ends its instance** (macOS and its disk; it's never stopped: EC2 scrubs a Mac after its
   instance stops or ends, up to hours on Apple silicon, without billing meanwhile) **and keeps the host until its 24
   hours are over**, saying when. `metacomputer cloud status aws` lists each dedicated host with when it can be released,
-  and this Mac's record of it. **The first metacomputer command that asks EC2 after then** (`vm create --on aws`, an
-  EC2 computer's `start`, `stop`, `status` or `vm delete`, the last VM's delete on an EC2 Mac host, `cloud
-  status|doctor|setup aws`), **or `cloud teardown aws`, releases it**, with that command's credentials. Nothing releases
-  it by itself in between, and past its 24 hours it bills by the second: run `cloud teardown aws` (or one of those) once
-  it's due. `cloud doctor aws` fails while one it couldn't release is due. Until then, a new macOS VM uses it again with
-  no new charge, once EC2 has scrubbed it.
+  and this Mac's record of it. **The first metacomputer command that asks EC2 after then** (`vm create --on aws`, an EC2
+  computer's `start`, `stop`, `status` or `vm delete`, the last VM's delete on an EC2 Mac host, `cloud
+  status|doctor|setup aws`), **or `cloud teardown aws`, releases it**, with that command's credentials and whatever
+  region that command works in: the host's record keeps its own. Nothing releases it by itself in between, and past its
+  24 hours it bills by the second: run `cloud teardown aws` (or one of those) once it's due. `cloud doctor aws` fails
+  while one it couldn't release is due. Until then, a new macOS VM uses it again with no new charge, once EC2 has
+  scrubbed it.
 - A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again,
   and only one tagged as metacomputer's (`metacomputer=dedicated-host`) that no setup has a live claim on (below): a
   release EC2 refuses (it answers which) leaves it for the next command. Running it again is safe.
@@ -477,17 +492,26 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
 - `metacomputer host remove ec2-mac-1` ends a host this checkout made that keeps none of its computers (a setup whose
   VM build failed, say), the same way, and a setup that was cut off too, before its settings were written.
 - **A setup that's cut off** (a dropped terminal, a kill) leaves its record (`.run-hosts/NAME/remote.json`), which names
-  its process (its pid, when it started, and your Mac). Once that process is gone, the next `vm create --on aws` there,
-  the next command that asks EC2 there, or `host remove NAME` ends what it made, as for a setup that failed. While it
-  runs, or when your Mac can't tell (another Mac's record), they leave it alone.
+  its process (its pid, when it started, and your Mac). Once that process is gone, the next command that asks EC2, or
+  `host remove NAME`, ends what it made, as for a setup that failed. While it runs, or when your Mac can't tell (another
+  Mac's record), they leave it alone.
 - **What got no answer stays unresolved.** An allocation or a launch whose answer was lost (each carries its operation
   in its ClientToken, so sending it again never makes a second) is looked for by its operation's tags; one that doesn't
-  show stays in the record, with its region, said as what it is (a dedicated host that may have been allocated, and bill;
-  an instance that may be on the host), and listed by `cloud status aws`. The next command that asks EC2 there, and
-  `cloud teardown aws`, look again: a host found is recorded (and released once its 24 hours are over), an instance found
-  is terminated. A launch is settled when its dedicated host is released (EC2 releases none with an instance on it); an
-  allocation that never shows is dropped only by `cloud teardown aws --forget OPERATION`, once nothing shows under its
-  tags.
+  show stays in the record, with its region, said as what it is (a dedicated host that may have been allocated, and
+  bill; an instance that may be on the host), and listed by `cloud status aws`. The next command that asks EC2, and
+  `cloud teardown aws`, look again in that region: a host found is recorded (and released once its 24 hours are over),
+  an instance found is terminated. A launch is settled when its dedicated host is released (EC2 releases none with an
+  instance on it); an allocation that never shows is dropped only by `cloud teardown aws --forget OPERATION`, once
+  nothing shows under its tags in the region it was asked for in.
+- **A host that isn't found isn't taken for gone.** Another AWS account's key gets the same "not found" for a host that
+  runs, and bills, in yours. So a host of this checkout's is gone only once a command here released it, which its record
+  says from then on, or while something else recorded for it (its dedicated host or its instance, which EC2 shows for a
+  while after they end, its security group, its network) is still found with the same key. Otherwise nothing is ended or
+  forgotten: `host remove` refuses, the host's settings, its key and its record stay as they were, and `cloud status
+  aws` and `cloud teardown aws` say so, with the account it was made in when the record has it. Run it again with the
+  key it was made with. If you've looked in the EC2 console and nothing of it is there (another Mac released it, say),
+  `metacomputer cloud teardown aws --forget OPERATION`, in your own terminal, drops the record and what your Mac keeps
+  of the host; it's refused while anything of it shows.
 - `vm delete NAME --forget` (its host doesn't answer) ends nothing there: for the host's last VM it says the host keeps
   billing, and the command that ends it (`metacomputer host remove ec2-mac-N`, with the credentials).
 - A VM on an EC2 Mac host says what its host bills: `metacomputer --vm NAME status` and `rates` give the dedicated host's
@@ -554,7 +578,8 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
    - `~/.ssh/authorized_keys` replaced by **the one restricted line** (the host agent's forced command, `restrict`:
      [hosts.md](hosts.md)), read back: the setup key no longer gets in, and your Mac deletes it; the keychain check's
      LaunchAgent, script and answer are removed with it. The agent's `hello` is checked as `host add` checks it (its own
-     `host doctor` findings included).
+     `host doctor` findings included), and asked for again for a minute when a first answer proves nothing (a dropped
+     connection, say).
 6. **The metadata service turned off** at the instance (`HttpEndpoint=disabled`) and read back: only the first boot
    needed it (ec2-macos-init reads the first-boot data there). Until then IMDSv2 with a hop limit of 1 keeps it from
    the VMs (they're a hop further: no token reaches them; the gateway refuses 169.254.0.0/16 too), and no instance
@@ -565,7 +590,8 @@ Mac. A step that fails ends the instance and deletes its network parts (under th
 settings and keys on your Mac, and says what stays: the dedicated host, until its 24 hours are over. Ending a host
 deletes metacomputer's network in the region only when that host's own setup made it, under that lock, once no instance
 of metacomputer's is left there, and only after its record is saved and its dedicated host released or kept: a network
-delete that fails is said (it costs nothing; `cloud teardown aws` deletes it later), never the end's failure.
+delete that fails is said (it costs nothing), with the `cloud teardown aws` for its region that deletes it later, never the
+end's failure.
 
 ### What's different from a Mac of your own
 

@@ -13,8 +13,9 @@
   when a Sprite of that name exists), wake, sleep, status, delete (never another Sprite of the same name), checkpoints by
   name (create, list, restore, delete), the policy set and read back; the command runs with HOME, PATH and LANG only,
   and `sprite exec` never forwards ports back to the Mac.
-- lib/remote.py: a launch journaled before the Sprite is made; a lost launch (its answer never came) found by name
-  and time and deleted, and an older Sprite of that name (someone else's) left alone; a failed build's abort.
+- lib/remote.py: a launch journaled before the Sprite is made; a lost launch (its answer never came) found by its
+  label and deleted, and another Sprite of that name (someone else's) left alone; a failed build's abort; another
+  account's sign-in; a delete whose answer is lost, or that's cut off.
 - The hub on a computer without background input: keys, typing and pixel clicks sent in the foreground, a note said;
   actions on an element left on their route.
 - The guest: the service scripts hide /.sprite in a private mount namespace before the desktop and sshd start, sshd
@@ -23,6 +24,9 @@
   sprites and its refusals, ssh_base through Fly's tunnel, net status/egress/allow/remove/clear (widening only at the
   user's own terminal), checkpoints, stop, cloud status, vm delete.
 """
+import contextlib
+import functools
+import io
 import json
 import os
 import re
@@ -37,6 +41,7 @@ LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
 sys.path.insert(0, TESTS)
 import cloud  # noqa: E402
+import list_events  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import devices  # noqa: E402  (the hub's guards: lib/hubguards/)
 import remote  # noqa: E402
@@ -81,8 +86,12 @@ if cmd == "api":
     st["api_n"] = st.get("api_n", 0) + 1; save()
     if st.get("api_fail_after") is not None and st["api_n"] > st["api_fail_after"]:
         print("Error: Fly didn't answer", file=sys.stderr); sys.exit(1)     # Fly unreachable from this call on
+    if st.get("down"):                                                      # ...or for that many calls
+        st["down"] -= 1; save()
+        print("Error: Fly didn't answer", file=sys.stderr); sys.exit(1)
     sp = st["sprites"]
     m = re.fullmatch(r"/v1/sprites(?:\?prefix=(.*))?", path)
+    if org not in st.get("orgs", [org]): out({"error": "organization not found"}, 404)    # the sign-in's own only
     if m and method == "GET":
         items = [v for k, v in sorted(sp.items()) if v["org"] == org and (not m.group(1) or k.startswith(m.group(1)))]
         out({"sprites": [dict(v["info"]) for v in items], "data": [dict(v["info"]) for v in items]}, 200)
@@ -102,11 +111,26 @@ if cmd == "api":
     m = re.fullmatch(r"/v1/sprites/([a-z0-9-]+)(/.*)?", path)
     if not m: out({"error": "no route"}, 404)
     name, sub = m.group(1), m.group(2) or ""
+    if st.get("odd") and sub == "" and method == "GET": out([] if st["odd"] is True else st["odd"], 200)
+    if name in sp and method == "GET" and "shows" in sp[name]:      # its delete is under way: shown that many times more
+        sp[name]["shows"] -= 1
+        if sp[name]["shows"] < 0: del sp[name]
+        save()
     if name not in sp or sp[name]["org"] != org: out({"error": "not found"}, 404)
     s = sp[name]
     if sub == "" and method == "GET": out(s["info"], 200)
     if sub == "" and method == "DELETE":
-        del sp[name]; save(); out("", 204)
+        lost = st.pop("lose_delete", None)
+        if lost is None:
+            del sp[name]; save(); out("", 204)
+        # Its answer is lost, once (or an error, `code`): the delete was done, is under way, wasn't done, or was done and
+        # someone made another Sprite of that name since. `then`: what's so from here on.
+        if lost["was"] == "done": del sp[name]
+        elif lost["was"] == "under way": s["shows"] = 2
+        elif lost["was"] == "done, another since": s["info"] = dict(s["info"], id="sprite-another", labels=[])
+        st.update(lost.get("then") or {}); save()
+        if lost.get("code"): out({"error": "no"}, lost["code"])
+        print("Error: the connection was reset", file=sys.stderr); sys.exit(1)
     if sub == "/policy/network" and method == "GET": out({"rules": s["policy"]}, 200)
     if sub == "/policy/network" and method == "POST":
         s["policy"] = body["rules"]; save(); out("", 204)
@@ -471,6 +495,271 @@ def journal(td):
             os.environ["HOME"] = old_home
 
 
+def whose_account(td):
+    """A Sprite that isn't found is gone only where this sign-in is for the organization it was made in (in another
+    account it goes on, and bills), or where this Mac saw it end."""
+    print("\nwith another account's sign-in")
+    mine, theirs = os.path.join(td, "home-mine"), os.path.join(td, "home-theirs")
+    cli_path = make_standin(td)
+    old_home = os.environ.get("HOME")
+    OP, OP2 = "1" * 32, "2" * 32
+    n, clock = [0], [0.0]
+
+    def box(org):
+        n[0] += 1
+        for h in (mine, theirs):
+            shutil.rmtree(h, ignore_errors=True)
+            os.makedirs(h)
+        os.environ["HOME"] = mine
+        return {"VM_NAME": "box", "PROVIDER": "sprites", "PLACE": "sprites", "SPRITE_ORG": org, "SPRITE_NAME": "box",
+                "EGRESS": "internet", "SPRITE_CLI": cli_path, "RUN_DIR": os.path.join(td, f"account-{n[0]}")}
+
+    def run(fn, s, **kw):
+        """(what it returned, its standard output, its standard error, the refusal it raised or "")."""
+        args = type("A", (), dict({"op": None, "keep": False, "network_too": False, "checked_provider": False, "force": False,
+                                   "asked": False, "json": True, "offline": False}, **kw))()
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(s, args)
+            except (remote.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+
+    def record(s):
+        return remote.read_state(s["RUN_DIR"])
+
+    def cant_tell(why):
+        return all(w in why for w in ("with these credentials", "sprite command's sign-in",
+                                      "vm delete box --checked-provider", "own terminal"))
+
+    def changed(home):
+        return [c["argv"] for c in standin_log(home) if any(x in c["argv"] for x in ("DELETE", "POST"))]
+    try:
+        # "personal" is what every account calls its own organization, so the name says nothing about whose it is.
+        s = box("personal")
+        rc, _o, _e, why = run(remote.cmd_create, s, op=OP)
+        rec = record(s)
+        os.environ["HOME"] = theirs
+        rc, _o, _e, why2 = run(remote.cmd_delete, s)
+        check("vm delete with another account's sign-in: not found isn't gone. Refused, saying which sign-in it needs and what "
+              "to run once the person has looked, and the record stays", rec.get("instance") and rc is None
+              and cant_tell(why2) and record(s) == rec, (why, rc, why2, record(s)))
+        rc, out, _e, why = run(remote.cmd_status, s)
+        st = json.loads(out) if out.startswith("{") else {}
+        check("...status says it can't tell (unknown, with why), never absent", st.get("state") == "unknown"
+              and "with these credentials" in str(st.get("note")), (out, why))
+        check("...and so does state", run(remote.cmd_state, s)[1].strip() == "unknown")
+        ep = transport.endpoint(dict(s, TRANSPORT="sprite"))
+        args = type("A", (), {"vm": "box", "run_dir": s["RUN_DIR"], "set": [], "setting": ["SPRITE_ORG=personal"]})()
+        check("...and the probe metacomputer list uses", hooks.probe(remote, args, ep) == "unknown")
+        rc, _o, _e, why = run(remote.cmd_wake, s)
+        check("...start: nothing is done, and it says not found, not gone", rc is None and "isn't found at Fly" in why
+              and "gone" not in why and record(s) == rec, (rc, why))
+        rc, _o, _e, why = run(remote.cmd_abort, s, op=OP)
+        check("...a failed build's clean-up: refused, never 'deleted'", rc is None and cant_tell(why) and record(s) == rec,
+              (rc, why, record(s)))
+        # A Sprite of the same name there is another one, and says nothing of this one either.
+        sp = {"box": {"org": "personal", "info": {"id": "sprite-9999", "name": "box", "status": "running"}, "policy": [],
+                      "checkpoints": [], "v": 1}}
+        set_state(theirs, sprites=sp)
+        rc, out, _e, why = run(remote.cmd_status, s)
+        check("...with a Sprite of that name in the other account: unknown too, by status and by the probe",
+              '"unknown"' in out and hooks.probe(remote, args, ep) == "unknown", (out, why))
+        rc, _o, _e, why = run(remote.cmd_delete, s)
+        check("...and vm delete leaves it alone", rc is None and "leaves it alone" in why and record(s) == rec, (rc, why))
+        set_state(theirs, sprites={})
+        rc, _o, err, why = run(remote.cmd_delete, s, checked_provider=True)
+        check("vm delete --checked-provider lets go of it here only, and says what to do if it was there after all",
+              rc == 0 and not record(s).get("instance") and not changed(theirs) and "box" in standin_state(mine)["sprites"]
+              and "delete it at Fly" in err, (rc, why, err, changed(theirs)))
+        # A launch whose answer was lost, looked for with another account's sign-in.
+        s = box("personal")
+        set_state(mine, lose_create=True)
+        run(remote.cmd_create, s, op=OP)
+        lost = record(s)
+        os.environ["HOME"] = theirs
+        for what, fn, kw in (("vm create", remote.cmd_create, {"op": OP2}), ("vm delete", remote.cmd_delete, {})):
+            rc, _o, _e, why = run(fn, s, **kw)
+            check(f"{what} over a launch with no answer, with another account's sign-in: refused, nothing made there and the "
+                  "journal kept", lost.get("launching") == OP and rc is None and cant_tell(why) and not changed(theirs)
+                  and record(s) == lost, (rc, why, record(s)))
+        # A build's own clean-up, a moment after its launch: it says what it looked at, not that nothing was made.
+        rc, _o, err, why = run(remote.cmd_abort, s, op=OP)
+        check("a failed build's clean-up that finds nothing of its launch: says it isn't found with this sign-in", rc == 0
+              and "with this sign-in" in err and "was made" not in err, (rc, why, err))
+        # An organization with a name of its own: the record says it, so a sign-in for it is the one.
+        s = box("my-org")
+        run(remote.cmd_create, s, op=OP)
+        rec = record(s)
+        os.environ["HOME"] = theirs
+        set_state(theirs, orgs=["else"])
+        rc, _o, _e, why = run(remote.cmd_delete, s)
+        check("an organization of its own name, and a sign-in that isn't in it: refused, the record kept", rc is None
+              and cant_tell(why) and record(s) == rec, (rc, why))
+        os.environ["HOME"] = mine
+        set_state(mine, odd=True)
+        rc, _o, _e, why = run(remote.cmd_delete, s)
+        check("an answer that isn't the Sprite's record: an error, never 'there's none'", rc is None and why
+              and record(s) == rec, (rc, why))
+        set_state(mine, odd=False, sprites={})
+        rc, _o, err, why = run(remote.cmd_delete, s)
+        check("a Sprite deleted by hand, with the sign-in of the organization it was made in: vm delete finishes", rc == 0
+              and not record(s).get("instance") and "gone already" in err, (rc, why, err))
+
+        print("\na delete whose answer is lost, or that's cut off (in personal, where no later look can tell)")
+        # Its looks are spaced by a clock of their own here: nothing waits.
+        sprites.time = type("Clock", (), {"monotonic": staticmethod(lambda: clock[0]), "time": staticmethod(time.time),
+                                          "sleep": staticmethod(lambda x: clock.__setitem__(0, clock[0] + x))})
+
+        def planted(launch=False, **lost):
+            """The computer with its Sprite made (or its launch journaled, the answer lost), as this Mac's record and Fly
+            have it: (its settings, its record). `lost`: how its delete's answer is lost, and what's so after."""
+            s = box("personal")
+            info = {"id": "sprite-0001", "name": "box", "status": "cold", "organization": "personal",
+                    "labels": ["metacomputer", "mcop-" + OP]}
+            set_state(mine, n=1, sprites={"box": {"org": "personal", "info": info, "policy": [], "checkpoints": [], "v": 1}},
+                      **({"lose_delete": lost} if lost else {}))
+            remote.write_state(s["RUN_DIR"], {"provider": "sprites", "org": "personal", "sprite": "box",
+                                              **({"launching": OP, "launch_t": 1.0} if launch
+                                                 else {"instance": "sprite-0001", "op": OP})})
+            return s, record(s)
+
+        def there():
+            return (standin_state(mine)["sprites"].get("box") or {}).get("info", {}).get("id")
+
+        def deletes():
+            return len([1 for c in standin_log(mine) if "DELETE" in c["argv"]])
+
+        def cut_off(fn, s, at, **kw):
+            """The command, ended right before it writes the record `at` says (a test of what's written)."""
+            real = remote.write_state
+
+            def write(rd, d, *a):
+                if at(d):
+                    raise RuntimeError("cut off")
+                return real(rd, d, *a)
+            remote.write_state = write
+            try:
+                return run(fn, s, **kw)
+            finally:
+                remote.write_state = real
+
+        def cleared(s, *keys):
+            return not [k for k in ("instance", "launching", "ended", *keys) if k in record(s)]
+        for was, more, waits, what in (
+                ("done", {}, 0, ""), ("done", {"code": 504}, 0, " (a gateway's error)"),
+                ("done", {"then": {"down": 2}}, 2, ", and Fly out of reach for a moment"), ("under way", {}, 2, ""),
+                ("done, another since", {}, 0, "")):
+            clock[0] = 0.0
+            s, rec = planted(was=was, **more)
+            rc, _o, err, why = run(remote.cmd_delete, s)
+            left = "sprite-another" if "another" in was else None
+            check(f"vm delete, its answer lost{what}, the delete {was}: looked for again with the same sign-in, a few seconds "
+                  "apart, until it's gone; sent once, and finished", rc == 0 and cleared(s) and record(s).get("deleted")
+                  and there() == left and deletes() == 1 and "deleted the Sprite" in err and clock[0] == waits * 5,
+                  (rc, why, record(s), there(), deletes(), clock[0]))
+        reset = "didn't answer (Error: the connection was reset)"
+        for was, more, said, looked, what in (
+                ("not done", {}, reset, True, "its answer lost, and it's still there"),
+                ("not done", {"code": 403}, "HTTP 403", False, "refused by Fly"),
+                ("done", {"then": {"down": 99}}, reset, True, "its answer lost, and Fly can't be asked any more"),
+                ("done", {"then": {"odd": {"name": "box"}}}, reset, True, "its answer lost, then a record that has no id")):
+            clock[0] = 0.0
+            s, rec = planted(was=was, **more)
+            rc, _o, _e, why = run(remote.cmd_delete, s)
+            check(f"vm delete, {what}: the delete's own error, {'after half a minute of looks' if looked else 'at once'}, and the "
+                  "record as it was", rc is None and said in why and record(s) == rec and clock[0] == (30 if looked else 0),
+                  (rc, why, record(s), clock[0]))
+            set_state(mine, down=0, odd=False)
+            rc, _o, _e, why = run(remote.cmd_delete, s)
+            check("...the next vm delete " + ("deletes it" if was == "not done" else "takes nothing for proof that it's gone: "
+                                                                                        "it still can't tell"),
+                  (rc == 0 and cleared(s) and there() is None) if was == "not done"
+                  else (rc is None and cant_tell(why) and record(s) == rec), (rc, why, record(s)))
+        # Cut off once the Sprite is gone, before the record is cleared: this Mac saw it end, so the next one finishes,
+        # with another account's sign-in too, and whatever has the same name there.
+        for what, fn, kw, at in (("vm delete", remote.cmd_delete, {}, "deleted"),
+                                 ("a failed build's clean-up", remote.cmd_abort, {"op": OP}, "aborted")):
+            s, rec = planted()
+            cut_off(fn, s, lambda d: at in d, **kw)
+            os.environ["HOME"] = theirs
+            for whose, sp in (("nothing", {}), ("another Sprite", {"box": {
+                    "org": "personal", "info": {"id": "sprite-9999", "name": "box", "status": "running"}, "policy": [],
+                    "checkpoints": [], "v": 1}})):
+                mid = record(s)
+                set_state(theirs, sprites=sp)
+                rc, _o, err, why = run(remote.cmd_delete, s)
+                check(f"{what} cut off right after its Sprite was deleted: the next vm delete finishes it, with a sign-in that "
+                      f"finds {whose} of its name too", there() is None and rc == 0 and cleared(s) and "gone already" in err
+                      and not changed(theirs), (rc, why, record(s)))
+                remote.write_state(s["RUN_DIR"], mid)
+        s, rec = planted(was="done")
+        rc, _o, err, why = run(remote.cmd_abort, s, op=OP)
+        check("a failed build's clean-up, its delete's answer lost: finished the same way", rc == 0 and cleared(s, "op")
+              and record(s).get("aborted") and there() is None and "deleted the Sprite" in err, (rc, why, record(s)))
+        # The Sprite of a launch with no answer, found by its label: replaced by vm create, deleted by vm delete.
+        s, rec = planted(launch=True, was="done")
+        rc, _o, _e, why = run(remote.cmd_create, s, op=OP2)
+        check("vm create over a launch with no answer, whose Sprite's delete loses its answer too: gone, so it makes its own",
+              rc == 0 and record(s).get("op") == OP2 and record(s).get("instance") == there() == "sprite-0002", (rc, why, record(s)))
+        s, rec = planted(launch=True, was="not done")
+        rc, _o, _e, why = run(remote.cmd_create, s, op=OP2)
+        check("...still there: the delete's own error, the journal as it was, nothing made", rc is None and "didn't answer" in why
+              and record(s) == rec and there() == "sprite-0001", (rc, why, record(s)))
+        s, rec = planted(launch=True, was="done")
+        rc, _o, err, why = run(remote.cmd_delete, s)
+        check("vm delete of a launch with no answer, whose Sprite's delete loses its answer too: finished", rc == 0
+              and cleared(s) and there() is None and "deleted a Sprite launched for it" in err, (rc, why, record(s)))
+        for what, fn, kw, at in (("vm create", remote.cmd_create, {"op": OP2}, lambda d: d.get("launching") == OP2),
+                                 ("vm delete", remote.cmd_delete, {}, lambda d: "deleted" in d)):
+            s, rec = planted(launch=True)
+            cut_off(fn, s, at, **kw)
+            gone, mid = there() is None, record(s)
+            rc, _o, _e, why = run(fn, s, **kw)
+            check(f"{what} cut off right after it deleted the Sprite of a launch with no answer: the launch is settled, and "
+                  f"the next {what} goes on", gone and "launching" not in mid and rc == 0, (gone, mid, rc, why))
+        # A Sprite whose record can't be written is deleted again at once, and that's said only when it's so.
+        s = box("personal")
+        real, sent = remote.write_state, []
+
+        def full(rd, d, *a):
+            if d.get("instance"):
+                sent.append(1)
+                set_state(mine, lose_delete={"was": "done"})
+                raise OSError(28, "No space left on device")
+            return real(rd, d, *a)
+        remote.write_state = full
+        try:
+            rc, _o, _e, why = run(remote.cmd_create, s, op=OP)
+        finally:
+            remote.write_state = real
+        check("a Sprite that can't be recorded, the answer to its delete lost: looked for again, so it's said to be deleted",
+              sent and rc is None and "deleted again; nothing is left billing" in why and there() is None, (rc, why))
+    finally:
+        sprites.time = time
+        if old_home is not None:
+            os.environ["HOME"] = old_home
+
+
+def allowlist_events(td):
+    print("\nan allowlist's events")
+    home, rd = os.path.join(td, "home-l"), os.path.join(td, "run-l")
+    os.makedirs(home)
+    old_home = os.environ.get("HOME")
+    os.environ["HOME"] = home
+    try:
+        comp = {"VM_NAME": "box", "PROVIDER": "sprites", "PLACE": "sprites", "SPRITE_ORG": "my-org", "SPRITE_NAME": "box",
+                "EGRESS": "internet", "SPRITE_CLI": make_standin(td), "RUN_DIR": rd}
+        hooks.create(remote, comp, remote.adapter_for(comp), rd, {}, "a" * 32)
+        list_events.changes(check, remote, hooks, comp, sprites.widens, functools.partial(sprites.rules_for, exact=True))
+    finally:
+        if old_home is not None:
+            os.environ["HOME"] = old_home
+
+
 def hub_guard():
     print("\nthe hub on a computer without background input")
     fo = devices.foreground_only
@@ -538,12 +827,15 @@ def guest():
               and not any(_re.search(r"\b(runuser|su|setpriv)\b|sudo -u", ln) for ln in before)
               and "unshare -m" not in t, svc)
     inner = open(os.path.join(d, "xvfb-inner")).read()
-    check("xvfb-inner: the X cookie and the server as the desktop user, only inside the session (checked first)",
-          inner.index("sprite-hidden") < inner.index("xauth") and 'exec runuser -u "$U" -- /usr/bin/Xvfb' in inner)
+    check("xvfb-inner: what a restored checkpoint brought back cleared (desktop-prepare: run whole in tests/test_guests.py), then "
+          "the X cookie and the server as the desktop user, only inside the session (checked first)",
+          inner.index("sprite-hidden") < inner.index('/opt/metacomputer/bin/desktop-prepare "$U" "$D"') < inner.index("xauth")
+          and 'exec runuser -u "$U" -- /usr/bin/Xvfb' in inner)
     x = open(os.path.join(d, "svc-xvfb")).read()
-    check("svc-xvfb: /dev/shm enlarged and a stale X lock removed as root, then the server in the session",
-          "remount,size=2g /dev/shm" in x and "stale" in x and "exec /opt/metacomputer/sprite/in-session /opt/metacomputer/sprite/xvfb-inner" in x
-          and "-nolisten tcp" in inner)
+    check("svc-xvfb: /dev/shm enlarged as root, then the server in the session (its lock's process number is one of the "
+          "session's, so nothing is made of it here)",
+          "remount,size=2g /dev/shm" in x and "exec /opt/metacomputer/sprite/in-session /opt/metacomputer/sprite/xvfb-inner" in x
+          and ".X" not in x and "-nolisten tcp" in inner)
     svcs = open(os.path.join(d, "services")).read()
     check("services: session first, sshd and xvfb in it, desktop after xvfb",
           "mk session svc-session; mk sshd svc-sshd session" in svcs and "mk xvfb svc-xvfb session; mk desktop svc-desktop xvfb" in svcs)
@@ -679,6 +971,15 @@ def cli(td):
         r = b.run("--vm", "sp1", "net", "egress", "off", "--override", env=env)
         check("net egress off (the same or narrower): goes ahead, read back", r.returncode == 0
               and "EGRESS=off" in r.stdout, r.stdout + r.stderr)
+
+        def events_of(family):          # in this computer's own log
+            p = os.path.join(b.co, "logs-vms", "sp1", "events.jsonl")
+            return [e for e in map(json.loads, open(p) if os.path.exists(p) else ()) if e["family"] == family and e["vm"] == "sp1"]
+        said = [(e["type"], e["severity"], e["origin"], e["data"]) for e in events_of("security")]
+        check("...the events of all that: the list started, its last name taken off, its end; nothing for what was refused",
+              said == [("net_allowlist_started", "info", "cli", {"names": 2}),
+                       ("net_allowlist_changed", "info", "cli", {"names": 0, "removed": 2}),
+                       ("net_allowlist_lifted", "info", "cli", {"why": "cleared"})], said)
         # (round 4) A flag net doesn't take, before its subcommand: a usage error, nothing asked of Fly (it once reached
         # the Sprite's clear: everything but --override was taken out unread).
         pol0, n0 = standin_state(b.home)["sprites"]["sp1"]["policy"], standin_state(b.home).get("api_n", 0)
@@ -835,6 +1136,8 @@ def cli(td):
             r = b.run("--vm", "sp1", "stop", "--override", env=env_v, timeout=60)
             check("...and when a tunnel to it is still running, stop says it stays awake (exit 1), never that it sleeps",
                   r.returncode == 1 and "still open" in r.stderr and "pauses it about" not in r.stdout, r.stdout + r.stderr)
+            check("...and sends that as a warning", [(e["severity"], "keep it awake" in e["message"]) for e in events_of("lifecycle")
+                                                     if e["type"] == "stopped"] == [("info", False), ("warn", True)], events_of("lifecycle"))
         finally:
             lingering.kill()
             lingering.wait()
@@ -878,6 +1181,8 @@ def main():
     try:
         adapter(td)
         journal(td)
+        whose_account(td)
+        allowlist_events(td)
         hub_guard()
         guest()
         cli(td)

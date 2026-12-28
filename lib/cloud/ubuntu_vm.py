@@ -109,6 +109,20 @@ class RemoteVM(Adapter):
     def _vm(self, name):
         return ["metacomputer", "--vm", check_name(name)]
 
+    def witness(self, name, st):
+        """Whether something else that this Mac recorded for `name` (`st`: its record) is still found with these
+        credentials, and still its: its own firewall, else its first-boot key, each by the id recorded when it was made.
+        A provider answers "not found" for another account's, project's or region's server too; this is what shows that
+        these credentials are for where the computer was made, so that a server that isn't found there is gone
+        (lib/remote.py gone_here). False: nothing shows it. A look that fails raises."""
+        api = self.api
+        for gid in dict.fromkeys(g for g in (st.get("nsg"), st.get("made_nsg")) if isinstance(g, str) and g):
+            who = api.nsg_owner(gid) if hasattr(api, "nsg_owner") else None
+            if who is not None and who[0] == name:
+                return True
+        keys = {k for k in (st.get("key"), st.get("made_key")) if isinstance(k, str) and k}
+        return bool(keys and hasattr(api, "keys") and any(str(k.get("id")) in keys for k in api.keys()))
+
     # transport
     def ssh_endpoint(self, name):
         return transport.endpoint(self._settings(name), self.states.get(name))

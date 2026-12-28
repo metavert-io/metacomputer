@@ -2123,6 +2123,56 @@ def run(td, procs):
     st, _, _ = vm_request("GET", "/api1/v1", bearer)
     check("path /api1/v1 (the prefix itself): allowed", st == 200 and up.got[-1]["path"] == "/v1", (st, up.got[-1:]))
 
+    # The path that was checked is the path that's sent, byte for byte: a target that could go out as another one is refused
+    # before anything reaches the API, and one that passes arrives as it was written.
+    def target_request(target):
+        return raw_request(b"GET " + target + b" HTTP/1.1\r\nHost: x\r\n" + auth + b"\r\n")
+    for what, target, want in [
+            ("a '#' after a dot segment", b"/api1/v1/..#x", 400),
+            ("a '#' after an encoded dot segment", b"/api1/v1/%2e%2e#x", 400),
+            ("a '#' after a whole path", b"/api1/v1/echo#x", 400),
+            ("a '#' in the query", b"/api1/v1/echo?q=1#/../x", 400),
+            ("a '?' after a dot segment", b"/api1/v1/..?q=1", 403),
+            ("a '?' right after the secret's name", b"/api1?/v1/echo", 403),
+            ("a ';' after a dot segment", b"/api1/v1/..;x/admin", 403),
+            ("a ';' after an encoded dot segment", b"/api1/v1/%2e%2E;x/admin", 403),
+            ("an encoded ';' after a dot segment", b"/api1/v1/..%3Bx/admin", 403),
+            ("a ';' after a single dot", b"/api1/v1/.;x/echo", 403),
+            ("a half-encoded dot segment at the end", b"/api1/v1/.%2e", 403),
+            ("an encoded slash after dots", b"/api1/v1/..%2Fadmin", 403),
+            ("a backslash after dots", b"/api1/v1/..\\admin", 403),
+            ("an encoded backslash after dots", b"/api1/v1/..%5cadmin", 403),
+            ("a double slash before the prefix", b"/api1//v1/echo", 403),
+            ("a double slash before the secret's name", b"//api1/v1/echo", 403),
+            ("a malformed escape", b"/api1/v1/%zz", 403),
+            ("an escape cut short", b"/api1/v1/a%", 403),
+            ("an escape that isn't text", b"/api1/v1/%ff", 403),
+            ("an absolute address", b"http://api.example/api1/v1/echo", 400),
+            ("a target with no slash first", b"api1/v1/echo", 400),
+            ("a '*' target", b"*", 400),
+            ("a control byte", b"/api1/v1/a\x01b", 400),
+            ("a tab", b"/api1/v1/a\tb", 400),
+            ("a DEL byte", b"/api1/v1/a\x7fb", 400),
+            ("a letter outside ASCII", "/api1/v1/\u00e9".encode(), 400),
+            ("a byte that isn't UTF-8", b"/api1/v1/\xe9", 400)] + [
+            (f"a {chr(c)!r} left unescaped", b"/api1/v1/a%cb" % c, 400) for c in b'"<>[]^`{|}']:
+        n_up = len(up.got)
+        st = target_request(target)
+        check(f"request target: {what} is refused ({want}), nothing forwarded", st == want and len(up.got) == n_up,
+              (st, [g["path"] for g in up.got[n_up:]]))
+    for what, target, sent in [
+            ("a double slash inside the prefix", b"/api1/v1//echo", "/v1//echo"),
+            ("a trailing slash", b"/api1/v1/echo/", "/v1/echo/"),
+            ("a ';' parameter", b"/api1/v1/echo;v=1/x;y", "/v1/echo;v=1/x;y"),
+            ("a segment of three dots", b"/api1/v1/.../echo", "/v1/.../echo"),
+            ("escapes, as they were written", b"/api1/v1/%41%7e%3a%5B1%5d%23", "/v1/%41%7e%3a%5B1%5d%23"),
+            ("every other character a path may hold", b"/api1/v1/-._~!$&'()*+,=:@", "/v1/-._~!$&'()*+,=:@"),
+            ("a query with dots and slashes", b"/api1/v1/echo?a=/../..?b;c", "/v1/echo?a=/../..?b;c")]:
+        n_up = len(up.got)
+        st = target_request(target)
+        check(f"request target: {what} arrives as it was sent", st == 200 and [g["path"] for g in up.got[n_up:]] == [sent],
+              (st, [g["path"] for g in up.got[n_up:]]))
+
     # A7: the token is checked right after the head, before any body is read
     sk = socket.create_connection(("127.0.0.1", mport), timeout=15)
     t0 = time.time()

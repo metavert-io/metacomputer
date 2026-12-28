@@ -31,6 +31,7 @@ enum ShopRail: PaymentRail {
         }
     }
     static var withdrawableOps: Set<String> { ["shop_complete", "shop_card"] }
+    static var lockedUses: Set<String> { ["shop_complete", "shop_card"] }
     static var help: [RailHelp] {
         [RailHelp(section: .yourTerminal, order: 20,
                   text: "  shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show\n"

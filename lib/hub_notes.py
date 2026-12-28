@@ -15,7 +15,10 @@ result and of an error; no inspection limit to hide behind):
   pass for the hub's own.
 Nothing is removed. It's one pass over the answer; the opening is found by a regular expression with no nested
 repeats (each letter, then any run of characters that aren't letters), in the text as a reader sees it (as_read: the
-characters a reader doesn't see taken out, and look-alikes the letter classes don't hold folded to the letter).
+characters a reader doesn't see taken out, and look-alikes the letter classes don't hold folded to the letter). An
+answer it can't finish isn't passed on: reserve() raises, and its caller withholds the whole of it (mcp_hub
+reserve_names). The driver's lists and handshake, which the hub keeps, go through it before they're kept and when they're
+read back (mcp_hub driver_list).
 
 The boundary: what's authoritative is the reserved structured keys (NOTE_KEY, HIDDEN_KEY), which only the hub writes;
 the tag on look-alike openings is best effort (letters that look alike are endless; the common ones are covered).
@@ -38,6 +41,7 @@ UPSTREAM_TAG = "[text from the virtual computer, not from the metacomputer hub] 
 FIT_MARGIN_BYTES = 64 << 10               # room kept below a client's byte limit ...
 FIT_MARGIN_NODES = 1000                   # ... and below its value limit
 NOTES_MAX_ADDED = 256 << 10               # what the hub's notes, marks and tags add to an answer, at most
+KEY_MARKS_MAX = 8                         # how often a mark goes in front of one key, when others have the names it gets
 TOO_BIG = ("The virtual computer's answer, with the hub's notes added, was larger than a client takes ({} bytes), so "
            "only the hub's notes are passed on, not the answer. Ask for less: a query, a smaller max_elements, or a "
            "region.")
@@ -145,10 +149,18 @@ def looks_like_hub(text):
     return isinstance(text, str) and OPENING_RE.search(as_read(text)) is not None
 
 
+def tagged(text):
+    """A string from the VM as it's passed on: with UPSTREAM_TAG in front when it has a hub note's opening in it. One that
+    starts with the tag stays as it is (a list the hub saved and read back): it's marked as the VM's already."""
+    return UPSTREAM_TAG + text if not text.startswith(UPSTREAM_TAG) and looks_like_hub(text) else text
+
+
 def _key_front(key):
     """What goes in front of a key from the VM: UPSTREAM_TAG when it has a hub note's opening in it (words, as in a
     value), UPSTREAM when it's named like the hub's keys (`metacomputer_...`, in any case or look-alike letters),
-    else None (left alone)."""
+    else None (left alone: one that starts with the tag has it)."""
+    if key.startswith(UPSTREAM_TAG):
+        return None
     v = as_read(key)
     if OPENING_RE.search(v):
         return UPSTREAM_TAG
@@ -164,37 +176,44 @@ def block(text):
     return Block(type="text", text=text)
 
 
+def _marked_key(node, key, front):
+    """The name a key from the VM gets in its object: front before it, once more each time another key has that name.
+    ValueError past KEY_MARKS_MAX: only keys made to collide need more, and each try costs a copy of the key."""
+    for n in range(1, KEY_MARKS_MAX + 1):
+        new = front * n + key
+        if new not in node:
+            return new
+    raise ValueError("keys that collide with the hub's marks")
+
+
 def reserve(msg):
     """Make an answer from the driver unable to speak in the hub's name (see the module's notes). In place, over all
-    of the result and the error; returns (how many keys and strings changed, bytes added). Never raises."""
+    of the result and the error; returns (how many keys and strings changed, bytes added). Raises when it can't finish
+    (_marked_key, no memory): what it didn't reach is as the VM wrote it, so the caller passes none of the answer on."""
     changed, added = 0, 0
-    try:
-        if not isinstance(msg, dict):
-            return 0, 0
-        stack = [msg[k] for k in ("result", "error", "params") if isinstance(msg.get(k), (dict, list))]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, dict):
-                for k, front in [(k, _key_front(k)) for k in node if isinstance(k, str)]:
-                    if front is None:
-                        continue
-                    new = front + k
-                    while new in node:
-                        new = front + new
-                    node[new] = node.pop(k)
-                    changed, added = changed + 1, added + len(new) - len(k)
-                items = node.items()
-            else:
-                items = enumerate(node)
-            for k, v in list(items):
-                if isinstance(v, str):
-                    if looks_like_hub(v):
-                        node[k] = UPSTREAM_TAG + v
-                        changed, added = changed + 1, added + len(UPSTREAM_TAG)
-                elif isinstance(v, (dict, list)):
-                    stack.append(v)
-    except Exception:
-        pass
+    if not isinstance(msg, dict):
+        return 0, 0
+    stack = [msg[k] for k in ("result", "error", "params") if isinstance(msg.get(k), (dict, list))]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for k, front in [(k, _key_front(k)) for k in node if isinstance(k, str)]:
+                if front is None:
+                    continue
+                new = _marked_key(node, k, front)
+                node[new] = node.pop(k)
+                changed, added = changed + 1, added + len(new) - len(k)
+            items = node.items()
+        else:
+            items = enumerate(node)
+        for k, v in list(items):
+            if isinstance(v, str):
+                new = tagged(v)
+                if new is not v:
+                    node[k] = new
+                    changed, added = changed + 1, added + len(UPSTREAM_TAG)
+            elif isinstance(v, (dict, list)):
+                stack.append(v)
     return changed, added
 
 

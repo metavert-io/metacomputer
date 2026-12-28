@@ -470,31 +470,13 @@ def cli(transport, check=False, as_json=False, out=None):
 def main(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs           # its command line, by metacomputer's rules, before anything is done
-    strictargs.expect(argv, ["view --transport N ~WORD...", "reset [--check] [--json] --transport N ~WORD..."],
-                      prog="input_reset.py")
-    check = as_json = False
-    if argv[:1] == ["reset"]:
-        rest = argv[1:]
-        while rest[:1] in (["--check"], ["--json"]):
-            check, as_json = check or rest[0] == "--check", as_json or rest[0] == "--json"
-            rest = rest[1:]
-        argv = ["reset"] + rest
-    transport = []
-    if len(argv) >= 3 and argv[1] == "--transport":
-        try:
-            k = int(argv[2])
-        except ValueError:
-            k = -1
-        if k < 1 or len(argv) < 3 + k:
-            print("usage: input_reset.py view --transport N WORD...", file=sys.stderr)
-            return 2
-        transport, rest = argv[3:3 + k], argv[3 + k:]
-    else:
-        rest = argv[1:]
-    if argv[:1] not in (["view"], ["reset"]) or rest:
-        print("usage: input_reset.py view|reset [--check] [--json] --transport N WORD...", file=sys.stderr)
+    p = strictargs.expect(argv, ["view --transport N ~WORD...", "reset [--check] [--json] --transport N ~WORD..."],
+                          prog="input_reset.py")
+    cmd, transport = p.words[0], p.words[1:]
+    if p.opts["--transport"] != str(len(transport)):
+        print("usage: input_reset.py view|reset [--check] [--json] --transport N WORD... (N: how many words)", file=sys.stderr)
         return 2
-    return view_open(transport) if argv[0] == "view" else cli(transport, check, as_json)
+    return view_open(transport) if cmd == "view" else cli(transport, "--check" in p.opts, "--json" in p.opts)
 
 
 if __name__ == "__main__":

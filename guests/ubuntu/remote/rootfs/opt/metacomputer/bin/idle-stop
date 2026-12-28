@@ -8,7 +8,8 @@
 #
 # In use means any of: an SSH connection to it (the hub's connection to the driver, a shell, a copy, the live
 # view's tunnel, a recording streaming to the Mac), a tmux session of the desktop user (Claude inside the
-# computer), or a desktop recording running in it. The clock starts again at every boot.
+# computer), or a desktop recording running in it. What can't be read counts as use: a computer is never powered
+# off on a look that failed. The clock starts again at every boot.
 #
 #   idle-stop check      what the timer runs: note use, or power off after the idle minutes
 #   idle-stop status     minutes idle, and the setting
@@ -30,11 +31,15 @@ minutes() {
   m="$(head -n 1 "$CONF" 2>/dev/null | tr -d ' \t\r' || true)"
   case "$m" in ''|off|0) echo off ;; *[!0-9]*) echo 15 ;; *) echo "$m" ;; esac
 }
+unsure=""     # what in_use couldn't read, if anything
 in_use() {
-  [ -n "$(ss -Htn state established '( sport = :22 )' 2>/dev/null | head -n 1)" ] && return 0
-  pgrep -u "$GUSER" -x tmux >/dev/null 2>&1 && return 0
-  pgrep -u "$GUSER" -x ffmpeg >/dev/null 2>&1 && return 0
-  return 1
+  conns="$(ss -Htn state established '( sport = :22 )' 2>/dev/null)" || { unsure="its SSH connections"; return 0; }
+  [ -z "$conns" ] || return 0
+  pids="$(pgrep -u "$GUSER" 2>/dev/null)" || [ $? = 1 ] || { unsure="$GUSER's programs"; return 0; }
+  # tmux, and ffmpeg (a desktop recording), by the name a process shows and by the file it runs: a program names its
+  # process as it likes, and tmux calls its server "tmux: server".
+  pgrep -u "$GUSER" -x 'tmux.*|ffmpeg' >/dev/null 2>&1 && return 0
+  readlink $(printf '%s\n' "$pids" | sed 's|.*|/proc/&/exe|') 2>/dev/null | grep -Eq '/(tmux[^/]*|ffmpeg( \(deleted\))?)$'
 }
 idle_min() {
   [ -f "$STAMP" ] || { install -d -m 0755 /run/metacomputer; : > "$STAMP"; }
@@ -46,7 +51,14 @@ case "${1:-check}" in
     m="$(minutes)"
     [ "$m" != off ] || exit 0
     [ -f /var/lib/metacomputer/provisioned ] || exit 0     # never while it's being set up
-    if in_use; then install -d -m 0755 /run/metacomputer; : > "$STAMP"; exit 0; fi
+    if in_use; then used=1; else used=0; fi
+    install -d -m 0755 /run/metacomputer
+    if [ -z "$unsure" ]; then rm -f "$STAMP.unsure"
+    elif [ ! -e "$STAMP.unsure" ]; then      # said once, not every minute
+      : > "$STAMP.unsure"
+      logger -t metacomputer "couldn't read $unsure: taken as in use, so the idle stop won't power this computer off"
+    fi
+    if [ "$used" = 1 ]; then : > "$STAMP"; exit 0; fi
     idle="$(idle_min)"
     if [ "$idle" -ge "$m" ]; then
       logger -t metacomputer "idle for $idle minutes (IDLE_STOP=$m): powering off (this ends the desktop, not every provider's bill: only deleting the computer stops it at most)"
@@ -55,7 +67,9 @@ case "${1:-check}" in
   status)
     m="$(minutes)"
     if [ "$m" = off ]; then echo "idle stop: off"; else
-      if in_use; then echo "idle stop: after $m minutes unused; in use now"; else echo "idle stop: after $m minutes unused; unused for $(idle_min) minutes"; fi
+      if in_use; then now="in use now"; else now="unused for $(idle_min) minutes"; fi
+      [ -z "$unsure" ] || now="couldn't read $unsure, so it counts as in use"
+      echo "idle stop: after $m minutes unused; $now"
     fi ;;
   *) echo "usage: idle-stop check | status" >&2; exit 2 ;;
 esac

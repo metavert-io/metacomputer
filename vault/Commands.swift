@@ -362,10 +362,21 @@ func testLegacyTOTPLink(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     return Exit.ok
 }
 
-/// Test builds only: a mint record written as given (FILE: its JSON), as another version of the vault might have left it.
+/// Test builds only: a mint record written as given (FILE: its JSON), or the Python a kind was set up with (PATH, as
+/// named; --no-prefix: without its installation), as another version of the vault might have left it. With --same:
+/// whether each setup in OTHER.json is the same as KIND.json's for a mint for TARGET (sameForMint), a line for each.
 func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
-    guard argv.count == 2, validCaptureName(argv[0]) else { throw usageError("usage: test-mint-record NS/NAME FILE.json") }
-    let e = try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
+    if argv.count >= 4 && argv[0] == "--same" {
+        let ks = try argv[2...].map { try JSONDecoder().decode(MintKind.self, from: Data(contentsOf: URL(fileURLWithPath: $0))) }
+        for k in ks.dropFirst() { oprint(sameForMint(ks[0], k, target: argv[1]) ? "same" : "different") }
+        return Exit.ok
+    }
+    let bare = argv.count == 4 && argv[3] == "--no-prefix"
+    let kind = (argv.count == 3 || bare) && argv[0] == "--python" ? argv[1] : nil
+    guard kind != nil || argv.count == 2 && validCaptureName(argv[0]) else {
+        throw usageError("usage: test-mint-record NS/NAME FILE.json | --python KIND PATH [--no-prefix] | --same TARGET KIND.json OTHER.json ...")
+    }
+    let e = kind != nil ? nil : try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
     try requireTTY("test-mint-record")
     installPromptSignalHandlers()
     _ = try readHeader(paths)
@@ -373,11 +384,16 @@ func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     defer { wipe(&pass) }
     let (key, _) = try openWithPassphrase(paths, pass)
     try updateVault(paths, key) { p in
+        if let k = kind {
+            p.mint_kinds?[k]?.python = argv[2]
+            if bare { p.mint_kinds?[k]?.prefix = nil }
+            return
+        }
         var m = p.minted ?? [:]
         m[argv[0]] = e
         p.minted = m
     }
-    oprint("wrote \(argv[0])'s mint record")
+    oprint("wrote \(kind ?? argv[0])'s record")
     return Exit.ok
 }
 #endif
@@ -1105,7 +1121,8 @@ func useOptions(_ a: Args, _ req: inout [String: Any]) throws {
     }
 }
 
-/// A use refused because the vault is locked: recorded, and said in the client's output.
+/// A use refused because the vault is locked: recorded (without the vault key, so `op` is one of Sinks.swift's lockedUses),
+/// and said in the client's output.
 func lockedUse(_ paths: Paths, _ op: String, _ fields: [String: Any]) -> Int32 {
     var rec = fields
     rec["op"] = op
@@ -1446,7 +1463,7 @@ func cmdStatus(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if !bioDetail.isEmpty { out["biometry_detail"] = bioDetail }
     if let res = try? request(paths, ["op": "status"], timeout: 10), res["ok"] as? Bool == true {
         out["unlocked"] = true
-        for k in ["expires", "expires_in_s", "confirm", "pid", "since", "multiplexer", "tokens", "presence", "presence_why"] { if let v = res[k] { out[k] = v } }
+        for k in ["expires", "expires_in_s", "confirm", "pid", "since", "multiplexer", "tokens", "presence", "presence_why", "mint_unknowns"] { if let v = res[k] { out[k] = v } }
     } else {
         // Locked: the default here (the vault's own setting, inside it, and an unlock flag can change it).
         // (The vault's own setting and whether it has seen Touch ID enrolled are inside it: either can only turn it on,
@@ -1472,6 +1489,10 @@ func cmdStatus(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     } else if let on = out["presence_default"] as? Bool {
         oprint("approvals: " + (on ? "presence mode by default here" : "typed by default here") + " (\(out["presence_why"] ?? "?"); "
                + "`secrets presence on|off|auto` or an unlock flag changes it)")
+    }
+    for n in Set((out["mint_unknowns"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }).sorted() {
+        oprint(clean("mint:     a mint of \(n) got no usable answer, so the vendor may hold a key for it: look there (`metacomputer secrets mint --rules` "
+                     + "says where), then `metacomputer secrets mint resolve \(n)`", max: 500))
     }
     oprint("file:     \(paths.vault)")
     oprint("socket:   \(paths.socket)")

@@ -599,6 +599,13 @@ def parse_output(raw):
     return fields, "\n".join(screen)
 
 
+def go_on(res):
+    """Between a step and what follows it (the user's approval, say): a stop that came as the step's result was logged
+    ends the command here."""
+    if res.get("_late"):
+        raise KeyboardInterrupt
+
+
 def step_failure(code, res, fields, what):
     """A failed run -> Failed, with the shell channel's own message when it refused or couldn't run (code None)."""
     if res.get("status") == "refused":
@@ -607,10 +614,11 @@ def step_failure(code, res, fields, what):
         st = res.get("status")
         return Failed(EXIT_TIMEOUT if st == "timeout" else EXIT_INTERRUPTED if res.get("kind") == "interrupted"
                       else EXIT_FAILED, (res.get("message") or f"the {what} didn't finish in the virtual computer"))
+    import handoff             # its words for a command to this VM: a bare `metacomputer` can reach another one
     msg = {6: "no Claude Code session by that name is running in the virtual computer"
               + (" (it has ended)" if fields.get("state") == "exited" else "") + " (metacomputer claude status)",
-           7: "tmux isn't in this VM (the image has it; was it removed?): rebuild the VM (metacomputer build --replace, "
-              "with the user's OK)",
+           7: "tmux isn't in this VM (the image has it; was it removed?): rebuild the VM "
+              f"({handoff.cli_words()} build --replace, with the user's OK)",
            8: "Claude Code isn't installed in the VM" + (" and its installer failed (it needs the internet: "
               "https://claude.ai/install.sh)" if fields.get("installing") else " (start without --no-install)"),
            9: "a Claude Code session by that name is already running (metacomputer claude stop, or another --session)",
@@ -661,6 +669,7 @@ def do_start(transport, o):
                      "(metacomputer claude read / send; or claude stop first)")
     if fields.get("claude") == "none" and not o["install"]:
         raise Failed(EXIT_FAILED, "Claude Code isn't installed in the VM, and --no-install was given")
+    go_on(res)
 
     rc, listing = secrets_cmd("list", "--json", timeout=60)
     if rc != 0 or listing is None:
@@ -681,6 +690,14 @@ def do_start(transport, o):
 
     old = load_state(o["session"])
     tok = get_token(name, o["ttl"])
+    # From here a stop still ends the step in the VM (run_guarded), and is only noted otherwise: the token is revoked or
+    # recorded, and a session that started always has its record, which `claude stop --revoke` needs.
+    with vm_shell.deferred_signals():
+        return start_session(transport, o, name, tok, old, warnings)
+
+
+def start_session(transport, o, name, tok, old, warnings):
+    """do_start with its token: Claude Code started in the VM, the session recorded, its keeper started."""
     claude_args = []
     if o["model"]:
         claude_args += ["--model", o["model"]]
@@ -892,6 +909,7 @@ def do_renew(transport, o):
     if fields.get("state") != "running":
         raise Failed(EXIT_ENDED, f"Claude Code isn't running in session {o['session']}, so its token wasn't renewed: "
                      "claude stop, then start it again (-- --continue picks up the conversation)")
+    go_on(res)
     rc, r = secrets_cmd("token", "renew", tid, *(["--ttl", o["ttl"]] if o["ttl"] else []), timeout=330)
     if rc != 0 or not r or r.get("ok") is not True:
         f = vault_failure(rc if rc != 0 else 4, r, "renewal")
@@ -1236,6 +1254,9 @@ def main(argv):
         fields, ok = probe(transport, o["session"])
         print(json.dumps({"ok": ok, "fields": fields}))
         return 0 if ok else EXIT_FAILED
+    # Whatever it waits for, a stop ends the command, and with it what it asked the vault for: an approval given later
+    # starts nothing.
+    vm_shell.stop_like_ctrl_c()
     try:
         if o["action"] == "start":
             out = do_start(transport, o)
@@ -1259,7 +1280,8 @@ def main(argv):
         return show_failure(o, f)
     except KeyboardInterrupt:
         return show_failure(o, Failed(EXIT_INTERRUPTED, "interrupted"))
-    return show_result(o, out, out.pop("exit", EXIT_OK))
+    with vm_shell.deferred_signals():        # it's done: what it did is said whole
+        return show_result(o, out, out.pop("exit", EXIT_OK))
 
 
 if __name__ == "__main__":

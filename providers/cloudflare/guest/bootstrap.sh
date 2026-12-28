@@ -36,6 +36,8 @@ for f in keys-guest keys-admin rootfs/opt/metacomputer/cloudflare/boot rootfs/et
   [ -s "$DIR/$f" ] || fail "no $f in $DIR"
 done
 [ -d /run/cloudchamber ] || fail "this isn't a Cloudflare container (no /run/cloudchamber)"
+# Never again once the setup has finished: what follows opens the maintenance account's sudo for one.
+[ ! -e /var/lib/metacomputer/finalized ] || fail "this computer is set up already: nothing was changed"
 export DEBIAN_FRONTEND=noninteractive
 
 # The SSH server, and what the boot script uses (Ubuntu's container image has none of them).
@@ -63,19 +65,14 @@ for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null
 # Ubuntu's container image has an `ubuntu` account (uid 1000, no password): no key, no sudo, never signed in to.
 if getent passwd ubuntu >/dev/null; then passwd -l ubuntu >/dev/null 2>&1 || true; fi
 
-# The key lists, root-owned, outside the homes (sshd reads only these once the setup's settings are in), and the same
-# lines in the homes until then (finalize.sh removes those).
+# The key lists, root-owned, outside the homes: sshd reads only these, now and once the setup's settings are in.
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-keys
 install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$GUSER"
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
-for pair in "$GUSER:keys-guest" "$AUSER:keys-admin"; do
-  u="${pair%%:*}"; home="$(getent passwd "$u" | cut -d: -f6)"
-  install -d -o "$u" -g "$u" -m 0700 "$home/.ssh"
-  install -o "$u" -g "$u" -m 0600 "$DIR/${pair#*:}" "$home/.ssh/authorized_keys"
-done
 # Until the setup's own SSH settings (provision.sh): keys only, these two accounts, no forwarding.
 cat > /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf <<CONF
 # metacomputer bootstrap (Cloudflare Containers): until the setup's settings are in place (provision.sh removes this file).
+AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
@@ -92,7 +89,9 @@ visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 install -d -m 0755 /run/sshd          # its privilege separation folder (no systemd here to make it)
 sshd -t || fail "sshd refused its settings"
-# The boot script: sshd (not the desktop: it isn't installed yet). The Worker runs it at every start from now on.
+# The boot script: sshd (not the desktop: it isn't installed yet, or, from a setup that was cut off, it's set up again
+# first: provision.sh sets this mark at its end). The Worker runs it at every start from now on.
+rm -f /var/lib/metacomputer/provisioned
 /opt/metacomputer/cloudflare/boot || fail "the boot script failed (above)"
 echo "bootstrap: accounts $GUSER and $AUSER ready; sshd on port 2222 (the container's loopback and its own address)"
 echo "HOSTKEY $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"

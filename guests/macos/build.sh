@@ -23,9 +23,9 @@
 #                    what the offline setup wrote), then the setup's sudo for the rest of the build
 #   lume_provision   scripts/build-vm.sh: the payload over SSH, and provision.sh started as root
 #   lume_progress    scripts/build-vm.sh: how far that got (DONE, FAILED, its last step, or "(ssh unavailable)")
-#   lume_done        scripts/build-vm.sh, last: the setup admin's password into the login Keychain (metacomputer's own
-#                    convention: item metacomputer-macos-admin, account VM_NAME, as the live-view password's), its
-#                    file removed once it's there
+#   lume_done        scripts/build-vm.sh, once the VM is finished: the setup admin's password into the login Keychain
+#                    (metacomputer's own convention: item metacomputer-macos-admin, account VM_NAME, as the live-view
+#                    password's), its file removed once it's there
 
 # The restore image's file: MACOS_IPSW=pinned (MACOS_IPSW_FILE in the folder), or the newest this Mac supports.
 gs_macos_ipsw_dir() { printf '%s' "${MACOS_IPSW_DIR:-$MC_SYS_HOME/.local/share/metacomputer/ipsw}"; }
@@ -135,10 +135,8 @@ done
 case "$lease" in *"$NET_GUEST_IP"*) ok "the installer's first boot has its address ($NET_GUEST_IP)" ;;
   *) warn "no DHCP lease seen yet ($lease); waiting a little longer" ;; esac
 sleep 45
-vm_force_stop "$VM_NAME"
-i=0; while vm_running "$VM_NAME" && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
-netgw_stop
-vm_running "$VM_NAME" && die "$VM_NAME didn't stop after its first boot"
+vm_stop "$VM_NAME" --force
+vm_stopped_or_die "$VM_NAME" "setting it up after its first boot" "The build stops here"
 ok "first boot done"
 }
 # mcomp-vm's offline setup: the admin's typeable password (letters, digits and hyphens: four short words and two
@@ -197,7 +195,7 @@ ok "offline setup done"
 gs_macos_lume_first_login() {
 local pw="$SSH_DIR/admin-password" done_line
 { cat "$pw"; echo; cat "$RUN_DIR/first-login.sh"; } | gssh admin 'sudo -S -p "" /bin/sh -s' >/dev/null \
-  || die "the first-login script failed in the VM (metacomputer ssh admin; /var/db/mcomp-vm/first-login.done)"
+  || die "the first-login script failed in the VM ($(mc_cmd) ssh admin; /var/db/mcomp-vm/first-login.done)"
 rm -f "$RUN_DIR/first-login.sh"
 { cat "$pw"; echo; printf '%s\n' \
   "printf '%s ALL=(ALL) NOPASSWD: ALL\n' '$ADMIN_USER' > /etc/sudoers.d/89-metacomputer-setup" \

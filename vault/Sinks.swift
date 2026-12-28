@@ -475,9 +475,16 @@ struct OutEvent {
     let tamper: Bool
 }
 
+/// The uses whose refusal a command records while the vault is locked, by the record's op: the core's, and each payment
+/// rail's own (PaymentRails.swift lockedUses). tests/test_vault_codes.py finds every place that writes a record without
+/// the vault key and holds it to this list.
+let coreLockedUses: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_request", "code_relay",
+                                   "pay", "pay_fill"]
+let lockedUses: Set<String> = coreLockedUses.union(railLockedUses())
+
 /// Uses a locked client may record without the vault key (it has none): refusals while locked.
 func clientMayWrite(_ e: [String: Any]) -> Bool {
-    (e["result"] as? String) == "locked" && ["fill", "login", "session_save", "session_load", "token", "renew"].contains(e["op"] as? String ?? "")
+    (e["result"] as? String) == "locked" && lockedUses.contains(e["op"] as? String ?? "")
 }
 
 /// A notice that stands in for a record that failed its checks. Its id is fixed by the seq and

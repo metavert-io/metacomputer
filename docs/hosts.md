@@ -85,12 +85,33 @@ pinned as `mchost-NAME` in this Mac's folder for the host; a host that answers w
 Then it checks the line works (the agent's `hello`). Run it again once the line is there: it goes on from where it is
 (the same key, the same id).
 
-When this Mac's key gets in but what answers isn't the host agent the line names (its `hello`, with this Mac's id),
-or the host's sshd passes this Mac's variables on (a probe variable `host add` sends gets through), `host add` says
-**REMOVE THE LINE NOW**, first, and why; it deletes this Mac's key for the host and doesn't save it, so the line can't
-be used from here. `host status` says the same and deletes the key too. When this checkout has computers on that host,
-its settings stay but the key goes all the same: those computers can't be reached until the host is safe again and
-`host add` runs again, which makes a new key and line (the same controller id, so they're its computers again).
+Run on a host that's set up already, it changes none of its settings (which provider made it, for one a provider did).
+
+### What comes back, and what it means
+
+`host add` and `host status` ask for the agent's `hello` with a probe variable, and take the host as set up only when
+the agent itself answers, whole, with this Mac's id and nothing in the line's way. This Mac's key for the host is
+deleted only on proof: that the line isn't safe there, or that something else answers it.
+
+| What comes back | What it means | What happens here |
+|---|---|---|
+| The agent's `hello`, with this Mac's id; its own check finds nothing in the line's way | It works | Nothing to do |
+| "Permission denied", no connection, or no answer before the key got in | The line isn't there yet, or the host can't be reached: nothing ran with the key | The key stays. Try again once the line is there |
+| A `hello` whose check found something in the way (a stop of `host doctor`'s: a `ForceCommand`, a wider `AcceptEnv`, another login shell), or the probe variable got through the host's sshd | The line isn't safe there | **REMOVE THE LINE NOW**: the key is deleted |
+| Another program's answer: it ends well without the agent's `hello`; the `hello` has another line's id; words on its standard output, then a failure; or it takes the request for a program (`no such file or directory: mchost/1`) | Something else answers this Mac's key | **REMOVE THE LINE NOW**: the key is deleted |
+| The connection drops once the key got in, or no answer in 60 seconds | Nothing either way | The key stays. Try again |
+| The agent's own refusal: it couldn't list the host's VMs, the host has no runner, its Python is too old, it was started with variables its line doesn't give it | The agent answers, but can't work | The key stays. It says what the agent said |
+| The line's Python or checkout isn't there, its code doesn't load, or it was killed | The line runs, but not to its end | The key stays. It says what the host said |
+| A `hello` whose check couldn't be made (launchd or `sshd -T` gave no answer), or with no check in it | The agent answers, but nothing says whether the line is safe | Not taken as set up. The key stays |
+| A `hello` of another version's protocol, or something printed after it | The agent answers, but not as this Mac's version expects | The key stays. It says which |
+
+For all but the first, `host add` exits 3 (1 with REMOVE THE LINE NOW), and `host status` 1.
+
+**REMOVE THE LINE NOW** comes first, with why. `host add` then doesn't save the host. When this checkout has computers on
+it, or a provider made it for this Mac, its settings stay but the key goes all the same: those computers can't be
+reached until the host is safe again and `host add` runs again, which makes a new key and line (the same controller id,
+so they're its computers again). A provider's host has nobody to add a line, and it bills until it's ended:
+`metacomputer host remove NAME` ends it.
 
 `metacomputer host list` shows the hosts; `metacomputer host status NAME` asks the host's agent (its system, the VMs it
 keeps for this Mac, how many macOS VMs run there of the 2 macOS allows, and what `host doctor` finds there).
@@ -205,8 +226,9 @@ when some others matched), or any `Match` block with a criterion other than
 `User` and `Group`, whether it holds for this connection or not (one evaluation speaks only for this connection: a
 block that holds can hide what another connection gets). Then **check** (another key source) and
 **note** (which sshd, what the login shell reads). The agent's `hello` carries the same findings, and `host add` and
-`host status` refuse a host with any stop, or with no findings at all: REMOVE THE LINE NOW. Run at a terminal there,
-not through sshd, it checks Remote Login's own.
+`host status` refuse a host with any stop, or with no findings at all: REMOVE THE LINE NOW when the check found
+something, "not working yet" when it only couldn't tell ([above](#what-comes-back-and-what-it-means)). Run at a terminal
+there, not through sshd, it checks Remote Login's own.
 
 `sshd -T` as the account (no root) needs a host key it can read: the system's are root's only, so it stops with "no
 hostkeys available"; the check makes a throwaway one for each run (`-h`, which changes nothing checked). Every

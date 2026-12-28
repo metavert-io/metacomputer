@@ -612,7 +612,8 @@ def op_hello(controller, w):
             "limits": limits(vms),
             "vms": len(read_registry(controller)), "env_from_client": bool(os.environ.get(W.ENV_PROBE)),
             "shell": doctor.shell_name(),
-            "checks": [{"level": f["level"], "what": W.shown(f["what"], 400)} for f in doctor.findings()][:20]}
+            "checks": [dict({"level": f["level"], "what": W.shown(f["what"], 400)},
+                            **({"unsure": True} if f.get("unsure") else {})) for f in doctor.findings()][:20]}
 
 
 def host_facts():

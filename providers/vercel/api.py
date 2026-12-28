@@ -112,9 +112,20 @@ class API(RestAPI):
         else:
             j = self.call("GET", f"/v2/sandboxes/{sandbox_name(name)}", query=q, missing_ok=True,
                           what="reading the sandbox")
-        if j is None or not isinstance(j.get("sandbox"), dict):
+        sb = self.described(j, "sandbox")
+        if sb is None:
             return None
-        return {"sandbox": j["sandbox"], "session": j.get("session") if isinstance(j.get("session"), dict) else {}}
+        return {"sandbox": sb, "session": j.get("session") if isinstance(j.get("session"), dict) else {}}
+
+    @staticmethod
+    def described(j, what):
+        """The object a lookup asked for (`what`: its key in the answer). None only for a 404, which says there's none:
+        an answer without the object says nothing about it, and raises."""
+        if j is None:
+            return None
+        if not isinstance(j, dict) or not isinstance(j.get(what), dict):
+            raise AdapterError(f"Vercel's API answered without the {what} it was asked for: nothing can be told from it")
+        return j[what]
 
     RESUME_TIMEOUT_S = 900
 
@@ -232,9 +243,8 @@ class API(RestAPI):
         return out
 
     def get_snapshot(self, snap):
-        j = self.call("GET", f"/v2/sandboxes/snapshots/{_id('snapshot', snap)}", missing_ok=True,
-                      what="reading a snapshot")
-        return (j or {}).get("snapshot")
+        return self.described(self.call("GET", f"/v2/sandboxes/snapshots/{_id('snapshot', snap)}", missing_ok=True,
+                                        what="reading a snapshot"), "snapshot")
 
     def delete_snapshot(self, snap):
         """True once it's deleted (or was), False when Vercel has no such snapshot."""

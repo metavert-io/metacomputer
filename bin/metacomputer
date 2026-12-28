@@ -164,7 +164,9 @@
 #                                  finish or repair the setup (./install.sh; finished steps are skipped).
 #                                  From the Claude Code plugin with no checkout yet: download it and set
 #                                  everything up (get.sh; says what it will do and asks first)
-#   build [--replace]              build the VM + baseline from scratch
+#   build [--replace [--yes] [--discard-unsynced]]
+#                                  build the VM + baseline from scratch (--replace: over the ones there,
+#                                  everything in them lost; asks, and copies a running VM's recordings out first)
 #   baseline [--yes] [--discard-unsynced]  re-snapshot the current VM as the baseline
 #   logs [N]                       tail host + guest logs
 #   security [apply] [--json]      the optional hardening: action log, SSH certificates, bounded driver;
@@ -545,6 +547,7 @@ mc_strict() { # CMD ARGS...
     who)             mc_take "who [--json]" 0 0 "--json" "" "$@" ;;
     status)          mc_take "status [--json]" 0 0 "--json" "" "$@" ;;
     where|release|checkpoints|mcp|mcp-lazy|_health|_runinfo|_vnc-install|_vnc-push) mc_take "$c" 0 0 "" "" "$@" ;;
+    _build-save)     mc_take "_build-save [--discard-unsynced]" 0 0 "--discard-unsynced" "" "$@" ;;
     reset|baseline)  mc_take "$c [--yes] [--discard-unsynced] [--override]" 0 0 "$g" "" "$@" ;;
     restore)         mc_take "restore NAME [--yes] [--discard-unsynced] [--override]" 1 1 "$g" "" "$@" ;;
     desktop-restart) mc_take "desktop-restart [--override]" 0 0 "--override" "" "$@" ;;
@@ -806,7 +809,7 @@ mc_sitting_gate() {
   if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
   user_tty && return 0
   if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
-  [ "$rc" != 1 ] || return 0
+  [ "$rc" != 5 ] || return 0           # none; any other code but 0 is a check that failed (Python's own is 1)
   [ "$rc" = 0 ] || why="couldn't check whether the computer's owner is approving it (lib/owners.py: exit $rc); nothing was done"
   printf 'metacomputer: %s\n' "$why" >&2
   exit 4
@@ -909,13 +912,16 @@ guest_import() { # DEST [--quiet]
 }
 
 need_running() {
-  local st; st="$(vm_status "$VM_NAME")"
+  local st; st="$(vm_settled_status "$VM_NAME" 3)"     # (a runner too busy to look says "stopped", and can the next moment)
   [ "$st" = running ] && return 0
   [ "$st" != unknown ] || die "$(vm_unknown_says "$VM_NAME")"
   die "the virtual computer is off (metacomputer start)"
 }
-vm_state_word() { # running, unknown (vm_status) or off: for the Python commands that need the VM (MCOMP_VM_STATE)
-  case "$(vm_status "$VM_NAME")" in running) echo running ;; unknown) echo unknown ;; *) echo off ;; esac
+# running, unknown (vm_status) or off: for the Python commands that need the VM (MCOMP_VM_STATE), and for a command here
+# that does one thing or another by it. Such a command asks once and goes by that answer: a runner too busy to look the
+# first time can see it the next, or the other way round.
+vm_state_word() {
+  case "$(vm_settled_status "$VM_NAME" 3)" in running) echo running ;; unknown) echo unknown ;; *) echo off ;; esac
 }
 
 # --- a computer reached over SSH (scripts/lib.sh MC_REMOTE; lib/remote.py; docs/remote.md) -------------------
@@ -1014,7 +1020,7 @@ do_start_remote() {
   wait_ssh ops 300 || die "SSH to $VM_NAME didn't answer (metacomputer status)"
   ok "SSH ($(mc_hostkey_name), pinned host key)"
   sync_guest_options
-  wait_session 300 || die "$(mc_guest desktop) session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
+  wait_session 300 || die "$(mc_guest desktop) session not ready ($(mc_cmd) ssh admin; sudo metacomputer-admin logs)"
   ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
   emit_event lifecycle started info "The computer $VM_NAME started" ""
@@ -1195,7 +1201,7 @@ view_tunnel() { # a computer elsewhere: an SSH tunnel from 127.0.0.1:VNC_PORT he
 }
 
 do_start() { # [--no-volumes]
-  local novol=0 a
+  local novol=0 was=0 run="" a      # was: it's running already, and run is that run's process
   for a in "$@"; do case "$a" in --no-volumes) novol=1 ;; *) die "usage: metacomputer start [--no-volumes]" ;; esac; done
   # The VM's lock (held already by reset, restore and baseline, which start it): never during a build, a delete
   # (`vm delete` holds it through its prompt) or another change of it.
@@ -1207,26 +1213,36 @@ do_start() { # [--no-volumes]
   handoff_hold_unless_user
   # Its storage location (VM_STORAGE): a drive that isn't there says so here, not "no VM".
   mc_storage_need "not starting $VM_NAME"
-  vm_exists "$VM_NAME" || die "no VM '$VM_NAME' — run: metacomputer build"
+  vm_exists "$VM_NAME" || die "no VM '$VM_NAME' — run: $(mc_cmd) build"
   # A VM whose state can't be told (vm_status "unknown") may be running: not started again, its storage not prepared.
-  vm_known_or_die "$VM_NAME" "starting it"
+  vm_known_or_die "$VM_NAME" "starting it"     # (MC_VM_STATE: running or stopped)
   say "starting $VM_NAME"
-  if vm_running "$VM_NAME" && ! netgw_alive; then
-    warn "VM running without its gateway; restarting it cleanly"; vm_stop "$VM_NAME" --force; storage_release --quiet
+  # Told once (MC_VM_STATE): the runner giving no answer a moment later doesn't make a running computer a stopped one.
+  if [ "$MC_VM_STATE" = running ] && netgw_gone; then
+    warn "VM running without its gateway; restarting it cleanly"; vm_stop "$VM_NAME" --force
+    # Its locks, its folders' watcher and the record of its storage go once it has stopped: while it may run, it needs them.
+    vm_stopped_or_die "$VM_NAME" "starting it again with its gateway" "Its storage stays locked to it"
+    MC_VM_STATE=stopped; storage_release --quiet
   fi
-  if vm_running "$VM_NAME"; then
+  if [ "$MC_VM_STATE" = running ]; then
+    was=1; run="$(cat "$RUN_DIR/lume.pid" 2>/dev/null)"
     [ "$novol" = 1 ] && warn "already running: --no-volumes applies at the next start"
   else
     storage_prepare "$novol"
   fi
   vm_start "$VM_NAME"
-  storage_started
+  # Another process by now: that run was just ending, and this one is new (a problem with its storage stops it).
+  [ "$(cat "$RUN_DIR/lume.pid" 2>/dev/null)" = "$run" ] || was=0
+  storage_started "$was"
   ok "VM running (gateway rules: config/netgw-rules.json, and a network allowlist when one is in force)"
-  wait_ssh ops 240 || { storage_abort; die "guest SSH did not come up (see logs/lume-$VM_NAME.log)"; }
+  if ! wait_ssh ops 240; then
+    [ "$was" = 0 ] || die "$VM_NAME doesn't answer over SSH; it was left running. Look at it (metacomputer view), or restart it: metacomputer restart"
+    storage_abort; die "guest SSH did not come up (see logs/lume-$VM_NAME.log)"
+  fi
   ok "SSH (127.0.0.1:$SSH_PORT, pinned host key)"
   sync_guest_options
-  storage_attach
-  wait_session 240 || die "$(mc_guest desktop) session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
+  storage_attach "$was"
+  wait_session 240 || die "$(mc_guest desktop) session not ready ($(mc_cmd) ssh admin; sudo metacomputer-admin logs)"
   ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
   emit_event lifecycle started info "The virtual computer $VM_NAME started" ""
@@ -1237,7 +1253,9 @@ do_start() { # [--no-volumes]
 # --- storage (lib/storage.py, docs/storage.md): volumes and reference disks ------------
 # Attached at `lume run` (no hot-plug), so: check and lock before the VM starts, mount once SSH
 # is up, release after it stops. A problem before the VM starts refuses the start; one after it
-# started stops it again, so the VM never runs with half its storage.
+# started stops it again, so the VM never runs with half its storage. A computer that was running
+# already has work in it: `start` run again leaves its storage as it is, or says what's wrong with
+# it, and never stops it for that (only a read-write folder without its watcher still does).
 storage_py() { ( export_options; MCOMP_LAB_ROOT="$LAB_ROOT" "$PY" "$LAB_ROOT/lib/storage.py" "$@" ); }
 storage_prepare() { # NOVOL(0|1): sets STORAGE_RUN_ARGS, or dies
   STORAGE_RUN_ARGS=()
@@ -1250,11 +1268,21 @@ storage_prepare() { # NOVOL(0|1): sets STORAGE_RUN_ARGS, or dies
   if [ "${1:-0}" = 1 ] && [ -n "${VOLUMES:-}${REFDISKS:-}" ]; then ok "--no-volumes: nothing of VOLUMES or REFDISKS is attached"; fi
   return 0
 }
-storage_started() { # the VM's process holds the locks; every attached path must still be what was checked
+storage_started() { # WAS_RUNNING(0|1): the VM's process holds the locks; every attached path must still be what was checked
   [ -s "$RUN_DIR/storage-state.json" ] && [ -s "$RUN_DIR/lume.pid" ] || return 0
-  storage_py started --pid "$(cat "$RUN_DIR/lume.pid")" && return 0
+  local again=() rc; [ "${1:-0}" = 0 ] || again=(--running)
+  storage_py started --pid "$(cat "$RUN_DIR/lume.pid")" ${again[@]+"${again[@]}"}; rc=$?
+  case "${1:-0}:$rc" in
+    *:0) return 0 ;;
+    0:*|*:6) ;;      # one that was running is stopped only for 6: a read-write folder without its watcher
+    *:5) storage_left_running "its storage isn't what it started with any more (above)" ;;
+    *) storage_left_running "its storage couldn't be checked (above)" ;;      # whatever kept it from being looked at
+  esac
   storage_abort
-  die "not started: its storage changed between the checks and the VM's start (above)"
+  die "$VM_NAME isn't running: something about its storage was wrong once the VM was up (above)"
+}
+storage_left_running() { # WHY
+  die "$1; $VM_NAME was left running, with what it has. To check and attach its storage again, save your work in it, then: metacomputer restart"
 }
 storage_release() { storage_py release "$@" || true; }
 storage_abort() { # the VM started but its storage can't be mounted or protected: stop it, release everything
@@ -1263,16 +1291,20 @@ storage_abort() { # the VM started but its storage can't be mounted or protected
   [ -s "$RUN_DIR/storage-state.json" ] || return 0
   warn "stopping $VM_NAME again (powered off from the Mac), so it doesn't run without its storage"
   vm_kill "$VM_NAME"
+  # Its storage is let go only once it's stopped; the caller says why the start failed, either way.
+  ( vm_stopped_or_die "$VM_NAME" "letting its storage go" "Its storage stays locked to it" ) || return 0
   storage_release --quiet
 }
-storage_attach() { # the VM's answers are read with a size cap and a deadline (lib/storage.py guest_call)
+storage_attach() { # WAS_RUNNING(0|1): the VM's answers are read with a size cap and a deadline (lib/storage.py guest_call)
   [ -s "$RUN_DIR/storage-plan.json" ] || return 0
+  local again=() rc; [ "${1:-0}" = 0 ] || again=(--running)
   ssh_base admin
-  storage_py attach --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"
-  case $? in
+  storage_py attach ${again[@]+"${again[@]}"} --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"; rc=$?
+  [ "$rc" = 0 ] || [ "${1:-0}" = 0 ] || storage_left_running "its storage isn't attached as it was set up (above)"
+  case $rc in
     0) ;;
     3) storage_abort
-       die "this VM can't mount storage: it was built before storage support. Rebuild it (metacomputer build --replace; volumes are kept), or start it with --no-volumes" ;;
+       die "this VM can't mount storage: it was built before storage support. Rebuild it ($(mc_cmd) build --replace; volumes are kept), or start it with --no-volumes" ;;
     *) storage_abort
        die "not started: the VM couldn't mount its storage (above). Fix it, or start with --no-volumes" ;;
   esac
@@ -1307,6 +1339,13 @@ events_watcher_stop() {
     kill -0 "$p" 2>/dev/null && kill -9 -- "$target" 2>/dev/null
   fi
   rm -f "$RUN_DIR/events-watcher.pid"
+}
+# WHAT [DONE]: after the stop of a command that ended the event watcher first: the VM is stopped (scripts/lib.sh
+# vm_stopped_or_die), or the command ends here, with the watcher back, since the VM runs on (or may).
+stopped_or_die() {
+  ( vm_stopped_or_die "$VM_NAME" "$@" ) && return 0
+  events_watcher_start >/dev/null
+  exit 1
 }
 do_events_watcher() { # start|stop|status
   case "${1:-status}" in
@@ -1405,7 +1444,7 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
   vm_exists "$VM_NAME" || die "no VM '$VM_NAME'"
   # Not running isn't stopped when its state can't be told: its gateway, hub and storage are never let go then.
   vm_known_or_die "$VM_NAME" "stopping it (or letting its gateway and storage go)"
-  if vm_running "$VM_NAME"; then
+  if [ "$MC_VM_STATE" = running ]; then
     owners_check
     handoff_hold_unless_override
     events_watcher_stop   # first, so its health probe doesn't report the shutdown as a problem
@@ -1418,9 +1457,12 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
     fi
     vm_answer 64 15 'pgrep -x ffmpeg >/dev/null && echo busy' 2>/dev/null | grep -q busy && warn "a recording was running; stop it first with 'metacomputer record stop' to keep it"
     vm_stop "$VM_NAME" "$force"
+    stopped_or_die "letting its storage and gateway go" "Both stay with it"
     storage_release
     emit_event lifecycle stopped info "The virtual computer $VM_NAME stopped" "" "forced=$([ -n "$force" ] && echo yes || echo no)"
   else
+    # Read again: not running is stopped, never a runner that gave no answer this time.
+    vm_stopped_or_die "$VM_NAME" "letting its storage and gateway go"
     if [ -s "$RUN_DIR/manual-recording" ]; then
       # The VM went away while recording (a crash, a power-off): what was streamed is saved now.
       say "finishing the desktop recording first"
@@ -1436,12 +1478,15 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
 
 do_security() { # [apply] [--json]: the optional hardening (SECURITY.md) as configured and as the VM has it
   local json=0 apply=0 a; for a in "$@"; do case "$a" in --json) json=1 ;; apply) apply=1 ;; *) die "usage: metacomputer security [apply] [--json]" ;; esac; done
-  local vm_ssh="" vm_drv=""
-  if vm_running "$VM_NAME" && gssh admin true >/dev/null 2>&1; then
+  local vm_ssh="" vm_drv="" state; state="$(vm_state_word)"
+  if [ "$state" = running ] && gssh admin true >/dev/null 2>&1; then
     [ "$apply" = 1 ] && { handoff_hold_unless_user; sync_guest_options all; }   # it changes the guest's settings
     vm_ssh="$(guest_option ssh-auth)"; vm_drv="$(guest_option driver-policy)"
   elif [ "$apply" = 1 ]; then
-    [ "$(vm_status "$VM_NAME")" != unknown ] || die "$(vm_unknown_says "$VM_NAME")"
+    case "$state" in
+      unknown) die "$(vm_unknown_says "$VM_NAME")" ;;
+      running) die "the virtual computer doesn't answer over SSH, so nothing was applied ($(mc_cmd) status)" ;;
+    esac
     die "the virtual computer is off; start it (start applies these settings too)"
   fi
   local req="" req_err=""
@@ -1596,7 +1641,7 @@ do_status() {
   local hub; hub="$("$PY" "$LAB_ROOT/lib/mcp_hub.py" status --json 2>/dev/null || echo '{}')"
   local stg; stg="$(storage_py status --json 2>/dev/null || echo '{}')"
   record_env
-  MC_PV_STATUS_NETWORK="$(if [ "${PROVIDER:-}" = mac-host ]; then echo "the host's own gateway, outside the VM (no host LAN, tailnet or host services), set there by its owner   SSH only through the host's agent"; else mc_pv "${PROVIDER:-}" status_network || true; fi)" MC_PV_STATUS_UINPUT="$(mc_pv "${PROVIDER:-}" status_uinput || true)" \
+  MCOMP_VM_NAME="$VM_NAME" MC_PV_STATUS_NETWORK="$(if [ "${PROVIDER:-}" = mac-host ]; then echo "the host's own gateway, outside the VM (no host LAN, tailnet or host services), set there by its owner   SSH only through the host's agent"; else mc_pv "${PROVIDER:-}" status_network || true; fi)" MC_PV_STATUS_UINPUT="$(mc_pv "${PROVIDER:-}" status_uinput || true)" \
   "$PY" - "$json" "$vm_state" "$base_state" "$gw" "$fwd" "$lease" "$ssh_ok" "$gs" "$mcp" "${hs:-}" "$LUME" "$layout" "$ev" "$LAB_ROOT/lib" "$hub" "$stg" "$remote" <<'EOF'
 import json, math, os, re, sys
 js, vm, base, gw, fwd, lease, sshok, gs, mcp, hs, lume, layout, ev, lib, hub, stg, remote = sys.argv[1:]
@@ -1689,8 +1734,9 @@ else:
     print(f"gateway       {m(out['gateway'])} mcomp-netgw   forwards listening on: {fwd or '-'}   lease: {lease or '-'}")
 print(f"ssh           {m(out['ssh'])}")
 if layout == "old":
+    import handoff                   # (its words for a command to this computer)
     print("guest         \033[33mbuilt by an earlier version (older layout)\033[0m: rebuild it with "
-          "'metacomputer build --replace' (or start a new VM under another VM_NAME)")
+          f"'{handoff.cli_words()} build --replace' (or start a new VM under another VM_NAME)")
 if gs:
     from guestkit import manifests as gm, registry as guests    # the guest's status rows (its manifest's health)
     gman = gm.manifest(guests.of_env())
@@ -1815,32 +1861,42 @@ expect_guard() {
   [ -z "$why" ] || die "refusing to change the VM: $why"
 }
 
+# A desktop recording that runs is saved before the VM is replaced or copied to its baseline: a reset often follows a run
+# that went wrong, and a streamed one is on this Mac whether or not the VM still runs. (In a subshell: one that can't be
+# saved ends with die, which must not end the command too.)
+finish_recording() {
+  [ -s "$RUN_DIR/manual-recording" ] || return 0
+  say "finishing the desktop recording first"
+  ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
+}
+# Before the working VM is deleted (reset, restore, and build --replace through _build-save), what's in it is saved and
+# it's stopped: a desktop recording that runs is finished, its recordings are copied to this Mac, it's shut down from
+# inside, and its storage is let go. It ends the command, with nothing deleted, when it can't be told whether the VM runs,
+# the copy isn't whole (sync_or_stop's WHAT) or the VM doesn't stop (stopped_or_die's NOT and DONE).
+save_and_stop() { # WHAT NOT DONE
+  finish_recording
+  vm_known_or_die "$VM_NAME" "$2" "$3"
+  case "$MC_VM_STATE" in
+    running)
+      sync_or_stop "$1"     # stops here, before anything is deleted, unless the copy is whole
+      events_watcher_stop   # start brings it back; meanwhile the replacement isn't a health problem
+      vm_stop "$VM_NAME"
+      stopped_or_die "$2" "$3"
+      storage_release --quiet ;;
+    stopped) warn "the VM is stopped, so recordings still inside it (~/metacomputer-runs) aren't copied before it's replaced" ;;
+  esac
+}
 restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a copy of SOURCE_VM, then start it
   local src="$1" label="$2" evtype="${3:-restored}"
   vm_lock_or_die "restoring $VM_NAME"   # held already by its callers (vm_change_lock: the identity rule checked)
   expect_guard
   # A VM whose state can't be told may be running: never taken for stopped (not synced, deleted while it runs).
   if vm_exists "$VM_NAME"; then vm_known_or_die "$VM_NAME" "replacing it with $label"; fi
-  # ...and the VM it's copied from: a copy of one that may be running isn't a copy of anything settled.
-  vm_known_or_die "$src" "copying $src to $VM_NAME"
-  if [ -s "$RUN_DIR/manual-recording" ]; then
-    # A reset often follows a run that went wrong; the recording of it is saved before the VM goes, whether or
-    # not the VM is still running (a streamed one is on this Mac either way).
-    say "finishing the desktop recording first"
-    ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
-  fi
-  if vm_exists "$VM_NAME" && vm_running "$VM_NAME"; then
-    sync_or_stop "$evtype"   # stops here, before anything is deleted, unless the copy is whole
-    events_watcher_stop   # start brings it back; meanwhile the replacement isn't a health problem
-    vm_stop "$VM_NAME"
-    storage_release --quiet
-  elif vm_exists "$VM_NAME"; then
-    warn "the VM is stopped, so recordings still inside it (~/metacomputer-runs) aren't copied before it's replaced"
-  fi
-  # Again, now that it's stopped: a run process still there 10 s after its stop is no stopped VM.
-  if vm_exists "$VM_NAME"; then
-    vm_known_or_die "$VM_NAME" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
-  fi
+  # ...and the VM it's copied from is stopped: a copy of one that runs, or may, isn't a copy of anything settled.
+  vm_stopped_or_die "$src" "copying it to $VM_NAME"
+  save_and_stop "$evtype" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
+  # Stopped before its volumes are rolled back and it's deleted, whichever way it got here (or not there at all).
+  vm_absent "$VM_NAME" || vm_stopped_or_die "$VM_NAME" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
   if [ -n "${RESTORE_VOLUMES:-}" ]; then
     storage_py checkpoint restore "$RESTORE_VOLUMES" || die "the volumes couldn't be rolled back; the VM wasn't replaced"
   fi
@@ -1852,8 +1908,20 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   mc_clone_args "$src" "$VM_NAME"
   "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
   ok "restored from $label"
+  rm -f "$RUN_DIR/build-unfinished-$VM_NAME" "$RUN_DIR/seed.iso"     # it's $label's copy now, not a build under way
   emit_event lifecycle "$evtype" info "The virtual computer $VM_NAME was replaced by $label" "" "from=$src"
   do_start
+}
+
+# scripts/build-vm.sh --replace runs this before it deletes the old VM and its baseline.
+do_build_save() { # [--discard-unsynced]
+  "$PY" "$LAB_ROOT/lib/owners.py" internal-caller --user script:build-vm.sh \
+    || die "_build-save is metacomputer's own (build --replace runs it); run it yourself only in your own terminal"
+  parse_flags "$@"
+  handoff_hold_unless_user
+  vm_lock_or_die "a build of $VM_NAME"     # held already when the build runs this
+  save_and_stop "build --replace" "deleting it (--replace)" "Nothing was deleted"
+  events_watcher_stop     # one left over from a VM that's gone, too: nothing is there to watch until the next start
 }
 
 do_reset() {
@@ -1893,8 +1961,8 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   vm_exists "$VM_NAME" || die "no VM '$VM_NAME'"
   # Its checkpoints change (one replaced, one made): not while the user has the computer, held until it's saved.
   handoff_hold_unless_override
-  vm_known_or_die "$VM_NAME" "taking a checkpoint of it"
-  vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run 'metacomputer stop' first"
+  vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run '$(mc_cmd) stop' first"
+  vm_stopped_or_die "$VM_NAME" "taking a checkpoint of it"
   mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"   # its storage location (VM_STORAGE), checked before anything changes
   if vm_exists "$CKPT_PREFIX$name"; then
     [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
@@ -1908,7 +1976,7 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
     die "checkpoint '$name' not saved: its volumes couldn't be snapshotted (above)"
   fi
   emit_event lifecycle checkpoint info "Checkpoint '$name' of $VM_NAME saved" "" "name=$name" "change=saved"
-  ok "checkpoint '$name' saved$([ $withvol = 1 ] && echo ' with its volumes') (restore with: metacomputer restore $name)"
+  ok "checkpoint '$name' saved$([ $withvol = 1 ] && echo ' with its volumes') (restore with: $(mc_cmd) restore $name)"
 }
 
 do_checkpoints() {
@@ -1943,21 +2011,40 @@ do_restore() { # NAME [--yes] [--override]
   RESTORE_VOLUMES="${vols:+$name}" restore_from "$CKPT_PREFIX$name" "checkpoint '$name'" restored
 }
 
+# A build that finished its VM, but couldn't make its baseline (scripts/build-vm.sh: its marker says built=), is over once
+# there is one: the marker goes, and the seed disk the VM had until it stopped.
+build_over() {
+  local marker="$RUN_DIR/build-unfinished-$VM_NAME"
+  grep -q '^built=' "$marker" 2>/dev/null || return 0
+  rm -f "$RUN_DIR/seed.iso" "$marker"
+  ok "the build of $VM_NAME is complete"
+}
+
 do_baseline() {
   parse_flags "$@"
   vm_change_lock "metacomputer baseline"
+  vm_exists "$VM_NAME" || die "no VM '$VM_NAME' to take a baseline of; nothing was changed"
   vm_known_or_die "$VM_NAME" "copying it to the baseline"
   owners_check
   confirm "Replace the baseline '$BASELINE_NAME' with the current state of '$VM_NAME'?"
   handoff_hold_unless_override
-  local was_running=0; vm_running "$VM_NAME" && was_running=1
-  # The baseline mustn't carry recordings, so they're copied and then deleted in the VM: only once the copy is whole.
-  [ $was_running = 1 ] && { sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null || true; vm_stop "$VM_NAME"; storage_release --quiet; }
-  # Again, now that it's stopped (or after the question): a run process still there is no stopped VM.
+  # Read again: it can have been started or stopped while the question waited.
   vm_known_or_die "$VM_NAME" "copying it to the baseline" "The baseline wasn't replaced"
+  local was_running=0; [ "$MC_VM_STATE" != running ] || was_running=1
+  finish_recording
+  if [ $was_running = 1 ]; then
+    # The baseline mustn't carry recordings, so they're copied and then deleted in the VM: only once the copy is whole.
+    sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null || true
+    vm_stop "$VM_NAME"
+    stopped_or_die "copying it to the baseline" "The baseline wasn't replaced"
+    storage_release --quiet
+  fi
+  # Stopped now, whichever way it got here (it could have been started since the question).
+  vm_stopped_or_die "$VM_NAME" "copying it to the baseline" "The baseline wasn't replaced"
   local keep="$BASELINE_NAME-prev"
   mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # its storage location (VM_STORAGE), checked before anything changes
   if vm_exists "$BASELINE_NAME"; then
+    vm_stopped_or_die "$BASELINE_NAME" "replacing it" "The baseline wasn't replaced"
     if vm_exists "$keep"; then runner_delete "$keep" >/dev/null || die "$keep wasn't deleted (above); the baseline wasn't replaced"; fi
     mc_clone_args "$BASELINE_NAME" "$keep"
     "$LUME" clone "$BASELINE_NAME" "$keep" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "couldn't keep the baseline as $keep; it wasn't replaced"
@@ -1968,6 +2055,7 @@ do_baseline() {
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "clone failed"
   emit_event lifecycle baseline info "The baseline $BASELINE_NAME was replaced by the current state of $VM_NAME" ""
   ok "baseline updated"
+  build_over
   if [ $was_running = 1 ]; then do_start; fi    # (an if, so a baseline of a stopped VM ends with 0)
 }
 
@@ -2042,13 +2130,13 @@ sync_or_stop() { # WHAT (reset, restored, baseline)
     read -r a || a=""
     [ "$a" = discard ] && { warn "going on without them"; return 0; }
   fi
-  die "stopped before $what: nothing was deleted. Try the copy again (metacomputer recordings --sync), or run metacomputer $what again with --discard-unsynced to go on without what wasn't copied"
+  die "stopped before $what: nothing was deleted. Try the copy again ($(mc_cmd) recordings --sync), or run $(mc_cmd) $what again with --discard-unsynced to go on without what wasn't copied"
 }
-# For reset's and restore's prompt: a VM that isn't running can't be asked for its recordings.
+# For reset's and restore's prompt: a VM that isn't running can't be asked for its recordings (MC_VM_STATE: they've just
+# read it, vm_known_or_die).
 unsynced_note() {
-  vm_exists "$VM_NAME" && ! vm_running "$VM_NAME" \
-    && printf '; the VM is stopped, so recordings still inside it are not copied: start it and run metacomputer recordings --sync first to keep them'
-  return 0
+  [ "${MC_VM_STATE:-}" != stopped ] \
+    || printf '%s' "; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them"
 }
 
 record_env() { # what status and security show about recordings (lib/recording.py settings_summary)
@@ -2260,7 +2348,7 @@ do_record() {
       ( export_options; "$PY" "$LAB_ROOT/lib/events.py" _recording "$out" ) >/dev/null 2>&1 || true
       ok "saved $out ($(du -h "$out" | cut -f1)); its description: ${out%.mp4}.json"
       [ "$mode" != host ] || [ "$path" != "(VM unreachable)" ] || [ -n "$early" ] \
-        || warn "the VM couldn't be reached to stop its recorder (metacomputer status says why; on a VM built before root-owned key lists, wiping its home folder takes the SSH key with it until metacomputer reset), so the stream was cut on this Mac. What arrived is saved."
+        || warn "the VM couldn't be reached to stop its recorder ($(mc_cmd) status says why; on a VM built before root-owned key lists, wiping its home folder takes the SSH key with it until $(mc_cmd) reset), so the stream was cut on this Mac. What arrived is saved."
       [ -z "$early" ] || warn "the stream had ended before this stop: the VM stopped sending (its recorder ended or was stopped, or the VM went away), or this Mac's free space reached IMPORT_MIN_FREE_GB. The video covers what arrived until then$([ -s "$dir/$name.stream.log" ] && echo "; see $dir/$name.stream.log")." ;;
     status)
       if [ -s "$state" ]; then
@@ -2304,7 +2392,9 @@ do_recordings() {
   if [ $sync = 1 ]; then
     # Returns 0 only when the copy is whole (a folder that's missing or empty is whole: a wiped home has nothing
     # to copy), non-zero otherwise without exiting: reset, restore and baseline decide (sync_or_stop).
-    vm_running "$VM_NAME" || { warn "VM is not running; nothing to sync"; return 1; }
+    # Only a VM that's stopped has nothing to copy from now: with any other answer about it the copy is tried (what comes
+    # next may delete them), and fails by itself.
+    vm_may_run "$VM_NAME" || { warn "VM is not running; nothing to sync"; return 1; }
     local dest="$LAB_ROOT/recordings/guest-runs"; mkdir -p "$dest"
     # Plain files and folders only: links and special files from the VM are left out (lib/guest_import.py).
     # No ~/metacomputer-runs (a wiped home) is nothing to copy, not a failure: an empty archive and a note.
@@ -2614,7 +2704,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
     "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
     die "refused: $src holds a picture or a video made while a window showed a secret a site made (or that can't be told); it stays in the computer (you can copy it at your own terminal)"
   fi
-  local e
+  local e got=0
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/${e##*/} already exists"; fi
@@ -2622,8 +2712,10 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     mv "$e" "$dest/" || { "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "could not move the copy into $dest"; }
+    got=1
   done
   rmdir "$stage" 2>/dev/null || "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
+  [ "$irc" = 0 ] || [ "$got" = 0 ] || die "not everything in $src could be copied (above); what could is in $dest"
   [ "$irc" = 0 ] || die "could not copy $src from the guest"
   echo "$dest/$(basename "$src")"
 }
@@ -2820,10 +2912,13 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       [ "$gate" = 0 ] || die "refused: a task's files aren't copied while a secret a site made is held or shown on the computer (or that can't be told); finish it once no window shows one"
       # A task with a contract is finished from its own project (or at the person's terminal), as it's verified.
       if [ -f "$host/task.json" ]; then contract="$(tasks_py finishing "$name")" || exit $?; fi
+      # (what a VM that may be running still has isn't taken for missing)
+      local state; state="$(vm_state_word)"
+      [ "$state" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied, and the task isn't finished"
       ( umask 077; mkdir -p "$host/guest" )
       task_sync_stop "$name"
       local keeprep="$RUN_DIR/task-keep.$name.json"; rm -f "$keeprep"
-      if vm_running "$VM_NAME"; then
+      if [ "$state" = running ]; then
         # Plain files and folders only: links and special files from the VM are left out, so the
         # contact sheets below can't be written through a link it planted (lib/guest_import.py).
         # Recording turns copied while the task ran stay as they were copied: the VM can't swap them now,
@@ -2843,21 +2938,18 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       fi
       # The contract's checks, once, if none has run yet (`task verify` itself: its gates apply); not-run when they
       # can't. The action log isn't copied: artifacts.json references this task's records in it (lib/tasks.py).
-      if [ "$contract" = verify ]; then
-        case "$(vm_state_word)" in
-          running)
-            # Written means a new verdict file is there, whatever the exit status said (1 is also how a crash ends).
-            local nv; nv="$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')"
-            rc=0; "$SELF" task verify "$name" || rc=$?
-            if [ "$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')" -le "$nv" ]; then
-              case "$rc" in
-                4) tasks_py not-run "$name" --why handoff || true ;;
-                *) warn "task verify ended with exit $rc and wrote no verdict"; tasks_py not-run "$name" --why error || true ;;
-              esac
-            fi ;;
-          unknown) tasks_py not-run "$name" --why unknown || true ;;
-          *) tasks_py not-run "$name" --why off || true ;;
-        esac
+      if [ "$contract" = verify ] && [ "$state" != running ]; then
+        tasks_py not-run "$name" --why off || true
+      elif [ "$contract" = verify ]; then
+        # Written means a new verdict file is there, whatever the exit status said (1 is also how a crash ends).
+        local nv; nv="$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')"
+        rc=0; "$SELF" task verify "$name" || rc=$?
+        if [ "$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')" -le "$nv" ]; then
+          case "$rc" in
+            4) tasks_py not-run "$name" --why handoff || true ;;
+            *) warn "task verify ended with exit $rc and wrote no verdict"; tasks_py not-run "$name" --why error || true ;;
+          esac
+        fi
       fi
       local v
       while IFS= read -r -d '' v; do
@@ -3027,7 +3119,7 @@ do_view() { # [--open | --print | --tailnet | --forget] [--remember | --no-remem
   if [ "${PROVIDER:-}" != mac-host ] && declare -F "gs_${MC_GUEST}_cli_view" >/dev/null; then
     case "$mode:$flag" in
       open:|:) if [ "$mode" = open ] || { [ -t 0 ] && [ -t 1 ] && "$PY" "$LAB_ROOT/lib/liveview.py" gui >/dev/null; }; then
-                 vm_running "$VM_NAME" || [ "$mode" = open ] || { echo "$VM_NAME is off; its live view is its window on this Mac's screen: metacomputer --vm $VM_NAME view --open"; return 0; }
+                 [ "$mode" = open ] || [ "$(vm_state_word)" != off ] || { echo "$VM_NAME is off; its live view is its window on this Mac's screen: metacomputer --vm $VM_NAME view --open"; return 0; }
                  "gs_${MC_GUEST}_cli_view"; return $?
                fi
                mc_guest_has runner_vnc || { echo "$VM_NAME's live view is its own window on this Mac's screen: metacomputer --vm $VM_NAME view --open, in Terminal there"; return 0; }
@@ -3199,7 +3291,10 @@ view_forget() { # view --forget: remove Screen Sharing's saved live-view passwor
 view_open() {
   local why secs="${MCOMP_VIEW_CLIPBOARD_S:-${VIEW_CLIPBOARD_S:-45}}" saved=0 failed=0
   [[ "$secs" =~ ^[0-9]{1,4}$ ]] || secs=45
-  vm_running "$VM_NAME" || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
+  # (A runner that still can't tell keeps nobody out: its run process is there, and Screen Sharing says if nothing answers.
+  # A computer elsewhere is asked in this shell, which keeps its answer: view_tunnel, below, goes by it too.)
+  [ "${MC_REMOTE:-0}" != 1 ] || remote_status_load
+  [ "$(vm_state_word)" != off ] || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
   if ! why="$("$PY" "$LAB_ROOT/lib/liveview.py" gui)"; then
     cat <<EOF
 metacomputer view --open needs the Mac's own screen, and $why.
@@ -3463,8 +3558,8 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
           where+=("${tw[@]}")
         fi
       fi
-      [ -f "$SSH_DIR/fill" ] || die "no fill key ($SSH_DIR/fill): VMs built before secrets support have no fill account. Rebuild the VM to use secrets (metacomputer build --replace, or a new VM_NAME)"
-      [ "${SSH_AUTH:-key}" = cert ] && warn "SSH_AUTH=cert: sealed sessions sign in with the static ops key, which a VM on certificates refuses (fills use their own account and still work)"
+      [ -f "$SSH_DIR/fill" ] || die "no fill key ($SSH_DIR/fill): VMs built before secrets support have no fill account. Rebuild the VM to use secrets ($(mc_cmd) build --replace, or a new VM_NAME)"
+      [ "${SSH_AUTH:-key}" = cert ] && warn "SSH_AUTH=cert: sealed sessions and human-mode fills sign in with the static ops key, which a VM on certificates refuses (page-mode fills use their own account and still work)"
       [ -f "$SSH_DIR/hostkey" ] && warn "the VM's private host key is still in $SSH_DIR/hostkey: anything that can read it can pose as the VM. Nothing on the Mac needs it after the build (newer builds delete it): delete it with rm $SSH_DIR/hostkey"
       # API tokens reach the VM through its proxy account (mcproxy, one reverse forward); older VMs have none.
       local proxy=()
@@ -3593,7 +3688,7 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
         case "${1:-}" in save|load) kind="secrets_session_$1" ;; *) exec "$VAULT_BIN" session "$@" ;; esac
         # The vault signs in for sealed sessions with the VM's static ops key, which a VM on
         # certificates refuses: say so before anyone is asked to approve.
-        [ "${SSH_AUTH:-key}" = cert ] && die "sealed sessions need SSH_AUTH=key for now: the vault signs in with the VM's static desktop key, which SSH_AUTH=cert turns off (fills and API tokens use their own accounts and still work)"
+        [ "${SSH_AUTH:-key}" = cert ] && die "sealed sessions need SSH_AUTH=key for now: the vault signs in with the VM's static desktop key, which SSH_AUTH=cert turns off (page-mode fills and API tokens use their own accounts and still work)"
       fi
       # The VM whose handoff this checked: the vault refuses a request (give, fill --request) that's another VM's.
       [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"
@@ -3780,7 +3875,7 @@ case "$cmd" in
               "$PY" "$LAB_ROOT/lib/events.py" "$@"; rc=$?
               # A sink added or removed while the computer runs: make sure the watcher runs now (removing the
               # last sink leaves its own announcement to deliver), rather than at the next start.
-              if [ $rc = 0 ] && [ "${1:-}" = sink ] && { [ "${2:-}" = add ] || [ "${2:-}" = remove ]; } && vm_running "$VM_NAME"; then events_watcher_start; fi
+              if [ $rc = 0 ] && [ "${1:-}" = sink ] && { [ "${2:-}" = add ] || [ "${2:-}" = remove ]; } && [ "$(vm_state_word)" != off ]; then events_watcher_start; fi
               exit $rc ;;
   _health)    do_health ;;
   inspect)    do_inspect "$@" ;;
@@ -3903,6 +3998,7 @@ case "$cmd" in
   logs)       n="${1:-40}"; [[ "$n" =~ ^[0-9]{1,6}$ ]] || die "usage: metacomputer logs [LINES]"
               { tail -n "$n" "$LOG_DIR/lume-$VM_NAME.log" "$LOG_DIR/netgw.log" 2>/dev/null
                 gssh admin "sudo /usr/local/sbin/metacomputer-admin logs $n" 2>/dev/null; } | term_safe ;;
+  _build-save) do_build_save "$@" ;;
   _vnc-install) do_vnc_install ;;
   _vnc-push)  do_vnc_push ;;
   help|-h|--help) sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;

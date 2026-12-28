@@ -18,7 +18,8 @@
   while lists lag; servers metacomputer didn't mark left alone; Vultr's address and permission refusals; and
   lib/remote.py's journal, abort, delete and teardown with each.
 - lib/remote.py's target and probe, and the CLI in a copy of the checkout (tests/test_multi_vm.py's Box: its own HOME
-  and fake runner): vm create --on server|oci and its refusals, ssh_base's options for each role, list and --on,
+  and fake runner): vm create --on server|oci and its refusals, which of this Mac's own choices it copies for each kind
+  of place, ssh_base's options for each role, list and --on,
   what's refused for a computer elsewhere (reset, net allow, view --tailnet, PLACE outside config/vms/, SSH_AUTH=cert),
   provider credentials kept from everything but lib/remote.py, and vm delete of your own server.
 """
@@ -42,6 +43,7 @@ sys.path.insert(0, TESTS)
 import cloud  # noqa: E402
 from cloud import guest, transport  # noqa: E402
 from cloud.adapter import AdapterError, NotSupported  # noqa: E402
+from waits import until, written  # noqa: E402
 
 oci = cloud.registry.module("oci")
 
@@ -118,43 +120,49 @@ def proxywrap():
     print("\nthe tunnel wrapper (lib/proxywrap.py)")
     td = tempfile.mkdtemp(prefix="mcpw-")
     try:
-        mark = os.path.join(td, "ended")
-        # A tunnel that ignores SIGHUP (as `sprite proxy -W` does) and notes when SIGTERM ends it.
+        mark, up = os.path.join(td, "ended"), os.path.join(td, "up")
+
+        def fresh():
+            for f in (mark, up):
+                if os.path.exists(f):
+                    os.remove(f)
+        # A tunnel that ignores SIGHUP (as `sprite proxy -W` does), says when it's ready for a signal and notes when
+        # SIGTERM ends it.
         prog = os.path.join(td, "stubborn.py")
         with open(prog, "w") as f:
             f.write("import signal, sys, time\nsignal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
                     f"def term(*a):\n    open({mark!r}, 'w').write('TERM')\n    sys.exit(0)\n"
-                    "signal.signal(signal.SIGTERM, term)\nwhile True:\n    time.sleep(0.1)\n")
+                    f"signal.signal(signal.SIGTERM, term)\nopen({up!r}, 'w').write('1')\nwhile True:\n    time.sleep(0.1)\n")
         w = subprocess.Popen([PY, os.path.join(LAB, "lib", "proxywrap.py"), "--", PY, prog],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        time.sleep(0.8)
+        ready = written(up)
         w.send_signal(signal.SIGHUP)            # what ssh sends its ProxyCommand when it exits
-        rc = w.wait(timeout=10)
-        time.sleep(0.3)
-        check("SIGHUP to the wrapper: the tunnel that ignores SIGHUP is ended with SIGTERM", os.path.exists(mark)
-              and open(mark).read() == "TERM", rc)
+        rc = w.wait(timeout=60)
+        check("SIGHUP to the wrapper: the tunnel that ignores SIGHUP is ended with SIGTERM", ready and written(mark, 5)
+              and open(mark).read() == "TERM", (ready, rc))
         # Its parent gone (ssh killed outright): the wrapper ends the tunnel too.
-        os.remove(mark)
+        fresh()
         outer = subprocess.Popen([PY, "-c", "import subprocess, sys, time\n"
                                   f"subprocess.Popen([{PY!r}, {os.path.join(LAB, 'lib', 'proxywrap.py')!r}, '--', {PY!r}, {prog!r}])\n"
-                                  "time.sleep(0.8)\n"], stdout=subprocess.DEVNULL)
-        outer.wait(timeout=10)
-        for _ in range(60):
-            if os.path.exists(mark):
-                break
-            time.sleep(0.1)
-        check("its parent (ssh) gone: the tunnel is ended", os.path.exists(mark))
+                                  "time.sleep(600)\n"], stdout=subprocess.DEVNULL)
+        ready = written(up)
+        outer.kill()
+        outer.wait(timeout=60)
+        check("its parent (ssh) gone: the tunnel is ended", ready and written(mark), ready)
         r = subprocess.run([PY, os.path.join(LAB, "lib", "proxywrap.py"), "--", PY, "-c", "import sys; sys.exit(7)"],
                            capture_output=True, timeout=10)
         check("the tunnel's own exit status is the wrapper's", r.returncode == 7, r.returncode)
         # Review item 12: a tunnel that leaves a child behind (one that ignores SIGTERM) when it exits: the wrapper
         # ends the whole group, whichever way it ends.
         pidf = os.path.join(td, "grandchild.pid")
-        tunnel = os.path.join(td, "leaves-child.py")
+        child, tunnel = os.path.join(td, "child.py"), os.path.join(td, "leaves-child.py")
+        with open(child, "w") as f:         # (it notes its pid once it ignores SIGTERM, and the tunnel goes on then)
+            f.write("import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                    f"open({pidf!r}, 'w').write(str(os.getpid()))\ntime.sleep(600)\n")
         with open(tunnel, "w") as f:
-            f.write("import os, signal, subprocess, sys, time\n"
-                    f"p = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)'])\n"
-                    f"open({pidf!r}, 'w').write(str(p.pid))\ntime.sleep(float(sys.argv[1]))\n")
+            f.write("import os, subprocess, sys, time\n"
+                    f"subprocess.Popen([sys.executable, {child!r}])\n"
+                    f"while not os.path.exists({pidf!r}):\n    time.sleep(0.02)\ntime.sleep(float(sys.argv[1]))\n")
 
         def gone(pid):
             try:
@@ -167,15 +175,11 @@ def proxywrap():
                 os.remove(pidf)
             w = subprocess.Popen([PY, os.path.join(LAB, "lib", "proxywrap.py"), "--", PY, tunnel, delay],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-            for _ in range(50):
-                if os.path.exists(pidf) and open(pidf).read():
-                    break
-                time.sleep(0.1)
+            written(pidf)
             gc = int(open(pidf).read())
             if delay == "60":
-                time.sleep(0.5)
                 w.send_signal(signal.SIGHUP)
-            w.wait(timeout=20)
+            w.wait(timeout=60)
             for _ in range(40):
                 if gone(gc):
                     break
@@ -188,20 +192,16 @@ def proxywrap():
         # Found live: the hub ends a connection by SIGKILLing its whole process group (ssh and the wrapper ssh started),
         # which used to end the wrapper before it could end the tunnel. Now the wrapper leaves that group first: the
         # group's SIGKILL reaches ssh (here, a stand-in parent), and the wrapper ends the tunnel when it sees ssh gone.
-        os.remove(mark) if os.path.exists(mark) else None
+        fresh()
         pw = os.path.join(LAB, "lib", "proxywrap.py")
         ssh_like = subprocess.Popen([PY, "-c", "import subprocess, sys, time\n"
                                      f"subprocess.Popen([{PY!r}, {pw!r}, '--', {PY!r}, {prog!r}])\n"
                                      "time.sleep(60)\n"], stdout=subprocess.DEVNULL, start_new_session=True)
-        time.sleep(1.0)
+        ready = written(up)
         os.killpg(ssh_like.pid, signal.SIGKILL)       # the hub's _end_transport: SIGKILL to the connection's group
-        ssh_like.wait(timeout=10)
-        for _ in range(80):
-            if os.path.exists(mark):
-                break
-            time.sleep(0.1)
+        ssh_like.wait(timeout=60)
         check("a SIGKILL to ssh's whole process group (as the hub ends a connection): the tunnel is still ended",
-              os.path.exists(mark) and open(mark).read() == "TERM")
+              ready and written(mark) and open(mark).read() == "TERM", ready)
         # Found by review: a wrapper whose ssh had already gone when it started took launchd for its parent, and ran the
         # tunnel for good. Started orphaned (the shell that started it exits at once), it never leaves one running.
         started = os.path.join(td, "started.pid")
@@ -1272,6 +1272,11 @@ def vps_drivers():
                   s.egress("box")["outside"] == "off" and vps.inbound_ok(off), off)
             s.apply_egress("box", "internet")
             check(f"{label}: ...and internet again", s.egress("box")["outside"] == "internet")
+            there = dict(h.fws)
+            h.fws.clear()
+            check(f"{label}: its firewall not there any more: what holds outside isn't known, never read as off",
+                  s.egress("box")["outside"] is None, s.egress("box"))
+            h.fws.update(there)
         else:
             check(f"{label}: its firewall filters only what comes in: nothing claimed outside, `net egress` can't set it there",
                   s.egress("box")["outside"] == "none" and isinstance(_err(s.apply_egress, "box", "off"), NotSupported)
@@ -2424,6 +2429,22 @@ def vps_journal():
             remote_mod.cmd_sleep(settings, type("A", (), {"force": True, "asked": False})())
             check("Vultr: stop --force halts it (the user's call)", [c[1] for c in h.calls if c[0] == "POST"][-1:]
                   == [f"instances/{srv['id']}/halt"] and srv["power_status"] == "stopped", h.calls[-3:])
+            # What the provider says of it after the stop is what stop says: any provider, any word.
+            vultr = cloud.ADAPTERS["vultr"]
+            real_sleep, said = vultr.sleep, {}
+            for word in ("awake", "stopping", "starting", "suspended?", None, "stopped", "absent"):
+                vultr.sleep = lambda self, name, word=word, **kw: {"name": name, "state": word}
+                try:
+                    said[word] = raises(remote_mod.cmd_sleep, settings, type("A", (), {"force": True, "asked": False})(),
+                                        kind=remote_mod.Refused)
+                finally:
+                    vultr.sleep = real_sleep
+            check("stop: a computer its provider still calls running, starting or stopping afterwards hasn't stopped, and says "
+                  "which; one whose state it doesn't say can't be told; stopped, or gone, is a stop done",
+                  "still running" in (said["awake"] or "") and "still stopping" in (said["stopping"] or "")
+                  and "still starting" in (said["starting"] or "")
+                  and all("can't be told" in (said[w] or "") for w in ("suspended?", None))
+                  and "suspended" not in (said["suspended?"] or "") and not said["stopped"] and not said["absent"], said)
         finally:
             remote_mod.time, remote_mod.guest_up = real_time, real_up
         cli = open(os.path.join(LAB, "bin", "metacomputer")).read()
@@ -2682,6 +2703,113 @@ def uninstall_order():
               r.returncode == 0 and never_stopped and "daemon-reload" in calls
               and calls.index("daemon-reload") < calls.index("disable --now metacomputer-firewall.service")
               and "start systemd-networkd.service" not in calls, (r.stderr[-300:], calls))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def idle_stop_use():
+    """idle-stop's own text, run with stand-ins for the programs it asks (ss, pgrep, systemctl, logger) and a /proc of its
+    own: what counts as use, as Ubuntu 24.04 shows it, and never a power-off on a look that failed."""
+    print("\nidle-stop: what counts as use")
+    td = tempfile.mkdtemp(prefix="mcid-")
+    try:
+        fake = os.path.join(td, "bin")
+        for d in (fake, os.path.join(td, "etc"), os.path.join(td, "var"), os.path.join(td, "run")):
+            os.makedirs(d)
+        with open(os.path.join(td, "etc", "fill.conf"), "w") as f:
+            f.write("desktop_user=cua\n")
+        with open(os.path.join(td, "etc", "idle-stop"), "w") as f:
+            f.write("15\n")
+        open(os.path.join(td, "var", "provisioned"), "w").close()
+        # pgrep and ss as Ubuntu 24.04's: pgrep -x is the whole name, an extended pattern, by the process's own name
+        # (what a program calls itself, tmux's server "tmux: server"), 1 when nothing matched, 2 or 3 when it couldn't look.
+        for name, text in (
+                ("pgrep", f"#!{PY}\nimport re, sys\nT = {td!r}\n"
+                          "a = sys.argv[1:]\nuser = a[a.index('-u') + 1] if '-u' in a else None\n"
+                          "rest = [x for i, x in enumerate(a) if x not in ('-u', '-x') and not (i and a[i - 1] == '-u')]\n"
+                          "if open(T + '/broken').read() == 'pgrep': sys.exit(3)\n"
+                          "hit = 0\n"
+                          "for line in open(T + '/procs'):\n"
+                          "    pid, who, comm = line.rstrip('\\n').split('\\t')\n"
+                          "    if (user is None or who == user) and (not rest or (re.fullmatch if '-x' in a else re.search)(rest[0], comm)):\n"
+                          "        print(pid); hit = 1\n"
+                          "sys.exit(0 if hit else 1)\n"),
+                ("ss", f"#!/bin/sh\n[ \"$(cat {td}/broken)\" != ss ] || exit 1\n"
+                       f"case \"$*\" in \"-Htn state established ( sport = :22 )\") cat {td}/conns ;; *) exit 64 ;; esac\n"),
+                ("stat", f"#!{PY}\nimport os, sys\nassert sys.argv[1:3] == ['-c', '%Y']\nprint(int(os.stat(sys.argv[3]).st_mtime))\n"),
+                ("systemctl", f"#!/bin/sh\necho \"systemctl $*\" >> {td}/calls\n"),
+                ("logger", f"#!/bin/sh\necho \"logger $*\" >> {td}/calls\n")):
+            with open(os.path.join(fake, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(fake, name), 0o755)
+        src = open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "idle-stop")).read()
+        src = src.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={fake}:/usr/bin:/bin")
+        for real, own in (("/etc/metacomputer", "/etc"), ("/var/lib/metacomputer", "/var"), ("/run/metacomputer", "/run"),
+                          ("/proc/", "/proc/")):
+            src = src.replace(real, td + own)
+        script = os.path.join(td, "idle-stop")
+        with open(script, "w") as f:
+            f.write(src)
+        shell = "/bin/dash" if os.path.exists("/bin/dash") else "/bin/sh"      # Ubuntu's sh is dash
+
+        def run(verb="check", procs=(), conns="", broken="", idle=20):
+            """One look: procs are (account, the name the process shows, the file it runs); the last use IDLE minutes ago."""
+            shutil.rmtree(os.path.join(td, "proc"), ignore_errors=True)
+            with open(os.path.join(td, "procs"), "w") as f:
+                for i, (who, comm, exe) in enumerate(procs):
+                    pid = 4100 + i
+                    f.write(f"{pid}\t{who}\t{comm}\n")
+                    os.makedirs(os.path.join(td, "proc", str(pid)))
+                    os.symlink(exe, os.path.join(td, "proc", str(pid), "exe"))
+            for n, text in (("conns", conns), ("broken", broken)):
+                with open(os.path.join(td, n), "w") as f:
+                    f.write(text)
+            if os.path.exists(os.path.join(td, "calls")):
+                os.remove(os.path.join(td, "calls"))
+            stamp = os.path.join(td, "run", "idle-active")
+            open(stamp, "w").close()
+            then = time.time() - idle * 60
+            os.utime(stamp, (then, then))
+            r = subprocess.run([shell, script, verb], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=60)
+            calls = open(os.path.join(td, "calls")).read() if os.path.exists(os.path.join(td, "calls")) else ""
+            return r, calls, os.stat(stamp).st_mtime > then + 60
+
+        off, home = "systemctl poweroff", "/home/" + "cua"
+        shell_ = ("cua", "bash", "/usr/bin/bash")
+        tmux = ("cua", "tmux: server", "/usr/bin/tmux")
+        r, calls, used = run(procs=[shell_])
+        check("nothing uses it for its idle minutes: it powers off", r.returncode == 0 and off in calls and not used,
+              (r.returncode, r.stderr[-300:], calls))
+        r, calls, used = run(procs=[shell_], idle=3)
+        check("...not before they're over", r.returncode == 0 and off not in calls and not used, (r.stderr[-300:], calls))
+        r, calls, used = run(procs=[shell_, tmux])
+        check("a detached tmux session of the desktop user, nobody connected (its server's name on Ubuntu 24.04 is "
+              "\"tmux: server\"): in use, never powered off, and the idle minutes start again",
+              r.returncode == 0 and off not in calls and used, (r.returncode, r.stderr[-300:], calls, used))
+        r, _, _ = run("status", procs=[tmux])
+        check("...and idle-stop status says so", r.returncode == 0 and "in use now" in r.stdout, (r.stdout, r.stderr[-300:]))
+        for what, p in (("a server that calls itself something else", ("cua", "work", "/usr/bin/tmux")),
+                        ("one whose program an upgrade replaced", ("cua", "work", "/usr/bin/tmux (deleted)")),
+                        ("a tmux of another version, kept in the home", ("cua", "tmux-3.6: serv", home + "/bin/tmux-3.6")),
+                        ("one whose program file can't be told", ("cua", "tmux: server", "?")),
+                        ("a desktop recording", ("cua", "ffmpeg", "/usr/bin/ffmpeg"))):
+            r, calls, used = run(procs=[shell_, p])
+            check(f"...in use too: {what}", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
+        r, calls, used = run(procs=[shell_, ("cuaadmin", "tmux: server", "/usr/bin/tmux"),
+                                    ("cua", "python3", home + "/tmux/venv/bin/python3.12")])
+        check("...not another account's, nor a program that only lives in a folder of that name",
+              r.returncode == 0 and off in calls and not used, (r.stderr[-300:], calls, used))
+        r, calls, used = run(procs=[shell_], conns="0      0      10.0.0.5:22      203.0.113.9:51234\n")
+        check("an SSH connection: in use", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
+        for what in ("ss", "pgrep"):
+            r, calls, used = run(procs=[shell_], broken=what)
+            s, _, _ = run("status", procs=[shell_], broken=what)
+            check(f"{what} can't look: what can't be told counts as use, so it stays on; the log and status say why",
+                  r.returncode == 0 and off not in calls and used and calls.count("logger ") == 1 and "couldn't" in calls
+                  and s.returncode == 0 and "couldn't" in s.stdout, (r.returncode, r.stderr[-300:], calls, used, s.stdout))
+            r, calls, used = run(procs=[shell_], broken=what)
+            check(f"...said once, not every minute ({what})", off not in calls and used and "logger" not in calls, calls)
+            run(procs=[shell_], idle=3)       # it can look again: a later failure is said again
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -3201,6 +3329,331 @@ def oci_groups():
         shutil.rmtree(rd, ignore_errors=True)
 
 
+def elsewhere():
+    """"Gone" is believed only from the account, project and region a computer was made in: asked with another one's
+    credentials, a provider answers "not found" for a server that runs and bills."""
+    print("\nwith another account's, project's or region's credentials")
+    import contextlib
+    import io
+    import remote as remote_mod
+    rd = tempfile.mkdtemp(prefix="mcelse-")
+    kept = {k: getattr(remote_mod, k) for k in ("user_data", "guest_up", "unresolved_dir", "LOST_LAUNCH_GAP_S",
+                                                "API_FACTORY")}
+    creds = dict(remote_mod.CREDS)
+    OP, OP2, OP3 = "1a" * 16, "2b" * 16, "3c" * 16
+    n = [0]
+
+    def args(**k):
+        return type("A", (), dict({"op": None, "keep": False, "network_too": False, "checked_provider": False,
+                                   "force": True, "asked": True, "json": True, "offline": False, "set": None,
+                                   "setup": False, "forget": None, "org": None}, **k))()
+
+    def box(prov):
+        n[0] += 1
+        d = os.path.join(rd, f"{prov}-{n[0]}")
+        os.makedirs(d)
+        with open(os.path.join(d, "admin.pub"), "w") as f:
+            f.write(KEY + " mcomp-box-admin\n")
+        # Each computer here has a list of unresolved launches of its own.
+        remote_mod.unresolved_dir = lambda: os.path.join(d, "list")
+        return {"VM_NAME": "box", "PLACE": prov, "PROVIDER": prov, "EGRESS": "internet", "RUN_DIR": d, "SSH_DIR": d}
+
+    def run(fn, *a):
+        """(what it returned, its standard output, its standard error, the refusal it raised or "")."""
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(*a)
+            except (remote_mod.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+
+    def record(s):
+        return remote_mod.read_state(s["RUN_DIR"])
+
+    def cant_tell(why, *words):
+        """A refusal that says it can't tell, and how to go on."""
+        return bool(why) and not why.startswith("WRONG") and all(
+            w in why for w in ("with these credentials", "vm delete box --checked-provider", "own terminal", *words))
+    try:
+        os.environ["MCOMP_LOCK_DIR"] = os.path.join(rd, "locks")
+        remote_mod.user_data = lambda s: "#cloud-config\n"
+        remote_mod.guest_up = lambda s_, st_, tries=3, wait=5.0: True
+        remote_mod.LOST_LAUNCH_GAP_S = 0
+        for prov in ("hetzner", "digitalocean", "vultr"):
+            label, token = cloud.ADAPTERS[prov].manifest["label"], VPS_ENV[prov]
+
+            def use(h, prov=prov):
+                api = vps_api(prov, h)
+                remote_mod.API_FACTORY = lambda: api
+                return api
+
+            def left(h):
+                return len(h.servers), len(h.fws), len(h.keys)
+            # Another project's token (its ids are its own), where another Mac is making a computer of the same name.
+            s, mine, theirs = box(prov), StandInREST(prov), StandInREST(prov)
+            theirs.n = 5000
+            use(mine)
+            run(remote_mod.cmd_create, s, args(op=OP))
+            before = record(s)
+            fw = plant_fw(theirs, prov, "box", OP2)
+            use(theirs).make_key("box", OP2, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther theirs")
+            theirs.calls.clear()
+
+            def untouched():
+                return (record(s) == before and left(mine) == (1, 1, 1) and fw in theirs.fws and len(theirs.keys) == 1
+                        and not [c for c in theirs.calls if c[0] != "GET"])
+            rc, _o, _e, why = run(remote_mod.cmd_delete, s, args(network_too=True))
+            check(f"{label}: vm delete with another project's token: not found isn't gone. It's refused, saying so, "
+                  "which credentials it needs and what to run once the person has looked; the record stays, and nothing "
+                  "of the same name there is deleted", rc is None and cant_tell(why, token) and before.get("instance")
+                  and untouched(), (rc, why, record(s), theirs.calls))
+            rc, out, _e, why = run(remote_mod.cmd_status, s, args())
+            st = json.loads(out) if out.startswith("{") else {}
+            check(f"{label}: ...status says it can't tell (unknown, with why), never absent",
+                  st.get("state") == "unknown" and "with these credentials" in str(st.get("note")), (out, why))
+            check(f"{label}: ...and so does state", run(remote_mod.cmd_state, s, args())[1].strip() == "unknown")
+            for what, fn in (("start", remote_mod.cmd_wake), ("stop", remote_mod.cmd_sleep)):
+                rc, out, _e, why = run(fn, s, args())
+                check(f"{label}: ...{what} is refused the same way: nothing is said to be gone or absent",
+                      rc is None and cant_tell(why, token) and "absent" not in out and untouched(), (rc, out, why))
+            if prov != "vultr":         # (nothing outside a Vultr computer holds its egress)
+                rc, _o, _e, why = run(remote_mod.cmd_egress, s, args(set="off"))
+                check(f"{label}: ...net egress changes no rule, and says not found, not gone", rc is None and untouched()
+                      and "with these credentials" in why and "gone" not in why, why)
+            # The person has looked, and says so: this Mac lets go of it, and nothing there is touched. It stays listed,
+            # so if it was there after all, a teardown with the right token finds it by its mark.
+            rc, _o, err, why = run(remote_mod.cmd_delete, s, args(checked_provider=True, network_too=True))
+            listed = remote_mod.unresolved_launches()
+            check(f"{label}: vm delete --checked-provider then lets go of it here only: nothing under its name there is "
+                  "deleted, and its operation stays listed, with the server's id", rc == 0 and not record(s).get("instance")
+                  and left(mine) == (1, 1, 1) and fw in theirs.fws and len(theirs.keys) == 1
+                  and not [c for c in theirs.calls if c[0] != "GET"]
+                  and [(e["op"], e["computer"], e["provider"], e.get("instance")) for e in listed]
+                  == [(OP, "box", prov, before["instance"])] and OP in err, (rc, why, err, listed, theirs.calls[-4:]))
+            use(mine)
+            rc, out, _e, why = run(remote_mod.cmd_cloud, args(provider=prov, action="teardown"))
+            check(f"{label}: ...and cloud teardown with the right token still finds the server and deletes it",
+                  rc == 0 and left(mine) == (0, 0, 0) and not remote_mod.unresolved_launches(), (why, out, left(mine)))
+            # Deleted by hand at the provider: gone is believed while something else recorded for it is still found.
+            for what, keep_fw, keep_key, other in (("its firewall", True, False, False), ("its key", False, True, False),
+                                                   ("a firewall that's now another computer's", True, False, True),
+                                                   ("nothing", False, False, False)):
+                s, h = box(prov), StandInREST(prov)
+                use(h)
+                run(remote_mod.cmd_create, s, args(op=OP))
+                h.servers.clear()
+                for f in h.fws.values():
+                    f["applied_to"], f["droplet_ids"] = [], []
+                    if other:
+                        f["labels"] = {"metacomputer": "other", "metacomputer-op": OP}
+                        f["name"] = f["description"] = f"metacomputer-other.{OP[:12]}"
+                if not keep_fw:
+                    h.fws.clear()
+                if not keep_key:
+                    h.keys.clear()
+                before = record(s)
+                rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+                if other or not (keep_fw or keep_key):
+                    check(f"{label}: a server that isn't found, with {what} of it there either: refused, the record kept",
+                          rc is None and cant_tell(why) and record(s) == before, (rc, why))
+                else:
+                    check(f"{label}: a server deleted by hand, {what} still there: vm delete finishes, nothing left",
+                          rc == 0 and not record(s).get("instance") and left(h) == (0, 0, 0), (rc, why, left(h)))
+            # A delete cut off after the server had ended: the next one finishes, though nothing of it is left to find.
+            s, h = box(prov), StandInREST(prov)
+            api = use(h)
+            run(remote_mod.cmd_create, s, args(op=OP))
+            real = api.delete_keys
+            api.delete_keys = lambda name: (_ for _ in ()).throw(AdapterError("the connection dropped"))
+            _rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+            api.delete_keys = real
+            gone = left(h)
+            rc, _o, _e, why2 = run(remote_mod.cmd_delete, s, args())
+            check(f"{label}: a delete cut off after the server ended (this Mac saw it end): the next one finishes it",
+                  "dropped" in why and gone == (0, 0, 0) and rc == 0 and not record(s).get("instance"), (why, gone, why2))
+            # The same for the server of a launch whose answer was lost: found by its mark, ended, and then cut off.
+            for what, first, then, kw in (("vm delete", remote_mod.cmd_delete, remote_mod.cmd_delete, {}),
+                                          ("vm create", remote_mod.cmd_create, remote_mod.cmd_create, {"op": OP2}),
+                                          ("a failed build's clean-up", remote_mod.cmd_abort, remote_mod.cmd_abort, {"op": OP})):
+                s, h = box(prov), StandInREST(prov)
+                api = use(h)
+                h.lose_answer.add(("POST", {"hetzner": "servers", "digitalocean": "droplets", "vultr": "instances"}[prov]))
+                run(remote_mod.cmd_create, s, args(op=OP))
+                h.lose_answer.clear()
+                sent, made = record(s), len(h.servers)
+                real, ended = remote_mod.end_instance, []
+
+                def cut(rd_, a_, iid, cur):
+                    real(rd_, a_, iid, cur)
+                    ended.append(iid)
+                    raise AdapterError("the connection dropped")
+                remote_mod.end_instance = cut
+                try:
+                    _rc, _o, _e, why = run(first, s, args(**kw))
+                finally:
+                    remote_mod.end_instance = real
+                left_then = len(h.servers)
+                rc, _o, _e, why2 = run(then, s, args(**kw))
+                check(f"{label}: {what} over a launch with no answer, cut off after its server ended: the next one goes on (this "
+                      "Mac saw it end), and never says that a server may exist", sent.get("launch_state") == "sent"
+                      and not sent.get("made_instance") and made == 1 and ended and "dropped" in why and left_then == 0
+                      and rc == 0 and not remote_mod.unresolved_launches(), (sent, made, why, left_then, rc, why2))
+            # A build that was cut off, its server journaled: another create, or its clean-up, with another project's
+            # token never takes the server for gone (one that runs would be forgotten, and a second one made).
+            s, mine, theirs = box(prov), StandInREST(prov), StandInREST(prov)
+            theirs.n = 5000
+            use(mine)
+            run(remote_mod.cmd_create, s, args(op=OP))
+            st = record(s)
+            remote_mod.write_state(s["RUN_DIR"], {"provider": prov, "launching": OP, "ops": [OP], "launch_state": "made",
+                                                  "made_instance": st["instance"], "made_nsg": st["nsg"],
+                                                  "made_key": st["key"]})
+            before = record(s)
+            use(theirs)
+            rc, _o, _e, why = run(remote_mod.cmd_create, s, args(op=OP3))
+            check(f"{label}: vm create over a build that was cut off, with another project's token: refused, no second "
+                  "server is made and the journal stays", rc is None and cant_tell(why, token) and left(theirs) == (0, 0, 0)
+                  and record(s) == before, (rc, why, left(theirs), record(s)))
+            rc, _o, _e, why = run(remote_mod.cmd_abort, s, args(op=OP))
+            check(f"{label}: ...a failed build's clean-up with it: refused too, never 'deleted'",
+                  rc is None and cant_tell(why, token) and record(s) == before, (rc, why, record(s)))
+            use(mine)
+            rc, _o, _e, why = run(remote_mod.cmd_abort, s, args(op=OP))
+            check(f"{label}: ...and with the right token it deletes what the build made", rc == 0
+                  and left(mine) == (0, 0, 0), (rc, why, left(mine)))
+
+        # Oracle Cloud says where in its settings: the region, tenancy and compartment are recorded with the launch, and a
+        # command with others is refused before anything is asked.
+        where = {"OCI_REGION": "us-ashburn-1", "OCI_TENANCY": "ocid1.tenancy.oc1..aaaa", "OCI_COMPARTMENT":
+                 "ocid1.compartment.oc1..bbbb"}
+
+        def creds_are(**k):
+            remote_mod.CREDS.clear()
+            remote_mod.CREDS.update(dict(where, OCI_USER="ocid1.user.oc1..cccc", OCI_API_KEY_PEM="SYNTHETIC-KEY",
+                                         OCI_FINGERPRINT="aa:bb"), **k)
+
+        class Never:
+            """Oracle Cloud, when it mustn't be asked anything."""
+            def __getattr__(self, name):
+                raise AssertionError(f"Oracle Cloud was asked ({name})")
+        creds_are()
+        o, s = OracleStandIn(), dict(box("oci"), SIZE="arm-1x6")
+        sdk = o.sdk()
+        journals, launch = [], sdk.launch
+        sdk.launch = lambda *a, **k: (journals.append(record(s)), launch(*a, **k))[1]
+        remote_mod.API_FACTORY = lambda: sdk
+        rc, _o, _e, why = run(remote_mod.cmd_create, s, args(op=OP))
+        before = record(s)
+        check("Oracle Cloud: the region, tenancy and compartment a computer is made in are in its journal before the launch, "
+              "and in its record; no secret, user or fingerprint is", rc == 0 and journals
+              and journals[0].get("made_in") == where and before.get("made_in") == where
+              and not any(x in json.dumps(before) for x in ("SYNTHETIC-KEY", "ocid1.user", "aa:bb")), (why, journals, before))
+        for k, v in (("OCI_REGION", "us-phoenix-1"), ("OCI_TENANCY", "ocid1.tenancy.oc1..zzzz"),
+                     ("OCI_COMPARTMENT", "ocid1.compartment.oc1..zzzz")):
+            creds_are(**{k: v})
+            remote_mod.API_FACTORY = Never
+            for what, fn, a in (("vm delete", remote_mod.cmd_delete, args(network_too=True)),
+                                ("vm delete --checked-provider", remote_mod.cmd_delete, args(checked_provider=True)),
+                                ("start", remote_mod.cmd_wake, args()), ("stop", remote_mod.cmd_sleep, args()),
+                                ("net egress", remote_mod.cmd_egress, args(set="off")),
+                                ("a failed build's clean-up", remote_mod.cmd_abort, args(op=OP))):
+                rc, _o, _e, why = run(fn, s, a)
+                check(f"Oracle Cloud: {what} with another {k}: refused before anything is asked, naming it and what it was",
+                      rc is None and f"{k}={where[k]}" in why and v not in why and not why.startswith("WRONG")
+                      and record(s) == before, (rc, why))
+            rc, out, _e, why = run(remote_mod.cmd_state, s, args())
+            check(f"Oracle Cloud: ...its state is unknown with another {k}, never absent", out.strip() == "unknown", (out, why))
+        # The root compartment is the tenancy: a value that's also one of this command's credentials is still named.
+        remote_mod.write_state(s["RUN_DIR"], dict(before, made_in=dict(where, OCI_COMPARTMENT=where["OCI_TENANCY"])))
+        creds_are()
+        why = remote_mod.no_creds(run(remote_mod.cmd_delete, s, args())[3])
+        check("Oracle Cloud: ...the root compartment (the tenancy's own id, which this command's settings hold too) is named "
+              "by that setting, not blanked out", "OCI_COMPARTMENT" in why and "OCI_TENANCY" in why
+              and "[redacted]" not in why, why)
+        remote_mod.write_state(s["RUN_DIR"], before)
+        # What needs no answer of the provider's goes on: the rates, the build's plan, status from the record alone.
+        creds_are(OCI_REGION="us-phoenix-1")
+        remote_mod.API_FACTORY = Never
+        got = [run(remote_mod.cmd_rates, s, args()), run(remote_mod.cmd_plan, s, args()),
+               run(remote_mod.cmd_status, s, args(offline=True))]
+        check("Oracle Cloud: ...what asks it nothing (rates, the plan, status from the record) still answers",
+              all(r[0] == 0 and not r[3] for r in got), got)
+        # Made there and gone: believed from the same region, tenancy and compartment, once it lists what's there.
+        creds_are()
+        remote_mod.API_FACTORY = o.sdk
+        o.instances.clear()
+        o.groups.clear()
+        remote_mod.write_state(s["RUN_DIR"], before)
+        refusing = o.sdk()
+        refusing.instances = lambda *a, **k: (_ for _ in ()).throw(AdapterError("404 NotAuthorizedOrNotFound"))
+        remote_mod.API_FACTORY = lambda: refusing
+        rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+        check("Oracle Cloud: not found, and these credentials may not list the compartment either (Oracle answers both the "
+              "same way): refused, the record kept", rc is None and why and record(s) == before, (rc, why))
+        remote_mod.API_FACTORY = o.sdk
+        rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+        check("Oracle Cloud: an instance and its group deleted by hand, asked where it was made: vm delete finishes",
+              rc == 0 and not record(s).get("instance") and not record(s).get("made_in"), (rc, why, record(s)))
+        # A record from before this was kept names no region: the group recorded for it is what tells.
+        for there in (True, False):
+            o, s = OracleStandIn(), dict(box("oci"), SIZE="arm-1x6")
+            remote_mod.API_FACTORY = o.sdk
+            run(remote_mod.cmd_create, s, args(op=OP))
+            old = {k: v for k, v in record(s).items() if k != "made_in"}
+            remote_mod.write_state(s["RUN_DIR"], old)
+            other = OracleStandIn()
+            other.n = 500
+            if there:
+                o.instances.clear()
+            else:
+                remote_mod.API_FACTORY = other.sdk
+            rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+            if there:
+                check("Oracle Cloud: an older record, the instance deleted by hand and its group still there: vm delete "
+                      "finishes", rc == 0 and not o.groups, (rc, why))
+            else:
+                check("Oracle Cloud: an older record (no region in it) asked in another region: a missing record of the region "
+                      "is no match. Refused, and the instance that runs isn't forgotten",
+                      rc is None and cant_tell(why, "OCI_") and record(s) == old and len(o.instances) == 1, (rc, why))
+        # A launch with no answer, let go of at the person's word: listed with where it was made. A teardown elsewhere
+        # leaves it listed, and one that forgets it is refused.
+        creds_are()
+        o, s = OracleStandIn(), dict(box("oci"), SIZE="arm-1x6")
+        remote_mod.API_FACTORY = o.sdk
+        remote_mod.write_state(s["RUN_DIR"], {"provider": "oci", "launching": OP, "launch_state": "sent", "ops": [OP],
+                                              "made_in": where})
+        rc, _o, _e, why = run(remote_mod.cmd_delete, s, args(checked_provider=True))
+        listed = remote_mod.unresolved_launches()
+        check("Oracle Cloud: an unresolved launch's entry keeps where it was made", rc == 0
+              and [e.get("made_in") for e in listed] == [where], (rc, why, listed))
+        creds_are(OCI_REGION="us-phoenix-1")
+        rc, out, err, why = run(remote_mod.cmd_cloud, args(provider="oci", action="teardown"))
+        check("Oracle Cloud: cloud teardown in another region leaves it listed, and says where it was made", rc == 0
+              and remote_mod.unresolved_launches() == listed and "OCI_REGION=us-ashburn-1" in err, (rc, why, out, err))
+        rc, out, _e, why = run(remote_mod.cmd_cloud, args(provider="oci", action="teardown", forget=OP))
+        check("Oracle Cloud: ...and --forget there is refused, naming the region to put back", rc is None
+              and "OCI_REGION=us-ashburn-1" in why and remote_mod.unresolved_launches() == listed, (rc, why))
+        creds_are()
+        rc, _o, _e, why = run(remote_mod.cmd_cloud, args(provider="oci", action="teardown", forget=OP))
+        check("Oracle Cloud: ...and goes ahead where it was made", rc == 0 and not remote_mod.unresolved_launches(), (rc, why))
+    finally:
+        os.environ.pop("MCOMP_LOCK_DIR", None)
+        remote_mod.CREDS.clear()
+        remote_mod.CREDS.update(creds)
+        for k, v in kept.items():
+            setattr(remote_mod, k, v)
+        shutil.rmtree(rd, ignore_errors=True)
+    # Letting go of a server at a provider is the person's own word: this program asks for their terminal itself, as it
+    # does for a teardown (metacomputer vm delete is only one way to run it).
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "remote.py"), "delete", "--vm", "nobody-has-this", "--checked-provider"],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
+    check("lib/remote.py delete --checked-provider away from the person's own terminal: refused (exit 3), nothing changed",
+          r.returncode == 3 and "own terminal" in r.stderr, (r.returncode, r.stderr[-300:]))
+
+
 def cloud_lock():
     """New #3: cloud setup and teardown change the shared network under the same lock as a build, and teardown leaves
     a network a computer is being made in (its group there, no instance yet)."""
@@ -3517,7 +3970,7 @@ def review(td):
         b.run("vm", "create", "arm1", "--on", "oci", "--size", "arm-1x6", "--no-build", "--yes")
         for part in (review_credentials, review_identity, review_default, review_egress, review_delete_recheck,
                      review_remove_from_server, review_build_cleanup, review_resumed_failure, review_resume_setup,
-                     review_start_owners,
+                     review_start_owners, delete_there_first,
                      review_create_journal):
             if REVIEW_GUARD:
                 REVIEW_GUARD(part.__name__, part, c)
@@ -3730,25 +4183,24 @@ def review_build_cleanup(c):
     rec = os.path.join(b.co, ".run-vms", "arm1", "remote.json")
     if os.path.exists(rec):
         os.remove(rec)
-    pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True,
-                          env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="600"))
-    for _ in range(300):
-        if os.path.exists(oplog) and "identity --vm arm1 --write" in open(oplog).read():
-            break
-        time.sleep(0.1)
-    time.sleep(1)
+    said = os.path.join(td, "killed-build.out")
+    with open(said, "w") as f:
+        pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                              env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="600"))
+    waiting = until(lambda: "waiting for its first boot" in open(said).read() or pr.poll() is not None)
     pr.send_signal(signal.SIGTERM)
-    out, _ = pr.communicate(timeout=120)
+    pr.wait(timeout=120)
+    out = open(said).read()
     ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
     check("a build killed (SIGTERM) after making the instance: what it made deleted, and said",
-          pr.returncode != 0 and any(o.startswith("abort --vm arm1 --op ") and "--keep" not in o for o in ops)
-          and "nothing this build made is left billing" in out, (pr.returncode, ops, out[-300:]))
+          waiting and pr.returncode != 0 and any(o.startswith("abort --vm arm1 --op ") and "--keep" not in o for o in ops)
+          and "nothing this build made is left billing" in out, (waiting, pr.returncode, ops, out[-300:]))
 
 
 def review_resumed_failure(c):
-    """F5: a build that set up again an instance it found stopped (kept earlier) and failed: the setup's egress closed
-    (the provider's rules back to EGRESS) and the instance stopped again; nothing deleted."""
+    """F5: a build that starts an instance it found stopped (kept earlier), to set it up again, and never reaches it: the
+    instance stopped again, nothing deleted, and its provider's rules as they were: the build opens them only once the
+    computer says it isn't set up (opened, they're closed again on a failure: review_resume_setup)."""
     b, td, tmv = c["b"], c["td"], c["tmv"]
     fakepy = os.path.join(td, "fake-oci-python-2")
     oplog = os.path.join(td, "ops2.log")
@@ -3762,7 +4214,7 @@ def review_resumed_failure(c):
             "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
             "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
             "elif cmd == 'status':",
-            "    print(json.dumps({'provider_state': 'STOPPED'}))",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
             "elif cmd == 'egress':",
             "    print('off')",
             ""]))
@@ -3776,11 +4228,12 @@ def review_resumed_failure(c):
     r = subprocess.run([b.mc, "--vm", "arm1", "build"], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
                        env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="1"))
     ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
-    check("a build that set up again an instance it found stopped, and failed: the provider's rules back to EGRESS=off "
-          "and the instance stopped again; nothing deleted or aborted (found by review: resumed instances kept the "
-          "setup's egress)", r.returncode != 0 and "wake --vm arm1" in ops and "egress --vm arm1 --set off" in ops
-          and "sleep --vm arm1 --force" in ops and ops.index("egress --vm arm1 --set off") < ops.index("sleep --vm arm1 --force")
-          and not any(o.startswith(("abort", "delete")) for o in ops), (ops, r.stdout[-400:]))
+    check("a build that starts an instance it found stopped, to set it up again, and never reaches it: the instance stopped "
+          "again (shut down, not cut off: it never said whether it's set up), and its provider's rules, which the build never "
+          "opened, left alone; nothing deleted or aborted",
+          r.returncode != 0 and "wake --vm arm1" in ops and "sleep --vm arm1" in ops
+          and ops.index("wake --vm arm1") < ops.index("sleep --vm arm1")
+          and not any(o.startswith(("abort", "delete", "egress")) for o in ops), (ops, r.stdout[-400:]))
     os.remove(os.path.join(rd, "remote.json"))
 
 
@@ -3801,7 +4254,7 @@ def review_resume_setup(c):
             "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
             "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
             "elif cmd == 'status':",
-            "    print(json.dumps({'provider_state': 'STOPPED'}))",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
             "elif cmd == 'egress':",
             "    print(sys.argv[-1] if '--set' in sys.argv else 'off')",
             ""]))
@@ -3810,7 +4263,7 @@ def review_resume_setup(c):
     os.makedirs(fakessh, exist_ok=True)
     with open(os.path.join(fakessh, "ssh"), "w") as f:      # it boots; it isn't finalized; nothing else answers
         f.write('#!/bin/sh\nfor a in "$@"; do last="$a"; done\ncase "$last" in true) exit 0 ;; '
-                '"test -f /var/lib/metacomputer/finalized") exit 1 ;; *) exit 255 ;; esac\n')
+                '*metacomputer/finalized*) echo unfinished ;; *) exit 255 ;; esac\n')
     os.chmod(os.path.join(fakessh, "ssh"), 0o755)
     rd = os.path.join(b.co, ".run-vms", "arm1")
     os.makedirs(rd, exist_ok=True)
@@ -3866,6 +4319,63 @@ def review_start_owners(c):
     finally:
         holder.kill()
         holder.wait()
+
+
+def delete_there_first(c):
+    """vm delete of a computer a provider made: what the provider has goes first. Refused there, everything here stays as
+    it was (the computer may run, and use its vault), and the message says so."""
+    b, td, tmv = c["b"], c["td"], c["tmv"]
+    steps, answer, fakepy, vault = (os.path.join(td, x) for x in ("delete-steps", "delete-answer", "fake-oci-python-4",
+                                                                  "fake-vault"))
+    rd, sf = os.path.join(b.co, ".run-vms", "gone1"), os.path.join(b.co, "config", "vms", "gone1.env")
+    with open(fakepy, "w") as f:
+        f.write("\n".join([
+            "#!" + tmv.PY,
+            "import json, sys",
+            "open(%r, 'a').write(sys.argv[2] + chr(10))" % steps,
+            "if sys.argv[2] == 'delete':",
+            "    how = open(%r).read()" % answer,
+            "    if how == 'refused':",
+            "        sys.exit('metacomputer: not found with these credentials')",
+            "    json.dump({'provider': 'oci', how: 'now'}, open(%r, 'w'))" % os.path.join(rd, "remote.json"),
+            ""]))
+    with open(vault, "w") as f:
+        f.write(f"""#!/bin/sh
+case "$1" in version) echo '{{"build":"release"}}'; exit 0 ;; esac
+echo "vault $1" >> {steps}
+""")
+    os.chmod(fakepy, 0o755)
+    os.chmod(vault, 0o755)
+
+    def delete(how):
+        if not os.path.exists(sf):
+            b.run("vm", "create", "gone1", "--on", "oci", "--no-build", "--yes")
+        os.makedirs(rd, exist_ok=True)
+        json.dump({"instance": "i-1", "provider": "oci"}, open(os.path.join(rd, "remote.json"), "w"))
+        open(answer, "w").write(how)
+        open(steps, "w").close()
+        sock = os.path.join(b.app, "gone1", "vault.sock")
+        os.makedirs(os.path.dirname(sock), exist_ok=True)
+        with socket.socket(socket.AF_UNIX) as v:            # its own vault, unlocked
+            v.bind(sock)
+            r = subprocess.run([b.mc, "vm", "delete", "gone1", "--confirm", "gone1"], capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL,
+                               env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_VAULT_BIN=vault))
+        os.remove(sock)
+        return r, open(steps).read().splitlines()
+    r, did = delete("refused")
+    check("vm delete of a computer whose provider refuses: its identity, API tokens, vault and settings are left as they "
+          "were, and it says so", r.returncode != 0 and did == ["delete"] and os.path.exists(sf)
+          and "nothing here was changed" in r.stderr and "run this again" in r.stderr, (did, r.stderr[-400:]))
+    r, did = delete("deleted")
+    check("...once the provider has deleted it: its identity, then its tokens, then its vault locked, its settings last",
+          r.returncode == 0 and did == ["delete", "identity", "vault revoke", "vault lock"] and not os.path.exists(sf)
+          and "deleted: its instance on Oracle Cloud" in r.stdout, (did, r.stdout[-300:], r.stderr[-300:]))
+    r, did = delete("let_go")
+    said = next((ln for ln in r.stdout.splitlines() if "deleted: " in ln), "")
+    check("...one its provider's record only let go of (the person had looked there): never said to be deleted there",
+          r.returncode == 0 and not os.path.exists(sf) and "config/vms/gone1.env" in said
+          and "its instance on" not in said, (did, r.stdout[-300:], r.stderr[-300:]))
 
 
 def review_create_journal(c=None):
@@ -3976,6 +4486,317 @@ def remote_helpers():
     finally:
         remote_mod.transport.check_host = orig
         srv.close()
+
+
+# lib/remote.py's stand-in for a build of a computer that's there already. The computer is a folder (FAKE_COMPUTER):
+# computer.json (its state, its plan, the questions that get no answer), var/ (its /var/lib/metacomputer) and ops.log
+# (each command asked of it, exec's marked with what it ran). exec and SSH really run what they're given, in there.
+# Its bootstrap fails, or (with "ssh" among what gets no answer) works, and from then on SSH signs in but no command
+# sent over it is answered.
+STANDIN_REMOTE = r'''
+import base64, json, os, subprocess, sys
+D = os.environ["FAKE_COMPUTER"]
+cmd, rest = sys.argv[1], sys.argv[2:]
+c = json.load(open(D + "/computer.json"))
+def log(what):
+    with open(D + "/ops.log", "a") as f:
+        f.write(what + "\n")
+def no_answer(what):
+    if what in c["fails"]:
+        sys.exit("metacomputer: the provider didn't answer")
+def state(word):
+    c["state"] = word
+    with open(D + "/computer.json", "w") as f:
+        json.dump(c, f)
+if cmd == "target":
+    sys.stdout.write("\0".join(["-p", "22", rest[rest.index("--user") + 1] + "@192.0.2.1"]) + "\0")
+elif cmd == "plan":
+    print(c["plan"])
+elif cmd == "exec":
+    argv = rest[rest.index("--") + 1:]
+    first = any("bootstrap.sh" in a for a in argv)
+    log("exec bootstrap" if first else "exec look")
+    if first:
+        sys.stdin.read()
+        if "ssh" in c["fails"]:
+            key = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(32)
+            print("HOSTKEY ssh-ed25519 " + base64.b64encode(key).decode())
+            sys.exit(0)
+        sys.exit("metacomputer: the bootstrap failed, as this test wants")
+    if c["state"] != "awake":
+        sys.exit("metacomputer: it doesn't run")
+    no_answer("look")
+    sys.exit(subprocess.run([a.replace("/var/lib/metacomputer", D + "/var") for a in argv]).returncode)
+else:
+    log(" ".join([cmd] + rest[2:]))         # without --vm NAME
+    if cmd in ("status", "state"):
+        no_answer("status")
+        print(json.dumps({"state": c["state"], "provider_state": {"awake": "RUNNING"}.get(c["state"], "STOPPED")})
+              if cmd == "status" else c["state"])
+    elif cmd == "wake":
+        state("awake")
+        no_answer("wake")                    # started, but the answer was lost
+    elif cmd == "sleep":
+        state("stopped")
+    elif cmd == "egress":
+        print(rest[-1] if "--set" in rest else "off")
+    elif cmd == "after-first-boot":
+        no_answer("after-first-boot")
+        print("nothing")
+    elif cmd == "key-lists":
+        for k in ("keys-guest", "keys-admin"):
+            open(os.path.join(rest[-1], k), "w").close()
+'''
+STANDIN_SSH = r'''#!/bin/sh
+D="$FAKE_COMPUTER"
+for a in "$@"; do last="$a"; done
+grep -q '"state": "awake"' "$D/computer.json" || exit 255
+case "$last" in
+  true) exit 0 ;;
+esac
+! grep -q '"ssh"' "$D/computer.json" || exit 255
+case "$last" in
+  *poweroff*) echo "ssh poweroff" >> "$D/ops.log"; exit 0 ;;
+  *metacomputer/finalized*) echo "ssh look" >> "$D/ops.log"
+    ! grep -q '"look"' "$D/computer.json" || exit 255
+    exec /bin/sh -c "$(printf '%s' "$last" | sed "s|/var/lib/metacomputer|$D/var|g")" ;;
+esac
+exit 1
+'''
+
+
+def build_again(td):
+    """`build` of a computer that's there already, at each kind of provider: whether it's set up is its own answer, and
+    no answer stops the build with nothing changed; and only a computer this build started is stopped again."""
+    import test_multi_vm as tmv
+    print("\nbuilding a computer that's there already")
+    b = tmv.Box(td, "again")
+    try:
+        bind = os.path.join(td, "again-bin")
+        os.makedirs(bind)
+        for name, text in (("ssh", STANDIN_SSH), ("sprite", "#!/bin/sh\nexit 1\n")):
+            with open(os.path.join(bind, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(bind, name), 0o755)
+        path = f"{bind}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        own_steps = "kind=provider arch=x86_64 systemd=no cloud_init=no guest_firewall=no keep_awake=yes".split()
+        makes_vm = "kind=made arch=arm64 systemd=yes cloud_init=yes guest_firewall=yes keep_awake=no target=remote".split()
+        kinds = {
+            "vercel": (["--on", "vercel"], own_steps + ["target=vercel"],
+                       {"VERCEL_TOKEN": "t", "VERCEL_TEAM_ID": "t", "VERCEL_PROJECT_ID": "p"}),
+            "cloudflare": (["--on", "cloudflare"], own_steps + ["target=cloudflare"],
+                           {"CLOUDFLARE_API_TOKEN": "t", "CLOUDFLARE_ACCOUNT_ID": "a"}),
+            "sprites": (["--on", "sprites", "--org", "my-org"], own_steps + ["target=sprite"], {}),
+            "oci": (["--on", "oci", "--size", "arm-1x6"], makes_vm, {"OCI_USER": "u", "OCI_API_KEY_PEM": "k"})}
+        for kind, (args, _plan, _env) in kinds.items():
+            r = b.run("vm", "create", kind + "1", *args, "--no-build", "--yes", env=b.env(PATH=path))
+            check(f"(a computer's settings at {kind})", r.returncode == 0, r.stderr[-300:])
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(STANDIN_REMOTE)
+
+        def build(kind, state, set_up, fails=(), record=None, soft_stop="api"):
+            """One build: what it said, what it asked for, and the state it left the computer in."""
+            _args, plan, env = kinds[kind]
+            d = tempfile.mkdtemp(prefix=kind + "-", dir=td)
+            os.makedirs(os.path.join(d, "var"))
+            if set_up:
+                open(os.path.join(d, "var", "finalized"), "w").close()
+            with open(os.path.join(d, "computer.json"), "w") as f:
+                json.dump({"state": state, "fails": list(fails), "plan": "\n".join(
+                    plan + [f"label={kind}", "idle_stop=15", "egress=off", "outside=yes", "billing_stopped=storage",
+                            f"soft_stop={soft_stop}", f"provider={kind}", "resolvers=no"])}, f)
+            rd = os.path.join(b.co, ".run-vms", kind + "1")
+            os.makedirs(rd, exist_ok=True)
+            with open(os.path.join(rd, "remote.json"), "w") as f:
+                json.dump(dict({"instance": "i-there", "host": "192.0.2.1", "provider": kind}, **(record or {})), f)
+            r = b.run("--vm", kind + "1", "build", timeout=300,
+                      env=b.env(PATH=path, FAKE_COMPUTER=d, MCOMP_REMOTE_SSH_WAIT="1", **env))
+            log = os.path.join(d, "ops.log")
+            ops = open(log).read().splitlines() if os.path.exists(log) else []
+            after = json.load(open(os.path.join(d, "computer.json")))["state"]
+            out = r.stdout + r.stderr
+            return {"rc": r.returncode, "out": out, "ops": ops, "after": after,
+                    # what it changed: its egress, its accounts (the bootstrap), its record, or deleting it
+                    "changed": [o for o in ops if o.split()[0] in ("egress", "identity", "abort", "delete", "create",
+                                                                  "setup-done", "key-lists") or o == "exec bootstrap"],
+                    "slept": [o for o in ops if o.startswith("sleep")],
+                    "said_set_up": f"{kind}1 is set up already (" in out and "To set it up from scratch" in out,
+                    "couldnt_tell": "couldn't tell whether " in out, "seen": (r.returncode, ops, after, out[-500:])}
+
+        def sandbox(kind):
+            """One kind's builds, one after the other (one computer of each kind; the kinds side by side)."""
+            got = {}
+            got["set up, runs"] = build(kind, "awake", True)
+            got["no answer, runs"] = build(kind, "awake", True, fails=["look"])
+            got["not set up, runs"] = build(kind, "awake", False)
+            if kind != "sprites":            # a Sprite sleeps and wakes by itself: a build neither starts nor stops it
+                got["set up, stopped"] = build(kind, "stopped", True)
+                got["no answer, stopped"] = build(kind, "stopped", True, fails=["look"])
+                got["not set up, stopped"] = build(kind, "stopped", False)
+                got["no state"] = build(kind, "awake", False, fails=["status"])
+                got["start's answer lost"] = build(kind, "stopped", False, fails=["wake"])
+            if kind == "oci":
+                got["set up, stopped, no shutdown call"] = build(kind, "stopped", True, soft_stop="guest")
+                got["first boot's end fails"] = build(kind, "awake", False, fails=["after-first-boot"])
+            else:
+                got["recorded"] = build(kind, "stopped", True, fails=["look"], record={"setup_done": "2026-12-01"})
+                got["SSH lost"] = build(kind, "awake", False, fails=["ssh"])
+            return got
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(len(kinds)) as pool:
+            done = dict(zip(kinds, pool.map(sandbox, kinds)))
+        for kind, got in done.items():
+            g = got["set up, runs"]
+            check(f"{kind}: a computer that's set up and runs: the build says so, and it keeps running, nothing changed",
+                  g["rc"] != 0 and g["said_set_up"] and g["after"] == "awake" and not g["slept"] and not g["changed"], g["seen"])
+            g = got["no answer, runs"]
+            check(f"{kind}: whether it's set up gets no answer: the build says it couldn't tell (neither set up nor not), "
+                  "changes nothing, and a computer that ran keeps running", g["rc"] != 0 and g["couldnt_tell"]
+                  and not g["said_set_up"] and g["after"] == "awake" and not g["slept"] and not g["changed"], g["seen"])
+            g = got["not set up, runs"]
+            check(f"{kind}: one that ran before the build and isn't set up: a setup that fails leaves it running, its "
+                  "egress closed again", g["rc"] != 0 and not g["said_set_up"] and not g["couldnt_tell"]
+                  and g["after"] == "awake" and not g["slept"] and any(o.startswith("egress --set internet") for o in g["ops"])
+                  and [o for o in g["ops"] if o.startswith("egress")][-1] == "egress --set off", g["seen"])
+            if kind != "sprites":
+                g = got["set up, stopped"]
+                check(f"{kind}: a computer that's set up and stopped: the build says so, and it's stopped after, shut down "
+                      "rather than cut off", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped"
+                      and g["slept"] == ["sleep"] and not g["changed"], g["seen"])
+                g = got["no answer, stopped"]
+                check(f"{kind}: one the build started gives no answer: it says it couldn't tell, changes nothing, and it's "
+                      "stopped again, shut down rather than cut off", g["rc"] != 0 and g["couldnt_tell"]
+                      and not g["said_set_up"] and g["after"] == "stopped" and g["slept"] == ["sleep"] and not g["changed"],
+                      g["seen"])
+                g = got["not set up, stopped"]
+                check(f"{kind}: one the build started to set it up, and the setup fails: stopped again, once",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] == ["sleep --force"]
+                      and "this build started it" in g["out"], g["seen"])
+                g = got["no state"]
+                check(f"{kind}: whether it runs gets no answer: nothing is started, stopped or changed, and it says so",
+                      g["rc"] != 0 and g["couldnt_tell"] and g["ops"] == ["status --json"], g["seen"])
+                g = got["start's answer lost"]
+                check(f"{kind}: a start whose answer is lost: the computer is stopped again (it may be running), and nothing "
+                      "else of it is changed, its provider's rules included",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] and not g["changed"]
+                      and "downloads" not in g["out"], g["seen"])
+            if kind == "oci":
+                g = got["set up, stopped, no shutdown call"]
+                check("a provider with no call that asks a computer to shut down: one the build only looked at is asked over "
+                      "SSH, never cut off", g["said_set_up"] and g["slept"] == ["sleep --asked"]
+                      and "ssh poweroff" in g["ops"] and g["ops"].index("ssh poweroff") < g["ops"].index("sleep --asked"),
+                      g["seen"])
+                g = got["first boot's end fails"]
+                check("a build that stops before it has asked whether the computer is set up leaves its provider's rules alone",
+                      g["rc"] != 0 and "after-first-boot" in g["ops"] and not g["changed"] and g["after"] == "awake"
+                      and "downloads" not in g["out"], g["seen"])
+            else:
+                g = got["recorded"]
+                check(f"{kind}: a finished setup in this Mac's own record: it says set up already without starting or asking "
+                      "the computer", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped" and g["ops"] == [],
+                      g["seen"])
+                g = got["SSH lost"]
+                check(f"{kind}: set up again, its egress open for the setup's downloads, and then no answer over SSH: the "
+                      "build fails, sets its egress back, and doesn't say that nothing was changed", g["rc"] != 0
+                      and "exec bootstrap" in g["ops"] and not g["said_set_up"] and "nothing was changed" not in g["out"]
+                      and [o for o in g["ops"] if o.startswith("egress")] == ["egress --set internet --setup",
+                                                                               "egress --set off"], g["seen"])
+    finally:
+        b.close()
+    # One place asks whether a computer is set up, and it takes only the computer's own two answers.
+    build_src = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
+    steps = {n: open(os.path.join(LAB, "providers", n, "build.sh")).read() for n in sorted(os.listdir(os.path.join(LAB, "providers")))
+             if os.path.exists(os.path.join(LAB, "providers", n, "build.sh"))}
+    check("every provider with its own build steps asks whether its computer is set up through the build's one question, "
+          "before its egress is opened and never after",
+          set(steps) == {"cloudflare", "sprites", "vercel"} and not [n for n, t in steps.items() if "finalized" in t]
+          and all("check_unfinished exec" in t and t.rindex("check_unfinished") < t.rindex("open_setup")
+                  < t.index("--set internet --setup") for t in steps.values())
+          and build_src.count("FINISHED_ASK=") == 1, sorted(steps))
+
+
+# Your own server's side of its bootstrap, stood in for: what it prints and how it ends are files (says, says.err,
+# status); signs is each sign-in with metacomputer's own key, which such a server hasn't got yet.
+STANDIN_OWN_SSH = r"""#!/bin/sh
+D="$FAKE_COMPUTER"
+for a in "$@"; do last="$a"; done
+case " $* " in *" jon@192.0.2.9 "*) ;; *) echo "$last" >> "$D/signs"; exit 255 ;; esac
+case "$last" in
+  true) exit 0 ;;
+  "sudo -n true") [ ! -e "$D/asks" ]; exit $? ;;
+  *"tar -xf -"*) exec cat > "$D/sent" ;;
+  *"/bootstrap.sh "*)
+    case " $* " in
+      *" -tt "*) cat "$D/says.err" "$D/says" | sed "s/\$/$(printf '\r')/" ;;
+      *) cat "$D/says.err" >&2; cat "$D/says" ;;
+    esac
+    exit "$(cat "$D/status")" ;;
+  *print-architecture*) echo arm64; exit 0 ;;
+esac
+exit 255
+"""
+
+
+def own_server_look(td):
+    """`build` on your own server, when its bootstrap stops there: before its first change (it says so in a line), or
+    after it. What a person reads, and what the build does next."""
+    import pty
+    import test_multi_vm as tmv
+    print("\nyour own server's bootstrap stops")
+    b = tmv.Box(td, "ownlook")
+    try:
+        bind = os.path.join(td, "ownlook-bin")
+        os.makedirs(bind)
+        with open(os.path.join(bind, "ssh"), "w") as f:
+            f.write(STANDIN_OWN_SSH)
+        os.chmod(os.path.join(bind, "ssh"), 0o755)
+        path = f"{bind}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        r = b.run("vm", "create", "own3", "--on", "server", "--host", "192.0.2.9", "--user", "jon", "--no-build", "--yes")
+        check("(your own server's settings)", r.returncode == 0, r.stderr[-300:])
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(STANDIN_REMOTE)
+
+        def build(says, err, status, asks=False):
+            d = tempfile.mkdtemp(prefix="own-", dir=td)
+            for name, text in (("says", says), ("says.err", err), ("status", str(status)), ("computer.json", json.dumps(
+                    {"state": "awake", "fails": [], "plan": "\n".join(
+                        ["kind=own", "arch=detect", "label=your own server", "idle_stop=off", "egress=internet", "outside=no",
+                         "billing_stopped=none", "soft_stop=guest", "provider=ubuntu-vm", "resolvers=no"])}))):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+            if asks:
+                open(os.path.join(d, "asks"), "w").close()
+            m, s = pty.openpty()          # sudo that asks for a password needs a terminal
+            try:
+                r = subprocess.run([b.mc, "--vm", "own3", "build"], env=b.env(PATH=path, FAKE_COMPUTER=d,
+                                   MCOMP_REMOTE_SSH_WAIT="1"), stdin=s if asks else subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=120)
+            finally:
+                os.close(m)
+                os.close(s)
+            signs = os.path.join(d, "signs")
+            out = r.stdout + r.stderr
+            return {"rc": r.returncode, "out": out, "signs": open(signs).read() if os.path.exists(signs) else "",
+                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:])}
+
+        why = "bootstrap: the setup would end what's listed here, or can't work with it:\n  - nginx (80)\n"
+        for asks in (False, True):
+            how = " (sudo asks for its password, at your terminal)" if asks else ""
+            g = build("UNCHANGED\n", why, 1, asks)
+            check(f"stopped before its first change{how}: the build says what was found and that nothing was changed there, and "
+                  "ends: no setup's downloads to close, no sign-in with a key the server hasn't got",
+                  g["rc"] != 0 and "  - nginx (80)" in g["out"] and "nothing was changed on 192.0.2.9" in g["out"]
+                  and not g["signs"] and "downloads" not in g["out"] and not g["raw"], g["seen"])
+            check(f"...{'and ' if asks else ''}the bootstrap's own line about it isn't shown to a person{how}",
+                  "UNCHANGED" not in g["out"], g["seen"])
+            g = build("  accounts: cua\n", "bootstrap: SSH settings refused\n", 1, asks)
+            check(f"stopped later{how}: the build says that the bootstrap didn't finish, never that nothing was changed, and "
+                  "tries to end the setup's downloads there", g["rc"] != 0 and "SSH settings refused" in g["out"]
+                  and "the bootstrap on 192.0.2.9 didn't finish" in g["out"] and "nothing was changed" not in g["out"]
+                  and "rm -f /etc/metacomputer/setup-egress" in g["signs"] and not g["raw"], g["seen"])
+    finally:
+        b.close()
 
 
 def cli(td):
@@ -4189,6 +5010,84 @@ def cli(td):
         b.close()
 
 
+def create_elsewhere(td):
+    """`vm create` for a computer elsewhere, on a Mac whose own settings differ from every default: what works only for a
+    VM on this Mac is left out (said), the rest is copied, and the new computer's settings are accepted."""
+    print("\nvm create for a computer elsewhere: this Mac's own choices, each set differently from its default")
+    import test_multi_vm as tmv
+    b = tmv.Box(td, "elsewhere")
+    here = ("SSH_AUTH", "SSH_CERT_TTL", "SSH_CA_KEY")
+    try:
+        files = {k: os.path.join(b.root, v) for k, v in (
+            ("LUME", "runner"), ("SSH_CA_KEY", "ca"), ("STORAGE_DIR", "disks"), ("OCI_PYTHON", "python"),
+            ("ACTION_LOG_KEY", "log-key"), ("DRIVER_MANIFEST", "manifest.json"))}
+        shutil.copy(os.path.join(b.home, ".local", "bin", "mcomp-vm"), files["LUME"])
+        mine = dict(files, VM_CPU="2", VM_MEMORY="4GB", VM_DISK_BYTES="1234567890", VM_DISPLAY="1280x800",
+                    BROWSERS="firefox", EXTRA_PACKAGES="gimp", BROWSER_EXTENSIONS="ublock",
+                    VIRTUAL_AUDIO="on", SHARE_CLIPBOARD="on", SHARE_AUDIO="on", SHARE_ROSETTA="on", ACTION_LOG="on",
+                    ACTION_LOG_TEXT="keep", SSH_AUTH="cert", SSH_CERT_TTL="10m", DRIVER_MODE="bounded",
+                    DRIVER_PROFILE="strict", DRIVER_ORIGINS="https://example.com", DRIVER_EXPIRES="1h", DRIVER_IDLE="7m",
+                    VM_SHELL="on", SHELL_LOG="off", MCP_HUB="off", COORD_GUARD="off", KEY_GUARD="on", REPLAY_GUARD="off",
+                    VIEW_REMEMBER="never", INTERACTIVE_PROMPTS="on")
+        r = subprocess.run(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; . "$1/scripts/vm-commands.sh"; '
+                            'echo $VM_COPY_KEYS; for k in $VM_COPY_KEYS; do echo "$k=${!k:-}"; done', "_", b.co],
+                           capture_output=True, text=True, timeout=60, env=b.env())
+        keys = r.stdout.splitlines()[0].split() if r.stdout else []
+        default = dict(ln.split("=", 1) for ln in r.stdout.splitlines()[1:])
+        check("this check sets every setting vm create copies, each differently from its default (a new one belongs "
+              "here too)", len(keys) > 30 and set(keys) == set(mine)
+              and not [k for k in keys if default.get(k) == mine[k]],
+              (sorted(set(keys) ^ set(mine)), [k for k in keys if default.get(k) == mine.get(k)], r.stderr[-300:]))
+        # ...and VM_STORAGE, never copied, which a computer elsewhere's settings can't have either
+        b.settings("config/local.env", "VM_STORAGE=ext1\n" + "".join(f"{k}='{v}'\n" for k, v in mine.items()))
+        b.settings("config/hosts/h1.env", "HOST_SSH=me@192.0.2.9\nHOST_PORT=22\nHOST_CONTROLLER=abcdef\n"
+                   "HOST_PYTHON=/usr/bin/python3\nHOST_CHECKOUT=/Users/me/metacomputer\n")
+        sprite = os.path.join(b.root, "sprite")
+        tmv.write(sprite, "#!/bin/sh\nexit 1\n", 0o755)
+        needs = {"sprites": ["--org", "acme"]}          # what a place can't do without, besides its name
+        places = [("server", ["--host", "192.0.2.10", "--user", "owner"]), ("h1", [])]
+        places += [(p, needs.get(p, [])) for p in cloud.registry.PROVIDERS if cloud.ADAPTERS.get(p)]
+        check("the places asked: your own server, a Mac host, and every provider", len(places) >= 10, places)
+
+        def create(name, *args):
+            r = b.run("vm", "create", name, *args, "--no-build", "--yes", env=b.env(SPRITE_CLI=sprite))
+            f = os.path.join(b.co, "config", "vms", name + ".env")
+            return r, (open(f).read().splitlines() if os.path.exists(f) else None)
+        for i, (place, args) in enumerate(places):
+            name = f"e{i}"
+            r, lines = create(name, "--on", place, *args)
+            check(f"vm create --on {place} with SSH_AUTH=cert in this Mac's settings (and every other choice set): its "
+                  "settings are written, and accepted", r.returncode == 0 and lines is not None
+                  and b.resolve(name)[0] == 0, (r.returncode, r.stderr[-400:]))
+            lines = lines or []
+            check(f"...without what works only for a VM on this Mac ({place})", lines and not [
+                ln for ln in lines if ln.split("=")[0] in here + ("VM_STORAGE",)], lines)
+            check(f"...which it says, with why ({place})", "not copied from config/local.env: SSH_AUTH, SSH_CERT_TTL, "
+                  f"SSH_CA_KEY (only for a VM on this Mac; {name} has the defaults)" in r.stderr, r.stderr[-500:])
+            missing = [k for k in keys if k not in here and f"{k}='{mine[k]}'" not in lines]
+            check(f"...and every other choice is copied ({place}), a provider's own too", lines and not missing, missing)
+        # Only one of them set: that one is named; none of them set: nothing's said.
+        b.settings("config/local.env", "SSH_CERT_TTL=10m\nVM_MEMORY=4GB\n")
+        r, lines = create("t1", "--on", "server", "--host", "192.0.2.10", "--user", "owner")
+        check("a certificate's lifetime alone (SSH_AUTH as it comes): left out too, and only it is named",
+              r.returncode == 0 and "VM_MEMORY='4GB'" in (lines or []) and "SSH_CERT_TTL" not in str(lines)
+              and "not copied from config/local.env: SSH_CERT_TTL (only for" in r.stderr, (r.stderr[-300:], lines))
+        b.settings("config/local.env", "VM_MEMORY=4GB\n")
+        r, lines = create("t2", "--on", "server", "--host", "192.0.2.10", "--user", "owner")
+        check("...none of them set: nothing's said to be left out", r.returncode == 0
+              and "VM_MEMORY='4GB'" in (lines or []) and "not copied" not in r.stderr, (r.stderr[-300:], lines))
+        # A guest that leaves settings out for its own reasons says so for a computer elsewhere too, each setting once.
+        b.settings("config/local.env", "SSH_AUTH=cert\nEXTRA_PACKAGES=gimp\nVM_MEMORY=4GB\n")
+        r, lines = create("m1", "--on", "h1", "--os", "macos")
+        check("vm create --os macos on a Mac host: what its computers don't take is left out, and said, as for one on "
+              "this Mac", r.returncode == 0 and "VM_MEMORY='4GB'" in (lines or [])
+              and not [ln for ln in lines or [] if ln.startswith(("SSH_AUTH=", "EXTRA_PACKAGES="))]
+              and "not copied from config/local.env: EXTRA_PACKAGES, SSH_AUTH (macOS computers don't take them; m1 has "
+              "the defaults)" in r.stderr and r.stderr.count("SSH_AUTH") == 1, (r.stderr[-500:], lines))
+    finally:
+        b.close()
+
+
 VT_STUBS = r'''
 set -u
 die() { echo "DIE: $*" >&2; exit 1; }
@@ -4199,21 +5098,58 @@ MC_REMOTE=1 TRANSPORT=${TRANSPORT_KIND:-ssh} VM_NAME=box VNC_PORT=$PORT
 
 # The tunnel's ssh, standing in: it says something while it connects; with -f (`ssh -f`) it leaves a background half
 # that keeps its output open (and, with FLOOD, prints 5 MB) and exits 0; without -f (a provider's tunnel) it listens on
-# the port itself, as ssh's forward does, and stays.
+# the port itself, as ssh's forward does, and stays. Each stays until the check has its answer and removes CALLS (90 s
+# at most): a command that waited for it would take that long, however busy the Mac.
 VT_SSH = r'''#!/bin/bash
+stay() { for _ in $(seq 180); do [ -e "$CALLS" ] || return 0; sleep 0.5; done; }
 echo "ssh $*" >> "$CALLS"
 printf "Warning: the tunnel \033[31msays\033[0m this\n" >&2
 if [ "${SSH_FAILS:-0}" = 1 ]; then echo "Permission denied (publickey)." >&2; exit 255; fi
 case " $* " in
-  *" -f "*) if [ "${FLOOD:-0}" = 1 ]; then ( head -c 5000000 /dev/zero | tr '\0' 'x'; echo; echo FLOOD-END; sleep 2 ) &
-            elif [ "${ENDLESS:-0}" = 1 ]; then ( cat /dev/zero & c=$!; sleep 20; kill $c ) &
-            else ( sleep 15 ) & fi
+  *" -f "*) if [ "${FLOOD:-0}" = 1 ]; then ( head -c 5000000 /dev/zero | tr '\0' 'x'; echo; echo FLOOD-END; stay ) &
+            elif [ "${ENDLESS:-0}" = 1 ]; then ( cat /dev/zero & c=$!; stay; kill $c ) &
+            else ( stay ) & fi
             exit 0 ;;
-  *) exec "$PY" -c 'import socket, sys, time
+  *) exec "$PY" -c 'import os, socket, sys, time
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1])))
-s.listen(1); time.sleep(15)' "$PORT" ;;
+s.listen(1); [time.sleep(0.5) for _ in range(180) if os.path.exists(os.environ["CALLS"])]' "$PORT" ;;
 esac
 '''
+
+
+def view_open_asks_once():
+    """`view --open` of a computer elsewhere: its provider or host is asked once, and the tunnel goes by that answer. A
+    second question could get another one, with the live view's password on the clipboard by then."""
+    import re as _re
+    src, lib = (open(os.path.join(LAB, *p)).read() for p in (("bin", "metacomputer"), ("scripts", "lib.sh")))
+    parts = [_re.search(r"^%s\(\) \{.*?^\}$" % f, text, _re.S | _re.M) for f, text in
+             (("vm_state_word", src), ("view_open", src), ("view_tunnel", src), ("vm_settled_status", lib))]
+    parts.append(_re.search(r'^if \[ "\$\{MC_REMOTE:-0\}" = 1 \]; then\n  # Its state: .*?^fi$', lib, _re.S | _re.M))
+    if not all(parts):
+        check("view --open: its functions found in bin/metacomputer and scripts/lib.sh", False)
+        return
+    stubs = r'''
+set -uo pipefail
+MC_REMOTE=1; VM_NAME=box; PROVIDER=mac-host; VNC_PORT=1; LAB_ROOT=/nowhere; MC_T_WHERE=()
+PY() { return 0; }; PY=PY     # (this Mac has a screen; the password goes on the clipboard)
+remote_can_ask() { return 0; }
+remote_py() { echo ask >> "$ASKED"; [ $(wc -l < "$ASKED") -gt "$ANSWERS" ] || echo "$ANSWER"; }     # then none
+die() { echo "DIED: $*"; exit 1; }; warn() { echo "$*" >&2; }; mc_guest() { [ "$1" != input_reset ] || echo none; }
+view_remember_decide() { VIEW_SAVE=0; VIEW_HINT=0; }; vnc_password_get() { :; }; vnc_password_hint() { :; }
+hosted_view_relay() { echo RELAYED; exit 0; }
+'''
+    td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
+    try:
+        for answer, ends, how in (("awake", "RELAYED", "runs: its live view is opened"),
+                                  ("stopped", "DIED: the virtual computer is off", "is off: refused")):
+            asked = os.path.join(td, answer)
+            r = subprocess.run(["bash", "-c", stubs + "\n".join(m.group(0) for m in parts) + '\nview_open ""'], text=True,
+                               capture_output=True, timeout=60, env=dict(os.environ, ASKED=asked, ANSWER=answer, ANSWERS="1"))
+            n = open(asked).read().count("ask") if os.path.exists(asked) else 0
+            check(f"view --open of a computer elsewhere that {how}, its provider asked once",
+                  n == 1 and r.stdout.strip().split("\n")[-1].startswith(ends), (n, r.stdout, r.stderr[-300:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def view_tunnel_pipes():
@@ -4252,15 +5188,18 @@ def view_tunnel_pipes():
             t0 = _time.monotonic()
             try:
                 r = subprocess.run(["bash", "-c", VT_STUBS + m.group(0) + "\nview_tunnel"], capture_output=True,
-                                   text=True, env=env, timeout=10)
+                                   text=True, env=env, timeout=60)
                 return (r.returncode, r.stdout, r.stderr, round(_time.monotonic() - t0, 1),
                         open(calls).read() if os.path.exists(calls) else "")
             except subprocess.TimeoutExpired:
                 return ("timeout", "", "", round(_time.monotonic() - t0, 1), "")
+            finally:
+                if os.path.exists(calls):
+                    os.remove(calls)
 
         rc, out, err, secs, calls = res = run("up")
         check("view --tunnel, its output read through pipes: it returns once the tunnel is up (not when the background "
-              "ssh ends)", rc == 0 and secs < 6 and "ssh -f -T -L" in calls and "live view tunnel" in out, res)
+              "ssh ends)", rc == 0 and secs < 45 and "ssh -f -T -L" in calls and "live view tunnel" in out, res)
         check("...what ssh said while it connected is still shown, on stderr, escaped (termsafe), and kept in its log",
               "Warning: the tunnel" in err and "\x1b[31m" not in err
               and "Warning: the tunnel" in (open(log).read() if os.path.exists(log) else ""), (err, os.path.exists(log)))
@@ -4268,7 +5207,7 @@ def view_tunnel_pipes():
         check("...its log is private: the file 0600, its folder 0700", modes == ["0o600", "0o700"], modes)
         rc, out, err, secs, calls = res = run("refused", SSH_FAILS="1")
         check("...a tunnel that can't open: refused promptly, saying what ssh said and where its log is",
-              rc == 1 and secs < 6 and "Permission denied" in err and "view-tunnel.log" in err
+              rc == 1 and secs < 45 and "Permission denied" in err and "view-tunnel.log" in err
               and "couldn't open the live view's SSH tunnel" in err, res)
         # The VM's end makes ssh print without end, after it went to the background: the log stops at its cap.
         rc, out, err, secs, calls = res = run("flood", FLOOD="1")
@@ -4279,13 +5218,13 @@ def view_tunnel_pipes():
         size = os.path.getsize(log) if os.path.exists(log) else -1
         check("...the VM's end making ssh print 5 MB after it went to the background: the command still returns at "
               "once, and its log stops at its cap (1 MB, the line saying the rest was left out included)",
-              rc == 0 and secs < 6 and 0 < size <= cap and cut in open(log, "rb").read()
+              rc == 0 and secs < 45 and 0 < size <= cap and cut in open(log, "rb").read()
               and b"FLOOD-END" not in open(log, "rb").read(), (res[:4], size))
         # (round 3) The background half printing without pause as ssh goes to the background: what it wrote before is
         # read for a moment at most, then the command returns; the reader goes on draining after.
         rc, out, err, secs, calls = res = run("endless", ENDLESS="1")
         check("...ssh's background half printing without pause: the command still returns at once (what came before "
-              "is read for a moment at most)", rc == 0 and secs < 6, res[:4])
+              "is read for a moment at most)", rc == 0 and secs < 45, res[:4])
         # The same where the pipe never once runs dry (a pipe that's always readable, fed without end: the race the
         # stand-in above can lose): the reader still says the tunnel is up within moments, then drains on.
         import threading as _threading
@@ -4310,7 +5249,7 @@ def view_tunnel_pipes():
                                    daemon=True)
         t0 = _time.monotonic()
         reader.start()
-        told = real_select([sr], [], [], 5)[0]
+        told = real_select([sr], [], [], 60)[0]         # (one that waited for the pipe to run dry never would)
         secs = round(_time.monotonic() - t0, 1)
         status = os.read(sr, 16).split(b"\n")[0] if told else b""
         stop.set()
@@ -4320,7 +5259,7 @@ def view_tunnel_pipes():
         for fd in (sr, logfd):
             os.close(fd)
         check("...a pipe that never runs dry: the reader still says the tunnel is up within moments, then drains on",
-              told and status == b"0" and secs < 3, (secs, status))
+              told and status == b"0", (secs, status))
         # (round 4) A cap smaller than the line saying the rest was left out: refused (the command line before anything
         # runs, and the log itself), so no cap is ever overrun; at exactly that size the file holds the line and no more.
         small = os.path.join(td, "small-cap", "t.log")
@@ -4370,7 +5309,7 @@ def view_tunnel_pipes():
         # ssh goes), and the command returns once ssh listens on the port.
         rc, out, err, secs, calls = res = run("listen", TRANSPORT_KIND="sprite")
         check("...a provider's tunnel (Fly Sprites): ssh without -f, up once it listens on the port; the command "
-              "returns at once, and what ssh said is shown", rc == 0 and secs < 8 and "ssh -T -o ExitOnForwardFailure=yes"
+              "returns at once, and what ssh said is shown", rc == 0 and secs < 45 and "ssh -T -o ExitOnForwardFailure=yes"
               in calls and " -f " not in calls and "Warning: the tunnel" in err, res)
     finally:
         shutil.rmtree(td, ignore_errors=True)
@@ -4491,6 +5430,7 @@ def main():
     proxywrap()
     guest_side()
     firewall()
+    idle_stop_use()
     oci_driver()
     vps_drivers()
     vps_journal()
@@ -4501,17 +5441,30 @@ def main():
     journal_r4()
     abort_scoped()
     oci_groups()
+    elsewhere()
     cloud_lock()
     remote_helpers()
     view_tunnel_pipes()
+    view_open_asks_once()
     td = tempfile.mkdtemp(prefix="mcremote-")
     try:
         cli(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
+    td = tempfile.mkdtemp(prefix="mcnew-")
+    try:
+        create_elsewhere(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
     td = tempfile.mkdtemp(prefix="mcreview-")
     try:
         review(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    td = tempfile.mkdtemp(prefix="mcagain-")
+    try:
+        build_again(td)
+        own_server_look(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     td = tempfile.mkdtemp(prefix="mcown-", dir="/tmp")     # short: ssh's control socket paths are limited
