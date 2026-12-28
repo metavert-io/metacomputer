@@ -427,15 +427,18 @@ def card_digits_by_chance():
 
 def card_json_text():
     """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
-    name marks and a driver's id stay, and so does all of a text with nothing to hide; a number with a card number among its
-    digits goes whole."""
+    name marks and a driver's id stay, and so does all of a text with nothing to hide; a number that holds a card number goes
+    whole, and one over a list's numbers is hidden too."""
     import cardmask
     quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
     twice = '{"note": "4242 4242 4242 4242", "note": ""}'
     if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
         return False
-    numbers = cardmask.mask_value('{"n": 17.4242424242424242, "m": 4.2424242424242425e15, "expiry": "11/30"}', CARD_HINTS)
-    if (json.loads(numbers[0]), numbers[1]) != ({"n": cardmask.CARD_MASK, "m": cardmask.CARD_MASK, "expiry": cardmask.EXP_MASK}, 3):
+    M = cardmask.CARD_MASK
+    numbers = cardmask.mask_value('{"n": [42424242.42424242, 17.4242424242424242, 4.2424242424242425e15], "expiry": "11/30"}', CARD_HINTS)
+    if (json.loads(numbers[0]), numbers[1]) != ({"n": [M, M, M], "expiry": cardmask.EXP_MASK}, 4):
+        return False
+    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": [%s]}' % M, 1) for a in ((), CARD_HINTS)):
         return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
@@ -4490,7 +4493,7 @@ CLAIMS = [
      lambda m: 'return 12 <= len(digits) <= 19 and digits.isdigit() and digits[0] in CARD_START and luhn(digits)' in raw("lib/cardmask.py")
      and 'CARD_START = "23456"' in raw("lib/cardmask.py") and "return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)" in raw("lib/cardmask.py")
      and "if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
-     and "if isinstance(v, float) and v == v and abs(v) < 1e20 and v.is_integer() and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
+     and "if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
     ("SECURITY.md", r"The hub masks every message the driver sends first thing in `on_upstream`,\s+before its guards, traces, notes, events and every client get it",
@@ -4561,8 +4564,9 @@ CLAIMS = [
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"Text that is JSON, and a resource's JSON blob,\s+are masked as JSON, so their fields' names count, and as "
                     r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
-                    r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A number with a "
-                    r"card number among its digits \(`17\.4242424242424242`, `4\.2424242424242425e15`\) goes whole\.\s+"
+                    r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
+                    r"those numbers is masked all the same: over a list's numbers, across a point\s+\(`42424242\.42424242`\), after "
+                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole\.\s+"
                     r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
@@ -7686,16 +7690,16 @@ def capture_claims():
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),
         ("SECURITY.md", r"a `name=` pair next to a label is still a labelled secret, a run of words or not",
-         lambda m: "cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]" in sm
+         lambda m: "cands = [(val, start + eq, True), (tok, start, not (words_ok and wordy(val)))]" in sm
          and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)" in sm),
         ("SECURITY.md", r"A\s+guess is never made from the driver's own ids \(told by their exact shape\), from an agent's own labels for its session\s+or cursor \(above\), from the host of an address \(`https://host/\.\.\.`; the rest of the address is judged like any text,\s+and so is all that comes before an `@` in it, a user's name\) or from the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "return host.end()" in sm and address_judged()),
         ("SECURITY.md", r"A character written as a code \(`\\n` or `\\u201c` in\s+JSON text, `%3D` in an address, a terminal's colour\) isn't part of what follows it: a key, or a label, right after\s+one is found as after a space, the handle leaves the code's letters out, and no mask cuts such a code in two\. Where the\s+text can't say whether a backslash starts a code or is its own \(`C:\\new` in text that isn't JSON, one written twice in\s+JSON\), a key is looked for both ways: one in a known format is masked as that, any other with those letters\. The value\s+after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string\s+can't have \(`!`, a dot\)",
          lambda m: codes_left_out() and r'''(?P<v>[^\\s;&\"'<>]{8,})''' in raw("lib/secret_formats.json")),
         ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone, a driver's id or\s+such a label, and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
-         lambda m: "if val.isdigit() or an_id(val, start + nv.end()):" in sm and "for t, at, random_ok in cands:" in sm
+         lambda m: "if val.isdigit() or an_id(val, start + eq):" in sm and "for t, at, random_ok in cands:" in sm
          and "if any(covered(at, at + len(t)) for t, at, _r in cands):" in sm and "return i >= 0 and reach[i] >= b" in sm
-         and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
+         and 'return nv.end() if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p) else 0' in sm
          and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
          and "not tok.isdigit() and entropic(tok, lmin, lbits))" in sm),
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`, `claude`, `task verify`\) while a value is held or shown, every long random string leaves out a run of\s+words, short numbers and extensions joined by `-`, `_`, `\.` or `/`",

@@ -43,6 +43,7 @@ and postal codes by chance, and a mask would break it: in it, a card number coun
 or in groups of three digits or more, and an expiry or a lettered postal code only after a word that names it.
 """
 import base64
+import bisect
 import collections
 import functools
 import hashlib
@@ -193,16 +194,21 @@ def _active_card_spans(text, groups):
     return spans
 
 
-def _replace(text, spans, mask):
-    if not spans:
-        return text, 0
-    spans.sort()
+def _merged(spans):
+    """Spans in order, those that touch as one."""
     merged = []
-    for s, e in spans:
+    for s, e in sorted(spans):
         if merged and s <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], e)
         else:
             merged.append([s, e])
+    return merged
+
+
+def _replace(text, spans, mask):
+    if not spans:
+        return text, 0
+    merged = _merged(spans)
     out, last = [], 0
     for s, e in merged:
         out.append(text[last:s])
@@ -362,7 +368,6 @@ def _object_kinds(d):
     return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
-_LONG_DIGITS = re.compile("[0-9]{12,}")
 # JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.
 _JSON_PIECES = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
 _ASIDE = {ord(d): 0xE000 + i for i, d in enumerate(string.digits)}
@@ -380,13 +385,35 @@ def _parsed(s, **hooks):
         return None
 
 
-def _set_aside(m):
-    """A piece of JSON for the masks of text: a string as it is, but for one of the driver's own ids, an image's bytes and
-    JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside."""
-    s = m.group()
-    stays = (s[0] == '"' and not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
-             and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
-    return s if stays else s.translate(_ASIDE)
+def _set_aside(text):
+    """JSON text for the masks of text: its strings as they are, but for one of the driver's own ids, an image's bytes and
+    JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside, but for a
+    number with a part of a card number that the text spells (over a list's numbers, say)."""
+    cards = _merged(_in_groups(apart_json(text), _card_spans))
+    starts = [a for a, _b in cards]
+
+    def piece(m):
+        s = m.group()
+        if s[0] == '"':
+            stays = (not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
+                     and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
+        else:
+            i = bisect.bisect_right(starts, m.start()) - 1
+            stays = i >= 0 and m.start() < cards[i][1]
+        return s if stays else s.translate(_ASIDE)
+    return _JSON_PIECES.sub(piece, text)
+
+
+def _card_in_number(n):
+    """Whether a JSON number, as it's written, has a card number in it: before its point, after it or across it, or before
+    it once its power is worked out (4.2e15; exactly, since a float keeps only some of the digits)."""
+    if len(n) < 12:
+        return False
+    digits, _, power = n.lower().partition("e")
+    before, _, after = digits.lstrip("-").partition(".")
+    every, at = before + after, len(before) + int(power or 0)
+    whole = (every[:max(at, 0)] + "0" * min(at - len(every), 20)).lstrip("0")
+    return any(is_card(d) for d in (before, after, every, whole))
 
 
 def _json_text(s, active, kinds):
@@ -402,8 +429,7 @@ def _json_text(s, active, kinds):
         return out
 
     def number(digits):
-        # (17.4242424242424242, whole: what a mask left of it would be no JSON, and a float keeps fewer digits than it has)
-        if any(is_card(d) for d in _LONG_DIGITS.findall(digits)):
+        if _card_in_number(digits):          # (whole: what a mask left of it would be no JSON)
             hidden.append(True)
             return CARD_MASK
         return float(digits)
@@ -415,7 +441,7 @@ def _json_text(s, active, kinds):
     if twice and not n:
         return None                         # (JSON keeps one of two fields with one name, the text has both)
     text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
-    out, more = mask(_JSON_PIECES.sub(_set_aside, text), active, as_json=True)
+    out, more = mask(_set_aside(text), active, as_json=True)
     return (out.translate(_BACK), n + more) if n + more else (s, 0)
 
 

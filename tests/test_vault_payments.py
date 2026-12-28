@@ -713,6 +713,18 @@ def offline_masks(td, cardmask, M):
     counted = [cardmask.mask_value(v, act)[1] for v in ('{"a": 17.4242424242424242, "b": 17.4111111111111111}', "[4.2424242424242425e15]",
                                                         {"n": 4242424242424242.5, "m": 0.4242424242424242, "o": 1735401234567.5})]
     check("...each counted; one that isn't in a text, by what's before its point", counted == [2, 1, 1], counted)
+    # (a number's digits say it exactly, a float only the first 16 or so of them)
+    spelled = '{"x": 0.1234567890123456, "n": %s, "at": 1735401234567, "s": "17.41"}'
+    whole, listed = [], [["5", 500080, 63608377, "2"], [626, 8, 344978690, 7366, 0]]
+    for n in ("4242424242424242", "5555555555554444", "378282246310005", "4000000000000000006"):
+        for i in range(1, len(n)):
+            whole += [f"{n[:i]}.{n[i:]}"] + [f"{n[:i]}.{n[i:]}{f}e{len(n) - i}" for f in ("", "5", "9")]
+            listed += [[int(n[:i]), int(n[i:])]] if n[i] != "0" else []
+    left = [n for n in whole if cardmask.mask_value(spelled % n, act) != (json.dumps(dict(json.loads(spelled % 0), n=M)), 1)]
+    left += [n for n in listed for a in ((), act) for sep in (",", ", ") for t in [spelled % json.dumps(n, separators=(sep, ":"))]
+             if all(str(x) in cardmask.mask_value(t, a)[0] for x in n)]
+    check("...and one written in JSON's numbers is hidden with a purchase open as with none: across a point, with a power, over a list's numbers",
+          len(whole) > 200 and len(listed) > 40 and not left, left[:8])
     whole = '{"cvc": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
     whole %= "a" * ((4 << 20) - len(whole) + 2)
     out, n = cardmask.mask_value(whole, act)

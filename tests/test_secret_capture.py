@@ -401,7 +401,7 @@ MUST_MASK = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLI
              ("xo" + "xb-" + "1234567890-dummybottoken", "a chat app token"),
              ("sk-" + "ant-" + "dummyAnthropicStyleKey0123456789abcdefXYZ", "an AI API key"),
              ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterialForTestsOnly1234567890\n-----END PRIVATE KEY-----", "a private key (PEM)"),
-             ("AI" + "za" + "DummyCloudKeyForTests0123456789abcd", "a cloud API key"),
+             ("AI" + "za" + "DummyCloudKeyForTests0123456789wxyz", "a cloud API key"),
              ("S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi", "a mail API key"),
              ("Fly" + "V1 fm2_" + "DummyDeployTokenForTests0123456789", "a deploy token"),
              ("ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiJkdW1teSJ9" + ".DummySignatureForTests0123", "a signed token (JWT)"),
