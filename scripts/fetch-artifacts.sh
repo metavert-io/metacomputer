@@ -14,7 +14,7 @@
 #   scripts/fetch-artifacts.sh rclone   only rclone, for S3-backed folder volumes (Mac side):
 #     SHA256SUMS signed by rclone's release key (fingerprint pinned; only that key kept),
 #     the zip's SHA-256 pinned and cross-checked, installed to .cache/rclone-vVERSION/rclone
-. "$(dirname "$0")/strictargs.sh"
+. "$(/usr/bin/dirname "$0")/strictargs.sh"
 mc_u="scripts/fetch-artifacts.sh [rclone | remote arm64|x86_64]"
 SA_DEFER=1
 if ! sa_check fetch-artifacts.sh "$mc_u" 0 2 "" "" "$@"; then

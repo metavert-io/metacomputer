@@ -12,7 +12,7 @@ pv_aws_vm_create() {
   [ "$name" != dedicated-host ] || die "a computer at Amazon EC2 can't be called dedicated-host: that's the tag metacomputer's EC2 Mac hosts there carry. Choose another name; nothing was written"
   # An Ubuntu instance of its own needs no EC2 Mac host: its flags are for a VM on one (--os macos, or --mac-host).
   [ -z "${opt_allocate_host:-}${opt_mac_host:-}" ] || die "--allocate-host and --mac-host are for a VM on an EC2 Mac host (--os macos, or --mac-host for an Ubuntu VM there): an Ubuntu instance of its own needs no dedicated host. Nothing was written"
-  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud
+  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud
 c = cloud.ADAPTERS["aws"]
 try: print(c.size_of(sys.argv[2] or None), c.region_of(sys.argv[3] or None), sep="\t")
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$size" "${region:-${AWS_REGION:-}}")" || die "$a"
@@ -67,7 +67,7 @@ pv_aws_vm_mac_host() {
   [ -z "${name:-}" ] || args+=(--vm-name "$name")
   out="$(PROVIDER=aws remote_py mac-host pick --provider aws ${args[@]+"${args[@]}"})" || rc=$?
   [ "$rc" = 0 ] || exit "$rc"       # it said why (nothing was allocated, or what its failed setup left)
-  out="$(printf '%s\n' "$out" | "$PY" -c 'import json, re, sys
+  out="$(printf '%s\n' "$out" | "$PY" -I -c 'import json, re, sys
 d = json.loads(sys.stdin.read().strip().splitlines()[-1])
 assert re.fullmatch(r"ec2-mac-[1-9][0-9]{0,2}", d["host"]) and isinstance(d["made"], bool)
 print(d["host"], "made" if d["made"] else "kept")')" || die "the EC2 Mac host step's answer wasn't one; nothing more was done"
@@ -84,7 +84,7 @@ print(d["host"], "made" if d["made"] else "kept")')" || die "the EC2 Mac host st
 # ended): what keeps billing is said, with the command that ends it.
 pv_aws_host_idle() {
   local h="$1" forgotten="${2:-0}" n
-  n="$("$PY" "$LAB_ROOT/lib/hostkit/hosts.py" list --json 2>/dev/null | "$PY" -c 'import json, sys
+  n="$("$PY" "$LAB_ROOT/lib/hostkit/hosts.py" list --json 2>/dev/null | "$PY" -I -c 'import json, sys
 print(next((len(r.get("computers") or []) for r in json.load(sys.stdin)["hosts"] if r.get("name") == sys.argv[1]), -1))' "$h" 2>/dev/null || echo -1)"
   [ "$n" = 0 ] || return 0
   if [ "$forgotten" = 1 ]; then

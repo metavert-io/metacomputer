@@ -61,6 +61,34 @@ They do not protect against someone who already controls your Mac account.
 That person can change the config, read the keys and drive the VM directly.
 Each section says where its protection ends.
 
+## Started from any folder
+
+A coding agent starts metacomputer in the project you have open, and you can type its
+commands in any folder. What's in that folder can be someone else's, so metacomputer runs
+nothing it finds there:
+
+- **Programs and Python modules are looked for in absolute folders only.** An empty or a
+  relative entry of `PATH` or `PYTHONPATH` means the folder a program is started in. Every
+  `metacomputer` command and every bash script leaves such entries out, for itself and for
+  all it starts, and keeps the others as you set them.
+- **The Python inside its scripts runs isolated** (`python3 -I`): its modules are Python's
+  own and metacomputer's.
+- **The C library is loaded by its full path**, never looked up by name.
+- **git is told which folder to work in**, so it doesn't read the settings of a repository
+  you happen to be in.
+
+`tests/test_any_folder.py` starts the commands, the MCP server, the scripts and the
+plugins' launchers in a folder that holds a stand-in for each of these, and checks that
+none of them runs and that everything still does what it should. It also fails when a new
+place in the code doesn't keep to these rules.
+
+Three things stay as they were. A file you name is still read from the folder you're in
+(`metacomputer put report.pdf`). Setup and `metacomputer agents` run the coding agents'
+own commands (`claude`, `codex` and the others): what those read in the folder they're run
+in is up to them. And one of the project's Python programs that you run by itself
+(`bench/bench.py`, those in `lib/` and `scripts/`) is started by your own shell, with your
+`PATH` and `PYTHONPATH` as they are.
+
 ## Signed action log (`ACTION_LOG=on`)
 
 Every connection to Cua Driver goes through `metacomputer mcp`. That

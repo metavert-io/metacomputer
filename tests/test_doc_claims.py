@@ -168,6 +168,14 @@ def page_profiles():
                   if f.endswith(".yaml") and re.search(r"^\s*- browser_prepare$", raw(f"{folder}/{f}"), re.M))
 
 
+def any_folder_filter():
+    """The lines that leave empty and relative entries of PATH and PYTHONPATH out: the same in scripts/strictargs.sh, which
+    every bash program sources before it calls anything by name, and in get.sh, which is run by itself."""
+    ours = re.search(r"\nsa_folders\(\) \{.*?\n\}\n(?:[^\n]+\n)+", raw("scripts/strictargs.sh"), re.S)
+    return (bool(ours) and ours.group(0) in raw("get.sh") and "sa_folders PATH ;;" in ours.group(0) and "sa_folders PYTHONPATH ;;" in ours.group(0)
+            and "\nexport PATH " in ours.group(0))
+
+
 def code_dialog_args_after_script():
     """The dialog's words go after its fixed script lines, as arguments; none is spliced into a line."""
     src = raw(CODES)
@@ -2090,7 +2098,7 @@ CLAIMS = [
      lambda m: "sa_check() {" in raw("scripts/strictargs.sh") and "def expect(" in raw("lib/strictargs.py")
      and "def entry_points():" in raw("tests/entrypoints.py") and "def misuse_rows(" in raw("tests/entrypoints.py")
      and "def entry_results(" in raw("tests/test_help.py")
-     and '. "$(dirname "$SELF")/../scripts/strictargs.sh"' in raw("bin/metacomputer")
+     and '. "$(/usr/bin/dirname "$SELF")/../scripts/strictargs.sh"' in raw("bin/metacomputer")
      and all('. "' in raw(f"scripts/{s}") and "strictargs.sh" in raw(f"scripts/{s}") for s in (
          "build-tools.sh", "build-vault.sh", "build-vm.sh", "check-public.sh", "fetch-artifacts.sh", "pin-gpg-key.sh",
          "release.sh", "remote-build.sh", "safe-rmtree.sh"))),
@@ -2138,6 +2146,29 @@ CLAIMS = [
      in function_src("lib/mcp_hub.py", "initialize_result")
      and '"env": {"MCOMP_HOST": "no-shell"},' in raw("coding-agents/claude-code/channel.py")
      and "def host_checks():" in raw("tests/test_hub.py")),
+    # Started from any folder (scripts/strictargs.sh sa_folders, get.sh's copy; tests/test_any_folder.py starts everything
+    # from a folder that isn't to be trusted, and searches the code for a place that would take something from it)
+    ("SECURITY.md", r"## Started from any folder\s[\s\S]{0,400}\*\*Programs and Python modules are looked for in absolute folders only\.\*\* An empty or a\s+"
+                    r"relative entry of `PATH` or `PYTHONPATH` means the folder a program is started in\. Every\s+`metacomputer` command and "
+                    r"every bash script leaves such entries out, for itself and for\s+all it starts, and keeps the others as you set them",
+     lambda m: any_folder_filter() and "def the_filter():" in raw("tests/test_any_folder.py") and "def started_there(td):" in raw("tests/test_any_folder.py")),
+    ("SECURITY.md", r"\*\*The Python inside its scripts runs isolated\*\* \(`python3 -I`\): its modules are Python's\s+own and metacomputer's",
+     lambda m: not re.search(r'"\$\{?\w*PY\w*\}?"(?: -[A-Za-z]+)* (?:-c|-) ', "".join(re.sub(r'"\$\{?\w*PY\w*\}?" -I\b', "", raw(f)) for f in (
+         "bin/metacomputer", "install.sh", "get.sh", "scripts/lib.sh", "scripts/vm-commands.sh", "scripts/build-vm.sh", "scripts/remote-build.sh")))
+     and "def every_start():" in raw("tests/test_any_folder.py")),
+    ("SECURITY.md", r"\*\*The C library is loaded by its full path\*\*, never looked up by name",
+     lambda m: all('ctypes.CDLL("/usr/lib/libSystem.B.dylib"' in raw(f) for f in ("lib/procinfo.py", "lib/storage.py"))
+     and not any("find_library" in raw(f"lib/{f}") for f in os.listdir(os.path.join(LAB, "lib")) if f.endswith(".py"))),
+    ("SECURITY.md", r"\*\*git is told which folder to work in\*\*, so it doesn't read the settings of a repository\s+you happen to be in",
+     lambda m: 'cwd="/"' in raw("lib/update.py") and "def every_git():" in raw("tests/test_any_folder.py")),
+    ("SECURITY.md", r"`tests/test_any_folder\.py` starts the commands, the MCP server, the scripts and the\s+plugins' launchers in a folder that holds a "
+                    r"stand-in for each of these, and checks that\s+none of them runs and that everything still does what it should\. It also fails when a new\s+"
+                    r"place in the code doesn't keep to these rules",
+     lambda m: "test_any_folder" in re.search(r"NO_VM_SUITES=\((.*?)\)", raw("scripts/release.sh"), re.S).group(1)
+     and all(w in raw("tests/test_any_folder.py") for w in ("there.all(reads, env)", 'there(["mcp-lazy"]', "bash_programs()", '"agent-plugin", "bin", "metacomputer"'))),
+    ("SECURITY.md", r"A file you name is still read from the folder you're in\s+\(`metacomputer put report\.pdf`\)\. Setup and `metacomputer agents` run the "
+                    r"coding agents'\s+own commands \(`claude`, `codex` and the others\): what those read in the folder they're run\s+in is up to them",
+     lambda m: "os.path.abspath(" in raw("lib/guest_put.py")),
     # The rules note, for apps that drop a server's instructions (lib/mcp_lazy.py add_rules, mcp_hub.rules_note)
     ("docs/install.md", r"the first tool result on each connection the app opens to the extension carries them as a note of "
                         r"the hub's, and so does the first after `select_computer` switches to another computer \(that "
@@ -4391,7 +4422,7 @@ CLAIMS = [
      and "StrictHostKeyChecking=yes" in fn_src("scripts/lib.sh", "ssh_base")),
     ("SECURITY.md", r"`lib/remote.py`, the one program that calls OCI, is started with\s+them, and nothing else metacomputer starts is",
      lambda m: all(raw(f).index('do export -n "$mc_k"; done') < raw(f).index(first) for f, first in (
-                   ("bin/metacomputer", 'LIB="$(dirname "$SELF")/../scripts/lib.sh"'), ("scripts/lib.sh", "LAB_ROOT="),
+                   ("bin/metacomputer", 'LIB="$(/usr/bin/dirname "$SELF")/../scripts/lib.sh"'), ("scripts/lib.sh", "LAB_ROOT="),
                    ("scripts/remote-build.sh", '. "$(dirname "$0")/lib.sh"')))
      and "mc_export_provider_env; exec" in fn_src("scripts/lib.sh", "remote_py")),
     ("SECURITY.md", r"A build that fails or is\s+interrupted after making an instance deletes what that build made, found by the operation it tagged its launch with,\s+and never an instance it found",

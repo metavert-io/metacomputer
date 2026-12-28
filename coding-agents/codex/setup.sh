@@ -46,7 +46,7 @@ codex_config_edit() { # MODE COMMAND: "settings" adds the timeout and approval m
   local cfg="$CODEX_DIR/config.toml" out
   [ -f "$cfg" ] || { echo missing; return 0; }
   # It prints ok, the notes, or failed, and exits 0: a failure inside the substitution would trip install.sh's ERR trap.
-  out="$("$CPY" - "$cfg" "$1" "$CODEX_TOOL_TIMEOUT" "$CODEX_APPROVAL" "$ROOT/bin/metacomputer" "${2:-}" 2>/dev/null <<'PY' || echo failed
+  out="$("$CPY" -I - "$cfg" "$1" "$CODEX_TOOL_TIMEOUT" "$CODEX_APPROVAL" "$ROOT/bin/metacomputer" "${2:-}" 2>/dev/null <<'PY' || echo failed
 import copy, json, os, sys, tempfile, tomllib
 
 
@@ -130,10 +130,10 @@ codex_server_settings() { # COMMAND: the one the entry runs (metacomputer's own)
 codex_rules_write() { # metacomputer.rules from the template, naming every way the command is spelled
   local cmds tmp
   case "$ROOT" in *$'\n'*) return 1 ;; esac
-  cmds="$("$CPY" -c 'import json,sys; print(json.dumps(sys.argv[1:], ensure_ascii=False))' metacomputer mcomp "$CMD_LINK" "$ALIAS_LINK" "$ROOT/bin/metacomputer")" || return 1
+  cmds="$("$CPY" -I -c 'import json,sys; print(json.dumps(sys.argv[1:], ensure_ascii=False))' metacomputer mcomp "$CMD_LINK" "$ALIAS_LINK" "$ROOT/bin/metacomputer")" || return 1
   mkdir -p "$CODEX_DIR/rules"
   tmp="$(mktemp "$CODEX_DIR/rules/.metacomputer.rules.XXXXXX")" || return 1
-  if ! "$CPY" - "$ROOT/config/codex/metacomputer.rules.in" "$cmds" "$ROOT" > "$tmp" <<'PY'
+  if ! "$CPY" -I - "$ROOT/config/codex/metacomputer.rules.in" "$cmds" "$ROOT" > "$tmp" <<'PY'
 import sys
 t = open(sys.argv[1], encoding="utf-8").read()
 assert t.count("@COMMANDS@") == 1 and t.count("@CHECKOUT@") == 1

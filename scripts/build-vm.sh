@@ -9,7 +9,7 @@
 #   scripts/build-vm.sh --replace  deletes and rebuilds the working VM AND baseline; it asks first (--yes: don't ask),
 #                                  and copies a running VM's recordings to this Mac before it deletes anything
 #                                  (--discard-unsynced: go on without what can't be copied)
-. "$(dirname "$0")/strictargs.sh"
+. "$(/usr/bin/dirname "$0")/strictargs.sh"
 # Its own options only: anything else (one it doesn't have, a word) is a usage error, before anything runs.
 usage="metacomputer build [--replace [--yes] [--discard-unsynced]]" SA_DEFER=1
 if ! sa_check build-vm.sh "$usage" 0 0 "--replace --yes --discard-unsynced" "" "$@"; then sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi   # usage only
@@ -257,7 +257,7 @@ if mc_guest_has guest_vnc; then "$LAB_ROOT/bin/metacomputer" _vnc-install; fi
 gssh ops /opt/metacomputer/bin/guest-status > "$LOG_DIR/guest-status-$TS.json"
 # Every check the guest's manifest lists (health.build) must hold, not only its "ready": a guest firewall or a
 # marking that didn't come up fails the build.
-"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready: a check above failed (see the guest-status log)"
+"$PY" -I - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready: a check above failed (see the guest-status log)"
 import json, sys
 s = json.load(open(sys.argv[1]))
 for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)

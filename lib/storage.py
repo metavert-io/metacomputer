@@ -40,7 +40,6 @@ Settings come from bin/metacomputer's environment (MCOMP_*), else the config fil
 """
 import argparse
 import ctypes
-import ctypes.util
 import errno
 import fcntl
 import json
@@ -266,7 +265,7 @@ def fs_info(path):
     """(filesystem type name, mount point, local?) for the filesystem holding path (statfs(2))."""
     if sys.platform != "darwin":
         return ("unknown", "/", True)
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     buf = _StatFS()
     p = path
     while not os.path.exists(p) and p != os.path.dirname(p):
@@ -281,7 +280,7 @@ def statfs_names(path):
     """(filesystem type, what it's mounted from) for the filesystem holding path (statfs(2))."""
     if sys.platform != "darwin":
         return ("unknown", str(os.stat(path).st_dev))
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     buf = _StatFS()
     if libc.statfs(path.encode(), ctypes.byref(buf)) != 0:
         return ("unknown", str(os.stat(path).st_dev))
@@ -299,7 +298,7 @@ def drive_of(fd):
     filesystem where a file keeps its inode number for good (APFS, HFS+), so another number is another file."""
     if sys.platform != "darwin":
         return None, False
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     fs = _StatFS()
     if libc.fstatfs(fd, ctypes.byref(fs)) != 0:
         return None, False
@@ -2636,7 +2635,7 @@ def _fclone(sfd, dfd, name):
     can't (another volume, not APFS)."""
     if sys.platform != "darwin":
         return False
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     if libc.fclonefileat(sfd, dfd, name.encode("utf-8", "surrogateescape"), 0) == 0:
         return True
     e = ctypes.get_errno()
@@ -3422,7 +3421,7 @@ def _fsig(st):
 def rename_excl(fromfd, old, tofd, new):
     """renameatx_np(RENAME_EXCL): old in folder fromfd becomes new in folder tofd (one filesystem), atomically;
     new must not exist (FileExistsError)."""
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     if libc.renameatx_np(fromfd, old.encode("utf-8", "surrogateescape"), tofd, new.encode("utf-8", "surrogateescape"),
                          RENAME_EXCL) != 0:
         e = ctypes.get_errno()
@@ -4460,7 +4459,7 @@ def free_bytes_at(fd):
 
 
 def _xlibc():
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     for fn, first in (("getxattr", ctypes.c_char_p), ("setxattr", ctypes.c_char_p),
                       ("fgetxattr", ctypes.c_int), ("fsetxattr", ctypes.c_int)):
         f = getattr(libc, fn)

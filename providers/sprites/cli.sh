@@ -14,7 +14,7 @@ pv_sprites_vm_create() {
   [ -z "$host$huser$hport$size$idle$region" ] || die "--host, --user, --port, --size, --region and --idle-stop aren't for a Sprite: Fly sizes it and chooses where it runs, and it sleeps by itself about 10 s after nothing is connected"
   [ -n "$opt_org" ] || die "a Sprite is made in one of your Fly organizations: --org ORG (or SPRITES_ORG in config/local.env)"
   opt_sprite="${opt_sprite:-$name}"
-  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; sprites = cloud.registry.module("sprites")
+  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; sprites = cloud.registry.module("sprites")
 try: sprites.org_of({"SPRITE_ORG": sys.argv[2]}); print(sprites.sprite_of({"SPRITE_NAME": sys.argv[3]}))
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$opt_org" "$opt_sprite")" || die "$a"
   remote_can_ask_for sprites || die "Fly's sprite command isn't installed: install it and sign in (sprite login), then run this again (docs/sprites.md)"
@@ -68,7 +68,7 @@ pv_sprites_net_status() {
   local j
   remote_can_ask || { printf '%s\n' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}" "  Fly's network policy  not asked (the sprite command isn't installed)"; return 0; }
   j="$(remote_py allow --vm "$VM_NAME" --show 2>/dev/null)" || die "couldn't read $VM_NAME's network policy from Fly (above)"
-  "$PY" - "$j" "${EGRESS:-internet}" "$VM_NAME" "$MC_SETTINGS_LABEL" <<'PYEOF'
+  "$PY" -I - "$j" "${EGRESS:-internet}" "$VM_NAME" "$MC_SETTINGS_LABEL" <<'PYEOF'
 import json, sys
 d, setting, vm, label = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 kind, names = d.get("outside") or "unknown", d.get("allow") or []
@@ -146,7 +146,7 @@ pv_sprites_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
       handoff_hold_unless_override
       out="$(remote_py checkpoint --vm "$VM_NAME" create "$name" $([ $replace = 1 ] && echo --replace))" || die "the checkpoint wasn't made (above)"
       emit_event lifecycle checkpoint info "Checkpoint '$name' of $VM_NAME saved" "" "name=$name" "change=saved"
-      ok "checkpoint '$name' saved while it runs, in $(printf '%s' "$out" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["seconds"])') s (restore with: metacomputer --vm $VM_NAME restore $name)"
+      ok "checkpoint '$name' saved while it runs, in $(printf '%s' "$out" | "$PY" -I -c 'import json,sys; print(json.load(sys.stdin)["seconds"])') s (restore with: metacomputer --vm $VM_NAME restore $name)"
       return 0 ;;
     baseline)
       vm_change_lock "metacomputer baseline"

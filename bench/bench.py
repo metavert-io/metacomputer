@@ -355,7 +355,7 @@ def setup_task(t):
         mc("put", os.path.join(GUEST, "server.py"), "--to", SRV, "--overwrite")
         rc, out, err = guest(
             f"cd {SRV} && : > requests.jsonl && (setsid nohup python3 server.py site requests.jsonl 8000 "
-            "</dev/null >server.err 2>&1 &) && for i in 1 2 3 4 5 6 7 8 9 10; do python3 -c "
+            "</dev/null >server.err 2>&1 &) && for i in 1 2 3 4 5 6 7 8 9 10; do python3 -I -c "
             "'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8000/index.html\", timeout=2)' "
             "2>/dev/null && break; sleep 0.5; done && : > requests.jsonl && echo serving")
         if "serving" not in out:

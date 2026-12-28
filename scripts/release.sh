@@ -42,7 +42,7 @@ NO_VM_SUITES=(test_actionlog test_recording test_vm_shell test_vm_claude test_ss
   test_plugin test_mcpb test_learn test_storage test_vm_storage test_install test_events test_doc_claims test_release test_handoff
   test_hidden_text test_multi_vm test_vault_codes test_secret_capture test_secret_mint test_guest_profiles test_guests test_macos test_netpolicy test_botcheck test_browsers
   test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites test_payments
-  test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts test_aws)
+  test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts test_aws test_any_folder)
 # Every generator's check (each SCRIPT --check changes nothing and fails when what it makes isn't current), run before
 # the release PR is opened and again, as a report, on the tagged commit's files.
 GENERATOR_CHECKS=(scripts/sync-plugin.py scripts/gen-providers.py scripts/gen-agents.py scripts/gen-sinks.py
@@ -60,7 +60,7 @@ step() { printf '\n%s\n' "${b}$*${o}"; }
 die()  { printf '\n%s\n' "${r}release: $1${o}" >&2; shift; local l; for l in "$@"; do printf '%s\n' "  $l" >&2; done; exit 1; }
 would() { printf '%s\n' "  would run: $*"; }
 
-. "$(dirname "$0")/strictargs.sh"
+. "$(/usr/bin/dirname "$0")/strictargs.sh"
 SA_DEFER=1
 if ! sa_check release.sh "scripts/release.sh VERSION [--tag [--draft-release]] [--dry-run [--skip-tests]]" 1 1 \
        "--tag --dry-run --skip-tests --draft-release" "" "$@"; then usage; exit 0; fi
@@ -91,13 +91,13 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found"
 
 # --- shared checks ------------------------------------------------------------------------------------------------
 newest_tag() { # REMOTE_TAG_NAMES: the newest vX.Y.Z tag, here or on the remote
-  { git tag -l 'v*'; printf '%s\n' "$1"; } | python3 -c '
+  { git tag -l 'v*'; printf '%s\n' "$1"; } | python3 -I -c '
 import re, sys
 vs = {tuple(map(int, l.strip()[1:].split("."))) for l in sys.stdin if re.fullmatch(r"v\d+\.\d+\.\d+", l.strip())}
 print("v" + ".".join(map(str, max(vs))) if vs else "")'
 }
 newer() { # A B: A is a newer MAJOR.MINOR.PATCH than B
-  python3 -c 'import sys; a, b = (tuple(map(int, v.split("."))) for v in sys.argv[1:3]); sys.exit(0 if a > b else 1)' "$1" "$2"
+  python3 -I -c 'import sys; a, b = (tuple(map(int, v.split("."))) for v in sys.argv[1:3]); sys.exit(0 if a > b else 1)' "$1" "$2"
 }
 tag_free() {
   git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "the tag $TAG already exists here"
@@ -136,7 +136,7 @@ gen_checks() { # DIR die|warn: each of GENERATOR_CHECKS on DIR's files, standalo
   return 1
 }
 section_of() { # FILE VERSION: the body of CHANGELOG's ## [VERSION] section
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 m = re.search(r"^## \[" + re.escape(sys.argv[2]) + r"\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
@@ -152,7 +152,7 @@ if [ "$TAG_STEP" = 1 ]; then
   tag_free
   prs="$(gh pr list --state all --head "$BRANCH" --base "$MAIN" --json number,state,mergeCommit,url)" \
     || die "gh couldn't list the pull requests for $BRANCH"
-  merge="$(python3 -c '
+  merge="$(python3 -I -c '
 import json, sys
 prs = [p for p in json.loads(sys.argv[1] or "[]") if p.get("state") == "MERGED" and (p.get("mergeCommit") or {}).get("oid")]
 print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs")" || die "couldn't read gh's answer"
@@ -172,7 +172,7 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
   # The MCP Bundle: built again from the merge commit's own files (what the tag will hold), it must be the one that
   # commit's server.json pins, byte for byte (its build is reproducible), or nothing is tagged.
   git show "$sha:server.json" > "$TMP/server.json" 2>/dev/null || die "no server.json in ${sha:0:12}"
-  pinned="$(python3 - "$TMP/server.json" "$VERSION" <<'PY'
+  pinned="$(python3 -I - "$TMP/server.json" "$VERSION" <<'PY'
 import json, re, sys
 d, v = json.load(open(sys.argv[1], encoding="utf-8")), sys.argv[2]
 p = (d.get("packages") or [{}])[0]
@@ -282,7 +282,7 @@ remote_branch="$(git ls-remote --heads "$REMOTE" "refs/heads/$BRANCH")" || die "
 [ -z "$remote_branch" ] || die "the branch $BRANCH already exists on $REMOTE"
 
 unreleased_entries() { # FILE VERSION: how many entries [Unreleased] has (or HAS_VERSION / NO_SECTION)
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 if re.search(r"^## \[" + re.escape(sys.argv[2]) + r"\]", text, re.M):
@@ -329,7 +329,7 @@ fi
 
 DATE="$(date +%Y-%m-%d)"
 cp CHANGELOG.md "$TMP/CHANGELOG.new"
-python3 - "$TMP/CHANGELOG.new" "$VERSION" "$DATE" <<'PY' || die "couldn't rewrite the CHANGELOG"
+python3 -I - "$TMP/CHANGELOG.new" "$VERSION" "$DATE" <<'PY' || die "couldn't rewrite the CHANGELOG"
 import re, sys
 path, version, date = sys.argv[1:4]
 text = open(path, encoding="utf-8").read()
@@ -346,7 +346,7 @@ PY
 EXT="$MC_AGENT_RELEASE_FILE"
 FILES=(CHANGELOG.md)
 if [ -f "$EXT" ]; then
-  python3 - "$EXT" "$VERSION" > "$TMP/ext.new" <<'PY' || die "couldn't set the version in $EXT"
+  python3 -I - "$EXT" "$VERSION" > "$TMP/ext.new" <<'PY' || die "couldn't set the version in $EXT"
 import json, re, sys
 path, version = sys.argv[1:3]
 text = open(path, encoding="utf-8").read()
@@ -363,7 +363,7 @@ fi
 python3 -B scripts/build-mcpb.py --version "$VERSION" --out "$TMP/bundle.mcpb" > "$TMP/bundle.log" 2>&1 \
   || { cat "$TMP/bundle.log" >&2; die "the MCP Bundle didn't build (scripts/build-mcpb.py, above)"; }
 BUNDLE_SHA="$(shasum -a 256 "$TMP/bundle.mcpb" | cut -d' ' -f1)"
-python3 - server.json "$VERSION" "$BUNDLE_SHA" > "$TMP/server.new" <<'PY' || die "couldn't pin the bundle in server.json"
+python3 -I - server.json "$VERSION" "$BUNDLE_SHA" > "$TMP/server.new" <<'PY' || die "couldn't pin the bundle in server.json"
 import json, re, sys
 path, version, sha = sys.argv[1:4]
 d = json.load(open(path, encoding="utf-8"))

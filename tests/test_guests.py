@@ -902,7 +902,7 @@ def runs_listing_check():
                            cwd=home, stdin=subprocess.DEVNULL)
         check("...and no folder: nothing listed, exit 0", r.returncode == 0 and r.stdout == b"", (r.returncode, r.stdout))
     check("...and GNU find's command is kept as it was where it works (Ubuntu's listing unchanged)",
-          'then find . -type f -printf "%s\\t%P\\0"; else python3 -c' in cmd, cmd[:200])
+          'then find . -type f -printf "%s\\t%P\\0"; else python3 -I -c' in cmd, cmd[:200])
 
 
 def feature_gate_checks():

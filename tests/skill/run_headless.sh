@@ -8,7 +8,7 @@
 # sees only the metacomputer server (same definition as the user-scope one);
 # --global-mcp uses the user's real MCP configuration instead.
 set -uo pipefail
-. "$(dirname "$0")/../../scripts/strictargs.sh"
+. "$(/usr/bin/dirname "$0")/../../scripts/strictargs.sh"
 mc_u='tests/skill/run_headless.sh OUT_DIR NAME WORKDIR "PROMPT" [--global-mcp]'
 SA_DEFER=1
 if ! sa_check run_headless.sh "$mc_u" 4 4 "--global-mcp" "" "$@"; then sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi
@@ -24,7 +24,7 @@ if [ "$MODE" != "--global-mcp" ]; then
   printf '{"mcpServers":{"metacomputer":{"type":"stdio","command":"%s","args":["mcp-lazy"]}}}\n' "$LAB/bin/metacomputer" > "$CFG"
   MCP_ARGS=(--strict-mcp-config --mcp-config "$CFG")
 fi
-vm_state() { "$LAB/bin/metacomputer" status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); v=d.get("vm"); print(v if isinstance(v,str) else (v or {}).get("status","?"))' 2>/dev/null; }
+vm_state() { "$LAB/bin/metacomputer" status --json 2>/dev/null | python3 -I -c 'import json,sys; d=json.load(sys.stdin); v=d.get("vm"); print(v if isinstance(v,str) else (v or {}).get("status","?"))' 2>/dev/null; }
 vm_before="$(vm_state)"
 start=$(date +%s)
 cd "$WORKDIR" || exit 1

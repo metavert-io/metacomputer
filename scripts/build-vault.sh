@@ -24,7 +24,7 @@
 # The binary is signed ad hoc with the hardened runtime: other processes of yours
 # can't attach a debugger to it or inject libraries into it.
 set -Eeuo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(/usr/bin/dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/strictargs.sh"
 SA_DEFER=1
 if ! sa_check build-vault.sh "scripts/build-vault.sh [--force] | --out PATH | --test PATH" 0 0 "--force" "--out --test" "$@"; then

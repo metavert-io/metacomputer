@@ -7,7 +7,7 @@
 # Output: results/agentic-<ts>/{transcript.json,summary.txt} and the run's
 # recording, synced to recordings/guest-runs/<name>/.
 set -euo pipefail
-LAB="$(cd "$(dirname "$0")/.." && pwd)"
+LAB="$(cd "$(/usr/bin/dirname "$0")/.." && pwd)"
 . "$LAB/scripts/strictargs.sh"
 if ! sa_check agentic_claude.sh "tests/agentic_claude.sh [TASK_FILE]" 0 1 "" "" "$@"; then
   sed -n '2,/^set -/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0
@@ -28,7 +28,7 @@ env -u CLAUDECODE claude -p "$PROMPT" \
   --mcp-config "$CFG" --strict-mcp-config \
   --allowedTools "mcp__metacomputer" "mcp__plugin_metacomputer_metacomputer" \
   --output-format json > "$OUT/transcript.json" 2> "$OUT/stderr.log" || true
-"$PY" -c 'import json,sys
+"$PY" -I -c 'import json,sys
 d=json.load(open(sys.argv[1]))
 print("result:", d.get("result","")[:3000]); print("turns:", d.get("num_turns"), "cost_usd:", d.get("total_cost_usd"), "error:", d.get("is_error"))' "$OUT/transcript.json" 2>/dev/null | tee "$OUT/summary.txt" || cat "$OUT/stderr.log"
 "$LAB/bin/metacomputer" recordings --sync >/dev/null || true

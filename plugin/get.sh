@@ -23,6 +23,23 @@
 
 set -uo pipefail
 
+# Programs and Python modules are looked for in absolute folders only. An empty or a relative entry of PATH or PYTHONPATH
+# means the folder a program is started in, which can be a project someone else wrote (SECURITY.md, "Started from any
+# folder"); a profile's PYTHONPATH="$PYTHONPATH:/some/folder" leaves one, and bash's own PATH, for when it's given none,
+# ends in one. They're left out here, for this program and all it starts. ~/bin is the home folder's, as bash reads it.
+sa_folders() { # PATH or PYTHONPATH: that variable without those entries
+  local left="${!1-}:" e keep=""
+  while [ -n "$left" ]; do
+    e="${left%%:*}"; left="${left#*:}"
+    case "$1:$e" in *:/*) keep="$keep:$e" ;; "PATH:~/"*) case "${HOME-}" in /*) keep="$keep:$HOME/${e#??}" ;; esac ;; esac
+  done
+  [ -n "$keep" ] || [ "$1" != PATH ] || keep=:/usr/bin:/bin:/usr/sbin:/sbin
+  eval "$1=\${keep#:}"
+}
+case ":${PATH-}:" in *:[!/]*) sa_folders PATH ;; esac
+case ":${PYTHONPATH-/}:" in *:[!/]*) sa_folders PYTHONPATH ;; esac
+export PATH   # (bash doesn't pass on its own)
+
 MC_REPO="https://github.com/metavert-io/metacomputer.git"
 MC_SLUG="metavert-io/metacomputer"
 MIN_MACOS=14          # mcomp-vm and the VM; the secrets vault needs 15

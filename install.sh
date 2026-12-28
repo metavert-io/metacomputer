@@ -65,7 +65,7 @@
 #   6. builds the secrets vault, mcomp-vault (`metacomputer secrets`), with swiftc
 #   7. builds the VM: about 1.5 GB of downloads, then a few minutes unattended
 set -Eeuo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(/usr/bin/dirname "$0")" && pwd)"
 # git, here and in what this runs, gets none of the caller's GIT_* variables: GIT_DIR alone would point it at another
 # repository.
 unset ${!GIT_@}
@@ -256,7 +256,7 @@ agent_python() { # found as install.sh's py311_ok finds it (Homebrew's, then pyt
   [ -z "$CPY" ] || return 0
   for p in "${MCOMP_BREW_PYTHON:-/opt/homebrew/bin/python3}" "$(command -v python3 2>/dev/null)"; do
     [ -n "$p" ] && [ -x "$p" ] && [ "$p" != /usr/bin/python3 ] || continue
-    "$p" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null && { CPY="$p"; return 0; }
+    "$p" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null && { CPY="$p"; return 0; }
   done
   return 1
 }
@@ -499,7 +499,7 @@ agent_record() { # NAME TRIED FAILED
   [ "$2" = 1 ] || return 0
   [ "$3" = 0 ] || how=failed
   [ -f "$stamp" ] || return 0
-  python3 - "$stamp" "$1" "$how" 2>/dev/null <<'PY' || warn "couldn't record in $(tildify "$stamp") whether the $1 setup finished"
+  python3 -I - "$stamp" "$1" "$how" 2>/dev/null <<'PY' || warn "couldn't record in $(tildify "$stamp") whether the $1 setup finished"
 import json, os, sys, tempfile
 path, name, how = sys.argv[1:4]
 with open(path, encoding="utf-8") as f:
@@ -524,7 +524,7 @@ except BaseException:
 PY
 }
 stamp_incomplete() { # NAME: 0 when installed.json records NAME's step as unfinished
-  python3 - "$HOME/.local/share/metacomputer/installed.json" "$1" 2>/dev/null <<'PY'
+  python3 -I - "$HOME/.local/share/metacomputer/installed.json" "$1" 2>/dev/null <<'PY'
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as f:
@@ -792,7 +792,7 @@ py311_ok() {
   for p in "${MCOMP_BREW_PYTHON:-/opt/homebrew/bin/python3}" "$(command -v python3 2>/dev/null)"; do
     [ -n "$p" ] && [ -x "$p" ] || continue
     case "$p" in /usr/bin/python3) clt_ok || continue ;; esac
-    "$p" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null && { PY311="$p"; return 0; }
+    "$p" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null && { PY311="$p"; return 0; }
   done
   return 1
 }
@@ -834,7 +834,7 @@ vm_lookup() { # RUNNER -> the state of VM_NAME and BASELINE_NAME (in its storage
   tool_ok python3 || { echo unknown; return 0; }
   if [ -n "${VM_STORAGE:-}" ]; then vm_storage_dir >/dev/null || { echo unknown; return 0; }; fi
   out="$("$1" ls --format json ${VM_STORAGE:+--storage "$VM_STORAGE"} 2>/dev/null)" || { echo unknown; return 0; }
-  printf '%s' "$out" | python3 -c 'import json, sys
+  printf '%s' "$out" | python3 -I -c 'import json, sys
 try:
     names = {v.get("name") for v in json.load(sys.stdin)}
 except Exception:

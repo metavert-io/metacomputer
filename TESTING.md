@@ -1033,6 +1033,25 @@ else is not run). The vault's forms are walked by tests/test_vault_ops.py (each 
 `MCOMP_PARSE_ONLY=1` in a test build, every flag and value option misused, and its `_tunnel` mode), its dispatch
 scanned there too.
 
+## Started from any folder: `tests/test_any_folder.py`
+
+`python3 tests/test_any_folder.py` (55 checks, about a minute and a half) needs no VM: test_multi_vm's copy of the checkout, with
+its own HOME and stand-in runner. It makes a folder that holds a file for each module of Python's standard library and
+of metacomputer's own, a program for each name the system has one of, the C library under the names programs know it by
+(built with `cc`; said when there's none) and a git repository whose settings name a program; each notes that it was
+loaded or run. A plain Python, shell and git started there take them, which shows that the folder does what it should.
+- Started from that folder and from an empty one: 36 commands that only read, the MCP server's start and answers, ten
+  commands that make, copy, reset and delete a VM, scripts/lib.sh and programs of lib/ by themselves, every bash
+  program's `--help`, the plugins' launchers with nothing set up and with a checkout, and the daily look for a newer
+  release. Nothing of the folder's is loaded or run, each command ends as it does from the empty one, and the same VMs
+  are left. Twelve of the commands and the MCP server again with an empty and with relative entries in `PYTHONPATH`,
+  the same in `PATH`, and no `PATH` at all.
+- The filter in scripts/strictargs.sh, value by value (`~/bin` stays, as the folder it means; a space, `*` or `$(...)`
+  in an entry is only text); get.sh has the same lines; every bash program has it.
+- The code itself: every inline Python, in the scripts and in what's sent to a VM, has `-I`; no Python file asks for a
+  library by a bare name; every git names its folder. Each search is tried on lines it must and mustn't find, and each
+  exception says why it is one and has to be there still.
+
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
 `python3 tests/test_acting.py` (688 checks, two minutes) needs no VM. `tests/acting.py` sorts every program

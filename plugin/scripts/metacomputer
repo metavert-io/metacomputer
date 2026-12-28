@@ -14,19 +14,19 @@
 set -uo pipefail
 mc_plugins="${CLAUDE_CODE_PLUGIN_CACHE_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins}"
 mc_codex="${CODEX_HOME:-$HOME/.codex}/plugins/cache"
-mc_in_plugins() { case "$1" in "$(readlink -f "$mc_plugins" 2>/dev/null || echo "$mc_plugins")"/*|"$HOME/.claude/plugins/"*) return 0 ;;
-                  "$(readlink -f "$mc_codex" 2>/dev/null || echo "$mc_codex")"/*|"$HOME/.codex/plugins/cache/"*) return 0 ;;
-                  "$(readlink -f "$HOME/.codex/plugins/cache" 2>/dev/null || echo "$HOME/.codex/plugins/cache")"/*) return 0 ;; esac
+mc_in_plugins() { case "$1" in "$(/usr/bin/readlink -f "$mc_plugins" 2>/dev/null || echo "$mc_plugins")"/*|"$HOME/.claude/plugins/"*) return 0 ;;
+                  "$(/usr/bin/readlink -f "$mc_codex" 2>/dev/null || echo "$mc_codex")"/*|"$HOME/.codex/plugins/cache/"*) return 0 ;;
+                  "$(/usr/bin/readlink -f "$HOME/.codex/plugins/cache" 2>/dev/null || echo "$HOME/.codex/plugins/cache")"/*) return 0 ;; esac
                   return 1; }
-mc_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+mc_self="$(/usr/bin/readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
 for mc_to in ${MCOMP_HOME:+"$MCOMP_HOME/bin/metacomputer"} "$HOME/.local/bin/metacomputer"; do
-  mc_to="$(readlink -f "$mc_to" 2>/dev/null)" || continue
+  mc_to="$(/usr/bin/readlink -f "$mc_to" 2>/dev/null)" || continue
   [ -f "$mc_to" ] && [ -x "$mc_to" ] && [ "$mc_to" != "$mc_self" ] && ! mc_in_plugins "$mc_to" || continue
   # A checkout whose install.sh predates the user-scope MCP server (no CLAUDE_MCP=user line) relied on the plugin for
   # the tools, which this plugin no longer brings: its checks and help say so (other commands just run).
-  mc_co="$(dirname "$(dirname "$mc_to")")"
+  mc_co="$(/usr/bin/dirname "$(/usr/bin/dirname "$mc_to")")"
   case "${1:-}" in ""|status|agents|where|help|version)
-    if [ -f "$mc_co/install.sh" ] && ! grep -q '^CLAUDE_MCP=user' "$mc_co/install.sh" 2>/dev/null; then
+    if [ -f "$mc_co/install.sh" ] && ! /usr/bin/grep -q '^CLAUDE_MCP=user' "$mc_co/install.sh" 2>/dev/null; then
       printf '%s\n' "metacomputer: this plugin no longer brings metacomputer's MCP tools (mcp__metacomputer__*): the installer adds" \
         "them, and the metacomputer installed in $mc_co is older than that. Run \`metacomputer update\`, then" \
         "restart Claude Code." >&2
@@ -38,11 +38,11 @@ done
 # checked below; anything else is refused (exit 1), and nothing is run either way.
 case "$*" in -h|--help)
   printf '%s\n' "usage: metacomputer COMMAND [ARGS]   (this plugin's launcher runs the metacomputer set up on this Mac, with the same" \
-    "arguments; none is set up yet. \`$(basename "$0") setup [--dir DIR] [--no-build] [--yes]\` sets it up (it asks first)," \
+    "arguments; none is set up yet. \`$(/usr/bin/basename "$0") setup [--dir DIR] [--no-build] [--yes]\` sets it up (it asks first)," \
     "or in Terminal: curl -fsSL https://raw.githubusercontent.com/metavert-io/metacomputer/main/get.sh | bash)"
   exit 0 ;;
 esac
-mc_root="$(dirname "$(dirname "$mc_self")")"
+mc_root="$(/usr/bin/dirname "$(/usr/bin/dirname "$mc_self")")"
 if ! mc_in_plugins "$mc_self"; then   # loaded in place (a local marketplace) from a checkout that isn't set up
   printf '%s\n' "metacomputer: this plugin is loaded from a metacomputer checkout that isn't set up yet: run ./install.sh" \
     "in that folder (it links ~/.local/bin/metacomputer and adds metacomputer's MCP server to Claude Code)," \
@@ -72,11 +72,11 @@ if [ "${1:-}" = setup ]; then
   done
   if [ "${MCOMP_PARSE_ONLY:-}" = 1 ]; then         # (tests/test_help.py: taken, nothing done; what it declares)
     printf 'parse-only: metacomputer setup: taken {"flags": [%s], "values": [%s], "words": 1, "max_words": 1}\n' \
-      "$(printf '"%s", ' $mc_flags | sed 's/, $//')" "$(printf '"%s", ' $mc_vals | sed 's/, $//')"
+      "$(printf '"%s", ' $mc_flags | /usr/bin/sed 's/, $//')" "$(printf '"%s", ' $mc_vals | /usr/bin/sed 's/, $//')"
     echo "parse only: nothing was done" >&2
     exit 99                                       # (never 0)
   fi
-  mc_get="$(readlink -f "$mc_root/get.sh" 2>/dev/null)"
+  mc_get="$(/usr/bin/readlink -f "$mc_root/get.sh" 2>/dev/null)"
   if [ -n "$mc_get" ] && [ "$mc_get" = "$mc_root/get.sh" ] && [ -f "$mc_get" ] && mc_in_plugins "$mc_get"; then
     exec /bin/bash "$mc_get" "${mc_args[@]}"
   fi

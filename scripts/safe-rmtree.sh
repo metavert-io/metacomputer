@@ -5,7 +5,7 @@
 # refused or the VMs can't be read; then nothing more is deleted. --quiet: say a refusal and go on (status 0).
 # -h or --help (anywhere): this text, and nothing is deleted. A PATH never starts with '-' (give ./-name): any other
 # option, a word shaped like a request for usage, or no PATH is a usage error (exit 2), and nothing is deleted.
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+here="$(cd "$(/usr/bin/dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 . "$here/strictargs.sh"
 if ! sa_check safe-rmtree.sh "scripts/safe-rmtree.sh [--quiet] PATH..." 1 n "--quiet" "" "$@"; then
   sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0

@@ -518,7 +518,7 @@ LINT_ALLOW = [
      "a usage message whose grouping (Oracle Cloud, the hourly three, then Sprites) isn't the registry's order, as above"),
     ("scripts/release.sh", "test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites",
      "a test suite's name in the no-VM suites a release runs (the list CLAUDE.md and the release's tests check)"),
-    ("scripts/release.sh", "test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts test_aws)",
+    ("scripts/release.sh", "test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts test_aws test_any_folder)",
      "a test suite's name in the no-VM suites a release runs, as above"),
     # Cloudflare the company named where it isn't the provider (a website's bot check, R2 as an S3 store): those lines
     # were there before Cloudflare Containers and don't branch on it.
