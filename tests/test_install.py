@@ -1852,6 +1852,10 @@ def not_the_projects(d):
         write(f("extra", "x.py"), "x\n")
         os.chmod(f("extra"), 0)
 
+    def listed_only():
+        write(f(".git", "hooks", "post-checkout"), "#!/bin/sh\n", 0o755)
+        os.chmod(f(".git", "hooks"), 0o444)
+
     def spelled(change, name, other):    # the same change, with a name in its .git written another way
         def do():
             change()
@@ -1880,11 +1884,12 @@ def not_the_projects(d):
          ".git/commondir"),
         ("another file in place of one of the project's, in a folder in another case (Refs/replace)", spelled(replaced, "refs", "Refs"),
          ".git/refs/replace/"),
-        ("its objects in another folder, named with a letter the disk takes for an s (alternate\u017f)",
+        ("its objects in another folder, named with a letter the disk takes for an s (U+017F)",
          spelled(objects_elsewhere, "objects/info/alternates", "objects/info/alternate\u017f"), ".git/objects/info/alternates"),
         ("attributes by which other line ends are no change", other_line_ends, ".git/info/attributes"),
         ("... in another case (Info/Attributes)", spelled(spelled(other_line_ends, "info/attributes", "info/Attributes"), "info", "Info"),
          ".git/info/attributes"),
+        ("a folder in its .git that can be listed and not entered", listed_only, "its .git can't all be read"),
         ("a git hook that's a link", lambda: os.symlink(d + "-hook", f(".git", "hooks", "post-checkout")), ".git/hooks/post-checkout"),
         ("someone's proposed change fetched as the project's main", lambda: git(
             "-C", d, "config", "remote.origin.fetch", "+refs/pull/1/head:refs/remotes/origin/main"), "(remote.origin.fetch = +refs/pull/1/head:"),

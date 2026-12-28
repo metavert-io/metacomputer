@@ -465,19 +465,22 @@ data_problems() { # DIR
   printf '%s' "$p"
 }
 # Whether PATH is the folder DIR or something in it. The disk is asked about each folder from PATH up (from its nearest one,
-# when it isn't there yet), since a path can go through a link, or have a name in another case.
+# when it isn't there yet), since a path can go through a link, or have a name in another case. Can't tell counts as in it.
 inside() ( # PATH DIR
   while ! cd -P "$1" 2>/dev/null; do set -- "$(dirname "$1")" "$2"; done
-  until [ . -ef "$2" ]; do [ ! . -ef / ] && cd -P .. || exit 1; done
+  while [ ! . -ef / ]; do [ ! . -ef "$2" ] && cd -P .. || exit 0; done
+  [ . -ef "$2" ]
 )
 confirm_problems() { # DIR
-  local d="$1" p="" bad real loc e
+  local d="$1" p="" bad real loc
   if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
   # First its .git, read as files: what's in there decides what git would read and run when it's asked about the rest. Each
-  # is looked up by the path git opens: which names are the same, one in another case say, is for the disk to tell.
-  bad="$(cd "$d/.git" && find . -type l -print0 2>/dev/null | lines && for e in commondir info/attributes info/grafts \
-      objects/info/alternates objects/info/http-alternates refs/replace remotes branches; do
-        [ ! -e "$e" ] || find "./$e" ! -type d -print0 2>/dev/null | lines || exit 1
+  # is looked up by the path git opens, so a name the disk takes for it, one in another case say, counts too. And every
+  # folder has to be one that can be entered: find says nothing of one it can only list.
+  bad="$(cd "$d/.git" && find . -type d -exec /bin/bash -c 'for f; do [ -x "$f" ] || exit 1; done' _ {} + 2>/dev/null \
+      && find . -type l -print0 2>/dev/null | lines \
+      && for f in commondir info/attributes info/grafts objects/info/{,http-}alternates refs/replace remotes branches; do
+        [ ! -e "$f" ] || find "./$f" ! -type d -print0 2>/dev/null | lines || exit 1
       done && { ! LC_ALL=C grep -qs refs/replace/ packed-refs || echo ./packed-refs; })" || p="its .git can't all be read"
   [ -z "$bad" ] || p="${p:+$p; }its .git has more in it than a plain clone's ($(LC_ALL=C sed 's|^\.|.git|' <<<"$bad" | few))"
   bad="$(git_local config --file "$d/.git/config" --name-only --list 2>/dev/null)" || p="${p:+$p; }its git settings can't be read"
