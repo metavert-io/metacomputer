@@ -345,7 +345,8 @@ All notable changes to metacomputer are recorded here. The format follows
   a `build` could end at its last step because of it. Now a VM is stopped only when the runner says so and the VM's own
   process is gone (for one started by hand: when the runner says so twice). A command that needs the VM running (`sh`,
   `put`, `record`, `handoff` and others) asks such a runner again for 3 s before it gives up, and the message for one
-  that couldn't look says to try again in a moment.
+  that couldn't look says to try again in a moment. `view --open` opens even then, and `task finish` stops there: it no
+  longer says the VM is off and goes on with nothing copied from it.
 - **`baseline` needs a VM to copy, and saves a running desktop recording first** (`bin/metacomputer`). With no working VM
   it moved the baseline aside and then failed; now it refuses and changes nothing. A desktop recording that's running is
   finished and saved before the VM is copied, as `reset` and `restore` already did.

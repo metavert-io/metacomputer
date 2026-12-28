@@ -850,11 +850,11 @@ print(v)' "$1" "$2"
 # NAME's status as the runner gives it, but "unknown" for a "stopped" it can't have seen: the runner (Lume) tells a
 # running VM by the process holding its run lock (lsof) and a signal 0 to it, and says "stopped" when it can't look (the
 # Mac is too busy for it to finish in time, now and then; macOS's sandbox can refuse both, always), while this VM's own
-# run process, the `LUME run NAME` vm_start left in RUN_DIR/lume.pid, still runs. A VM that is stopped has no such
-# process: still "stopped".
+# run process, the `LUME run NAME` vm_start left in RUN_DIR/lume.pid, still runs. No answer at all is "unknown" then too.
+# A VM that is stopped has no such process: still "stopped".
 vm_status() {
   local s; s="$(trap - ERR; lume_field "$1" status || true)"     # (a runner that gives no answer isn't a caller's failed step)
-  if [ "$s" = stopped ] && [ "$1" = "${VM_NAME:-}" ] && vm_run_pid "$1" >/dev/null; then s=unknown; fi
+  case "$s" in ""|stopped) if [ "$1" = "${VM_NAME:-}" ] && vm_run_pid "$1" >/dev/null; then s=unknown; fi ;; esac
   printf '%s\n' "$s"
 }
 vm_run_pid() { # NAME -> the pid of this VM's own run process (RUN_DIR/lume.pid) while it is that VM's `run NAME`
@@ -864,15 +864,17 @@ vm_run_pid() { # NAME -> the pid of this VM's own run process (RUN_DIR/lume.pid)
   case " $(proc_field command "$p") " in *" run $1 "*) printf '%s\n' "$p"; return 0 ;; esac
   return 1
 }
-vm_running() { [ "$(vm_status "$1")" = "running" ]; }
-# What a command that needs the VM says when the runner's "stopped" can't be believed (vm_status "unknown").
+# NAME runs. A runner that can't tell (vm_status "unknown") is asked again for SECONDS before that's a no: 3, or 0 for one
+# look, in a loop that asks again itself.
+vm_running() { [ "$(vm_settled_status "$1" "${2:-3}")" = running ]; } # NAME [SECONDS]
+# What a command that needs the VM says when the runner can't tell (vm_status "unknown").
 vm_unknown_says() {
-  printf '%s' "can't tell whether the virtual computer is running: the VM runner says it is stopped, but its run process (pid $(vm_run_pid "$1" || echo '?')) is still there, so the runner couldn't look. This Mac may have been too busy just then: try again in a moment. In a sandbox it never can (macOS's keeps it from looking at other processes): run this outside it"
+  printf '%s' "can't tell whether the virtual computer is running: the VM runner doesn't see it run, but its run process (pid $(vm_run_pid "$1" || echo '?')) is still there, so the runner couldn't look. This Mac may have been too busy just then: try again in a moment. In a sandbox it never can (macOS's keeps it from looking at other processes): run this outside it"
 }
 # NAME's status, asked again while it's "unknown" (vm_status): a run process that is finishing (a stop just now), or a
 # runner too busy to look. For 10 s, for a command about to start, stop, delete, copy or replace NAME; for SECONDS where
-# one only needs it running (bin/metacomputer need_running, vm_state_word); for MCOMP_VM_SETTLE_S when that's set. Still
-# "unknown" after that.
+# one only needs it running (vm_running; bin/metacomputer need_running, vm_state_word); for MCOMP_VM_SETTLE_S when that's
+# set. Still "unknown" after that.
 vm_settled_status() { # NAME [SECONDS]
   local st i=0 n=$(( ${2:-10} * 2 ))
   [[ "${MCOMP_VM_SETTLE_S:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_VM_SETTLE_S * 2 ))
@@ -1659,7 +1661,7 @@ vm_start() { # NAME [seed.iso]
   [ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"
   local i=0
   while [ $i -lt 60 ]; do
-    if vm_running "$name"; then return 0; fi
+    if vm_running "$name" 0; then return 0; fi
     sleep 0.5; i=$((i+1))
   done
   st="$(vm_settled_status "$name")"; [ "$st" != running ] || return 0

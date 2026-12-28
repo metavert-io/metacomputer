@@ -1480,7 +1480,10 @@ do_security() { # [apply] [--json]: the optional hardening (SECURITY.md) as conf
     [ "$apply" = 1 ] && { handoff_hold_unless_user; sync_guest_options all; }   # it changes the guest's settings
     vm_ssh="$(guest_option ssh-auth)"; vm_drv="$(guest_option driver-policy)"
   elif [ "$apply" = 1 ]; then
-    [ "$(vm_status "$VM_NAME")" != unknown ] || die "$(vm_unknown_says "$VM_NAME")"
+    case "$(vm_state_word)" in
+      unknown) die "$(vm_unknown_says "$VM_NAME")" ;;
+      running) die "the virtual computer doesn't answer over SSH, so nothing was applied ($(mc_cmd) status)" ;;
+    esac
     die "the virtual computer is off; start it (start applies these settings too)"
   fi
   local req="" req_err=""
@@ -2906,6 +2909,8 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       [ "$gate" = 0 ] || die "refused: a task's files aren't copied while a secret a site made is held or shown on the computer (or that can't be told); finish it once no window shows one"
       # A task with a contract is finished from its own project (or at the person's terminal), as it's verified.
       if [ -f "$host/task.json" ]; then contract="$(tasks_py finishing "$name")" || exit $?; fi
+      # (what a VM that may be running still has isn't taken for missing)
+      [ "$(vm_state_word)" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied, and the task isn't finished"
       ( umask 077; mkdir -p "$host/guest" )
       task_sync_stop "$name"
       local keeprep="$RUN_DIR/task-keep.$name.json"; rm -f "$keeprep"
@@ -3285,7 +3290,9 @@ view_forget() { # view --forget: remove Screen Sharing's saved live-view passwor
 view_open() {
   local why secs="${MCOMP_VIEW_CLIPBOARD_S:-${VIEW_CLIPBOARD_S:-45}}" saved=0 failed=0
   [[ "$secs" =~ ^[0-9]{1,4}$ ]] || secs=45
-  vm_running "$VM_NAME" || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
+  # (A runner that still can't tell keeps nobody out: its run process is there, and Screen Sharing says if nothing answers.)
+  vm_running "$VM_NAME" || [ "$(vm_state_word)" = unknown ] \
+    || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
   if ! why="$("$PY" "$LAB_ROOT/lib/liveview.py" gui)"; then
     cat <<EOF
 metacomputer view --open needs the Mac's own screen, and $why.

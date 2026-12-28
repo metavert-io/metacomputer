@@ -3066,7 +3066,13 @@ CLAIMS = [
                      r"for 3 s before it gives up",
      lambda m: all('$(vm_settled_status "$VM_NAME" 3)' in function_text(f) and "vm_status " not in function_text(f)
                    for f in ("need_running", "vm_state_word"))
+     and 'vm_running() { [ "$(vm_settled_status "$1" "${2:-3}")" = running ]; }' in raw("scripts/lib.sh")
+     and raw("scripts/lib.sh").count('vm_running "$name" 0') == 1 and not re.search(r'vm_running "\$VM_NAME" \d', raw("bin/metacomputer"))
      and "n=$(( ${2:-10} * 2 ))" in fn_src("scripts/lib.sh", "vm_settled_status")),
+    ("CHANGELOG.md", r"`view --open` opens even then, and `task finish` stops there",
+     lambda m: 'vm_running "$VM_NAME" || [ "$(vm_state_word)" = unknown ]' in fn_src("bin/metacomputer", "view_open")
+     and 0 < function_text("do_task").find('[ "$(vm_state_word)" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied')
+     < function_text("do_task").find('mkdir -p "$host/guest"')),
     ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
      lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")
      and 'say_stopped(s["VM_NAME"], out.get("state")' in py_top_fn("lib/remote.py", "cmd_sleep")
