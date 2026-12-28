@@ -1158,7 +1158,10 @@ notice (`--say` cleaned like every event) and writes a record,
   could close the browser you're in); a browser `browser_prepare` launched is kept: Cua Driver ends a driver
   session after 5 minutes without a call in it, and that browser with it, so while a handoff is open the hub reads
   in that session (`list_windows`, never input) every 60 s, looking at the handoff again under the owners lock right
-  before each read; the Chrome guard's input reset doesn't run;
+  before each read (the driver closes that browser as well when its connection's own session ends, the one a call that
+  names no session runs in, the hub's own questions among them: once a call has run there, the hub reads there too, during
+  a handoff the same way, and outside one, for a browser launched under a session's name, when calls go on 60 s after the
+  connection's session was last used); the Chrome guard's input reset doesn't run;
   the hub doesn't exit when idle, doesn't restart for a client with other
   settings, and doesn't end a connection whose leased calls outlived their limit
   (it waits for the handoff, at most 2 hours longer); with `MCP_HUB=off`, Claude

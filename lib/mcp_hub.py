@@ -109,6 +109,9 @@ LEASE_MAX_S = float(os.environ.get("MCOMP_ACTIVE_S") or 600)   # then the hub en
 # Cua Driver ends a driver session after 5 minutes without a call in it (its session idle TTL), and a browser that
 # browser_prepare launched for it closes with it: during a handoff, that would be the page the user is working in. So
 # while one is open, such a session gets a read of the hub's own this often (list_windows in it: never input).
+# The driver gives that browser a second owner, the connection's own session (what a call without a label runs in, the
+# hub's own questions among them), and closes it when either ends. So once that one has been used it's kept from ending
+# first: such a read there too, during a handoff, and outside one when calls go on this long after its last use.
 BROWSER_KEEP_S = 60.0
 BROWSER_KEEP_TICK_S = 5.0
 TRANSPORT_GRACE_S = 3.0             # ending a driver connection: this long for its process group to exit (its input closed,
@@ -864,6 +867,15 @@ def pin_identity(env):
     return {"MCOMP_EXPECT_VM": vm, "MCOMP_EXPECT_SSH_PORT": port, "MCOMP_EXPECT_HOSTKEY": hostkey}
 
 
+def labelled(msg):
+    """Does this call name a driver session, as Cua Driver reads it (an empty name is none)? One that doesn't runs in the
+    session of the hub's connection itself."""
+    p = msg.get("params")
+    args = p.get("arguments") if isinstance(p, dict) else None
+    label = args.get("session") if isinstance(args, dict) else None
+    return isinstance(label, str) and label != ""
+
+
 class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py PARTS)
     def __init__(self, env=None, spawn=None, inject_sessions=True, local=False):
         # The guards' state is the hub's, set here (and what's about one driver runtime cleared in _reset_runtime): each
@@ -973,6 +985,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.reset_seen = 0.0       # owners.input_reset_at() when it began to (later resets make it stale)
         self.driver_browsers = {}   # driver session label -> when browser_prepare launched a browser this runtime owns
         self.browser_kept = {}      # driver session label -> when the hub last read in it during a handoff (monotonic)
+        self.own_used = None        # when a call without a label was last sent on this connection (monotonic): the last
+                                    # use of its own session, which hasn't begun before the first
+        self.called = 0.0           # when a client's request to the driver last ended (monotonic)
+        self.browser_wake = threading.Event()    # the keeper looks at once: one was launched, or a call came late (send_up)
         self._browser_keeper = None  # the thread that does that (_browser_keeper_run)
         self.browser_keeper_lock = threading.Lock()
         self.send_gate = threading.RLock()   # every send to the driver, and a renewal's whole decision and teardown
@@ -1421,8 +1437,15 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             self.note(f"could not write the lease: {type(e).__name__}", kind="lease write failed")
         return lease["written"]
 
+    @staticmethod
+    def own_idle(used):
+        """Has the connection's own driver session begun, and gone BROWSER_KEEP_S since a call was sent in it? USED: what
+        the caller has read of own_used, once (the end of the connection clears it, on another thread)."""
+        return used is not None and time.monotonic() - used >= BROWSER_KEEP_S
+
     def _start_browser_keeper(self):
         with self.browser_keeper_lock:
+            self.browser_wake.set()
             if self._browser_keeper is not None and self._browser_keeper.is_alive():
                 return
             self._browser_keeper = threading.Thread(target=self._browser_keeper_run, daemon=True,
@@ -1432,10 +1455,15 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def _browser_keeper_run(self):
         """While a browser browser_prepare launched is open: whenever a handoff is open, a read of the hub's own in its
         driver session every BROWSER_KEEP_S (list_windows, never input), so Cua Driver's session idle TTL doesn't end
-        the session, and close the browser, under the user. Outside a handoff it does nothing (the driver's own rule).
-        Ends when no such browser is left."""
+        the session, and close the browser, under the user. Outside a handoff that session is left to the driver's own
+        rule. The connection's own session closes the browser too when it ends, in use or not. Once it has begun, it's
+        read in during a handoff the same way, and outside one when a call ran since its last use, or runs now, and that
+        use was BROWSER_KEEP_S ago: so it doesn't end before the browser's own (a call that comes just before that one's
+        end wakes this at once: send_up). A browser launched without a label has only the connection's own session, and
+        what uses the browser runs there: nothing is read for it outside a handoff. Ends when no such browser is left."""
         while True:
-            time.sleep(BROWSER_KEEP_TICK_S)
+            self.browser_wake.wait(BROWSER_KEEP_TICK_S)
+            self.browser_wake.clear()
             with self.browser_keeper_lock:
                 try:
                     labels = list(self.driver_browsers)
@@ -1445,13 +1473,17 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     self._browser_keeper = None
                     return
             try:
-                if owners.open_handoff() is None or not self.connected():
-                    continue
+                handoff = owners.open_handoff() is not None
             except Exception:
                 continue
-            now = time.monotonic()
-            for label in labels:
-                if now - self.browser_kept.get(label, 0.0) < BROWSER_KEEP_S:
+            if not self.connected():
+                continue
+            own = self.own_used
+            if any(labels) and self.own_idle(own) and (self.pending or self.called >= own):
+                self.ask_up_async("tools/call", {"name": "list_windows", "arguments": {}}, lambda m: None)
+            for label in dict.fromkeys(labels if own is None else labels + [""]) if handoff else ():
+                now, last = time.monotonic(), self.browser_kept.get(label) if label else self.own_used
+                if last is not None and now - last < BROWSER_KEEP_S:
                     continue
                 self.browser_kept[label] = now
                 # Looked at again right before the send, under the owners lock, which every change of the handoff's
@@ -1633,6 +1665,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         lease it belonged to once that lease has no call left. Whether it had a lease is read under the lease lock,
         the lock hand_over_claim assigns it under, so a call that finishes during a hand-over can't leave a lease
         waiting for it."""
+        self.called = time.monotonic()
         if pend.get("ptok"):
             self.progress.pop(pend["ptok"], None)
         self.replay_finished(pend)                  # its restart marker goes (not while the hub is stopping)
@@ -1713,6 +1746,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         proc = self.up
         if proc is None:
             return False
+        if any(m.get("method") == "tools/call" and not labelled(m) for m in msgs):
+            self.own_used = time.monotonic()
+        elif self.driver_browsers and self.own_idle(self.own_used):
+            self.browser_wake.set()              # (that session can be near its end: _browser_keeper_run)
         data = memoryview(b"".join(json.dumps(m, separators=(",", ":")).encode() + b"\n" for m in msgs))
         try:
             with self.w_lock:
@@ -1750,6 +1787,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.input_used = False
         self.reset_seen = 0.0
         self.driver_browsers.clear()
+        self.browser_kept.clear()
+        self.own_used = None
         self.layouts.clear()
         self.layout_pending.clear()
         self.zooms.clear()

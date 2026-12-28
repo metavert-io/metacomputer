@@ -3529,6 +3529,9 @@ CLAIMS = [
      lambda m: pending_reset_rules()),
     ("SECURITY.md", r"so while a handoff is open the hub reads\s+in that session \(`list_windows`, never input\) every (\d+) s",
      lambda m: int(m[1]) == mcp_hub.BROWSER_KEEP_S and browser_keeper_rules()),
+    ("SECURITY.md", r"once a call has run there, the hub reads\s+there too, during a handoff the same way, and outside one, for a "
+                    r"browser launched under a session's name, when\s+calls go on (\d+) s after the\s+connection's session was last used",
+     lambda m: int(m[1]) == mcp_hub.BROWSER_KEEP_S and browser_owner_rules()),
     ("SECURITY.md", r"\*\*A panel on the Mac \(`HANDBACK_PANEL`, `(\w+)` by default\)\.\*\*",
      lambda m: m[1] == D["HANDBACK_PANEL"] == "on" and panel_default_on()),
     ("SECURITY.md", r"A\s+detached\s+helper\s+\(`handoff.py _panel ID`\)\s+shows\s+it\s+with\s+Apple's\s+`/usr/bin/osascript`,"
@@ -8383,11 +8386,32 @@ def pending_reset_rules():
 
 
 def browser_keeper_rules():
-    """The hub's browser keeper reads (list_windows) only while a handoff is open, only in the sessions of browsers
-    browser_prepare launched, and is started when one is."""
+    """The hub's browser keeper reads (list_windows) in the sessions of browsers browser_prepare launched only while a
+    handoff is open, and is started when one is launched."""
     k = hub_fn("_browser_keeper_run")
-    return ("if owners.open_handoff() is None or not self.connected():" in k and '"name": "list_windows"' in k
-            and "labels = list(self.driver_browsers)" in k and "self._start_browser_keeper()" in hub_src())
+    return ("handoff = owners.open_handoff() is not None" in k and "if not self.connected():" in k
+            and "labels = list(self.driver_browsers)" in k
+            and 'for label in dict.fromkeys(labels if own is None else labels + [""]) if handoff else ():' in k
+            and '"name": "list_windows"' in k and "self._start_browser_keeper()" in hub_src())
+
+
+def browser_owner_rules():
+    """The second owner Cua Driver gives such a browser, its connection's own session: noted when a call that names no
+    session is sent (an empty name is none), forgotten with the connection, and read in only once it has begun: while a
+    handoff is open (browser_keeper_rules), or for a browser with a session of its own when calls go on after its last use."""
+    k = hub_fn("_browser_keeper_run")
+
+    def named(**args):
+        return mcp_hub.labelled({"method": "tools/call", "params": {"name": "list_windows", "arguments": args}})
+    up = hub_fn("send_up")
+    return ("if any(labels) and self.own_idle(own) and (self.pending or self.called >= own):" in k
+            and 'self.ask_up_async("tools/call", {"name": "list_windows", "arguments": {}}, lambda m: None)' in k
+            and "return used is not None and time.monotonic() - used >= BROWSER_KEEP_S" in hub_fn("own_idle")
+            and 'if any(m.get("method") == "tools/call" and not labelled(m) for m in msgs):' in up
+            and "self.own_used = time.monotonic()" in up and "elif self.driver_browsers and self.own_idle(self.own_used):" in up
+            and "self.called = time.monotonic()" in hub_fn("_pend_finished")
+            and "self.own_used = None" in hub_fn("_reset_runtime")
+            and named(session="a") and not named(session="") and not named())
 
 
 def panel_default_on():

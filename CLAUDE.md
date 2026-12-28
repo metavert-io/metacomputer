@@ -302,7 +302,11 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
   fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
-  minutes; it looks at the handoff again under the owners lock right before each read). The Hand back panel
+  minutes; it looks at the handoff again under the owners lock right before each read). The driver gives such a browser a
+  second owner, its connection's own session (what a call that names no session runs in, the hub's own questions among
+  them: `labelled`, `own_used`), and closes it when either ends: once that one has begun, the keeper
+  (`_browser_keeper_run`) reads in it too, during a handoff the same way, and outside one, for a browser launched under a
+  session's name, when calls go on `BROWSER_KEEP_S` after its last use (a call sent then wakes the keeper). The Hand back panel
   (`HANDBACK_PANEL`; lib/handoff.py `run_panel`, `lib/handback_panel.js`) answers only to a click in its macOS window:
   `/usr/bin/osascript` by absolute path, a fixed script, arguments checked on both sides (agent, VM name by the VM
   naming rule, where, a place: inside the visible area, never one another panel holds); never add a command, variable

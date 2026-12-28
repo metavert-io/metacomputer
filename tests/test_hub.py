@@ -1412,6 +1412,141 @@ def browser_keep_checks():
         clear_claims()
 
 
+def browser_owner_checks():
+    """Cua Driver gives a browser it launched a second owner, the session of its connection itself (a call without a
+    label runs in it, the hub's own questions among them), and closes the browser when either ends: that one, unused for
+    5 minutes, closed a page-mode Chrome that was in use (seen 2026-12-28 on a test VM, 239 s into a handoff). So once
+    that session has begun, it gets a read of the hub's own (list_windows, never input) when calls go on BROWSER_KEEP_S
+    after its last use, and during a handoff."""
+    print("a browser browser_prepare launched outlives the connection's own session while it's in use")
+    import handoff
+    clear_claims()
+    real = (mcp_hub.BROWSER_KEEP_S, mcp_hub.BROWSER_KEEP_TICK_S)
+    mcp_hub.BROWSER_KEEP_S, mcp_hub.BROWSER_KEEP_TICK_S = 0.3, 0.05
+
+    def own(since):                                  # the hub's reads without a label
+        return [c for c in tool_calls(since=since) if str(c["msg"].get("id", "")).startswith("mcomp-hub-")
+                and c["msg"]["params"]["name"] == "list_windows"
+                and "session" not in (c["msg"]["params"].get("arguments") or {})]
+
+    def comes(since, n=1, wait=15):
+        end = time.time() + wait
+        while time.time() < end and len(own(since)) < n:
+            time.sleep(0.05)
+        return len(own(since))
+    prepare = ("browser_prepare", {"allow_launch": True, "profile": {"mode": "isolated_new"}})
+
+    def named(*args):                                # does a call with these arguments name a session?
+        return mcp_hub.labelled({"method": "tools/call", "params": {"name": "list_windows", **dict(zip(["arguments"], args))}})
+    check("a call names a session only with a string that isn't empty, as the driver reads it",
+          named({"session": "a"}) and not any((named({"session": ""}), named({"session": None}), named({}), named(None),
+                                               named(), mcp_hub.labelled({"method": "tools/call"}))))
+    mono = time.monotonic()
+    check("the connection's own session is idle once it has begun and nothing was sent in it for a while",
+          [mcp_hub.Hub.own_idle(t) for t in (None, mono, mono - 60)] == [False, False, True])
+    r = Running()
+    try:
+        cc = client(r, "call", session="keep-me")
+        n = len(calls())
+        cc.call(*prepare)
+        cc.call("whoami", {"tag": "a"})
+        time.sleep(1.0)
+        check("no call without a label yet: that session hasn't begun, and nothing is sent", own(n) == []
+              and r.hub.own_used is None, own(n))
+        bare = client(r, "call")
+        bare.call("whoami", {"tag": "b"})
+        bare.close()
+        first = comes(n)
+        time.sleep(1.0)
+        after = len(own(n))
+        check("one was made: that session gets a read of the hub's own, and with nothing running since, no more",
+              first == 1 and after <= 2, (first, after))
+        n = len(calls())
+        cc.call("whoami", {"tag": "c"})
+        check("the browser's own session used again: one more", comes(n) >= 1, own(n))
+        time.sleep(1.0)
+        n = len(calls())
+        cc.call("slow", {"s": 2.0})
+        check("a long call in it: reads while it runs", comes(n, 2) >= 2, own(n))
+        time.sleep(1.0)
+        now, n = time.time(), len(calls())
+        handoff.write_record({"v": 1, "id": "h-cccccccccccf", "status": "open", "why": "captcha", "say": "x",
+                              "opened": now, "deadline": now + 120, "timeout_s": 120, "cwd": TD, "claude_pid": None})
+        got = comes(n, 3)
+        in_it = [c for c in tool_calls(since=n) if (c["msg"]["params"].get("arguments") or {}).get("session") == "keep-me"]
+        check("while a handoff is open, both of its sessions are read in, calls or not", got >= 3 and len(in_it) >= 2,
+              (got, len(in_it)))
+        real_open, looks = owners.open_handoff, []
+
+        def by_turns(*a, **kw):                      # the keeper sees it open, then gone when it looks again
+            if threading.current_thread().name != "hub-browser-keeper":
+                return real_open(*a, **kw)
+            looks.append(1)
+            return real_open(*a, **kw) if len(looks) % 2 else None
+        owners.open_handoff = by_turns
+        try:
+            time.sleep(0.5)                          # let the keeper finish the tick it's in
+            n = len(calls())
+            time.sleep(1.2)
+            raced = own(n)
+        finally:
+            owners.open_handoff = real_open
+        check("...and one that ends between the keeper's look and its read: looked at again, and nothing sent there either",
+              raced == [] and len(looks) >= 2, (len(raced), len(looks)))
+        handoff.end("h-cccccccccccf", "done", "process")
+        cc.call("end_session", {"session": "keep-me"})
+        end = time.time() + BUSY_S
+        while time.time() < end and r.hub._browser_keeper is not None:
+            time.sleep(0.05)
+        n = len(calls())
+        cc.call("whoami", {"tag": "d"})
+        time.sleep(1.0)
+        check("with no such browser open, nothing more, calls or not", own(n) == [] and r.hub._browser_keeper is None,
+              own(n))
+        # A second one, with that session unused for longer than a read's turn: the keeper looks at once, not a tick later.
+        mcp_hub.BROWSER_KEEP_TICK_S = 30.0
+        n = len(calls())
+        cc.call(*prepare)
+        check("another browser launched: the keeper looks at once (that session can be near its end)",
+              comes(n, 1, 10) == 1, own(n))
+        time.sleep(0.5)
+        n = len(calls())
+        cc.call("whoami", {"tag": "e"})
+        check("...and at a call that comes after a pause: a read right then, not a tick later (30 s here)",
+              comes(n, 1, 10) == 1, own(n))
+        cc.call("end_session", {"session": "keep-me"})
+        # One launched without a label has that session only, and what uses it runs there: other calls don't keep it open.
+        # The keeper of before is in its last tick; a new hub has none.
+        r.stop()
+        mcp_hub.BROWSER_KEEP_TICK_S = 0.05
+        r = Running()
+        bare, cc = client(r, "call"), client(r, "call", session="worker")
+        bare.call(*prepare)
+        n = len(calls())
+        for tag in ("f", "g", "h"):
+            time.sleep(0.4)
+            cc.call("whoami", {"tag": tag})
+        check("a browser launched without a label: another client's calls don't keep it open", own(n) == []
+              and list(r.hub.driver_browsers) == [""], (own(n), dict(r.hub.driver_browsers)))
+        mcp_hub.BROWSER_KEEP_S = 20.0
+        n = len(calls())
+        bare.call("whoami", {"tag": "i"})
+        cc.call(*prepare)
+        time.sleep(1.0)
+        check("a launch right after that session was used: nothing to read yet", own(n) == [], own(n))
+        bare.close()
+        cc.close()
+        r.hub._reset_runtime()
+        check("a new driver connection starts afresh: its own session hasn't begun", r.hub.own_used is None
+              and r.hub.browser_kept == {} and r.hub.driver_browsers == {},
+              (r.hub.own_used, dict(r.hub.browser_kept)))
+    finally:
+        mcp_hub.BROWSER_KEEP_S, mcp_hub.BROWSER_KEEP_TICK_S = real
+        handoff.remove_record()
+        r.stop()
+        clear_claims()
+
+
 def handoff_checks():
     """`metacomputer handoff` (lib/handoff.py): while the user has the computer, the hub refuses every client's acting
     calls, the session that asked for the handoff included, and its claims (web, the GUI tests)."""
@@ -7163,6 +7298,7 @@ def main():
         read_renewal_checks()
         handoff_checks()
         browser_keep_checks()
+        browser_owner_checks()
         handoff_teardown_checks()
         handoff_teardown_race_checks()
         chrome_checks()

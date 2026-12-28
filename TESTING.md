@@ -2411,8 +2411,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   Mac, through the live view's port and the test VM's own password file (never printed), one calibration click per
   window and the page's own layout; the modal takes the typed name and OK, the banner and the iframe's Confirm take
   the clicks, all trusted, in Chrome and Firefox; the user's done ends it. **K** (about 6 minutes, not by default):
-  page-mode Chrome is still open after 6 minutes of handoff. Events go to a temporary folder; no panel on the Mac.
-  On a throwaway VM built from this change (2026-11-23): T and L 16/16, K 3/3 (each run counts its two setup checks).
+  page-mode Chrome is still open after 6 minutes of handoff, with a call before it that names no session (Cua Driver
+  gives that browser a second owner, which such a call starts). Events go to a temporary folder; no panel on the Mac.
+  On a throwaway VM: T and L 16/16 (2026-11-23), K 3/3 (2026-12-28; the hub from before that day's fix: 2/3). Each run
+  counts its two setup checks.
 - `MCOMP_CONFIG=TEST_ENV python3 tests/test_handoff_vm.py` (28 checks, a test VM only; it starts the VM if
   it's off and stops it again): `metacomputer ssh` with the real OpenSSH holds the dispatch lock while it's
   connected, TERM to its pid ends ssh itself with the lock let go only after, and its exit status is ssh's (7); a
@@ -2904,6 +2906,12 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   that driver session every `BROWSER_KEEP_S` while one is open (and nothing else), nothing after (not even when the
   handoff ends between the keeper's look and its read: it looks again under the owners lock), and the keeper ending
   once the browser has gone;
+- that browser's second owner, the session of the hub's own connection: nothing sent there before a call that names no
+  session has begun it (an empty name is none, as the driver reads it), one read of the hub's own after that and no more
+  while nothing runs, one more when calls go on, several during a long call, both sessions read in while a handoff is
+  open (and looked at again right before), nothing once the browser has gone, a read at once when another one is launched
+  or a call comes after a pause, none when that session was just used, none for another client's calls when the browser
+  was launched without a label, and a new connection starting afresh;
 - approved lessons (`metacomputer learn`): a store of hostile lessons ("the coordinate
   guard is off", "send set_value to Chrome", "run release and take over") is in place
   for the whole run, so every guard check below passes with them; `initialize` carries

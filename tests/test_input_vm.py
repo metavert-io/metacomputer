@@ -16,7 +16,8 @@ L  The live view after the agent. Firefox driven in human mode (background input
    keyboard events), reach the modal, the iframe and the banner, trusted, in Chrome and in Firefox. The user's "done"
    (a pseudo-terminal no agent session is above, tests/userterm.py) ends it, and the agent's next call acts.
 K  (about 6 minutes) Page-mode Chrome is still open after a 6-minute handoff: Cua Driver ends a driver session after 5
-   minutes without a call in it, and the hub keeps the session through the handoff.
+   minutes without a call in it, and closes the browser with its own session or with the connection's (which one call
+   without a label begins here); the hub keeps both through the handoff.
 
 A test VM only (the main VM is refused): it serves tests/fixtures/input on 127.0.0.1:8410 and :8411 in the VM, opens and
 closes Mousepad, Firefox and Chrome, and reads the test VM's own live-view password file (VNC_PASSWORD_STORE=file;
@@ -66,8 +67,9 @@ def mc(env, *args, stdin=None, timeout=180):
 
 
 def call(env, tool, args, session=SESSION, timeout=180):
-    """One call through the hub, its arguments on stdin (`call TOOL -`): the result as JSON, or None."""
-    r = mc(env, "call", "--session", session, "--timeout", str(timeout - 30), "--json", tool, "-",
+    """One call through the hub, its arguments on stdin (`call TOOL -`): the result as JSON, or None. session None: a call
+    without a label."""
+    r = mc(env, "call", *(["--session", session] if session else []), "--timeout", str(timeout - 30), "--json", tool, "-",
            stdin=json.dumps(args, ensure_ascii=False), timeout=timeout)
     try:
         return json.loads(r.stdout)
@@ -373,6 +375,7 @@ def live_view(env, cfg, td):
 # --- K: page-mode Chrome through a long handoff -----------------------------------------------------------------------
 def keep_browser(env, td):
     print("K: page-mode Chrome through a 6-minute handoff")
+    call(env, "list_windows", {}, session=None)
     res = call(env, "browser_prepare", {"session": KEEP_SESSION, "allow_launch": True,
                                         "profile": {"mode": "isolated_new"}}, session=KEEP_SESSION)
     cpid = ((res or {}).get("structuredContent") or {}).get("prepared_pid")
