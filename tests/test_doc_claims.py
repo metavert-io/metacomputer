@@ -136,7 +136,7 @@ with clean_env():
 PROXY, CMDS, IMPORT, APPROVALS, CRYPTO, SERVER = (f"vault/{f}.swift" for f in
                                                   ("Proxy", "Commands", "Import", "Approvals", "Crypto", "Server"))
 FILL = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill"
-CODES, HUMAN = "vault/Codes.swift", "vault/Human.swift"
+CODES, HUMAN, SINKS = "vault/Codes.swift", "vault/Human.swift", "vault/Sinks.swift"
 
 
 def human_script():
@@ -1707,8 +1707,51 @@ CLAIMS = [
     ("SECURITY.md", r"PBKDF2-HMAC-SHA256, ([\d,]+) rounds",
      lambda m: int(m[1].replace(",", "")) == swift_num(CRYPTO, r"let kdfIterations = ([^\n]+)")
      == swift_num(CRYPTO, r"let kdfMinIterations = ([^\n]+)")),
+    # Records without the vault's key: refusals while locked, of the kinds on one list, wherever a record is checked
+    ("SECURITY.md", r"Refusals written while the vault is locked \(any command's: a fill, a token, a one-time code, a payment\) come from a "
+                    r"client without the key; they carry no MAC and are counted as unverified",
+     lambda m: {"fill", "token", "code_request", "code_relay", "pay", "pay_fill"} <= set(re.findall(
+         r'"(\w+)"', swift(SINKS, r"let coreLockedUses: Set<String> = \[([^\]]+)\]")))
+     and "let lockedUses: Set<String> = coreLockedUses.union(railLockedUses())" in raw(SINKS)
+     and '(e["result"] as? String) == "locked" && lockedUses.contains(e["op"] as? String ?? "")' in raw(SINKS)
+     and "!clientMayWrite(e)" in raw(SINKS) and "clientMayWrite(e)" in raw(SERVER)),
     ("SECURITY.md", r"The built-in list \(`vault/Approvals\.swift`\)",
      lambda m: idp_table_matches()),
+    # Imports (vault/Import.swift): one address, one site; one plan for the dry run and the write, made on what's stored then
+    ("SECURITY.md", r"Only Bitwarden's exports list several addresses in one cell, and there a new one begins only where a whole "
+                    r"`https://` or `http://` starts after a comma",
+     lambda m: 'let severalSites = h.contains("login_uri")' in raw(IMPORT) and "originsOf(v(urlC), list: severalSites)" in raw(IMPORT)
+     and "originsOf(url, list: false)" in raw(IMPORT) and raw(IMPORT).count("originsOf(") == 3
+     and 'for part in list ? cell.split(separator: ",").map(String.init) : [cell] {' in raw(IMPORT)
+     and r'#"^https?://[^/?#\\]{1,2048}(?=[/?#]|$)"#' in raw(IMPORT)),
+    ("SECURITY.md", r"A stored login gets a new password only when that one password was saved for every site the login covers\*\*",
+     lambda m: "} else if Set(all.map(\\.value)).count > 1 {" in raw(IMPORT)
+     and "let missing = sitesLess(together.flatMap { stored[$0]!.origins }, Array(sites))" in raw(IMPORT)
+     and "} else if !missing.isEmpty {" in raw(IMPORT) and "} else if together.count > 1 {" in raw(IMPORT)
+     and "judgeImport(passwords, stored, compare: compare" in raw(IMPORT) and raw(IMPORT).count(".value = e.password") == 1),
+    ("SECURITY.md", r"A 2FA code is held to the same, by its own sites\*\*, whatever becomes of its login's password\. A new one gets the sites it was "
+                    r"saved for that its login covers",
+     lambda m: "judgeImport(seeds, own, compare: true" in raw(IMPORT) and raw(IMPORT).count(".value = c.seed") == 1
+     and "out[i].origins = sites.filter { out[i].origins.contains($0) || x.origins.contains($0) }" in raw(IMPORT)),
+    ("SECURITY.md", r"The summary ends with a command for each, which names all that `set` takes for it \(its kind, every site, its username, "
+                    r"approval and projects\)",
+     # (every option `set` has, less an API key's: one it gets later has to be here, or on the line)
+     lambda m: set(re.findall(r'"--([a-z-]+)"', swift(IMPORT, r"(?s)func setCommand\((.*?)\n\}")))
+     == set(re.findall(r'"([a-z-]+)"', swift("vault/ArgSpecs.swift", r'(?s)\n    "set": ArgSpec\((.*?), words: 1\.\.\.1\)')))
+     - {"api-host", "api-path-prefix", "answer-timeout", "header"} and "left = leftCommands(entries, p.secrets)" in raw(IMPORT)),
+    ("SECURITY.md", r"Where no command line takes the username \(it starts with `-`, say\), it says to delete the login and import it again",
+     lambda m: 'guard !u.hasPrefix("-"), clean(u, max: 256) == u else { return nil }' in raw(IMPORT)
+     and "`metacomputer secrets delete \\(n)`, then import it again" in raw(IMPORT)),
+    ("SECURITY.md", r"A saved login that `--site` leaves out brings nothing in\*\*, no code and no site either",
+     lambda m: "[ImportRow(l, brings: l.wanted)] + l.repeats.map { ImportRow($0, brings: false) }" in raw(IMPORT)
+     and "for (i, r) in rows.enumerated() where r.brings {" in raw(IMPORT) and "for (x, m) in zip(seeds, matched) where x.brings {" in raw(IMPORT)),
+    ("SECURITY.md", r"a whole username is printed only in the command for changing a login that was left",
+     lambda m: raw(IMPORT).count('"--username"') == 1 and 'e.username.isEmpty ? "" : "  " + maskUsername(e.username)' in raw(IMPORT)),
+    ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
+     lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
+    ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
+     lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
+     and "let entries = planImport(&summary, held ?? [:], compare: false)" in raw(IMPORT)),
     # The API proxy (vault/Proxy.swift, vault/Commands.swift, vault/Server.swift)
     ("SECURITY.md", r"holds at most (\d+) connections from one VM at once",
      lambda m: int(m[1]) == swift_num(PROXY, r"var slots = (\d+)")),
@@ -1717,6 +1760,17 @@ CLAIMS = [
     ("SECURITY.md", r"at most (\d+) KB, and all of it within (\d+) seconds of the connection",
      lambda m: int(m[1]) << 10 == swift_num(PROXY, r"let requestHeadLimit = ([^\n]+)")
      and int(m[2]) == swift_num(PROXY, r"var head: TimeInterval = (\d+)")),
+    # What's sent is the path that was checked: the address is made from it before the body is read, compared with it
+    # byte for byte, and used for the request as it is
+    ("SECURITY.md", r"a path \(no absolute URI, no `#`, no `CONNECT` or `TRACE`\)",
+     lambda m: 'guard !target.contains("#") else { return .bad(400' in raw(PROXY)
+     and 'if method == "CONNECT" || method == "TRACE" { return .bad(405' in raw(PROXY)
+     and 'guard target.hasPrefix("/")' in raw(PROXY)),
+    ("SECURITY.md", r"The path it sends is the one it checked, byte for byte: one with a character that must be percent-encoded in a URL "
+                    r"\(`\[`, `\{`, `\"`\) gets 400, never a rewritten path",
+     lambda m: 'let checked = "\\(upstreamScheme)://\\(host)\\(rest)"' in raw(PROXY)
+     and 'let url = URL(string: checked + query), url.absoluteString == checked || url.absoluteString.hasPrefix(checked + "?") else {'
+     in raw(PROXY) and raw(PROXY).count("var u = URLRequest(url: url)") == 1 and raw(PROXY).count("URLRequest(url:") == 1),
     ("SECURITY.md", r"only then reads the body: at most (\d+) MB, within (\d+) seconds",
      lambda m: int(m[1]) << 20 == swift_num(PROXY, r"let requestBodyLimit = ([^\n]+)")
      and int(m[2]) == swift_num(PROXY, r"let bodyDeadline: TimeInterval = (\d+)")),
@@ -3474,7 +3528,7 @@ CLAIMS = [
      and 'MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
     ("SECURITY.md", r"when the request arrives, again just before it's\s+forwarded \(its body may take minutes\), and every second while its answer streams",
      lambda m: "guard computerStill(token, p2) else {" in raw("vault/Proxy.swift")
-     and raw("vault/Proxy.swift").index("guard computerStill(token, p2) else {") < raw("vault/Proxy.swift").index("guard let url = URL(string:")
+     and raw("vault/Proxy.swift").index("guard computerStill(token, p2) else {") < raw("vault/Proxy.swift").index("var u = URLRequest(url: url)")
      and "if readComputerID(idp) != token.computer {" in raw("vault/Proxy.swift")
      and "|| !computerStill(t, p)" in raw("vault/Proxy.swift")
      and 'revoke --vm "$VM_NAME"' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
@@ -4926,7 +4980,8 @@ CLAIMS = [
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
-     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" {\n            _ = restoreOld()' in raw("vault/Mint.swift")),
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            _ = restoreOld()'
+     in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
     ("SECURITY.md", r"the warning names only currency\s+codes, three letters: anything else in those fields is \"an invalid "
@@ -8247,6 +8302,11 @@ def mint_claims():
     vault/Mint.swift, vault/Store.swift, vault/Server.swift, lib/mint.py. (Each adapter's own promises are in its
     provider's claims.tsv.)"""
     mt, st, cap, srv = raw("vault/Mint.swift"), raw("vault/Store.swift"), raw("vault/Capture.swift"), raw("vault/Server.swift")
+    # Each of the owner's commands whole, its own inner functions too (fn stops at the first).
+    setup, remove, revoke, resolve = (mt[mt.index(a):mt.index(b)] for a, b in (
+        ("func cmdMintSetup(", "func cmdMintRemove("), ("func cmdMintRemove(", "func cmdMintRevoke("),
+        ("func cmdMintRevoke(", "func cmdMintResolve("), ("func cmdMintResolve(", "func cmdMintRuleAdd(")))
+    same = mt[mt.index("func sameForMint("):mt.index("func mintTemplate(")]
 
     def fn(name):
         i = mt.index(name)
@@ -8257,17 +8317,33 @@ def mint_claims():
     vendor = re.compile(r"(?<![a-z])(aws|amazon|iam|cloudflare|fly|sprites?)(?![a-z])", re.I)
     return [
         ("SECURITY.md", r"It runs in isolated mode \(no `PYTHON\*` variable, no user or site packages\), from `/`,\s+with the vault's fixed environment",
-         lambda m: 'runProcess(k.python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
+         lambda m: 'runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
          and 'maxStdout: 1 << 20, cwd: "/")' in mt),
         ("SECURITY.md", r"within (\d+) seconds, its\s+output read up to 1 MiB and its error output dropped",
          lambda m: f"let mintAdapterTimeout: TimeInterval = {m[1]}" in mt and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in fn("func runMintAdapter")),
         ("SECURITY.md", r"At each run the vault reads\s+the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file\s+is opened again after the check",
          lambda m: "guard sha256Hex(b) == k.adapter_sha256" in fn("func mintAdapterSource") and "String(validating: b, as: UTF8.self)" in fn("func mintAdapterSource")
          and fn("func runMintAdapter").index("mintAdapterSource(kind, k)") < fn("func runMintAdapter").index('"-c", src')),
-        ("SECURITY.md", r"which must be one only root can\s+change: the program, every folder above it and its whole installation \(`sys.prefix`'s tree\) owned by root and\s+writable by no other account, checked at setup and again at every run",
-         lambda m: "if let w = rootOnlyPathProblem(real)" in fn("func mintPythonProblem") and "rootOnlyTreeProblem(pre)" in fn("func mintPythonProblem")
-         and "if let w = mintPythonProblem(k.python, prefix: k.prefix)" in fn("func runMintAdapter")
-         and "guard st.st_uid == 0 else" in fn("func rootOnlyPathProblem") and "guard st.st_uid == 0 else" in fn("func rootOnlyTreeProblem")),
+        ("SECURITY.md", r"which must be one only root can change: every folder and every link on the way to it, as it's named and on to where each "
+                        r"link leads, the program at the end of that way, and the whole installation it's a part of \(`sys.prefix`'s tree\), all "
+                        r"owned by root and writable by no other account, checked at setup and again at every run",
+         lambda m: "if let w = rootOnlyProblem(next, st) { return (nil, w) }" in fn("func rootOnlyPath(")
+         and "destinationOfSymbolicLink(atPath: next)" in fn("func rootOnlyPath(") and "guard st.st_uid == 0 else" in fn("func rootOnlyProblem(")
+         and "if let w = rootOnlyProblem(full, st) { return w }" in fn("func rootOnlyTreeProblem(")
+         and "let (found, why) = rootOnlyPath(python)" in fn("func mintPython(") and "rootOnlyPath(pre).why ?? rootOnlyTreeProblem(pre)" in fn("func mintPython(")
+         and "if let w = mintPython(python, prefix: prefix).why { throw" in setup
+         and "let (py, whyPy) = mintKindPython(kind, k)" in fn("func runMintAdapter")),
+        ("SECURITY.md", r"That program is what's kept and what runs, never the name it was given by",
+         lambda m: "guard let python = py else { return" in fn("func runMintAdapter") and "k.python" not in fn("func runMintAdapter")
+         and "guard let python = found else { throw" in setup and "adapter_sha256: sha256Hex(bytes), python: python," in setup),
+        ("SECURITY.md", r"neither is macOS's own `/usr/bin/python3`, which only starts another Python",
+         lambda m: 'guard real.hasPrefix(pre + "/") else { return (nil, "\\(real) only starts another Python' in fn("func mintPython(")),
+        ("SECURITY.md", r"A kind whose Python doesn't pass, or whose setup doesn't say where that Python is installed, is refused until you set it "
+                        r"up again",
+         lambda m: "if let pre = k.prefix { (run, why) = mintPython(k.python, prefix: pre) }" in fn("func mintKindPython(")
+         and mt.count("prefix: nil)") == setup.count("prefix: nil)") == 1
+         and "mintKindPython(kind, k).why ?? mintAdapterSource(kind, k).1" in fn("func mintAdapterProblem")
+         and "if let why = mintAdapterProblem(r.kind, k) { return .refuse(" in mt),
         ("SECURITY.md", r"An adapter changed\s+since setup is refused until you set the kind up again",
          lambda m: "if let why = mintAdapterProblem(r.kind, k) { return .refuse(" in mt),
         ("SECURITY.md", r"an adapter answers with an outcome and one of a fixed set of codes, the\s+vault writes its own words for each, and a vendor's own error text reaches nothing",
@@ -8287,8 +8363,8 @@ def mint_claims():
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",
-         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(p, kind: entry.kind, target: entry.old_target")
-         and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(p, kind: entry.kind, target: entry.old_target")
+         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
+         and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
          lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
@@ -8296,7 +8372,8 @@ def mint_claims():
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
          and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Date().addingTimeInterval(captureDeliveryBudget)")),
         ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
-         lambda m: "var holders = e.dests + (e.reached ?? [:]).keys.sorted()" in mt and "if heldOld { holders += (e.old_dests ?? [])" in mt),
+         lambda m: 'var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []' in revoke
+         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke),
         ("SECURITY.md", r"whatever else it\s+sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",
          lambda m: set(re.findall(r'req\["([a-z_]+)"\]', fn("func opMint("))) == {"kind", "target", "name", "id_name", "dests", "rotate"}),
         ("SECURITY.md", r"replaces only the key this vault minted under that\s+name: the same kind, target, id name and destinations \(a narrower `--to` or another `--id-as` is refused\), never a\s+name another key or a capture holds",
@@ -8306,9 +8383,27 @@ def mint_claims():
         ("SECURITY.md", r"A retry is allowed the same way, and goes through the required audit sinks",
          lambda m: fn("func opMintRetry").index("coveringMintRule(p, kind: e.kind") < fn("func opMintRetry").index("ctx.sinkProblem(")
          < fn("func opMintRetry").index("return mintRetryCore(")),
-        ("SECURITY.md", r"a create that got no usable answer is kept as\s+unknown until you resolve it",
+        ("SECURITY.md", r"a create that got no usable answer is kept as unknown until you resolve it, whatever else is done with its name before "
+                        r"that \(your own revoke included\)",
          lambda m: 'e2.state = "unknown"' in mt and "o.unknowns = (o.unknowns ?? []) + [u]" in mt
-         and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt),
+         and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt
+         # (a revoke lists it before the state that said so goes; nothing but resolve clears the list)
+         and revoke.index("e.unknowns = possible.isEmpty ? nil : possible") < revoke.index("ctx.save(")
+         and mt.count("unknowns = nil") == resolve.count("unknowns = nil") > 0),
+        ("SECURITY.md", r"or a key for another target than the one asked for, whatever the adapter calls it\): a key may exist, so it's kept and never "
+                        r"delivered",
+         lambda m: 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {' in fn("func opMint(")
+         and fn("func opMint(").index("if otherTarget {") < fn("func opMint(").index('entry.state = "delivering"')),
+        ("SECURITY.md", r"Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway goes on when you "
+                        r"run it again, and nothing delivers a deleted key or lists one nobody made meanwhile",
+         lambda m: re.search(r"change\(&e\)\s+write\(\)", revoke) and revoke.count("mintDeleteKey(") == 1
+         and "if noKey && left.isEmpty { revoked(&x) }" in revoke
+         and 'case "revoked":' in fn("func opMintRetry") and 'if o.stateKnown == "revoked" && o.old_key_id != nil {' in fn("func planMint")),
+        ("SECURITY.md", r"stays listed with the revoked record in `mint --rules`: what it was for, its name at the vendor and when; `secrets status` "
+                        r"says there is one while the vault is unlocked",
+         lambda m: "let unk = e.possibleKeys(name).map(\\.listing)" in fn("func mintedListing") and "let possible = mintPossibleKeys(p)" in srv
+         # (what the unlock process answers; locked, there's none to answer)
+         and '"mint_unknowns"] { if let v = res[k] { out[k] = v } }' in raw("vault/Commands.swift")),
         ("SECURITY.md", r"Mint, retry, revoke and resolve of\s+one name never overlap",
          lambda m: "guard let lock = MintLock.take(paths, name, wait: 0)" in fn("func opMint(")
          and "MintLock.take(paths, name, wait: 0)" in fn("func opMintRetry")
@@ -8319,8 +8414,24 @@ def mint_claims():
          lambda m: "let a = runMintAdapter(kind, k, op: \"delete\", [\"target\": target, \"key_id\": keyID], gen: gen)" in mt
          and "guard let cfg = mintConfig(k, gen: gen) else {" in mt
          and "retired[g] = MintRetired(credential: b.credential, settings: b.settings, retired: isoTime())" in mt),
-        ("SECURITY.md", r"`mint remove KIND` is refused while a key made with\s+it is still live",
-         lambda m: "keys made with \\(kind) are still live" in fn("func cmdMintRemove")),
+        ("SECURITY.md", r"`mint remove KIND` is refused while a key made with it is still live, or may be",
+         lambda m: "keys made with \\(kind) are still live" in remove and "e.old_key_id != nil || e.hasUnknowns" in fn("func mintEntryLive")),
+        ("SECURITY.md", r"Both go by the vault as it is when they write it, not as it was when you started typing, and a mint's record is reserved only "
+                        r"while its kind is still set up as the mint read it",
+         lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+before = p\.mint_kinds\?\[kind\]\s+try mayReplace\(before\)", setup)
+         and re.search(r"try updateVault\(paths, key\) \{ p in\s+guard p\.mint_kinds\?\[kind\] != nil else", remove)
+         and "q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true" in fn("func opMint(")
+         and "guard when(q) else { return }" in mt),
+        ("SECURITY.md", r"Setting the kind up again with its credential kept \(another adapter, Python or template\) counts too, and the adapter that "
+                        r"deletes a key is the one its kind is set up with by then",
+         # (every field of a setup is compared but the four named there: test_secret_mint walks them)
+         lambda m: "return used(a) == used(b)" in same
+         and set(re.findall(r"\bk\.(\w+) = ", same)) == {"created", "confirmed", "retired", "templates"}
+         and fn("func mintDeleteKey(").index("guard let p = (try? ctx.load()) ?? made else {") < fn("func mintDeleteKey(").index("runMintAdapter(")
+         and mt.count('op: "delete"') == 1),
+        ("SECURITY.md", r"While the vault can't be read \(after a `rekey`, until you unlock it again\) nothing is deleted there, but for a key a mint "
+                        r"has only just made and can't write down: that one goes again, with what made it",
+         lambda m: "made: Payload? = nil)" in fn("func mintDeleteKey(") and fn("func opMint(").count(", made: p)") == mt.count(", made: p)") == 3),
         ("SECURITY.md", r"refuses without a terminal or under an agent session, the unlock process checks the same before its\s+dialog",
          lambda m: 'try requireTTY("rule add mint")' in mt and 'try requireTTY("mint setup")' in mt
          and 'try requireTTY("mint revoke")' in mt and 'try requireTTY("mint remove")' in mt and 'try requireTTY("mint resolve")' in mt),
@@ -8335,8 +8446,9 @@ def mint_claims():
          and 'guard !replacing && !r.rotate else { return .refuse(miss + "; a rotation deletes a key at the vendor' in mt),
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
-        ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked",
-         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev) else') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+        ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked, and only while the kind's setup is still the one that was "
+                        r"read",
+         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

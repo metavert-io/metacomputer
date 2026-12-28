@@ -3384,7 +3384,7 @@ update the row with the doc's new wording. What it pins:
   `--confirm session`; rules at most 30 days; 600,000 PBKDF2 rounds; SECURITY.md's
   identity-provider table is exactly vault/Approvals.swift's list;
 - the API proxy: 16 connections per VM, a 15 s wait for a slot, a 64 KB head within 10 s,
-  a 32 MB body within 300 s, 600 s for the whole answer by default and a secret's own
+  the path sent the one that was checked, a 32 MB body within 300 s, 600 s for the whole answer by default and a secret's own
   `--answer-timeout` from 10 s to an hour, tokens of at most 8 hours (both where they're asked
   for and where they're made), renewals at most 12 hours after issue (the longest unlock) and
   stepping by at most 8 hours, another requester's renewal asking even for a `session` secret,
@@ -3603,7 +3603,7 @@ person would. It checks that:
 `MCOMP_VAULT_SKIP_RELEASE=1` skips the release build. When the test itself runs inside
 tmux or screen, its ordinary unlocks pass `--allow-multiplexer`.
 
-`python3 tests/test_vault_ops.py` (262 checks, about 3 minutes) reuses that stub and
+`python3 tests/test_vault_ops.py` (about 320 checks, about 3 minutes) reuses that stub and
 pseudo-terminal for the rest of the vault:
 - **declarations:** every form of every command, as the test build lists them (`_argspecs`), given an unknown
   option, another form's option, a word too many, a request for usage as an option's value (`--site --help`,
@@ -3694,6 +3694,11 @@ pseudo-terminal for the rest of the vault:
   per VM, a 1.5 s wait for a slot, 3 s for the head and for the answer):
   - the path prefix by whole segments (`/v10`, `/v1-admin`, `/v1%2Fadmin` refused,
     `/v1` allowed);
+  - the path sent is the one that was checked: a `#` (after a dot segment, a path or a
+    query), a dot segment with a `;` parameter, a hidden slash, dot or backslash, a double
+    slash, a broken escape, an absolute address, a control or non-ASCII byte and a
+    character a URL can't hold as it is are refused and nothing reaches the API; every
+    other path and query arrives as it was sent;
   - a same-host redirect keeping `%2F`, `%20`, a trailing slash and the query's escapes;
   - a wrong token answered at once while its body is still to come;
   - six clients dripping their heads a byte every 0.5 s cut off at the head deadline
@@ -3822,7 +3827,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (60 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (about 115 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -3832,6 +3837,27 @@ release build contains neither switch. It covers:
   (what's skipped and why), the decrypted value reaching a fill, a re-import that changes
   nothing, a changed password updated as a rotation, `--site`, `--profile`, the wrong key, and
   a `logins` that is a view over a recursive query (refused before any row is read);
+- **one address, one site:** addresses whose paths hold commas, spaces, line breaks and other
+  whole addresses, from Chrome and each kind of CSV, and where a Bitwarden cell starts a new
+  one; no login gets the other site;
+- **stored logins an import may not change:** two saved passwords for one login's two sites
+  (also with `--site` naming one, or one of them saved for the site as its second address), one
+  saved for only one of them, a saved login that matches two stored ones, two entries for one
+  site: each is left with its password as it was (read back by a fill) and named with why; the
+  same new password for every site updates it once, recorded with its own sites and approval; a
+  site it doesn't cover isn't added;
+- **2FA codes, each by its own sites:** one that comes in though its login is left, one seed
+  saved for two sites, one saved for a site its login doesn't have or not for one the code has,
+  one whose login matches two stored ones (left, named and counted); what `--site` leaves out
+  brings no code in and changes none;
+- **the command printed for each one that was left,** run as printed in zsh and in bash, with a
+  username and a project's folder full of quotes, spaces and a `$`: the value changes, and the
+  sites, username, approval, project and the code's login stay; also for a login with no
+  username at `http://localhost`, and what's said when no command line takes the username;
+- **the dry run** against the real run after it, the vault unlocked: the same logins by the same
+  names and for the same reasons; locked, it says it compared nothing;
+- a secret made while an import waits for the vault's lock keeps its name and value, and 1,001
+  logins for one long host each get a name that fits;
 - **CSV exports** from Chrome (a password with a comma, quotes and a line break), the
   Passwords app (OTPAuth becoming a TOTP secret that fills the current code, an unsupported
   one skipped), 1Password and Bitwarden (several URIs, its TOTP, notes skipped); a login with
@@ -3871,12 +3897,16 @@ fixture pages and a cookie-echo page in the VM, then:
 
 It uses its own vault folder in /tmp and a TEST build, and never the installed vault.
 
-`python3 tests/test_vault_codes.py` (132 checks, about 3 minutes; no VM) covers one-time codes and sign-in
+`python3 tests/test_vault_codes.py` (about 170 checks, about 3 minutes; no VM) covers one-time codes and sign-in
 links and human-mode fills, with its own ssh stub (the fill account's check, fill, read and open, and the
 desktop account's human-mode script) and a stand-in for osascript (`MCOMP_VAULT_TEST_OSASCRIPT`, test builds
 only), so no dialog is ever shown:
 - **stdin only:** a value on `give`'s or `code`'s command line is a usage error and never echoed; a line over
   4096 bytes and a value that isn't a code are refused before anything reaches the VM;
+- **while the vault is locked:** every place in the vault's Swift (the payment rails' too) that writes an audit
+  record without the vault's key is found, and each is a refusal of a kind on the one list of what may lack its MAC;
+  each of them, written by its own command and as an earlier version left it, passes `audit --verify` and reaches a
+  sink marked as not verified, with no notice of a changed log, while one that says the use went ahead is a problem;
 - **by hand:** `ask` returns the id at once, `requests` lists it, `needs_you.code_requested` reaches the spool
   with the site, kind, id and `why`; `give` from a pipe with no rule exits 7 naming `secrets approve ID`, and
   `approve ID` (the test build's Touch ID stand-in) fills it, with the value only on the stub's stdin; single
@@ -3998,7 +4028,7 @@ in the test, so no file holds one whole.
   a hub on older code: the refusal and `sh`'s withheld output say to run `hub stop`, then `hub start`; `update` leaves
   a hub that holds or shows a key alone.
 
-`python3 tests/test_secret_mint.py` (about 150 checks, about 2 minutes; no VM, no real key or account, no network but
+`python3 tests/test_secret_mint.py` (about 260 checks, about 2 minutes; no VM, no real key or account, no network but
 this Mac's loopback) covers keys made on the Mac (`secrets mint`; SECURITY.md "Keys made on the Mac (mint)"): a TEST
 build of the vault in a folder of its own, every passphrase and credential typed into a pseudo-terminal, a stand-in of
 IAM's Query API (each request's Signature Version 4 checked with `providers/aws/ec2.py`), Cloudflare's token API and
@@ -4019,8 +4049,20 @@ run time.
 - **lifecycle:** new names only; a first destination that fails (the new key deleted again, no record), and the
   same when that delete fails (kept for `mint retry`); a value a destination's form can't take (deleted again); a
   rotation that reaches only some destinations (the old key kept), `mint retry` finishing it and then deleting the old
-  key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as interrupted,
-  cleared by `mint revoke`); revoke naming the destinations; asking once outside the rules, never for a rotation;
+  key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as unknown, cleared
+  only by `mint resolve`); revoke naming the destinations; asking once outside the rules, never for a rotation;
+- **a key the vendor may have made is never forgotten:** a first mint and a rotation cut off while the vendor makes the
+  key (the unlock process ended there), and records another version left, each revoked and then resolved: the possible
+  key listed until then in `mint --rules` and `secrets status`, no mint, retry, second revoke or `mint remove` past it; a
+  revoke that stops halfway and is run again, and one stopped right after each of its writes in turn
+  (MCOMP_VAULT_TEST_MINT_STOP_AFTER); an answer naming another target; the vault unreadable once the vendor has made the
+  key, which is deleted there again;
+- **a kind changed meanwhile:** removed, or set up again with another credential, adapter or template, while a key of it is
+  being checked, made or sent; what a mint compares, field by field, as `MintKind` declares them;
+- **the Python an adapter runs with,** checked as a person's build does (where the Command Line Tools are installed): one
+  reached through a link or a folder of this account's, and macOS's own `/usr/bin/python3`, refused before the
+  passphrase; the Command Line Tools' stored, and run, as the program its links lead to; a setup stored under the path it
+  was named by, going on or refused by the same check; one that doesn't say where its Python is installed, refused;
 - **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
   on its standard input; an adapter changed since setup is refused; a locked vault is exit 3; a create the vault's
   locking stops before the adapter runs (MCOMP_VAULT_TEST_LOCK_BEFORE_MINT) is not made, leaves no record, and the same
@@ -4365,8 +4407,9 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
 - a test build: every rail's commands are the vault's forms and in its help, the selftest passes with every rail's
   checks; what the rails declare as the vault evaluates it (`_payment_rails`, test builds only): the core's requests
   are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
-  none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
-  `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
+  none is the core's, its withdrawable requests, the refusals it records while the vault is locked and its success events
+  are among its own, and a probe rail that declares `lock`, `pay` and `status` as its own takes none of them (served,
+  withdrawn, recorded while locked or given an event); and each rail's
   own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
   rules it can't read, "unclear": a permission with a condition or a "but" after it, a list's restricting item, a
   condition wrapped onto the next line or after a ";", a restricting word in another paragraph, list item or

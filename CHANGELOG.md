@@ -329,6 +329,11 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A one-time code or a payment asked for while the vault is locked no longer reads as a changed audit log**
+  (`vault/Sinks.swift`, `vault/PaymentRails.swift`; SECURITY.md "The audit log, and sending it off this Mac"). `secrets ask`,
+  `code`, `relay`, `pay`, `ap2 sign`, `shop-complete` and `shop-card` record their refusal then without the vault's key, as
+  a fill does, but `audit --verify` failed on it and the audit sinks got an `audit_tamper` notice in its place. They're
+  counted as unverified now, like a fill's, in logs that already hold them too.
 - **A `run_steps` step's `delivery_mode` can be null** (`lib/batch_steps.py`; SECURITY.md "The call as the driver reads
   it"): the step takes its batch's mode, as one that leaves it out does. For a mode that isn't one, the hub says which step
   it's in and sends nothing. What the hub checks before input (a browser that ignores background input, a computer that
@@ -388,6 +393,37 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **The API proxy sends a key only to the path it checked** (`vault/Proxy.swift`; SECURITY.md "API keys: short-lived tokens
+  through a proxy"). What `--api-path-prefix` allows is now held to the address that's really sent, byte for byte. A
+  request from the VM with a `#` in its address, a `.` or `..` segment with a `;` parameter, or a character a URL can't
+  hold as it is (`[`, `{`, `"`) is refused, and its answer says why. A program that sent such a character as it is had it
+  escaped by the proxy before: it has to percent-encode it itself now (`%5B` for `[`).
+- **An import gives a password only the sites it was saved for** (`vault/Import.swift`; SECURITY.md "Bringing logins in: Chrome,
+  CSV exports, a site's cookies"). `secrets import-passwords` takes each saved address as one site, whatever its path holds;
+  only Bitwarden's exports, which list several addresses in one cell, name several. If you imported logins before, look at the
+  sites `secrets list` shows for them, and set one that has a site it shouldn't again with the right ones and all of its other
+  settings, as `secrets list` shows them (`secrets set NAME --kind password --origin https://SITE --username USER --approval
+  each|session --project FOLDER --replace`, with `--origin` and `--project` once for each it has).
+- **Importing again never puts one site's password on another site's login** (`vault/Import.swift`). A stored login's password
+  changes only when the new one was saved for every site that login covers, and so does a 2FA code, by its own sites. One that
+  doesn't fit is left as it is; the summary names it, says why, and prints the command to change it yourself: all of its
+  settings are on it, so only the value changes. A saved login is matched by any of its addresses, not only the first; one that
+  `--site` leaves out brings nothing in. `--dry-run` says the same beforehand, comparing with what's stored while the vault is
+  unlocked. An update keeps the login's approval and is recorded with it and its own sites, a secret made while an import waits
+  is no longer overwritten, and very many logins for one long host no longer hang it.
+- **The Python that gets a mint's admin credential is the one that was checked** (`vault/Mint.swift`; SECURITY.md "Keys made on
+  the Mac (mint)"). Only root may be able to change every folder and link on the way to it, as it's named, and the program
+  they lead to is what `mint setup` keeps and what runs, not the name. macOS's own `/usr/bin/python3`, which only starts
+  another Python, is refused. Kinds set up without `--python` go on as they are; one whose Python doesn't pass says to run
+  `metacomputer secrets mint setup KIND --replace --keep-credential`.
+- **A key a mint may have made is never forgotten** (`vault/Mint.swift`; SECURITY.md "Keys made on the Mac (mint)"). Revoking a
+  mint that was cut off before its vendor answered dropped the note of the key that may exist there. It stays listed now,
+  with what it was for, its name at the vendor and when, in `mint --rules`, and `secrets status` says so too, until you've
+  looked there and run `mint resolve`. A revoke writes down each key it deletes, so one that stops halfway goes on when you
+  run it again. `mint setup --replace` and `mint remove` count a key minted while they waited for you, a mint makes nothing
+  once its kind was changed under it (its adapter, Python or template too), and a key the vendor made for another target than
+  the one asked for is kept as unknown, never delivered. If you revoked a mint that got no answer before this version, look at
+  the vendor for a key named "metacomputer NS/NAME" and the time.
 - **An odd answer from the virtual computer fails only its own call** (`lib/mcp_hub.py` driver_list,
   `lib/hubguards/__init__.py` answer_ok; SECURITY.md "The hub and its guards"). The handshake and the tool, resource and
   prompt lists are checked before the hub uses or saves them: one of the wrong shape, or a tool list with no tools in

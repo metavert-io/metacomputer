@@ -3748,10 +3748,15 @@ dies, the vault stops the request:
 
 All of these run in your own terminal and ask for the vault passphrase, like `set`; the
 values go from their source into the encrypted vault and nowhere else. The output names
-sites, counts, proposed secret names and masked usernames (`a***@example.com`) only, and
-`--dry-run` shows that much without opening the vault (or, for Chrome, the passwords).
-Everything imported starts at `each`: every use asks until you relax it (`policy`, or a
-rule).
+sites, counts, secret names and masked usernames (`a***@example.com`) only; a whole username
+is printed only in the command for changing a login that was left. `--dry-run` says what an
+import of passwords would do without asking for the passphrase (or opening Chrome's
+passwords): with the vault unlocked, it asks the unlock process which logins there are and
+says which would come in, which would be updated if their password is a new one, and which
+would be left and why (a stored login's 2FA codes it can't compare, and says so); with it
+locked, it says that nothing was compared.
+Everything an import makes starts at `each`: every use asks until you relax it (`policy`, or
+a rule). A login it updates keeps the approval you gave it.
 
 **Saved passwords from Chrome**, `import-passwords --browser chrome [--profile NAME]
 [--site HOST ...]`:
@@ -3771,6 +3776,33 @@ rule).
   refused), no value may pass 16 MB, and reading stops with nothing imported after 200,000
   rows, 256 MB of values or 60 seconds, or if the query ends early for any reason.
 
+**What an import may change** (Chrome's passwords and CSV exports alike). It never widens where
+a password goes:
+- **An address names one site**, by its scheme and host, whatever its path holds. Only
+  Bitwarden's exports list several addresses in one cell, and there a new one begins only
+  where a whole `https://` or `http://` starts after a comma. An address whose own path has a
+  comma and then another whole address can't be told from two there: look at the sites the
+  import prints for each login, every one of them (`--dry-run` first).
+- **A stored login gets a new password only when that one password was saved for every site
+  the login covers** (several saved logins with the same password count together). A saved
+  login is for a stored one when they share the username and any site. Otherwise the stored
+  one is left as it is, and the summary names it and says why: its saved logins have different
+  passwords, the saved one isn't for one of its sites, or a saved one matches another stored
+  login too. Only the password changes, never the sites: one that the saved login has and the
+  stored one doesn't is said as not added.
+- **A 2FA code is held to the same, by its own sites**, whatever becomes of its login's
+  password. A new one gets the sites it was saved for that its login covers. One saved with a
+  login that matches two stored ones is left: whose it is can't be told.
+- **What was left changes only by your hand.** The summary ends with a command for each, which
+  names all that `set` takes for it (its kind, every site, its username, approval and projects):
+  run as printed, it changes the value and keeps the rest. Where no command line takes the
+  username (it starts with `-`, say), it says to delete the login and import it again.
+- **A saved login that `--site` leaves out brings nothing in**, no code and no site either. It
+  counts only when its password or code differs from one that's to come in, and for the sites
+  it was saved for.
+- **What the vault holds is read again when the import writes**, so a secret made or changed
+  while it waited (for macOS's question, say) is never overwritten.
+
 **CSV exports**, `import-passwords --csv FILE`: Chrome's (`name,url,username,password,note`),
 the macOS Passwords app's (`Title,URL,Username,Password,Notes,OTPAuth`), 1Password's
 (`Title,Url,Username,Password,OTPAuth,...`) and Bitwarden's (`...,type,name,...,login_uri,
@@ -3779,8 +3811,8 @@ column (`OTPAuth`, `login_totp`) becomes a TOTP secret beside the login (`NAME-o
 it's a SHA1, 6-digit, 30-second code; others are skipped and said. The code is recorded as
 that login's own by the login's id (`totp_for` in the vault, `totp_for_id` and the name in
 the audit record): a random id each secret gets once and keeps through `set --replace`,
-never reused, unlike a name. Importing again replaces only that one, never another
-account's code on the same site, not even one whose login had the same name before.
+never reused, unlike a name. Importing again replaces only a code of that login's, never
+another account's on the same site, not even one whose login had the same name before.
 Deleting a login leaves its code tied to no login (`delete` says so); replacing a code with
 `set --replace` keeps its login. A replacement for another account (another kind, another
 username, or other sites) is a new secret with a new id: any code tied to the old one is
@@ -3865,8 +3897,8 @@ it expires.
 4. For each request the proxy:
    - holds at most 16 connections from one VM at once (each VM has its own count, so a VM
      holding all of its own never slows another; one more waits up to 15 s, then gets 503);
-   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no
-     `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
+   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no `#`,
+     no `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
      `Content-Length` or chunked but never both, at most 64 KB, and all of it within 10
      seconds of the connection however slowly it trickles in (408 after); anything else
      gets a 4xx or 5xx before a token is even looked at;
@@ -3876,8 +3908,10 @@ it expires.
      path prefix as approved: `set --replace` or `delete` ends it, so a token can never
      pick up a new value, host or wider scope;
    - checks the path: under `--api-path-prefix` if set, by whole segments (`/v1` allows
-     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments, no
-     encoded slashes (403 otherwise);
+     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments (with a
+     `;` parameter either), no encoded slashes or backslashes (403 otherwise). The path it
+     sends is the one it checked, byte for byte: one with a character that must be
+     percent-encoded in a URL (`[`, `{`, `"`) gets 400, never a rewritten path;
    - only then reads the body: at most 32 MB, within 300 seconds;
    - sends it to `https://<api-host><path>` with the real header in place of the token,
      checking the server's certificate against the system's trust;
@@ -4631,10 +4665,10 @@ AWS, Cloudflare or Fly.io themselves.
   name: the same kind, target, id name and destinations (a narrower `--to` or another `--id-as` is refused), never a
   name another key or a capture holds. A retry is allowed the same way, and goes through the required audit sinks.
 - **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
-  unknown until you resolve it. Never a destination left holding a deleted key without saying so: a rotation deletes the
-  old key only once every destination that held it has the new one, a mint that reached no destination deletes its new
-  key again, and `mint revoke` names every destination still holding a deleted key. Mint, retry, revoke and resolve of
-  one name never overlap.
+  unknown until you resolve it, whatever else is done with its name before that (your own revoke included). Never a
+  destination left holding a deleted key without saying so: a rotation deletes the old key only once every destination
+  that held it has the new one, a mint that reached no destination deletes its new key again, and `mint revoke` names
+  every destination still holding a deleted key. Mint, retry, revoke and resolve of one name never overlap.
 
 Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
 talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
@@ -4643,11 +4677,15 @@ lies about what it did. The hardening below still narrows what such code can rea
 **How adapters run, and why there.** Each kind's adapter is one Python file in its provider's folder
 (`providers/<name>/mint.py`), with the standard library only. `metacomputer secrets mint setup KIND` (your terminal, the
 passphrase) pins it (its real path and its SHA-256) and the Python that runs it, which must be one only root can
-change: the program, every folder above it and its whole installation (`sys.prefix`'s tree) owned by root and
-writable by no other account, checked at setup and again at every run. Apple's Command Line Tools' Python is one
-(`metacomputer secrets mint setup` uses it); Homebrew's, writable by your account, isn't. At each run the vault reads
-the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file
-is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
+change: every folder and every link on the way to it, as it's named and on to where each link leads, the program at the
+end of that way, and the whole installation it's a part of (`sys.prefix`'s tree), all owned by root and writable by no
+other account, checked at setup and again at every run. That program is what's kept and what runs, never the name it was
+given by. Apple's Command Line Tools' Python is one (`metacomputer secrets mint setup` uses it); Homebrew's, writable by
+your account, isn't, and neither is macOS's own `/usr/bin/python3`, which only starts another Python, one that files of
+your account can choose. A kind whose Python doesn't pass, or whose setup doesn't say where that Python is installed, is
+refused until you set it up again. At each run the vault reads the adapter once, checks those bytes against the pin and
+runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no
+file is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
 with the vault's fixed environment (`PATH`, `HOME`, the C locale), in its own process group, within 90 seconds, its
 output read up to 1 MiB and its error output dropped; the request (the admin credential among it) goes on its standard
 input, one answer (an outcome and a code, or the key's id and value) comes on its standard output. An adapter changed
@@ -4663,7 +4701,12 @@ Cloudflare account or a Fly organization) has a generation; every key records th
 again with another credential or settings starts a new generation and keeps the earlier one's credential and settings,
 inside the vault, for as long as a key made with it is still live: a rotation or a revoke deletes each key with the
 setup that made it, so a vendor's "no such key" is proof it's gone. `mint remove KIND` is refused while a key made with
-it is still live.
+it is still live, or may be. Both go by the vault as it is when they write it, not as it was when you started typing,
+and a mint's record is reserved only while its kind is still set up as the mint read it: a key made at the same moment
+never loses what it's deleted with. Setting the kind up again with its credential kept (another adapter, Python or
+template) counts too, and the adapter that deletes a key is the one its kind is set up with by then. While the vault can't
+be read (after a `rekey`, until you unlock it again) nothing is deleted there, but for a key a mint has only just made and
+can't write down: that one goes again, with what made it.
 
 **Mint rules are yours, made only at your own terminal.** `metacomputer secrets rule add mint --kind KIND --targets
 PATTERN ... --names NS/PATTERN ... --to DEST ... [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]
@@ -4694,7 +4737,8 @@ value, and everything is checked again on the vault as it is once you've answere
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
 every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
 name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
-before the vendor is asked; the adapter answers with an outcome:
+before the vendor is asked, and only while the kind's setup is still the one that was read; the adapter answers with an
+outcome:
 - **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
@@ -4702,13 +4746,14 @@ before the vendor is asked; the adapter answers with an outcome:
 - **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
   request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
-  that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
-  rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
-  id, the vault deletes that key at once (an AWS key IAM made for another user than the one asked for is deleted under
-  that user, by the adapter, or else listed under it); otherwise the name can't be minted again until you've looked at
-  the vendor and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped
-  before the answer was recorded leaves the name's record pending, which counts the same way; a record in a state this
-  version doesn't know counts as unknown too, never dropped.
+  that isn't a key the vault keeps, or a key for another target than the one asked for, whatever the adapter calls it):
+  a key may exist, so it's kept and never delivered: a first mint's record stays as `unknown`; on a rotation the earlier
+  key stays the current one and the possible key is listed with it. When the answer had a usable id, the vault deletes
+  that key at once (one for another target, like an AWS key IAM made for another user, is deleted there by the adapter, or
+  else listed under that target with its id); otherwise the name can't be minted again until you've looked at the vendor
+  and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped before the answer
+  was recorded leaves the name's record pending, which counts the same way; a record in a state this version doesn't know
+  counts as unknown too, never dropped.
 
 Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
@@ -4729,9 +4774,14 @@ command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAM
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
 holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked; for
-a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the current one, with
-its destinations.
+`--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
+goes on when you run it again, and nothing delivers a deleted key or lists one nobody made meanwhile. A key that may exist
+and has no id to delete it by (a mint cut off before its
+answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
+its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
+mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable
+answer may have made, once you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key
+being replaced back as the current one, with its destinations.
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a
@@ -5277,10 +5327,11 @@ you've just given the passphrase.
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a line that isn't a record, or
   an empty log, as a failure; it says "checks out" only when the check ran and found
-  nothing. Refusals written while the vault is locked come from a client without the
-  key; they carry no MAC and are counted as unverified. A record of a kind only the vault
-  writes (a fill that went ahead, a token, a `begin`, an unlock) without a valid MAC is a
-  forgery, and so is any record whose `mac` is present but isn't a matching string.
+  nothing. Refusals written while the vault is locked (any command's: a fill, a token, a
+  one-time code, a payment) come from a client without the key; they carry no MAC and are
+  counted as unverified. A record of a kind only the vault writes (a fill that went ahead,
+  a token, a `begin`, an unlock) without a valid MAC is a forgery, and so is any record
+  whose `mac` is present but isn't a matching string.
 - **Upgrading.** A vault made by an earlier version gets its audit key on its first
   change after the upgrade, and records the log's last seq then: records up to it are
   **legacy** (no MAC expected; counted, and sent to sinks, as unverified), never
