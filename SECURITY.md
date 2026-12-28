@@ -2126,6 +2126,10 @@ say which mode is.
   private name: `record stop` finishes the main VM's without the computer; the record of what was on another computer's
   screen goes with its runtime folder, so that file is yours to look at or delete. Whatever else is in the VM's
   `~/metacomputer-runs` goes with the VM: `metacomputer recordings --sync` copies it first.
+- **`reset`, `restore`, `build --replace` and `baseline` finish it first too,** then copy the VM's recordings to this Mac.
+  One that can't be finished then (`RECORD_TO=guest`) is finished by the next `record stop` with what came here, never with
+  what the VM there is now has by that name. When nothing of it came, its record goes and its name is free again; the
+  command says so, and names the file that `recordings --sync` has copied by that name.
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.

@@ -1531,6 +1531,10 @@ VM, and checks:
 - a recording whose VM went away: `restore_from` and `stop` with the VM already off
   still save what was streamed, and `record start` saves a stale streamed recording
   first instead of refusing;
+- an unfinished recording (`RECORD_TO=guest`) whose VM is reset, restored (by its provider or its Mac host too) or cleared
+  for a new baseline. With nothing of it here its record and its name go, and the command says so, or names the copy made
+  just before; with some or all of it here `record stop` finishes it with that, never with what the new VM has by that
+  name. A VM that isn't deleted, or doesn't delete its recordings, changes nothing, and asking twice says nothing twice;
 - a `record stop` that's cut short, with real ffmpeg but for the step that never ends: Ctrl-C, a TERM, the terminal
   closing, the command killed, everything it runs killed and the Mac restarting, while it converts the stream, copies the
   VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is

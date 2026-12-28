@@ -984,7 +984,9 @@ hosted_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   handoff_hold_unless_override
   case "$c:$del" in
     restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded"
-               remote_py checkpoint --vm "$VM_NAME" restore "$name" ;;
+               finish_recording
+               remote_py checkpoint --vm "$VM_NAME" restore "$name" || return $?
+               recordings_gone ;;
     checkpoint:1) confirm "Delete $VM_NAME's checkpoint '$name' on $(remote_where)?"
                   remote_py checkpoint --vm "$VM_NAME" delete "$name" ;;
     *) vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run 'metacomputer --vm $VM_NAME stop' first"
@@ -1904,11 +1906,14 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   expect_guard   # again, right before the working VM is deleted and replaced
   # Its storage location (VM_STORAGE), checked again now, before anything is deleted: the copy stays there.
   mc_clone_args "$src" "$VM_NAME"
-  if vm_exists "$VM_NAME"; then runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"; fi
+  if vm_exists "$VM_NAME"; then
+    runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"
+    recordings_gone
+  fi
   say "cloning $src -> $VM_NAME"
   mc_clone_args "$src" "$VM_NAME"
   "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
-  rm -f "$RUN_DIR/recordings-in-vm"      # (what only the replaced VM had was copied or given up, above)
+  recordings_gone      # (there was no VM to delete, then: the copy got its name)
   ok "restored from $label"
   rm -f "$RUN_DIR/build-unfinished-$VM_NAME" "$RUN_DIR/seed.iso"     # it's $label's copy now, not a build under way
   emit_event lifecycle "$evtype" info "The virtual computer $VM_NAME was replaced by $label" "" "from=$src"
@@ -2036,7 +2041,8 @@ do_baseline() {
   finish_recording
   if [ $was_running = 1 ]; then
     # The baseline mustn't carry recordings, so they're copied and then deleted in the VM: only once the copy is whole.
-    sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null || true
+    sync_or_stop baseline; events_watcher_stop
+    if gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null; then recordings_gone; fi
     vm_stop "$VM_NAME"
     stopped_or_die "copying it to the baseline" "The baseline wasn't replaced"
     storage_release --quiet
@@ -2162,7 +2168,8 @@ record_env() { # what status and security show about recordings (lib/recording.p
 #               stop's, its length says better)
 #   early=1     its stream had ended before that; cut=1: the VM couldn't be reached to stop its recorder
 #   copied=1    the VM's video is here whole (guest)
-#   gone=1      the VM was deleted since (vm delete): what's here of the video is all there will be (guest)
+#   gone=1      the VM doesn't have it any more (scripts/lib.sh recordings_gone): what's here of the video is all there
+#               will be (guest)
 #   named=EXT   it has been checked and gets its own name next, NAME.EXT (why= what to say of it: rec_fail's reasons)
 record_state() { # KEY: what that record says for KEY (nothing when it doesn't, or there's none)
   sed -n "s/^$1=//p" "$RUN_DIR/manual-recording" 2>/dev/null
@@ -2187,13 +2194,7 @@ record_taken() { # DIR NAME [ID]: whether a recording there has that name, or wi
     exit 1 )
 }
 record_here() { # whether any of the video of this computer's recording is on this Mac, or may be (its folder can't be read)
-  local dir name id named f; dir="$(record_state dir)"; name="$(record_state name)"; id="$(record_state id)"; named="$(record_state named)"
-  ls "$dir/" >/dev/null 2>&1 || return 0
-  for f in "$dir/.$name.$id."{unfinished,copying,blanking}.{mkv,mp4} ${named:+"$dir/$name.$named"}; do
-    [ ! -s "$f" ] || return 0
-  done
-  # (An earlier version's has its own name from the start; one with a description file is another computer's: record stop.)
-  [ -z "$(record_state format)$named" ] && [ ! -e "$dir/$name.json" ] && { [ -s "$dir/$name.mkv" ] || [ -s "$dir/$name.mp4" ]; }
+  "$PY" "$LAB_ROOT/lib/recording.py" here "$RUN_DIR/manual-recording"
 }
 record_reserve() { # DIR NAME ID: that name is this recording's from now on: its private file is there, still empty. 1 when
   # another took it meanwhile (looked for once this one's file is there: of two that start at once, neither misses the
@@ -2425,8 +2426,8 @@ do_record() {
       late="$(record_state late)"; early="$(record_state early)"; cut="$(record_state cut)"; id="$(record_state id)"
       [ -n "$id" ] || { id="$(record_id)"; record_note "id=$id"; }          # (an earlier version's has none)
       local out="$dir/$name.mp4" file stream log="${dir:?}/${name:?}.stream.log" guest="$GUEST_RUN_DIR/manual/$name.mp4"
-      # Whether the VM has a video of it as well (RECORD_TO=guest, and it wasn't deleted since).
-      local inside="" rest="the VM it was in was deleted"
+      # Whether the VM has a video of it as well (RECORD_TO=guest, and the VM wasn't deleted or replaced since).
+      local inside="" rest="the VM doesn't have it any more"
       if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1; rest="the file stays in the VM: $(esc_text "$guest")"; fi
       file="$(record_private "$dir" "$name" "$id" unfinished mp4)"; stream="$(record_private "$dir" "$name" "$id" unfinished mkv)"
       if [ -z "$ended" ]; then

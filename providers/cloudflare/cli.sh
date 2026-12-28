@@ -164,15 +164,13 @@ pv_cloudflare_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS.
       owners_check
       confirm "Put '$VM_NAME' back to $what? Its current state is discarded, it's started again from the snapshot (open apps close) and its connections are cut (host recordings and results are kept)"
       handoff_hold_unless_override
-      if [ -s "$RUN_DIR/manual-recording" ]; then
-        say "finishing the desktop recording first"
-        ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
-      fi
+      finish_recording
       hub_stop
       view_tunnel_close
       t0=$(date +%s)
       out="$(remote_py checkpoint --vm "$VM_NAME" restore "$label")" || die "Cloudflare didn't restore '$label' (above)"
       ok "restored at Cloudflare and started again in $(( $(date +%s) - t0 )) s; waiting for the desktop"
+      recordings_gone
       pv_cloudflare_wait_desktop
       ok "desktop back $(( $(date +%s) - t0 )) s after the restore began (open apps closed: launch them again)"
       emit_event lifecycle "$([ "$cmd" = reset ] && echo reset || echo restored)" info "The computer $VM_NAME was put back to $label" "" "from=$label"

@@ -184,7 +184,9 @@ PROGRAMS = {
     "lib/proxywrap.py": P("py", [["--", "/usr/bin/true"], ["--id", "sprite-1", "--check", "1", "/usr/bin/true", "--", "/usr/bin/true", "-x"]]),
     "lib/recording.py": P("py", [["probe", "f.mkv"], ["capture", "--max-bytes", "10", "--timeout", "5", "--", "ssh", "-T", "h"],
                                  # record_stream_start (bin/metacomputer): the stream's Mac half, keeping the lock
-                                 ["save", "f.mkv", "--min-free-gb", "10", "--hold-fd", "6", "--running", "s", "--", "ssh", "-T", "h"]],
+                                 ["save", "f.mkv", "--min-free-gb", "10", "--hold-fd", "6", "--running", "s", "--", "ssh", "-T", "h"],
+                                 # record_here (bin/metacomputer) and recordings_gone (scripts/lib.sh)
+                                 ["here", "s"], ["vm-gone", "s", "--copies", "d"]],
                           synth=True),
     "lib/shot.py": P("py", [["s.png", "--min-free-gb", "10", "--timeout", "120", "--caller", "1", "--", "ssh", "-T", "h"]],
                      synth=True),                      # bin/metacomputer do_shot

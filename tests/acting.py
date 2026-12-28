@@ -178,6 +178,7 @@ PROGRAMS = {
     # save starts the guest's recorder stream: it checks a --hold-fd it's handed is a hold, else looks for itself
     "lib/recording.py": {"sidecar": NONE, "finalize": NONE, "moments": NONE, "probe": NONE, "unsynced": NONE, "blank": NONE,
                          "publish": NONE, "note": NONE, "starting": NONE, "streaming": NONE, "end-stream": NONE,   # (this Mac's half)
+                         "here": NONE, "vm-gone": NONE,          # (this Mac's record of one)
                          "save": ACTS, "capture": THROUGH},      # capture: the caller's command, a read of the guest
     "lib/shot.py": THROUGH,                                 # the caller's command after `--` (a read of the guest)
     "lib/remote.py": {

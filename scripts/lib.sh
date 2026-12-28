@@ -1131,6 +1131,14 @@ runner_delete() {
   mc_sa "$1"   # the location vm_dir found it in (VM_STORAGE's, or MC_LOC's for one call: vm move's originals)
   "$LUME" delete "$1" --force ${MC_SA[@]+"${MC_SA[@]}"}
 }
+# This computer's VM doesn't have its recordings any more: it was deleted or replaced, or they were deleted in it once
+# they had been copied. Called only when that's certain; nothing on this Mac waits for them from then on, and a warning
+# says what it means for a desktop recording that wasn't finished (lib/recording.py vm-gone; --quiet: the caller said it).
+recordings_gone() { # [--quiet]
+  local said
+  said="$("$PY" "$LAB_ROOT/lib/recording.py" vm-gone "$RUN_DIR/manual-recording" --copies "$LAB_ROOT/recordings/guest-runs")" || true
+  [ -z "$said" ] || [ "${1:-}" = --quiet ] || warn "$said"
+}
 # DIR NAME: DIR is NAME's own folder: a real folder of yours (not a link) holding a disk.img and a config.json
 # of yours (not links), whose MAC address is the one Lume reports for NAME (random for each VM).
 vm_dir_is() {

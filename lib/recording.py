@@ -34,6 +34,13 @@ The description file written beside each recording, the Mac's half of a streamed
   recording.py note STATE [--new] KEY=VALUE...
                                          what `record start` and `record stop` keep about a recording until
                                          it's finished, written whole (--new: a new one)
+  recording.py here STATE                whether any of the video of the recording STATE describes is on this
+                                         Mac, or may be (exit 0), or not (1)
+  recording.py vm-gone STATE --copies DIR
+                                         the VM doesn't have its recordings any more (it was deleted or replaced, or
+                                         they were deleted in it): what's kept about them says so from then on.
+                                         Prints what that means for one that wasn't finished (DIR: where
+                                         recordings --sync copies to)
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
                                          CMD's output (a VM's answer), at most N bytes within S
                                          seconds: past either, CMD is stopped and nothing is printed
@@ -1181,11 +1188,30 @@ def cmd_publish(a):
     return 0
 
 
-def cmd_note(a):
-    """KEY=VALUE... in STATE, what `record start` and `record stop` keep until a recording is finished: the file is
-    replaced whole and is on the disk when this returns, so whatever ends the Mac or the command, what was noted holds.
-    Without --new, only in one that's there."""
+def write_state(path, said):
+    """SAID as what's kept about a recording (read_state) at PATH: the file is replaced whole and is on the disk when this
+    returns, so whatever ends the Mac or the command, what was noted holds. False, and why on stderr, when it can't be."""
     import tempfile
+    folder, tmp = os.path.dirname(os.path.abspath(path)), None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".manual-recording.", dir=folder)      # (0600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+        settle(tmp)
+        os.replace(tmp, path)
+    except OSError as e:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        print(f"metacomputer: can't write {path}: {e.strerror}", file=sys.stderr)
+        return False
+    settle(folder)
+    return True
+
+
+def cmd_note(a):
+    """KEY=VALUE... in STATE, what `record start` and `record stop` keep until a recording is finished (write_state).
+    Without --new, only in one that's there."""
     said = {} if a.new else read_state(a.state)
     if not (a.new or said):
         print("recording.py note: no recording's state there", file=sys.stderr)
@@ -1196,20 +1222,80 @@ def cmd_note(a):
             print("recording.py note: KEY=VALUE, on one line", file=sys.stderr)
             return 2
         said[k] = v
-    folder, tmp = os.path.dirname(os.path.abspath(a.state)), None
+    return 0 if write_state(a.state, said) else 1
+
+
+def private_files(said):
+    """The private files (PRIVATE) that the recording SAID describes (read_state) can have."""
+    names = [f".{said.get('name', '')}.{said.get('id', '')}.{what}.{ext}"
+             for what in ("unfinished", "copying", "blanking") for ext in ("mkv", "mp4")]
+    return [os.path.join(said.get("dir", ""), n) for n in names if PRIVATE.fullmatch(n)]
+
+
+def holds(path):
+    """Whether there's a file there with something in it."""
+    with contextlib.suppress(OSError):
+        return os.path.getsize(path) > 0
+    return False
+
+
+def video_here(said):
+    """Whether any of the video of the recording SAID describes is on this Mac, or may be (its folder can't be read)."""
+    folder, named = said.get("dir", ""), said.get("named", "")
     try:
-        fd, tmp = tempfile.mkstemp(prefix=".manual-recording.", dir=folder)      # (0600)
-        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.writelines(f"{k}={v}\n" for k, v in said.items())
-        settle(tmp)
-        os.replace(tmp, a.state)
-    except OSError as e:
-        if tmp is not None:
+        os.listdir(folder)
+    except OSError:
+        return True
+    own = os.path.join(folder, said.get("name", ""))
+    # (An earlier version's has its own name from the start; one with a description file is another computer's.)
+    ends = [named] if named else ["mkv", "mp4"] if not said.get("format") and not os.path.exists(own + ".json") else []
+    return any(holds(f) for f in private_files(said) + [f"{own}.{ext}" for ext in ends])
+
+
+def cmd_here(a):
+    said = read_state(a.state)
+    return 0 if said and video_here(said) else 1
+
+
+def cmd_vm_gone(a):
+    """The VM doesn't have its recordings any more: it was deleted or replaced, or they were deleted in it once they had
+    been copied. Nothing waits for it from then on: this Mac's notes of what only the VM had (bin/metacomputer
+    record_in_vm) go, and so do the record and the name of a recording nothing of which is here. Of one that is, in part or
+    whole, both stay, and `record stop` finishes it with that. Asked again, it changes nothing and says nothing. 1 when
+    it can't be noted."""
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(os.path.dirname(os.path.abspath(a.state)), "recordings-in-vm"))
+    said = read_state(a.state)
+    here = bool(said) and video_here(said)
+    if not said or here and (said.get("mode") != "guest" or said.get("gone")):
+        return 0
+    name, now = said.get("name", ""), f"{time.time():.2f}"
+    copy = os.path.join(a.copies, "manual", f"{name}.mp4")
+    copy = f"what `metacomputer recordings --sync` has copied by that name is {copy}" if holds(copy) else ""
+    if here:
+        if not said.get("ended"):               # (it ended with the VM, if it hadn't before)
+            said.update(stopping=said.get("stopping") or now, ended=now, late="1")
+        if not write_state(a.state, {**said, "gone": "1"}):
+            return 1
+        words = "" if said.get("copied") else (
+            f"the recording '{name}' isn't finished, and the VM doesn't have it any more: `metacomputer record stop` "
+            "finishes it with what came here" + (f"; {copy}" if copy else ""))
+    else:
+        for f in private_files(said):           # (empty: what kept its name for it)
             with contextlib.suppress(OSError):
-                os.unlink(tmp)
-        print(f"metacomputer: can't write {a.state}: {e.strerror}", file=sys.stderr)
-        return 1
-    settle(folder)
+                os.unlink(f)
+        try:
+            os.unlink(a.state)
+        except OSError as e:
+            print(f"metacomputer: can't remove {a.state}: {e.strerror}", file=sys.stderr)
+            return 1
+        words = "" if said.get("named") else (  # (it had its own name already, and was moved or deleted since)
+            f"the recording '{name}' wasn't finished, and the VM doesn't have it any more: "
+            + (copy or "nothing of it came to this Mac"))
+    if words:
+        import secretmask
+        from termsafe import escape_for_terminal as esc
+        print(esc(secretmask.for_this_computer(words)))
     return 0
 
 
@@ -1339,7 +1425,7 @@ def unfinished(run_dir, folder):
             how = "`metacomputer record stop`" if name is None else f"`metacomputer --vm {name} record stop`"
             away = said.get("mode") == "guest" and not said.get("copied")
             out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). "
-                       + ("Nothing of it is lost: " if not away else "Its VM was deleted before all of it had come: "
+                       + ("Nothing of it is lost: " if not away else "The VM doesn't have it any more, and not all of it came here: "
                           if said.get("gone") else "Its video is still in the VM: ")
                        + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
     for m in left if known is not None else ():
@@ -1477,6 +1563,11 @@ def main():
     nt.add_argument("state")
     nt.add_argument("--new", action="store_true")
     nt.add_argument("words", nargs="+")
+    he = sub.add_parser("here")
+    he.add_argument("state")
+    vg = sub.add_parser("vm-gone")
+    vg.add_argument("state")
+    vg.add_argument("--copies", required=True)
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)
@@ -1495,7 +1586,8 @@ def main():
     a.command = command
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
             "starting": cmd_starting, "streaming": cmd_streaming, "end-stream": cmd_end_stream, "finalize": cmd_finalize,
-            "blank": cmd_blank, "publish": cmd_publish, "note": cmd_note, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
+            "blank": cmd_blank, "publish": cmd_publish, "note": cmd_note, "here": cmd_here, "vm-gone": cmd_vm_gone,
+            "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
 
 
 if __name__ == "__main__":

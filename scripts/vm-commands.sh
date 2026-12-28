@@ -1060,7 +1060,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
       runner_delete "$v" >/dev/null || die "couldn't delete $v (above); deleted so far: ${gone[*]:-nothing}"
       gone+=("$v")
     fi
-    [ "$v" != "$VM_NAME" ] || vm_deleted_recording
+    [ "$v" != "$VM_NAME" ] || recordings_gone --quiet      # (not before: until then a refusal leaves everything as it was)
   done
   if [ -n "$settings_file" ]; then
     rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
@@ -1128,23 +1128,6 @@ vm_delete_recording() {
   fi
   [ "$force" != 1 ] || { warn "the only whole video of a recording goes with $VM_NAME: $at"; return 0; }
   die "not deleting $VM_NAME: only it has the whole video of a recording ($at). Copy it first (metacomputer --vm $VM_NAME recordings --sync; in your own terminal when a secret was on screen), or add --force to delete it too. Nothing was deleted"
-}
-# Once the computer is deleted, and not before (until then a refusal leaves everything as it was): what only it had is gone, so
-# this Mac's notes of that go, and so do the record and the name of a desktop recording nothing of which is here. Of one that
-# is here, in part or whole, both stay, and record stop finishes it with that.
-vm_deleted_recording() {
-  local dir name id now
-  rm -f "$RUN_DIR/recordings-in-vm"
-  [ -s "$RUN_DIR/manual-recording" ] || return 0
-  if record_here; then
-    [ "$(record_state mode)" = guest ] || return 0
-    now="$(record_now)"                   # (it ended with the computer, if it hadn't before; in a subshell: a note may die)
-    ( [ -n "$(record_state ended)" ] || record_note "stopping=$now" "ended=$now" late=1; record_note gone=1 ) || true
-  else
-    dir="$(record_state dir)"; name="$(record_state name)"; id="$(record_state id)"       # (its files are empty: record_here)
-    rm -f "$(record_private "$dir" "$name" "$id" unfinished mp4)" "$(record_private "$dir" "$name" "$id" unfinished mkv)" \
-      "$(record_private "$dir" "$name" "$id" copying mp4)" "$RUN_DIR/manual-recording"
-  fi
 }
 # The recordings whose whole video only the computer has, a name a line: those that record stop left there (bin/metacomputer
 # record_in_vm) and that are there still, unless a file of that size is here, from recordings --sync or as the recording.
@@ -1288,7 +1271,7 @@ vm_delete_remote() {
     MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 && gone+=("its vault's live tokens and tunnel (the vault is locked)")
   fi
   rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
-  vm_deleted_recording
+  recordings_gone --quiet
   if [ "$run" = 1 ]; then a="$(vm_rmtree "$lab_p" ".run-vms/$VM_NAME")" || warn "kept its runtime folder: $a"; fi
   if [ "$del_vault" = 1 ]; then
     [ ! -S "$own_vault/vault.sock" ] || [ ! -x "$VAULT_BIN" ] || MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 || true

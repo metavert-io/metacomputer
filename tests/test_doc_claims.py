@@ -19,6 +19,7 @@ weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses
 import ast
 import base64
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -669,18 +670,42 @@ def delete_asks_for_recordings():
             and gone_with_the_computer())
 
 
-def gone_with_the_computer():
-    """What vm delete forgets of a computer's recordings goes once the computer is deleted, before its runtime folder does, and
-    the unfinished one's record only when nothing of it is here; record stop finishes what is without asking the computer."""
-    rec, sh = function_text("do_record"), lambda f: fn_src("scripts/vm-commands.sh", f)
-    vd, far, forgets = sh("vm_delete"), sh("vm_delete_remote"), sh("vm_deleted_recording")
-    return (vd.index('runner_delete "$v"') < vd.index('[ "$v" != "$VM_NAME" ] || vm_deleted_recording') < vd.index("vm_rmtree")
-            and far.rindex("remote_py delete") < far.index("vm_deleted_recording") < far.index('vm_rmtree "$lab_p"')
-            and not re.search(r"\brm\b", sh("vm_delete_recording"))
-            and forgets.index("if record_here; then") < forgets.index("record_note gone=1") < forgets.index("\n  else\n")
-            < forgets.index('"$RUN_DIR/manual-recording"\n  fi') and '[ ! -s "$f" ] || return 0' in function_text("record_here")
+def forgets_what_went():
+    """What's kept of a computer's recordings changes once the VM doesn't have them any more (scripts/lib.sh recordings_gone):
+    the unfinished one's record goes only when nothing of it is here, and record stop finishes what is without asking the VM."""
+    import inspect
+    import recording
+    rec, gone, here = function_text("do_record"), inspect.getsource(recording.cmd_vm_gone), inspect.getsource(recording.video_here)
+    return ('recording.py" vm-gone "$RUN_DIR/manual-recording"' in fn_src("scripts/lib.sh", "recordings_gone")
+            and gone.index("here = bool(said) and video_here(said)") < gone.index("if here:") < gone.index('"gone": "1"')
+            < gone.index("\n    else:\n") < gone.index("os.unlink(a.state)")
+            and "return any(holds(f) for f in private_files(said)" in here and "except OSError:\n        return True" in here
             and 'if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1;' in rec
             and 'if [ -n "$inside" ]; then vm_copy_video "$guest" "$copying" || rc=$?; else rc=1; fi' in rec)
+
+
+def gone_with_the_computer():
+    """vm delete says so once the computer is deleted, before its runtime folder goes."""
+    sh = lambda f: fn_src("scripts/vm-commands.sh", f)
+    vd, far = sh("vm_delete"), sh("vm_delete_remote")
+    return (vd.index('runner_delete "$v"') < vd.index('[ "$v" != "$VM_NAME" ] || recordings_gone --quiet') < vd.index("vm_rmtree")
+            and far.rindex("remote_py delete") < far.index("recordings_gone --quiet") < far.index('vm_rmtree "$lab_p"')
+            and not re.search(r"\brm\b", sh("vm_delete_recording")) and forgets_what_went())
+
+
+def gone_with_the_replaced_vm():
+    """reset, restore, build --replace and baseline finish the desktop recording first, and say that the VM doesn't have its
+    recordings any more only once it's deleted, restored elsewhere, or has deleted them itself."""
+    restore, base, hosted = function_text("restore_from"), function_text("do_baseline"), function_text("hosted_snapshot")
+    build = raw("scripts/build-vm.sh")
+    hooks = [m.group(0) for p in sorted(glob.glob(os.path.join(LAB, "providers", "*", "cli.sh")))
+             for m in re.finditer(r"^pv_\w+_snapshot\(\) \{.*?^\}$", open(p).read(), re.S | re.M)]
+    return ("finish_recording" in function_text("save_and_stop") and "finish_recording" in base
+            and restore.index('runner_delete "$VM_NAME"') < restore.index("recordings_gone")
+            and "if gssh ops 'rm -rf ~/metacomputer-runs/*' >/dev/null; then recordings_gone; fi" in base
+            and build.index('runner_delete "$vm"') < build.index('[ "$vm" != "$VM_NAME" ] || recordings_gone')
+            and len(hooks) >= 3 and all(h.index("finish_recording") < h.index(' restore "$') < h.index("recordings_gone")
+                                        for h in (*hooks, hosted)) and forgets_what_went())
 
 
 def asked_if_it_runs():
@@ -835,7 +860,7 @@ def sync_before_delete():
             and restore.index('save_and_stop "$evtype"') < restore.index('runner_delete "$VM_NAME"')
             and 'save_and_stop "build --replace"' in function_text("do_build_save")
             and build.index('_build-save ${DISCARD:+"$DISCARD"} 2>&"$ASK_FD" 3>&- || exit 1\n') < build.index('runner_delete "$vm"')
-            and "sync_or_stop baseline; events_watcher_stop; gssh ops 'rm -rf ~/metacomputer-runs/*'" in function_text("do_baseline")
+            and "sync_or_stop baseline; events_watcher_stop\n    if gssh ops 'rm -rf ~/metacomputer-runs/*'" in function_text("do_baseline")
             and "do_recordings --sync >/dev/null && whole=1" in stop and '[ $whole = 1 ] && [ $rc = 0 ] && return 0' in stop
             and stop.count("$whole = 1") == 1   # both checks every time: no way out on the copy alone
             and 'recording.py" unsynced' in stop
@@ -2719,6 +2744,14 @@ CLAIMS = [
                     r"nothing of it is here\. What's here of one stays under its private name: `record stop` finishes the main "
                     r"VM's without the computer; the record of what was on another computer's screen goes with its runtime folder",
      lambda m: gone_with_the_computer()),
+    ("SECURITY.md", r"`reset`, `restore`, `build --replace` and `baseline` finish it first too,\*\* then copy the VM's recordings to "
+                    r"this Mac\. One that can't be finished then \(`RECORD_TO=guest`\) is finished by the next `record stop` with "
+                    r"what came here, never with what the VM there is now has by that name\. When nothing of it came, its record "
+                    r"goes and its name is free again; the command says so, and names the file that `recordings --sync` has copied",
+     lambda m: gone_with_the_replaced_vm() and sync_before_delete()),
+    ("CHANGELOG.md", r"if that VM is reset, restored, built again or cleared for a new baseline first, `record stop` finishes it "
+                     r"with what came to this Mac, and when nothing did, its name is free again",
+     lambda m: gone_with_the_replaced_vm()),
     ("docs/commands.md", r"Finishes its desktop recording first, and refuses, unless `--force`, when it can't, or when only the VM "
                          r"has the whole video of one that `record stop` was to copy \(it says how to copy it\)",
      lambda m: delete_asks_for_recordings()),

@@ -42,6 +42,7 @@ REC = os.path.join(LAB, "lib", "recording.py")
 CLI = os.path.join(LAB, "bin", "metacomputer")
 LIB_SH = os.path.join(LAB, "scripts", "lib.sh")
 LOCKS = ("mc_lock_dir", "lock_fd_held", "lock_fd_take", "lock_hold", "vm_lock_name")    # real, in the test's own folder
+LIB_FUNCS = LOCKS + ("recordings_gone",)
 FAILS = []
 sys.path[:0] = [os.path.join(LAB, "lib"), os.path.join(LAB, "tests")]
 from waits import until, written  # noqa: E402
@@ -244,7 +245,7 @@ def cli_script(td, funcs, body, defaults=True, cfg=""):
         cfg,
         f'LAB_ROOT="{lab}"; RUN_DIR="{td}/run"; LOG_DIR="{td}/logs"; VM_NAME=t; PY="{sys.executable}"; SELF=/bin/true',
         f'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"; MCOMP_LOCK_DIR="{td}/locks"',
-        STUBS, number, *(function(open(LIB_SH).read(), f) for f in LOCKS), *(function(src, f) for f in funcs), body])
+        STUBS, number, *(function(open(LIB_SH).read(), f) for f in LIB_FUNCS), *(function(src, f) for f in funcs), body])
 
 
 def run_bash(script, env=None, timeout=60):
@@ -2259,7 +2260,7 @@ def deleted_with_checks():
             return [n for n in without_ids(os.listdir(c.rec)) if not n.endswith((".log", ".json"))] if os.path.isdir(c.rec) else None
         if kind == "away":
             os.rename(c.rec, c.rec + "-away")
-        r = c.cli(vm_delete_step() + "force=1; DP_VM=present\nvm_delete_recording; vm_deleted_recording", FAKE_VM="down",
+        r = c.cli(vm_delete_step() + "force=1; DP_VM=present\nvm_delete_recording; recordings_gone --quiet", FAKE_VM="down",
                   PATH=f"{c.td}/tools:{bare}")
         noted, then = os.path.exists(c.state), left()
         if kind == "away":
@@ -2287,8 +2288,9 @@ def deleted_with_checks():
         kept = [os.path.join(x["c"].rec, n + ".mp4") for x, n in ((g, "part"), (h, "earlier"))]
         check("...a part of it came: that stays, listed as unfinished, and record stop finishes it without the computer, black "
               "where a secret was on screen, saying that this is all there is", all(
-                  x["deleted"][0] and "stays unfinished" in x["said"] and "Its VM was deleted" in x["listed"][0]
-                  and x["stop"][0] != 0 and "what arrived is kept" in x["stop"][1] and "was deleted" in x["stop"][1]
+                  x["deleted"][0] and "stays unfinished" in x["said"] and "have it any more" in x["listed"][0]
+                  and "not all of it came" in x["listed"][0] and "have it any more" not in x["said"]
+                  and x["stop"][0] != 0 and "what arrived is kept" in x["stop"][1] and "have it any more" in x["stop"][1]
                   and "in the VM" not in x["stop"][1] and x["after"] == (False, [os.path.basename(f)])
                   and luma(f, 0.5) < 40 and luma(f, 4.5) > 200
                   and not os.path.exists(os.path.join(x["c"].run, "recordings-in-vm")) for x, f in zip((g, h), kept)), (g, h))
@@ -2307,7 +2309,216 @@ def deleted_with_checks():
         g = got["away"]
         check("...its folder wasn't there: nothing is given up until it is, and then record stop says that nothing had come",
               g["deleted"] == (True, None) and "stays unfinished" in g["said"] and "nothing arrived" in g["stop"][1]
-              and "was deleted" in g["stop"][1] and g["after"] == (False, []), g)
+              and "have it any more" in g["stop"][1] and g["after"] == (False, []), g)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def replaced_checks():
+    """A recording that isn't finished when its VM is put back to its baseline, or its recordings are deleted in the VM for a
+    new one: what stays of it then, what's said, and what `record stop` makes of it beside the VM there is now."""
+    print("# a recording whose VM was replaced")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-replaced-")
+    video, other, stream = (os.path.join(td, x) for x in ("white.mp4", "black.mp4", "white.mkv"))
+    callers = "".join(function(open(CLI).read(), f) for f in ("finish_recording", "save_and_stop", "restore_from", "do_baseline"))
+    # A VM that can't be asked (its SSH is gone), on a Mac whose runner says it runs: what `reset --discard-unsynced` is for.
+    around = callers + r"""
+vm_lock_or_die() { :; }; vm_change_lock() { :; }; expect_guard() { :; }; owners_check() { :; }; confirm() { :; }
+handoff_hold_unless_override() { :; }; stopped_or_die() { :; }; storage_release() { :; }; storage_py() { :; }
+events_watcher_stop() { :; }; mc_clone_args() { :; }; build_over() { :; }; parse_flags() { :; }
+vm_running() { return 0; }; vm_stop() { FAKE_VM=up; }
+vm_exists() { [ "$1" != t ] || [ ! -e "$TD/no-vm" ]; }
+runner_delete() { [ ! -e "$TD/undeletable" ] || return 1; : > "$TD/no-vm"; echo "DELETED $1" >> "$TD/did"; }
+clone() { [ ! -e "$TD/uncloneable" ] || return 1; rm -f "$TD/no-vm"; echo "CLONED $2 $3" >> "$TD/did"; }; LUME=clone
+do_start() { echo STARTED; }
+sync_or_stop() { [ ! -e "$TD/came" ] || { mkdir -p "$LAB_ROOT/recordings/guest-runs/manual"
+  cp "$TD/came" "$LAB_ROOT/recordings/guest-runs/manual/$(record_state name).mp4"; }; }
+BASELINE_NAME=t-baseline
+"""
+
+    def computer(name, kind):
+        """One with a recording called NAME that can't be finished now: KIND of its video is here."""
+        c, t = Computer(os.path.join(td, name), os.path.join(td, name, "rec"), other), time.time()
+        c.name, c.synced = name, os.path.join(c.td, "lab", "recordings", "guest-runs", "manual", name + ".mp4")
+        said = {"format": 2, "id": RID, "name": name, "mode": "host" if kind == "streamed" else "guest", "dir": c.rec,
+                "started": f"{t - 6:.2f}", "unsure": 0, "fps": 10, "quality": "standard", "stopping": f"{t - 1:.2f}",
+                "ended": f"{t - 1:.2f}"}
+        c.file = lambda what, ext="mp4": os.path.join(c.rec, f".{name}.{RID}.{what}.{ext}")
+        open(c.file("unfinished"), "w").close()
+        whole = open(video, "rb").read()
+        if kind == "nothing":                                # (nobody has asked for its end yet)
+            for k in ("stopping", "ended"):
+                del said[k]
+        elif kind == "part":
+            with open(c.file("copying"), "wb") as f:
+                f.write(whole[:-9])
+        elif kind == "whole":                                # (it waits for ffmpeg)
+            said["copied"] = 1
+            with open(c.file("unfinished"), "wb") as f:
+                f.write(whole)
+        elif kind == "streamed":
+            shutil.copy(stream, c.file("unfinished", "mkv"))
+        with open(c.state, "w") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+        with open(os.path.join(c.run, "recordings-in-vm"), "w") as f:
+            f.write("yes earlier\n")
+        with open(os.path.join(c.run, "capture-shields.jsonl"), "w") as f:
+            f.writelines(json.dumps({"event": ev, "id": "s1", "t": t - at}) + "\n" for ev, at in (("start", 5.9), ("end", 5.8)))
+        return c
+
+    def run(c, body, cfg="", **more):
+        """BODY's exit status and words, what it did to VMs, and what this Mac keeps of the recording then."""
+        did = os.path.join(c.td, "did")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(did)
+        r = c.cli(around + body, cfg, FAKE_VM="down", PATH=f"{c.td}/tools:/usr/bin:/bin:/usr/sbin:/sbin", **more)
+        said = dict(x.split("=", 1) for x in open(c.state).read().splitlines()) if os.path.exists(c.state) else None
+        return {"rc": r.returncode, "said": r.stderr, "went_on": "STARTED" in r.stdout,
+                "did": open(did).read().split("\n")[:-1] if os.path.exists(did) else [], "state": said, "left": files(c),
+                "noted": os.path.exists(os.path.join(c.run, "recordings-in-vm"))}
+
+    def files(c):
+        return [n for n in without_ids(os.listdir(c.rec)) if not n.endswith((".log", ".json"))]
+
+    def finish(c):
+        """What `metacomputer recordings` says of it now, and what `record stop` makes of it, with the VM there is now (whose
+        video by that name is another one)."""
+        listed = [x for x in c.cli("do_recordings").stdout.splitlines() if "unfinished:" in x]
+        r = c.cli("do_record stop")
+        calls = os.path.join(c.td, "calls")
+        return {"listed": listed, "rc": r.returncode, "said": r.stderr, "state": os.path.exists(c.state), "left": files(c),
+                "asked": os.path.exists(calls) and "desktop-record" in open(calls).read()}
+    reset, baseline = "restore_from t-baseline baseline reset", "do_baseline"
+    gone = "the VM doesn't have it any more"
+    try:
+        for path, colour in ((video, "white"), (other, "black"), (stream, "white")):
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={colour}:s=64x64:d=5:r=10", "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", path], check=True, stdin=subprocess.DEVNULL)
+        cleared = 'gssh() { case "$*" in *"rm -rf"*) return 0 ;; esac; return 255; }\n' + baseline
+
+        def case(how, kind):
+            c = computer(f"{how}-{kind}", kind)
+            if how != "reset":                               # the copy before it brought the whole of it
+                shutil.copy(video, os.path.join(c.td, "came"))
+            first = run(c, {"reset": reset, "copied": reset, "cleared": cleared}[how])
+            before = open(c.state, "rb").read() if os.path.exists(c.state) else None
+            again = c.cli("recordings_gone")
+            same = (again.returncode, again.stdout, again.stderr) == (0, "", "") and before == (
+                open(c.state, "rb").read() if os.path.exists(c.state) else None)
+            return c, first, same, finish(c) if first["state"] else None
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            wanted = [(how, kind) for how in ("reset", "copied", "cleared") for kind in ("nothing", "part", "whole", "streamed")]
+            got = dict(zip(wanted, pool.map(lambda w: case(*w), wanted)))
+        check("reset, and baseline, go on with a recording that can't be finished now", all(
+            f["rc"] == 0 and f["went_on"] and "could not finish the recording" in f["said"]
+            and (f["did"] == ["DELETED t", "CLONED t-baseline t"] if how != "cleared"
+                 else "DELETED t" not in f["did"] and f["did"][-1] == "CLONED t t-baseline")
+            for (how, _), (_, f, _, _) in got.items()), {k: v[1] for k, v in got.items()})
+        some = {k: got[k] for k in got if k[1] == "nothing"}
+        check("...nothing of it had come here: its record and its name are free again, and it says that, or where the copy is "
+              "that was made just before", all(f["state"] is None and f["left"] == [] and not f["noted"] and gone in f["said"]
+                                               and "wasn't finished" in f["said"] and (
+                                                   c.synced in f["said"] if how != "reset" else "nothing of it came" in f["said"])
+                                               for (how, _), (c, f, _, _) in some.items()), {k: v[1] for k, v in some.items()})
+        c = got["reset", "nothing"][0]
+        r = c.cli(f"do_record start {c.name}", "RECORD_TO=guest")
+        check("...so the next one can have it", r.returncode == 0 and os.path.exists(c.state), (r.returncode, r.stderr))
+        some = {k: got[k] for k in got if k[1] == "part"}
+        check("...a part of it had: that stays, and it says how to finish it", all(
+            f["state"] and f["state"].get("gone") == "1" and f["state"]["ended"] and not f["noted"]
+            and f["left"] == [f".{c.name}.copying.mp4", f".{c.name}.unfinished.mp4"] and gone in f["said"]
+            and "`metacomputer record stop` finishes it with what came here" in f["said"] and (c.synced in f["said"]) == (how != "reset")
+            for (how, _), (c, f, _, _) in some.items()), {k: v[1] for k, v in some.items()})
+        check("...and record stop finishes it with that, never with what the VM there is now has by that name, black where a "
+              "secret was on screen", all(
+                  "have it any more, and not all of it came here" in z["listed"][0] and z["rc"] != 0 and not z["asked"]
+                  and "what arrived is kept" in z["said"] and gone in z["said"] and "in the VM" not in z["said"]
+                  and not z["state"] and z["left"] == [c.name + ".mp4"]
+                  and luma(os.path.join(c.rec, c.name + ".mp4"), 0.5) < 40 and luma(os.path.join(c.rec, c.name + ".mp4"), 4.5) > 200
+                  for c, _, _, z in some.values()), {k: v[3] for k, v in some.items()})
+        some = {k: got[k] for k in got if k[1] in ("whole", "streamed")}
+        check("...all of it had, or it was streamed here: nothing is lost, so it isn't mentioned, and record stop finishes it",
+              all(f["state"] and gone not in f["said"] and "nothing of it came" not in f["said"] and not f["noted"]
+                  and "Nothing of it is lost" in z["listed"][0] and z["rc"] == 0 and not z["state"] and z["left"] == [c.name + ".mp4"]
+                  and luma(os.path.join(c.rec, c.name + ".mp4"), 4.5) > 200 for c, f, _, z in some.values()),
+              {k: (v[1], v[3]) for k, v in some.items()})
+        check("...and asked again, it changes nothing and says nothing", all(v[2] for v in got.values()),
+              {k: v[2] for k, v in got.items()})
+
+        # A computer elsewhere is put back to a checkpoint by its provider, or by the Mac it's on.
+        import glob as globbing
+        hooks = {"hosted_snapshot": CLI}
+        for path in sorted(globbing.glob(os.path.join(LAB, "providers", "*", "cli.sh"))):
+            hooks.update({f: path for f in re.findall(r"^(pv_\w+_snapshot)\(\) \{", open(path).read(), re.M)})
+        got = {}
+        for hook, path in hooks.items():
+            for refused in (False, True):
+                c = computer(f"{hook}-{refused}", "nothing")
+                if refused:
+                    open(os.path.join(c.td, "undeletable"), "w").close()
+                got[hook, refused] = run(c, function(open(path).read(), hook) + hook.replace("_snapshot", "_wait_desktop") + """() { :; }
+remote_can_ask() { :; }; remote_where() { echo there; }; ckpt_name() { :; }; hub_stop() { :; }; view_tunnel_close() { :; }
+parse_flags() { REST=("$@"); }
+remote_py() { [ "$4 $5" = "restore before" ] && [ ! -e "$TD/undeletable" ] || return 1; echo RESTORED >> "$TD/did"; }
+""" + f"{hook} restore before && echo STARTED")
+        check("the same for a computer elsewhere, once its provider or its Mac has restored it, and not when it hasn't",
+              len(hooks) >= 4 and all(
+                  "could not finish the recording" in f["said"] and (f["state"] is None and gone in f["said"] and f["went_on"]
+                                                                     and f["did"] == ["RESTORED"] if not refused else
+                                                                     f["state"] and gone not in f["said"] and not f["went_on"])
+                  for (_, refused), f in got.items()), got)
+
+        # What stops it, or keeps the VM's recordings where they are.
+        got = {}
+        for what, body, mark in (("undeletable", reset, "undeletable"), ("uncleared", baseline, None),
+                                 ("uncloneable", reset, "uncloneable")):
+            for kind in ("nothing", "part"):
+                c = computer(f"{what}-{kind}", kind)
+                before = open(c.state).read()
+                if mark:
+                    open(os.path.join(c.td, mark), "w").close()
+                f = run(c, body)
+                got[what, kind] = f, before
+        kept = {k: v for k, v in got.items() if k[0] != "uncloneable"}
+        check("a VM that isn't deleted, or keeps its recordings when it's asked to delete them, still has them: this Mac's record "
+              "says so as before", all(f["state"] and "gone" not in f["state"] and f["noted"] and gone not in f["said"]
+                                       and f["rc"] == (0 if what == "uncleared" else 9) for (what, _), (f, _) in kept.items()), kept)
+        f, g = got["uncloneable", "nothing"][0], got["uncloneable", "part"][0]
+        check("...and one that's deleted before its copy can't be made is gone all the same", f["rc"] == g["rc"] == 9
+              and f["did"] == g["did"] == ["DELETED t"] and f["state"] is None and g["state"]["gone"] == "1"
+              and gone in f["said"] and gone in g["said"], (f, g))
+
+        # The folder of the recording isn't there (its drive); and a record this Mac can't write.
+        c = computer("away", "nothing")
+        os.rename(c.rec, c.rec + "-away")
+        r = c.cli("recordings_gone")
+        os.rename(c.rec + "-away", c.rec)
+        said = open(c.state).read()
+        check("a recording whose folder isn't there may have come: its record stays", "gone=1" in said and "late=1" in said
+              and "`metacomputer record stop` finishes it" in r.stderr and files(c) == [".away.unfinished.mp4"], (r.stderr, said))
+        c = computer("locked", "part")
+        before = open(c.state).read()
+        os.chmod(c.run, 0o500)
+        try:
+            f = subprocess.run([sys.executable, REC, "vm-gone", c.state, "--copies", c.td], capture_output=True, text=True)
+            r = c.cli("recordings_gone; echo WENT-ON")
+        finally:
+            os.chmod(c.run, 0o700)
+        check("a record that can't be written: it says so, and the reset goes on", f.returncode == 1 and "can't write" in f.stderr
+              and not f.stdout and "WENT-ON" in r.stdout and "can't write" in r.stderr and open(c.state).read() == before,
+              (f, r.stdout, r.stderr))
+
+        # Every command after which a VM doesn't have its recordings any more says so to lib/recording.py.
+        lost = {}
+        for path in [CLI, os.path.join(LAB, "scripts", "vm-commands.sh"), os.path.join(LAB, "scripts", "build-vm.sh"),
+                     *sorted(globbing.glob(os.path.join(LAB, "providers", "*", "cli.sh")))]:
+            lines = open(path).read().splitlines()
+            for i, line in enumerate(lines):
+                if re.search(r'remote_py checkpoint .* restore "|runner_delete "\$(VM_NAME|v|vm)"|gssh ops \'rm -rf ~/metacomputer-runs/\*\' ',
+                             line) and not line.lstrip().startswith("#"):
+                    lost[f"{os.path.relpath(path, LAB)}: {line.strip()[:70]}"] = any("recordings_gone" in x for x in lines[i:i + 14])
+        check("reset, restore, baseline, build --replace and vm delete note it, wherever the computer is", len(lost) >= 8
+              and all(lost.values()), lost)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -3042,6 +3253,7 @@ def main():
         two_computers_checks()
         only_in_vm_checks()
         deleted_with_checks()
+        replaced_checks()
         last_steps_checks()
         probe_checks()
         description_checks()
