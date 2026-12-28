@@ -3731,7 +3731,7 @@ def mac_host_cli_stubbed(td):
         # SSH_AUTH=cert, which a computer elsewhere can't have, isn't one of them: it's left out.
         b.settings("config/local.env", "SSH_AUTH=cert\nSSH_CERT_TTL=10m\nVM_MEMORY=4GB\n")
         b.settings("config/hosts/ec2-mac-1.env", "HOST_SSH=metacomputer@192.0.2.9\nHOST_PORT=22\nHOST_CONTROLLER=abcdef\n"
-                   "HOST_PYTHON=/usr/bin/python3\nHOST_CHECKOUT=/Users/metacomputer/metacomputer\nHOST_PROVIDER=aws\n")
+                   "HOST_PYTHON=/usr/bin/python3\nHOST_CHECKOUT=/Users/u/metacomputer\nHOST_PROVIDER=aws\n")
         r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "ubuntu", "--mac-host", "--yes")
         lines = open(m1).read().splitlines() if os.path.exists(m1) else []
         check("vm create --mac-host for an Ubuntu VM with SSH_AUTH=cert in this Mac's settings: its settings are "
