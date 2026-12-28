@@ -3911,7 +3911,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (228 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (231 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -3961,15 +3961,16 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     of that table or below an `overflow-y:clip` box is hidden;
   - looks at the total's digits themselves, on a page of small totals, a group at a time. Not shown: digits in a
     see-through or filtered child, or under parents whose opacities and filters leave next to nothing together (through a
-    slot too); in a colour that's transparent or nearly, however it's written, or a first line's, a selection's or a
-    highlight's; in a gradient cut to the text that isn't there, is covered or leaves them out; in the colour of what's
-    behind them, or of the page where the dark box around them isn't drawn; tiny, scaled or turned away; masked or clipped
-    on the child that holds them; under a cover (one that clicks go through, an inert one, their own `::after`, two that
-    leave a slit, one that draws an outline, a line between columns, a list's marker, wide scroll bars or through a
-    filter); out of order or in blots; and in what this can't read (a blend, a mirror, a drawing, a select). Shown: a
-    total split into spans, one beside words for screen readers, in a gradient cut to its text, once an animation has
-    settled, a little faded, light on dark whatever makes it dark, in a box with a line of its colour at the edge, and
-    under a layer that draws nothing there;
+    slot, or around a form, too); in a colour that's transparent or nearly, however it's written, or a first line's, a
+    selection's or a highlight's; in a gradient cut to the text that isn't there, is covered or leaves them out; in the
+    colour of what's behind them, or of the page where the dark box around them isn't drawn; tiny, flattened, scaled or
+    turned away; cut short by an ellipsis or a limit of lines; masked or clipped on the child that holds them; under a
+    cover (one that clicks go through, whatever its style says, an inert one, their own `::after`, two that leave a slit,
+    one that draws an outline, a line between columns, a list's marker, wide scroll bars or through a filter); out of
+    order, on top of each other or in blots; and in what this can't read (a blend, a mirror, a drawing, a select). Shown:
+    a total split into spans, one beside words for screen readers, in a form, in a gradient cut to its text, once an
+    animation has settled, a little faded, light on dark whatever makes it dark, in a box with a line of its colour at the
+    edge, in one whose ellipsis cuts nothing of it, and between layers that let clicks through and draw nothing there;
   - says when a read cut an element's text at 8,192 UTF-16 units (an emoji-filled text, 4,096 characters after the cut,
     and one of many short lines: `cut: true`; a short one `cut: false`), for a total and a relay's text alike;
   - finds the profile from the browser's own command line, with no `/proc`;

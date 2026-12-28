@@ -313,14 +313,16 @@ All notable changes to metacomputer are recorded here. The format follows
 ### Security
 
 - **A purchase's total counts as shown only when a person can see its digits** (the VM's `secret-fill`; SECURITY.md
-  "Paying for things", docs/payments.md). Each digit, point, comma and currency sign of the total is now looked at where
-  the browser draws it: big enough, with enough left of it once every colour, opacity and filter around it is taken
-  together, clearly lighter or darker than what's behind it, in the order it's read, and with nothing over it, a layer
-  that lets clicks through included. What can't be told isn't shown (light text on a picture with no colour of its own,
-  say), and the purchase is refused, as before. Ordinary totals read as they did (split into spans, beside words for
-  screen readers, light on dark), and one in a gradient cut to its own text is shown now too. It takes effect on a
-  computer's next build: rebuild one you pay from when you're ready (`metacomputer build --replace`, which replaces it
-  and its clean snapshot). Tests: `tests/test_secret_fill.py` (in a real headless Chromium, when one is found).
+  "Paying for things", docs/payments.md). Each digit and currency sign of the total, with its points and commas, is now
+  looked at where the browser draws it: big enough, not cut short by an ellipsis, with enough left of it once every
+  colour, opacity and filter around it is taken together, clearly lighter or darker than what's behind it, in the order
+  it's read, and with nothing over it, a layer that lets clicks through included. What can't be told isn't shown (light
+  text on a picture with no colour of its own, say), and the purchase is refused, as before. This is for ordinary pages,
+  whose layout may hide, fade or cover a total; it isn't proof against a page built to deceive (SECURITY.md "Accepted
+  limits"). Ordinary totals read as they did (split into spans, beside words for screen readers, light on dark), and one
+  in a gradient cut to its own text is shown now too. It takes effect on a computer's next build: rebuild one you pay
+  from when you're ready (`metacomputer build --replace`, which replaces it and its clean snapshot). Tests:
+  `tests/test_secret_fill.py` (in a real headless Chromium, when one is found).
 
 ## [0.10.0] - 2026-12-23
 
