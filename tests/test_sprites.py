@@ -613,12 +613,12 @@ def cli(td):
             os.makedirs(os.path.dirname(odd))
             shutil.copy2(standin, odd)
             os.symlink(odd, link)
-            for how, given in (("named by SPRITE_CLI", dict(SPRITE_CLI=odd)),
-                               ("found on PATH, by a link", dict(SPRITE_CLI=None, PATH=plain + ":/usr/bin:/bin"))):
+            for how, given, named in (("named by SPRITE_CLI", dict(SPRITE_CLI=odd), odd),
+                                      ("found on PATH, by a link", dict(SPRITE_CLI=None, PATH=plain + ":/usr/bin:/bin"), os.path.realpath(odd))):
                 asked = len(standin_log(b.home))
                 r = b.run(*make9, env=b.env(**given))
                 check(f"vm create with Fly's command in a folder {what}, {how}: refused, saying which setting and how to use it",
-                      r.returncode != 0 and f"SPRITE_CLI {odd!r} isn't" in r.stderr and advice in r.stderr and not os.path.exists(f)
+                      r.returncode != 0 and f"SPRITE_CLI {named!r} isn't" in r.stderr and advice in r.stderr and not os.path.exists(f)
                       and not os.path.exists(ran) and len(standin_log(b.home)) == asked, (r.returncode, r.stderr[-400:]))
                 if os.path.exists(f):
                     os.remove(f)
