@@ -323,6 +323,10 @@ All notable changes to metacomputer are recorded here. The format follows
   window's shield. That client is told what keeps the hub; `metacomputer secrets held` lists it, and `metacomputer secrets
   release` ends it. On a cloud computer that pauses when nothing is connected, the hub's connection keeps it running
   until then.
+- **A very long answer is checked for hidden text as far as the check reads** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). More rows, windows or blocks of text than its limit no longer end the check early: what's inside the limit
+  is looked at and marked, and so is what follows the list, until the check's totals or its time are used up. The note
+  still says what was left out ("Scan incomplete").
 
 ## [0.10.0] - 2026-12-23
 

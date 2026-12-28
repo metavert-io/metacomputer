@@ -1619,7 +1619,9 @@ result is looked at within at most 5,000 pieces of text, 2,000,000 characters an
 and tagged within 0.15 s more; text is read a line at a time (never split whole), a
 Chrome snapshot's outline is read once, and every loop checks the time. Past a limit the
 note says "Scan incomplete" and which part was cut, even when nothing was found in the
-part that was checked. Long text is read in pieces of 4,096 characters that overlap, so
+part that was checked. A long list (over 5,000 rows, references or windows, 256 blocks of
+text, or 100,000 lines of one block) is checked as far as that, and so is what comes after
+it: only the three totals above end the check. Long text is read in pieces of 4,096 characters that overlap, so
 filler in front of an instruction doesn't hide it, and the note quotes the part around
 the first instruction-like words. The note stays under 8 KB and the field under 16 KB
 encoded (quotes are left out from the end), and at most 200 rows get a tag (800 tags
