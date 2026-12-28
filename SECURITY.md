@@ -3696,11 +3696,13 @@ dies, the vault stops the request:
 
 All of these run in your own terminal and ask for the vault passphrase, like `set`; the
 values go from their source into the encrypted vault and nowhere else. The output names
-sites, counts, secret names and masked usernames (`a***@example.com`) only. `--dry-run` says
-what an import of passwords would do without asking for the passphrase (or opening Chrome's
+sites, counts, secret names and masked usernames (`a***@example.com`) only; a whole username
+is printed only in the command for changing a login that was left. `--dry-run` says what an
+import of passwords would do without asking for the passphrase (or opening Chrome's
 passwords): with the vault unlocked, it asks the unlock process which logins there are and
 says which would come in, which would be updated if their password is a new one, and which
-would be left and why; with it locked, it says that nothing was compared.
+would be left and why (a stored login's 2FA codes it can't compare, and says so); with it
+locked, it says that nothing was compared.
 Everything an import makes starts at `each`: every use asks until you relax it (`policy`, or
 a rule). A login it updates keeps the approval you gave it.
 
@@ -3730,12 +3732,22 @@ a password goes:
   comma and then another whole address can't be told from two there: look at the sites the
   import prints for each login, every one of them (`--dry-run` first).
 - **A stored login gets a new password only when that one password was saved for every site
-  the login covers** (several saved logins with the same password count together). Otherwise
-  it's left as it is, and the summary names it and says why: its saved logins have different
-  passwords, the saved one isn't for one of its sites, or it matches another stored login
-  too. `set NAME ... --replace` changes such a login by hand. Only the password changes, never
-  the sites: one that the saved login has and the stored one doesn't is said as not added. A
-  login's 2FA code is held to the same.
+  the login covers** (several saved logins with the same password count together). A saved
+  login is for a stored one when they share the username and any site. Otherwise the stored
+  one is left as it is, and the summary names it and says why: its saved logins have different
+  passwords, the saved one isn't for one of its sites, or a saved one matches another stored
+  login too. Only the password changes, never the sites: one that the saved login has and the
+  stored one doesn't is said as not added.
+- **A 2FA code is held to the same, by its own sites**, whatever becomes of its login's
+  password. A new one gets the sites it was saved for that its login covers. One saved with a
+  login that matches two stored ones is left: whose it is can't be told.
+- **What was left changes only by your hand.** The summary ends with a command for each, which
+  names all that `set` takes for it (its kind, every site, its username, approval and projects):
+  run as printed, it changes the value and keeps the rest. Where no command line takes the
+  username (it starts with `-`, say), it says to delete the login and import it again.
+- **A saved login that `--site` leaves out brings nothing in**, no code and no site either. It
+  counts only when its password or code differs from one that's to come in, and for the sites
+  it was saved for.
 - **What the vault holds is read again when the import writes**, so a secret made or changed
   while it waited (for macOS's question, say) is never overwritten.
 
@@ -3747,8 +3759,8 @@ column (`OTPAuth`, `login_totp`) becomes a TOTP secret beside the login (`NAME-o
 it's a SHA1, 6-digit, 30-second code; others are skipped and said. The code is recorded as
 that login's own by the login's id (`totp_for` in the vault, `totp_for_id` and the name in
 the audit record): a random id each secret gets once and keeps through `set --replace`,
-never reused, unlike a name. Importing again replaces only that one, never another
-account's code on the same site, not even one whose login had the same name before.
+never reused, unlike a name. Importing again replaces only a code of that login's, never
+another account's on the same site, not even one whose login had the same name before.
 Deleting a login leaves its code tied to no login (`delete` says so); replacing a code with
 `set --replace` keeps its login. A replacement for another account (another kind, another
 username, or other sites) is a new secret with a new id: any code tied to the old one is

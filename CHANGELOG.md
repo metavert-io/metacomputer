@@ -310,13 +310,16 @@ All notable changes to metacomputer are recorded here. The format follows
 - **An import gives a password only the sites it was saved for** (`vault/Import.swift`; SECURITY.md "Bringing logins in: Chrome,
   CSV exports, a site's cookies"). `secrets import-passwords` takes each saved address as one site, whatever its path holds;
   only Bitwarden's exports, which list several addresses in one cell, name several. If you imported logins before, look at the
-  sites `secrets list` shows for them, and set one that has a site it shouldn't again with the right ones (`secrets set NAME
-  --kind password --origin https://SITE --username USER --replace`).
+  sites `secrets list` shows for them, and set one that has a site it shouldn't again with the right ones and all of its other
+  settings, as `secrets list` shows them (`secrets set NAME --kind password --origin https://SITE --username USER --approval
+  each|session --project FOLDER --replace`, with `--origin` and `--project` once for each it has).
 - **Importing again never puts one site's password on another site's login** (`vault/Import.swift`). A stored login's password
-  changes only when the new one was saved for every site that login covers. One that doesn't fit is left as it is, and the
-  summary names it and says why and what to run to change it yourself. `--dry-run` says the same beforehand, comparing with
-  what's stored while the vault is unlocked. An update keeps the login's approval and is recorded with it and its own sites, a
-  secret made while an import waits is no longer overwritten, and very many logins for one long host no longer hang it.
+  changes only when the new one was saved for every site that login covers, and so does a 2FA code, by its own sites. One that
+  doesn't fit is left as it is; the summary names it, says why, and prints the command to change it yourself: all of its
+  settings are on it, so only the value changes. A saved login is matched by any of its addresses, not only the first; one that
+  `--site` leaves out brings nothing in. `--dry-run` says the same beforehand, comparing with what's stored while the vault is
+  unlocked. An update keeps the login's approval and is recorded with it and its own sites, a secret made while an import waits
+  is no longer overwritten, and very many logins for one long host no longer hang it.
 - **The Python that gets a mint's admin credential is the one that was checked** (`vault/Mint.swift`; SECURITY.md "Keys made on
   the Mac (mint)"). Only root may be able to change every folder and link on the way to it, as it's named, and the program
   they lead to is what `mint setup` keeps and what runs, not the name. macOS's own `/usr/bin/python3`, which only starts

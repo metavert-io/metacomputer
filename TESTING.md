@@ -3687,7 +3687,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (about 90 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (about 115 checks, about 3 minutes) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -3701,10 +3701,19 @@ release build contains neither switch. It covers:
   whole addresses, from Chrome and each kind of CSV, and where a Bitwarden cell starts a new
   one; no login gets the other site;
 - **stored logins an import may not change:** two saved passwords for one login's two sites
-  (also with `--site` naming one), one saved for only one of them, a saved login that matches
-  two stored ones, two entries for one site: each is left with its password as it was (read back
-  by a fill) and named with why; the same new password for every site updates it once, recorded
-  with its own sites and approval; a site it doesn't cover isn't added; its 2FA code likewise;
+  (also with `--site` naming one, or one of them saved for the site as its second address), one
+  saved for only one of them, a saved login that matches two stored ones, two entries for one
+  site: each is left with its password as it was (read back by a fill) and named with why; the
+  same new password for every site updates it once, recorded with its own sites and approval; a
+  site it doesn't cover isn't added;
+- **2FA codes, each by its own sites:** one that comes in though its login is left, one seed
+  saved for two sites, one saved for a site its login doesn't have or not for one the code has,
+  one whose login matches two stored ones (left, named and counted); what `--site` leaves out
+  brings no code in and changes none;
+- **the command printed for each one that was left,** run as printed in zsh and in bash, with a
+  username and a project's folder full of quotes, spaces and a `$`: the value changes, and the
+  sites, username, approval, project and the code's login stay; also for a login with no
+  username at `http://localhost`, and what's said when no command line takes the username;
 - **the dry run** against the real run after it, the vault unlocked: the same logins by the same
   names and for the same reasons; locked, it says it compared nothing;
 - a secret made while an import waits for the vault's lock keeps its name and value, and 1,001

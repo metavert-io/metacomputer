@@ -1458,14 +1458,33 @@ CLAIMS = [
      and 'for part in list ? cell.split(separator: ",").map(String.init) : [cell] {' in raw(IMPORT)
      and r'#"^https?://[^/?#\\]{1,2048}(?=[/?#]|$)"#' in raw(IMPORT)),
     ("SECURITY.md", r"A stored login gets a new password only when that one password was saved for every site the login covers\*\*",
-     lambda m: "} else if Set(all.map(\\.password)).count > 1 {" in raw(IMPORT)
-     and "let missing = x.origins.filter { !sites.contains($0) }" in raw(IMPORT) and "} else if !missing.isEmpty {" in raw(IMPORT)
-     and "if names.count > 1 {" in raw(IMPORT) and raw(IMPORT).count(".value = e.password") == 1),
+     lambda m: "} else if Set(all.map(\\.value)).count > 1 {" in raw(IMPORT)
+     and "let missing = sitesLess(together.flatMap { stored[$0]!.origins }, Array(sites))" in raw(IMPORT)
+     and "} else if !missing.isEmpty {" in raw(IMPORT) and "} else if together.count > 1 {" in raw(IMPORT)
+     and "judgeImport(passwords, stored, compare: compare" in raw(IMPORT) and raw(IMPORT).count(".value = e.password") == 1),
+    ("SECURITY.md", r"A 2FA code is held to the same, by its own sites\*\*, whatever becomes of its login's password\. A new one gets the sites it was "
+                    r"saved for that its login covers",
+     lambda m: "judgeImport(seeds, own, compare: true" in raw(IMPORT) and raw(IMPORT).count(".value = c.seed") == 1
+     and "out[i].origins = sites.filter { out[i].origins.contains($0) || x.origins.contains($0) }" in raw(IMPORT)),
+    ("SECURITY.md", r"The summary ends with a command for each, which names all that `set` takes for it \(its kind, every site, its username, "
+                    r"approval and projects\)",
+     # (every option `set` has, less an API key's: one it gets later has to be here, or on the line)
+     lambda m: set(re.findall(r'"--([a-z-]+)"', swift(IMPORT, r"(?s)func setCommand\((.*?)\n\}")))
+     == set(re.findall(r'"([a-z-]+)"', swift("vault/ArgSpecs.swift", r'(?s)\n    "set": ArgSpec\((.*?), words: 1\.\.\.1\)')))
+     - {"api-host", "api-path-prefix", "answer-timeout", "header"} and "left = leftCommands(entries, p.secrets)" in raw(IMPORT)),
+    ("SECURITY.md", r"Where no command line takes the username \(it starts with `-`, say\), it says to delete the login and import it again",
+     lambda m: 'guard !u.hasPrefix("-"), clean(u, max: 256) == u else { return nil }' in raw(IMPORT)
+     and "`metacomputer secrets delete \\(n)`, then import it again" in raw(IMPORT)),
+    ("SECURITY.md", r"A saved login that `--site` leaves out brings nothing in\*\*, no code and no site either",
+     lambda m: "[ImportRow(l, brings: l.wanted)] + l.repeats.map { ImportRow($0, brings: false) }" in raw(IMPORT)
+     and "for (i, r) in rows.enumerated() where r.brings {" in raw(IMPORT) and "for (x, m) in zip(seeds, matched) where x.brings {" in raw(IMPORT)),
+    ("SECURITY.md", r"a whole username is printed only in the command for changing a login that was left",
+     lambda m: raw(IMPORT).count('"--username"') == 1 and 'e.username.isEmpty ? "" : "  " + maskUsername(e.username)' in raw(IMPORT)),
     ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
      lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
     ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
      lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
-     and "say(planImport(&summary, held ?? [:], compare: false))" in raw(IMPORT)),
+     and "let entries = planImport(&summary, held ?? [:], compare: false)" in raw(IMPORT)),
     # The API proxy (vault/Proxy.swift, vault/Commands.swift, vault/Server.swift)
     ("SECURITY.md", r"holds at most (\d+) connections from one VM at once",
      lambda m: int(m[1]) == swift_num(PROXY, r"var slots = (\d+)")),
