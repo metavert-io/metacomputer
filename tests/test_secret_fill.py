@@ -1293,6 +1293,12 @@ def chrome_suite(td, chrome):
               and seen["#r42coverdiv"][:2] == (True, False) and seen["#r42coverframe"][:2] == (True, False)
               and seen["#r42inline"][:2] == (True, True), {k: v for k, v in seen.items() if k.startswith(("#r41", "#r42"))})
         # The digits themselves: what a person sees of each, in the element, its children and its parents.
+        def answer(js, page):
+            try:
+                return h.value(js, page.world(page.top))
+            except sf.Failed as e:
+                return {"visible": str(e)}
+
         def totals(name, ids, first=""):
             h.call("Page.navigate", {"url": f"{site}/{name}.html"})
             wait_for(f"location.pathname === '/{name}.html' && document.readyState === 'complete'"
@@ -1301,10 +1307,7 @@ def chrome_suite(td, chrome):
             now = sf.Page(h, [site])
             got = {}
             for i in ids:
-                try:
-                    r = h.value(sf.total_js("#" + i), now.world(now.top)) or {}
-                except sf.Failed as e:
-                    r = {"visible": str(e)}
+                r = answer(sf.total_js("#" + i), now) or {}
                 got[i] = (r.get("visible"), r.get("text"))
             return got
         seen = totals("digits", [f"{kind}-{k}" for kind, groups in (("unseen", UNSEEN), ("seen", SEEN)) for rows in groups.values() for k in rows])
@@ -1334,8 +1337,8 @@ def chrome_suite(td, chrome):
             check(f"chrome: a total is read as shown, or not, by what a person sees of it with {how}", not got, got)
         check("chrome: ...and what was scrolled for it is put back", h.value("box.scrollTop") == 0, h.value("box.scrollTop"))
         now = sf.Page(h, [site])
-        got = [h.value(js, now.world(now.top)) for js in (sf.read_js("#ordinary-itself", "text"), sf.read_js("#with-a-link", "links"), sf.focus_selector_js("#field"),
-                                                          "Reflect.get(Document.prototype, 'activeElement', document).id")]
+        got = [answer(js, now) for js in (sf.read_js("#ordinary-itself", "text"), sf.read_js("#with-a-link", "links"), sf.focus_selector_js("#field"),
+                                          "Reflect.get(Document.prototype, 'activeElement', document).id")]
         check("chrome: ...nor do those names change a form's text, its links or the field to fill", got
               == [{"n": 1, "text": "Total $2.00", "cut": False}, {"n": 1, "links": [site + "/tea"]}, 1, "field"], got)
         h.call("Page.navigate", {"url": f"{site}/digits.html"})
