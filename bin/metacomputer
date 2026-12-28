@@ -3025,7 +3025,6 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
           capture_sweep_flag
           vm_tar_copy "$host/guest" "test -d '$guest' && tar$CAPTURE_EXCLUDES -C '$guest' -cf - ." --quiet --keep-existing recording/turn- \
             ${SWEEP_MEDIA[@]+"${SWEEP_MEDIA[@]}"} || { warn "nothing (or not everything) could be copied from $guest"; copied=no; }
-          capture_sweep "$host/guest" --all-if-unknown || { copied=no; unchecked=1; }
         else
           warn "$guest is quarantined (a secret a site made stopped its recording): it stays in the computer"; copied=no
         fi
@@ -3033,6 +3032,8 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       else
         warn "the virtual computer is off; listing what is already on the Mac"; copied=off
       fi
+      # What's here is checked whatever became of this copy: some of it came while the task ran, or at an earlier finish.
+      capture_sweep "$host/guest" --all-if-unknown || { unchecked=1; [ "$copied" = off ] || copied=no; }
       # The contract's checks, once, if none has run yet (`task verify` itself: its gates apply); not-run when they
       # can't. The action log isn't copied: artifacts.json references this task's records in it (lib/tasks.py).
       if [ "$contract" = verify ]; then

@@ -551,14 +551,15 @@ def media_by_whole_time():
 
 def untold_videos_stay():
     """On this Mac already, and ffprobe can't tell: a video is never among those to remove (media-sweep --remove), it's named
-    and the check fails; the copy that has one gets no contact sheets."""
+    and the check fails; the copy that has one gets no contact sheets. task finish checks after its copy, whatever that did."""
     import capture_gate
     import inspect
     ms, main, fin = inspect.getsource(capture_gate.media_in_spans), inspect.getsource(capture_gate.main), function_text("do_task")
+    sweep = '\n      capture_sweep "$host/guest" --all-if-unknown || { unchecked=1; [ "$copied" = off ] || copied=no; }\n'
     return ("if untold is not None:\n                    untold[p] = str(e)\n                    continue\n" in ms
             and "hits = media_in_spans(a.dir, why=why, untold=untold if a.remove else None)" in main
             and main.count("return stay()") == 2 and "return UNKNOWN if untold else 0" in main
-            and 'capture_sweep "$host/guest" --all-if-unknown || { copied=no; unchecked=1; }' in fin
+            and fin.count("capture_sweep ") == 1 and fin.index("copied=off\n      fi\n") < fin.index(sweep)
             and '[ -z "$unchecked" ] || case "$v" in "$host/guest/"*) continue ;; esac\n        [ -n "$v" ] && ( do_contact_sheet'
             in fin)
 
@@ -7513,7 +7514,9 @@ def capture_claims():
         ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
-        ("SECURITY.md", r"when the hub or its record can't be asked, every picture and video of a task's copies is withheld\. A "
+        ("SECURITY.md", r"What's on this Mac is then checked again, by `task finish` also when it copied nothing \(the computer is "
+                        r"off, or the task's folder quarantined\): when the hub or its record can't be asked, every picture and "
+                        r"video of a task's copies is withheld\. A "
                         r"video there whose length ffprobe can't read now \(it's slow, or doesn't run\) stays, as it may be all "
                         r"that's left of it: it's named with why, the command says not everything could be checked, and `task "
                         r"finish` makes no contact sheet from that copy",

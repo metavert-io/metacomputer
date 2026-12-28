@@ -1144,6 +1144,46 @@ def task_sync_checks():
             got[told] = r.returncode, os.path.exists(sheets), "hunter2.mp4" in r.stdout, "couldn't check" in r.stderr
         check("task finish: a video of the task's that can't be checked is listed, with a warning, and gets no contact sheet",
               got == {"it can't be told": (0, False, True, True), "it can": (0, True, True, False)}, got)
+        # ...and by the real check, with nothing copied this time: what the copier brought while the task ran is here already.
+        run, video = os.path.join(td, "run-finish"), os.path.join(thost, "guest", "files", "CALL-555-0100-hunter2.mp4")
+        aborts, asked, saved = os.path.join(td, "aborts"), os.path.join(td, "sheets"), os.path.join(td, "saved.mp4")
+        for d in (run, aborts):
+            os.makedirs(d)
+        with open(os.path.join(aborts, "ffprobe"), "w") as f:
+            f.write("#!/bin/bash\nkill -ABRT $$\n")
+        os.chmod(f.name, 0o755)
+        shutil.copy2(video, saved)
+        made = os.stat(video).st_mtime
+
+        def finish(off, shown, path=os.environ["PATH"]):
+            """task finish, a window having shown a key from SHOWN[0] to SHOWN[1] seconds before the video's end: whether it's
+            still here, whether a contact sheet was asked for, whether it was named with a reason, what else was said."""
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(asked)
+            shutil.copy2(saved, video)
+            with open(os.path.join(run, "capture-shields.jsonl"), "w") as f:
+                f.writelines(json.dumps({"event": ev, "id": "s1", "t": made - t}) + "\n" for ev, t in zip(("start", "end"), shown))
+            with open(os.path.join(run, "capture-quarantine.jsonl"), "w") as f:
+                f.write("" if off else json.dumps({"dirs": [f"/home/u/metacomputer-runs/{tname}"]}) + "\n")
+            r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_excludes", "capture_sweep",
+                                         "capture_sweep_flag", "do_task"),
+                                    f'capture_gate() {{ "$PY" "{LAB}/lib/capture_gate.py" "$@"; }}\n'
+                                    f'vm_running() {{ return {int(off)}; }}\nvm_tar_copy() {{ echo COPIED >&2; }}\n'
+                                    f'do_contact_sheet() {{ echo "$1" >> "{asked}"; }}\ndo_task finish {tname}'),
+                         {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t",
+                          "MCOMP_RUN_DIR": run, "PATH": path})
+            why = "is off" if off else "is quarantined"
+            return (r.returncode, os.path.exists(video), os.path.exists(asked), "files/CALL-555-0100-hunter2.mp4 (" in r.stderr,
+                    "couldn't check all" in r.stderr, why in r.stderr and "COPIED" not in r.stderr)
+        no_probe = aborts + os.pathsep + os.environ["PATH"]
+        got = {(off, n): finish(off, (60, 30), no_probe) for off in (True, False) for n in ("once", "again")}
+        check("...with the computer off, or the task's folder quarantined there, too: a video that can't be checked is named with "
+              "why and gets no contact sheet, each time task finish is run",
+              set(got.values()) == {(0, True, False, True, True, True)}, got)
+        got = {off: (finish(off, (60, 30)), finish(off, (2, 1))) for off in (True, False)}
+        check("...one that can be is: it gets its contact sheet, or it's taken out of the copy when a window showed a key while "
+              "it was being recorded", all(v == ((0, True, True, False, False, True), (0, False, False, True, False, True))
+                                           for v in got.values()), got)
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_on", "task_sync_start"),
                                 f'TASK_SYNC_INTERVAL=0 task_sync_start {name}; ls "$RUN_DIR"; cat "$TD/calls" 2>/dev/null'))
         check("TASK_SYNC_INTERVAL=0 starts no copier", "DAEMONIZE" not in r.stdout and "task-sync.mcomp" not in r.stdout,

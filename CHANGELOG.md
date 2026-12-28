@@ -333,6 +333,8 @@ All notable changes to metacomputer are recorded here. The format follows
   length can't be read and a window had shown one before it ended. More kinds of video are recognised, and what's left out
   is named, with why. The length is read with ffprobe, which comes with ffmpeg. When ffprobe is missing or too slow, a video
   this Mac has already isn't deleted: it's named, and the command says it couldn't check everything.
+- **`task finish` checks the pictures and videos this Mac already has of a task** (`bin/metacomputer`), also with the
+  computer off, or with the task's folder quarantined there. A video it can't check gets no contact sheet.
 - **`metacomputer shot` checks again once its picture is here**: one taken while a window came to show a key isn't kept.
 - **ffprobe and ffmpeg open a video from the VM as that one file** (`lib/capture_gate.py`, `lib/recording.py`; SECURITY.md
   "Recordings"). They're told its format, from its first bytes, and may open no other file or address: for its length in
