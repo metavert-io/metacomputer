@@ -23,6 +23,7 @@ made at run time (no file in the repository holds one). Covered:
     destinations (the old key kept, `mint retry` finishing it); a first destination that fails (the new key deleted
     again); a vendor that can't delete the old key (said, and retried); revoke (the destinations named);
   - asking once outside the rules (capture-policy --outside-rules ask), never for a rotation; a locked vault;
+  - a program that opens the socket itself: at your terminal it may ask for a rule, unless it's an agent;
   - the Python an adapter runs with: every folder and link on the way to it root's, as it's named, and the program they
     lead to the one that's stored and run (a setup stored by an earlier version too);
   - a key the vendor may have made is never forgotten: a mint cut off before its answer and then revoked, an earlier
@@ -942,6 +943,25 @@ def mint_checks(v, store, deploy, flaky_flag, paths):
     listing = json.loads(v.run("list", "--json").stdout or "{}")
     check("a Cloudflare token into the vault itself (an API key for tokens through the proxy): stored as vlt.CF",
           r.returncode == 0 and "vlt.CF" in json.dumps(listing), (j, listing))
+    # The destination is for another API now, so the next key under that name is another account's.
+    answer = [("Vault passphrase", PASS + "\n")]
+    v.tty(["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "vlt/CF", "--to", "vaultapi", "--rotate",
+           "--passphrase"], answer)
+    rc, out = v.tty(["rule", "add", "--secret", "vlt.CF", "--project", TD, "--for", "1h", "--passphrase"], answer)
+    rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+
+    def rotated():
+        """A new key under the name: whether that worked, and whether the rule for vlt.CF is still there."""
+        r_, _ = v.mint("cloudflare-token", "--for", "dns", "--as", "vlt/CF", "--rotate")
+        return r_.returncode == 0, rid in [x["id"] for x in json.loads(v.run("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    same = rotated()
+    v.tty(["dest", "add", "vaultapi", "--vault", "--kind", "api", "--api-host", "api2.example.com", "--replace"], answer)
+    other = rotated()
+    recs = [json.loads(l_) for l_ in open(os.path.join(VDIR, "audit.jsonl"))]
+    check("a new key under a secret's name keeps the unattended rule that names it; one for another API's host ends it, which is said "
+          "and recorded", rc == 0 and same == (True, True) and other == (True, False) and f"({rid})" in v.unlock.text()
+          and [x.get("result") for x in recs if x.get("op") == "rule_remove" and x.get("rule_id") == rid] == ["ok"],
+          (rid, same, other, v.unlock.text()[-600:]))
     n_fly, dels = len(V.fly), sum(1 for x in V.log if x[:2] == ("fly", "delete"))
     r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "vlt/FLY")
     check("a Fly token (it has a space) into a vault API destination, which takes none: refused once the value is known, "
@@ -2092,6 +2112,57 @@ def locked_checks(v):
     check("a mint while the vault is locked: exit 3, saying to ask the owner to unlock", r.returncode == 3 and "unlock" in j.get("reason", ""), j)
 
 
+def terminal_checks(v):
+    """The owner's-terminal check, asked of the program that connects (the unlock here checks for agents, as a real one
+    always does: no MCOMP_VAULT_TEST_IGNORE_AGENT), started by launchd so that nothing above it is one."""
+    print("# a program that opens the vault's socket itself, at a terminal with no agent above it")
+    env = dict({k: x for k, x in v.env.items() if k != "MCOMP_VAULT_TEST_IGNORE_AGENT"}, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="20")
+    ptys = []
+
+    def terminal(*argv):
+        ptys.append(ts.Pty(userterm.on_terminal(argv), env))
+        return ptys[-1]
+
+    def ask(program, name):
+        """A mint rule for name, asked for by a program named `program` at a terminal of its own: the vault's answer."""
+        req, ans = (os.path.join(TD, f"{program}.{x}") for x in ("request", "answer"))
+        with open(req, "w") as f:
+            f.write(json.dumps({"op": "rule_add", "use": "mint", "mint_kind": "cloudflare-token", "targets": ["dns"], "names": [name],
+                                "dests": ["keys"], "rotate": False, "unchecked": False, "for_s": 86400, "project": ""}) + "\n")
+        terminal(userterm.socket_client(program), os.path.join(VDIR, "vault.sock"), req, ans)
+        for _ in range(600):
+            if os.path.exists(ans):
+                break
+            time.sleep(0.1)
+        text = open(ans).read() if os.path.exists(ans) else "{}"
+        outputs.append(text)
+        return json.loads(text)
+
+    try:
+        u = terminal(v.bin, "unlock", "--for", "10m", "--allow-multiplexer")
+        u.expect("Vault passphrase: ")
+        u.send(PASS + "\n")
+        u.expect("unlocked until")
+        yours, agents = ask("asker", "peer/*"), ask("codex", "agent/*")
+        rules = json.loads(v.run("rule", "list", "--json").stdout or "{}").get("rules", [])
+        names = [n for x in rules for n in x.get("names") or []]
+        check("a program of yours at your terminal may bring up macOS's dialog for a mint rule", yours.get("ok") is True and "peer/*" in names, yours)
+        check("...an agent that opens the socket itself may not, though nothing above it is one: refused, no dialog, no rule",
+              agents.get("ok") is False and "own terminal" in agents.get("reason", "") and u.text().count("rule asked for") == 1
+              and "agent/*" not in names, agents)
+        v.run("lock")
+        for _ in range(300):
+            if not os.path.exists(os.path.join(VDIR, "vault.sock")):
+                break
+            time.sleep(0.05)
+        outputs.append(u.text())
+    finally:
+        for p in ptys:
+            os.kill(p.pid, signal.SIGKILL)
+            os.waitpid(p.pid, 0)
+            p.close()
+
+
 def scan_checks(store, deploy):
     print("# the values, nowhere they shouldn't be")
     minted = [x[1] for x in V.aws.values()] + [t["value"] for t in V.cf.values()] + [t["value"] for t in V.fly.values()]
@@ -2167,6 +2238,7 @@ def main():
             safe("minting under the rules", lambda: mint_checks(v, store, deploy, flaky_flag, paths))
             fix_checks(v, store, deploy, flaky_flag, paths)
             locked_checks(v)
+            safe("a program that opens the socket itself", lambda: terminal_checks(v))
             scan_checks(store, deploy)
         except Exception as e:      # a vault without these commands: counted as a failure, never a stop without one
             check("the vault's part ran to its end", False, f"{type(e).__name__}: {str(e)[-300:]}")

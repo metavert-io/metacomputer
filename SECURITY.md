@@ -3217,6 +3217,12 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
   Secure Enclave and rotation" below). `--no-enclave` makes a passphrase-only vault.
 - Values are typed with the echo off, never on a command line. A password is asked
   for twice. Changing an existing secret's value needs `--replace` (a rotation).
+- `--replace` keeps every setting you don't type again: the approval, the projects and
+  the username; an API secret's header, path prefix and answer time; a card's sites,
+  label, pay policy, caps, single use, merchant lock and payment forms. It lists what it
+  kept and what changed, and names apart whatever allows more than before. To go without
+  one, delete the secret and set it again. A change made in another terminal while you
+  type the value holds.
 - An API secret names its host (`--api-host`), the header it goes in (`--header
   'x-api-key: {value}'`; the default is `Authorization: Bearer {value}`), optionally
   a path prefix (`--api-path-prefix /v1/`) and how long one answer may take
@@ -3249,6 +3255,13 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
   - There, uses that need a confirmation are refused, and `--confirm each` won't
     start, unless you add `--allow-multiplexer`.
   - The list isn't complete; see "What doesn't hold".
+- **An unlock ends on time**, at most 12 hours after it began. That time, like a token's, a
+  code request's and a purchase's, goes by a clock that no change of the Mac's date moves
+  and that runs on while the Mac sleeps: a Mac that slept past the end locks the vault as
+  soon as it wakes. The times you're shown are dates, worked out when they're shown.
+  - An unattended rule is kept with the date it ends on. A date set back while the vault
+    is unlocked gives it no more time; one set back before you unlock does.
+  - A card's caps count what it spent by the Mac's date.
 
 ### How a fill works
 
@@ -3400,9 +3413,15 @@ When a use needs your approval, what you type decides how long it lasts:
 | `NAME unlock` | every use of that secret, from anyone, until the vault locks |
 
 Anything else refuses. A grant covers the same kind of use of that one secret on its
-own sites; it never widens them. A grant or a rule only decides whether to ask: a use
-that may ask is always checked in the VM first, and the value then goes only to the site
-the VM reported for that check, whatever covered it. `--project DIR` on a secret refuses
+own sites; it never widens them. It's for the secret as it is then: a new value, `policy
+NAME --approval each` and `delete` end it, and another secret given the name later asks.
+A secret replaced, deleted or made to ask while its question waits isn't used either: a
+yes given then is refused, and the use has to be asked for again. The same goes for a
+sealed session, except that a grant goes on through the session's own later saves.
+
+A grant or a rule only decides whether to ask: a use that may ask is always checked in
+the VM first, and the value then goes only to the site the VM reported for that check,
+whatever covered it. `--project DIR` on a secret refuses
 requests whose Claude Code process works outside DIR (or that come from no Claude Code
 process).
 
@@ -3466,12 +3485,16 @@ Unattended rules are made the same way, with the rule and its expiry in the dial
   the file's (on, then auto, then off), the stricter one holds, the unlock says the file may
   be an older copy, and that goes in the log (`rollback_suspected`). A setting in the log
   counts only when it's authenticated: its creation MAC checks out under the vault's audit
-  key, which only a command that opened the vault with the passphrase has, and it sits
-  where the chain says (a genuine old record copied to the end doesn't count). A record any
-  program adds without that can only make presence mode stricter (a Touch ID record), never
-  looser. A log that's there but can't be read, or is over 1 GiB (it isn't read then), can't
-  answer, so presence mode stays on for that unlock, which says why (`--no-require-presence`
-  still turns it off for one unlock). What this doesn't stop: putting back both the vault
+  key, which only a command that opened the vault with the passphrase has. Genuine old
+  records copied to the end never loosen it, whatever lines stand before them: a setting
+  looser than the one before it needs a later time, covered by its MAC, than every setting
+  before it. (Written after this Mac's clock was set back, its time is earlier: then its
+  number has to be higher than all of theirs, and the chain has to hold from the log's first
+  line to it.) A stricter one always counts, copied or not. A record any program adds without
+  a MAC can only make presence mode stricter (a Touch ID record), never looser. A log that's
+  there but can't be read, or is over 1 GiB (it isn't read then), can't answer, so
+  presence mode stays on for that unlock, which says why (`--no-require-presence` still
+  turns it off for one unlock). What this doesn't stop: putting back both the vault
   file and the audit log (cutting the log off before those records) to matching older
   copies. An audit sink, which received the records as they happened, still shows them.
   Keeping this state somewhere a program of yours can't rewrite (the Secure Enclave or a
@@ -3560,9 +3583,17 @@ metacomputer secrets rule list | rule remove ID
   `rule add --passphrase` shows it in full in your terminal, with the expiry fixed when
   it's shown, and refuses to store anything that differs.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
-  making (`rule_add`, with how it was confirmed) and removal.
+  making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
+- A rule that names a secret goes with it: `delete` removes it and says so, and so does
+  whatever puts another account under the name (`set --replace`, a captured or minted key, a
+  rollback). A sealed session's goes with `session delete` and `import-session --replace`.
+  The secret's API tokens end then too. `rule remove` alone ends no token the rule allowed
+  (`tokens` lists them, `revoke ID` ends one).
 - `metacomputer secrets policy NAME --approval session|each` (passphrase) changes
-  whether a secret's uses ask at all, without typing its value again.
+  whether a secret's uses ask at all, without typing its value again. `each` also ends
+  the approvals and API tokens given before it. It leaves rules alone, and names each one
+  that still covers the secret with how to remove it. `session policy` does the same for
+  a sealed session.
 
 ### Identity providers always ask
 
@@ -3878,8 +3909,9 @@ never reused, unlike a name. Importing again replaces only a code of that login'
 another account's on the same site, not even one whose login had the same name before.
 Deleting a login leaves its code tied to no login (`delete` says so); replacing a code with
 `set --replace` keeps its login. A replacement for another account (another kind, another
-username, or other sites) is a new secret with a new id: any code tied to the old one is
-untied, and `set` says so (`totp_unlinked` in its record). A code an earlier build tied to
+username, other sites, or another host for an API secret) is a new secret with a new id:
+any code tied to the old one is untied, and `set` says so (`totp_unlinked` in its record).
+A card always keeps its id, so what it spent goes on counting. A code an earlier build tied to
 its login by name is tied by that login's id the first time the vault is opened with the
 passphrase (or untied, when no login of that name is left), in one write that gives each
 such login one id for every reference to it, and the command says which;
@@ -3895,8 +3927,9 @@ plain text: delete it once it's imported.
   the site itself, its subdomains, and domain cookies above it. There is no "every site".
 - The values are decrypted with the Safe Storage key (macOS asks, as above) and sealed in
   the vault like a saved session, for profile `P` on the current VM. The session's approval
-  starts at `each`, also when `--replace` replaces one, and a replaced session that reached
-  an identity provider keeps that mark.
+  starts at `each`, also when `--replace` replaces one: the approvals given for the old one
+  end, the unattended rules that name it are removed (the command says which), and a session
+  that reached an identity provider keeps that mark.
 - **Each value must name its own domain.** From version 24 of its cookie store (Chrome 130),
   Chrome puts the SHA-256 of the cookie's domain before each encrypted value. The import
   requires it: a store older than version 24 is refused (update Chrome), and a value whose
@@ -3968,8 +4001,9 @@ it expires.
    - checks the token right after the head, before reading any body: this secret, this
      VM, not expired, not revoked, and still the secret it was made for (401
      otherwise). A token is bound to the secret's generation and to its host, header and
-     path prefix as approved: `set --replace` or `delete` ends it, so a token can never
-     pick up a new value, host or wider scope;
+     path prefix as approved: `set --replace`, `delete` or `policy NAME --approval each`
+     ends it, so a token can never pick up a new value, host or wider scope, or go on
+     where you've said to ask;
    - checks the path: under `--api-path-prefix` if set, by whole segments (`/v1` allows
      `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments (with a
      `;` parameter either), no encoded slashes or backslashes (403 otherwise). The path it
@@ -4039,9 +4073,9 @@ it expires.
      like an `each` secret, even for a `session` secret. The question says whose token it
      is. The token's own requester is the Claude Code session it was made for (the same
      pid and start time, "Who is asking" below). You are a `token renew` run at a terminal:
-     no Claude Code process among its parents, its input and error output a terminal, and
-     the kernel putting it in that terminal's foreground. Anyone else (another Claude Code
-     session, a script, a program in the background) is another requester, and so is
+     no agent session among its parents and not one itself, its input and error output a
+     terminal, and the kernel putting it in that terminal's foreground. Anyone else (another
+     Claude Code session, a script, a program in the background) is another requester, and so is
      everyone for a token that wasn't made for a Claude Code session, except you at your
      terminal. A `NAME session` or `NAME unlock` answer, or an unattended rule for that
      secret's tokens, covers a renewal as it covers a new token. Each renewal records who
@@ -4348,7 +4382,9 @@ value on its standard input: your own key store's command, a deploy platform's s
 command line. Or `dest add NAME --vault --kind text --origin https://site ...` (this vault, as text that fills into
 those sites: capture, then fill into another console) or `--vault --kind api --api-host H` (this vault, as an API key
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
-`.` (so two names are never one).
+`.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
+than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
+rules that name it are removed, which is said and recorded.
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -4718,8 +4754,8 @@ AWS, Cloudflare or Fly.io themselves.
   command line or straight at the vault's socket. These are checked where they're done: setup, revoke, resolve and an
   owner's retry need your own terminal and the passphrase (they have no socket operation at all); a mint rule's removal
   is refused at the socket and done at your terminal with the passphrase; and the unlock process refuses a mint or
-  capture rule asked for by anything but your own terminal (its foreground, no agent session above it) before it asks
-  macOS anything.
+  capture rule asked for by anything but your own terminal (its foreground, no agent session above the program that
+  asks, and that program not one itself) before it asks macOS anything.
 - **(c) An agent can't widen what a rule allows.** It names a kind, a target, names and destinations; whatever else it
   sends (a template, permissions, a lifetime, a credential, an endpoint, a program) is never read, and what a key may do
   comes from the kind (fixed by its adapter) and, for a kind with templates, from the template you wrote. Your rule
@@ -4955,10 +4991,12 @@ a purchase sends one.
    contact line is "can't tell"; an empty file reads as before). A sentence or heading asked as a question ("Agents may
    buy?") is never a permission. One parse decides all of it: the bans and the
    handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
-   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
-   can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
-   Anything else (a larger file, a web
-   page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
+   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). The unlock process does
+   nothing else while it reads a file (a `lock` waits too), so the work is bounded: 2,000 lines and 2,000 sentences are
+   read, and a sentence past 300 characters is never a permission. A file with more is "can't tell", and a ban or a
+   handoff found before that still counts. So rules the vault can't read in full are "can't tell" for an agent card,
+   which then hands payment to you. Only a 404 or 410 counts as none. Anything else (a larger file, a web page, another
+   type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
    counts only when it's served as JSON. Only fixed rule names, payment-handler ids of a fixed shape and yes/no answers
    come out of what's read.
@@ -5011,7 +5049,10 @@ a purchase sends one.
    and anything else refuses it: it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase (`incl.
    VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full stop. CUR
    is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code it
-   supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   supports; with both, they must name one currency (`¥1,200 JPY`, `$7.50 CAD`). A symbol that several currencies share
+   is never settled by the card's caps, which say nothing about the page: `¥` alone, yen or yuan, refuses the total, and
+   `$` alone is read as US dollars, worth more than any other dollar the vault supports, except for a card whose caps
+   are in another dollar currency, where it refuses the total too. Any other word, number, symbol, punctuation, currency, or a
    character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
    symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
    `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`); without a currency only a number with two decimals is an
@@ -5057,8 +5098,10 @@ a purchase sends one.
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total
    in another currency than the caps' is refused before anything is asked. The spending record keeps everything inside
    the longest period a cap can have (366 days); at its limit (20000 entries) purchases are refused, never older ones
-   forgotten. Spending the caps' currency can't count (Shop charging in another currency) refuses further purchases with
-   that card or entry until it ages out of the caps' period.
+   forgotten. Spending the caps can't count (Shop charging in another currency than theirs, or what was spent in another
+   one before the caps were in it) refuses further purchases with that card or entry until it ages out of the caps'
+   period. Changing the caps' currency needs every cap again in the new one: the change is refused, naming each one left
+   out.
 4. **The approval.** An `ask` card asks you, for this one purchase: typed at the unlock terminal, macOS's Touch ID or
    login-password dialog, `secrets approve ID`, or the passphrase, as for any approval (presence mode included). The
    question names every site that will get a card part (the shop, and each payment form's site `--frame-origin` named),
@@ -5385,21 +5428,32 @@ you've just given the passphrase.
   `python3 scripts/verify-audit.py audit.jsonl` checks it (`--expect-start 1` and
   `--expect-head SEQ:HASH` pin the ends; `metacomputer secrets audit --head` prints the
   current head, to note at a moment you trust).
+- A record counts only while its line is **exactly what the vault wrote**, its canonical
+  JSON. With a key given twice, a space or a number in another form it fails every check
+  here, even where it reads the same: another program could read it differently. The vault
+  takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
+  or one numbered right after the record before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
-  writing (one missing or changed is named), and treats a line that isn't a record, or
-  an empty log, as a failure; it says "checks out" only when the check ran and found
-  nothing. Refusals written while the vault is locked (any command's: a fill, a token, a
-  one-time code, a payment) come from a client without the key; they carry no MAC and are
-  counted as unverified. A record of a kind only the vault writes (a fill that went ahead,
-  a token, a `begin`, an unlock) without a valid MAC is a forgery, and so is any record
-  whose `mac` is present but isn't a matching string.
+  writing (one missing or changed is named), and treats a log that isn't there, one that's
+  empty or doesn't start at its first record, and a line that isn't a record as failures;
+  it says "checks out" only when the check ran and found nothing. It can't see records cut
+  off the end while the vault was locked, or a log deleted then: the next unlock goes on
+  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  record is missing, or has another hash).
+  Refusals written while the vault is locked (any command's: a fill, a token, a one-time
+  code, a payment) come from a client without the key; they carry no MAC and are counted as
+  unverified. A record of a kind only the vault writes (a fill that went ahead, a token, a
+  `begin`, an unlock) without a valid MAC is a forgery, and so is any record whose `mac` is
+  present but isn't a matching string.
 - **Upgrading.** A vault made by an earlier version gets its audit key on its first
   change after the upgrade, and records the log's last seq then: records up to it are
   **legacy** (no MAC expected; counted, and sent to sinks, as unverified), never
-  reported as forgeries. Sink places saved before then are taken as they are, once, and
-  signed.
+  reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
+  or `hash`, are legacy too: the first record links to the last of them. Sink places saved
+  before then are taken as they are, once, and signed.
 - The unlock process also remembers the hash of every record it writes, and the highest
   seq it wrote, so a record it wrote and that was rewritten since is caught even before
   the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't

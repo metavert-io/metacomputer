@@ -187,7 +187,7 @@ def code_requests_only_from_the_socket():
 
 def set_default():
     """`secrets set` without --approval."""
-    return swift(CMDS, r'let approval = a\.last\("approval"\) \?\? "(\w+)"')
+    return swift(CMDS, r'approval: isPay \? "each" : approval \?\? old\?\.approval \?\? "(\w+)"')
 
 
 def imports_ask_each():
@@ -1120,8 +1120,8 @@ def shop_ends_with_the_unlock():
     before_auth = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: "-") }'
     before_res = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }'
     return ("func lockingProblem() -> String? {\n        stopping ?" in core
-            and "var lockDeadline: Date { expires }" in core
-            and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }" in raw("vault/Server.swift")
+            and "var lockDeadline: Moment { expires }" in core
+            and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Moment() >= expires }" in raw("vault/Server.swift")
             and run.index("if let why = lockingProblem() { return (-1, nil, why, true) }") < run.index("let r = runProcess(")
             and "stdin: stdin, timeout: timeout, deadline: lockDeadline, maxStdout: 1 << 20, cwd: run, release: rel,\n                           stop: { [self] in lockingProblem() })" in run
             and "let unsent = !r.spawned || (r.refused != nil && r.written == 0)" in run
@@ -1142,13 +1142,13 @@ def runner_watches_the_child():
     g = raw("vault/Guest.swift")
     f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
     return ("let end = min(deadline ?? .distantFuture, (Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture," in f
-            and f.index("if Date() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
+            and f.index("if Moment() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
             and f.index("if let why = halt?() { res.refused = why; return res }") < f.index("let rc = posix_spawn(")
             and "let w = waitpid(pid, &status, WNOHANG)" in f and "while outOpen || errOpen || !reaped() {" in f
-            and "if let why = halt?() { res.refused = why; break }" in f and "if Date() > end { res.timedOut = true; break }" in f
+            and "if let why = halt?() { res.refused = why; break }" in f and "if Moment() > end { res.timedOut = true; break }" in f
             and "if r < 0 { if errno == EINTR { continue }; res.interrupted = true; break }" in f
             and "if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {" in f
-            and "while !reaped() && Date() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
+            and "while !reaped() && Moment() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
 
 
 def nothing_after_lock():
@@ -1163,7 +1163,7 @@ def nothing_after_lock():
             and "(Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture" in f
             and "if let why = halt?() ?? release?() { res.refused = why; break }" in f
             and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
-            and sv.count("guard !stopping else {") >= 3 and "Date() < expires, receivedSignal == 0" not in sv + ps + cd
+            and sv.count("guard !stopping else {") >= 3 and "() < expires, receivedSignal == 0" not in sv + ps + cd
             and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
             and "guard !stopping else {" in cd
             and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
@@ -1178,8 +1178,8 @@ def lock_during_steps():
             and "guard let uid = peerUID(c), uid == getuid() else { return .other }" in f
             and 'stopReason = "locked with `lock` (from \\(who.describe))"' in f and "hub.lockdown()" in f
             and "while heldConnections.count + controlOnly.count < 32, poll(&pfd, 1, 0) > 0" in f
-            and "if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Date())) }" in f
-            and "if seen == .other || Date().timeIntervalSince(since) > 2 {" in f
+            and "if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Moment())) }" in f
+            and "if seen == .other || Moment().timeIntervalSince(since) > 2 {" in f
             and "for c in heldConnections where controlDuringStep(c) == .answered {" in f
             and "if !heldConnections.isEmpty {\n                let c = heldConnections.removeFirst()\n                handle(c)" in sv)
 
@@ -1282,16 +1282,18 @@ def rules_understood():
     sent = m[m.index("func rulesBlocks("):m.index("let permissiveClauses")]
     clauses = m[m.index("let permissiveClauses"):m.index("let rulesTitleWords")]
     return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
-            and "for block in rulesBlocks(text) {" not in m and "let blocks = rulesBlocks(text)" in m
-            and "func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }" in m
+            and "for block in rulesBlocks(text) {" not in m and "let (blocks, whole) = rulesBlocks(text)" in m
+            and "func any(_ ps: [String]) -> Bool { ps.contains { matches(x, $0) } }" in m
+            and all(f"blocks.contains(where: {{ $0.sentences.contains {{ kind($0).{k} }} }})" in m for k in ("scripted", "cardEntry"))
+            and "return (forbids, blocks.contains { $0.sentences.contains { kind($0).handoff } }," in m
             and "    for block in blocks {\n        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
             and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" not in m
             and "return cat == .format || c.properties.isDefaultIgnorableCodePoint" in m
             and "if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
             and 'if bare.hasSuffix(";") && k < parts.count - 1 {' in m
             and '} else if (bare.hasSuffix(".") && !bare.hasSuffix("..")) || bare.hasSuffix("!") {' in m
-            and 'let one = "(?:\\(verb)\\(thing)|check ?out|checkout)"' in clauses and "|check ?out|checkout|complete" not in clauses
-            and "if text.utf8.count > 256 << 10 { understood = false }" in m
+            and 'let one = "(?:\\(verb)\\(thing)|check ?out)"' in clauses and "|check ?out|checkout|complete" not in clauses
+            and rules_bounded()
             and "if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
             and "matches(t, $0)" not in m
             and "if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }" in m
@@ -1308,6 +1310,18 @@ def rules_understood():
             and 'if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }' in m
             and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*"))
             and "if !rules.known && agent {" in core and 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in core)
+
+
+def rules_bounded():
+    """How much of an /agents.md is read (the unlock process waits for its patterns): 256 KiB, 2,000 lines, 2,000
+    sentences; a file with more isn't understood, a longer sentence than 300 characters is never a permission, and the
+    list of verbs holds no two ways to read one word."""
+    m = raw("payments/merchant-rules/vault/MerchantRules.swift")
+    return ("let rulesMaxLines = 2000\nlet rulesMaxSentences = 2000\n" in m and "let rulesMaxPermission = 300\n" in m
+            and "for raw in lines.prefix(rulesMaxLines) {" in m and "parts.enumerated().prefix(max(0, left)).compactMap {" in m
+            and "return (out, lines.count <= rulesMaxLines && left >= 0)" in m
+            and "if text.utf8.count > 256 << 10 || !whole { understood = false }" in m
+            and "x.utf8.count <= rulesMaxPermission && any(permissiveClauses))" in m and "|checkout)" not in m)
 
 
 def amount_runs_on():
@@ -1349,6 +1363,201 @@ def amount_runs_on():
             and "let textCut = cuts.map { i >= $0.count || $0[i] } ?? false" in pt
             and "if cut || texts.contains(where: { reachesCap($0, relayTextMax) }) {" in pt
             and "if texts.count > 20 {" in pt and "if toRead.count > 50 {" in pt)
+
+def shared_signs_not_guessed():
+    """A currency sign alone counts only when it stands for one of the supported currencies ("¥" is two); a bare "$" is USD,
+    never the caps' own dollar; a code beside a sign must be one of that sign's."""
+    p = raw("vault/Payments.swift")
+    f = p[p.index("func amountCurrency("):p.index("/// The amount on a total's line")]
+    return ('"¥": ["JPY", "CNY"], "$": dollarCurrencies,' in p and "if could.count == 1 { return (could[0], nil) }" in f
+            and 'guard let own = cardCurrency, own != "USD", dollarCurrencies.contains(own) else { return ("USD", nil) }' in f
+            and f.count("cardCurrency") == 2 and "guard signs.allSatisfy({ signCurrencies[$0]!.contains(code) }) else {" in f
+            and all(f'("Total {t}", {c}, nil, nil)' in p for t, c in (("¥1,200", '"JPY"'), ("$7.50", '"CAD"'), ("$400", '"HKD"'))))
+
+
+def caps_currency_kept():
+    """Changing the caps' currency refuses unless every cap is given again; one store's cap changes that store's alone; and what was
+    spent in another currency is never counted as nothing: capsProblem asks CardCaps.uncounted, and policy says what it holds up.
+    Amounts without --currency are read in the card's own: with set --replace, once the card is at hand."""
+    p, ps, ap, c = raw("vault/Payments.swift"), raw("vault/PaymentServer.swift"), raw("vault/Approvals.swift"), raw("vault/Commands.swift")
+    f = p[p.index("if let ex = existing, ex.currency != cur {"):p.index("var caps = (existing?.currency == cur ? existing : nil)")]
+    return (all(x in f for x in ('missing.append("--max-purchase (now', 'missing.append("--max-per (now', 'missing.append("--merchant-max for',
+                                 "guard missing.isEmpty else {"))
+            and "var merchants = caps.merchants ?? []\n" in p
+            and "guard e.card == card, e.unaccounted == true || e.currency != currency else { return nil }" in p
+            and "caps.uncounted(p.spend ?? [], card: id, at: origin, now: now).first?.entry" in ps
+            and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap
+            and 'let cur = (a.last("currency") ?? existing?.currency ?? "USD").uppercased()' in p
+            and 'parseCardOptions(a, existing: nil, amounts: !isPay || !a.has("replace") || a.last("currency") != nil)' in c
+            and "let o = try parseCardOptions(a, existing: same?.caps)" in c)
+
+
+def single_use_per_number():
+    """A single-use card's one purchase is the one of the number it has now: opPay refuses a second one for that alone, and a
+    purchase's end deletes the card only when it's spent and no other open purchase holds its number."""
+    ps = raw("vault/PaymentServer.swift")
+    f = ps[ps.index("    func endPurchase("):]
+    return ("purchases.values.contains { $0.cardID == (s.id ?? name) && $0.gen == secretGen(s) }) {" in ps
+            and "(s.id ?? pu.name) == pu.cardID, s.spent == true," in f
+            and "!purchases.values.contains(where: { $0.cardID == pu.cardID && $0.gen == secretGen(s) }) else { return }" in f
+            and f.index("purchases[pu.key] = nil") < f.index("s.spent == true,"))
+
+
+def audit_numbers():
+    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the number before it in the log, or
+    under a right creation MAC. --verify and the sinks go through the log in order; lastAuditEvent goes back to the last number that
+    counts by itself and on from there, and audit() asks it with the key it writes with."""
+    u = raw("vault/Util.swift")
+    f, g = u[u.index("func auditSeq("):u.index("/// Whether a log line's bytes are exactly")], u[u.index("func lastAuditEvent("):u.index("/// The audit log is read whole")]
+    return ("n.doubleValue >= 1," in f and "let seq = n.intValue" in f and "if seq <= 1 << 52 { return seq }" in f
+            and f.index("guard seq <= 1 << 53 else { return nil }") < f.index("if seq == following + 1 { return seq }")
+            and 'guard let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }' in f
+            and "var seq = auditSeq(e, macKey: macKey) else { continue }" in g and "n = auditSeq(e, macKey: macKey, following: seq)" in g
+            and "size *= 4" in g
+            and "let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)" in u
+            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = seq\n" in raw("vault/Sinks.swift")
+            and "auditSeq($0, macKey: auditKey, following: lastSeq)" in raw("vault/Server.swift"))
+
+
+def audit_lines_exact():
+    """A record's line must be exactly the canonical JSON it reads as: for audit --verify, for what goes to the sinks, and for
+    verify-audit.py (a local line, an OTLP or syslog record's, a webhook's whole body)."""
+    util, server, sinks, py = raw("vault/Util.swift"), raw("vault/Server.swift"), raw("vault/Sinks.swift"), raw("scripts/verify-audit.py")
+    v = server[server.index("func opAuditVerify("):server.index("// MARK: sealed browser sessions")]
+    p = sinks[sinks.index("func pendingEvents("):sinks.index("struct Delivery {")]
+    return ("-> Bool { line == Array(canonicalJSON(e).utf8) }" in util
+            and "let asWritten = auditLineAsWritten(raw, e), hashed = h == eventHash(e)" in v and "if !asWritten { bad.append(" in v
+            and "verified += asWritten && hashed ? 1 : 0" in v and "if !auditLineAsWritten(Array(l), e) {" in p
+            and "if canonical(ev) != raw:" in py and "if canonical(doc) != body:" in py)
+
+
+def audit_start_and_end():
+    """audit --verify is asked also when the log is gone (cmdAudit) and names that, an empty one, one whose first record isn't
+    number 1 or doesn't link to the zero hash (or to the line before it), and any line that isn't a record; lines without seq
+    and hash count as legacy only before the chain."""
+    server, cmd = raw("vault/Server.swift"), raw("vault/Commands.swift")
+    v = server[server.index("func opAuditVerify("):server.index("// MARK: sealed browser sessions")]
+    return ('if !a.has("verify") && !fileExists(paths.audit) {' in cmd
+            and "if !there {" in v and "} else if total == 0 {" in v and "if total == 1 && seq != 1 {" in v
+            and 'if (e["prev"] as? String) != (prev ?? zeroHash) {' in v and v.count("prev = sha256Hex(raw)") == 1
+            and 'if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else {' in v
+            and "known.sorted(by: { $0.key < $1.key }) where seen[seq] != h" in v)
+
+
+def presence_history_chained():
+    """auditPresenceHistory: a setting counts only with a right creation MAC, on a line exactly as written; one no stricter than
+    the last only with a later time than all before it, or a higher number than theirs where the chain holds from the log's first
+    line to it; and no setting lowers either mark."""
+    a = raw("vault/Approvals.swift")
+    f, g = a[a.index("func auditPresenceHistory("):a.index("func auditChainHolds(")], a[a.index("func auditChainHolds("):a.index("/// How strict a presence setting is")]
+    return ("let mac = o[\"mac\"] as? String, mac == auditRecordMAC(k, o)," in f
+            and "let seq = auditSeq(o, macKey: k), auditLineAsWritten(line, o), o[\"hash\"] as? String == eventHash(o) else { continue }" in f
+            and "if let l = last, presenceRank(mode) <= presenceRank(l), at <= latest {" in f
+            and "if seq > top && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }" in f
+            and "if seq <= top || broken { continue }" in f and f.count("continue") == 4
+            and "(last, top, latest) = (mode, max(top, seq), max(latest, at))" in f
+            and "var before = 0, link = zeroHash" in g
+            and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
+
+
+def answers_for_the_secret_as_it_was():
+    """A standing answer is kept with the generation of the secret or sealed session it was given for, and covers that one alone;
+    approve() refuses when the vault has another one: before anything covers the use, and again after a yes."""
+    s = raw("vault/Server.swift")
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    return ("for g in grants where g.kind == kind && g.name == name && g.gen == gen {" in s
+            and s.count("grants.append(") == f.count("if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g,") == 2
+            and "if let g = gen, g != generation(kind, name) { return ApprovalOutcome(yes: false" in f
+            and f.index("g != generation(kind, name)") < f.index("if let g = gen, let how = granted(kind, name, g, who)")
+            and "let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)\n"
+                "        if outcome.allows, let g = gen, g != generation(kind, name) {" in f
+            and s.count("gen: secretGen(s)") == 4 and "gen: was, use: \"session_save\"" in s and "gen: sessionGen(meta), use: \"session_load\"" in s)
+
+
+def asking_ends_what_was_allowed():
+    """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
+    covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
+    session imported over another (a new generation too), and a key captured, minted or rolled back under another account's name."""
+    a, c, i, k, m = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Import", "Capture", "Mint"))
+    return ('if ap == "each" { p.secrets[name]?.gen = newGen() }' in a and 'if ap == "each" { p.sessions[name]?.gen = newGen() }' in c
+            and "covering = p.rulesCovering(secret: name)" in a and "covering = p.rulesCovering(session: name)" in c
+            and "stillCoveredWords(covering)" in a and "stillCoveredWords(covering)" in c
+            and c.count("p.dropRules(secret: name)") == 2 and c.count("p.dropRules(session: name)") == 1
+            and c.count("recordDroppedRules(paths, key, rules, why:") == 3 and '["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]' in a
+            and i.count("rules = p.dropRules(session: name)") == i.count("gen: newGen())") == i.count("recordDroppedRules(paths, key, rules, why:") == 1
+            and "s.id = old.flatMap { sameAccount($0, s) ? $0.id : nil } ?? newSecretID()" in k
+            and "return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))" in k
+            and k.count("q.storeCaptured(") == k.count("recordRulesOfAnother(vname, rules") == 2
+            and m.count("q.storeCaptured(") == m.count("recordRulesOfAnother(vname, rules") == 1)
+
+
+def replace_keeps_settings():
+    """set --replace: each setting is the one typed, else the one the secret has when it's written (read in the vault's update, so
+    another terminal's change holds); replacedWords says what stayed, what changed and what allows more than before."""
+    c = raw("vault/Commands.swift")
+    f = c[c.index("    func settings(_ old: Secret?) throws -> Secret {"):c.index('    if !a.has("replace") { _ = try settings(nil) }')]
+    u = c[c.index("        was = p.secrets[name]\n"):c.index("        p.secrets[name] = s\n")]
+    w = c[c.index("func replacedWords("):c.index("/// `--answer-timeout`: how long one proxied answer")]
+    return (all(x in f for x in ("username ?? same?.username", "origins.isEmpty ? same?.origins ?? [] : origins", 'approval ?? old?.approval ?? "session"',
+                                 "projects.isEmpty ? old?.projects : projects", "apiHeader ?? same?.api_header ?? defaultAPIHeader",
+                                 'a.last("api-path-prefix") == nil ? same?.api_path_prefix : apiPrefix', "answerTimeout ?? same?.api_answer_timeout_s",
+                                 "o.label ?? same?.card_label ?? name", "o.clearCaps ? nil : o.caps ?? same?.caps", "o.pay ?? (elsewhere ? nil : same?.pay)",
+                                 "o.singleUse || same?.single_use == true ? true : nil", "o.merchantLocked || same?.merchant_locked == true ? true : nil",
+                                 "o.allowFrames ?? same?.allowed_frames"))
+            and "var s = try settings(was)" in u and 'if was != nil && !a.has("replace") { throw' in u
+            and "if was == nil && existing.secrets[name] != nil { throw" in u
+            and all(f'setting("{o}"' in w for o in ("approval", "project", "username", "origin", "api-host", "header", "api-path-prefix", "answer-timeout",
+                                                   "label", "pay", "single-use", "merchant-locked", "allow-frame"))
+            and all(x in w for x in ('out.append("Kept from before:', 'out.append("Changed:', 'out.append("Allows more than before:', "$0.loosened(to: now.caps)")))
+
+
+DATE_AS_CLOCK = re.compile(r"\bDate\(\)\s*(?:\.addingTimeInterval\(|\.timeIntervalSince\(|[<>]=?)|[<>]=?\s*Date\(\)|\b(?:deadline|until|limit|by)\w*: Date\b")
+DATE_ALLOWED = (                                                          # why each may be a date
+    ('expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")', "vault/Server.swift", 4),  # a rule is kept with one
+    ("let exp = Date().addingTimeInterval(TimeInterval(seconds))", "vault/Approvals.swift", 2),
+    ("let exp = Date().addingTimeInterval(TimeInterval(seconds))", "vault/Capture.swift", 1),
+    ("let exp = Date().addingTimeInterval(TimeInterval(seconds))", "vault/Mint.swift", 1),
+    ("sinkLock.lock(before: Date().addingTimeInterval(", "vault/Server.swift", 4),              # Apple's NSLock takes nothing else
+    ('"age_s": Int(Date().timeIntervalSince(created))', "vault/Approvals.swift", 1),            # shown
+    ('"age_s": Int(Date().timeIntervalSince(created))', "vault/Codes.swift", 1),
+    ("let days = Int(Date().timeIntervalSince(d) / 86400)", "vault/Commands.swift", 1),
+    ('t < Date() { d["rotation_due"] = true }', "vault/Mint.swift", 1),
+    ('fields["expires"] = isoTime(Date().addingTimeInterval(TimeInterval(ttl)))', "payments/ap2/vault/AP2Rail.swift", 1),  # in what it signed: others read it
+    ("var date: Date { Date().addingTimeInterval(timeIntervalSinceNow) }", "vault/Util.swift", 1))
+
+
+def ends_by_steady_clock():
+    """The vault's ends and waits are Moments (CLOCK_MONOTONIC_RAW: it counts sleep, and no date moves it); a Date() measures none,
+    in the vault or a rail, but where DATE_ALLOWED says; a rule's end, kept as a date, is one too from when the vault is first read
+    with that rule in it."""
+    import glob
+    left = {f: raw(f) for f in sorted(os.path.relpath(p, LAB) for p in glob.glob(LAB + "/vault/*.swift") + glob.glob(LAB + "/payments/*/vault/*.swift"))}
+    for piece, f, n in DATE_ALLOWED:
+        if left[f].count(piece) != n:
+            return False
+        left[f] = left[f].replace(piece, "")
+    u, sv, ap = raw("vault/Util.swift"), raw("vault/Server.swift"), raw("vault/Approvals.swift")
+    return (not any(DATE_AS_CLOCK.search(text) for text in left.values())
+            and "init() { at = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }" in u
+            and "self.expires = Moment().addingTimeInterval(TimeInterval(seconds))" in sv and 'if Moment() >= expires { why = "time is up"; break }' in sv
+            and all("let expires: Moment\n" in raw(f) for f in ("vault/Server.swift", "vault/Codes.swift", "vault/PaymentServer.swift"))
+            and "var expires: Moment " in raw("vault/Proxy.swift") and "let limit: Moment " in raw("vault/Proxy.swift")
+            and "let limit = now.addingTimeInterval(maxLifetime)" in raw("vault/Proxy.swift")
+            and "var timeLeft: TimeInterval { min(expires_unix - Date().timeIntervalSince1970, ruleEnds.end(self).timeIntervalSinceNow) }" in ap
+            and "var live: Bool { timeLeft > 0 }" in ap
+            and "let e = ends[rule] ?? Moment().addingTimeInterval(r.expires_unix - Date().timeIntervalSince1970)" in ap
+            and "for r in p.rules ?? [] { _ = ruleEnds.end(r) }" in raw("vault/Store.swift")
+            and "guard let seconds = parseDuration(dur), seconds <= 12 * 3600 else {" in raw("vault/Commands.swift"))
+
+
+def same_account_keeps_id():
+    """sameAccount: the kind, username, sites and API host (a card or shop entry is always the same one); only then the id stays."""
+    c = raw("vault/Commands.swift")
+    return ('a.kind == b.kind && (["card", "shop"].contains(a.kind)\n' in c
+            and '|| ((a.username ?? "") == (b.username ?? "") && Set(a.origins) == Set(b.origins) && a.api_host == b.api_host))' in c
+            and "s.id = account?.id ?? newSecretID()" in c and "let account = same.flatMap { sameAccount($0, s) ? $0 : nil }" in c
+            and "if let o = was, !sameAccount(o, s) {" in c)
+
 
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
@@ -1976,7 +2185,12 @@ CLAIMS = [
                     r"`session` secret",
      lambda m: 'let otherRequester = by == "other"' in raw(SERVER)
      and "if confirmEach || s.approval == \"each\" || idp || otherRequester {" in raw(SERVER)
-     and 'return "same"' in raw(SERVER) and 'who.claudePID == nil && interactive && inTerminalForeground(who.clientPID)' in raw(SERVER)
+     and 'return "same"' in raw(SERVER)),
+    ("SECURITY.md", r"You are a `token renew` run at a terminal: no agent session among its parents and not one itself, its input "
+                    r"and error output a terminal, and the kernel putting it in that terminal's foreground",
+     lambda m: 'if who.claudePID == nil && interactive && ownerTerminalPeer(who.clientPID) { return "terminal" }' in raw(SERVER)
+     and '"interactive": isatty(0) == 1 && isatty(2) == 1 && atUserTerminal()]' in raw("vault/Commands.swift")
+     and "guard inTerminalForeground(pid) else { return false }" in raw("vault/Mint.swift")
      and "func inTerminalForeground" in raw("vault/Util.swift")),
     ("SECURITY.md", r"A renewal that was asked about gets the expiry its question named, never a later one",
      lambda m: "hub.renew(id: t.id, vm: t.vm, until: first)" in raw(SERVER)),
@@ -5236,7 +5450,7 @@ CLAIMS = [
     ("SECURITY.md", r"Both the hub and the action log read the open purchases fresh for every result \(nothing\s+cached\)",
      lambda m: "_CARD_HINTS" not in raw("lib/actionlog.py") and "return cardmask.hints_for(os.environ)" in raw("lib/actionlog.py")),
     ("SECURITY.md", r"whose lock is held now and\s+names that same process; it waits up to 5 s for it and otherwise sends nothing",
-     lambda m: "let deadline = Date().addingTimeInterval(5)" in raw("vault/PaymentServer.swift")
+     lambda m: "let deadline = Moment().addingTimeInterval(5)" in raw("vault/PaymentServer.swift")
      and 'guard privatePath(dir, folder: true) else { return "its ack folder isn\'t a private folder of this user\'s" }' in raw("vault/PaymentServer.swift")
      and "guard let p = procStartUID(pid), p.uid == getuid(), p.sec == s0, p.usec == s1 else {" in raw("vault/PaymentServer.swift")
      and "if flock(fd, LOCK_SH | LOCK_NB) == 0 {" in raw("vault/PaymentServer.swift")
@@ -5377,7 +5591,8 @@ CLAIMS = [
      lambda m: 'outcome = "completed_with_a_higher_total"' in raw("payments/shop/vault/ShopServer.swift")
      and 'extra(a - money.minor, c, ":extra", unaccounted: false)' in raw("payments/shop/vault/ShopServer.swift")
      and 'outcome = "completed_in_another_currency"' in raw("payments/shop/vault/ShopServer.swift")
-     and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
+     and "if let odd = caps.uncounted(p.spend ?? [], card: id, at: origin, now: now).first?.entry {" in raw("vault/PaymentServer.swift")
+     and "guard e.card == card, e.unaccounted == true || e.currency != currency else { return nil }" in raw("vault/Payments.swift")),
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
@@ -5508,6 +5723,29 @@ CLAIMS = [
                     r"exactly `\[CUR\] NUMBER \[CUR\]`, optionally followed by one phrase .*? Any other word, number, symbol, "
                     r"punctuation, currency, or a\s+character outside printable ASCII, the listed spaces .*? and those\s+symbols refuses it",
      lambda m: amount_runs_on()),
+    ("SECURITY.md", r"A symbol that several currencies share\s+is never settled by the card's caps, which say nothing about the page: "
+                    r"`¥` alone, yen or yuan, refuses the total, and\s+`\$` alone is read as US dollars, worth more than any other "
+                    r"dollar the vault supports, except for a card whose caps\s+are in another dollar currency, where it refuses the total too",
+     lambda m: shared_signs_not_guessed()),
+    ("SECURITY.md", r"Spending the caps can't count \(Shop charging in another currency than theirs, or what was spent in another\s+"
+                    r"one before the caps were in it\) refuses further purchases with that card or entry until it ages out of the "
+                    r"caps'\s+period\. Changing the caps' currency needs every cap again in the new one: the change is refused, naming "
+                    r"each one left\s+out",
+     lambda m: caps_currency_kept()),
+    ("docs/payments.md", r"Given again, it changes\s+that merchant's cap and leaves the others\.\s+- `--currency CODE`: the currency the "
+                         r"caps are in \(unless you say: the one the card's caps have, or USD for its first\)\.\s+To change it, give every "
+                         r"cap again in the new one: `policy` names any you left out, and changes nothing",
+     lambda m: caps_currency_kept()),
+    ("docs/payments.md", r"A single-use card's new number has\s+its own one purchase, and can start it while one with the old number is "
+                         r"still open: that one's end leaves it in the vault\.",
+     lambda m: single_use_per_number()),
+    ("docs/payments.md", r"Spending the caps can't count .*? stops that card's or entry's purchases until it ages out of the caps' "
+                         r"period; `policy` says so\s+when you set them, and a cap on each purchase alone \(`--max-purchase`\) isn't held up",
+     lambda m: caps_currency_kept()),
+    ("docs/payments.md", r"`¥1,200` is refused unless the page says which it means\s+beside it \(`¥1,200 JPY`\), and a plain `\$` is "
+                         r"read as US dollars, or refused for a card whose caps are in another dollar\s+currency \(there `\$7\.50 CAD` "
+                         r"or `CA\$7\.50` reads\)",
+     lambda m: shared_signs_not_guessed()),
     ("SECURITY.md", r"Either way the text is read\s+by whole lines, never around a match .*? the label is one of a fixed set\s+"
                     r"\(`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total\s+"
                     r"or Total payable; default Total; nothing else, .*? Every line that says \"total\" or \"due\" anywhere, in any case "
@@ -5537,8 +5775,12 @@ CLAIMS = [
      and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
-                         r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",
+                         r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too, "
+                         r"and\s+so is one of more than 2,000 lines or 2,000 sentences, or a permission longer than 300 characters",
      lambda m: rules_understood()),
+    ("SECURITY.md", r"so the work is bounded: 2,000 lines and 2,000 sentences are\s+read, and a sentence past 300 characters is never "
+                    r"a permission\. A file with more is \"can't tell\", and a ban or a\s+handoff found before that still counts",
+     lambda m: rules_bounded()),
     ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
                          r"whole line must\s+match",
      lambda m: amount_runs_on()),
@@ -5549,13 +5791,69 @@ CLAIMS = [
      and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (s.convex) wins.push(s.pts); else { if (concave) return false; concave = s.pts; } }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "for (const w of wins) { V = clipBy(V, w); if (!V.length) return false; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"Genuine old\s+records copied to the end never loosen it, whatever lines stand before them: a setting\s+looser than the one "
+                    r"before it needs a later time, covered by its MAC, than every setting\s+before it\. \(Written after this Mac's clock was "
+                    r"set back, its time is earlier: then its\s+number has to be higher than all of theirs, and the chain has to hold from the "
+                    r"log's first\s+line to it\.\) A stricter one always counts, copied or not\.",
+     lambda m: presence_history_chained()),
+    ("SECURITY.md", r"\*\*An unlock ends on time\*\*, at most 12 hours after it began\. That time, like a token's, a\s+code request's and a purchase's, "
+                    r"goes by a clock that no change of the Mac's date moves\s+and that runs on while the Mac sleeps",
+     lambda m: ends_by_steady_clock()),
+    ("SECURITY.md", r"An unattended rule is kept with the date it ends on\. A date set back while the vault\s+is unlocked gives it no more time; "
+                    r"one set back before you unlock does\.",
+     lambda m: ends_by_steady_clock()),
+    ("SECURITY.md", r"`--replace` keeps every setting you don't type again: the approval, the projects and\s+the username; an API secret's header, path "
+                    r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
+                    r"and what changed, and names apart whatever allows more than before\.",
+     lambda m: replace_keeps_settings()),
+    ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
+                    r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
+     lambda m: same_account_keeps_id()),
+    ("docs/payments.md", r"An agent card given\s+a site it didn't have asks about every purchase again, until you add `--pay agent`\.",
+     lambda m: "let elsewhere = same.map { !$0.origins.isEmpty && !Set(s.origins).isSubset(of: $0.origins) } ?? false" in raw("vault/Commands.swift")),
+    ("SECURITY.md", r"It's for the secret as it is then: a new value, `policy\s+NAME --approval each` and `delete` end it, and another secret "
+                    r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
+                    r"given then is refused",
+     lambda m: answers_for_the_secret_as_it_was()),
+    ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
+                    r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
+                    r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
+                    r"rule allowed",
+     lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
+                    r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
+                    r"provider keeps that mark",
+     lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
+    ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
+                    r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
+                    r"which is said and recorded",
+     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()),
+    ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
+                    r"covers the secret with how to remove it\. `session policy` does the same",
+     lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"A record counts only while its line is \*\*exactly what the vault wrote\*\*, its canonical\s+JSON\. With a key "
+                    r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
+     lambda m: audit_lines_exact()),
+    ("SECURITY.md", r"The vault\s+takes numbers \(`seq`\) from 1 to 2\^53, and past 2\^52 only in a record with its creation MAC\s+or one "
+                    r"numbered right after the record before it: after a line some program made up, the\s+vault always has numbers left, "
+                    r"while it's locked too",
+     lambda m: audit_numbers()),
+    ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
+                    r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
+     lambda m: audit_start_and_end()),
+    ("SECURITY.md", r"Lines from before the chain, at the log's start, with no `seq`\s+or `hash`, are legacy too: the first record links "
+                    r"to the last of them",
+     lambda m: audit_start_and_end()),
+    ("docs/guide.md", r"`audit --verify` names\s+any record the vault didn't write or that was changed since, any gap, and a log that's\s+"
+                      r"gone or whose beginning is",
+     lambda m: audit_start_and_end() and audit_lines_exact()),
     ("SECURITY.md", r"Masking card details in what the agent reads is a defense against\s+accidental exposure to an agent that works with you, not against a malicious process running as you",
      lambda m: 'could still forge all of it (SECURITY.md, "Accepted limits")' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"is kept only as which refusal it was; the hub says it in its own words, with\s+the VM name and port it pinned when it started, never anything from the line",
      lambda m: "self.known = (self.known + [tid])[-3:]" in raw("lib/wirelimits.py") and "said = [refusal_text(t, pin) for t in known]" in raw("lib/wirelimits.py")
      and "err = tail.text(pin=self.pin) if tail is not None else \"\"" in hub_src()),
     ("SECURITY.md", r"Each fill gets a masking window of its\s+own, written for the hub with a new ack id before anything leaves: the ack wait, the fill's time limit and a settle\s+margin of a minute",
-     lambda m: "pu.maskUntil = max(pu.maskUntil, Date().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))" in raw("vault/PaymentServer.swift")
+     lambda m: "pu.maskUntil = max(pu.maskUntil, Moment().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))" in raw("vault/PaymentServer.swift")
      and "let purchaseSettleSeconds = 60" in raw("vault/Payments.swift") and "pu.ackID = newAckID()" in raw("vault/PaymentServer.swift")
      and "endedPurchases.append(pu)" in raw("vault/PaymentServer.swift")
      and raw("vault/PaymentServer.swift").index("pu.ackID = newAckID()") < raw("vault/PaymentServer.swift").index("if let why = hubAckProblem(pu) {")
@@ -6221,9 +6519,9 @@ CLAIMS = [
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
      and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
      and "if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
-     and "let last = lastAuditSeq(paths.audit)" in raw("vault/Server.swift")
+     and "let last = lastAuditSeq(paths.audit, macKey: auditKey)" in raw("vault/Server.swift")
      and "if size != auditSize || readable != auditWasReadable || " in raw("vault/Server.swift")
-     and "start_seq: try sinkStart(paths))" in raw("vault/SinkCommands.swift")),
+     and "start_seq: try sinkStart(paths, p))" in raw("vault/SinkCommands.swift")),
     ("SECURITY.md", r"A log that's there but can't be read, or is over 1 GiB \(it isn't read then\), can't\s+answer, so presence mode stays on "
      r"for that unlock, which says why \(`--no-require-presence`\s+still turns it off for one unlock\)",
      lambda m: "max: auditReadMax) else { return (false, nil, fileExists(paths.audit)) }" in raw("vault/Approvals.swift")
@@ -8853,9 +9151,11 @@ def mint_claims():
          and 'mintIDIsSafe(e, secrets: answerSecrets) { entry.expires = e }' in mt
          and "if other and isinstance(other, str) and overlaps(other, secrets):" in raw("providers/aws/mint.py")
          and "or overlaps(kid, secrets):" in raw("providers/aws/mint.py")),
-        ("SECURITY.md", r"the unlock process refuses a mint or\s+capture rule asked for by anything but your own terminal \(its foreground, no agent session above it\) before it asks\s+macOS anything",
+        ("SECURITY.md", r"the unlock process refuses a mint or\s+capture rule asked for by anything but your own terminal \(its foreground, no agent session above the program that\s+asks, and that program not one itself\) before it asks macOS anything",
          lambda m: srv.index("if (isCapture || isMint) && !ownerTerminalPeer(who.clientPID) {") < srv.index("let la = startLocalAuth(text)")
-         and "guard inTerminalForeground(pid) else { return false }" in fn("func ownerTerminalPeer")),
+         and "guard inTerminalForeground(pid) else { return false }" in fn("func ownerTerminalPeer")
+         and "agentKind(pid, e) == nil else { return false }" in fn("func ownerTerminalPeer")
+         and "return agentAbove(pid) == false" in fn("func ownerTerminalPeer")),
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",
@@ -8866,7 +9166,7 @@ def mint_claims():
          lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
         ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\), with their own 180 seconds from the\s+vendor's answer",
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
-         and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Date().addingTimeInterval(captureDeliveryBudget)")),
+         and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Moment().addingTimeInterval(captureDeliveryBudget)")),
         ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
          lambda m: 'var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []' in revoke
          and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke),

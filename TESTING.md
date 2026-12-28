@@ -2468,6 +2468,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
+- `tests/clockshift.py` gives one program under test clocks of its own: its date changed, or its
+  clocks as they are after the Mac slept. A small library, built with `cc`, stands in front of the
+  clock calls of a copy of the program, signed again without the hardened runtime (with it, macOS
+  loads no such library). The Mac's own clocks are never touched.
 - `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
@@ -3700,7 +3704,9 @@ pseudo-terminal for the rest of the vault:
   and is marked unverified), the unified log; `scripts/verify-audit.py` in both modes
   (a changed, removed, repeated or reordered local line fails; raw events in place of a
   signed capture fail; repeated deliveries pass; `--expect-start` and `--expect-head`;
-  `--require-verified`);
+  `--require-verified`); made-up lines with the largest numbers, or 300 KB of lines that
+  aren't records, after which the vault's own numbers go on, while it's locked too (a
+  refusal then still reaches the sinks);
 - **forgeries:** a record rewritten (and rehashed) after the vault wrote it, a forged
   record without a MAC, one with a wrong MAC and one with a malformed (non-string) MAC
   each reach the sink as an `audit_tamper` notice, never signed as genuine; a forged
@@ -3814,6 +3820,8 @@ runs the test:
 - **limits:** the longest life after issue (8 s in this test build,
   `MCOMP_VAULT_TEST_TOKEN_MAX_LIFETIME`; 12 hours otherwise) and the unlock's end are
   never passed, and a renewal with nothing left to give says which;
+- **on time:** the unlock and a token end after the time they were given when the Mac's date
+  is set back or ahead, and when it sleeps (`tests/clockshift.py`);
 - **answers in flight:** a revoke cuts a streaming answer at once, a token that expires
   without a renewal cuts it there, and one renewed in time streams on to the end; an answer
   the VM stops reading ends within seconds of a revoke; `set --replace` cuts an answer
@@ -3848,8 +3856,10 @@ person at it, and without it there is none. It covers:
   checked site; a client-chosen request id, never reused;
 - **unattended rules:** `--for` required (at most 30 days), none for identity providers,
   covering only sessions in the project (never a request that only claims one with
-  `--on-behalf-pid`, which is recorded as unverified), site rules, removal, expiry,
-  `--passphrase` with and without the right passphrase;
+  `--on-behalf-pid`, which is recorded as unverified), site rules, removal, expiry (on time
+  too when the Mac's date is set back meanwhile, or was before the rule was made),
+  `--passphrase` with and without the right passphrase; a rule going with the secret it names
+  (`delete`, or another account under the name: `set --replace`, a capture, a rollback);
 - **binding:** a use covered by a grant or a rule is still checked in the VM and the
   value goes only to the site checked, including a site rule on the secret's second
   site;
@@ -3871,8 +3881,9 @@ person at it, and without it there is none. It covers:
   the dialog to show whole refused there; a vault file put back to a copy from before
   Touch ID was seen enrolled, caught through the audit log (presence mode stays on); on a
   second vault, a file put back to a copy saying auto or off from before an audited
-  `presence on`, with a `presence off` record appended without the vault's MAC, still
-  keeping presence mode on, while a real `presence off` turns it off; a VM spelling the
+  `presence on`, with a `presence off` record appended without the vault's MAC, or genuine
+  old settings copied to the log's end, still keeping presence mode on, while a real
+  `presence off` turns it off, also after such copies; a VM spelling the
   value in every field it can answer with, for a fill and a sign-in, failed or "worked",
   with nothing of it in the results, the audit log, `audit --json`, the unified log or the
   sinks;
@@ -3946,7 +3957,8 @@ release build contains neither switch. It covers:
   two such logins without ids getting one id each, so the import that opened the vault
   replaces both codes;
 - **`import-session`:** `--site` required, a dry run, only the named site's cookies sealed,
-  `--replace` (which keeps an identity provider's mark), an identity provider needing
+  `--replace` (which keeps an identity provider's mark, and ends the unattended rules and the
+  answers given for the session it replaces), an identity provider needing
   `--allow-identity-provider` and asking at every load whatever its policy, the load sending
   each value encrypted with the VM's Chrome key (with and without the domain hash) to the
   cookie loader; a store older than version 24 and a cookie relabeled from `.google.com` to
@@ -4120,7 +4132,8 @@ run time.
 - **rules and refusals:** a kind not set up, a target, name or destination outside the rule, a project, `--id-as`
   where the kind takes none (and its absence where it's needed), a template the owner didn't write, `--rotate` under a
   rule for new names only; an agent's request with its own template, permissions, lifetime, credential, endpoint or
-  adapter (none read); an option the command lacks (64);
+  adapter (none read); an option the command lacks (64); a new key for another API's host under a secret's name ending
+  the unattended rule that named it;
 - **lifecycle:** new names only; a first destination that fails (the new key deleted again, no record), and the
   same when that delete fails (kept for `mint retry`); a value a destination's form can't take (deleted again); a
   rotation that reaches only some destinations (the old key kept), `mint retry` finishing it and then deleting the old
@@ -4242,8 +4255,9 @@ for the buyer (refused before anything is asked or read), and rules that can't b
 answer: "can't tell", which an agent card refuses and an ask card's question shows); an agent card (no question within
 its caps; refused over a purchase, period and store cap, in another or an unsupported currency, with no currency, with
 open purchases holding their amount, at a payment form's site it wasn't allowed); tightening a policy ending an approved
-purchase; totals (the amount after "Total", never "Total savings"; a hidden element, two amounts or zero refused); the
-spending record (counted before a part leaves and kept when the fill fails; a write that fails refuses the part; at its
+purchase; a card's new number (a cap typed with it in the card's own currency; a single-use card's own one purchase, also
+while one with the old number is open); totals (the amount after "Total", never "Total savings"; a hidden element, two
+amounts or zero refused); the spending record (counted before a part leaves and kept when the fill fails; a write that fails refuses the part; at its
 limit, set low with `MCOMP_VAULT_TEST_LEDGER_MAX`, purchases refused); a VM whose helper doesn't hold the tab to the shop
 (refused); human mode (the total after its label, the focused field); the Shop CLI (nothing run before the user pins it,
 a request naming a program refused, a clean environment, a changed package refused); a Shop spend request's single-use

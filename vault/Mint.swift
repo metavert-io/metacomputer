@@ -616,9 +616,9 @@ final class MintLock {
         let file = dir + "/" + String(sha256Hex(Array(name.utf8)).prefix(32)) + ".lock"
         let fd = open(file, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return nil }
-        let deadline = Date().addingTimeInterval(wait)
+        let deadline = Moment().addingTimeInterval(wait)
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            if errno != EWOULDBLOCK && errno != EINTR || Date() >= deadline || receivedSignal != 0 { close(fd); return nil }
+            if errno != EWOULDBLOCK && errno != EINTR || Moment() >= deadline || receivedSignal != 0 { close(fd); return nil }
             usleep(200_000)
         }
         return MintLock(fd)
@@ -709,7 +709,7 @@ func mintDeleteKey(_ ctx: MintCtx, kind: String, target: String, keyID: String, 
 
 /// Each destination in order gets each part it lacks; the first one must have every part before any other gets
 /// anything (the source of truth first). Updates the entry's dests and reached; returns each destination's result.
-func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(String, [UInt8])], deadline: Date) -> [[String: Any]] {
+func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(String, [UInt8])], deadline: Moment) -> [[String: Any]] {
     var results: [[String: Any]] = []
     var reached = e.reached ?? [:]
     for (i, t) in e.targets.enumerated() {
@@ -723,10 +723,11 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
                 var ok = false
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
-                    let (sec, problem) = captureVaultSecret(d, value: v, old: (try? ctx.load())?.secrets[vname])
-                    if let sec {
-                        do { try updateVault(ctx.paths, ctx.key) { q in q.secrets[vname] = sec }; ok = true } catch { why = "the vault couldn't be written" }
-                    } else { why = problem }
+                    var rules: [String] = []
+                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v) } } catch { (why, rules) = ("the vault couldn't be written", []) }
+                    ok = why == nil
+                    let ruled = recordRulesOfAnother(vname, rules, ctx.record)
+                    if !ruled.isEmpty { ctx.say(ruled) }
                 } else {
                     (ok, why) = runCaptureDest(d, name: n, value: v, rotate: e.rotate == true, timeout: min(destTimeout, left))
                 }
@@ -751,7 +752,7 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
 /// or none did on a first mint (the new key deleted at the vendor again, the earlier record back). The entry is
 /// already saved (delivering) at revision start.rev.
 func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(String, [UInt8])], rec: [String: Any],
-                deadline: Date, how: String, old: MintedEntry?, retry: Bool) -> [String: Any] {
+                deadline: Moment, how: String, old: MintedEntry?, retry: Bool) -> [String: Any] {
     var entry = start
     var rec = rec
     guard let p = try? ctx.load() else { return ["ok": false, "status": "error", "reason": "cannot read the vault"] }
@@ -873,7 +874,7 @@ func mintRetryCore(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: MintedEntr
         ctx.record(rec)
         return ["ok": false, "status": "denied", "name": name, "reason": why + ": nothing was sent"]
     }
-    return mintFinish(ctx, name, e, items: items, rec: rec, deadline: Date().addingTimeInterval(captureDeliveryBudget), how: how,
+    return mintFinish(ctx, name, e, items: items, rec: rec, deadline: Moment().addingTimeInterval(captureDeliveryBudget), how: how,
                       old: nil, retry: true)
 }
 
@@ -998,7 +999,7 @@ func planMint(_ p: Payload, _ r: MintRequest, who: Requester, approved: String?,
     if let why = mintAdapterProblem(r.kind, k) { return .refuse("the \(r.kind) adapter can't run: \(why): nothing was made") }
     if !replacing {
         // New names only: not in this vault's records (minted or captured, checked above), nor where a destination says.
-        let deadline = Date().addingTimeInterval(existenceBudget)
+        let deadline = Moment().addingTimeInterval(existenceBudget)
         var exists: [String] = []
         for n in names {
             if minted[n] != nil { exists.append("\(n) in this vault's minted keys") }
@@ -1243,7 +1244,7 @@ extension UnlockServer {
             return failure("the new key couldn't be recorded, and deleting it failed: delete key \(kid) for \(target) at the vendor yourself (\(said))")
         }
         // The deliveries' own time starts now that the vendor has answered.
-        let deadline = Date().addingTimeInterval(captureDeliveryBudget)
+        let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
         // Every destination takes each part in its form, now that the value is known (else the new key goes again).
         let items: [(String, [UInt8])] = [(name, value)] + (idName.map { [($0, Array(kid.utf8))] } ?? [])
         let fresh = (try? load()) ?? p
@@ -1909,12 +1910,14 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
 }
 
 /// Whether the program at the other end of a request is at the owner's own terminal: the foreground of a terminal, with
-/// no agent session above it. The unlock process checks this before it asks macOS about a capture or mint rule, as the
-/// command line itself does (requireTTY): an agent's script reaching the socket directly is refused before any dialog.
+/// no agent session above it, and not one itself. The unlock process checks this before it asks macOS about a capture or
+/// mint rule, as the command line itself does (requireTTY): an agent's script reaching the socket directly is refused
+/// before any dialog, and so is an agent that opens the socket itself (agentAbove looks only above the pid it's given).
 func ownerTerminalPeer(_ pid: pid_t) -> Bool {
     guard inTerminalForeground(pid) else { return false }
     #if MCOMP_VAULT_TESTING
     if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_IGNORE_AGENT"] == "1" { return true }
     #endif
+    guard let e = procEntry(pid), agentKind(pid, e) == nil else { return false }
     return agentAbove(pid) == false
 }

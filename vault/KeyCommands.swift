@@ -36,7 +36,7 @@ func cmdInit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var pass = try readPassphrase(confirm: true)
     defer { wipe(&pass) }
     let (key, recovery) = try newVaultKey(passphrase: pass, enclave: enclave)
-    var fresh = Payload.fresh(boundary: lastAuditEvent(paths.audit).0)
+    var fresh = Payload.fresh(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
     let oldVault = testOldVault()
     if oldVault {
         fresh.audit_key = nil
@@ -62,7 +62,7 @@ func rewrite(_ paths: Paths, from old: VaultKey, passphrase: [UInt8], enclave: B
     testPause("rekey")
     try withFileLock(paths.lock) {
         var current = try loadPayload(paths, old)
-        let made = current.ensureAuditKey(boundary: lastAuditEvent(paths.audit).0)
+        let made = current.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
         try savePayload(paths, key, current)
         if made, let k = current.auditKeyBytes { adoptSinkStates(paths, current, key: k) }
     }
@@ -126,7 +126,7 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var resumed = false
     try withFileLock(paths.lock) {
         var p = try loadPayload(paths, key)
-        if p.ensureAuditKey(boundary: lastAuditEvent(paths.audit).0), let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
+        if p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0), let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
         resumed = !(p.session_keys_old ?? []).isEmpty || p.session_key_prev != nil
         let ring = p.sessionKeyring
         guard !ring.isEmpty else { throw VaultError("the vault's session key is damaged") }

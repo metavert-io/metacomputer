@@ -365,6 +365,12 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A human-mode fill works on a page whose address holds another address** (`vault/Human.swift`). A sign-in page like
+  `example.com/login?next=https://...` was refused in Firefox and in a normally started Chrome, as if the address bar
+  didn't name the page's site.
+- **A single-use card's new number can be used at once** (`vault/PaymentServer.swift`; docs/payments.md, "Add a card, in
+  your own terminal"). After `set --replace` it has a purchase of its own, also while one with the old number is still
+  open, and that one's end leaves it in the vault.
 - **This Mac's key for a Mac host is deleted only on proof** (`lib/hostkit/hosts.py`, `lib/hostkit/doctor.py`;
   docs/hosts.md, "What comes back, and what it means"). One dropped connection, one slow answer or an agent that couldn't
   list the host's VMs made `host status` and `host add` say REMOVE THE LINE NOW and delete the key; getting back in took
@@ -550,6 +556,55 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **The vault never takes an agent for you at your terminal** (`vault/Mint.swift`, `vault/Server.swift`; SECURITY.md,
+  "Keys made on the Mac (mint)"). Who may ask for a mint or capture rule, or renew another requester's token without a
+  question, goes by the program that asks as well as by what's above it.
+- **A store's rules file or a long page text no longer holds up the unlocked vault**
+  (`payments/merchant-rules/vault/MerchantRules.swift`, `vault/Payments.swift`; docs/payments.md, "Merchants' rules for
+  agents"). What a purchase reads of either is bounded now, and so is the time `secrets lock` and the unlock's end may
+  have to wait for it. A rules file of more than 2,000 lines or 2,000 sentences is "can't tell", like one past 256 KiB,
+  and a sentence past 300 characters is never a permission.
+- **A price's currency is never guessed from the card** (`vault/Payments.swift`; docs/payments.md, "A purchase, step by
+  step"). Yen and yuan share the sign `¥`, and a plain `$` can be several dollars, so the currency of the card's caps no
+  longer settles what a page means. `¥1,200` is refused, and so is a plain `$` for a card whose caps are in another
+  dollar currency than USD, unless the page says which it is beside the amount: `¥1,200 JPY` and `$7.50 CAD` read now.
+  Any other plain `$` still reads as US dollars.
+- **Changing the currency of a card's caps keeps every cap** (`vault/Payments.swift`; docs/payments.md, "Approvals, agent
+  cards and caps"). `secrets policy CARD --currency` needs each cap again in the new currency and names the ones you left
+  out, which were dropped without a word before: if you've changed a card's currency, check its caps with `secrets list`.
+  `--merchant-max` for one store leaves the other stores' caps as they were. What a card spent in another currency than its
+  caps can't be counted toward them: the purchases those caps cover are refused until it's older than the caps' period, and
+  `policy` says so when you set them.
+- **`secrets audit --verify` fails when the audit log is gone or its beginning is missing** (`vault/Server.swift`;
+  SECURITY.md, "What each check proves"). With the log gone, `audit --head` and plain `audit` say so and fail too.
+- **A record in the audit log counts only while its line is exactly what the vault wrote**, its canonical JSON
+  (`vault/Util.swift`; SECURITY.md, "What each check proves"), so every program that reads the log sees the same record. For
+  a line that isn't, the audit sinks get an `audit_tamper` notice, and `scripts/verify-audit.py` refuses it. That script
+  also counts lines without a hash at the log's start, and says that nothing proves them.
+- **The audit log goes on after a bad line.** A line that isn't a record never ends the unlock, and half a line, left when
+  the power went, no longer takes the next record with it.
+- **Only the last `presence on|off|auto` setting in the audit log counts** (`vault/Approvals.swift`; SECURITY.md, "Presence
+  mode"). An unlock compares it with the vault file's, to notice a file put back to an older copy. Older settings copied
+  behind it never loosen it.
+- **`policy NAME --approval each` ends what was allowed before it** (`vault/Approvals.swift`; SECURITY.md, "Unattended
+  rules"). Approvals given with `NAME session` or `NAME unlock` and the secret's API tokens end at once. The command names
+  each unattended rule that still covers the secret, and how to remove it. `session policy` does the same for a sealed
+  session.
+- **An approval or a rule is for the secret it was given for** (`vault/Server.swift`, `vault/Import.swift`,
+  `vault/Capture.swift`; SECURITY.md, "Who is asking, and how long an approval lasts" and "Unattended rules"). Another
+  secret that gets the name after a `delete`, or another account's put there with `set --replace`, asks. A rule that names a
+  deleted or replaced secret is removed with it, and the command says so. The same goes for a session replaced with
+  `import-session --replace`, and when a captured or minted key, or a rollback, puts one for another site or API host under
+  the name. And a secret replaced, deleted or made to ask while its question waits isn't used: the answer says to ask again.
+- **`secrets set --replace` keeps the secret's protections** (`vault/Commands.swift`; SECURITY.md, "Setting it up"). Only
+  what you type again changes. What you left out went back to its default before: `--approval each`, `--project`, an API
+  secret's `--api-path-prefix` and `--answer-timeout`, and a card's single use, merchant lock and payment forms. If you've
+  replaced a secret, look at it with `secrets list`. The command lists what it kept and what changed now, and names apart
+  whatever allows more than before. A change made in another terminal while you type the value isn't undone.
+- **Changing the Mac's date doesn't move the end of an unlock** (`vault/Util.swift`; SECURITY.md, "Setting it up"). The
+  unlock, API tokens, one-time code requests, purchases and the vault's waits go by the time that has passed, sleep
+  included, so a Mac that slept past the end still locks the vault when it wakes. An unattended rule gets no more time when
+  the date is set back while the vault is unlocked.
 - **Setting a computer up does nothing as root in the desktop user's home** (the guest's `provision.sh`, `finalize.sh`
   and `bootstrap.sh`, the sandboxes' own; SECURITY.md "A computer elsewhere"). Every file and folder there is made and
   changed as the desktop's account, and SSH reads the accounts' keys from root's lists from the first step on. When

@@ -34,6 +34,7 @@ import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS)
+import clockshift  # noqa: E402
 import test_secrets as ts  # noqa: E402
 import test_vault_ops as tvo  # noqa: E402
 
@@ -46,7 +47,8 @@ SITE, SITE2 = ts.SITE, ts.SITE2
 IDP = "https://accounts.google.com"
 IDP2 = "https://login.microsoftonline.com"
 API_VALUE = "dummy-value-for-the-approvals-test"
-VALUES = [PASS, PW_VALUE, API_VALUE]
+CAPTURED = ["Dummy-captured-key-1", "Dummy-captured-key-2", "Dummy-captured-key-3"]
+VALUES = [PASS, PW_VALUE, API_VALUE, *CAPTURED]
 REQ_RE = re.compile(r"Request ([0-9a-f]{8}):")
 outputs = []
 
@@ -269,8 +271,8 @@ def run(td, procs):
     def audit_recs():
         return [json.loads(l) for l in open(alog)] if os.path.exists(alog) else []
 
-    def start_unlock(args=(), extra=None):
-        p = ts.Pty([BIN, "unlock", *args], dict(env, **(extra or {})))
+    def start_unlock(args=(), extra=None, program=BIN):
+        p = ts.Pty([program, "unlock", *args], dict(env, **(extra or {})))
         procs.append(p)
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
@@ -702,6 +704,174 @@ def run(td, procs):
         client("rule", "remove", x["id"])
     lock(u)
 
+    # --- 4b. an answer, a rule or a value is for the secret as it was -----------------------------------------
+    def filed(over):
+        """The request the use just started waits with, or None when it ends without one: over() says it has ended."""
+        got = wait_for(lambda: json.loads(pending().stdout or "{}").get("requests") or (over() and [{}]), 30) or [{}]
+        return got[0].get("id")
+
+    def asked(over):
+        """Whether the use just started files a request (denied then)."""
+        rid = filed(over)
+        if rid:
+            raw({"op": "deny", "id": rid})
+        return bool(rid)
+
+    def asks(*cmd):
+        """Whether this use files a request (denied then), and its exit code."""
+        proc = background(*cmd)
+        rid = asked(lambda: proc.poll() is not None)
+        return rid, finish(proc)[0]
+
+    def answered(cmd, say, before=None):
+        """Start this use and answer its question (before(), then `say`) at the unlock terminal: its exit code and its result."""
+        proc = background(*cmd)
+        if filed(lambda: proc.poll() is not None):
+            if before:
+                before()
+            u.send(say + "\n")
+        rc_, out_, _ = finish(proc)
+        return rc_, js(out_)
+
+    def secured(*args, answers=()):
+        return tty([BIN, *args], [("Vault passphrase", PASS + "\n"), *answers])
+
+    def rules_now():
+        return [x.get("id") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+
+    def add_rule(*args):
+        return (re.findall(r"Rule ([0-9a-f]{8})", client("rule", "add", *args, "--for", "1h").stdout) or ["-"])[0]
+    fill_mail = ["fill", "mail", "--vm", "avm", "--field", "password"]
+    login_mail = ["login", "mail", "--vm", "avm", "--password-selector", "#pw"]
+    new_value = [("Password for mail", PW_VALUE + "\n"), ("same password again", PW_VALUE + "\n")]
+    replace = ["set", "mail", "--kind", "password", "--origin", SITE, "--approval", "each", "--replace"]
+    setpw("mail", [SITE])
+    u = start_unlock(["--for", "20m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+    stood = answered(fill_mail, "mail unlock")[0] == 0 and asks(*fill_mail) == (False, 0)
+    mail_rule, place_rule = add_rule("--secret", "mail", "--project", proj1), add_rule("--site", SITE, "--project", proj2)
+    rc, out = secured("policy", "mail", "--approval", "each")
+    again = asks(*fill_mail)
+    check("policy NAME --approval each ends the answers given before it (`NAME unlock`): the next use asks", stood and rc == 0
+          and "approvals already given for it have ended" in out and again == (True, 2), (stood, out[-600:], again))
+    p, outs = as_claude(proj1, fill_mail)
+    ruled = asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    check("...and it names each unattended rule that still covers the secret (one for it, one for its site), and how to end it: "
+          "a use the rule covers does go on without asking", ruled == (False, 0) and "unless an unattended rule covers them" in out
+          and all(f"Rule {x} " in out and f"secrets rule remove {x}`" in out for x in (mail_rule, place_rule)), (ruled, out[-900:]))
+    client("rule", "remove", place_rule)
+    stood = answered(fill_mail, "mail unlock")[0] == 0 and asks(*fill_mail) == (False, 0)
+    rc, out = secured("delete", "mail")
+    gone = [x for x in audit_recs() if x.get("op") == "rule_remove"][-1:]
+    left = rules_now()
+    setpw("mail", [SITE], username="someone-else@example.com")
+    again = asks(*fill_mail)
+    p, outs = as_claude(proj1, fill_mail)
+    ruled = asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    check("a secret deleted, and another set under its name: neither the answer nor the rule for the first covers it", stood
+          and again == (True, 2) and ruled == (True, 2), (stood, again, ruled))
+    check("...delete says the rule went with it, and the log records that", rc == 0 and mail_rule in out and left == []
+          and gone and gone[0].get("rule_id") == mail_rule and gone[0].get("result") == "ok", (out[-300:], left, gone))
+    for x in left:
+        client("rule", "remove", x)
+    mail_rule = add_rule("--secret", "mail", "--project", proj1)
+    rc, out = secured(*replace, "--username", "someone-else@example.com", answers=new_value)
+    kept = rules_now()
+    rc2, out2 = secured(*replace, "--username", USERNAME, answers=new_value)
+    left = rules_now()
+    check("set --replace: a new password for the same account keeps its rule; another account's under the name ends it, and says so",
+          rc == rc2 == 0 and kept == [mail_rule] and mail_rule not in out and left == [] and mail_rule in out2,
+          (kept, left, out[-300:], out2[-300:]))
+    mail_rule = add_rule("--secret", "mail", "--project", proj1)
+    rc, out = secured("set", "mail", "--kind", "card", "--replace", answers=[
+        ("Card number for mail", "4242424242424242\n"), ("Expiry (MM/YY)", "11/30\n"), ("Security code (CVC)", "123\n"),
+        ("Name on the card", "Dummy Holder\n"), ("Billing ZIP or postal code", "10001\n")])
+    gone, left = [x.get("rule_id") for x in audit_recs() if x.get("op") == "rule_remove"][-1:], rules_now()
+    check("...and so does a card that takes the login's name: its rule goes, which is said and recorded", rc == 0 and left == []
+          and mail_rule in out and gone == [mail_rule], (rc, mail_rule, left, gone, out[-900:]))
+    secured(*replace, "--username", USERNAME, answers=new_value)
+    # A key that's captured under a secret's name is that secret again only with the same kind and site, which its destination says.
+    dest = ["dest", "add", "vaultkeys", "--vault", "--kind", "text", "--replace", "--origin"]
+    secured(*dest, SITE)
+    secured("rule", "add", "capture", "--site", SITE, "--names", "ns/*", "--to", "vaultkeys", "--rotate", "--passphrase")
+
+    def capture(value):
+        return raw({"op": "capture", "name": "ns/KEY", "value": value, "dests": [], "site": SITE, "kind": "a secret", "vm": "avm",
+                    "source": "handle"}).get("ok")
+
+    def dropped(rid, said):
+        """Whether a rule is gone, which said(its id) finds in what was said, and the audit log records."""
+        rec = [x for x in audit_recs() if x.get("op") == "rule_remove" and x.get("rule_id") == rid]
+        return rid not in rules_now(), said(f"({rid})"), [x.get("result") for x in rec] == ["ok"]
+    took = [capture(CAPTURED[0])]
+    key_rule = add_rule("--secret", "ns.KEY", "--project", proj1)
+    took.append(capture(CAPTURED[1]))
+    kept = key_rule in rules_now()
+    secured(*dest, SITE2)
+    took.append(capture(CAPTURED[2]))
+    ended = dropped(key_rule, lambda t: soft(u, t, 10))
+    check("a capture that puts a new value under a secret's name keeps the rule that names it; one for another site ends it, which is "
+          "said and recorded", took == [True] * 3 and kept and ended == (True, True, True), (took, key_rule, kept, ended, u.text()[-600:]))
+    key_rule = add_rule("--secret", "ns.KEY", "--project", proj1)
+    secured(*dest, SITE)
+    rc, out = secured("capture-rollback", "ns/KEY")
+    ended = dropped(key_rule, out.__contains__)
+    check("...and so does a rollback that puts one for another site there", rc == 0 and ended == (True, True, True), (rc, key_rule, ended, out[-600:]))
+    for x in rules_now():
+        client("rule", "remove", x)
+    for x in rules_now():                       # (the capture rule: only at a terminal, with the passphrase)
+        secured("rule", "remove", x)
+    secured("dest", "remove", "vaultkeys")
+    secured("delete", "ns.KEY")
+    # What waits for an answer is the secret as it was asked about: never the one before it, nor the one that has its name now.
+    waits = []
+    for cmd, change, value in ((fill_mail, [*replace, "--username", USERNAME], new_value), (login_mail, ["delete", "mail"], ())):
+        n = len(calls())
+        changed = []
+        rc, res = answered(cmd, "mail", before=lambda c=change, v=value: changed.append(secured(*c, answers=v)[0]))
+        waits.append((changed, rc, res.get("reason"), [c for c in calls()[n:] if c.get("kind") == "fill:fill"]))
+    check("a secret replaced or deleted while its question waits: a yes given then sends nothing, and says to ask again",
+          all(w[:2] == ([0], 2) and "ask again" in (w[2] or "") and not w[3] for w in waits), waits)
+    lock(u)
+
+    # --- 4c. a rule is kept with the date it ends on: setting the Mac's date back while the vault is unlocked adds nothing ----
+    clocks = clockshift.Clocks(os.path.join(td, "clocks"), BIN)
+    u = start_unlock(["--for", "8h", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60",
+                                                   **clocks.env), clocks.program)
+    web_rule = add_rule("--secret", "web-each", "--project", proj1)
+
+    def ruled_use():
+        """The use the rule is for: whether it asks (denied then), and its exit code."""
+        p, outs = as_claude(proj1, fill)
+        return asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    clocks.set(date=-7200)
+    covered = ruled_use()
+    left = [x.get("expires_in_s") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    clocks.set(date=-7200, asleep=3700)
+    ended = ruled_use()
+    check("the Mac's date set back two hours: an unattended rule for 1 h covers its use until that hour has passed, and not after",
+          covered == (False, 0) and len(left) == 1 and 0 < left[0] <= 3600 and ended == (True, 2), (web_rule, covered, left, ended))
+    client("rule", "remove", web_rule)
+    # A rule made when the date has been set back already: with macOS's dialog the unlock process makes it, with the passphrase
+    # another one does.
+    late, slept = {}, 3700
+    for how in ("dialog", "passphrase"):
+        made = ["rule", "add", "--secret", "web-each", "--project", proj1, "--for", "1h"]
+        if how == "dialog":
+            r = client(*made)
+            rc, out = r.returncode, r.stdout + r.stderr
+        else:
+            rc, out = tty([clocks.program, *made, "--passphrase"], [("Vault passphrase", PASS + "\n")], extra=clocks.env)
+        rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+        now_ = rules_now() == [rid], ruled_use()
+        slept += 3700
+        clocks.set(date=-7200, asleep=slept)
+        late[how] = (rc, *now_, rules_now(), ruled_use())
+        client("rule", "remove", rid)
+    check("a rule for 1 h made after the date was set back holds for that hour: it's listed and covers its use, and ends when the hour "
+          "has passed", all(x == (0, True, (False, 0), [], (True, 2)) for x in late.values()), late)
+    clocks.set()
+    lock(u)
+
     # --- 5. the person says no at the dialog; no dialog at all -----------------------------------------------
     u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="deny"))
     proc = background(*fill)
@@ -1006,6 +1176,112 @@ def run(td, procs):
           and "older copy: presence mode stays on" in text_d, (on_d, text_d[-500:]))
     check("...`--no-require-presence` still turns it off for that unlock, and once the log can be read again the setting holds",
           on_e is False and "can't tell whether" in text_e and on_f is False and "can't tell whether" not in text_f, (on_e, text_e[-400:], on_f))
+
+    # Which setting is the last, when the log has more in it than the vault wrote, one after another
+    def v2_with(log):
+        """v2 with this log and the file that says off: whether presence mode is on, and what the unlock said."""
+        with open(log2, "w") as f:
+            f.write(log)
+        shutil.copy(v2_off, os.path.join(v2, "vault.json"))
+        try:
+            return v2_unlocked_presence()
+        except AssertionError as e:
+            return None, str(e)
+    v2_set = lambda mode: tty([BIN, "presence", mode], [("Vault passphrase", PASS + "\n")], extra=X)  # noqa: E731
+    v2_set("on")
+    log_on = open(log2).read()                                        # ends with a real `presence on`
+    lines = log_on.splitlines()
+    j = next(i for i, l_ in enumerate(lines) if '"mode":"off"' in l_ and '"mac":' in l_)      # an earlier, real `presence off`
+    early = json.loads(lines[j])
+    before = canon({"seq": early["seq"] - 1, "hash": early["prev"]})
+    got = {what: v2_with(log_on + more) for what, more in (
+        ("a made-up line that says it's the one before it", before + "\n" + lines[j] + "\n"),
+        ("the real line before it", lines[j - 1] + "\n" + lines[j] + "\n"),
+        ("a line with a number no count reaches", '{"hash":"x","seq":9223372036854775807}\n' + lines[j] + "\n"))}
+    check("an old `presence off` copied to the log's end relaxes nothing, whatever line is put in front of it",
+          all(on is True and "older copy" in text for on, text in got.values()), {k: (on, text[-200:]) for k, (on, text) in got.items()})
+    changed = lines[0].replace('"result":"ok"', '"result":"no"')
+    on_g, text_g = v2_with("\n".join([changed] + lines[1:]) + "\n")
+    v2_set("off")
+    on_h, text_h = v2_unlocked_presence()
+    check("an earlier record changed in the log doesn't hide a later `presence on`, and a real `presence off` after it still counts",
+          changed != lines[0] and on_g is True and "older copy" in text_g and on_h is False and "older copy" not in text_h,
+          (on_g, text_g[-300:], on_h, text_h[-300:]))
+    os.remove(log2)
+    v2_set("on")
+    on_i, text_i = v2_with(open(log2).read())
+    long = {"op": "fill", "result": "locked", "name": "x" * 65400, "seq": 1, "prev": "0" * 64, "ts": last["ts"],
+            "id": "00000000-0000-4000-8000-00000000f0f1"}             # (as long as one gets: 64 KiB and the chain's own fields)
+    long["hash"] = hashlib.sha256(canon(long).encode()).hexdigest()
+    with open(log2, "w") as f:
+        f.write(canon(long) + "\n")
+    v2_set("on")
+    recs = [json.loads(l_) for l_ in open(log2)]
+    on_j, text_j = v2_with(open(log2).read())
+    check("a `presence on` counts as the log's first record, and after a very long one", on_i is True and "older copy" in text_i
+          and len(recs) == 2 and recs[1]["prev"] == long["hash"] and on_j is True and "older copy" in text_j,
+          (on_i, text_i[-300:], len(recs), on_j, text_j[-300:]))
+    # With the Mac's date set back between two settings, the later one has the earlier time.
+    os.remove(log2)
+    v2_set("off")
+    v2_set("on")
+    clocks.set(date=-86400)
+    tty([clocks.program, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=dict(X, **clocks.env))
+    clocks.set()
+    log_back = open(log2).read()
+    times = [json.loads(l_)["ts"] for l_ in log_back.splitlines()]
+    on_l, text_l = v2_with(log_back)
+    on_m, text_m = v2_with(log_back.replace('"result":"ok"', '"result":"no"', 1))
+    check("a real `presence off` made after the Mac's date was set back counts: the log's chain, from its first line, shows it's "
+          "the later one; with that line changed nothing shows it, and presence mode stays on", len(times) == 3
+          and times[2] < times[0] and on_l is False and "older copy" not in text_l and on_m is True and "older copy" in text_m,
+          (times, on_l, text_l[-300:], on_m, text_m[-300:]))
+    # Old settings copied to the log's end, the strict one first: it counts (it's stricter), and must not make the looser one after
+    # it a later one.
+    def v2_settings(*modes):
+        """A log with only these settings, made one after another; its lines."""
+        os.remove(log2)
+        for m_ in modes:
+            v2_set(m_)
+        return open(log2).read().splitlines()
+    rows = v2_settings("on", "off", "auto")
+    on_n, text_n = v2_with("".join(l_ + "\n" for l_ in [*rows, rows[0], rows[1]]))
+    check("an old `presence on` and the `presence off` after it, both copied to the log's end: the copied off relaxes nothing",
+          len(rows) == 3 and on_n is True and "older copy" in text_n, (len(rows), on_n, text_n[-300:]))
+    rows = v2_settings("on", "auto", "on")
+    with open(log2, "a") as f:
+        f.write(rows[0] + "\n")
+    v2_set("off")
+    numbers = [json.loads(l_)["seq"] for l_ in open(log2)]
+    on_o, text_o = v2_unlocked_presence()
+    check("...and a real `presence off` made after such a copy counts, whatever number it got", on_o is False and "older copy" not in text_o,
+          (numbers, on_o, text_o[-300:]))
+    got = {}
+    for n_ in (2 ** 53 + 1, 2 ** 53, 2 ** 52):
+        v2_settings("off")
+        with open(log2, "a") as f:
+            f.write(canon({"hash": "x", "seq": n_}) + "\n")
+        v2_set("off")
+        v2_set("on")
+        got[n_] = v2_with(open(log2).read())
+    check("a real `presence on` counts whatever number a made-up line before it has", all(on is True and "older copy" in text for on, text in got.values()),
+          {k: (on, text[-200:]) for k, (on, text) in got.items()})
+    # A line that would be slow to read: a presence record's fields, and so many more that putting them in order takes seconds.
+    v2_set("on")
+    with open(log2, "a") as f:
+        f.write('{"hash":"x","mac":"x","mode":"off","op":"presence","seq":3,' + ",".join(f'"k{i}":0' for i in range(1_500_000)) + "}\n")
+    shutil.copy(v2_off, os.path.join(v2, "vault.json"))
+    used, text_k = "", ""
+    try:
+        uu = start_unlock(["--for", "5m", *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
+        used = subprocess.run(["ps", "-o", "time=", "-p", str(uu.pid)], capture_output=True, text=True).stdout.strip()
+        text_k = uu.text()
+        lock(uu)
+    except AssertionError as e:                                       # (not unlocked in time)
+        text_k = text_k or str(e)
+    seconds = sum(float(x) * 60 ** n for n, x in enumerate(reversed(used.split(":")))) if used else None     # its processor time
+    check("...and a line longer than any record is passed over unread: it doesn't hold the unlock up, and the setting before it counts",
+          "older copy" in text_k and seconds is not None and seconds < 3, (used, text_k[-300:]))
 
     # --- 7. a release build goes to the real framework: the stand-in doesn't approve it --------------------------
     # `selftest --local-auth` asks LocalAuthentication once, through the same function every approval uses, and

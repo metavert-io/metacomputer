@@ -294,7 +294,8 @@ metacomputer secrets unlock --for 1h     # keep this terminal open while Claude 
 
 Values are typed with the echo off, never on a command line. Write the recovery key
 down and keep it away from this Mac. `set` on a name that already exists refuses unless
-you add `--replace` (see [Rotate keys and keep an audit trail](#rotate-keys-and-keep-an-audit-trail)).
+you add `--replace`, which keeps every setting you don't type again (see
+[Rotate keys and keep an audit trail](#rotate-keys-and-keep-an-audit-trail)).
 
 Or bring the logins you already have, in your own terminal:
 
@@ -330,7 +331,7 @@ How it works:
   - `NAME unlock`: every use of that secret until the vault locks.
 - **Approving from elsewhere:** each waiting use has a request id. `metacomputer secrets requests` lists them (who asked, the site, a masked username, how long it has waited); `metacomputer secrets approve ID` allows one with Touch ID or your login password, `approve ID --passphrase` with the vault passphrase, and `deny ID` refuses it. `unlock --touch-id` shows the Touch ID dialog for every question by itself. In presence mode (below), a program can't approve by typing into the unlock terminal: only your finger, your password or your passphrase does. With typed approvals, a program that can type into the unlock terminal could answer for you ([SECURITY.md](../SECURITY.md#what-doesnt-hold), "Keystroke injection into the unlock terminal").
 - **Presence mode:** on a Mac with Touch ID (and a finger enrolled), every approval and every `NAME session` / `NAME unlock` grant needs Touch ID (or your login password in macOS's dialog) or the passphrase; what you type at the unlock terminal only chooses how far it reaches, since any program that can type into that terminal could type it too, and the dialog or the passphrase prompt names that scope (`approve ID --scope session|unlock` asks for a wider one explicitly). It stays on when Touch ID can't be checked, and once the vault has seen Touch ID enrolled, until you turn it off. On a Mac without Touch ID, typed answers stay the default and `unlock` warns once. Switch it for one unlock with `--require-presence` / `--no-require-presence`, or keep a setting with `metacomputer secrets presence on|off|auto`; `secrets status` and `metacomputer security` show which is in force. A program that controls your terminal still sees the passphrase as you type it: only the system dialog defends against that ([SECURITY.md](../SECURITY.md#approving-from-elsewhere-request-ids-touch-id-the-passphrase)).
-- **Unattended rules:** `metacomputer secrets rule add --secret NAME --project DIR --for 8h` (or `--site https://...`, or `--session NAME`) lets that use happen without asking for Claude Code sessions in that folder, until it expires (at most 30 days). A rule only decides whether to ask: the value still goes only to the site checked in the VM. Making one takes Touch ID or the passphrase; `rule list` and `rule remove ID` manage them. `policy NAME --approval session|each` changes whether a secret asks at all.
+- **Unattended rules:** `metacomputer secrets rule add --secret NAME --project DIR --for 8h` (or `--site https://...`, or `--session NAME`) lets that use happen without asking for Claude Code sessions in that folder, until it expires (at most 30 days). A rule only decides whether to ask: the value still goes only to the site checked in the VM. Making one takes Touch ID or the passphrase; `rule list` and `rule remove ID` manage them. `policy NAME --approval session|each` changes whether a secret asks at all; `each` also ends the approvals and API tokens given before it, and names the rules that still cover it.
 - **Identity providers always ask:** a fill on Google's, Microsoft's, Apple's or Okta's sign-in pages asks every time, whatever the secret, the unlock or a rule says (the list is in [SECURITY.md](../SECURITY.md#identity-providers-always-ask)).
 - **One approval per sign-in:** `metacomputer secrets login NAME --username-selector CSS --password-selector CSS` fills both fields under one question, in page-mode Chrome. With `--human` each field is a use of its own: `NAME session` covers the ones after the first.
 - **Coming from Cua Spaces?** If you used its Keyvault, the names you know work here today: `metacomputer secrets requests`, `approve`, `deny`, `lock` and `import-passwords` (and `status`, `init`, `unlock`), and the audit log carries its event names. There's no MCP tool like its `request_site_login`: Claude signs in with `secrets fill` and `login`. [moving-from-spaces.md](moving-from-spaces.md) maps the rest and says what differs.
@@ -542,6 +543,10 @@ metacomputer secrets rekey                 # new passphrase, data key, Enclave k
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
 
+`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
+projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
+more than before. To drop a setting, delete the secret and set it again.
+
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The
 Enclave key never leaves the chip, so a copy of the vault file can't be opened
@@ -566,10 +571,10 @@ log show --predicate 'subsystem == "io.metavert.metacomputer.vault"' --last 1d
 `verify-audit.py` recomputes every hash and checks the chain and the sequence
 (`--expect-start` and `--expect-head` pin the ends). Your own account could
 still rewrite the file and its hashes, but not the MACs: `audit --verify` names
-any record the vault didn't write. Records that were deleted, or never
-delivered before a rewrite, are simply missing, so copies sent off the Mac as
-events happen are the record to rely on. There are four kinds of these
-**audit sinks**, all optional:
+any record the vault didn't write or that was changed since, any gap, and a log that's
+gone or whose beginning is. Records cut off its end while the vault was locked are simply
+missing, so copies sent off the Mac as events happen are the record to rely on. There are
+four kinds of these **audit sinks**, all optional:
 
 | Kind | Sends to |
 | --- | --- |
@@ -1399,6 +1404,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
 | The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks. `metacomputer secrets audit --verify` names it; the sinks got an `audit_tamper` notice in its place. |
+| `secrets audit` says the audit log isn't there, or `audit --verify` that it starts at a later record | `audit.jsonl` was moved or deleted, or its beginning cut off. Put it back if you moved it. If you didn't, look at your audit sinks' copies: something running as you changed it. |
 | A program in the VM gets 401 from the proxy | The token expired, was revoked, or its secret changed: ask for a new one. |
 | `secrets token` or `fill` says to rebuild the VM | The VM predates the proxy or fill account: `metacomputer build --replace`, then `metacomputer secrets bind` again. |
 | `notify` says nobody was pinged | No event sink is set up. Add one in your own terminal (`metacomputer events sink add`). |

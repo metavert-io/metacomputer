@@ -32,6 +32,7 @@ import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS)
+import clockshift  # noqa: E402
 import test_secrets as ts  # noqa: E402
 
 LAB = ts.LAB
@@ -967,6 +968,49 @@ def run(td, procs):
     g2 = next((x for x in lj.get("sessions", []) if x["name"] == "g"), {})
     check("replacing an identity provider's session keeps its mark (and approval each)", rc == 0 and g2.get("identity_provider") is True
           and g2.get("approval") == "each", (out, g2))
+
+    # what was allowed for a session never covers the one that replaces it
+    put_local = ["import-session", "--browser", "chrome", "--site", "localhost", "--name", "local", "--vm", "ivm", "--to-profile", "work", "--replace"]
+    rc, out = tty([BIN, "rule", "add", "--session", "local", "--project", td, "--for", "1h", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+    rc2, out2 = tty([BIN, *put_local], [("Vault passphrase", PASS + "\n")])
+    left = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules")
+    recs = [x.get("result") for x in (json.loads(l_) for l_ in open(alog)) if x.get("op") == "rule_remove" and x.get("rule_id") == rid]
+    check("import-session --replace: the unattended rule for the session it replaces goes, which is said and recorded", rc == rc2 == 0
+          and f"({rid})" in out2 and left == [] and recs == ["ok"], (rid, out2[-600:], left, recs))
+
+    def asks():
+        """Whether a load of the session `local` asks (answered `local unlock`)."""
+        proc, asked, t0 = background("session", "load", "local", "--vm", "ivm"), False, time.time()
+        while not asked and proc.poll() is None and time.time() - t0 < 60:
+            try:
+                asked = u.expect("Type local to allow", timeout=0.3)
+                u.send("local unlock\n")
+            except AssertionError:
+                pass
+        finish(proc)
+        return asked
+
+    def saved():
+        return next((x.get("saved_at") for x in json.loads(client("list", "--json").stdout or "{}").get("sessions", []) if x["name"] == "local"), None)
+    seconds = lambda t: int(time.mktime(time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S")))  # noqa: E731
+    clocks = clockshift.Clocks(os.path.join(td, "clocks"), BIN)
+    for _ in range(8):                      # (again if the second one was saved just as the second turned, before its date was held)
+        tty([BIN, *put_local], [("Vault passphrase", PASS + "\n")])
+        first, stood, t0 = saved(), (asks(), asks()), time.time()
+        p = ts.Pty([clocks.program, *put_local], dict(env, **clocks.env))
+        p.expect("Vault passphrase")
+        p.send(PASS + "\n")
+        while not p.eof and time.time() - t0 < 60:      # its date stays in the second the first one was saved in
+            clocks.set(date=seconds(first) - int(time.time()))
+            time.sleep(0.01)
+        rc = p.wait(60)
+        p.close()
+        if saved() == first:
+            break
+    again = asks()
+    check("...and so does an answer that stood for it (`NAME unlock`), also when both were saved in the same second", rc == 0 and saved() == first
+          and stood == (True, False) and again, (rc, first, saved(), stood, again))
 
     # the loader itself, against a VM-side profile made here
     loader = shlex.split(load_cmd[load_cmd.index("exec python3"):])[4] if "exec python3" in load_cmd else ""

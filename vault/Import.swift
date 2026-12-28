@@ -150,8 +150,8 @@ func withDatabaseCopy<T>(_ src: String, _ body: (OpaquePointer) throws -> T) thr
     // The file may not be Chrome's: a schema can make a small file produce endless rows or huge values, so no
     // single value may pass 16 MB, and reading stops after importMaxSeconds.
     sqlite3_limit(h, SQLITE_LIMIT_LENGTH, 16 << 20)
-    importDeadline = Date().timeIntervalSince1970 + importMaxSeconds
-    sqlite3_progress_handler(h, 10_000, { _ in Date().timeIntervalSince1970 > importDeadline ? 1 : 0 }, nil)
+    importDeadline = Moment().addingTimeInterval(importMaxSeconds)
+    sqlite3_progress_handler(h, 10_000, { _ in Moment() > importDeadline ? 1 : 0 }, nil)
     return try body(h)
 }
 
@@ -159,7 +159,7 @@ func withDatabaseCopy<T>(_ src: String, _ body: (OpaquePointer) throws -> T) thr
 let importMaxRows = 200_000
 let importMaxBytes = 256 << 20
 let importMaxSeconds: TimeInterval = 60
-nonisolated(unsafe) var importDeadline: TimeInterval = 0
+nonisolated(unsafe) var importDeadline = Moment.distantPast
 
 /// Refuse unless each name is an ordinary table: a view or a virtual table runs code of the file's choosing
 /// (a recursive query, a join without end) each time it's read, and Chrome's databases have neither there.
@@ -989,19 +989,25 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     try ensurePrivateDir(paths.sessions)
     let bytes = payload.count
     let pl = payload
+    var rules: [String] = []
     try updateVault(paths, key) { p in
         guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
         try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: pl, aad: Array("mcomp-session|1|\(name)".utf8)))
-        // A replacement starts at `each` again, and keeps an identity provider's mark from what it replaces.
+        // A replacement starts at `each` again, without the rules made for what it replaces, and keeps an identity provider's
+        // mark from it.
         let keepIdp = idp || p.sessions[name]?.identity_provider == true
+        rules = p.dropRules(session: name)
         p.sessions[name] = SessionMeta(vm: vm, profile: target, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0, approval: "each",
-                                       identity_provider: keepIdp ? true : nil, kind: "cookies", source: "chrome:\(profile)", sites: sites)
+                                       identity_provider: keepIdp ? true : nil, kind: "cookies", source: "chrome:\(profile)", sites: sites,
+                                       gen: newGen())
     }
     audit(paths, ["op": "import_session", "result": "ok", "name": name, "vm": vm, "profile": target, "source": "chrome:\(profile)",
                   "sites": sites, "cookies": cookies.count, "identity_provider": idp], macKey: vaultAuditKey(paths, key))
     _ = existing
+    let ruled = recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was replaced")
     oprint("Sealed \(cookies.count) cookies as the session \(name), for profile \(target) on VM \(vm). Every load asks first"
            + (idp ? " (always: it reaches an identity provider)." : " (`session policy \(name) --approval session` relaxes it for that VM)."))
+    if !ruled.isEmpty { oprint("\(name) replaces the session you had under that name." + ruled) }
     oprint("Load it with `metacomputer secrets session load \(name)` while no Chrome uses profile \(target); the profile must have been opened once in page-mode Chrome.")
     return Exit.ok
 }

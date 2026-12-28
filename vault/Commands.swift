@@ -17,7 +17,8 @@ In your own terminal (these ask for the vault passphrase):
       [--username U] [--approval session|each] [--project DIR ...] [--replace]
   set NAME --kind api --api-host api.example.com [--header 'Authorization: Bearer {value}']
       [--api-path-prefix /v1] [--answer-timeout 30m] [--approval session|each] [--project DIR ...] [--replace]
-                                         store a secret (the value is typed, not echoed); --replace rotates it;
+                                         store a secret (the value is typed, not echoed); --replace rotates it and keeps
+                                         every setting you don't type again (it says which, and what changed);
                                          --answer-timeout: how long one proxied answer may take (default 10m, at most 1h)
   set NAME --kind card [--label "Agent Visa"] [--pay ask|agent] [--origin https://shop ...] [--currency USD]
       [--max-purchase 50] [--max-per 200/30d] [--merchant-max https://shop=100/30d ...] [--project DIR ...] [--replace]
@@ -446,7 +447,8 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let kind = a.last("kind") ?? ""
     guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw usageError("--kind password, totp, text, api, card or shop") }
     let isPay = kind == "card" || kind == "shop"
-    let cardOpts = try parseCardOptions(a, existing: nil)
+    // (Amounts typed without --currency are in the card's own, so with --replace they're read once its settings are at hand.)
+    let cardOpts = try parseCardOptions(a, existing: nil, amounts: !isPay || !a.has("replace") || a.last("currency") != nil)
     if kind != "card" && (cardOpts.singleUse || cardOpts.merchantLocked || cardOpts.allowFrames != nil) {
         throw usageError("--single-use, --merchant-locked and --allow-frame go with --kind card")
     }
@@ -471,11 +473,12 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; :port allowed)")
         }
         apiHost = h
-        let template = a.last("header") ?? "Authorization: Bearer {value}"
-        guard splitTemplate(template) != nil, clean(template, max: 400) == template else {
-            throw usageError("--header: 'Name: text with {value}' (once), like 'Authorization: Bearer {value}' or 'x-api-key: {value}'")
+        if let template = a.last("header") {
+            guard splitTemplate(template) != nil, clean(template, max: 400) == template else {
+                throw usageError("--header: 'Name: text with {value}' (once), like 'Authorization: Bearer {value}' or 'x-api-key: {value}'")
+            }
+            apiHeader = template
         }
-        apiHeader = template
         if let p = a.last("api-path-prefix") {
             guard p.hasPrefix("/"), clean(p, max: 200) == p, !p.contains(".."), !p.contains("?"), !p.contains("#") else {
                 throw usageError("--api-path-prefix: a path like /v1 (whole segments: it allows /v1 and /v1/..., never /v10)")
@@ -493,12 +496,9 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         // A card pays wherever the user's agent shops unless --origin limits it to some merchants; a Shop entry has no site.
         if kind == "shop" && !origins.isEmpty { throw usageError("--origin goes with cards; a shop entry is the policy for purchases through your Shop account") }
         guard isPay || !origins.isEmpty else { throw usageError("at least one --origin https://site is needed: a secret fills only into the sites it names") }
-        if cardOpts.merchantLocked && origins.isEmpty {
-            throw usageError("--merchant-locked: name the merchant the card is locked to, with --origin https://shop")
-        }
     }
-    let approval = a.last("approval") ?? "session"
-    guard ["session", "each"].contains(approval) else { throw usageError("--approval session or each") }
+    let approval = a.last("approval")
+    guard approval.map({ ["session", "each"].contains($0) }) ?? true else { throw usageError("--approval session or each") }
     let username = a.last("username")
     if let u = username {
         guard kind == "password" else { throw usageError("--username goes with --kind password") }
@@ -513,13 +513,49 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         }
         if !projects.contains(full) { projects.append(full) }
     }
+    /// What's saved, apart from the value: every option typed, and of the secret there now each setting whose option wasn't
+    /// (its approval and projects whatever kind it is, the rest from one of the same kind).
+    func settings(_ old: Secret?) throws -> Secret {
+        let same = old?.kind == kind ? old : nil, now = isoTime()
+        var s = Secret(kind: kind, value: "", username: username ?? same?.username, origins: origins.isEmpty ? same?.origins ?? [] : origins,
+                       approval: isPay ? "each" : approval ?? old?.approval ?? "session", created: old?.created ?? now,
+                       rotated: old == nil ? nil : now, last_used: old?.last_used, uses: old?.uses ?? 0,
+                       projects: projects.isEmpty ? old?.projects : projects, gen: newGen())
+        if kind == "api" {
+            s.api_host = apiHost
+            s.api_header = apiHeader ?? same?.api_header ?? defaultAPIHeader
+            s.api_path_prefix = a.last("api-path-prefix") == nil ? same?.api_path_prefix : apiPrefix
+            s.api_answer_timeout_s = answerTimeout ?? same?.api_answer_timeout_s
+        }
+        if isPay {
+            let o = try parseCardOptions(a, existing: same?.caps)
+            s.card_label = o.label ?? same?.card_label ?? name
+            s.caps = o.clearCaps ? nil : o.caps ?? same?.caps
+            // An agent card pays without asking at the sites that was said for, never at others typed now.
+            let elsewhere = same.map { !$0.origins.isEmpty && !Set(s.origins).isSubset(of: $0.origins) } ?? false
+            s.pay = o.pay ?? (elsewhere ? nil : same?.pay)
+            if kind == "card" {
+                s.single_use = o.singleUse || same?.single_use == true ? true : nil
+                s.merchant_locked = o.merchantLocked || same?.merchant_locked == true ? true : nil
+                s.allowed_frames = (o.allowFrames ?? same?.allowed_frames).flatMap { $0.isEmpty ? nil : $0 }
+                if s.merchant_locked == true && s.origins.isEmpty {
+                    throw usageError("--merchant-locked: name the merchant the card is locked to, with --origin https://shop")
+                }
+            }
+        }
+        let account = same.flatMap { sameAccount($0, s) ? $0 : nil }
+        s.id = account?.id ?? newSecretID()
+        s.totp_for = account?.totp_for
+        return s
+    }
+    if !a.has("replace") { _ = try settings(nil) }
     try requireTTY("set")
     installPromptSignalHandlers()
     let (key, existing) = try unlockKey(paths)
-    let old = existing.secrets[name]
-    if old != nil && !a.has("replace") {
+    if existing.secrets[name] != nil && !a.has("replace") {
         throw VaultError("a secret named \(name) exists: add --replace to rotate its value (or delete it first)")
     }
+    _ = try settings(existing.secrets[name])        // (what's wrong with it is said before the value is asked for)
     var value: [UInt8]
     switch kind {
     case "card":
@@ -550,64 +586,122 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         throw VaultError("an API key is at least 8 printable ASCII characters, without spaces")
     }
     let stored = String(decoding: value, as: UTF8.self)
-    let now = isoTime()
-    // A replacement for the same account (same kind, same username, same sites) is the same secret: it keeps its id, and
-    // a 2FA code keeps the login it belongs to. Anything else is another account: a new id, and any 2FA code that
-    // belonged to the old one belongs to no login now (said, and recorded), so it can never pass to the new account.
-    let sameKind = old.map { o in o.kind == kind && (o.username ?? "") == (username ?? "") && Set(o.origins) == Set(origins) } ?? false
-    var unlinked: [String] = []
+    var was: Secret?, saved: Secret?
+    var unlinked: [String] = [], rules: [String] = []
     try updateVault(paths, key) { p in
-        if let o = old, !sameKind, let oldID = o.id {
-            for (k, v) in p.secrets where v.totp_for == oldID { p.secrets[k]?.totp_for = nil; unlinked.append(k) }
+        // On the vault as it is now: what another terminal changed while the value was typed here stays changed.
+        was = p.secrets[name]
+        if was != nil && !a.has("replace") { throw VaultError("a secret named \(name) was saved in the meantime: this one wasn't (--replace rotates that one's value)") }
+        if was == nil && existing.secrets[name] != nil { throw VaultError("\(name) was deleted in the meantime: nothing was saved") }
+        var s = try settings(was)
+        s.value = kind == "shop" ? "" : stored
+        // Another account than before: any 2FA code that belonged to the old one belongs to no login now (said, and recorded),
+        // and a rule that names the secret goes, so neither can pass to the new one.
+        if let o = was, !sameAccount(o, s) {
+            if let oldID = o.id { for (k, v) in p.secrets where v.totp_for == oldID { p.secrets[k]?.totp_for = nil; unlinked.append(k) } }
+            rules = p.dropRules(secret: name)
         }
-        p.secrets[name] = Secret(kind: kind, value: stored, username: username, origins: origins, approval: approval,
-                                 created: old?.created ?? now, rotated: old == nil ? nil : now, last_used: old?.last_used,
-                                 uses: old?.uses ?? 0, projects: projects.isEmpty ? nil : projects,
-                                 api_host: apiHost, api_header: apiHeader, api_path_prefix: apiPrefix,
-                                 gen: randomBytes(8).map { String(format: "%02x", $0) }.joined(),
-                                 totp_for: (sameKind && kind == "totp") ? old?.totp_for : nil,
-                                 id: sameKind ? (old?.id ?? newSecretID()) : newSecretID(),
-                                 api_answer_timeout_s: answerTimeout)
-        if isPay {
-            p.secrets[name]?.value = kind == "shop" ? "" : stored
-            p.secrets[name]?.card_label = cardOpts.label ?? (sameKind ? old?.card_label : nil) ?? name
-            p.secrets[name]?.pay = cardOpts.pay ?? (sameKind ? old?.pay : nil)
-            p.secrets[name]?.caps = cardOpts.caps ?? (sameKind && !cardOpts.clearCaps ? old?.caps : nil)
-            if kind == "card" {
-                p.secrets[name]?.single_use = cardOpts.singleUse ? true : nil
-                p.secrets[name]?.merchant_locked = cardOpts.merchantLocked ? true : nil
-                p.secrets[name]?.allowed_frames = cardOpts.allowFrames.flatMap { $0.isEmpty ? nil : $0 }
-            }
-            p.secrets[name]?.approval = "each"
-        }
+        p.secrets[name] = s
+        saved = s
     }
+    guard let saved else { throw VaultError("nothing was saved") }
     unlinked.sort()
-    var rec: [String: Any] = ["op": old == nil ? "set" : "rotate", "result": "ok", "name": name, "kind": kind, "approval_mode": approval]
-    if !origins.isEmpty { rec["origins"] = origins }
-    if let h = apiHost { rec["api_host"] = h }
-    if let t = answerTimeout { rec["answer_timeout_s"] = t }
-    if !projects.isEmpty { rec["projects"] = projects }
+    var rec: [String: Any] = ["op": was == nil ? "set" : "rotate", "result": "ok", "name": name, "kind": kind, "approval_mode": saved.approval]
+    if !saved.origins.isEmpty { rec["origins"] = saved.origins }
+    if let h = saved.api_host { rec["api_host"] = h }
+    if let t = saved.api_answer_timeout_s { rec["answer_timeout_s"] = t }
+    if let pr = saved.projects { rec["projects"] = pr }
     if !unlinked.isEmpty { rec["totp_unlinked"] = unlinked }
+    let settled = was.map { replacedWords(name, $0, saved, typed: Set(a.values.keys).union(a.flags)) } ?? []
     if isPay {
-        let saved = (try? loadPayload(paths, key))?.secrets[name]
-        rec["label"] = saved?.card_label ?? name
-        rec["pay"] = saved?.pay ?? "ask"
-        rec["caps"] = saved?.caps?.words ?? "no caps"
+        rec["label"] = saved.card_label ?? name
+        rec["pay"] = saved.pay ?? "ask"
+        rec["caps"] = saved.caps?.words ?? "no caps"
         rec["approval_mode"] = nil
-        audit(paths, rec, macKey: vaultAuditKey(paths, key))
-        oprint(payPolicyWords(name, saved, saving: old == nil ? "Saved" : "Replaced"))
+    }
+    audit(paths, rec, macKey: vaultAuditKey(paths, key))
+    if !unlinked.isEmpty { oprint("No longer tied to a login (\(name) now holds another account): \(unlinked.joined(separator: ", ")). A later import gives the new account a code of its own.") }
+    let ruled = recordDroppedRules(paths, key, rules, why: "\(name) now holds another account")
+    if !ruled.isEmpty { oprint("\(name) now holds another account." + ruled) }
+    if isPay {
+        oprint(payPolicyWords(name, saved, saving: was == nil ? "Saved" : "Replaced"))
+        settled.forEach { oprint($0) }
+        if let after = try? loadPayload(paths, key), let w = uncountedWords(name, saved, after) { oprint(w) }
         if let w = reusableCardWarning(saved) { oprint(w) }
         if kind == "card" { oprint(virtualCardAdvice) }
         return Exit.ok
     }
-    audit(paths, rec, macKey: vaultAuditKey(paths, key))
-    if !unlinked.isEmpty { oprint("No longer tied to a login (\(name) now holds another account): \(unlinked.joined(separator: ", ")). A later import gives the new account a code of its own.") }
-    let where_ = kind == "api" ? "https://\(apiHost!)" + (apiPrefix ?? "") : origins.joined(separator: ", ")
-    oprint((old == nil ? "Saved" : "Rotated") + " \(name) (\(kind)) for \(where_)"
-           + (projects.isEmpty ? "" : ", only for Claude Code sessions in \(projects.map(tildePath).joined(separator: ", "))")
-           + (answerTimeout.map { ", each answer within \(durationWords($0))" } ?? "")
-           + (approval == "each" ? "; every use asks at the unlock terminal." : "."))
+    let where_ = kind == "api" ? "https://\(saved.api_host ?? "?")" + (saved.api_path_prefix ?? "") : saved.origins.joined(separator: ", ")
+    oprint((was == nil ? "Saved" : "Rotated") + " \(name) (\(kind)) for \(where_)"
+           + (saved.projects.map { ", only for Claude Code sessions in \($0.map(tildePath).joined(separator: ", "))" } ?? "")
+           + (saved.api_answer_timeout_s.map { ", each answer within \(durationWords($0))" } ?? "")
+           + (saved.approval == "each" ? "; every use asks at the unlock terminal." : "."))
+    settled.forEach { oprint($0) }
     return Exit.ok
+}
+
+let defaultAPIHeader = "Authorization: Bearer {value}"
+
+/// Whether a replacement is the same secret as before: the same kind, username, sites and API host. Then it keeps its id, and a
+/// 2FA code the login it belongs to; anything else is another account, with an id of its own. A card or shop entry is always
+/// the same one: what it spent before goes on counting.
+func sameAccount(_ a: Secret, _ b: Secret) -> Bool {
+    a.kind == b.kind && (["card", "shop"].contains(a.kind)
+        || ((a.username ?? "") == (b.username ?? "") && Set(a.origins) == Set(b.origins) && a.api_host == b.api_host))
+}
+
+/// What `set --replace` did with the settings there before, by their options: the ones that weren't typed again and stay, the
+/// ones that changed, and of those the ones that allow more than before.
+func replacedWords(_ name: String, _ was: Secret, _ now: Secret, typed: Set<String>) -> [String] {
+    var kept: [String] = [], changed: [String] = [], more: [String] = []
+    /// One setting, before and now, in words (nil: as without the option, which `none` says).
+    func setting(_ option: String, _ old: String?, _ new: String?, none: String, allowsMore: Bool = false) {
+        if old == new {
+            if let o = old, !typed.contains(option) { kept.append("--\(option)" + (o.isEmpty ? "" : " \(o)")) }
+            return
+        }
+        let line = "--\(option) " + (new == "" ? "" : "\(new ?? none) ") + "(was \(old ?? none))"
+        if allowsMore { more.append(line) } else { changed.append(line) }
+    }
+    func list(_ l: [String]?) -> String? { (l ?? []).isEmpty ? nil : l!.joined(separator: ", ") }
+    let same = was.kind == now.kind, pays = ["card", "shop"].contains(now.kind)
+    if !same { changed.append("--kind \(now.kind) (was \(was.kind))") }
+    if !pays {
+        setting("approval", was.approval == "each" ? "each" : nil, now.approval == "each" ? "each" : nil, none: "session", allowsMore: now.approval != "each")
+    }
+    setting("project", list(was.projects?.map(tildePath)), list(now.projects?.map(tildePath)), none: "any project",
+            allowsMore: was.projects.map { p in !(now.projects ?? []).allSatisfy { insideAny($0, p) } } ?? false)
+    if same {
+        setting("username", was.username, now.username, none: "none")
+        setting("origin", list(was.origins), list(now.origins), none: "any site", allowsMore: !was.origins.isEmpty && !Set(now.origins).isSubset(of: was.origins))
+        setting("api-host", was.api_host, now.api_host, none: "none")
+        setting("header", was.api_header == defaultAPIHeader ? nil : was.api_header, now.api_header == defaultAPIHeader ? nil : now.api_header, none: defaultAPIHeader)
+        setting("api-path-prefix", was.api_path_prefix, now.api_path_prefix, none: "/",
+                allowsMore: was.api_path_prefix.map { p in now.api_path_prefix.map { !pathWithin($0, prefix: p) } ?? true } ?? false)
+        let (t0, t1) = (was.api_answer_timeout_s ?? defaultAnswerTimeout, now.api_answer_timeout_s ?? defaultAnswerTimeout)
+        setting("answer-timeout", t0 == defaultAnswerTimeout ? nil : durationWords(t0), t1 == defaultAnswerTimeout ? nil : durationWords(t1),
+                none: durationWords(defaultAnswerTimeout), allowsMore: t1 > t0)
+    }
+    if same && pays {
+        setting("label", was.card_label, now.card_label, none: name)
+        setting("pay", was.pay == "agent" ? "agent" : nil, now.pay == "agent" ? "agent" : nil, none: "ask", allowsMore: now.pay == "agent")
+        setting("single-use", was.single_use == true ? "" : nil, now.single_use == true ? "" : nil, none: "not")
+        setting("merchant-locked", was.merchant_locked == true ? "" : nil, now.merchant_locked == true ? "" : nil, none: "not")
+        setting("allow-frame", list(was.allowed_frames), list(now.allowed_frames), none: "none",
+                allowsMore: !Set(now.allowed_frames ?? []).isSubset(of: was.allowed_frames ?? []))
+        let (c0, c1) = (was.caps?.words ?? "no caps", now.caps?.words ?? "no caps")
+        if c0 != c1 {
+            let line = "caps: \(c1) (was \(c0))"
+            if was.caps.map({ $0.loosened(to: now.caps) }) ?? false { more.append(line) } else { changed.append(line) }
+        } else if was.caps?.isEmpty == false && typed.isDisjoint(with: ["currency", "max-purchase", "max-per", "merchant-max", "no-caps"]) {
+            kept.append("caps: \(c0)")
+        }
+    }
+    var out: [String] = []
+    if !kept.isEmpty { out.append("Kept from before: \(kept.joined(separator: "; ")). (Type an option again to change it; to go without one, delete \(name) and set it again.)") }
+    if !changed.isEmpty { out.append("Changed: \(changed.joined(separator: "; ")).") }
+    if !more.isEmpty { out.append("Allows more than before: \(more.joined(separator: "; ")).") }
+    return out.map { clean($0, max: 2000) }
 }
 
 /// `--answer-timeout`: how long one proxied answer for an api secret may take, minAnswerTimeout to maxAnswerTimeout.
@@ -633,10 +727,11 @@ func cmdDelete(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard existing.secrets[name] != nil else { throw VaultError("no secret named \(name)") }
     // A 2FA code that belonged to this login belongs to none now: a later login, even one given this name, never
     // inherits it (codes are tied to a login's id, which is never reused).
-    var unlinked: [String] = []
+    var unlinked: [String] = [], rules: [String] = []
     try updateVault(paths, key) { p in
         let gone = p.secrets[name]?.id
         p.secrets[name] = nil
+        rules = p.dropRules(secret: name)
         if let g = gone {
             for (k, v) in p.secrets where v.totp_for == g { p.secrets[k]?.totp_for = nil; unlinked.append(k) }
         }
@@ -645,7 +740,8 @@ func cmdDelete(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var rec: [String: Any] = ["op": "delete", "result": "ok", "name": name]
     if !unlinked.isEmpty { rec["totp_unlinked"] = unlinked }
     audit(paths, rec, macKey: vaultAuditKey(paths, key))
-    oprint("Deleted \(name)." + (unlinked.isEmpty ? "" : " Its 2FA code (\(unlinked.joined(separator: ", "))) stays, tied to no login now; delete it too if it's no longer needed."))
+    let ruled = recordDroppedRules(paths, key, rules, why: "\(name) was deleted")
+    oprint("Deleted \(name)." + (unlinked.isEmpty ? "" : " Its 2FA code (\(unlinked.joined(separator: ", "))) stays, tied to no login now; delete it too if it's no longer needed.") + ruled)
     return Exit.ok
 }
 
@@ -924,8 +1020,8 @@ func request(_ paths: Paths, _ req: [String: Any], timeout: Int, cancellable: Bo
     #if MCOMP_VAULT_TESTING
     if cancellable, let s = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CLIENT_TIMEOUT"], let n = Int(s), n > 0 { limit = n }
     #endif
-    let deadline = Date().addingTimeInterval(TimeInterval(limit))
-    var withdrawn: Date? = nil
+    let deadline = Moment().addingTimeInterval(TimeInterval(limit))
+    var withdrawn: Moment? = nil
     var signalsSeen: Int32 = 0
     while cancellable {
         var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -933,7 +1029,7 @@ func request(_ paths: Paths, _ req: [String: Any], timeout: Int, cancellable: Bo
         if r < 0 && errno != EINTR { break }
         if r > 0 { break }                       // the answer (or the end of the connection): read below
         if let w = withdrawn {
-            if Date().timeIntervalSince(w) >= withdrawAckSeconds || cancelSignals > signalsSeen {
+            if Moment().timeIntervalSince(w) >= withdrawAckSeconds || cancelSignals > signalsSeen {
                 throw VaultError("withdrew the request, but the unlock process didn't confirm that it stopped (`mcomp-vault settle` waits until it has)",
                                  code: Exit.unconfirmed)
             }
@@ -942,10 +1038,10 @@ func request(_ paths: Paths, _ req: [String: Any], timeout: Int, cancellable: Bo
         var why: String? = nil
         if cancelSignals > 0 { why = "stopped by a signal" }
         else if getppid() != parent { why = "the program that ran it ended" }
-        else if Date() >= deadline { why = "no answer in \(limit) s" }
+        else if Moment() >= deadline { why = "no answer in \(limit) s" }
         if let why {
             signalsSeen = cancelSignals
-            withdrawn = Date()
+            withdrawn = Moment()
             _ = shutdown(fd, SHUT_WR)
             eprint("mcomp-vault: withdrawing the request (\(why)); waiting for the unlock process to confirm that it stopped")
         }
@@ -1236,13 +1332,19 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        try updateVault(paths, key) { p in p.sessions[name]?.approval = ap }
+        var covering: [UnattendedRule] = []
+        try updateVault(paths, key) { p in
+            p.sessions[name]?.approval = ap
+            if ap == "each" { p.sessions[name]?.gen = newGen() }       // (ends the standing answers given before, as `policy` does)
+            covering = p.rulesCovering(session: name)
+        }
         audit(paths, ["op": "session_policy", "result": "ok", "name": name, "approval_mode": ap], macKey: vaultAuditKey(paths, key))
         oprint(ap == "session"
                ? (existing.sessions[name]!.alwaysAsks
                   ? "Saved, but loading \(name) still asks every time: it holds, or as a whole browser profile may hold, an identity provider's sign-in."
                   : "Loading \(name) into the VM it was saved from no longer asks (other VMs and replacing it still do).")
-               : "Loading \(name) asks at the unlock terminal each time.")
+               : "Loading \(name) asks at the unlock terminal each time\(covering.isEmpty ? "" : ", unless an unattended rule covers it"). The approvals already given for it have ended."
+                   + stillCoveredWords(covering))
         return Exit.ok
     }
     if sub == "delete" {
@@ -1252,10 +1354,14 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        try updateVault(paths, key) { p in p.sessions[name] = nil }
+        var rules: [String] = []
+        try updateVault(paths, key) { p in
+            p.sessions[name] = nil
+            rules = p.dropRules(session: name)
+        }
         unlink(paths.sessions + "/\(name).sealed")
         audit(paths, ["op": "session_delete", "result": "ok", "name": name], macKey: vaultAuditKey(paths, key))
-        oprint("Deleted the sealed session \(name).")
+        oprint("Deleted the sealed session \(name)." + recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was deleted"))
         return Exit.ok
     }
     guard sub == "save" || sub == "load" else { throw usageError(usage) }
@@ -1403,11 +1509,19 @@ func cmdAudit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         throw usageError("usage: audit [--tail N] [--json] | audit --verify [--json] | audit --head")
     }
     let n = Int(a.last("tail") ?? "20") ?? 20
-    guard fileExists(paths.audit) else { oprint("No audit records yet (\(paths.audit))."); return Exit.ok }
+    // --verify asks the unlock process, which says so itself when the log is gone.
+    if !a.has("verify") && !fileExists(paths.audit) {
+        if vaultExists(paths) {
+            throw VaultError("the audit log isn't there (\(paths.audit)): every unlock writes to it, so it was moved or deleted", code: Exit.error)
+        }
+        if a.has("head") { throw VaultError("there is no audit log yet (\(paths.audit)), so no head", code: Exit.error) }
+        oprint("No audit records yet (\(paths.audit)).")
+        return Exit.ok
+    }
     if a.has("head") {
         // The last record as SEQ:HASH, for verify-audit.py --expect-head (note it at a moment you trust).
         guard readTail(paths.audit, 1) != nil else { throw VaultError("cannot read \(paths.audit)", code: Exit.error) }
-        let (seq, h) = lastAuditEvent(paths.audit)
+        let (seq, h) = lastAuditEvent(paths.audit, macKey: nil)
         oprint("\(seq):\(h)")
         return Exit.ok
     }
@@ -1567,8 +1681,8 @@ func localAuthSelftest() -> Int32 {
     }
     #endif
     let a = startLocalAuth("check that nothing is approved here")
-    let deadline = Date().addingTimeInterval(20)
-    while !a.done && Date() < deadline { usleep(50_000) }
+    let deadline = Moment().addingTimeInterval(20)
+    while !a.done && Moment() < deadline { usleep(50_000) }
     if !a.done { a.cancel() }
     oprint(a.ok ? "local-auth: allowed" : "local-auth: not allowed (\(a.why))")
     return a.ok ? Exit.ok : Exit.failed

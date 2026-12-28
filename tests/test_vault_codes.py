@@ -304,7 +304,24 @@ def offline_checks(td):
           H.bar_origin("http://localhost:8000/site.html", "http://localhost:8000/site.html") == "http://localhost:8000")
     check("human mode: Firefox's trimmed bar for a secure page (no https://) counts only when the page's address is https",
           H.bar_origin("example.com", "https://example.com/") == "https://example.com")
+
+    def bar_site(rest):
+        """What a trimmed bar naming example.com and then `rest` is read as, on that https page."""
+        try:
+            return H.bar_origin("example.com" + rest, "https://example.com" + rest)
+        except H.Refused as e:
+            return "refused: " + str(e)
+
+    got = [bar_site(x) for x in ("/login?next=https://app.example.com/home", "/r/http://other.example/", "/#https://other.example")]
+    check("human mode: ...also when its path, query or fragment holds another address, as a sign-in page's next= does",
+          got == ["https://example.com"] * 3, got)
     for bar, url, what in [("example.com", "http://example.com/", "the page isn't https"),
+                           ("example.com/login?next=https://app.example.com/home", "https://app.example.com/home",
+                            "the page is the site the address only mentions, after a ://"),
+                           ("example.com/login?next=https://app.example.com/home", "http://example.com/login?next=https://app.example.com/home",
+                            "the bar shows no scheme, though it holds a :// further on, and the page isn't https"),
+                           ("file:///home/me/x.html", "https://example.com/", "the bar names a file"),
+                           ("view-source:https://example.com/", "https://example.com/", "the bar shows a page's source"),
                            ("bank.example", "https://evil.example/", "an address typed but not opened"),
                            ("https://bank.example/login", "https://evil.example/login", "a full address that isn't the page's"),
                            ("bank example", "https://bank.example/", "a search typed into the bar"),
