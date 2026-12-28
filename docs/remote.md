@@ -87,7 +87,7 @@ and the compartment it was made in, and a later command with another one is refu
 
 **Oracle's Python SDK**: `python3 -m venv ~/.local/share/metacomputer/oci && ~/.local/share/metacomputer/oci/bin/pip
 install oci`, then `OCI_PYTHON=~/.local/share/metacomputer/oci/bin/python` in `config/local.env` (or the
-environment). Only `lib/remote.py` runs with it.
+environment) before `vm create`, which writes it in the new computer's settings. Only `lib/remote.py` runs with it.
 
 **A policy for the API user** that keeps it to one compartment (replace the group and compartment names):
 
@@ -431,8 +431,9 @@ nothing that's already right:
   redirect (`lib/provider_http.py`), which would carry the token elsewhere.
 - **What still differs from the Mac's VM**: the provider runs the hardware, so its screen, disk and what's typed into
   it are on the provider's machines (choose a VM on your Mac for sensitive work); `SSH_AUTH=cert` isn't available
-  (its certificates name the Mac's gateway address), and neither are snapshots, volumes or the event watcher's health
-  probe.
+  (its certificates name the Mac's gateway address: with it in this Mac's settings, `vm create` leaves it out of the new
+  computer's, says so, and the computer has key files of its own), and neither are snapshots, volumes or the event
+  watcher's health probe.
 
 ## How it's reached: the transport
 

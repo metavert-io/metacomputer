@@ -268,7 +268,8 @@ VM's pinned host key on every connection.
 ## SSH certificates (`SSH_AUTH=cert`)
 
 By default the Mac reaches the VM with two static keys, `ops` (a shell) and
-`mcp` (only Cua Driver), both in `$SSH_DIR`. With certificates:
+`mcp` (only Cua Driver), both in `$SSH_DIR`. With certificates, for a VM on this
+Mac (a computer elsewhere keeps static keys, whatever this Mac's setting says):
 
 - A CA key, `$SSH_DIR/ca`, is created on first use.
 - Every connection gets a fresh key and a certificate for one role, valid for
@@ -2713,7 +2714,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
   and billing (`stop --force` halts it), and nothing is started on a guess.
-- **What isn't there yet:** `SSH_AUTH=cert` (refused: its certificates name the Mac's gateway address), snapshots and
+- **What isn't there yet:** `SSH_AUTH=cert` (refused: its certificates name the Mac's gateway address; `vm create`
+  leaves it out of a new computer's settings and says so, and the computer has static keys of its own), snapshots and
   `reset`, volumes and Mac folders, and the event watcher's health checks. Your own server's other software and
   accounts are yours to keep apart; give metacomputer a server of its own.
 
@@ -2776,10 +2778,10 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
 - **Spending is your step, at your own terminal.** A dedicated host bills 24 hours at least. `vm create` says the
   estimate first and allocates only with `--allocate-host` (never implied by `--yes`), and refuses that flag from an
   agent or a script (`owners.at_user_terminal`, as `cloud teardown`): a flag an agent can type isn't the person's OK to
-  spend. A host already allocated is used without it. Every other check of `vm create` runs before a host is picked or
-  set up, and a create that fails after a host was set up for it ends that host. A host is released only with nothing
-  on it, past its 24 hours, by its id after reading it again, only one tagged as metacomputer's, and never while a setup
-  has a live claim on it.
+  spend. A host already allocated is used without it. Every other check of `vm create`, loading the new VM's settings
+  included, runs before a host is picked or set up, and a create that fails after a host was set up for it ends that
+  host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
+  tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
   asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
   look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each

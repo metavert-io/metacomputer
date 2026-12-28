@@ -18,7 +18,8 @@
   while lists lag; servers metacomputer didn't mark left alone; Vultr's address and permission refusals; and
   lib/remote.py's journal, abort, delete and teardown with each.
 - lib/remote.py's target and probe, and the CLI in a copy of the checkout (tests/test_multi_vm.py's Box: its own HOME
-  and fake runner): vm create --on server|oci and its refusals, ssh_base's options for each role, list and --on,
+  and fake runner): vm create --on server|oci and its refusals, which of this Mac's own choices it copies for each kind
+  of place, ssh_base's options for each role, list and --on,
   what's refused for a computer elsewhere (reset, net allow, view --tailnet, PLACE outside config/vms/, SSH_AUTH=cert),
   provider credentials kept from everything but lib/remote.py, and vm delete of your own server.
 """
@@ -4549,6 +4550,84 @@ def cli(td):
         b.close()
 
 
+def create_elsewhere(td):
+    """`vm create` for a computer elsewhere, on a Mac whose own settings differ from every default: what works only for a
+    VM on this Mac is left out (said), the rest is copied, and the new computer's settings are accepted."""
+    print("\nvm create for a computer elsewhere: this Mac's own choices, each set differently from its default")
+    import test_multi_vm as tmv
+    b = tmv.Box(td, "elsewhere")
+    here = ("SSH_AUTH", "SSH_CERT_TTL", "SSH_CA_KEY")
+    try:
+        files = {k: os.path.join(b.root, v) for k, v in (
+            ("LUME", "runner"), ("SSH_CA_KEY", "ca"), ("STORAGE_DIR", "disks"), ("OCI_PYTHON", "python"),
+            ("ACTION_LOG_KEY", "log-key"), ("DRIVER_MANIFEST", "manifest.json"))}
+        shutil.copy(os.path.join(b.home, ".local", "bin", "mcomp-vm"), files["LUME"])
+        mine = dict(files, VM_CPU="2", VM_MEMORY="4GB", VM_DISK_BYTES="1234567890", VM_DISPLAY="1280x800",
+                    BROWSERS="firefox", EXTRA_PACKAGES="gimp", BROWSER_EXTENSIONS="ublock",
+                    VIRTUAL_AUDIO="on", SHARE_CLIPBOARD="on", SHARE_AUDIO="on", SHARE_ROSETTA="on", ACTION_LOG="on",
+                    ACTION_LOG_TEXT="keep", SSH_AUTH="cert", SSH_CERT_TTL="10m", DRIVER_MODE="bounded",
+                    DRIVER_PROFILE="strict", DRIVER_ORIGINS="https://example.com", DRIVER_EXPIRES="1h", DRIVER_IDLE="7m",
+                    VM_SHELL="on", SHELL_LOG="off", MCP_HUB="off", COORD_GUARD="off", KEY_GUARD="on", REPLAY_GUARD="off",
+                    VIEW_REMEMBER="never", INTERACTIVE_PROMPTS="on")
+        r = subprocess.run(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; . "$1/scripts/vm-commands.sh"; '
+                            'echo $VM_COPY_KEYS; for k in $VM_COPY_KEYS; do echo "$k=${!k:-}"; done', "_", b.co],
+                           capture_output=True, text=True, timeout=60, env=b.env())
+        keys = r.stdout.splitlines()[0].split() if r.stdout else []
+        default = dict(ln.split("=", 1) for ln in r.stdout.splitlines()[1:])
+        check("this check sets every setting vm create copies, each differently from its default (a new one belongs "
+              "here too)", len(keys) > 30 and set(keys) == set(mine)
+              and not [k for k in keys if default.get(k) == mine[k]],
+              (sorted(set(keys) ^ set(mine)), [k for k in keys if default.get(k) == mine.get(k)], r.stderr[-300:]))
+        # ...and VM_STORAGE, never copied, which a computer elsewhere's settings can't have either
+        b.settings("config/local.env", "VM_STORAGE=ext1\n" + "".join(f"{k}='{v}'\n" for k, v in mine.items()))
+        b.settings("config/hosts/h1.env", "HOST_SSH=me@192.0.2.9\nHOST_PORT=22\nHOST_CONTROLLER=abcdef\n"
+                   "HOST_PYTHON=/usr/bin/python3\nHOST_CHECKOUT=/Users/me/metacomputer\n")
+        sprite = os.path.join(b.root, "sprite")
+        tmv.write(sprite, "#!/bin/sh\nexit 1\n", 0o755)
+        needs = {"sprites": ["--org", "acme"]}          # what a place can't do without, besides its name
+        places = [("server", ["--host", "192.0.2.10", "--user", "owner"]), ("h1", [])]
+        places += [(p, needs.get(p, [])) for p in cloud.registry.PROVIDERS if cloud.ADAPTERS.get(p)]
+        check("the places asked: your own server, a Mac host, and every provider", len(places) >= 10, places)
+
+        def create(name, *args):
+            r = b.run("vm", "create", name, *args, "--no-build", "--yes", env=b.env(SPRITE_CLI=sprite))
+            f = os.path.join(b.co, "config", "vms", name + ".env")
+            return r, (open(f).read().splitlines() if os.path.exists(f) else None)
+        for i, (place, args) in enumerate(places):
+            name = f"e{i}"
+            r, lines = create(name, "--on", place, *args)
+            check(f"vm create --on {place} with SSH_AUTH=cert in this Mac's settings (and every other choice set): its "
+                  "settings are written, and accepted", r.returncode == 0 and lines is not None
+                  and b.resolve(name)[0] == 0, (r.returncode, r.stderr[-400:]))
+            lines = lines or []
+            check(f"...without what works only for a VM on this Mac ({place})", lines and not [
+                ln for ln in lines if ln.split("=")[0] in here + ("VM_STORAGE",)], lines)
+            check(f"...which it says, with why ({place})", "not copied from config/local.env: SSH_AUTH, SSH_CERT_TTL, "
+                  f"SSH_CA_KEY (only for a VM on this Mac; {name} has the defaults)" in r.stderr, r.stderr[-500:])
+            missing = [k for k in keys if k not in here and f"{k}='{mine[k]}'" not in lines]
+            check(f"...and every other choice is copied ({place}), a provider's own too", lines and not missing, missing)
+        # Only one of them set: that one is named; none of them set: nothing's said.
+        b.settings("config/local.env", "SSH_CERT_TTL=10m\nVM_MEMORY=4GB\n")
+        r, lines = create("t1", "--on", "server", "--host", "192.0.2.10", "--user", "owner")
+        check("a certificate's lifetime alone (SSH_AUTH as it comes): left out too, and only it is named",
+              r.returncode == 0 and "VM_MEMORY='4GB'" in (lines or []) and "SSH_CERT_TTL" not in str(lines)
+              and "not copied from config/local.env: SSH_CERT_TTL (only for" in r.stderr, (r.stderr[-300:], lines))
+        b.settings("config/local.env", "VM_MEMORY=4GB\n")
+        r, lines = create("t2", "--on", "server", "--host", "192.0.2.10", "--user", "owner")
+        check("...none of them set: nothing's said to be left out", r.returncode == 0
+              and "VM_MEMORY='4GB'" in (lines or []) and "not copied" not in r.stderr, (r.stderr[-300:], lines))
+        # A guest that leaves settings out for its own reasons says so for a computer elsewhere too, each setting once.
+        b.settings("config/local.env", "SSH_AUTH=cert\nEXTRA_PACKAGES=gimp\nVM_MEMORY=4GB\n")
+        r, lines = create("m1", "--on", "h1", "--os", "macos")
+        check("vm create --os macos on a Mac host: what its computers don't take is left out, and said, as for one on "
+              "this Mac", r.returncode == 0 and "VM_MEMORY='4GB'" in (lines or [])
+              and not [ln for ln in lines or [] if ln.startswith(("SSH_AUTH=", "EXTRA_PACKAGES="))]
+              and "not copied from config/local.env: EXTRA_PACKAGES, SSH_AUTH (macOS computers don't take them; m1 has "
+              "the defaults)" in r.stderr and r.stderr.count("SSH_AUTH") == 1, (r.stderr[-500:], lines))
+    finally:
+        b.close()
+
+
 VT_STUBS = r'''
 set -u
 die() { echo "DIE: $*" >&2; exit 1; }
@@ -4868,6 +4947,11 @@ def main():
     td = tempfile.mkdtemp(prefix="mcremote-")
     try:
         cli(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    td = tempfile.mkdtemp(prefix="mcnew-")
+    try:
+        create_elsewhere(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     td = tempfile.mkdtemp(prefix="mcreview-")

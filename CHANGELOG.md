@@ -339,6 +339,15 @@ All notable changes to metacomputer are recorded here. The format follows
   it. If you've looked in the EC2 console and it isn't there: `metacomputer cloud teardown aws --forget OPERATION`, in
   your own terminal. `host remove` without credentials now changes nothing, and a host's record that can't be read is
   listed. If you use more than one AWS account, look once under Dedicated Hosts in each.
+- **`vm create` for a computer elsewhere works with `SSH_AUTH=cert` in this Mac's settings** (`scripts/vm-commands.sh`).
+  It always failed: it copied the setting, which only a VM on this Mac can have, into the new computer's settings, where
+  it's refused; for a VM on an EC2 Mac host, only after a host had been picked or set up. The certificates' settings are
+  now left out (such a computer has key files of its own), and `vm create` names what it left out for any computer
+  elsewhere, as it does for a VM on this Mac. A new VM's settings are also written and loaded once before an EC2 Mac
+  host is picked or set up for it, so settings that would be refused cost nothing.
+- **`vm create` copies `OCI_PYTHON` into a new computer's settings**, like this Mac's other choices: without it, a
+  computer at Oracle Cloud didn't find Oracle's SDK. One made before this version needs the line in its own file,
+  `config/vms/NAME.env`.
 
 ## [0.10.0] - 2026-12-23
 

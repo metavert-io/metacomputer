@@ -3398,8 +3398,21 @@ CLAIMS = [
      and raw("scripts/remote-build.sh").count("resolv.conf") == 1
      and 'got["udp"] != want' in raw("providers/digitalocean/adapter.py") and "_vpc_ranges(f.get(" not in raw("providers/digitalocean/adapter.py")
      and 'return str(net) if net.version == 4 and net.prefixlen == 32 and private(str(net)) else None' in raw("providers/digitalocean/adapter.py")),
-    ("SECURITY.md", r"`SSH_AUTH=cert` \(refused: its certificates name the Mac's gateway address\)",
-     lambda m: "SSH_AUTH=cert isn't available for a computer reached over SSH" in raw("scripts/lib.sh")),
+    ("SECURITY.md", r"`SSH_AUTH=cert` \(refused: its certificates name the Mac's gateway address; `vm create` leaves it out of a "
+                    r"new computer's settings and says so, and the computer has static keys of its own\)",
+     lambda m: "SSH_AUTH=cert isn't available for a computer reached over SSH" in raw("scripts/lib.sh") and left_out_elsewhere()),
+    ("SECURITY.md", r"With certificates, for a VM on this Mac \(a computer elsewhere keeps static keys, whatever this Mac's "
+                    r"setting says\)",
+     lambda m: "SSH_AUTH=cert isn't available for a computer reached over SSH" in raw("scripts/lib.sh") and left_out_elsewhere()),
+    ("docs/commands.md", r"for a computer elsewhere, not `SSH_AUTH=cert` and its settings, which work only for a VM on this "
+                         r"Mac: it says which it left out", lambda m: left_out_elsewhere()),
+    ("docs/remote.md", r"with it in this Mac's settings, `vm create` leaves it out of the new computer's, says so",
+     lambda m: left_out_elsewhere()),
+    ("SECURITY.md", r"Every other check of `vm create`, loading the new VM's settings included, runs before a host is picked or "
+                    r"set up, and a create that fails after a host was set up for it ends that host",
+     lambda m: (lambda f: 0 < f.find("vm_create_host_lines unpicked; vm_create_settings ) || exit $?")
+                < f.find('_vm_mac_host" pick') < f.find("trap vm_create_mh_abort EXIT"))(fn_src("scripts/vm-commands.sh", "vm_create"))
+     and 'mc_load_settings "$name" ""' in fn_src("scripts/vm-commands.sh", "vm_create_settings")),
     ("SECURITY.md", r"Its name, baseline \(always `NAME-baseline`\), previous baseline and checkpoint names may not be another VM's",
      lambda m: 'BASELINE_NAME must be $VM_NAME-baseline' in raw("scripts/lib.sh") and "def check_identity" in raw("lib/vms.py")
      and 'raise Refused(f"the name {n} is {owner}' in raw("lib/vms.py")),
@@ -6862,6 +6875,15 @@ def fn_src(path, name):
     """One shell function's source (NAME() { ... } at the start of a line, to the first } alone on one)."""
     m = re.search(r"^%s\(\) \{.*?^\}$" % re.escape(name), raw(path), re.S | re.M)
     return m.group(0) if m else ""
+
+
+def left_out_elsewhere():
+    """scripts/vm-commands.sh: vm create for a computer elsewhere (rprov) writes none of the settings that work only for a
+    VM on this Mac, and says which it left out."""
+    return ('\nVM_HERE_KEYS="SSH_AUTH SSH_CERT_TTL SSH_CA_KEY"\n' in raw("scripts/vm-commands.sh")
+            and '[ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac'
+            in fn_src("scripts/vm-commands.sh", "vm_create_settings")
+            and '$left_here (only for a VM on this Mac; $name has the defaults)" >&2' in fn_src("scripts/vm-commands.sh", "vm_create"))
 
 
 def runner_storage_protected():

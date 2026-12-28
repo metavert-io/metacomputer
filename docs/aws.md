@@ -451,11 +451,13 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   (no `--os macos`, no `--mac-host`): they'd do nothing there.
 - **Every other check comes first.** `vm create` checks all it can before a host is picked or set up: its options (a
   hosted VM's refusals, `--from`, other places' options), the name (free here and in the runner, and held for the
-  create), the ports, `MCOMP_HOSTED_VM`, the guest's own check. Nothing is allocated or launched for a create those
-  refuse. If the create still fails after a host was set up for it, before the VM's settings are written, its place
-  there is let go of and that host is ended there and then (its instance terminated; its dedicated host kept until its
-  24 hours are over, then released), and said; unless another create was given a place on it meanwhile: then it's
-  kept for that one, and said. A create that fails on a host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
+  create), the ports, `MCOMP_HOSTED_VM`, the guest's own check, and the new VM's settings, written and loaded once as
+  they will be. Nothing is allocated or launched for a create those refuse. If the create still fails after a host was
+  set up for it, before the VM's settings are written, its place there is let go of and that host is ended there and
+  then (its instance terminated; its dedicated host kept until its 24 hours are over, then released), and said; unless
+  another create was given a place on it meanwhile: then it's kept for that one, and said. A create that fails on a
+  host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its
+  approved VM is on, `--on ec2-mac-N`.)
 - **No host free in a zone:** EC2 often has no Mac host free in one zone while another has one. A new host is asked
   for in each zone of the region that offers its size, in turn, moving on only when EC2 answers that it had none
   (`InsufficientHostCapacity`: nothing allocated) and a look by the operation's tag finds no host; each zone's

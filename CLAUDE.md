@@ -555,7 +555,8 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   teardown`), gone only while something else recorded for it is found (`known_here`); the instance set up as a Mac
   host you control over SSH (the host key made here and pinned first; the account's sudo revoked at the end; its key
   list the agent's restricted line alone), then its metadata service off. Every other check of `vm create` runs before
-  the provider's `pick` (a create that fails after a host was set up for it ends it); a setup's record names its process
+  the provider's `pick`, its settings written and loaded once included (`vm_create_settings`; a create that fails after
+  a host was set up for it ends it); a setup's record names its process
   (one whose process is gone is ended by pick, sweep or `host remove`); what got no answer (AllocateHosts,
   RunInstances) stays unresolved until its tags show, never taken for nothing; a host is claimed (tag
   `metacomputer-claim`) before it's launched on, and no sweep releases a claimed one; the network goes with a host only

@@ -3653,6 +3653,9 @@ REMOTE_STUB = '''import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1:3] == ["mac-host", "pick"]:
+    vms = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "vms")
+    with open(os.environ["STUB_LOG"], "a") as f:            # (a pick can take an hour)
+        f.write("settings there meanwhile: " + (" ".join(sorted(os.listdir(vms))) if os.path.isdir(vms) else "") + "\\n")
     print(json.dumps({"host": "ec2-mac-1", "made": os.environ.get("STUB_MADE") == "1"}))
 elif sys.argv[1:3] == ["mac-host", "end"]:
     print(json.dumps({"host": "ec2-mac-1"}))
@@ -3717,6 +3720,33 @@ def mac_host_cli_stubbed(td):
               "let go of (mac-host unreserve)", r.returncode != 0 and "mac-host pick" in asked
               and "mac-host end" not in asked and "mac-host unreserve --provider aws --host ec2-mac-1 --vm-name m1" in asked,
               (r.stderr[-300:], asked))
+        # The new VM's settings are known to be accepted before a host is picked: one set up for it bills for a day.
+        for var, want in (("MCOMP_VAULT_DIR", "isn't the vault folder of config/vms/m1.env"),
+                          ("MCOMP_EVENTS_SPOOL", "isn't the spool of config/vms/m1.env")):
+            r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "ubuntu", "--mac-host", "--yes",
+                           **{var: os.path.join(b.root, "other")})
+            check(f"settings that would be refused ({var} in the environment, another folder than the new VM's): refused "
+                  "before any host is picked or set up, saying why, and none of them left", r.returncode != 0
+                  and want in r.stderr and "mac-host" not in asked and not os.path.exists(m1), (r.stderr[-400:], asked))
+        # SSH_AUTH=cert, which a computer elsewhere can't have, isn't one of them: it's left out.
+        b.settings("config/local.env", "SSH_AUTH=cert\nSSH_CERT_TTL=10m\nVM_MEMORY=4GB\n")
+        b.settings("config/hosts/ec2-mac-1.env", "HOST_SSH=metacomputer@192.0.2.9\nHOST_PORT=22\nHOST_CONTROLLER=abcdef\n"
+                   "HOST_PYTHON=/usr/bin/python3\nHOST_CHECKOUT=/Users/metacomputer/metacomputer\nHOST_PROVIDER=aws\n")
+        r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "ubuntu", "--mac-host", "--yes")
+        lines = open(m1).read().splitlines() if os.path.exists(m1) else []
+        check("vm create --mac-host for an Ubuntu VM with SSH_AUTH=cert in this Mac's settings: its settings are "
+              "accepted, on the host that was picked, and the host isn't ended", "mac-host pick" in asked
+              and "mac-host end" not in asked and "PLACE=ec2-mac-1" in lines and "SSH_HOST=ec2-mac-1" in lines
+              and "VM_MEMORY='4GB'" in lines, (r.stderr[-400:], asked, lines))
+        check("...without the certificates' settings, which it says once",
+              not [ln for ln in lines if ln.startswith(("SSH_AUTH", "SSH_CERT"))]
+              and r.stderr.count("not copied from config/local.env: SSH_AUTH, SSH_CERT_TTL (only for a VM on this Mac; "
+                                 "m1 has the defaults)") == 1, (r.stderr[-500:], lines))
+        check("...and while the host was picked, no settings of the new VM's were there (no half-made computer in "
+              "`list`)", "settings there meanwhile: \n" in asked, asked)
+        for f in (m1, os.path.join(b.co, "config", "local.env"), os.path.join(b.co, "config", "hosts", "ec2-mac-1.env")):
+            if os.path.exists(f):
+                os.remove(f)
         # an Ubuntu instance of its own with --allocate-host
         r, asked = run("vm", "create", "u1", "--on", "aws", "--allocate-host", "--no-build", "--yes")
         check("vm create u1 --on aws --allocate-host (no --os macos, no --mac-host): refused, not ignored, nothing "
