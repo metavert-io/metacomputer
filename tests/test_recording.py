@@ -2608,8 +2608,8 @@ def replaced_checks():
     callers = "".join(function(open(CLI).read(), f) for f in ("finish_recording", "save_and_stop", "restore_from", "do_baseline"))
     # A VM that can't be asked (its SSH is gone), on a Mac whose runner says it runs: what `reset --discard-unsynced` is for.
     around = callers + r"""
-vm_lock_or_die() { :; }; vm_change_lock() { :; }; expect_guard() { :; }; owners_check() { :; }; confirm() { :; }
-handoff_hold_unless_override() { :; }; stopped_or_die() { :; }; storage_release() { :; }; storage_py() { :; }
+vm_lock_or_die() { :; }; vm_change_lock() { :; }; expect_guard() { :; }; owners_check() { :; }
+confirm() { printf '%s\n' "$1" >> "$TD/asked"; }; handoff_hold_unless_override() { :; }; stopped_or_die() { :; }; storage_release() { :; }; storage_py() { :; }
 events_watcher_stop() { :; }; mc_clone_args() { :; }; build_over() { :; }; parse_flags() { :; }
 vm_running() { return 0; }; vm_stop() { FAKE_VM=up; }
 vm_exists() { [ "$1" != t ] || [ ! -e "$TD/no-vm" ]; }
@@ -2653,13 +2653,15 @@ BASELINE_NAME=t-baseline
 
     def run(c, body, cfg="", **more):
         """BODY's exit status and words, what it did to VMs, and what this Mac keeps of the recording then."""
-        did = os.path.join(c.td, "did")
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(did)
-        r = c.cli(around + body, cfg, FAKE_VM="down", PATH=f"{c.td}/tools:/usr/bin:/bin:/usr/sbin:/sbin", **more)
+        did, asked = (os.path.join(c.td, x) for x in ("did", "asked"))
+        for f in (did, asked):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f)
+        r = c.cli(around + body, cfg, **{"FAKE_VM": "down", "PATH": f"{c.td}/tools:/usr/bin:/bin:/usr/sbin:/sbin", **more})
         said = dict(x.split("=", 1) for x in open(c.state).read().splitlines()) if os.path.exists(c.state) else None
-        return {"rc": r.returncode, "said": r.stderr, "went_on": "STARTED" in r.stdout,
+        return {"rc": r.returncode, "said": r.stderr, "went_on": "STARTED" in r.stdout, "stopped": "HUB-STOPPED" in r.stdout,
                 "did": open(did).read().split("\n")[:-1] if os.path.exists(did) else [], "state": said, "left": files(c),
+                "asked": open(asked).read() if os.path.exists(asked) else "",
                 "noted": os.path.exists(os.path.join(c.run, "recordings-in-vm"))}
 
     def files(c):
@@ -2738,9 +2740,18 @@ BASELINE_NAME=t-baseline
         can = {p for p in registry.PROVIDERS if "checkpoint" in getattr(registry.hooks(p), "COMMANDS", {})}
         then = {p for p in can if any(hasattr(registry.hooks(p), step) for step in ("start_broker", "restart"))}
         there["hosted_snapshot"] = "mac-host", CLI
+        cli = open(CLI).read()
+
+        def hooked(hook, c, remote_py, call, **env):
+            """HOOK's CALL, with REMOTE_PY (bash) for what it asks lib/remote.py."""
+            return run(c, function(cli, "unsynced_note") + function(open(there[hook][1]).read(), hook)
+                       + hook.replace("_snapshot", "_wait_desktop") + """() { :; }
+MC_REMOTE=1; mc_cmd() { echo "metacomputer --vm t"; }; hub_stop() { echo HUB-STOPPED; }; view_tunnel_close() { :; }
+remote_can_ask() { :; }; remote_where() { echo there; }; ckpt_name() { :; }; parse_flags() { REST=("$@"); }
+""" + f"remote_py() {{ {remote_py}; }}\n{hook} {call} && echo STARTED", **env)
 
         def away(hook, answer, kind="nothing", named=False):
-            where, path = there[hook]
+            where = there[hook][0]
             c = computer(f"{where}-{answer}-{kind}", kind)
             lab = os.path.join(c.td, "lab")
             own = os.path.join(lab, "config", "vms", "t.env")
@@ -2749,12 +2760,8 @@ BASELINE_NAME=t-baseline
             for path_, text in ((own, "VM_NAME=t\n"), (os.path.join(c.td, "elsewhere.py"), ELSEWHERE)):
                 with open(path_, "w") as f:
                     f.write(text)
-            env = {"MCOMP_CONFIG": own} if named else {}
-            return run(c, function(open(path).read(), hook) + hook.replace("_snapshot", "_wait_desktop") + """() { :; }
-remote_can_ask() { :; }; remote_where() { echo there; }; ckpt_name() { :; }; hub_stop() { :; }; view_tunnel_close() { :; }
-parse_flags() { REST=("$@"); }
-""" + f"""remote_py() {{ "$PY" "$TD/elsewhere.py" "$LAB_ROOT" {where} {answer} "$RUN_DIR" "$TD/did" "$@"; }}
-{hook} restore before && echo STARTED""", **env)
+            return hooked(hook, c, f'"$PY" "$TD/elsewhere.py" "$LAB_ROOT" {where} {answer} "$RUN_DIR" "$TD/did" "$@"',
+                          "restore before", **({"MCOMP_CONFIG": own} if named else {}))
         wanted = [(h, answer) for h in there for answer in ("back", "refused", "gone", "stuck")
                   if (answer != "gone" or there[h][0] in can) and (answer != "stuck" or there[h][0] in then)]
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
@@ -2776,6 +2783,36 @@ parse_flags() { REST=("$@"); }
               f["state"]["gone"] == "1" and f["went_on"] and "`metacomputer --vm t record stop` finishes it with what came here"
               in f["said"] and g["went_on"] and g["state"] and "couldn't note that t doesn't have its recordings any more (OSError)"
               in g["said"] and "a stand-in's" not in g["said"], (f, g))
+
+        # What isn't copied before a computer is replaced is in the question. (What is: the sync checks, reset().)
+        def here(command, runs):
+            c = computer(f"asks-{command.replace(' ', '-')}-{runs}", "nothing")
+            return run(c, "".join(function(cli, f) for f in ("unsynced_note", command.split()[0])) + f"""
+vm_running() {{ return {int(not runs)}; }}; restore_from() {{ :; }}; ckpt_name() {{ :; }}; parse_flags() {{ REST=("$@"); }}
+mc_cmd() {{ echo "metacomputer --vm t"; }}; CKPT_PREFIX=t-ckpt-
+{command}""")["asked"]
+        asks = {(command, runs): here(command, runs) for command in ("do_reset", "do_restore before") for runs in (True, False)}
+        asks.update({(hook, False): f["asked"] for (hook, answer), f in got.items() if answer == "back"})
+        check("the question says which recordings aren't copied first, and what copies them: a stopped VM's, and those of any "
+              "computer elsewhere", len(asks) == 4 + len(there) and all(
+                  "are kept" in q and q.count("\n") == 1 and all((words in q) != runs for words in (
+                      "recordings still inside it are not copied", "run metacomputer --vm t recordings --sync first"))
+                  for (_, runs), q in asks.items()), asks)
+
+        def taken(hook, call):
+            """CALL makes a checkpoint there while a desktop recording runs."""
+            c = computer(f"{there[hook][0]}-{call.split()[0]}", "streamed")
+            return hooked(hook, c, """[ "$4" != create ] || { echo '{"seconds": 1}'
+  echo "CREATE $5$([ ! -s "$RUN_DIR/manual-recording" ] || echo ', and it records')" >> "$TD/did"; }""", call,
+                          FAKE_VM="up", PATH=os.environ["PATH"])
+        wanted = [(hook, call) for hook in there if there[hook][0] in can for call in ("checkpoint before", "baseline")]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = dict(zip(wanted, pool.map(lambda w: taken(*w), wanted)))
+        check("where making a checkpoint or a baseline stops the computer, its desktop recording is finished first; where the "
+              "computer goes on, so does the recording", any(f["stopped"] for f in got.values()) and all(
+                  f["went_on"] and (f["state"] is None) == f["stopped"] and f["did"] == [
+                      f"CREATE {call.split()[-1]}" + ("" if f["stopped"] else ", and it records")]
+                  for (_, call), f in got.items()), got)
 
         # What stops it, or keeps the VM's recordings where they are.
         got = {}

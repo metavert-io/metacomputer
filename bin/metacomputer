@@ -985,7 +985,7 @@ hosted_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   owners_check
   handoff_hold_unless_override
   case "$c:$del" in
-    restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded"
+    restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded (recordings and results on this Mac are kept$(unsynced_note))"
                finish_recording
                remote_py checkpoint --vm "$VM_NAME" restore "$name" ;;
     checkpoint:1) confirm "Delete $VM_NAME's checkpoint '$name' on $(remote_where)?"
@@ -2141,11 +2141,14 @@ sync_or_stop() { # WHAT (reset, restored, baseline)
   fi
   die "stopped before $what: nothing was deleted. Try the copy again ($(mc_cmd) recordings --sync), or run $(mc_cmd) $what again with --discard-unsynced to go on without what wasn't copied"
 }
-# For reset's and restore's prompt: a VM that isn't running can't be asked for its recordings (MC_VM_STATE: they've just
-# read it, vm_known_or_die).
+# For reset's and restore's question: the recordings that aren't copied first. A VM that isn't running can't be asked for
+# them (MC_VM_STATE: they've just read it, vm_known_or_die), and a computer elsewhere isn't: it's put back there.
 unsynced_note() {
-  [ "${MC_VM_STATE:-}" != stopped ] \
-    || printf '%s' "; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them"
+  if [ "${MC_REMOTE:-0}" = 1 ]; then
+    printf '%s' "; recordings still inside it are not copied: run $(mc_cmd) recordings --sync first, while it runs, to keep them"
+  elif [ "${MC_VM_STATE:-}" = stopped ]; then
+    printf '%s' "; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them"
+  fi
 }
 
 record_env() { # what status and security show about recordings (lib/recording.py settings_summary)

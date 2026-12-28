@@ -1052,7 +1052,8 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
 
 `metacomputer reset` (and `restore`, `baseline` and `build --replace`) finishes a desktop recording, whether
 or not the VM is still running, then syncs `~/metacomputer-runs` from the guest, before
-replacing the VM (or its baseline); `stop` does the same with a VM that's already off, `vm delete` finishes it too (and
+replacing the VM (or its baseline). It syncs from a running VM on this Mac only: when it won't, the question says so
+(`unsynced_note`). `stop` finishes a recording also when the VM is already off, `vm delete` finishes it too (and
 stops, without `--force`, if it can't, or if the VM still has the only whole video of a recording that
 `record stop` left there, noted in `RUN_DIR/recordings-in-vm`), and `record start` finishes a
 streamed recording whose stream had ended, or one whose `record stop` was cut short, before it

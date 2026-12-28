@@ -1538,6 +1538,8 @@ VM, and checks:
   name. A VM that isn't deleted, or doesn't delete its recordings, changes nothing, and asking twice says nothing twice.
   For a computer elsewhere, each provider's own `checkpoint … restore` runs with a stand-in for the provider: it's noted
   too when the step after the restore fails, and when the restore failed once what the computer had was gone;
+- what isn't copied before that: the question says so for a stopped VM and for any computer elsewhere, with the command that
+  copies it. A checkpoint or baseline that stops the computer comes after its desktop recording is finished;
 - a recording that's given up (`record stop --discard`): refused away from the user's own terminal (an agent's command, and
   one an agent gave a terminal: test_handoff) and before a `record stop` was tried; anything but `y` and Return changes
   nothing. Then its private files, its stream's log and its record are gone, after a stream that was still being saved has

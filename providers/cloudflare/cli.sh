@@ -162,7 +162,7 @@ pv_cloudflare_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS.
       if [ "$cmd" = restore ]; then label="${1:-}"; ckpt_name "$label"; what="checkpoint '$label'"; fi
       vm_change_lock "metacomputer $cmd"
       owners_check
-      confirm "Put '$VM_NAME' back to $what? Its current state is discarded, it's started again from the snapshot (open apps close) and its connections are cut (host recordings and results are kept)"
+      confirm "Put '$VM_NAME' back to $what? Its current state is discarded, it's started again from the snapshot (open apps close) and its connections are cut (host recordings and results are kept$(unsynced_note))"
       handoff_hold_unless_override
       finish_recording
       hub_stop

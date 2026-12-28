@@ -36,6 +36,12 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Changed
 
+- **A weaker promise: `reset` and `restore` don't copy the recordings of a computer elsewhere first** (SECURITY.md
+  "Recordings"). The pages said that both copy a VM's recordings to this Mac, and stop when that copy isn't whole. They do
+  that for a running VM on this Mac, but never did for a computer at a provider or on a Mac host: only its desktop
+  recording is finished first, and what else it recorded is lost. The question they ask says so now, with the command that
+  copies them. And where a checkpoint or a baseline stops the computer (Vercel), its desktop recording is finished before
+  that too, and no longer cut short.
 - **A refusal caused by a key a site made says what holds the computer and what to do** (`lib/secretmask.py` why(),
   `lib/hubguards/site_secrets.py`, `lib/capture_gate.py`, `lib/vm_shell.py`). The hub's screenshot note and its
   refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`, and `sh`'s note when

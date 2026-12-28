@@ -258,7 +258,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   computer there. A host isn't part of `cloud`.
 - `start`, `stop`, `status`, `sh`, `put`, `get`, `record`, `recordings --sync`, `call`, `view`, the hub's tools and
   `secrets` work as for any computer reached over SSH. `checkpoint NAME` (stopped), `checkpoints`, `restore NAME` and
-  `checkpoint --delete NAME` are the host's.
+  `checkpoint --delete NAME` are the host's. `restore` finishes a desktop recording first, but copies no other recording
+  from the VM (`recordings --sync` does, while it runs).
 - **The live view**: `view --open` or `view --tunnel` listens on this Mac's `127.0.0.1:VNC_PORT` and carries each
   connection through the host's agent to the VM's live view there (its own password, made here and given to the host at
   create): an Ubuntu VM's VNC, through its gateway; a macOS VM's runner's loopback live view (mcomp-vm 0.7.2-mcomp.4 or

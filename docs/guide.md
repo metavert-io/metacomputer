@@ -980,7 +980,7 @@ relay, a Collector configuration and an OCSF mapping.
 | "Go back to the before-upgrade checkpoint." | `metacomputer restore before-upgrade` |
 | "Make the current state the new clean baseline." | `metacomputer baseline` |
 
-- `reset` replaces the working VM with a fresh copy of the baseline. It copies the VM's task runs to the Mac first; recordings and results on the Mac are kept.
+- `reset` replaces the working VM with a fresh copy of the baseline. It copies a running VM's task runs to the Mac first; recordings and results on the Mac are kept. A stopped VM's, or a computer's elsewhere, aren't copied, and the question says so: `metacomputer recordings --sync` copies them while it runs.
 - Checkpoints are taken while the VM is stopped. `metacomputer checkpoints` lists them; `checkpoint NAME --replace` overwrites one; `checkpoint --delete NAME` deletes one.
 - `baseline` keeps the previous baseline as `<BASELINE_NAME>-prev`.
 - `reset`, `restore`, `baseline`, `build --replace` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.

@@ -74,3 +74,4 @@ SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its ve
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
 docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	manifest.py	"account": ("CLOUDFLARE_ACCOUNT_ID",)
 docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	remote.py	worker=worker, **R.where_made(a)))
+docs/cloudflare.md	It finishes a desktop recording first, but copies no other recording from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))

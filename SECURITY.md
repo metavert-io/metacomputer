@@ -2126,10 +2126,13 @@ say which mode is.
   private name: `record stop` finishes the main VM's without the computer; the record of what was on another computer's
   screen goes with its runtime folder, so that file is yours to look at or delete. Whatever else is in the VM's
   `~/metacomputer-runs` goes with the VM: `metacomputer recordings --sync` copies it first.
-- **`reset`, `restore`, `build --replace` and `baseline` finish it first too,** then copy the VM's recordings to this Mac.
-  One that can't be finished then (`RECORD_TO=guest`) is finished by the next `record stop` with what came here, never with
+- **`reset`, `restore`, `build --replace` and `baseline` finish it first too,** then copy what else a running VM on this Mac
+  recorded (below). (A computer elsewhere that goes on running while its baseline is taken goes on recording.) A recording
+  that can't be finished then (`RECORD_TO=guest`) is finished by the next `record stop` with what came here, never with
   what the VM there is now has by that name. When nothing of it came, its record goes and its name is free again; the
-  command says so, and names the file that `recordings --sync` has copied by that name.
+  command says so, and names the file that `recordings --sync` has copied by that name. That a computer elsewhere was put
+  back, this Mac learns from its provider's or its Mac host's answer: when that's lost, or a Mac host's restore fails after
+  the VM there was replaced, `record stop` still asks the computer for the recording.
 - **A recording that can't be finished is yours to give up.** When its drive won't come back, say, `metacomputer record
   stop --discard` deletes what this Mac has of it, so that another can start. It works only in your own terminal, not
   through an agent, and only after a `record stop` that didn't finish the recording. It names the videos it deletes and
@@ -2181,9 +2184,9 @@ say which mode is.
   and fail, and `task finish` says so. A file the Mac has under another spelling of the
   path (in `demo`, which is `Demo` in the VM by now) is the VM's own, copied before, when
   its contents are the same: it stays and counts. With other contents it's another file.
-- **It deletes nothing in the VM that wasn't copied.** `reset`, `restore`, `baseline`
-  and `build --replace` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
-  or inside it) only once that copy is whole. A folder that's missing or empty
+- **It deletes nothing in a running VM on this Mac that wasn't copied.** `reset`, `restore`,
+  `baseline` and `build --replace` copy that VM's `~/metacomputer-runs` first, and delete it (with
+  the VM, or inside it) only once that copy is whole. A folder that's missing or empty
   counts as whole, so a VM whose home was wiped resets as usual. Whole means the
   copy came through and the VM's own listing names no file this Mac doesn't have
   at that path and that size (however the Mac spells the path, and a file here
@@ -2194,8 +2197,8 @@ say which mode is.
   list what the
   VM holds that this Mac doesn't (from the VM's own listing), and go on only with
   `--discard-unsynced`, or when you type `discard` at the prompt that names the
-  loss. `--yes` never does. (Rebuilding a VM whose build didn't finish is the one
-  exception, below.)
+  loss. `--yes` never does. (What isn't copied first is listed below: a stopped VM's, a
+  computer's elsewhere, and what can't be had from a VM whose build didn't finish.)
 - **It keeps its reserve while it converts.** The MP4 is made only if a copy of the
   stream fits above `IMPORT_MIN_FREE_GB`, and that space is claimed while ffmpeg
   writes it: every copy from the VM (the task copier's included), every stream
@@ -2251,9 +2254,9 @@ say which mode is.
 - A per-task recording's video, its newest action, and whatever the driver wrote
   since the last copy are only in the VM until `task finish`. So are recordings made
   outside a task folder (an `output_dir` of your own, `web --record`), which only
-  `recordings --sync`, `task finish`, or a command that replaces the VM (`reset`,
-  `restore`, `build --replace`) copies. For a run you don't trust, record the whole
-  desktop as well.
+  `recordings --sync`, `task finish`, or a command that replaces a running VM on this
+  Mac (`reset`, `restore`, `build --replace`) copies. For a run you don't trust, record
+  the whole desktop as well.
 - `recordings --sync` replaces what it copied before with what the VM has now; only
   the task copier and `task finish` keep earlier copies.
 - A VM that sends a byte now and then keeps `task finish` and `recordings --sync`
@@ -2263,6 +2266,10 @@ say which mode is.
   `build --replace` (so `install.sh --replace-vm`) goes on without what it can't copy
   from a VM whose build didn't finish, which often can't be reached: one that has no
   baseline and that its build never called finished. The prompt says that too.
+- A computer elsewhere (at a provider, or a VM on a Mac host) isn't copied from before
+  `reset` or `restore` puts it back there: its desktop recording is finished first, and
+  what else is only inside it is lost (the prompt says so). `recordings --sync` copies
+  that while the computer runs.
 - The reservation covers metacomputer's own writers. Another program filling the
   disk at the same time isn't counted; each copy still checks the real free space
   before every stretch, and the MP4 conversion's watchdog stops it.

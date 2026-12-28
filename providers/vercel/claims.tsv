@@ -30,3 +30,5 @@ SECURITY.md	and says nothing was made only\s+after looking again over Vercel's v
 docs/vercel.md	The team's and the project's IDs, which aren't secrets, are\s+kept in the computer's record on your Mac from its launch on	manifest.py	"account": ("VERCEL_TEAM_ID", "VERCEL_PROJECT_ID")
 docs/vercel.md	The team's and the project's IDs, which aren't secrets, are\s+kept in the computer's record on your Mac from its launch on	remote.py	launching=op, launch_t=t0, **R.where_made(a)))
 docs/vercel.md	when its sandbox isn't found,\s+`vm delete` changes nothing until you say you've looked	remote.py	is None and not R.gone_here(s, st, a, st["instance"]):
+docs/vercel.md	Both finish a desktop recording first; a\s+restore copies no other recording from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))
+docs/vercel.md	Both finish a desktop recording first; a\s+restore copies no other recording from the computer	cli.sh	      finish_recording      # (the snapshot would cut it short)

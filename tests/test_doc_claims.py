@@ -694,6 +694,33 @@ def gone_with_the_computer():
             and not re.search(r"\brm\b", sh("vm_delete_recording")) and forgets_what_went())
 
 
+def copied_only_here():
+    """reset and restore copy what else was recorded only from a running VM on this Mac: no provider's hook does, nor a Mac
+    host's, and each of their questions says so (unsynced_note)."""
+    note = function_text("unsynced_note")
+    asks = [m.group(0) for p in ("bin/metacomputer", *sorted(os.path.relpath(p, LAB) for p in glob.glob(
+                os.path.join(LAB, "providers", "*", "cli.sh"))))
+            for m in re.finditer(r'confirm "(?:Put|Replace) \'?\$VM_NAME[^\n]*', raw(p))]
+    hooks = [fn_src(os.path.relpath(p, LAB), m.group(1)) for p in sorted(glob.glob(os.path.join(LAB, "providers", "*", "cli.sh")))
+             for m in re.finditer(r"^(pv_\w+_snapshot)\(\) \{", open(p).read(), re.M)] + [function_text("hosted_snapshot")]
+    return ('if [ "${MC_REMOTE:-0}" = 1 ]; then' in note and "recordings still inside it are not copied: run $(mc_cmd)" in note
+            and len(asks) == len(hooks) >= 4 and all("are kept$(unsynced_note))" in a for a in asks)
+            and not any("sync_or_stop" in h for h in hooks)
+            and all("$(unsynced_note)" in function_text(f) for f in ("do_reset", "do_restore")) and sync_before_delete())
+
+
+def recorded_until_it_stops():
+    """Of the providers' hooks, one whose checkpoint or baseline stops the computer (and so its hub's connection) finishes its
+    desktop recording first."""
+    for p in sorted(glob.glob(os.path.join(LAB, "providers", "*", "cli.sh"))):
+        for branch in re.split(r"^    (?=[\w|]+\)$)", raw(os.path.relpath(p, LAB)), flags=re.M):
+            for made in re.finditer(r'remote_py checkpoint --vm "\$VM_NAME" create', branch):
+                before = branch[:made.start()]
+                if "hub_stop" in before and not -1 < before.find("\n      finish_recording") < before.find("\n      hub_stop"):
+                    return False
+    return True
+
+
 def gone_with_the_replaced_vm():
     """reset, restore, build --replace and baseline finish the desktop recording first, and say that the VM doesn't have its
     recordings any more only once it's deleted, restored elsewhere (lib/remote.py: each provider's command and a Mac host's,
@@ -2659,10 +2686,25 @@ CLAIMS = [
                     r"stop only once the VM has sent nothing for (\d+) s: a copy that keeps moving, however large or slow, "
                     r"is never cut off",
      lambda m: m[1] == "120" and recording_deadlines()),
-    ("SECURITY.md", r"`reset`, `restore`, `baseline` and `build --replace` copy the VM's `~/metacomputer-runs` first, and "
-                    r"delete it \(with the VM, or inside it\) only once that copy is whole\. A folder that's missing or empty "
-                    r"counts as whole",
+    ("SECURITY.md", r"It deletes nothing in a running VM on this Mac that wasn't copied\.\*\* `reset`, `restore`, `baseline` and "
+                    r"`build --replace` copy that VM's `~/metacomputer-runs` first, and delete it \(with the VM, or inside it\) "
+                    r"only once that copy is whole\. A folder that's missing or empty counts as whole",
      lambda m: sync_before_delete()),
+    ("SECURITY.md", r"A computer elsewhere \(at a provider, or a VM on a Mac host\) isn't copied from before `reset` or `restore` "
+                    r"puts it back there: its desktop recording is finished first, and what else is only inside it is lost \(the "
+                    r"prompt says so\)\. `recordings --sync` copies that while the computer runs",
+     lambda m: copied_only_here() and gone_with_the_replaced_vm()),
+    ("CHANGELOG.md", r"A weaker promise: `reset` and `restore` don't copy the recordings of a computer elsewhere first\*\* .*? The "
+                     r"question they ask says so now, with the command that copies them\. And where a checkpoint or a baseline "
+                     r"stops the computer \(Vercel\), its desktop recording is finished before that too",
+     lambda m: copied_only_here() and recorded_until_it_stops()),
+    ("docs/commands.md", r"It copies a running VM's recordings first and stops, deleting nothing, if that copy isn't whole; "
+                         r"`--discard-unsynced` goes on without what wasn't copied \(`--yes` doesn't\)\. A stopped VM's, or a "
+                         r"computer's elsewhere, aren't copied: the question says so",
+     lambda m: copied_only_here()),
+    ("docs/guide.md", r"It copies a running VM's task runs to the Mac first; recordings and results on the Mac are kept\. A stopped "
+                      r"VM's, or a computer's elsewhere, aren't copied, and the question says so",
+     lambda m: copied_only_here()),
     ("SECURITY.md", r"A VM that's stopped when `reset`, `restore` or `build --replace` runs isn't started to copy its recordings: "
                     r"what's only inside it goes with it \(the prompt says so\)",
      lambda m: "aren't copied before it's replaced" in function_text("save_and_stop")
@@ -2672,8 +2714,9 @@ CLAIMS = [
     ("SECURITY.md", r"`build --replace` \(so `install\.sh --replace-vm`\) goes on without what it can't copy from a VM whose build "
                     r"didn't finish, which often can't be reached: one that has no baseline and that its build never called "
                     r"finished\. The prompt says that too", lambda m: replace_vm_saves() and unfinished_goes_on()),
-    ("SECURITY.md", r"`--yes` never does\. \(Rebuilding a VM whose build didn't finish is the one exception, below\.\)",
-     lambda m: sync_before_delete() and unfinished_goes_on()),
+    ("SECURITY.md", r"`--yes` never does\. \(What isn't copied first is listed below: a stopped VM's, a computer's elsewhere, and "
+                    r"what can't be had from a VM whose build didn't finish\.\)",
+     lambda m: copied_only_here() and unfinished_goes_on()),
     ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
                         r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
     ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
@@ -2769,11 +2812,14 @@ CLAIMS = [
                     r"nothing of it is here\. What's here of one stays under its private name: `record stop` finishes the main "
                     r"VM's without the computer; the record of what was on another computer's screen goes with its runtime folder",
      lambda m: gone_with_the_computer()),
-    ("SECURITY.md", r"`reset`, `restore`, `build --replace` and `baseline` finish it first too,\*\* then copy the VM's recordings to "
-                    r"this Mac\. One that can't be finished then \(`RECORD_TO=guest`\) is finished by the next `record stop` with "
-                    r"what came here, never with what the VM there is now has by that name\. When nothing of it came, its record "
-                    r"goes and its name is free again; the command says so, and names the file that `recordings --sync` has copied",
-     lambda m: gone_with_the_replaced_vm() and sync_before_delete()),
+    ("SECURITY.md", r"`reset`, `restore`, `build --replace` and `baseline` finish it first too,\*\* then copy what else a running VM "
+                    r"on this Mac recorded \(below\)\. \(A computer elsewhere that goes on running while its baseline is taken goes "
+                    r"on recording\.\) A recording that can't be finished then \(`RECORD_TO=guest`\) is finished by the next `record "
+                    r"stop` with what came here, never with what the VM there is now has by that name\. When nothing of it came, "
+                    r"its record goes and its name is free again; the command says so, and names the file that `recordings --sync` "
+                    r"has copied by that name\. That a computer elsewhere was put back, this Mac learns from its provider's or its "
+                    r"Mac host's answer",
+     lambda m: gone_with_the_replaced_vm() and sync_before_delete() and recorded_until_it_stops()),
     ("CHANGELOG.md", r"if that VM is reset, restored, built again or cleared for a new baseline first, `record stop` finishes it "
                      r"with what came to this Mac, and when nothing did, its name is free again",
      lambda m: gone_with_the_replaced_vm()),

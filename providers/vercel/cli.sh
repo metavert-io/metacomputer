@@ -121,6 +121,7 @@ pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
       owners_check
       confirm "Save checkpoint '$name' of $VM_NAME? Vercel stops it to take the snapshot: open apps close and connections are cut (it's started again)"
       handoff_hold_unless_override
+      finish_recording      # (the snapshot would cut it short)
       hub_stop
       view_tunnel_close
       t0=$(date +%s)
@@ -134,6 +135,7 @@ pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
       owners_check
       confirm "Make the current state of '$VM_NAME' its baseline (what metacomputer reset goes back to)? Vercel stops it to take the snapshot: open apps close (it's started again)"
       handoff_hold_unless_override
+      finish_recording      # (the snapshot would cut it short)
       hub_stop
       view_tunnel_close
       out="$(remote_py checkpoint --vm "$VM_NAME" create baseline --replace)" || die "the baseline wasn't made (above)"
@@ -145,7 +147,7 @@ pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
       if [ "$cmd" = restore ]; then label="${1:-}"; ckpt_name "$label"; what="checkpoint '$label'"; fi
       vm_change_lock "metacomputer $cmd"
       owners_check
-      confirm "Put '$VM_NAME' back to $what? Its current state is discarded, it's stopped and started again (open apps close) and its connections are cut (host recordings and results are kept)"
+      confirm "Put '$VM_NAME' back to $what? Its current state is discarded, it's stopped and started again (open apps close) and its connections are cut (host recordings and results are kept$(unsynced_note))"
       handoff_hold_unless_override
       finish_recording
       hub_stop
