@@ -1683,7 +1683,7 @@ CLAIMS = [
                     r"is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
      lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record")
      and 'elif [ -n "$cut" ]; then\n          rec_waits\n' in function_text("do_record")
-     and 'case "$rc" in 255|5) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
+     and 'case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
     ("SECURITY.md", r"The hub's record of the shielded stretches keeps at least the last two days, and as much as a recording "
                     r"that isn't finished needs, up to 30 days\. When it can't be read, or doesn't reach back to a recording's "
                     r"start \(.*?\), the whole recording is blanked",

@@ -2338,7 +2338,7 @@ do_record() {
           vm_copy_video "$guest" "$copying" || rc=$?
           [ "$rc" != 7 ] || rec_later "it was interrupted while it was copied from the VM"
           if [ ! -s "$copying" ]; then
-            case "$rc" in 255|5) rec_waits ;; 0) rc=1 ;; esac      # (255: ssh couldn't connect; 5: the VM said nothing)
+            case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac    # (255: ssh couldn't connect; 5 and 6: the VM said nothing)
           fi
           if [ "$rc" = 0 ] || [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi
           if [ "$rc" = 0 ]; then record_note copied=1; else why=copy_failed; fi

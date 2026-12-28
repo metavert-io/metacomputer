@@ -1443,12 +1443,55 @@ gssh() { # FAKE_VM=down: it can't be reached; cut: the command is killed before 
     *"desktop-record status"*)
       [ "${FAKE_VM:-up}" != cut ] || { until [ -e "$TD/streams" ]; do sleep 0.05; done; kill -KILL $$; }
       [ ! -e "$TD/streams" ] || echo "recording stream:$(cat "$TD/streams")" ;;
+    *"desktop-record start '"*) said="$*"; said="${said#*desktop-record start ?}"
+      printf '%s' "${said%%[!A-Za-z0-9_-]*}" > "$TD/records" ;;
     *"desktop-record stop"*) if [ -e "$TD/streams" ]; then echo "stream:$(cat "$TD/streams")"; rm -f "$TD/streams"
+                             elif [ -e "$TD/records" ]; then echo "$GUEST_RUN_DIR/manual/$(cat "$TD/records").mp4"; rm -f "$TD/records"
                              else echo "not recording"; fi ;;
   esac
 }
 exec 6</dev/null
 """
+
+
+class Computer:
+    """A computer of its own in TD, for `metacomputer record`: its run folder and its VM, whose recorder makes VIDEO; its
+    recordings go to REC, where another's may go too."""
+
+    def __init__(self, td, rec, video):
+        self.td, self.rec, self.run, tools = td, rec, os.path.join(td, "run"), os.path.join(td, "tools")
+        self.state = os.path.join(self.run, "manual-recording")
+        for d in (rec, self.run, tools):
+            os.makedirs(d, exist_ok=True)
+        with open(os.path.join(tools, "ssh"), "w") as f:
+            f.write(STREAMING_SSH)
+        os.chmod(f.name, 0o755)
+        self.env = {"PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
+                    "MCOMP_RUN_DIR": self.run, "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
+
+    def cli(self, body, cfg="", **more):
+        """bin/metacomputer's own functions, detached stream included, against that VM."""
+        return run_bash(cli_script(self.td, record_funcs() + ("do_recordings", "do_health"), STREAMING_VM
+                                   + function(open(LIB_SH).read(), "daemonize") + body,
+                                   cfg=f'RECORD_DIR="{self.rec}"; IMPORT_MIN_FREE_GB=0; {cfg}'), dict(self.env, **more),
+                        timeout=120)
+
+
+def quiet_copy(video):
+    """RECORD_TO=guest and a VM that takes the question for its video and says nothing: `record stop` with the time it gives
+    one by default, and again once the VM answers. (20 seconds: run beside other checks.)"""
+    td = tempfile.mkdtemp(prefix="mcomp-rec-quiet-")
+    c = Computer(td, os.path.join(td, "rec"), video)
+    try:
+        c.cli("do_record start hush", "RECORD_TO=guest")
+        t0 = time.monotonic()
+        r = c.cli("do_record stop", FAKE_VM="quiet")
+        got = {"rc": r.returncode, "said": r.stderr[-500:], "took": round(time.monotonic() - t0, 1),
+               "waits": os.path.exists(c.state), "calls": os.path.exists(os.path.join(td, "calls"))}
+        r = c.cli("do_record stop")
+        return {**got, "again": r.returncode, "left": sorted(n for n in os.listdir(c.rec) if not n.endswith(".log"))}
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def own_name_checks():
@@ -1496,6 +1539,9 @@ def own_name_checks():
         with open(os.path.join(tools, "ssh"), "w") as f:
             f.write(STREAMING_SSH)
         os.chmod(f.name, 0o755)
+        beside = concurrent.futures.ThreadPoolExecutor(1)
+        quiet = beside.submit(quiet_copy, video)
+        beside.shutdown(wait=False)
 
         # From start to stop.
         r = cli("do_record start live")
@@ -1574,6 +1620,11 @@ def own_name_checks():
               and [n for n in videos() if "half" in n] == ["half.mp4"]
               and os.path.getsize(os.path.join(rec, "half.mp4")) == half, (r.stderr, r2.returncode, r2.stderr, videos()))
         os.remove(os.path.join(td, "calls"))
+
+        g = quiet.result()
+        check("...as it waits for one that takes the question and says nothing, with the time a copy gets by default",
+              g["rc"] != 0 and "which can't be reached" in g["said"] and g["waits"] and not g["calls"] and g["again"] == 0
+              and g["left"] == ["hush.json", "hush.mp4"], g)
 
         # What stands in the way: another file by its name, no room, no ffmpeg. It waits, and nothing is lost.
         noted("taken")

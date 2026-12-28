@@ -1464,7 +1464,7 @@ VM, and checks:
   VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is
   there under a private name (0600), `recordings` says how to finish it, and `record stop` again does, black where a
   secret was and whole otherwise. A `record start` that was killed, a stream that goes on after the VM was asked to stop,
-  and a video still in a VM that can't be reached are checked with a stand-in recorder;
+  and a video still in a VM that can't be reached, or that says nothing, are checked with a stand-in recorder;
 - description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
   UTF-8, a link, a pipe, a folder): each recording is listed, without a description, `record moments` says it in a line,
   and the copy before a reset goes on;
