@@ -2752,13 +2752,13 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   answer over one driver connection, the driver sees distinct rewritten ids,
   `initialize` and `tools/list` never reach it, `tools/list_changed` reaches the
   clients, `status` from inside and `hub status` from outside;
-- the driver's handshake and its tool, resource and prompt lists, looked at before the hub uses or saves them: with one
-  tool of the wrong shape in the list (7 kinds) the list from before stays, nothing of the new one is saved, a hub that
-  starts later starts, and the next good list is used; a handshake of the wrong shape (5 kinds) fails that call, which
-  says so, and the next call connects; a saved list of the wrong shape (22 kinds) is passed over for the one
-  metacomputer comes with, and the next connection replaces it; what speaks in the hub's name there is marked as the
-  VM's (such a key moved, nothing left out, nothing marked twice), in lists an earlier version saved too, whether the
-  hub or the bridge gives them;
+- the driver's handshake and its tool, resource and prompt lists, looked at before the hub uses or saves them: with no
+  tool in the list, or one of the wrong shape (7 kinds), the list from before stays, nothing of the new one is saved,
+  a hub that starts later starts, and the next good list is used; a handshake of the wrong shape (5 kinds) fails that
+  call, which says so, and the next call connects; a saved copy of the wrong shape or without its tools (25 kinds) is
+  passed over, by the hub and the bridge, for the one metacomputer comes with, and the next connection replaces it;
+  what speaks in the hub's name there is marked as the VM's (such a key moved, nothing left out, nothing marked
+  twice), in lists an earlier version saved too, whether the hub or the bridge gives them;
 - driver sessions: a Claude Code session gets its own and it ends when the
   session disconnects; `call --session` carries an element token from one call
   to the next (and with `MCP_HUB=off` it doesn't); a recording started by a

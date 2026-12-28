@@ -320,12 +320,12 @@ All notable changes to metacomputer are recorded here. The format follows
 
 - **An odd answer from the virtual computer fails only its own call** (`lib/mcp_hub.py` driver_list,
   `lib/hubguards/__init__.py` answer_ok; SECURITY.md "The hub and its guards"). The handshake and the tool, resource and
-  prompt lists are checked before the hub uses or saves them: one of the wrong shape isn't used and the one from before
-  stays, and a saved copy that's damaged or of the wrong shape, from an earlier version too, is passed over and replaced
-  at the next connection, with nothing to delete by hand. An answer whose structured part isn't an object is malformed
-  like the others the hub passes on to no one. A driver recording counts as running until the driver says it isn't, or
-  has given no word on it ten times in a row, a minute apart: a look at it that gets no answer in time, or an error,
-  doesn't end the hub in the middle of it.
+  prompt lists are checked before the hub uses or saves them: one of the wrong shape, or a tool list with no tools in
+  it, isn't used and the one from before stays, and a saved copy that's damaged, of the wrong shape or without its
+  tools, from an earlier version too, is passed over and replaced at the next connection, with nothing to delete by
+  hand. An answer whose structured part isn't an object is malformed like the others the hub passes on to no one. A
+  driver recording counts as running until the driver says it isn't, or has given no word on it ten times in a row, a
+  minute apart: a look at it that gets no answer in time, or an error, doesn't end the hub in the middle of it.
 - **Nothing in the driver's lists speaks in the hub's name** (`lib/hub_notes.py` reserve, `lib/mcp_hub.py`; SECURITY.md
   "Hidden page text"). Words that open like the hub's notes and keys named like its own are marked as the virtual
   computer's in tool, resource and prompt lists and in the handshake too, as in every other answer: fresh from the

@@ -527,8 +527,10 @@ def _list_shaped(kind, got):
     items = got.get(kind)
     if not isinstance(items, list) or not all(isinstance(x, dict) and fits(x, "name", str) for x in items):
         return False
-    return kind != "tools" or all(t.get("name") and fits(t, "description", str) and isinstance(t.get("inputSchema"), dict)
-                                  and fits(t["inputSchema"], "properties", dict) for t in items)
+    # (a driver has tools: a list with none in it would leave every client without them)
+    return kind != "tools" or bool(items) and all(
+        t.get("name") and fits(t, "description", str) and isinstance(t.get("inputSchema"), dict)
+        and fits(t["inputSchema"], "properties", dict) for t in items)
 
 
 def driver_list(kind, got):
@@ -547,11 +549,12 @@ def driver_list(kind, got):
 
 def _saved_lists(c):
     """A saved copy of the driver's handshakes and lists, every part through driver_list, or None: one that isn't whole
-    (a VM's odd answer that an earlier version kept, a damaged file) is passed over, not repaired."""
+    (a VM's odd answer that an earlier version kept, a damaged file) is passed over, not repaired. Its tools have to be
+    there; a driver may have no resources or prompts."""
     if not isinstance(c, dict) or not isinstance(c.get("initialize", {}), dict):
         return None
     parts = [("initialize", v) for v in c.get("initialize", {}).values()]
-    parts += [(k, c[k]) for k in ("tools", "resources", "prompts") if c.get(k) is not None]
+    parts += [(k, c.get(k)) for k in ("tools", "resources", "prompts") if k == "tools" or c.get(k) is not None]
     return c if all(driver_list(k, v) is not None for k, v in parts) else None
 
 
@@ -1890,7 +1893,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 break
             seen.add(cursor)
         if driver_list("tools", {"tools": tools}) is None:
-            self.note("the driver's tool list was malformed; keeping the list from before",
+            self.note("the driver's tool list was empty or malformed; keeping the list from before",
                       kind="driver list malformed")
             return
         old = self.cache if self.cache.get("driver_version") == pinned_version() else {}

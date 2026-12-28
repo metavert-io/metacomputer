@@ -5781,6 +5781,7 @@ def in_the_hubs_name(o):
 
 
 def driver_list_checks():
+    import mcp_lazy
     print("the driver's lists and handshake: looked at before the hub uses or keeps them")
     clear_claims()
     path = mcp_hub.paths(env())["cache"]
@@ -5797,6 +5798,8 @@ def driver_list_checks():
         "a description that's an object": [{"name": "x", "description": {"text": "x"}, "inputSchema": schema}],
         "a tool that's a string": ["x"],
     }
+    fresh = {"no tool in it": []}
+    fresh.update({name: own[:3] + bad for name, bad in bad_tools.items()})
     bad_inits = {
         "capabilities that are a list": dict(good_init, capabilities=["tools"]),
         "a tools capability that's null": dict(good_init, capabilities={"tools": None}),
@@ -5812,11 +5815,13 @@ def driver_list_checks():
             return type(e).__name__
 
     def starts():
-        """A hub that starts now, on what's saved: how many tools it has, and its answer to a client's initialize."""
+        """A hub that starts now, on what's saved: how many tools it has, and its answer to a client's initialize. An
+        agent's bridge reads the same file, and has the same tools."""
         hub = mcp_hub.Hub(env=env())
         try:
-            tools = (hub.cache.get("tools") or {}).get("tools") or []
-            return len(tools), sorted(mcp_hub.initialize_result(hub.cache, "2025-06-18"))
+            tools, bridge = ((x.cache.get("tools") or {}).get("tools") or [] for x in (hub, mcp_lazy.Front(env=env())))
+            return (len(tools) if tools == bridge else (len(tools), len(bridge)),
+                    sorted(mcp_hub.initialize_result(hub.cache, "2025-06-18")))
         finally:
             hub.shutdown()
     try:
@@ -5828,14 +5833,14 @@ def driver_list_checks():
         check("(the driver's own lists are saved, and a hub that starts later has them)", saved["tools"]["tools"] == kept
               and len(kept) == len(own) and isinstance(fine, tuple) and fine[0] == len(own), fine)
         wrong = {}
-        for name, bad in bad_tools.items():
-            say("tools", result={"tools": own[:3] + bad})
+        for name, tools in fresh.items():
+            say("tools", result={"tools": tools})
             said = tried(r.hub.refresh_cache, mcp_hub.DEFAULT_INIT)
             got = (said, r.hub.live_tools == kept, json.load(open(path)) == saved, tried(h.tools) == kept, tried(starts))
             if got != (None, True, True, True, fine):
                 wrong[name] = got
-        check("a tool list with one tool of the wrong shape (" + ", ".join(bad_tools) + "): the list from before stays, "
-              "nothing of it is saved, and a hub that starts later starts", not wrong, wrong)
+        check("a tool list with no tool in it, or with one of the wrong shape (" + ", ".join(bad_tools) + "): the list "
+              "from before stays, nothing of it is saved, and a hub that starts later starts", not wrong, wrong)
         say("tools", result={"tools": [{"name": f"mine{i}", "inputSchema": schema} for i in range(3)]})
         tried(r.hub.refresh_cache, mcp_hub.DEFAULT_INIT)
         check("…and the next good one is used and saved", [t["name"] for t in r.hub.live_tools] == ["mine0", "mine1", "mine2"]
@@ -5876,8 +5881,10 @@ def driver_list_checks():
                  "tools that are null": json.dumps(dict(whole, tools={"tools": None})),
                  "handshakes that are a list": json.dumps(dict(whole, initialize=[good_init])),
                  "resources that are a list": json.dumps(dict(whole, resources=[])),
-                 "a prompt that's a string": json.dumps(dict(whole, prompts={"prompts": ["x"]}))}
-        files.update({name: json.dumps(dict(whole, tools={"tools": own[:3] + bad})) for name, bad in bad_tools.items()})
+                 "a prompt that's a string": json.dumps(dict(whole, prompts={"prompts": ["x"]})),
+                 "no tool list": json.dumps({k: v for k, v in whole.items() if k != "tools"}),
+                 "a tool list that's null": json.dumps(dict(whole, tools=None))}
+        files.update({name: json.dumps(dict(whole, tools={"tools": tools})) for name, tools in fresh.items()})
         files.update({name: json.dumps(dict(whole, initialize={"2025-06-18": bad})) for name, bad in bad_inits.items()})
         for name, text in files.items():
             with open(path, "w") as f:
@@ -5885,11 +5892,14 @@ def driver_list_checks():
             got = tried(starts)
             if got != (len(seed["tools"]["tools"]), fine[1]):
                 wrong[name] = got
-        check(f"a saved list of the wrong shape ({len(files)} kinds): passed over, and the hub starts with the one it "
-              "comes with", not wrong, wrong)
-        with open(path, "w") as f:
-            json.dump(whole, f)
-        check("(…one of the right shape is used)", tried(starts) == (3, fine[1]), tried(starts))
+        check(f"a saved copy of the wrong shape, or without its tools ({len(files)} kinds): passed over, and the hub and "
+              "the bridge start with the one metacomputer comes with", not wrong, wrong)
+        got = []
+        for more in ({}, {"resources": None, "prompts": None}):      # (a driver needn't have any of these)
+            with open(path, "w") as f:
+                json.dump(dict(whole, **more), f)
+            got.append(tried(starts))
+        check("(…one of the right shape is used, one with no resources or prompts too)", got == [(3, fine[1])] * 2, got)
         with open(path, "w") as f:
             f.write(files["an input schema that's a string"])
         r = tried(Running)

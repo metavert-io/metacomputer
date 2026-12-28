@@ -614,7 +614,8 @@ def driver_lists_checked():
     init = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "x"}}
     bad = [("tools", {"tools": [tool, t]}) for t in ({"name": "y"}, {"inputSchema": {}}, {"name": "y", "inputSchema": "s"}, "y",
                                                      {"name": "y", "inputSchema": {"properties": []}})]
-    bad += [("tools", {"tools": None}), ("resources", {"resources": ["x"]}), ("prompts", []), ("initialize", None)]
+    bad += [("tools", {"tools": None}), ("tools", {"tools": []}), ("tools", None), ("resources", {"resources": ["x"]}),
+            ("prompts", []), ("initialize", None)]
     bad += [("initialize", dict(init, **x)) for x in ({"capabilities": []}, {"capabilities": {"tools": None}},
                                                       {"serverInfo": "x"}, {"protocolVersion": 1})]
     good = mcp_hub.driver_list("tools", {"tools": [json.loads(json.dumps(tool))]})
@@ -623,7 +624,8 @@ def driver_lists_checked():
         p = os.path.join(d, "saved.json")
         whole = {"driver_version": mcp_hub.pinned_version(), "initialize": {"2025-06-18": init}, "tools": {"tools": [tool]}}
         took = []
-        for c in (whole, dict(whole, tools={"tools": [tool, "y"]}), dict(whole, initialize={"x": dict(init, capabilities=[])}), []):
+        for c in (whole, dict(whole, tools={"tools": [tool, "y"]}), dict(whole, initialize={"x": dict(init, capabilities=[])}), [],
+                  dict(whole, tools={"tools": []}), {k: v for k, v in whole.items() if k != "tools"}):
             with open(p, "w") as f:
                 json.dump(c, f)
             took.append(len(mcp_hub.load_cache(p)["tools"]["tools"]))
@@ -1727,8 +1729,9 @@ CLAIMS = [
      lambda m: malformed_answers()),
     ("SECURITY.md", r"are checked when they arrive and when a saved copy is read: a handshake of the wrong shape fails the "
                     r"connection the call needed, a list of the wrong shape \(one tool in it without a name or an input schema "
-                    r"is enough\) leaves the one from before in place, and neither is saved; a saved copy that's damaged or of "
-                    r"the wrong shape is passed over for the one metacomputer comes with, until the next connection replaces it",
+                    r"is enough\) or a tool list with no tool in it leaves the one from before in place, and none of these is "
+                    r"saved; a saved copy that's damaged, of the wrong shape or without its tools is passed over for the one "
+                    r"metacomputer comes with, until the next connection replaces it",
      lambda m: driver_lists_checked()),
     ("SECURITY.md", r"is hung up on after (\d+) in a minute",
      lambda m: int(m[1]) == mcp_hub.BAD_UPSTREAM_MAX and mcp_hub.BAD_UPSTREAM_WINDOW_S == 60),

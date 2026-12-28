@@ -579,9 +579,9 @@ learns from it, the call's client gets only the hub's words that it was malforme
 says that it was. The handshake and the tool, resource and prompt lists, which the hub keeps for its clients and saves
 for the next hub and for the bridge's first answers, are checked when they arrive and when a saved copy is read: a
 handshake of the wrong shape fails the connection the call needed, a list of the wrong shape (one tool in it without a
-name or an input schema is enough) leaves the one from before in place, and neither is saved; a saved copy that's
-damaged or of the wrong shape is passed over for the one metacomputer comes with, until the next connection replaces
-it. A driver that keeps sending
+name or an input schema is enough) or a tool list with no tool in it leaves the one from before in place, and none of
+these is saved; a saved copy that's damaged, of the wrong shape or without its tools is passed over for the one
+metacomputer comes with, until the next connection replaces it. A driver that keeps sending
 messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is
