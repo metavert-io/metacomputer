@@ -2,10 +2,13 @@
 """lib/botcheck.py, no VM: each common human check is recognised from the marks it leaves in a window read (tree rows
 and the title), and pages that only talk about CAPTCHAs aren't. The hub's use of it is in tests/test_hub.py."""
 import os
+import re
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import botcheck  # noqa: E402
+from browserkit import manifests as browsers  # noqa: E402
 
 results = []
 
@@ -97,6 +100,17 @@ check("scan: content past MAX_BLOCKS parts, the challenge in the next one: unche
 check("scan: a read with no text at all (only its window id): unchecked",
       botcheck.scan({"structuredContent": {"window_id": 7}})[:2] == (None, False)
       and botcheck.scan({"content": [], "structuredContent": {"window_id": 7, "tree_markdown": ""}})[:2] == (None, False))
+# A window's state alone, as a script returns one, has no text part: an empty tree (a search nothing matched) is a read
+# with nothing there. Without a tree, or with one that isn't text, there was nothing to look at.
+state = {"window_id": 7, "window_title": "Sign in"}
+check("scan: a window's state alone whose tree is empty: checked, nothing there; a title it shows still counts",
+      botcheck.scan({"structuredContent": dict(state, tree_markdown="")}, bare=True) == (None, True, ())
+      and botcheck.scan({"structuredContent": dict(state, tree_markdown="", window_title="Just a moment...")}, bare=True)
+      == ("cloudflare_title", True, ("Just a moment...",)))
+check("…with no tree, or one that isn't text: unchecked",
+      [botcheck.scan({"structuredContent": s}, bare=True)[:2] for s in
+       (state, dict(state, tree_markdown=None), dict(state, tree_markdown=5), dict(state, tree_markdown=[""]))]
+      == [(None, False)] * 4)
 check("…and a read right at those limits, not past them, is checked",
       botcheck.scan({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN}]})[:2] == (None, True)
       and botcheck.scan({"content": [plain] * botcheck.MAX_BLOCKS})[:2] == (None, True))
@@ -141,6 +155,77 @@ check("scan: a read not looked at in full: matches is None even when a check is 
 check("scan: a check shown by the title alone is matched too",
       botcheck.scan(read("- [0] document web \"Just a moment...\"", title="Just a moment..."))[2]
       == ("Just a moment...",))
+# A browser's window is titled with the page's title and then the browser's name (every manifest's endings), with a
+# word more in a private window.
+ENDINGS = [f" {dash} {name}{private}" for name in browsers.title_endings() for dash in ("—", "-")
+           for private in ("", " Private Browsing", " (Incognito)")]
+
+
+def by_title(title):
+    return botcheck.scan(read('- [0] frame "" [actions=[]]', title=title))
+
+
+for page in ("Just a moment...", "Attention Required! | Cloudflare"):
+    missed = [t for t in [page] + [page + end for end in ENDINGS] if by_title(t) != ("cloudflare_title", True, (page,))]
+    check(f"scan: a page titled {page!r} is recognised in each browser's window, a private one too, by its own title alone",
+          len(ENDINGS) >= 12 and not missed, missed)
+only_words = ["Just a moment of your time", "Not just a moment...", "Just a moment... - a film from 1953",
+              "Just a moment..." + ENDINGS[0] + " tips"]
+wrong = [t for t in [w + end for w in only_words for end in ENDINGS] if by_title(t) != (None, True, ())]
+check("…a page whose title only has those words in it isn't, in any of them", not wrong, wrong)
+
+
+# What changed since an earlier read: how many rows came (+), changed (~) and went (-), then those rows, the ones that
+# went last, as the driver writes them. A row's text can run over several lines.
+def changed(rows, gone=None):
+    """gone: how many of these rows went, when the lines after "- " aren't just those."""
+    n = [len(re.findall(rf"^{re.escape(sign)} ", rows, re.M)) for sign in "+~-"]
+    diff = (f"since s00000001: {n[0]} added, {n[1]} changed, {n[2] if gone is None else gone} removed. Use element_tokens "
+            "s00000002:N for + and ~ rows and unchanged rows; - ids are from s00000001.\n" + rows)
+    return {"content": [{"type": "text", "text": "window_id=7 pid=50 elements=9 snapshot_id=s00000002\n\n" + diff}],
+            "structuredContent": {"since": "s00000001", "since_status": "diff", "tree_diff": diff}}
+
+
+BOX = '[3] check box "I\'m not a robot" [actions=[press]]'
+check("scan: a read of what changed shows a check among the rows that came or changed",
+      [botcheck.scan(changed(f'+ [1] text "x"\n{sign} {BOX}\n- [2] text "y"'))[:2] for sign in "+~"]
+      == [("recaptcha", True)] * 2)
+check("…one listed only among the rows that went, over several lines too, isn't shown: (None, checked, ())",
+      [botcheck.scan(changed(rows)) for rows in (f'+ [1] text "x"\n- {BOX}\nreindexed: [4-9] -> [3-8]',
+                                                 f'- {BOX}', f'- [2] text "one\n{BOX}\n"\n- [4] text "y"')]
+      == [(None, True, ())] * 3)
+check("…a check that came is still seen when a row that went stands before it",
+      botcheck.scan(changed(f'- [2] text "one\ntwo"\n+ {BOX}'))[:2] == ("recaptcha", True))
+# A shown row keeps every line of its text, whatever that looks like: only as many rows as the driver counted are gone.
+HUMAN = "Verify you are human by completing the action below."
+shows = {"a bullet in a row that came": (f'+ [5] section "Before you go on:\n- Keep this tab open\n{HUMAN}"', 0, "cloudflare"),
+         "a bullet in a row that changed, before one that went":
+             (f'~ [5] section "Before you go on:\n- Keep this tab open\n{HUMAN}"\n- [7] text "y"', 1, "cloudflare"),
+         "a line of a row that came, written like a row that went": (f'+ [5] text "x\n- {BOX}"', 0, "recaptcha"),
+         "…before one that went": (f'+ [5] text "x\n- {BOX}"\n- [7] text "y"', 1, "recaptcha"),
+         "fewer rows than were counted as gone": (f'- {BOX}', 2, "recaptcha")}
+wrong = {name: botcheck.scan(changed(rows, gone)) for name, (rows, gone, kind) in shows.items()
+         if botcheck.scan(changed(rows, gone))[:2] != (kind, True)}
+check("…a check in the text of a row that's shown is seen (" + "; ".join(shows) + ")", not wrong, wrong)
+hides = {"a bullet in a row that came, the check in one that went": (f'+ [5] text "a\n- b"\n- {BOX}', 1),
+         "a row that went, the check in a further line of it": (f'+ [5] text "a"\n- [6] section "x\n{HUMAN}\n{BOX}"', 1),
+         "two that went, the check in both": (f'~ [5] text "a\n- b"\n- {BOX}\n- [6] section "x\n{HUMAN}"', 2)}
+wrong = {name: botcheck.scan(changed(rows, gone)) for name, (rows, gone) in hides.items()
+         if botcheck.scan(changed(rows, gone)) != (None, True, ())}
+check("…and one only in rows that went isn't (" + "; ".join(hides) + ")", not wrong, wrong)
+odd = {"structuredContent": {"tree_diff": f"changes:\n- {BOX}"}}
+check("…in a list of changes that doesn't start with the driver's count, every row is looked at",
+      botcheck.scan(odd)[:2] == ("recaptcha", True))
+t0 = time.time()
+long_diff = changed(('+ [2] text "x\n- y\n- z"\n' * (botcheck.MAX_SCAN // 40)) + '- [3] text "w"\n' * 2000, 2000)
+long_scan = botcheck.scan(long_diff)
+check("…and a long one is read in about the time of any other read (no line is looked at again for each row)",
+      long_scan[0] is None and time.time() - t0 < 5, (long_scan, round(time.time() - t0, 2)))
+cut = changed(f'+ [5] section "Before you go on:\n- {HUMAN}"\n+ [6] text "{"x" * botcheck.MAX_SCAN}"\n- [7] text "y"', 1)
+check("…a check in the text of a row that came is seen when the list is cut off before the row that went",
+      botcheck.scan(cut)[::2] == ("cloudflare", None), botcheck.scan(cut))
+check("…and a list of changes longer than MAX_SCAN isn't checked whole, whatever its rows are",
+      botcheck.scan(changed('- [2] text "x"\n' * (botcheck.MAX_SCAN // 15 + 1)))[:2] == (None, False))
 
 # Which rows of a whole tree are the check's widget (widget_rows): the matched rows and the rows inside them, the rows
 # they sit in up to the page's own document, and all of the widget's own frame (or, for a check drawn in the page, its

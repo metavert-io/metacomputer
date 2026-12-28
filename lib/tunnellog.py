@@ -163,49 +163,29 @@ def reader(cmd, logfd, cap, mode, port, wait, r, w, sw):
 def main(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs           # its command line, by metacomputer's rules, before anything is opened or run
-    strictargs.expect(argv, ["--log PATH [--cap BYTES] --fork -- ~COMMAND...",
-                             "--log PATH [--cap BYTES] --listen PORT [--wait SECONDS] -- ~COMMAND..."],
-                      prog="tunnellog.py", usage=__doc__)
-    if "--" not in argv:
-        print(__doc__, file=sys.stderr)
-        return 2
-    i = argv.index("--")
-    opts, cmd = argv[:i], argv[i + 1:]
-    log, cap, mode, port, wait = None, CAP, None, 0, 15.0
-    seen = set()
-    j = 0
-    while j < len(opts):
-        o = opts[j]
-        # Each option once, and one of --fork or --listen: anything else is a usage error, before anything runs.
-        if o in seen or (o in ("--fork", "--listen") and mode):
-            print(f"tunnellog.py: {o} given twice, or with --fork/--listen (usage below)\n{__doc__}", file=sys.stderr)
+    p = strictargs.expect(argv, ["--log PATH [--cap BYTES] --fork -- ~COMMAND...",
+                                 "--log PATH [--cap BYTES] --listen PORT [--wait SECONDS] -- ~COMMAND..."],
+                          prog="tunnellog.py", usage=__doc__)
+    log, cmd, mode = p.opts["--log"], p.words, "listen" if "--listen" in p.opts else "fork"
+    cap, port, wait = CAP, 0, 15.0
+    for o in ("--cap", "--listen", "--wait"):
+        if o not in p.opts:
+            continue
+        v = p.opts[o]
+        try:
+            if o == "--cap":
+                cap = int(v)
+                if cap < len(CUT):
+                    raise ValueError
+            elif o == "--listen":
+                port = int(v)
+            else:
+                wait = float(v)
+        except ValueError:
+            print(f"tunnellog.py: usage: {o} {v!r}: " + (f"a number of bytes, at least {len(CUT)} (the line saying the "
+                  "rest was left out fits in it)" if o == "--cap" else "a number"), file=sys.stderr)
             return 2
-        seen.add(o)
-        if o in ("--log", "--cap", "--listen", "--wait") and j + 1 < len(opts):
-            v = opts[j + 1]
-            try:
-                if o == "--log":
-                    log = v
-                elif o == "--cap":
-                    cap = int(v)
-                    if cap < len(CUT):
-                        raise ValueError
-                elif o == "--listen":
-                    mode, port = "listen", int(v)
-                else:
-                    wait = float(v)
-            except ValueError:
-                print(f"tunnellog.py: usage: {o} {v!r}: " + (f"a number of bytes, at least {len(CUT)} (the line saying the "
-                      "rest was left out fits in it)" if o == "--cap" else "a number"), file=sys.stderr)
-                return 2
-            j += 2
-        elif o == "--fork":
-            mode = "fork"
-            j += 1
-        else:
-            print(f"tunnellog.py: unknown option {o} (usage below)\n{__doc__}", file=sys.stderr)
-            return 2
-    if not log or not mode or not cmd:
+    if not log or not cmd:
         print(__doc__, file=sys.stderr)
         return 2
     try:

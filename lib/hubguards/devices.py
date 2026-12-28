@@ -16,6 +16,7 @@ refused (read again), never sent. Nothing else tears the connection down for a r
 import time
 
 import owners
+from batch_steps import is_foreground
 from hubguards import Refusal
 from hubguards.runtime_ids import TOKEN_STALE, TOKEN_STALE_SC
 from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, steps_of
@@ -36,11 +37,6 @@ RESET_BUSY = (
     "ended, or with delivery_mode \"foreground\".")
 
 
-def _foreground(v):
-    """A delivery_mode the driver takes as foreground (its own normalisation: case and spaces don't matter)."""
-    return isinstance(v, str) and v.strip().lower() == "foreground"
-
-
 FOREGROUND_ONLY_NOTE = ("metacomputer bridge: sent in the foreground (this computer has no background input: no "
                         "/dev/uinput, as on Fly Sprites; keys and typing always go in the foreground there, clicks on an "
                         "element still go through accessibility)")
@@ -54,7 +50,7 @@ def foreground_only(name, args):
     accessibility, which works there. Changes args in place; returns the note for the result, or None when nothing
     changed."""
     def needs(t, a, mode):
-        if t not in INPUT_TOOLS or not isinstance(a, dict) or _foreground(a.get("delivery_mode", mode)):
+        if t not in INPUT_TOOLS or not isinstance(a, dict) or is_foreground(a.get("delivery_mode", mode)):
             return False
         return t in KEY_TOOLS or not a.get("element_token")
     changed = False
@@ -80,16 +76,10 @@ def may_use_devices(name, args):
     if name in ALWAYS_DEVICES:
         return True
     if name != "run_steps":
-        return not _foreground(args.get("delivery_mode"))
-    top = _foreground(args.get("delivery_mode"))
-    for t, a in steps_of(args):
-        if t in ALWAYS_DEVICES:
-            return True
-        if t in DEVICE_TOOLS:
-            m = a.get("delivery_mode") if isinstance(a, dict) else None
-            if (m is None and not top) or (m is not None and not _foreground(m)):
-                return True
-    return False
+        return not is_foreground(args.get("delivery_mode"))
+    top = args.get("delivery_mode")
+    return any(t in ALWAYS_DEVICES or (t in DEVICE_TOOLS and not is_foreground(a.get("delivery_mode", top)))
+               for t, a in steps_of(args))
 
 
 class Devices:

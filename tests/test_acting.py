@@ -1166,7 +1166,7 @@ def settings_syntax_checks(td):
 
 def holder_liveness_checks(td):
     """A holder of a volume is left out of a manual sync's gate only when its process is certainly gone (codex re-check
-    4, #2): a live pid that ps can't read, or a record without a start time, refuses (exit 4)."""
+    4, #2): a live pid whose recorded start can't be compared, or a record without a start time, refuses (exit 4)."""
     print("\nvolume sync: a holder whose process can't be told alive or gone")
     lab = make_lab(td, "live")
     check("the copy runs a plain command first", lab is not None)
@@ -1184,10 +1184,9 @@ def holder_liveness_checks(td):
         base = {"kind": "s3", "name": "shared", "path": copy, "vm": "other", "lab": os.path.realpath(co),
                 "pid": keeper.pid, "pstart": lstart(keeper.pid), "since": "now", "state": "running"}
         sync = [PY, "-B", os.path.join(co, "lib", "storage.py"), "volume", "sync", "shared"]
-        noisy = os.path.join(lab.box.root, "ps-fails")
-        write(os.path.join(noisy, "ps"), "#!/bin/sh\nexit 1\n", 0o755)
-        env = lab.env(os.devnull)
-        for rec, extra, how in ((base, {"PATH": noisy + ":" + env["PATH"]}, "ps can't read its live process"),
+        abroad = " ".join(subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(keeper.pid)], capture_output=True, text=True,
+                                         env=dict(os.environ, LC_ALL="fr_FR.UTF-8")).stdout.split())
+        for rec, extra, how in ((dict(base, pstart=abroad), {}, "an older version's record, in another language's words"),
                                 ({k: v for k, v in base.items() if k != "pstart"}, {}, "a record with no start time"),
                                 (dict(base, pid="12"), {}, "a record whose pid isn't a number")):
             write(rec_path, json.dumps(rec), 0o600)

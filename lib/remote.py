@@ -1026,6 +1026,19 @@ def cmd_wake(s, args):
     return 0
 
 
+def say_stopped(name, state, where):
+    """What a stop leaves, printed: the state the computer has now, as its provider (or its host) says it after the stop.
+    Refused unless that's stopped (or gone, or asleep, for one that sleeps by itself): a stop that was taken isn't a
+    computer that stopped."""
+    if state in ("stopped", "asleep", "absent"):
+        print(state)
+        return
+    at = {"awake": "still running", "starting": "still starting", "stopping": "still stopping"}.get(state)
+    raise Refused((f"{name} hasn't stopped: {where} says it's {at}" if at else
+                   f"whether {name} stopped can't be told: {where} didn't say what state it's in")
+                  + f". See metacomputer --vm {name} status; metacomputer --vm {name} stop --force powers it off at once")
+
+
 def cmd_sleep(s, args):
     st = read_state(run_dir(s))
     a = adapter_for(s, st)
@@ -1041,7 +1054,7 @@ def cmd_sleep(s, args):
         out = a.sleep(s["VM_NAME"], guest_up=guest_up(s, st, tries=2), force=args.force)
     else:
         out = a.sleep(s["VM_NAME"])
-    print(out.get("state", "?"))
+    say_stopped(s["VM_NAME"], out.get("state"), a.manifest["label"])
     return 0
 
 
@@ -1695,11 +1708,17 @@ def cmd_egress(s, args):
         print("none: nothing outside the computer enforces its egress here (only its own firewall)")
         return 0
     if args.set:
-        h = hooks_for(a.name, "egress_check")
+        h, net = hooks_for(a.name, "egress_check"), None
         if h is not None:
+            import netpolicy
+            net = netpolicy.Elsewhere(run_dir(s), s["VM_NAME"], st.get("instance"), a)
+            net.read()                          # an allowlist of names may be in force there, and this ends it
             h.egress_check(sys.modules[__name__], s, a, st, args)
         check_firewall(s, st, a)
-        out = a.apply_egress(s["VM_NAME"], args.set)
+
+        def change():
+            return a.apply_egress(s["VM_NAME"], args.set)
+        out = net.change(change, ended=True, setup=args.setup) if net else change()
     else:
         out = a.egress(s["VM_NAME"])
     print(out.get("outside") or "unknown")

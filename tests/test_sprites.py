@@ -25,6 +25,7 @@
   user's own terminal), checkpoints, stop, cloud status, vm delete.
 """
 import contextlib
+import functools
 import io
 import json
 import os
@@ -40,6 +41,7 @@ LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
 sys.path.insert(0, TESTS)
 import cloud  # noqa: E402
+import list_events  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import devices  # noqa: E402  (the hub's guards: lib/hubguards/)
 import remote  # noqa: E402
@@ -742,6 +744,22 @@ def whose_account(td):
             os.environ["HOME"] = old_home
 
 
+def allowlist_events(td):
+    print("\nan allowlist's events")
+    home, rd = os.path.join(td, "home-l"), os.path.join(td, "run-l")
+    os.makedirs(home)
+    old_home = os.environ.get("HOME")
+    os.environ["HOME"] = home
+    try:
+        comp = {"VM_NAME": "box", "PROVIDER": "sprites", "PLACE": "sprites", "SPRITE_ORG": "my-org", "SPRITE_NAME": "box",
+                "EGRESS": "internet", "SPRITE_CLI": make_standin(td), "RUN_DIR": rd}
+        hooks.create(remote, comp, remote.adapter_for(comp), rd, {}, "a" * 32)
+        list_events.changes(check, remote, hooks, comp, sprites.widens, functools.partial(sprites.rules_for, exact=True))
+    finally:
+        if old_home is not None:
+            os.environ["HOME"] = old_home
+
+
 def hub_guard():
     print("\nthe hub on a computer without background input")
     fo = devices.foreground_only
@@ -953,6 +971,15 @@ def cli(td):
         r = b.run("--vm", "sp1", "net", "egress", "off", "--override", env=env)
         check("net egress off (the same or narrower): goes ahead, read back", r.returncode == 0
               and "EGRESS=off" in r.stdout, r.stdout + r.stderr)
+
+        def events_of(family):          # in this computer's own log
+            p = os.path.join(b.co, "logs-vms", "sp1", "events.jsonl")
+            return [e for e in map(json.loads, open(p) if os.path.exists(p) else ()) if e["family"] == family and e["vm"] == "sp1"]
+        said = [(e["type"], e["severity"], e["origin"], e["data"]) for e in events_of("security")]
+        check("...the events of all that: the list started, its last name taken off, its end; nothing for what was refused",
+              said == [("net_allowlist_started", "info", "cli", {"names": 2}),
+                       ("net_allowlist_changed", "info", "cli", {"names": 0, "removed": 2}),
+                       ("net_allowlist_lifted", "info", "cli", {"why": "cleared"})], said)
         # (round 4) A flag net doesn't take, before its subcommand: a usage error, nothing asked of Fly (it once reached
         # the Sprite's clear: everything but --override was taken out unread).
         pol0, n0 = standin_state(b.home)["sprites"]["sp1"]["policy"], standin_state(b.home).get("api_n", 0)
@@ -1109,6 +1136,8 @@ def cli(td):
             r = b.run("--vm", "sp1", "stop", "--override", env=env_v, timeout=60)
             check("...and when a tunnel to it is still running, stop says it stays awake (exit 1), never that it sleeps",
                   r.returncode == 1 and "still open" in r.stderr and "pauses it about" not in r.stdout, r.stdout + r.stderr)
+            check("...and sends that as a warning", [(e["severity"], "keep it awake" in e["message"]) for e in events_of("lifecycle")
+                                                     if e["type"] == "stopped"] == [("info", False), ("warn", True)], events_of("lifecycle"))
         finally:
             lingering.kill()
             lingering.wait()
@@ -1153,6 +1182,7 @@ def main():
         adapter(td)
         journal(td)
         whose_account(td)
+        allowlist_events(td)
         hub_guard()
         guest()
         cli(td)

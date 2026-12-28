@@ -53,7 +53,8 @@ CLIENT = "notifications/metacomputer/client"
 RECORD = "notifications/metacomputer/record"       # from the hub: a record of its own (actionlog.hub_record), no text
 OURS = "notifications/metacomputer/"
 TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub answered the call with an error"
-MALFORMED = "the VM's answer was malformed (not one result or one error, as an object); the hub answered the call with an error"
+MALFORMED = ("the VM's answer was malformed (not one result or one error, as an object, or its structured part isn't one); "
+             "the hub answered the call with an error")
 UNASKED = "the VM answered a request that wasn't waiting for an answer (not sent yet, or answered before): not passed on"
 UNREAD = (f"the action log can't record this message (over {wirelimits.MAX_JSON_NODES:,} values, nested more than "
           f"{wirelimits.MAX_JSON_DEPTH} levels deep, not one JSON object, or a call with no id), so it wasn't sent to the VM")

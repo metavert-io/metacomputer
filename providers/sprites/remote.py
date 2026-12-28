@@ -342,14 +342,16 @@ def cmd_allow(R, s, a, st, args):
     terminal (require_narrowing), judged on where it ends, whatever steps led there."""
     if not st.get("instance"):
         raise R.Refused(f"{s['VM_NAME']} has no Sprite that this Mac knows of")
+    import netpolicy
     name, setting = s["VM_NAME"], (s.get("EGRESS") or "internet")
-    cur = a.egress(name)
+    net = netpolicy.Elsewhere(R.run_dir(s), name, st["instance"], a)     # what's in force, and its list's events
+    cur = net.read(clear=args.clear)
     kind, have = cur.get("outside"), list(cur.get("allow") or [])
     if args.show:
         out = cur
     elif args.clear:
         require_narrowing(R, s, a, st, cloud_sprites.rules_for(setting), what="net clear")
-        out = a.apply_egress(name, setting)
+        out = net.change(lambda: a.apply_egress(name, setting), ended=True)
     else:
         if not args.names:
             raise R.Refused("net allow and net remove need names")
@@ -367,7 +369,8 @@ def cmd_allow(R, s, a, st, args):
             new_rules = cloud_sprites.rules_for(allow=new, exact=True)
         require_narrowing(R, s, a, st, new_rules, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
         kind_new, names_new = cloud_sprites.policy_kind(new_rules)
-        out = a.set_egress(name, names_new, exact=True) if kind_new == "allowlist" else a.apply_egress(name, "off")
+        out = net.change(lambda: a.set_egress(name, names_new, exact=True) if kind_new == "allowlist"
+                         else a.apply_egress(name, "off"))
     print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", [])}, sort_keys=True))
     return 0
 

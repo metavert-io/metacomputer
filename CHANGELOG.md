@@ -51,9 +51,28 @@ All notable changes to metacomputer are recorded here. The format follows
   words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
   every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
   byte for byte).
+- **`build --replace` asks before it deletes anything** (`scripts/build-vm.sh`; docs/commands.md). It deleted the VM and
+  its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
+  does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
+  that now. `./install.sh --replace-vm` works as before.
 
 ### Fixed
 
+- **What the skill and the docs say about sign-ins and cloud computers is true again** (the skill's SKILL.md and SECRETS.md,
+  README.md, SECURITY.md, docs/guide.md, docs/commands.md, docs/moving-from-spaces.md). The skill told agents that every
+  computer is on this Mac and that there's none in the cloud: it now says how to pick the one there. The
+  sign-in steps said a saved login can be filled only in page-mode Chrome: they start with human mode now (`metacomputer
+  secrets fill NAME --field password --human`, in the VM's Firefox), as the rest of the skill does, with page mode as the
+  other way, and say what each can't do (human-mode fills need `SSH_AUTH=key`, and take no `text` secret). A fill that
+  finds no page-mode Chrome says to add `--human`, where it can be. The page for people coming from Cua Spaces no longer promises MCP
+  tools. `tests/test_doc_claims.py` fails when a page says any of this again.
+- **The Claude desktop extension takes the signals that end it before it starts metacomputer's command**
+  (`coding-agents/claude-code/mcpb/index.cjs`). One that came in the instant the command started ended the extension's own
+  process and left the command running. `tests/test_mcpb.py` sends it one right then.
+- **Tests that failed by chance on a busy Mac wait for what they need** (`tests/waits.py`). Those that started a program,
+  slept for a second or so and sent it a signal now wait until it says it's up; those that say a command returns at once
+  give it far longer than it needs, and far less than what it mustn't wait for; and the suites that commit and then clone
+  turn git's background maintenance off in their own repositories.
 - **A rented computer stays on while Claude works inside it** (the guest's `idle-stop`; docs/remote.md). Its idle stop
   didn't see a tmux session nobody was connected to, which is what `metacomputer claude` runs Claude in there, and
   powered the computer off after `IDLE_STOP` minutes, in the middle of the work. Any tmux session of the desktop's account
@@ -107,6 +126,26 @@ All notable changes to metacomputer are recorded here. The format follows
   before the files after it, and before its event); now `verify` says the file was changed and goes on. An error's text
   in a log comes from the VM, and `show` printed its control characters as they were, which could rewrite what's on the
   screen or set the clipboard: they're escaped, and each record stays on one line.
+- **Two action logs never share a file** (`lib/actionlog.py`; SECURITY.md "Signed action log"). A log's file was named by
+  the second and the process, so a command that wrote two within a second (`metacomputer claude start`: one for each
+  step) put both in one, and `actions verify` said that file was changed though nobody had touched it. The next log of a
+  name now gets `TIME-PID_2.jsonl`, then `_3`, whatever the process or the clock; and the day's folder and the time in
+  the name are one look at the clock, so a log begun at midnight is where its name says. `actions list`, `show` and
+  `verify`, and what else reads the logs, take both forms. A file that two logs share already still reads as changed: its
+  second log's records look like ones added later.
+- **Changing a network allowlist that a computer's provider holds sends its events** (`lib/netpolicy.py`,
+  `lib/remote.py`; docs/events.md). `net allow`, `net remove` and `net clear` sent none on Vercel Sandbox, Cloudflare
+  Containers and Fly Sprites: the one they tried was refused, and nothing said so. They send what a VM on this Mac
+  sends (`security.net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted`: counts, never the names; a
+  warning when more is let out), only when the list changed, and `net egress` sends the last one when it ends a list. A
+  change whose answer from the provider got lost, or that was made at the provider, is sent too, at the latest with the
+  next `net` command that reads the list (`net status`, say).
+- **A stopped Fly Sprites computer that something still keeps awake, and billing, sends its warning** (`lifecycle.stopped`).
+  That event was refused too. An event that a command couldn't send is now a line of `metacomputer events status`.
+- **`metacomputer learn`: a session format that fails leaves nothing behind in another agent's session**
+  (`lib/transcripts.py`). Each agent's format is tried on every session file; one that had changed what was read so far and
+  then failed left that in, so the session could be counted under the wrong agent. The file is now read again without that
+  format, and the report still names the agent whose sessions weren't read.
 - **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
   call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
   the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection
@@ -384,6 +423,129 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`vm create` copies `OCI_PYTHON` into a new computer's settings**, like this Mac's other choices: without it, a
   computer at Oracle Cloud didn't find Oracle's SDK. One made before this version needs the line in its own file,
   `config/vms/NAME.env`.
+- **A computer is called stopped only once it has stopped** (`scripts/lib.sh` vm_stopped_or_die, `lib/remote.py`;
+  SECURITY.md "More than one VM"). `stop` could say `stopped`, and let the VM's storage go, while the VM ran on or its
+  state couldn't be read; `reset`, `restore`, `baseline`, `vm delete` and `build --replace` could then go on with it
+  running. Now each reads the state again after a stop. When the VM still runs, or that can't be told, the command ends
+  there and says what to do: nothing is deleted, copied or replaced, and the VM keeps its storage, folder watcher and
+  network gateway. A computer elsewhere has stopped only when its provider, or its Mac host, says so.
+- **A running VM is always asked to shut down before it's stopped, even when the VM runner is too busy to answer**
+  (`scripts/lib.sh` vm_stop, vm_kill). On a busy Mac the runner sometimes calls a running VM stopped, or says nothing
+  about it. A stop took that for "not running": it never asked the VM, or cut its shutdown short and pulled the plug, and
+  a `build` could end at its last step because of it. Now a VM is stopped only when the runner says so and the VM's own
+  process is gone (for one started by hand: when the runner says so twice). A command that needs the VM running (`sh`,
+  `put`, `record`, `handoff` and others) asks such a runner again for 3 s before it gives up, and the message for one
+  that couldn't look says to try again in a moment.
+- **`baseline` needs a VM to copy, and saves a running desktop recording first** (`bin/metacomputer`). With no working VM
+  it moved the baseline aside and then failed; now it refuses and changes nothing. A desktop recording that's running is
+  finished and saved before the VM is copied, as `reset` and `restore` already did.
+- **Two files in the VM whose names differ only in case, or in how an accent is written, no longer become one on the
+  Mac** (`lib/guest_import.py`, `lib/recording.py`; SECURITY.md "Recordings"). A Mac's usual disk takes such names for
+  one, so `get`, `task finish` and `recordings --sync` kept the later file in place of the first and counted both. Now
+  the first stays, the other is left out and named, and the copy says it isn't whole (`get` and `recordings --sync`
+  exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder. A file
+  that was copied before and whose folder or name is in another case since is still that file, as long as its contents
+  are the same.
+- **`build --replace` saves a running VM's recordings before it deletes the VM** (`scripts/build-vm.sh`,
+  `bin/metacomputer`; SECURITY.md "Recordings"). They went with it, unsaid. Now it first does what `reset` does: it
+  finishes a desktop recording, copies the recordings to this Mac and shuts the VM down, and it stops with nothing
+  deleted when that copy isn't whole (`--discard-unsynced` goes on without what's missing). `./install.sh --replace-vm`
+  copies them too. From the VM of a build that didn't finish, which often can't be reached, both copy what they can and
+  go on. A VM that couldn't be saved, stopped or deleted keeps its keys and is reached as before.
+- **A `build` that couldn't make the baseline leaves a finished VM, and `metacomputer baseline` finishes the build**
+  (`scripts/build-vm.sh`, `bin/metacomputer`, `install.sh`; docs/commands.md). When the VM didn't stop at the build's end,
+  or couldn't be copied, the VM was fine, but `start` refused its volumes and reference disks ("built before storage
+  support"), `version` and `list` couldn't tell what built it, its private host key stayed on the Mac, and the installer
+  took it for an interrupted build. Now what the Mac keeps of a VM is settled as soon as the VM is finished, the build
+  says that only the baseline is missing, and `metacomputer baseline` makes it once the VM has stopped. A build that
+  fails before that claims nothing of the VM, nor keeps an earlier VM's record.
+- **A benchmark never takes a VM you use for its test VM** (`bench/bench.py`, `lib/learn.py`; bench/README.md). Every
+  task resets the VM, so `bench/bench.py` and `learn bench` refuse your main one. But with a default computer chosen
+  (`metacomputer default`) they took that one for it, and the VM your `config/local.env` names could be reset. Now that VM
+  is refused whichever computer is the default, and so are your default computer and an operating system's; while it can't
+  be told which those are, every VM is. `--allow-main-vm` still lets `bench/bench.py` use one of them.
+- **Stopping a benchmark ends the agent's session too** (`bench/bench.py`, `lib/learn.py`; bench/README.md). After Ctrl-C
+  the headless session went on by itself: it spent until its budget was used up, and what its launcher had changed in
+  Codex's settings stayed. Now Ctrl-C, `kill` and a closed terminal end the session first, with the programs it started,
+  then put those settings back and stop the VM, and `learn bench` waits for all of it. A `metacomputer` command under way,
+  such as a reset, isn't cut off by a Ctrl-C at the terminal any more: it ends first, and the run says that it's waiting.
+  What a session leaves running when it ends by itself, or at its time limit, is ended before its task is checked.
+  `run.json` says when a run was interrupted.
+- **What says to rebuild or restore a VM names that VM** (`status`, `start`, `checkpoint`, `volume create`,
+  `secrets bind`, `claude`, `update`, the event for an interrupted build). Beside other VMs, some said
+  `metacomputer build --replace`, which is the main or default VM's; now it's `metacomputer --vm NAME build --replace`.
+  So does the installer, in all it says to run for its VM (`baseline`, `reset`, `build`, `ssh admin`, `start`), while
+  another VM is your default computer.
+- **`put .` copies the folder you're in, under its name, and `put` takes names that start with `-` or `@`**
+  (`lib/guest_put.py`; docs/storage.md). `put .` and `put ..` sent everything and then failed the check, and with
+  `--overwrite`, from a folder with no files in it, could empty the folder in the VM instead. Each item now has one name,
+  used for the check, the copy and the move, and the VM's half moves nothing else.
+- **Stopping `metacomputer claude` while you're asked for its token really stops it** (`lib/vm_claude.py`,
+  `lib/vm_shell.py`; docs/guide.md). After its first look at the VM it no longer noticed Ctrl-C, an agent's time limit or
+  a closed terminal, so an approval given later still made the token and started Claude Code (or renewed it). Now the
+  command ends there, and nothing starts. `metacomputer sh` ends the same way, for any of the three, before its script is
+  sent and while its output is checked or shown: exit 130, saying whether the script had run (`--json`: `cancelled`).
+- **A one-time code or a payment asked for while the vault is locked no longer reads as a changed audit log**
+  (`vault/Sinks.swift`, `vault/PaymentRails.swift`; SECURITY.md "The audit log, and sending it off this Mac"). `secrets ask`,
+  `code`, `relay`, `pay`, `ap2 sign`, `shop-complete` and `shop-card` record their refusal then without the vault's key, as
+  a fill does, but `audit --verify` failed on it and the audit sinks got an `audit_tamper` notice in its place. They're
+  counted as unverified now, like a fill's, in logs that already hold them too.
+- **A `run_steps` step's `delivery_mode` can be null** (`lib/batch_steps.py`; SECURITY.md "The call as the driver reads
+  it"): the step takes its batch's mode, as one that leaves it out does. For a mode that isn't one, the hub says which step
+  it's in and sends nothing. What the hub checks before input (a browser that ignores background input, a computer that
+  has none, input devices that were reset) goes by the mode the driver runs the step in, for the batch and for each of its
+  steps.
+- **A restart of the hub for other settings no longer cuts off a client that connected meanwhile** (`lib/mcp_hub.py`).
+  What uses the hub is looked at again when the restart is made. If something does, the restart is off, instead of being
+  made as soon as no call is running, and the client that wanted it is told why within a second or so. A client that
+  connects just as the hub ends waits for the next one.
+- **A session you released doesn't take the computer back by reading** (`lib/hubguards/controller.py` renew_claim;
+  SECURITY.md "The hub and its guards"). After `metacomputer release`, or once another session has taken over from one
+  that went idle, the earlier session's reads leave its claim alone, so the session that has the computer isn't refused
+  for it and one `release` is enough. The `controller_connected` event comes with its next acting call, not with a read;
+  two steps of the hub parity corpus change with that (`tests/fixtures/hub_parity/corpus.json`), and no other. A read no
+  longer fails when its claim can't be written.
+- **A human check that comes up during a batch is noticed** (`lib/hubguards/human_checks.py` window_reads,
+  `lib/botcheck.py`; SECURITY.md "Human checks on screen"). What `run_steps` observes, after a step that failed too, and
+  a window's state a `run_script` returns get what any window read gets: the note to hand the check to you, the event
+  and, with `BOT_CHECK=on`, the window's mark. When an answer holds several windows, each is looked at on its own, and
+  one whose process the read doesn't say is matched by the driver's window list. A check known by its page's title
+  ("Just a moment...") is recognised with the browser's name after it, and a read of what changed no longer counts a
+  check it lists as gone. Page text in the read after a failed step gets the hidden-text check too.
+- **A computer's volumes stay its own whatever language or time zone your programs run in** (`lib/procinfo.py`,
+  `lib/storage.py`; docs/storage.md). Whether a volume was in use was told by its computer's start time as `ps` words it,
+  which reads differently in another language or time zone, or not at all when `ps` fails for a moment: a volume in use
+  could then look free, and another computer attach it, and the watcher over a shared folder could take a running
+  computer for one that had stopped. It goes by the kernel's own start time now, and what can't be told counts as in
+  use. Records from earlier versions are still read. A start whose locks can't be handed to the computer stops it again
+  and says so.
+- **So do the disk space set aside for a copy or a recording, a session's claim, and `metacomputer update`**
+  (`lib/storage.py`, `lib/owners.py`, `lib/update.py`). Space in use no longer looks free again when `ps` fails, a claim
+  whose session can't be signalled from here still counts, and `update` tells which running programs are older in every
+  language.
+- **A volume, a reference disk or an S3 volume on an external or network drive goes on working when the drive is
+  connected again or the Mac restarts** (`lib/storage.py`; docs/storage.md). macOS may give the drive another number
+  then, and every start, sync, checkpoint, resize and delete refused what was on it ("it was replaced"). They're known by
+  the drive's own UUID now. There's nothing to do: what an earlier version made is recognised by what's on it, and its
+  record brought up to date at the next start (an S3 volume's at its next sync). Something nothing was ever saved on may
+  not be recognised; the refusal now says what to do then. A `volume delete` that refuses, or can't delete one of the
+  volume's files (it's locked, say), no longer deletes the others first.
+- **`metacomputer start` on a computer that's already running no longer powers it off when it has a volume, a shared
+  folder or a reference disk** (`bin/metacomputer`, `lib/storage.py`; docs/storage.md). `start` took what was mounted
+  already for a failure and stopped the computer, with whatever was open in it. With everything attached as it started,
+  nothing changes now; if something isn't, or it can't be checked (the computer doesn't answer, the Mac's storage locks
+  can't be read), `start` says so and leaves it running: `metacomputer restart` attaches its storage again. Only a
+  read-write folder whose watcher can't run still stops it. With only S3 volumes attached read-only there's nothing to
+  protect: `start` says when nothing keeps them in sync, and a watcher that fails later no longer powers the computer
+  off. After a restart from inside the computer, `start` still mounts its storage again. A `ps` or a VM runner that gives
+  no answer for a moment no longer makes a running computer look stopped, or its network gateway look gone, which
+  restarts it. When one whose gateway is gone doesn't stop, `start` now says so, and leaves its storage locked to it and
+  its folders watched.
+- **A program that makes and removes files in a shared folder no longer gets the computer powered off** (`lib/storage.py`;
+  docs/storage.md). A lock link, a socket or a scratch file (an editor's, a browser's, a build's) that vanished while the
+  watcher over a read-write folder was looking at it counted as a failure of the watcher, which stops the computer. It's
+  left to the next look, two seconds later, and a file that took its name meanwhile is left alone. In a folder the
+  computer made read-only, a link out of the shared folder, a FIFO or a socket is now taken out like any other.
 
 ### Security
 
@@ -393,6 +555,84 @@ All notable changes to metacomputer are recorded here. The format follows
   something in the home is in the way (a link, or a folder that account may not write in), the setup stops before it
   installs anything and names it. What to do: update metacomputer before you set up a server of yours again that has been
   used. (A computer a provider makes, and a VM on this Mac, are set up once.)
+- **The API proxy sends a key only to the path it checked** (`vault/Proxy.swift`; SECURITY.md "API keys: short-lived tokens
+  through a proxy"). What `--api-path-prefix` allows is now held to the address that's really sent, byte for byte. A
+  request from the VM with a `#` in its address, a `.` or `..` segment with a `;` parameter, or a character a URL can't
+  hold as it is (`[`, `{`, `"`) is refused, and its answer says why. A program that sent such a character as it is had it
+  escaped by the proxy before: it has to percent-encode it itself now (`%5B` for `[`).
+- **An import gives a password only the sites it was saved for** (`vault/Import.swift`; SECURITY.md "Bringing logins in: Chrome,
+  CSV exports, a site's cookies"). `secrets import-passwords` takes each saved address as one site, whatever its path holds;
+  only Bitwarden's exports, which list several addresses in one cell, name several. If you imported logins before, look at the
+  sites `secrets list` shows for them, and set one that has a site it shouldn't again with the right ones and all of its other
+  settings, as `secrets list` shows them (`secrets set NAME --kind password --origin https://SITE --username USER --approval
+  each|session --project FOLDER --replace`, with `--origin` and `--project` once for each it has).
+- **Importing again never puts one site's password on another site's login** (`vault/Import.swift`). A stored login's password
+  changes only when the new one was saved for every site that login covers, and so does a 2FA code, by its own sites. One that
+  doesn't fit is left as it is; the summary names it, says why, and prints the command to change it yourself: all of its
+  settings are on it, so only the value changes. A saved login is matched by any of its addresses, not only the first; one that
+  `--site` leaves out brings nothing in. `--dry-run` says the same beforehand, comparing with what's stored while the vault is
+  unlocked. An update keeps the login's approval and is recorded with it and its own sites, a secret made while an import waits
+  is no longer overwritten, and very many logins for one long host no longer hang it.
+- **The Python that gets a mint's admin credential is the one that was checked** (`vault/Mint.swift`; SECURITY.md "Keys made on
+  the Mac (mint)"). Only root may be able to change every folder and link on the way to it, as it's named, and the program
+  they lead to is what `mint setup` keeps and what runs, not the name. macOS's own `/usr/bin/python3`, which only starts
+  another Python, is refused. Kinds set up without `--python` go on as they are; one whose Python doesn't pass says to run
+  `metacomputer secrets mint setup KIND --replace --keep-credential`.
+- **A key a mint may have made is never forgotten** (`vault/Mint.swift`; SECURITY.md "Keys made on the Mac (mint)"). Revoking a
+  mint that was cut off before its vendor answered dropped the note of the key that may exist there. It stays listed now,
+  with what it was for, its name at the vendor and when, in `mint --rules`, and `secrets status` says so too, until you've
+  looked there and run `mint resolve`. A revoke writes down each key it deletes, so one that stops halfway goes on when you
+  run it again. `mint setup --replace` and `mint remove` count a key minted while they waited for you, a mint makes nothing
+  once its kind was changed under it (its adapter, Python or template too), and a key the vendor made for another target than
+  the one asked for is kept as unknown, never delivered. If you revoked a mint that got no answer before this version, look at
+  the vendor for a key named "metacomputer NS/NAME" and the time.
+- **An odd answer from the virtual computer fails only its own call** (`lib/mcp_hub.py` driver_list,
+  `lib/hubguards/__init__.py` answer_ok; SECURITY.md "The hub and its guards"). The handshake and the tool, resource and
+  prompt lists are checked before the hub uses or saves them: one of the wrong shape, or a tool list with no tools in
+  it, isn't used and the one from before stays, and a saved copy that's damaged, of the wrong shape or without its
+  tools, from an earlier version too, is passed over and replaced at the next connection, with nothing to delete by
+  hand. An answer whose structured part isn't an object is malformed like the others the hub passes on to no one. A
+  driver recording counts as running until the driver says it isn't, or has given no word on it ten times in a row, a
+  minute apart: a look at it that gets no answer in time, or an error, doesn't end the hub in the middle of it.
+- **Nothing in the driver's lists speaks in the hub's name** (`lib/hub_notes.py` reserve, `lib/mcp_hub.py`; SECURITY.md
+  "Hidden page text"). Words that open like the hub's notes and keys named like its own are marked as the virtual
+  computer's in tool, resource and prompt lists and in the handshake too, as in every other answer: fresh from the
+  driver, from a saved copy, and in what the bridge answers before its first call. An answer the hub can't finish
+  marking is withheld (the client gets only the hub's words), and the marking takes work in proportion to the answer.
+- **The hub stays while it holds a key a site made, or a window still shows one** (`lib/mcp_hub.py` in_use; SECURITY.md
+  "What holds the computer, and ending a hold"). Its exit when idle (`HUB_IDLE`) and its restart for a client with other
+  settings look at the same things as `metacomputer hub stop --if-idle` now, so neither drops the key or ends the
+  window's shield. That client is told what keeps the hub; `metacomputer secrets held` lists it, and `metacomputer secrets
+  release` ends it. The hub's idle time starts then, so what you released stays released for the next client. On a cloud
+  computer that pauses when nothing is connected, the hub's connection keeps it running until then.
+- **A very long answer is checked for hidden text as far as the check reads** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). More rows, windows or blocks of text than its limit no longer end the check early: what's inside the limit
+  is looked at and marked, and so is what follows the list, until the check's totals or its time are used up. The note
+  still says what was left out ("Scan incomplete").
+- **A macOS computer's approval holds it until its setup run is closed** (`guests/macos/cli.sh`, `lib/owners.py`,
+  `bin/metacomputer`; SECURITY.md, docs/macos.md). Leaving `metacomputer macos approve` early (`q`, Ctrl-C, closing the
+  terminal, an error) now shuts the computer down before agents can reach it again, and says so; start it again with
+  `metacomputer --vm NAME start`. If it can't be shut down it stays held for you, and the command names what ends it. (With
+  `--setup-help none` there's nothing to close, and it goes on running.) The hold doesn't depend on the language or time
+  zone the programs run in, and a check of it that fails refuses the agent's command.
+- **In the VM, storage goes onto the folder opened for it, its flags already set** (the guest's `storage-helper`;
+  SECURITY.md, docs/storage.md). Folders moved in the VM while its storage is being attached change neither a mount's
+  flags nor which mounts are taken off again when an attach fails, and a mount that isn't where it belongs in the end
+  fails it. A computer has this once it's rebuilt: `metacomputer build --replace` (its volumes are kept).
+- **Every record of the signed action log reaches a sink for `actions`** (`lib/actionlog.py`, `lib/events.py`;
+  docs/events.md). Only the driver's connections' did: the records of `metacomputer sh`, `claude` and `secrets`, and of a
+  refusal outside the hub, were in the log on this Mac and never sent, though the page said each record was. Each is now
+  an event, once, holding what the others hold (never arguments, output, or which secret or site), sent by a process
+  beside the command, so the command doesn't wait for a sink. A sink added while a connection is open gets its records
+  from then on (they began with the next connection). Nothing sends the earlier ones: `metacomputer actions list` has them.
+  Only with `ACTION_LOG=on` and a sink added with `--families all,actions` (or `actions`).
+- **`metacomputer actions verify` checks a log with the key it's given, however the option is written**
+  (`lib/actionlog.py`; SECURITY.md "Signed action log"). Written as `--key=PUB`, the key was taken and then not used: the
+  log was checked with this Mac's own key, and could be reported OK though the key named never signed it. `--key PUB`
+  always worked. If you've relied on a check written with `--key=`, run it again. The key is now the one public key in its
+  file, whatever comments are around it; a file with none, or that isn't there or can't be read, is an error (exit 2) and
+  nothing is checked. A private key saved as `.pub`, or a comment above the key, made a log nobody had touched read as
+  changed. `actions list --days=N` goes back N days, not always 7, and `show` and `verify` read a file named after `--`.
 
 ## [0.10.0] - 2026-12-23
 

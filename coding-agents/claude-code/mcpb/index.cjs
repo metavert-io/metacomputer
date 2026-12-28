@@ -188,6 +188,13 @@ function serveOnly(text) {
 // route (an exit the host forces), the command is killed outright.
 const EOF_GRACE_MS = 10000, KILL_AFTER_MS = 2000;
 function relay(cmd) {
+  // The signals that end this process end the command first: the host's own handlers (the desktop app's Node exits at
+  // once on SIGTERM) are replaced, so the command isn't left behind. Before it starts: one that comes while it does is
+  // handled as soon as this function ends.
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    process.removeAllListeners(s);
+    process.on(s, () => stop(0));
+  }
   const child = spawn(cmd, ["mcp-lazy"], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
   let pending = [], ended = false, fallback = null, gone = false, status = 0, stopping = false;
   const alive = () => !gone && child.exitCode === null && child.signalCode === null;
@@ -251,12 +258,6 @@ function relay(cmd) {
     if (!stopping) status = code === null ? (sig ? 1 : 0) : code;
     finish();
   });
-  // The signals that end this process end the command first: the host's own handlers (the desktop app's Node exits
-  // at once on SIGTERM) are replaced, so the command isn't left behind.
-  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-    process.removeAllListeners(s);
-    process.on(s, () => stop(0));
-  }
   process.on("exit", () => {
     if (alive()) { try { child.kill("SIGKILL"); } catch (_) { /* gone */ } }
   });

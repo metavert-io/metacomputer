@@ -94,7 +94,8 @@ Shared code finds a guest's own behaviour by what its folder brings, never by it
   brings them: `fetch_dir` (first: its folder in .cache), `fetch_keys` (the keys its packages are signed by),
   `fetch_more` (anything else its builds take), `lume_create` (the VM itself, when the runner's plain `create` isn't the
   guest's way: an installer), `lume_first_login` (as root, once its admin's SSH answers), `lume_provision` (its setup
-  started over SSH, for a guest whose first boot doesn't run it), `lume_done` (the build's last step).
+  started over SSH, for a guest whose first boot doesn't run it), `lume_done` (once the VM is finished, before its
+  baseline).
 - **Its part of the command** (`cli.sh`, sourced by bin/metacomputer: functions only, `gs_<name>_cli_HOOK`):
   `metacomputer <name> ...` for a computer that runs it (`cli_strict`, `cli_run`), what `vm create NAME --os <name>`
   adds to its settings (`cli_create_check`, `cli_after_build`), its live view (`cli_view`, when it isn't the VNC

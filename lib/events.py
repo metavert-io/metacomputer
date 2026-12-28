@@ -1817,10 +1817,26 @@ def emit_async(family, type_, message, severity=None, action=None, data=None, vm
     return ev
 
 
-def flush_async(timeout=2.0):
+SEND_S = 20.0               # what flush_async's send may take, whatever the sinks and the network do
+
+
+def _send_rest(end):
+    """What the worker is sending is waited for (ended with the process in the middle of it, the same events would go
+    again); then what's left goes, as emit() sends it, but with all the time there is until `end` (time.monotonic())."""
+    left = lambda: end - time.monotonic() - 1.0         # (flush_all may take a second more than it's given)
+    try:
+        _async["q"].join()
+        flush_all(config_safe(), left())
+        flush_admin(left())
+    except Exception as e:
+        note_error(f"async emit: {e!r}")
+
+
+def flush_async(timeout=2.0, send=False):
     """Before a bridge exits: wait for its events to be recorded. Then record here those the worker hasn't
     started; and, after a short further wait, those it started but didn't finish (the same event, same id:
-    at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission."""
+    at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission; with
+    send, for a process that nothing waits for, they're sent before this returns, SEND_S at most."""
     def unfinished():
         with _async["lock"]:
             return [it for it in _async["items"] if it["state"] != "done"]
@@ -1836,6 +1852,10 @@ def flush_async(timeout=2.0):
     for it in unfinished():
         if _claim(it, "taken", "rescued"):
             _record_item(it)
+    if send and _async["q"] is not None:
+        t = threading.Thread(target=_send_rest, args=(time.monotonic() + SEND_S,), daemon=True)
+        t.start()
+        t.join(SEND_S)
 
 
 def drain(force=False, budget=WATCH_BUDGET):
@@ -2318,7 +2338,7 @@ def action_record_event(rec, path=None):
         msg = f"{tool} {'failed' if data['error'] else 'returned'}"
     elif t == "refused":
         data["refused"] = True
-        msg = f"{tool} refused by the bridge"
+        msg = f"{tool} refused"
     elif t == "call":
         msg = f"{tool} called"
     elif t == "checkpoint":

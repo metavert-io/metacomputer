@@ -132,7 +132,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   sends it to the capture destinations, under mint rules only the user makes. An adapter is one file in its provider's
   folder, standard library only (everything that sees the admin credential is what the vault pinned: its path and
   SHA-256 at `mint setup`), run by the unlock process alone (or the owner's terminal: revoke, resolve, an owner's retry)
-  with a Python only root can change (`mintPythonProblem`: program, folders and installation) as `PYTHON -I -S -B -c
+  with a Python only root can change (`mintPython`: every folder and link on the way as it's named, the program they lead
+  to and its installation; what it returns is what was checked and what runs, never the name) as `PYTHON -I -S -B -c
   BYTES run` (the checked bytes, never the file again) from `/` with the vault's fixed environment, the request (the
   admin credential in it) on its standard input and one answer on its standard output: an outcome (created, not_created,
   unknown; deleted, gone, failed, unknown) and a code from its CODES, never a vendor's words (the vault writes its own:
@@ -142,14 +143,16 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   hub, an agent's command, an argument, the environment, a log, a record or an event. Agents name a kind, a target,
   names and destinations; nothing else in a request is read (what a key may do is its kind's and the user's template's).
   A rotation replaces only the key minted under that name (same kind, target, id name, destinations) and deletes the old
-  key only after every destination has the new one; a mint that reached none deletes its new key again; an unknown
-  create is kept until the owner's `mint resolve`; a retry is allowed like a mint (a covering rule, requesterOK, the
-  required-sink gate) or only at the owner's terminal. Mint, retry, revoke and resolve of a name hold its `MintLock` for
-  the whole operation and write with the revision they read (`MintCtx.save`); each key keeps its kind's generation
-  (`kind_gen`, the retired setups kept while their keys live). Shared code names no vendor. Only the user runs `mint
-  setup|remove|revoke|resolve`, `rule add mint` and `rule remove` of a mint rule, at their own terminal (the unlock
-  process checks `ownerTerminalPeer` before a rule's dialog and refuses a mint rule's removal). Tests: `python3
-  tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
+  key only after every destination has the new one; a mint that reached none deletes its new key again; a key that may
+  exist at the vendor (an unknown create, a mint cut off before its answer: `possibleKeys`) is kept until the owner's
+  `mint resolve`, whatever else changes the record, a revoke included; a retry is allowed like a mint (a covering rule,
+  requesterOK, the required-sink gate) or only at the owner's terminal. Mint, retry, revoke and resolve of a name hold
+  its `MintLock` for the whole operation and write with the revision they read (`MintCtx.save`); a mint reserves its
+  record only while its kind is set up as it read it (`sameForMint`: a new `MintKind` field counts); each key keeps its
+  kind's generation (`kind_gen`, the retired setups kept while their keys live). Shared code names no vendor. Only the
+  user runs `mint setup|remove|revoke|resolve`, `rule add mint` and `rule remove` of a mint rule, at their own terminal
+  (the unlock process checks `ownerTerminalPeer` before a rule's dialog and refuses a mint rule's removal). Tests:
+  `python3 tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)
@@ -257,7 +260,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   read, and no tracking of bash constructs)); what reaches several computers gates each that can be told, in path
   order (`wait_or_hold_all`: a volume sync's users by the holder records, read strictly (`all_locks(strict=True)`, as
   every held decision reads them: acquire, a delete's `holder_of`; lenient only for `volume list` and a holder's own
-  records; a holder counts until `holder_state` says "dead", "unknown" refuses) and matched by name or a path inside
+  records; a holder counts until `holder_state` says "dead", "unknown" refuses; which process a record stands for is
+  always `lib/procinfo.py whether`, by the kernel's start time, never ps's words) and matched by name or a path inside
   or around the copy, then read again under the sync lock before each exchange (`users_check`: a
   newcomer refuses; one that attaches during the last exchange isn't seen); a volume delete's checkpoint owners in
   this checkout; a provider's computers in this checkout when its adapter says `SHARED_NETWORK_CHANGES`). Never take a
@@ -276,8 +280,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   reaches a shell in the guest is checked first (`record_args_ok`), and file names go after `--`; a recording's
   stream is started by `record start` itself (`record_stream_start`: no internal command for it), keeping its
   dispatch lock until the stream is up (`daemonize --keep-fd 6`, `recording.py save --hold-fd 6`); the internal
-  underscore commands that write to the guest check their caller (`owners.py internal-caller`: `_vnc-install` from a
-  build or the user's terminal, `_vnc-push` from the user's terminal). Anything new that acts on the VM or holds it for
+  underscore commands that write to the guest, or stop it, check their caller (`owners.py internal-caller`:
+  `_vnc-install` and `_build-save` from a build or the user's terminal, `_vnc-push` from the user's terminal). Anything new that acts on the VM or holds it for
   Claude (a hub cleanup or teardown, a raw SSH mutation, a CLI command, a claim renewal) looks again right before it leaves the Mac
   under `owners.acting()` (bash: `handoff_hold`), the dispatch lock that opening a handoff
   takes exclusively; never act between a check and a dispatch. Every input reset (`lib/input_reset.py` reset_now:
@@ -690,14 +694,28 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `--confirm` and an allowlist of options; never let a variable or option pick another script or repository (with
   `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
 - Installers never delete a VM on their own: a VM without its baseline is replaced only
-  with `install.sh --replace-vm` (never implied by `--yes`); lookups that fail (the VM
+  with `install.sh --replace-vm` (never implied by `--yes`; it runs `build --replace --yes`, since its own plan said
+  what goes). `build --replace` asks, naming the VM, and deletes only after what `reset` does first (bin/metacomputer
+  `save_and_stop`, through `_build-save`; from the VM of a build that didn't finish, marked, never called built and
+  without a baseline, it goes on without what can't be copied); the VM's keys and `known_hosts` change only after that. What says to build, reset,
+  restore or re-baseline a VM names it (`mc_cmd`, `handoff.cli_words()`; install.sh's `vm_cmd`), never a bare
+  `metacomputer build --replace`. What the Mac keeps of a
+  finished VM is written before the build stops it for its baseline (scripts/build-vm.sh section 7): a VM that doesn't
+  stop is a finished one, and `metacomputer baseline` ends that build (`build_over`). Lookups that fail (the VM
   listing, `vm_dir`, release tags, where Lume keeps VMs) stop instead of guessing. One
   install per user and one change per VM run at a time: every command that deletes,
   replaces, restores or snapshots a VM, its baseline or checkpoints calls
   `vm_lock_or_die` (`scripts/lib.sh`), the lock build-vm.sh holds (`vm delete` too: it
   runs with the target's own settings, wants the name typed or `--confirm NAME`, never
   `--yes`, and needs `--force` for the VM in use); install.sh and get.sh
-  take `install_lock`. Locks are flocks on descriptors 7/8 that children inherit (so
+  take `install_lock`. After every stop, and before a VM or a copy of one is deleted or
+  copied, its state is read again and must say `stopped` (`vm_stopped_or_die`): one that
+  still runs, or can't be told, ends the command, and its storage locks, folder watcher and
+  gateway stay with it (`tests/test_vm_runner.py` finds a stop that nothing checks).
+  `vm_running`'s no isn't "stopped" (a busy runner may give no answer): what stops a VM, or
+  goes on without stopping it, asks `vm_may_run`, or goes by the one answer
+  `vm_known_or_die` passed with (`MC_VM_STATE`).
+  Locks are flocks on descriptors 7/8 that children inherit (so
   they last as long as the work); `daemonize` closes them, so daemons never keep one.
   `get.sh --confirm` never deletes anything in a checkout: it refuses instead. Anything that names the tools
   (skill, bench, tests, scripts) must accept both prefixes. No `version` in
