@@ -2022,8 +2022,8 @@ say which mode is.
   another file. When `record stop` is cut short (Ctrl-C, its terminal closed, the command killed, the Mac restarted), no
   ffmpeg goes on by itself and nothing is lost: `metacomputer recordings` and `record status` say the recording is
   unfinished, `record stop` run again finishes it, and so do the next `record start`, a stop and a reset. One that
-  there's no room (or no ffmpeg that runs) to blank yet waits the same way, and so does one whose video is still in a VM
-  that can't be reached (`RECORD_TO=guest`).
+  there's no room (or no ffmpeg that runs) to blank yet, or whose drive went away, waits the same way, and so does one
+  whose video is still in a VM that can't be reached (`RECORD_TO=guest`).
 - **Computers that record into one folder keep their recordings apart.** A name is one recording's from `record start` on:
   another start by that name, on whichever computer, is refused until the first one's files are moved or deleted. Its
   private files carry an `ID` of their own, so `record stop` on one computer never changes, names or deletes what another

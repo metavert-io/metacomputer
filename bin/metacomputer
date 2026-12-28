@@ -2151,9 +2151,8 @@ record_lock() { # WHAT: one record start or stop of this computer at a time (des
 record_blank() { # FILE STARTED|auto ENDED [UNCERTAIN]: the stretches a capture shield covered (the hub's record and
   # RUN_DIR/capture-shields.jsonl), blanked in FILE, picture and sound (lib/recording.py blank); prints "blanked" when
   # it blanked any; 5 when it couldn't be, and FILE is gone (it held a secret's pixels); 3 when it can't be yet (no room,
-  # no ffmpeg that runs) and 7 when it was interrupted: FILE is as it was. auto: a recording with no start of this Mac's
-  # record (its start from its length); UNCERTAIN: seconds its start or end may be off by (each stretch widened).
-  [ -s "$1" ] || return 0
+  # no ffmpeg that runs, a drive gone) and 7 when it was interrupted: FILE is as it was. auto: a recording with no start of
+  # this Mac's record (its start from its length); UNCERTAIN: seconds its start or end may be off by (each stretch widened).
   local from=(--started "$2"); [ "$2" = auto ] && from=(--from-duration)
   "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" "${from[@]}" --ended "$3" \
     --uncertain "${4:-0}" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" --caller $$

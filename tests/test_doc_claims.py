@@ -476,7 +476,21 @@ def asked_if_it_runs():
     run, bl = inspect.getsource(recording.run_ffmpeg), inspect.getsource(recording.blank)
     return ('"missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else' in run
             and "if not runs(exe," in inspect.getsource(capture_gate.ask_ffprobe)
-            and '"missing": no_ffmpeg()}' in bl and bl.index("if why in later:") < bl.index("os.unlink(a.file)"))
+            and '"missing": no_ffmpeg()}' in bl and bl.index("if why not in later:") < bl.index("os.unlink(a.file)"))
+
+
+def waits_for_its_drive():
+    """A recording is given up only once it has been removed: what can't be read, put in place or removed waits, and so does
+    one that's gone together with what was made of it."""
+    import recording
+    import inspect
+    bl, un = inspect.getsource(recording.blank), inspect.getsource(recording.unusable)
+    waits = 'except OSError:\n        why = "unread"\n'
+    return (waits in un and 'if why == "failed" and not os.path.exists(source):\n        why = "unread"\n' in un
+            and "why = unusable(out, a.file, stop)" in inspect.getsource(recording.blank_into)
+            and bl.index("os.replace(out, a.file)") < bl.index(waits) < bl.index('"unread": "it can\'t be read or changed')
+            < bl.index("os.unlink(a.file)\n        except OSError:") < bl.index("if why in later:") < bl.index("return 5")
+            and "[ -s" not in function_text("record_blank"))
 
 
 def nothing_goes_on():
@@ -1770,9 +1784,10 @@ CLAIMS = [
                     r"stop and a reset",
      lambda m: nothing_goes_on() and private_until_checked()
      and "unfinished recording $(record_state name)" in function_text("do_record")),
-    ("SECURITY.md", r"One that there's no room \(or no ffmpeg that runs\) to blank yet waits the same way, and so does one whose "
-                    r"video is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
+    ("SECURITY.md", r"One that there's no room \(or no ffmpeg that runs\) to blank yet, or whose drive went away, waits the same "
+                    r"way, and so does one whose video is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
      lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record") and asked_if_it_runs()
+     and waits_for_its_drive()
      and 'elif [ -n "$cut" ]; then\n          rec_waits\n' in function_text("do_record")
      and 'case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
     ("SECURITY.md", r"A name is one recording's from `record start` on: another start by that name, on whichever computer, is "

@@ -1751,6 +1751,31 @@ def own_name_checks():
             check("...and the next record stop finishes it, black where the secret was", r.returncode == 0
                   and os.path.exists(mp4) and luma(mp4, 0.5) < 40 and luma(mp4, 4.5) > 200, (r.returncode, r.stderr[-500:]))
         os.remove(os.path.join(run, "capture-shields.jsonl"))
+        leaving = os.path.join(td, "leaving")
+        os.makedirs(leaving)
+        for what, step in (("converted", "*-fs*"), ("blanked", "*drawbox*")):
+            noted(what)
+            with open(os.path.join(leaving, "ffmpeg"), "w") as f:
+                f.write(f'#!/bin/bash\n"{shutil.which("ffmpeg")}" "$@" && case "$*" in {step}) mv "{rec}" "{rec}.away" ;; esac\n')
+            os.chmod(f.name, 0o755)
+            if what == "blanked":
+                shown(5.5, 5.4)
+            r = cli("do_record stop", PATH=leaving + os.pathsep + env["PATH"])
+            left = os.path.isdir(rec + ".away") and os.path.exists(state)
+            if os.path.isdir(rec + ".away"):
+                os.rename(rec + ".away", rec)
+            r2 = cli("do_record stop")
+            mp4 = os.path.join(rec, what + ".mp4")
+            check(f"its drive goes away once it's {what}: record stop says that it waits, and the next one finishes it",
+                  r.returncode != 0 and left and "is the drive connected?" in r.stderr and "Nothing of it is lost" in r.stderr
+                  and "removed" not in r.stderr and r2.returncode == 0 and [n for n in videos() if what in n]
+                  == [what + ".json", what + ".mp4"] and (luma(mp4, 0.5) < 40) == (what == "blanked") and luma(mp4, 4.5) > 200,
+                  (r.returncode, r.stderr[-700:], left, r2.returncode, r2.stderr[-500:], videos()))
+        shown(5.5, 5.4)
+        r = cli(f'record_blank "{private(rec, "absent", ext="mp4")}" {time.time() - 6:.2f} {time.time():.2f}; echo "rc=$?"')
+        check("...as it waits when the file isn't there just as it's to be blanked: that isn't one with nothing to blank",
+              "rc=3" in r.stdout and "is the drive connected?" in r.stderr, (r.stdout, r.stderr))
+        os.remove(os.path.join(run, "capture-shields.jsonl"))
         noted("gone", dir=os.path.join(td, "unplugged"))
         r = cli("do_record stop")
         check("its folder isn't there (a drive that isn't connected): said, and it waits", r.returncode != 0
@@ -2252,7 +2277,7 @@ def last_steps_checks():
     import errno
     import recording
     td = tempfile.mkdtemp(prefix="mcomp-rec-last-")
-    rec, tools, shields = (os.path.join(td, x) for x in ("rec", "tools", "shields.jsonl"))
+    rec, away, tools, shields = (os.path.join(td, x) for x in ("rec", "away", "tools", "shields.jsonl"))
     for d in (rec, tools):
         os.makedirs(d)
     video, now = os.path.join(td, "white.mp4"), time.time()
@@ -2263,13 +2288,17 @@ def last_steps_checks():
             f.write("#!/bin/bash\n" + text)
         os.chmod(f.name, 0o755)
 
-    def blank(name):
-        """A five-second recording a secret was on screen during, blanked: its exit status, what it said, what's left."""
+    def blank(name, again=False, patch=""):
+        """A five-second recording a secret was on screen during, blanked (AGAIN: what's left of it, once more; PATCH: with
+        this done to the program first): its exit status, what it said, what's left."""
         f = private(rec, name, ext="mp4")
-        shutil.copy(video, f)
-        r = subprocess.run([sys.executable, REC, "blank", f, "--shields", shields, "--started", f"{now - 6:.2f}", "--ended",
+        if not again:
+            shutil.copy(video, f)
+        program = [REC] if not patch else ["-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); import capture_gate, "
+                                           f"recording\n{patch}\nsys.exit(recording.main())", os.path.join(LAB, "lib")]
+        r = subprocess.run([sys.executable, *program, "blank", f, "--shields", shields, "--started", f"{now - 6:.2f}", "--ended",
                             f"{now - 1:.2f}", "--min-free-gb", "0"], capture_output=True, text=True, env=env, timeout=120)
-        return r.returncode, r.stderr, sorted(n for n in os.listdir(rec) if name in n)
+        return r.returncode, r.stderr, sorted(n for n in os.listdir(rec if os.path.isdir(rec) else away) if name in n)
     try:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
                         "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
@@ -2303,23 +2332,50 @@ def last_steps_checks():
                                      and os.path.getsize(os.path.join(rec, v[2][0])) == os.path.getsize(video)
                                      for n, v in got.items()), got)
         got = {}
-        for name, tool in (("no-video", "ffprobe"), ("no-blanking", "ffmpeg")):
-            stand_in(tool, only("*unfinished*", fails, tool))
+        for name, tool, how in (("no-video", "ffprobe", fails), ("no-blanking", "ffmpeg", fails),
+                                ("nothing-made", "ffmpeg", "exit 0\n")):
+            stand_in(tool, only("*unfinished*", how, tool))
             got[name] = blank(name)
             os.remove(os.path.join(tools, tool))
         check("...one that runs and fails on this recording: it couldn't be blanked, and it's removed",
               all(v[0] == 5 and v[2] == [] for v in got.values()), got)
         stand_in("ffprobe", only("*blanking*", "exec sleep 60\n", "ffprobe"))
-        slow = private(rec, "slow", ext="mp4")
-        shutil.copy(video, slow)
-        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); import recording; "
-                            "recording.PROBE_S = 1; sys.exit(recording.main())", os.path.join(LAB, "lib"), "blank", slow,
-                            "--shields", shields, "--started", f"{now - 6:.2f}", "--ended", f"{now - 1:.2f}", "--min-free-gb",
-                            "0"], capture_output=True, text=True, env=env, timeout=120)
-        left = sorted(n for n in os.listdir(rec) if "slow" in n)
-        check("...and one that takes too long over the blanked copy: it waits too", r.returncode == 3
-              and left == [os.path.basename(slow)], (r.returncode, r.stderr, left))
-        mkv, mp4 = private(rec, "made"), private(rec, "made", ext="mp4")
+        got = blank("slow", patch="recording.PROBE_S = 1")
+        check("...and one that takes too long over the blanked copy: it waits too", got[0] == 3
+              and got[2] == [f".slow.{RID}.unfinished.mp4"], got)
+        os.remove(os.path.join(tools, "ffprobe"))
+
+        # Its drive goes away meanwhile, with all that's on it: that says nothing about the recording, whichever step it's at.
+        leaves, got = f'mv "{rec}" "{away}"', {}
+        for name, tool, how in (("drive-read", "ffprobe", only("*unfinished*", leaves + "; exit 1", "ffprobe")),
+                                ("drive-made", "ffmpeg", f'"{real["ffmpeg"]}" "$@" && {leaves}\n'),
+                                ("drive-look", "ffprobe", only("*blanking*", leaves + "; exit 1", "ffprobe"))):
+            stand_in(tool, how)
+            first, left = blank(name), os.path.isdir(away)
+            os.remove(os.path.join(tools, tool))
+            if left:
+                os.rename(away, rec)
+            got[name] = first, left, blank(name, again=True)
+        check("its drive goes away as ffprobe reads it, as ffmpeg is done, or as the blanked copy is looked at: it waits, and "
+              "says why", all(left and first[0] == 3 and f".{n}.{RID}.unfinished.mp4" in first[2]
+                              and "is the drive connected?" in first[1] and "removed" not in first[1]
+                              for n, (first, left, _) in got.items()), got)
+        check("...and it's blanked once that's back", all(again[0] == 0 and again[2] == [f".{n}.{RID}.unfinished.mp4"]
+                                                          for n, (_, _, again) in got.items()), got)
+        got = blank("io", patch="was = capture_gate.media_kind\ndef media_kind(p):\n    if 'blanking' in p:\n"
+                                f"        raise OSError({errno.EIO}, 'the drive')\n    return was(p)\n"
+                                "capture_gate.media_kind = media_kind")
+        check("...so does one whose blanked copy the drive can't read", got[0] == 3 and got[2] == [f".io.{RID}.unfinished.mp4"]
+              and "is the drive connected?" in got[1], got)
+        shutil.copy(video, private(rec, "locked", ext="mp4"))
+        os.chmod(rec, 0o500)
+        try:
+            got = blank("locked", again=True)
+        finally:
+            os.chmod(rec, 0o700)
+        check("one that couldn't be blanked and can't be removed either isn't said to be, and it waits", got[0] == 3
+              and got[2] == [f".locked.{RID}.unfinished.mp4"] and "removed" not in got[1], got)
+        mkv, mp4, got = private(rec, "made"), private(rec, "made", ext="mp4"), {}
         subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-c", "copy", mkv], check=True, stdin=subprocess.DEVNULL)
         for tool in ("ffprobe", "ffmpeg"):
             stand_in(tool, aborts)
@@ -2329,6 +2385,14 @@ def last_steps_checks():
             os.remove(os.path.join(tools, tool))
         check("...and with either, the stream isn't made into an MP4: the .mkv is kept, and it says why",
               got["ffprobe"] == got["ffmpeg"] == (1, True, True, False), got)
+        stand_in("ffmpeg", f'"{real["ffmpeg"]}" "$@" && {leaves}\n')
+        r = subprocess.run([sys.executable, REC, "finalize", mkv, mp4, "--min-free-gb", "0"], capture_output=True, text=True,
+                           env=env, timeout=120)
+        os.remove(os.path.join(tools, "ffmpeg"))
+        os.rename(away, rec)
+        check("...or its drive goes away as ffmpeg is done: it says so, and nothing of a file it couldn't delete",
+              r.returncode == 1 and "is the drive connected?" in r.stderr and "deleted" not in r.stderr
+              and os.path.getsize(mkv) > 1000, (r.returncode, r.stderr))
 
         # A drive that keeps no rights: the recording gets its name all the same.
         real, f = os.chmod, private(rec, "plain", ext="mp4")
