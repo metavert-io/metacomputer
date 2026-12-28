@@ -837,7 +837,9 @@ def test_g():
         mcomp(cfg, "call", "set_window_frame", json.dumps({"pid": pid, "window_id": wid, "x": 100, "y": 100,
                                                            "width": 600, "height": 450}))
         time.sleep(1)
-        rc, res, _ = click(300, 300)
+        # (Another point each time: a click that was sent, and can't be verified, isn't sent again before a read, the replay
+        # guard's word, which comes first.)
+        rc, res, _ = click(310, 310)
         sc = res.get("structuredContent") or {}
         check("coordinate guard: refused after the window was resized (Cua Driver alone would click)",
               rc == 1 and sc.get("code") == "windows_changed_since_screenshot" and "800x600" in text_of_result(res),
@@ -858,7 +860,7 @@ def test_g():
             return (b_.get("width"), b_.get("height"))
         before = size_of()
         rc, res, _ = call_json(cfg, "--session", "cg", "run_steps", json.dumps(
-            {"pid": pid, "window_id": wid, "steps": [{"hotkey": {"keys": ["alt", "F10"]}}, {"click": {"x": 300, "y": 300}}]}))
+            {"pid": pid, "window_id": wid, "steps": [{"hotkey": {"keys": ["alt", "F10"]}}, {"click": {"x": 320, "y": 320}}]}))
         time.sleep(1)
         after = size_of()
         check("coordinate guard: in a batch, a pixel step after a key that can maximize the window is refused, and no "
@@ -872,8 +874,8 @@ def test_g():
         mcomp(cfg, "call", "set_window_frame", json.dumps({"pid": cw.get("pid"), "window_id": cw.get("window_id"),
                                                            "x": 300, "y": 250, "width": 400, "height": 500}))
         time.sleep(1)
-        rc, res, _ = call_json(cfg, "--session", "cg", "click", json.dumps({"pid": pid, "window_id": wid, "x": 300,
-                                                                           "y": 300, "delivery_mode": "foreground"}))
+        rc, res, _ = call_json(cfg, "--session", "cg", "click", json.dumps({"pid": pid, "window_id": wid, "x": 330,
+                                                                           "y": 330, "delivery_mode": "foreground"}))
         check("coordinate guard: refused when a window now covers the point (a foreground click would hit it)",
               rc == 1 and "now covers" in text_of_result(res), text_of_result(res)[:240])
         rc, res, _ = click(100, 400)

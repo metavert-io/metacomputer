@@ -35,9 +35,10 @@ document.getElementById("ok").addEventListener("click", function (e) {
   log({what: "modal-ok", trusted: e.isTrusted, name: document.getElementById("name").value}); document.getElementById("dlg").close(); });
 document.getElementById("accept").addEventListener("click", function (e) { log({what: "banner-accept", trusted: e.isTrusted}); });
 document.getElementById("name").addEventListener("keydown", function (e) { log({what: "key", key: e.key, trusted: e.isTrusted}); });
-document.addEventListener("pointerdown", function (e) {
-  log({what: "pointerdown", x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, target: e.target.id || e.target.tagName,
-       trusted: e.isTrusted}); }, true);
-window.addEventListener("load", function () { layout("layout"); });
+["pointerdown", "pointerup"].forEach(function (what) { document.addEventListener(what, function (e) {
+  log({what: what, x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, target: e.target.id || e.target.tagName,
+       trusted: e.isTrusted}); }, true); });
+// (again when the window's page area changes size: the banner sits at its lower edge)
+["load", "resize"].forEach(function (what) { window.addEventListener(what, function () { layout("layout"); }); });
 </script>
 </body></html>

@@ -47,6 +47,7 @@ PORT, FRAME_PORT = 8410, 8411
 URL = f"http://127.0.0.1:{PORT}"
 SESSION = "input-vm-test"
 CHROME_SESSION = "input-vm-chrome"
+KEEP_SESSION = "input-vm-keep"              # (the driver takes no label again once its session has ended)
 TEXT = "It's \"quoted\" `tick` ~tilde $HOME \\back, café naïve Grüße – €5 日本 'end'"
 FAILS, PASSES = [], [0]
 
@@ -124,6 +125,12 @@ def window(env, pred, tries=40):
     return None
 
 
+def look(env, w):
+    """The agent's look at a window before it acts there. X gives a closed window's number out again, so a doubtful outcome
+    the hub noted on an earlier window (its replay guard) can stand against this one until it's read."""
+    return call(env, "get_window_state", {"pid": w["pid"], "window_id": w["window_id"], "include_screenshot": False})
+
+
 def pairs(env):
     r = mc(env, "input-reset", "--check")
     return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else None
@@ -163,6 +170,7 @@ def typing(env):
         if not w:
             check(f"Mousepad opens the file ({mode})", False, text_of(res))
             continue
+        look(env, w)
         res = call(env, "type_text", {"pid": pid, "window_id": w["window_id"], "text": TEXT, "delivery_mode": mode})
         call(env, "hotkey", {"pid": pid, "window_id": w["window_id"], "keys": ["ctrl", "s"], "delivery_mode": "foreground"})
         time.sleep(1.5)
@@ -178,6 +186,7 @@ def typing(env):
         check("Firefox shows the typing page", False, text_of(res))
         return None
     time.sleep(1)
+    look(env, w)
     res = call(env, "run_steps", {"pid": w["pid"], "window_id": w["window_id"], "delivery_mode": "foreground", "steps": [
         {"tool": "click", "args": {"role": "entry", "name": "Box"}}, {"tool": "type_text", "args": {"text": TEXT}}]})
     sent = call(env, "run_steps", {"pid": w["pid"], "window_id": w["window_id"], "steps": [
@@ -343,7 +352,9 @@ def live_view(env, cfg, td):
                       {"open", "modal-ok"} <= what and keys == "user" and ok.get("name", "").endswith("user"),
                       (sorted(what), keys, ok))
                 check(f"{name}, through the live view: the cookie banner's button and the cross-origin iframe's "
-                      "dialog take the clicks", {"banner-accept", "iframe-confirm"} <= what, sorted(what))
+                      "dialog take the clicks", {"banner-accept", "iframe-confirm"} <= what,
+                      (sorted(what), [(e["what"][7:], e.get("target"), e.get("x"), e.get("y")) for e in got if e.get("what", "").startswith("pointer")],
+                       [e.get("accept") for e in got if e.get("what") == "layout"]))
         rc, o, e = as_user(env, "handoff", "done")
         check("the user's done (at their terminal) ends it", rc == 0, (rc, o[-200:], e[-200:]))
         rc = opener.wait(60)
@@ -362,28 +373,35 @@ def live_view(env, cfg, td):
 # --- K: page-mode Chrome through a long handoff -----------------------------------------------------------------------
 def keep_browser(env, td):
     print("K: page-mode Chrome through a 6-minute handoff")
-    res = call(env, "browser_prepare", {"session": CHROME_SESSION, "allow_launch": True,
-                                        "profile": {"mode": "isolated_new"}}, session=CHROME_SESSION)
+    res = call(env, "browser_prepare", {"session": KEEP_SESSION, "allow_launch": True,
+                                        "profile": {"mode": "isolated_new"}}, session=KEEP_SESSION)
     cpid = ((res or {}).get("structuredContent") or {}).get("prepared_pid")
+    if not cpid:
+        check("page-mode Chrome (browser_prepare) starts", False, text_of(res))
+        return
     opener = subprocess.Popen([MC, "handoff", "--why", "other", "--say", "Long handoff", "--timeout", "15m"], env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         t0, alive = time.time(), True
-        while time.time() - t0 < 360:
+        said = None
+        while time.time() - t0 < 360 and alive:
             time.sleep(30)
-            r = mc(env, "inspect", "browser", "--json")     # a read that works during a handoff
-            if not re.search(r'"pid":\s*%d\b' % int(cpid or 0), r.stdout):
-                alive = False
-                break
+            for _ in range(3):                      # (gone is what three looks say: one can fail on a busy Mac)
+                r = mc(env, "inspect", "browser", "--json")     # a read that works during a handoff
+                alive = bool(re.search(r'"pid":\s*%d\b' % int(cpid), r.stdout))
+                if alive:
+                    break
+                said = (r.returncode, r.stdout[-300:], r.stderr[-300:])
+                time.sleep(5)
         check("page-mode Chrome is still open after 6 minutes of handoff (past the driver's 5-minute idle end)",
-              bool(cpid) and alive, (cpid, int(time.time() - t0)))
+              alive, (cpid, int(time.time() - t0), said))
         rc, o, e = as_user(env, "handoff", "done")
         opener.wait(60)
     finally:
         if opener.poll() is None:
             opener.terminate()
             as_user(env, "handoff", "cancel")
-        call(env, "end_session", {"session": CHROME_SESSION}, session=CHROME_SESSION)
+        call(env, "end_session", {"session": KEEP_SESSION}, session=KEEP_SESSION)
 
 
 def main(argv):
