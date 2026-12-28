@@ -4185,8 +4185,9 @@ def review_build_cleanup(c):
 
 
 def review_resumed_failure(c):
-    """F5: a build that set up again an instance it found stopped (kept earlier) and failed: the setup's egress closed
-    (the provider's rules back to EGRESS) and the instance stopped again; nothing deleted."""
+    """F5: a build that starts an instance it found stopped (kept earlier), to set it up again, and never reaches it: the
+    instance stopped again, nothing deleted, and its provider's rules as they were: the build opens them only once the
+    computer says it isn't set up (opened, they're closed again on a failure: review_resume_setup)."""
     b, td, tmv = c["b"], c["td"], c["tmv"]
     fakepy = os.path.join(td, "fake-oci-python-2")
     oplog = os.path.join(td, "ops2.log")
@@ -4214,12 +4215,12 @@ def review_resumed_failure(c):
     r = subprocess.run([b.mc, "--vm", "arm1", "build"], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
                        env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="1"))
     ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
-    check("a build that set up again an instance it found stopped, and failed: the provider's rules back to EGRESS=off "
-          "and the instance stopped again (shut down, not cut off: it never said whether it's set up); nothing deleted or "
-          "aborted (found by review: resumed instances kept the setup's egress)",
-          r.returncode != 0 and "wake --vm arm1" in ops and "egress --vm arm1 --set off" in ops
-          and "sleep --vm arm1" in ops and ops.index("egress --vm arm1 --set off") < ops.index("sleep --vm arm1")
-          and not any(o.startswith(("abort", "delete")) for o in ops), (ops, r.stdout[-400:]))
+    check("a build that starts an instance it found stopped, to set it up again, and never reaches it: the instance stopped "
+          "again (shut down, not cut off: it never said whether it's set up), and its provider's rules, which the build never "
+          "opened, left alone; nothing deleted or aborted",
+          r.returncode != 0 and "wake --vm arm1" in ops and "sleep --vm arm1" in ops
+          and ops.index("wake --vm arm1") < ops.index("sleep --vm arm1")
+          and not any(o.startswith(("abort", "delete", "egress")) for o in ops), (ops, r.stdout[-400:]))
     os.remove(os.path.join(rd, "remote.json"))
 
 

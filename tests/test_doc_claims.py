@@ -7004,15 +7004,16 @@ def owner_keeps():
 
 def owner_looked_first():
     """bootstrap.sh on your own server: the look (look_first) comes before its first change (/run/sshd aside, which
-    reading sshd's settings needs, and the copy of them it asks sshd about, in the bootstrap's own folder), and whatever
-    it finds stops it there; the build then says that nothing was changed
+    reading sshd's settings needs, and the copy of them it asks sshd about, in the bootstrap's own folder, gone again
+    after), and whatever it finds stops it there; the build then says that nothing was changed
     (tests/test_guests.py first_look_checks runs it on servers that do each of these)."""
     boot = raw("guests/ubuntu/remote/bootstrap.sh")
     before, mark, after = boot.partition("\nCHANGED=yes\n")
     changes = [ln for ln in before.splitlines() if re.match(
         r"\s*(?:install|rm|cp|mv|ln|mkdir|touch|useradd|usermod|passwd|gpasswd|apt-get|systemctl (?!is-)|sed -i)\b", ln)]
     return (mark != "" and '\n[ -z "$OWNER" ] || look_first\n' in before
-            and changes == ["install -d -m 0755 /run/sshd", '  mkdir -p "$w/sshd_config.d"'] and '\n  w="$DIR/look"\n' in before
+            and [ln.partition("  #")[0].rstrip() for ln in changes] == [
+                "install -d -m 0755 /run/sshd", '  mkdir -p "$w/sshd_config.d"', '  rm -rf "$w"'] and '\n  w="$DIR/look"\n' in before
             and '[ -z "$FOUND" ] || fail ' in fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
             and all(w in before for w in (
                 "programs that other computers can reach: ", "programs that talk to other computers: ", "folders of other computers: ",
