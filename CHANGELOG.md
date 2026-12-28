@@ -298,6 +298,10 @@ All notable changes to metacomputer are recorded here. The format follows
   it again and it goes on where it was: `metacomputer recordings` and `record status` say when a recording is unfinished.
   The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`, which stops when it
   can't be finished (`--force` deletes the computer anyway). ffmpeg never goes on by itself after the command is gone.
+- **`metacomputer shot` saves a whole picture or changes nothing** (`lib/shot.py`). A picture that was there is replaced
+  only once the new one has come whole; one that's cut short, too big (128 MiB), too slow (two minutes) or without room
+  above `IMPORT_MIN_FREE_GB` is given up on, with the reason. A folder, a pipe or a device is refused as its destination,
+  and a link's own target gets the picture.
 - **A description file from the VM can't stop a listing** (`lib/recording.py`). `metacomputer recordings`, `record moments`,
   `task finish` and the copy before a reset, a restore or a baseline read at most 4 MB of one, and a recording whose
   description is bigger, nested too deep or damaged shows without one. `record moments` takes the description file too.
@@ -317,6 +321,7 @@ All notable changes to metacomputer are recorded here. The format follows
   while a task runs leave out a video when a window showed a key at any time while it was being recorded, or when its
   length can't be read and a window had shown one before it ended. More kinds of video are recognised, and what's left out
   is named, with why. The length is read with ffprobe, which comes with ffmpeg.
+- **`metacomputer shot` checks again once its picture is here**: one taken while a window came to show a key isn't kept.
 
 ## [0.10.0] - 2026-12-23
 

@@ -173,6 +173,43 @@ def record_refusal(what, held, shielded, why):
         pass
 
 
+def cant_tell(e):
+    """What's said on stderr when it can't be told, or the check fails (E); returns why, for the action log."""
+    if isinstance(e, Unknown):
+        why = unknown_words(e)
+        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({why})",
+              file=sys.stderr)
+    else:
+        why = f"the check failed ({type(e).__name__})"
+        print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
+    return why
+
+
+def check(what, record=True, since=None):
+    """Whether a command that hands out pixels or files (WHAT) may go on: 0 when nothing is held or shown, nor was shown at
+    any time since SINCE (a picture is checked again once it's taken: lib/shot.py); REFUSED, or UNKNOWN when it can't be
+    told, with why on stderr and, with RECORD, in the action log."""
+    held = shielded = False
+    try:
+        held, shielded, why = live_why()
+        if since is not None and not shielded and any(b >= since for _a, b in all_spans()):
+            shielded, why = True, "A window showed one in the meantime."
+    except Exception as e:      # noqa: BLE001  (fail closed)
+        rc, why = UNKNOWN, cant_tell(e)
+    else:
+        if not (held or shielded):
+            return 0
+        rc, shows = REFUSED, ("a window shows a secret a site made (or a `secrets capture --begin` shield is on)" if shielded
+                              else "the hub holds a secret a site made (a live handle)")
+        print(f"{what} is refused while {shows} on this computer: pixels and files can't be masked. Capture "
+              "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
+              "once no window shows one and no handle is live, it works again." + (" " + why if why else ""),
+              file=sys.stderr)
+    if record:
+        record_refusal(what, held, shielded, why)
+    return rc
+
+
 def mask_text(texts, env=None, info=None):
     """texts (a list of str) masked: the hub's own (every value it holds, every key found, every long random string
     while one is held or shown); with no hub, the detectors alone (every long random string while the record shows a
@@ -443,18 +480,7 @@ def main(argv):
     a = p.parse_args(argv)
     try:
         if a.cmd == "check":
-            held, shielded, words = live_why()
-            if held or shielded:
-                why = ("a window shows a secret a site made (or a `secrets capture --begin` shield is on)" if shielded
-                       else "the hub holds a secret a site made (a live handle)")
-                print(f"{a.what} is refused while {why} on this computer: pixels and files can't be masked. Capture "
-                      "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
-                      "once no window shows one and no handle is live, it works again." + (" " + words if words else ""),
-                      file=sys.stderr)
-                if not a.no_record:
-                    record_refusal(a.what, held, shielded, words)
-                return REFUSED
-            return 0
+            return check(a.what, record=not a.no_record)
         if a.cmd == "mask":
             data = sys.stdin.buffer.read(a.max_bytes + 1)
             if len(data) > a.max_bytes:
@@ -525,15 +551,8 @@ def main(argv):
                 print(h)
             print(f"made, or maybe made, while a window showed a secret a site made:\n{named}", file=sys.stderr)
             return REFUSED
-    except Unknown as e:
-        why = unknown_words(e)
-        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({why})",
-              file=sys.stderr)
     except Exception as e:      # noqa: BLE001  (fail closed)
-        why = f"the check failed ({type(e).__name__})"
-        print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
-    if a.cmd == "check" and not a.no_record:
-        record_refusal(a.what, False, False, why)
+        cant_tell(e)
     return UNKNOWN
 
 

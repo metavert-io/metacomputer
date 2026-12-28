@@ -1466,7 +1466,11 @@ VM, and checks:
   secret was and whole otherwise;
 - description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
   UTF-8, a link, a pipe, a folder): each recording is listed, without a description, `record moments` says it in a line,
-  and the copy before a reset goes on.
+  and the copy before a reset goes on;
+- `metacomputer shot` with a stand-in `ssh`: what isn't one whole PNG, a VM that sends without end or goes quiet, no room
+  above the reserve, the command stopped each way, and a secret that comes on screen meanwhile leave the picture that was
+  there as it was and nothing else; a link's target gets the picture, a pipe, a folder and a read-only file are refused
+  before the VM is asked, and a killed one's private file goes with the next.
 
 `tests/test_guest_import.py` checks `--keep-existing`, which `task finish` and the copier
 use: a turn file already on the Mac is kept, one the VM has changed since is named and

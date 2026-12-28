@@ -2758,12 +2758,22 @@ do_shot() { # [HOST_PATH] [--task NAME]
   # whose pixels can't be masked (SECURITY.md, "Keys a site makes (capture)").
   # The hub decides (lib/capture_gate.py): only its explicit "nothing held or shown" lets the screenshot go; a check
   # that fails, or can't be made, refuses.
-  local gate=0; capture_gate check --what "metacomputer shot" || gate=$?
-  [ "$gate" = 0 ] || die "refused: no screenshot of the desktop while a secret a site made is held or shown on this computer (or that can't be told): pixels can't be masked"
+  local gate=0 hidden="refused: no screenshot of the desktop while a secret a site made is held or shown on this computer (or that can't be told): pixels can't be masked"
+  capture_gate check --what "metacomputer shot" || gate=$?
+  [ "$gate" = 0 ] || die "$hidden"
   dest_mkdir "$(dirname "$out")"
-  gssh ops '/opt/metacomputer/bin/session-run import -window root png:-' > "$out" 2>/dev/null
-  [ -s "$out" ] || { rm -f "$out"; die "screenshot failed (is the desktop session up? metacomputer status)"; }
-  echo "$out"
+  # The VM decides what comes: a whole picture within a size, a time (MCOMP_SHOT_WAIT, in seconds) and this Mac's reserve
+  # takes its place in one step, once the hub was asked again; else what was at that path stays as it was (lib/shot.py).
+  local rc=0; ssh_base ops
+  ( export_options; exec "$PY" "$LAB_ROOT/lib/shot.py" "$out" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" \
+      --timeout "${MCOMP_SHOT_WAIT:-120}" --caller $$ -- ssh -T "${SSH_ARGS[@]}" \
+      '/opt/metacomputer/bin/session-run import -window root png:-' ) || rc=$?
+  case "$rc" in
+    0) echo "$out" ;;
+    4) die "$hidden" ;;
+    5) die "screenshot failed (is the desktop session up? metacomputer status)" ;;
+    *) die "no screenshot was saved" ;;
+  esac
 }
 
 do_contact_sheet() { # MP4 [OUT.png]

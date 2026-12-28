@@ -438,7 +438,7 @@ def nothing_goes_on():
             and all("--caller $$" in x for x in re.findall(
                 r'recording\.py" (?:finalize|blank|end-stream "\$state" --wait|save)(?:[^\n]*\\\n)*[^\n]*', rec)
                 if "--hold-fd 6" not in x)
-            and rec.count("--caller $$") == 4)
+            and rec.count("--caller $$") == 5)
 
 
 def shields_kept():
@@ -466,6 +466,18 @@ def description_bounded():
             and "read_description(a.json)" in inspect.getsource(recording.cmd_moments)
             and "recording.read_description(p[:-4]" in function_text("do_recordings")
             and "json.load(" not in function_text("do_recordings"))
+
+
+def shot_whole():
+    """metacomputer shot goes through lib/shot.py: its limits, the reserve, a whole PNG, the second look, one rename."""
+    src, rec = raw("lib/shot.py"), function_text("do_shot")
+    shoot = src[src.index("def shoot("):src.index("\ndef main(")]
+    return ('"$LAB_ROOT/lib/shot.py" "$out" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}"' in rec
+            and '--timeout "${MCOMP_SHOT_WAIT:-120}" --caller $$' in rec and " > " not in rec.replace(">&2", "")
+            and '"--max-bytes", type=int, default=128 << 20' in src and '"--timeout", type=float, default=120.0' in src
+            and "claim.take(a.max_bytes, int(max(0.0, a.min_free_gb) * recording.GIB)" in src
+            and shoot.index("whole_png(f, size)") < shoot.index('capture_gate.check("metacomputer shot", since=began)')
+            < shoot.index("os.replace(private, real)"))
 
 
 def media_by_whole_time():
@@ -1674,6 +1686,12 @@ CLAIMS = [
     ("SECURITY.md", r"One is read only up to (\d+) MB, never through a link and never from a pipe or a device; one that's bigger, "
                     r"nested too deep or isn't a JSON object counts as no description",
      lambda m: m[1] == "4" and description_bounded()),
+    ("SECURITY.md", r"`metacomputer shot` takes at most (\d+) MiB from the VM, within two minutes, and only while that leaves "
+                    r"this Mac its reserve\. It goes into a private file and takes its place only once it's a whole PNG; "
+                    r"whatever goes wrong, a file that was there before is as it was and nothing partial is left",
+     lambda m: m[1] == "128" and shot_whole()),
+    ("architecture.md", r"at most (\d+) MiB within (\d+) s \(`MCOMP_SHOT_WAIT`\), above the Mac's reserve",
+     lambda m: (m[1], m[2]) == ("128", "120") and shot_whole()),
     ("docs/guide.md", r"If `record stop` is interrupted, nothing is lost: run it again\. `metacomputer recordings` says when one "
                       r"is unfinished",
      lambda m: private_until_checked() and nothing_goes_on()),
@@ -7210,7 +7228,7 @@ def capture_claims():
          lambda m: "return secretmask.SHIELD_REFUSAL.format(what=what, where=where) + extra + \" \" + self.capture.why()" in hub
          and "return secretmask.SHIELD_NOTE + \" \" + self.capture.why()" in hub
          and "hub_notes.add(msg[\"result\"], hub.shield_note(), front=True)" in hub
-         and "held, shielded, words = live_why()" in gate and 'out["why"] = self.capture.why()' in hub
+         and "held, shielded, why = live_why()" in gate and 'out["why"] = self.capture.why()' in hub
          and 'if MASK_INFO.get("strong"):' in vsh),
         ("SECURITY.md", r"Both are\s+yours, at your own terminal: the command refuses without one or under an agent session \(`owners.at_user_terminal`, as\s+`handoff done`\)",
          lambda m: "if not owners.at_user_terminal((0,)):" in raw("lib/capture.py")
@@ -7230,13 +7248,15 @@ def capture_claims():
          and "if kind != \"status\" and isinstance(p.get(\"settings\"), dict):" in raw("lib/mcp_hub.py")),
         ("SECURITY.md", r"\(`secrets_release`: the handle, its kind, the rule, the window; never the value\), with each window it took\s+off display, and so is a refusal\s+outside the hub \(`capture_refused`: what was refused and what held it, or why that couldn't be told; not the task\s+watcher's own repeated look\)",
          lambda m: 'actionlog.record_events("secrets_release", events)' in raw("lib/capture.py")
-         and 'actionlog.record_event("capture_refused", {' in gate and "if not a.no_record:\n                    record_refusal(a.what, held, shielded, words)" in gate
-         and 'if a.cmd == "check" and not a.no_record:\n        record_refusal(a.what, False, False, why)' in gate
+         and 'actionlog.record_event("capture_refused", {' in gate
+         and "    if record:\n        record_refusal(what, held, shielded, why)\n    return rc\n" in gate
+         and "rc, why = UNKNOWN, cant_tell(e)" in gate and "return check(a.what, record=not a.no_record)" in gate
          and '( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )' in cli
          and cli.count("capture_gate check --no-record") == 1 and 'for w in res.get("ended") or []:' in raw("lib/capture.py")
          and '"found_by", "window_id", "what",' in alog),
         ("SECURITY.md", r"\*\*What stays as it was:\*\* while a value is held,\s+`get` still refuses for the whole computer",
-         lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli and "if held or shielded:" in gate),
+         lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
+         and "if not (held or shielded):\n            return 0\n        rc, shows = REFUSED, (" in gate),
         ("SECURITY.md", r"hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every\s+window's, and from another window's where only a call about several windows showed it \(what a read of that window alone\s+showed stays\)\. A handle read in the same place that holds the same secret in another form \(escaped, or with its line\s+breaks as spaces, say\) goes with it, said so",
          lambda m: "gone = [dg for dg in dgs if dg in d[\"saw\"] and (own or not d[\"saw\"][dg])]" in sm
          and "for w in list(self.displays):\n                        self._saw_no_more(w, known_as(h)[2], own=w == h.window)" in sm
@@ -7424,6 +7444,8 @@ def capture_claims():
          lambda m: 'if tool in ("get_desktop_state", "parse_visual_regions"):' in hub and 'if tool == "run_script":' in hub
          and 'calls += [(t, a, a.get("window_id", args.get("window_id"))) for t, a in steps_of(args)]' in hub
          and 'capture_gate check --what "metacomputer shot" || gate=$?' in cli),
+        ("SECURITY.md", r"`shot` looks again once its picture is here, and doesn't keep one taken while a window went on display",
+         lambda m: shot_whole() and "if since is not None and not shielded and any(b >= since for _a, b in all_spans()):" in gate),
         ("SECURITY.md", r"A required audit sink must take the record before anything is stored, and\s+that record's site is the same as the final one's",
          lambda m: cap.index('if let prob = requiredSinkProblem("capture", ["name": name, "site": recSite')
          < cap.index("for (i, t) in targets.enumerated() {")),

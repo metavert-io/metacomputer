@@ -184,6 +184,8 @@ PROGRAMS = {
                                  # record_stream_start (bin/metacomputer): the stream's Mac half, keeping the lock
                                  ["save", "f.mkv", "--min-free-gb", "10", "--hold-fd", "6", "--running", "s", "--", "ssh", "-T", "h"]],
                           synth=True),
+    "lib/shot.py": P("py", [["s.png", "--min-free-gb", "10", "--timeout", "120", "--caller", "1", "--", "ssh", "-T", "h"]],
+                     synth=True),                      # bin/metacomputer do_shot
     "lib/remote.py": P("py", [["missing", "--provider", "oci", "--feature", "x"], ["exec", "--vm", "demo", "--", "/usr/bin/true", "--help"],
                               ["plan", "--vm", "v"],
                               # the forms that change a computer, as bin/metacomputer and scripts/remote-build.sh pass

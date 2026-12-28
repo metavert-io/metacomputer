@@ -79,7 +79,7 @@ computer ([More than one VM](#more-than-one-vm)).
 | `task show NAME [--json]` / `task list [--json]` | A task's record and verdicts, read from `results/` only: an agent sees its own project's tasks, the person at their own terminal every task |
 | `put HOST_PATH... [--to GUEST_DIR] [--overwrite]` | Copy files into the VM (default `~/Inbox`), each checked by SHA-256; a taken name lands as `name (1).ext` unless `--overwrite` |
 | `get GUEST_PATH [HOST_DIR] [--task NAME]` | Copy files out of the VM (refused while the hub holds a key a site made or a window shows one; a driver recording a shield stopped, and pictures or videos made while a key showed, only at your own terminal: SECURITY.md, "Keys a site makes") |
-| `shot [HOST_PATH] [--task NAME]` | A PNG of the whole VM screen (refused while a window shows a key a site made) |
+| `shot [HOST_PATH] [--task NAME]` | A PNG of the whole VM screen (refused while a window shows a key a site made). A file that's there is replaced only once the whole picture has come (at most 128 MiB, within two minutes, above `IMPORT_MIN_FREE_GB`) |
 | `rename GUEST_PATH NEW_NAME` | Rename a file in the VM (a download saved under its id) |
 | `record start [NAME] [FPS]` / `record stop` / `record status` / `record moments FILE` | Record the whole desktop, streamed to the Mac as it records; its key moments when the action log is on. A `record stop` that was interrupted is finished by the next one: nothing is lost |
 | `recordings [--sync] [N]` | List recent recordings, and any that isn't finished with how to finish it; copy the VM's task runs to the Mac |

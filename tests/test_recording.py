@@ -28,10 +28,12 @@ import re
 import signal
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REC = os.path.join(LAB, "lib", "recording.py")
@@ -1674,6 +1676,217 @@ def description_checks():
         shutil.rmtree(td, ignore_errors=True)
 
 
+# The stand-in VM's side of a screenshot: what it sends is $SHOT_DIR/mode's.
+SHOT_SSH = r"""#!/bin/bash
+echo "$*" >> "$SHOT_DIR/asked"
+here() { echo $$ > "$SHOT_DIR/pid.new"; mv "$SHOT_DIR/pid.new" "$SHOT_DIR/pid"; }
+case "$(cat "$SHOT_DIR/mode")" in
+  whole) cat "$SHOT_DIR/new.png" ;;
+  nothing) exit 1 ;;
+  words) echo "import: unable to open X server" ;;
+  part) head -c 300 "$SHOT_DIR/new.png" ;;
+  more) cat "$SHOT_DIR/new.png" "$SHOT_DIR/new.png" ;;
+  endless) exec dd if=/dev/zero bs=1048576 count=200 2>/dev/null ;;
+  stall) head -c 300 "$SHOT_DIR/new.png"; here; exec sleep 600 ;;
+  wait) head -c 300 "$SHOT_DIR/new.png"; here
+    while [ ! -e "$SHOT_DIR/go" ]; do sleep 0.1; done
+    tail -c +301 "$SHOT_DIR/new.png" ;;
+esac
+"""
+
+
+def png(w=64, h=48, first=b"IHDR", last=b"IEND"):
+    """A whole PNG of noise (its first and last chunk under other names: not one)."""
+    chunk = lambda kind, d: struct.pack(">I", len(d)) + kind + d + struct.pack(">I", zlib.crc32(kind + d))      # noqa: E731
+    rows = b"".join(b"\0" + os.urandom(3 * w) for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(first, struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(last, b""))
+
+
+def shot_checks():
+    """`metacomputer shot`: a whole picture takes its place in one step, or what was there stays as it was, whatever the
+    VM sends and whatever ends the command; at most so much, in so long, above the Mac's reserve."""
+    print("\n# a screenshot: a whole picture in its place, or nothing changed")
+    td = tempfile.mkdtemp(prefix="mcomp-shot-")
+    pics, tools, run = (os.path.join(td, d) for d in ("pics", "tools", "run"))
+    for d in (pics, tools, run):
+        os.makedirs(d)
+    with open(os.path.join(tools, "ssh"), "w") as f:
+        f.write(SHOT_SSH)
+    os.chmod(f.name, 0o755)
+    new, before = png(), b"the picture that was there"
+    with open(os.path.join(td, "new.png"), "wb") as f:
+        f.write(new)
+    out, shields = os.path.join(pics, "desk.png"), os.path.join(run, "capture-shields.jsonl")
+    here = {"SHOT_DIR": td, "MCOMP_RUN_DIR": run, "MCOMP_MCP_HUB": "on", "PATH": tools + os.pathsep + os.environ["PATH"]}
+
+    def gone(name):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(td, name))
+
+    def begin(mode, path=out, earlier=True, cfg="", **env):
+        """`metacomputer shot PATH`, begun: the VM in MODE, a picture there already (or not)."""
+        for n in ("pid", "go", "asked"):
+            gone(n)
+        with open(os.path.join(td, "mode"), "w") as f:
+            f.write(mode)
+        for n in os.listdir(pics):
+            os.remove(os.path.join(pics, n))
+        if earlier:
+            with open(out, "wb") as f:
+                f.write(before)
+            os.chmod(out, 0o640)
+        body = ('ssh_base() { SSH_ARGS=(x); }\ngssh() { shift; ssh -T x "$@"; }\numask 022\n'
+                f'do_shot "{path}"; echo WENT-ON')
+        script = cli_script(td, ["abs_host_path", "capture_gate", "dest_mkdir", "do_shot"], body, cfg=cfg)
+        with open(os.path.join(td, "said"), "w") as said, open(os.path.join(td, "out"), "w") as o:
+            return subprocess.Popen([sys.executable, "-c", "import os, signal, sys; signal.signal(signal.SIGINT, "
+                                     "signal.SIG_DFL); os.execv('/bin/bash', ['/bin/bash', '-c', sys.argv[1]])", script],
+                                    stdin=subprocess.DEVNULL, stdout=o, stderr=said, start_new_session=True,
+                                    env=dict(os.environ, **here, **env))
+
+    def end(p, seconds=60):
+        """Its exit status (None: it was still at it after so long, and was stopped), its words, and its output."""
+        try:
+            rc = p.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            rc = None
+        with contextlib.suppress(OSError, ValueError):
+            pid = int(open(os.path.join(td, "pid")).read())
+            if rc is None or not _ended(pid, 10):
+                os.kill(pid, signal.SIGKILL)
+                rc = None                            # (the VM's side went on by itself)
+        return rc, open(os.path.join(td, "said")).read(), open(os.path.join(td, "out")).read()
+
+    def untouched():
+        """The picture that was there, as it was, and nothing beside it."""
+        try:
+            return os.listdir(pics) == ["desk.png"] and open(out, "rb").read() == before \
+                and os.stat(out).st_mode & 0o777 == 0o640
+        except OSError:
+            return False
+    try:
+        rc, said, printed = end(begin("whole", earlier=False))
+        check("shot: the picture, whole, with the rights any new file of yours gets", rc == 0 and out in printed
+              and os.listdir(pics) == ["desk.png"] and open(out, "rb").read() == new and os.stat(out).st_mode & 0o777 == 0o644,
+              (rc, said, os.listdir(pics)))
+        rc, said, printed = end(begin("whole"))
+        check("...in place of an earlier one, which keeps the rights it had", rc == 0 and os.listdir(pics) == ["desk.png"]
+              and open(out, "rb").read() == new and os.stat(out).st_mode & 0o777 == 0o640, (rc, said, os.listdir(pics)))
+        got = {}
+        for mode in ("nothing", "words", "part", "more"):
+            for earlier in (True, False):
+                rc, said, printed = end(begin(mode, earlier=earlier))
+                got[mode, earlier] = (bool(rc), untouched() if earlier else os.listdir(pics) == [], "DIE" in said, out in printed)
+        check("what isn't one whole picture (nothing, an error's words, half of one, one and more) isn't saved: the command "
+              "fails, the picture that was there is as it was, and nothing is left",
+              all(v == (True, True, True, False) for v in got.values()), got)
+        rc, said, printed = end(begin("endless"))
+        check("a VM that sends without end is stopped at a limit; the picture that was there is as it was", rc and untouched()
+              and "MiB" in said, (rc, said, os.listdir(pics)))
+        t0 = time.monotonic()
+        rc, said, printed = end(begin("stall", MCOMP_SHOT_WAIT="2"), 30)
+        check("one that sends a part and then nothing is given up on after a while, the same way", rc and untouched()
+              and time.monotonic() - t0 < 30, (rc, said, os.listdir(pics)))
+        rc, said, printed = end(begin("whole", cfg="IMPORT_MIN_FREE_GB=100000000"))
+        check("with too little free space left on this Mac nothing is asked of the VM, and it says which setting", rc
+              and untouched() and "IMPORT_MIN_FREE_GB" in said and not os.path.exists(os.path.join(td, "asked")), (rc, said))
+
+        # While it comes, and stopped then in every way there is.
+        got = {}
+        for how in ("INT", "TERM", "HUP", "KILL"):
+            p = begin("wait")
+            up = _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None) and p.poll() is None
+            rest = [n for n in os.listdir(pics) if n != "desk.png"]
+            private = [n.startswith(".") and os.stat(os.path.join(pics, n)).st_mode & 0o777 == 0o600 for n in rest] == [True]
+            kept = os.path.exists(out) and open(out, "rb").read() == before
+            if up:
+                (os.killpg if how in ("INT", "HUP") else os.kill)(p.pid, getattr(signal, "SIG" + how))
+            rc, said, printed = end(p)
+            got[how] = (up, private, kept, rc not in (0, None), _until(untouched, 20), "WENT-ON" in printed)
+        check("until it's whole it's in a private file of yours alone; the command stopped meanwhile (Ctrl-C, SIGTERM, its "
+              "terminal closed, a kill) leaves nothing of it, nor anything of the VM's side running",
+              all(v == (True, True, True, True, True, False) for v in got.values()), got)
+
+        # A secret on screen while it's taken, though none was before.
+        got = {}
+        for name, events in (("on screen now", ("start",)), ("on screen for a moment", ("start", "end"))):
+            p = begin("wait")
+            _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None)
+            with open(shields, "w") as f:
+                for event in events:
+                    f.write(json.dumps({"event": event, "id": "s1", "t": time.time(), "window_id": 7}) + "\n")
+            open(os.path.join(td, "go"), "w").close()
+            rc, said, printed = end(p)
+            got[name] = (bool(rc), untouched(), "secret" in said, out in printed)
+            os.remove(shields)
+        check("a secret a site made that comes on screen while it's taken: refused, nothing saved",
+              all(v == (True, True, True, False) for v in got.values()), got)
+
+        # A path you name: a link leads to the file that gets the picture, as writing to it does; what isn't a file is
+        # refused, before anything is asked of the VM.
+        real, link = os.path.join(td, "elsewhere.png"), os.path.join(td, "link.png")
+        with open(real, "wb") as f:
+            f.write(before)
+        os.symlink(real, link)
+        rc, said, printed = end(begin("whole", path=link))
+        ok = rc == 0 and os.readlink(link) == real and open(real, "rb").read() == new
+        os.remove(real)
+        rc2, said2, printed2 = end(begin("whole", path=link))
+        check("a link: the file it points at gets the picture (made if it isn't there), and the link stays", ok and rc2 == 0
+              and os.path.islink(link) and open(real, "rb").read() == new, (ok, rc, said, rc2, said2))
+        os.mkfifo(os.path.join(td, "pipe.png"))
+        os.mkdir(os.path.join(td, "folder.png"))
+        ro, dangling = os.path.join(td, "ro.png"), os.path.join(td, "dangling.png")
+        with open(ro, "wb") as f:
+            f.write(before)
+        os.chmod(ro, 0o444)
+        os.symlink(os.path.join(td, "no-folder", "x.png"), dangling)
+        got = {}
+        for name in ("pipe.png", "folder.png", "ro.png", "dangling.png"):
+            rc, said, printed = end(begin("whole", path=os.path.join(td, name)), 20)
+            got[name] = (bool(rc), "DIE" in said, name in printed, os.path.exists(os.path.join(td, "asked")))
+        check("a pipe, a folder, a file you may not write to and a link to nowhere: refused before the VM is asked, and left as "
+              "they are", all(v == (True, True, False, False) for v in got.values()) and open(ro, "rb").read() == before
+              and stat.S_ISFIFO(os.lstat(os.path.join(td, "pipe.png")).st_mode) and os.listdir(os.path.join(td, "folder.png")) == [],
+              got)
+
+        # One that was killed where nothing can clean up leaves its private file: the next in that folder removes it.
+        dead = subprocess.Popen(["/usr/bin/true"])
+        dead.wait()
+        p = begin("wait", earlier=False)
+        for n in (f".metacomputer-shot-{dead.pid}-0123abcd", f".metacomputer-shot-{os.getpid()}-0123abcd", ".mine"):
+            open(os.path.join(pics, n), "w").close()
+        _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None)
+        open(os.path.join(td, "go"), "w").close()
+        end(p)
+        left = os.listdir(pics)
+        q = begin("whole", earlier=False)
+        end(q)
+        for n in left:
+            open(os.path.join(pics, n), "w").close()
+        sys.path.insert(0, os.path.join(LAB, "lib"))
+        r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "shot.py"), out, "--min-free-gb", "0", "--",
+                            "/bin/cat", os.path.join(td, "new.png")], capture_output=True, text=True, env=dict(os.environ, **here))
+        check("the private file of one that was killed is removed by the next in that folder; one still at work's isn't, nor "
+              "any other file", r.returncode == 0 and sorted(os.listdir(pics)) == [
+                  f".metacomputer-shot-{os.getpid()}-0123abcd", ".mine", "desk.png"], (r.returncode, r.stderr, os.listdir(pics)))
+        import shot
+        whole = lambda b: shot.whole_png(io.BytesIO(b), len(b))         # noqa: E731
+        at = new.index(b"IDAT") + 40
+        got = {"whole": whole(new), "one pixel wide": whole(png(1, 1)), "a byte changed": whole(new[:at] + bytes([new[at] ^ 1]) + new[at + 1:]),
+               "no end": whole(new[:-12]), "more after it": whole(new + b"\0"), "no header": whole(png(first=b"teXt")),
+               "another end": whole(png(last=b"teXt")), "no picture": whole(new[:33] + new[-12:]), "no width": whole(png(0, 1)),
+               "a chunk past the end": whole(new[:33] + b"\xff\xff\xff\xff" + new[37:]), "a JPEG": whole(b"\xff\xd8\xff" * 200),
+               "empty": whole(b"")}
+        check("a whole PNG is told from a cut, a changed and any other file", got == {k: k in ("whole", "one pixel wide") for k in got}, got)
+    finally:
+        os.chmod(os.path.join(td, "ro.png"), 0o644) if os.path.exists(os.path.join(td, "ro.png")) else None
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def main():
     if not shutil.which("ffmpeg"):
         print("SKIP: ffmpeg is not installed")
@@ -1807,6 +2020,7 @@ def main():
         stop_cut_short_checks()
         own_name_checks()
         description_checks()
+        shot_checks()
         task_sync_checks()
     finally:
         if before is None:

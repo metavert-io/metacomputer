@@ -2100,6 +2100,9 @@ say which mode is.
   recordings, and the VM can write anything there. One is read only up to 4 MB, never through a link and never from a
   pipe or a device; one that's bigger, nested too deep or isn't a JSON object counts as no description, so it can't stop
   `metacomputer recordings`, `record moments`, or the copy before a reset, a restore or a baseline.
+- **A screenshot is one whole picture, or nothing changes.** `metacomputer shot` takes at most 128 MiB from the VM,
+  within two minutes, and only while that leaves this Mac its reserve. It goes into a private file and takes its place
+  only once it's a whole PNG; whatever goes wrong, a file that was there before is as it was and nothing partial is left.
 - **Its events carry nothing the VM chose.** A VM that holds a value from the vault
   could spell it in a file name, a size, a video's own length or its recorder's
   reply. So `task.recording_failed` gives a fixed reason category, never what the
@@ -4378,7 +4381,8 @@ screenshot and the refusals name each window still to read and why its last read
   zoom refused, in a batch's step too; a note only when it asked for a picture);
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
-  step's screenshot is turned off;
+  step's screenshot is turned off (`shot` looks again once its picture is here, and doesn't keep one taken while a window
+  went on display);
 - **the driver's own recording** (`start_recording`), which lives in the VM where nothing on the Mac can blank it, is
   stopped by the hub when a window goes on display or a shield starts, whether or not this hub started it, and its
   folder is quarantined (`RUN_DIR/capture-quarantine.jsonl`): `metacomputer get`, `task finish`, the task copier and

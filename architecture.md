@@ -1013,6 +1013,11 @@ stops if it can't, without `--force`), and `record start` finishes a
 streamed recording whose stream had ended, or one whose `record stop` was cut short, before it
 starts a new one.
 
+`metacomputer shot` runs `import` in the VM's session over SSH and saves what comes through
+`lib/shot.py`: at most 128 MiB within 120 s (`MCOMP_SHOT_WAIT`), above the Mac's reserve, into a
+private file in the destination's folder that's renamed into place once it's a whole PNG and
+`lib/capture_gate.py` has been asked a second time.
+
 ## Lifecycle
 
 | Command | Implementation |
