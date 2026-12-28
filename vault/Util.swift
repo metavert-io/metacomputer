@@ -597,6 +597,9 @@ func lastAuditEvent(_ path: String) -> (Int, String) {
 let auditReadMax = 1 << 30
 /// What everything that reads it says when it can't.
 let auditUnreadable = "audit.jsonl here can't be read, or is over 1 GiB"
+/// Longer than any record of the vault's: boundAuditRecord keeps one within 64 KiB, and the chain's own fields add a few
+/// hundred bytes.
+let auditLineMax = 128 << 10
 
 /// Whether the audit log is there and can be read (one over auditReadMax isn't).
 func auditReadable(_ path: String) -> Bool {

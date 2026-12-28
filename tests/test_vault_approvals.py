@@ -1007,6 +1007,61 @@ def run(td, procs):
     check("...`--no-require-presence` still turns it off for that unlock, and once the log can be read again the setting holds",
           on_e is False and "can't tell whether" in text_e and on_f is False and "can't tell whether" not in text_f, (on_e, text_e[-400:], on_f))
 
+    # Which setting is the last, when the log has more in it than the vault wrote, one after another
+    def v2_with(log):
+        """v2 with this log and the file that says off: whether presence mode is on, and what the unlock said."""
+        with open(log2, "w") as f:
+            f.write(log)
+        shutil.copy(v2_off, os.path.join(v2, "vault.json"))
+        try:
+            return v2_unlocked_presence()
+        except AssertionError as e:
+            return None, str(e)
+    v2_set = lambda mode: tty([BIN, "presence", mode], [("Vault passphrase", PASS + "\n")], extra=X)  # noqa: E731
+    v2_set("on")
+    log_on = open(log2).read()                                        # ends with a real `presence on`
+    lines = log_on.splitlines()
+    j = next(i for i, l_ in enumerate(lines) if '"mode":"off"' in l_ and '"mac":' in l_)      # an earlier, real `presence off`
+    early = json.loads(lines[j])
+    before = canon({"seq": early["seq"] - 1, "hash": early["prev"]})
+    got = {what: v2_with(log_on + more) for what, more in (
+        ("a made-up line that says it's the one before it", before + "\n" + lines[j] + "\n"),
+        ("the real line before it", lines[j - 1] + "\n" + lines[j] + "\n"),
+        ("a line with a number no count reaches", '{"hash":"x","seq":9223372036854775807}\n' + lines[j] + "\n"))}
+    check("an old `presence off` copied to the log's end relaxes nothing, whatever line is put in front of it",
+          all(on is True and "older copy" in text for on, text in got.values()), {k: (on, text[-200:]) for k, (on, text) in got.items()})
+    changed = lines[0].replace('"result":"ok"', '"result":"no"')
+    on_g, text_g = v2_with("\n".join([changed] + lines[1:]) + "\n")
+    v2_set("off")
+    on_h, text_h = v2_unlocked_presence()
+    check("an earlier record changed in the log doesn't hide a later `presence on`, and a real `presence off` after it still counts",
+          changed != lines[0] and on_g is True and "older copy" in text_g and on_h is False and "older copy" not in text_h,
+          (on_g, text_g[-300:], on_h, text_h[-300:]))
+    os.remove(log2)
+    v2_set("on")
+    on_i, text_i = v2_with(open(log2).read())
+    long = {"op": "fill", "result": "locked", "name": "x" * 65400, "seq": 1, "prev": "0" * 64, "ts": last["ts"],
+            "id": "00000000-0000-4000-8000-00000000f0f1"}             # (as long as one gets: 64 KiB and the chain's own fields)
+    long["hash"] = hashlib.sha256(canon(long).encode()).hexdigest()
+    with open(log2, "w") as f:
+        f.write(canon(long) + "\n")
+    v2_set("on")
+    recs = [json.loads(l_) for l_ in open(log2)]
+    on_j, text_j = v2_with(open(log2).read())
+    check("a `presence on` counts as the log's first record, and after a very long one", on_i is True and "older copy" in text_i
+          and len(recs) == 2 and recs[1]["prev"] == long["hash"] and on_j is True and "older copy" in text_j,
+          (on_i, text_i[-300:], len(recs), on_j, text_j[-300:]))
+    with open(log2, "a") as f:
+        f.write('{"hash":"x","op":"fill","pad":[' + "0," * (16 << 20) + '0],"seq":3}\n')
+    shutil.copy(v2_off, os.path.join(v2, "vault.json"))
+    uu = start_unlock(["--for", "5m", *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
+    used = subprocess.run(["ps", "-o", "time=", "-p", str(uu.pid)], capture_output=True, text=True).stdout.strip()
+    text_k = uu.text()
+    lock(uu)
+    seconds = sum(float(x) * 60 ** n for n, x in enumerate(reversed(used.split(":")))) if used else None
+    check("...and a line longer than any record is passed over unread: it doesn't hold the unlock up, and the setting before it counts",
+          "older copy" in text_k and seconds is not None and seconds < 5, (used, text_k[-300:]))
+
     # --- 7. a release build goes to the real framework: the stand-in doesn't approve it --------------------------
     # `selftest --local-auth` asks LocalAuthentication once, through the same function every approval uses, and
     # touches no vault and no log. A release build runs it only with MCOMP_VAULT_LOCAL_AUTH=noninteractive, which

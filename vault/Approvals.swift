@@ -502,34 +502,51 @@ func resolvePresence(flag: Bool?, setting: String?, biometry b: Biometry, detail
 }
 
 /// What the audit log says about presence: whether Touch ID was ever seen enrolled, and the last `presence on|off|auto`
-/// setting that is authenticated: its creation MAC checks out under the vault's audit key (only a command that opened
-/// the vault with the passphrase can make one) and it sits where the chain says (its seq follows the line before it and
-/// its prev is that line's hash, so a genuine old record copied to the end doesn't count). A vault file put back to an
-/// older copy (any program running as you can do that) loses both from inside the vault; the log, appended to
-/// separately, still has them. The caller only ever makes presence mode stricter with this: a Touch ID record, real
-/// or not, can only keep it on, and a setting counts only when it's authenticated. `unreadable`: the log is there but
-/// can't be read (or is over 1 GiB), which is never "it says nothing".
+/// setting that is authenticated: its line is exactly as the vault wrote it and its creation MAC checks out under the
+/// vault's audit key (only a command that opened the vault with the passphrase can make one). A genuine old record can be
+/// copied to the end, so the last line isn't always the last setting: one that would loosen the setting before it counts
+/// only with a later number and a later time, both under its MAC. (Written after the Mac's clock was set back, its time is
+/// earlier: then the chain has to hold from the log's first line to it.) A stricter one always counts. A vault file put back
+/// to an older copy (any program running as you can do that) loses both from inside the vault; the log, appended to
+/// separately, still has them. The caller only ever makes presence mode stricter with this: a Touch ID record, real or not,
+/// can only keep it on, and a setting counts only when it's authenticated. `unreadable`: the log is there but can't be read
+/// (or is over 1 GiB), which is never "it says nothing".
 func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, lastMode: String?, unreadable: Bool) {
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return (false, nil, fileExists(paths.audit)) }
-    var seen = false
-    var last: String?
-    var prevSeq: Int?
-    var prevHash: String?
+    let lines = bytes.split(separator: 0x0A)
     let marker = Array("\"op\":\"presence\"".utf8)
-    for raw in bytes.split(separator: 0x0A) {
+    var seen = false, broken = false
+    var last: (mode: String, seq: Int, at: Int64)?
+    for (i, raw) in lines.enumerated() where raw.count <= auditLineMax && raw.firstRange(of: marker) != nil {
         let line = Array(raw)
-        // Every line's place in the chain; only presence records are parsed in full.
-        guard line.count < 65536, let o = parseJSONObject(line) else { prevSeq = nil; prevHash = nil; continue }
-        let seq = (o["seq"] as? NSNumber)?.intValue
-        let hash = o["hash"] as? String
-        defer { prevSeq = seq; prevHash = hash }
-        guard line.firstRange(of: marker) != nil, o["op"] as? String == "presence", let mode = o["mode"] as? String else { continue }
+        guard let o = parseJSONObject(line), o["op"] as? String == "presence", let mode = o["mode"] as? String else { continue }
         if mode == "biometry_seen" { seen = true; continue }
         guard ["on", "off", "auto"].contains(mode), let k = macKey, let mac = o["mac"] as? String, mac == auditRecordMAC(k, o),
-              let s = seq, let ps = prevSeq, s == ps + 1, let p = o["prev"] as? String, p == prevHash, hash == eventHash(o) else { continue }
-        last = mode
+              let seq = auditSeq(o), auditLineAsWritten(line, o), o["hash"] as? String == eventHash(o) else { continue }
+        let at = Int64(epochNanos(o["ts"] as? String ?? "")) ?? 0
+        if let l = last, presenceRank(mode) <= presenceRank(l.mode) {
+            if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i]) }
+            if seq <= l.seq || (at <= l.at && broken) { continue }
+        }
+        last = (mode, seq, at)
     }
-    return (seen, last, false)
+    return (seen, last?.mode, false)
+}
+
+/// Whether the audit log's chain holds through these lines, its first ones: every record exactly as the vault wrote it, with
+/// the hash it says, numbered one more than the record before it and linked to it (or to the bytes of a line that isn't one).
+func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>) -> Bool {
+    var before = 0, link = zeroHash
+    for raw in lines {
+        let line = Array(raw)
+        guard line.count <= auditLineMax, let e = parseJSONObject(line), let seq = auditSeq(e), let hash = e["hash"] as? String else {
+            link = sha256Hex(line)
+            continue
+        }
+        guard seq == before + 1, e["prev"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }
+        (before, link) = (seq, hash)
+    }
+    return true
 }
 
 /// How strict a presence setting is: on, then the default (auto), then off.

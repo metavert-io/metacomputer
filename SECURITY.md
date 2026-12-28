@@ -3351,12 +3351,15 @@ Unattended rules are made the same way, with the rule and its expiry in the dial
   the file's (on, then auto, then off), the stricter one holds, the unlock says the file may
   be an older copy, and that goes in the log (`rollback_suspected`). A setting in the log
   counts only when it's authenticated: its creation MAC checks out under the vault's audit
-  key, which only a command that opened the vault with the passphrase has, and it sits
-  where the chain says (a genuine old record copied to the end doesn't count). A record any
-  program adds without that can only make presence mode stricter (a Touch ID record), never
-  looser. A log that's there but can't be read, or is over 1 GiB (it isn't read then), can't
-  answer, so presence mode stays on for that unlock, which says why (`--no-require-presence`
-  still turns it off for one unlock). What this doesn't stop: putting back both the vault
+  key, which only a command that opened the vault with the passphrase has. A genuine old
+  record copied to the end doesn't count, whatever line stands before it: one that would
+  loosen the setting before it needs a later number and a later time, both covered by its
+  MAC. (Written after this Mac's clock was set back, its time is earlier: then the chain
+  has to hold from the log's first line to it.) A record any program adds without a MAC
+  can only make presence mode stricter (a Touch ID record), never looser. A log that's
+  there but can't be read, or is over 1 GiB (it isn't read then), can't answer, so
+  presence mode stays on for that unlock, which says why (`--no-require-presence` still
+  turns it off for one unlock). What this doesn't stop: putting back both the vault
   file and the audit log (cutting the log off before those records) to matching older
   copies. An audit sink, which received the records as they happened, still shows them.
   Keeping this state somewhere a program of yours can't rewrite (the Secure Enclave or a

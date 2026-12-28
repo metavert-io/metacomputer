@@ -1099,6 +1099,20 @@ def audit_start_and_end():
             and "known.sorted(by: { $0.key < $1.key }) where seen[seq] != h" in v)
 
 
+def presence_history_chained():
+    """auditPresenceHistory: a setting counts only with a right creation MAC, on a line exactly as written; one no stricter than
+    the last only with a later number, and a later time too unless the chain holds from the log's first line to it."""
+    a = raw("vault/Approvals.swift")
+    f, g = a[a.index("func auditPresenceHistory("):a.index("func auditChainHolds(")], a[a.index("func auditChainHolds("):a.index("/// How strict a presence setting is")]
+    return ("let mac = o[\"mac\"] as? String, mac == auditRecordMAC(k, o)," in f
+            and "let seq = auditSeq(o), auditLineAsWritten(line, o), o[\"hash\"] as? String == eventHash(o) else { continue }" in f
+            and "if let l = last, presenceRank(mode) <= presenceRank(l.mode) {" in f
+            and "if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i]) }" in f
+            and "if seq <= l.seq || (at <= l.at && broken) { continue }" in f and f.count("continue") == 4
+            and "var before = 0, link = zeroHash" in g
+            and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
+
+
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
     counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
@@ -4767,6 +4781,10 @@ CLAIMS = [
      and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (s.convex) wins.push(s.pts); else { if (concave) return false; concave = s.pts; } }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "for (const w of wins) { V = clipBy(V, w); if (!V.length) return false; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"A genuine old\s+record copied to the end doesn't count, whatever line stands before it: one that would\s+loosen the setting "
+                    r"before it needs a later number and a later time, both covered by its\s+MAC\. \(Written after this Mac's clock was "
+                    r"set back, its time is earlier: then the chain\s+has to hold from the log's first line to it\.\)",
+     lambda m: presence_history_chained()),
     ("SECURITY.md", r"A record counts only while its line is \*\*exactly what the vault wrote\*\*, its canonical\s+JSON\. With a key "
                     r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
      lambda m: audit_lines_exact()),

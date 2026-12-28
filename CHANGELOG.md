@@ -329,6 +329,10 @@ All notable changes to metacomputer are recorded here. The format follows
   nothing proves them.
 - **One bad line in the audit log stops nothing.** A line with a huge number ended the unlock, and half a line, left when
   the power went, took the next record with it.
+- **Only the last `presence on|off|auto` setting in the audit log counts** (`vault/Approvals.swift`; SECURITY.md, "Presence
+  mode"). An unlock compares it with the vault file's, to notice a file put back to an older copy. An old setting copied
+  behind it never takes its place, whatever line stands before it. One that's the log's first record, or that comes after a
+  very long one, was passed over and counts now.
 
 ## [0.10.0] - 2026-12-23
 
