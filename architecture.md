@@ -190,7 +190,9 @@ marker), and at a call's result after the bot check's marks.
   told what; otherwise the hub restarts with that client's settings. That's looked
   at again when the restart is made: with something using the hub by then, the
   restart is off (never kept for later). The client asks again every second while
-  it waits, so it's told then what uses the hub.
+  it waits, so it's told then what uses the hub. A hub that closes the connection
+  before it answers is going too, and the client waits for the next one the same
+  way; after three such ends it says so.
 - **When it ends.** After `HUB_IDLE` (10 minutes) with nothing using it, on
   `metacomputer stop`, or on `metacomputer hub stop`. What uses it (`in_use`, the
   same for idle exit, a restart for other settings and `hub stop --if-idle`): a

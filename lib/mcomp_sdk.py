@@ -58,9 +58,11 @@ from mcp_client import ToolResult  # noqa: E402
 LAB = os.path.dirname(LIB)
 CLI = os.path.join(LAB, "bin", "metacomputer")
 HubError = mcp_hub.HubError
-RESTART_WAIT_S = 20.0       # a client whose settings the hub restarts for waits for that up to this long, in all, and
-RESTART_ASK_S = 1.0         # asks again this often meanwhile (after_restart)
+RESTART_WAIT_S = 30.0       # a client whose hub is going (it restarts for that client's settings, or ends) waits for the
+RESTART_ASK_S = 1.0         # next one up to this long, in all, and asks again this often meanwhile (after_restart)
+HELLO_TRIES = 3             # a hub that has closed this many of a client's connections unanswered isn't going: it says so
 NOT_RESTARTED = "the metacomputer hub didn't restart for this client's settings in time. Try again in a moment"
+CUT_OFF = "the metacomputer hub closed the connection without an answer. Try again in a moment"
 
 
 def resolve_env(cfg=None):
@@ -175,14 +177,14 @@ class Connection:
 
 
 def after_restart(env, pid, end, timeout):
-    """A socket to this VM's hub, for a client that hub pid said it restarts for: to the next hub once that one has let go
-    of its lock (never before: a hub started beside it couldn't have the lock), or to the same one after RESTART_ASK_S,
-    to be asked again, since something may have come to use it, and then it stays as it is. Up to end."""
+    """A socket to this VM's hub, for a client whose hub, pid, is going: to the next hub once that one has let go of its
+    lock (never before: a hub started beside it couldn't have the lock), or to the same one after RESTART_ASK_S, to be
+    asked again, since something may have come to use it, and then it stays as it is. None when it's still there at end."""
     look = time.monotonic() + RESTART_ASK_S
     while pid and mcp_hub.hub_pid(env) == pid:
         now = time.monotonic()
         if now >= end:
-            raise HubError(NOT_RESTARTED)
+            return None
         if now >= look:
             try:
                 return mcp_hub.connect_or_start(env, start=False)
@@ -194,14 +196,15 @@ def after_restart(env, pid, end, timeout):
 
 def open_connection(env=None, kind="sdk", session=None, tools_hash=None, timeout=20.0, spawn=None):
     """Connect to this VM's hub (starting it if needed), or with MCP_HUB=off to a core of our own, and say
-    hello. A hub with other settings that nothing uses restarts for this client: waited for, up to RESTART_WAIT_S
-    (after_restart). Returns a Connection (not yet reading: call start() after setting on_message)."""
+    hello. A hub with other settings that nothing uses restarts for this client, and one that closes the connection
+    before it has answered is going too: the next one is waited for, up to RESTART_WAIT_S (after_restart). A refusal is
+    an answer: raised at once. Returns a Connection (not yet reading: call start() after setting on_message)."""
     env = dict(os.environ if env is None else env)
     hello = {"jsonrpc": "2.0", "id": "mcomp-hello", "method": "metacomputer/hello",
              "params": {"protocol": mcp_hub.PROTOCOL, "kind": kind, "session": session, "cwd": os.getcwd(),
                         "settings": mcp_hub.settings_of(env), "tools_hash": tools_hash, "pid": os.getpid(),
                         "lessons": mcp_hub.lessons_of(env), "host": mcp_hub.host_of(env)}}
-    restart = None                               # (the hub that restarts for us, until when that's waited for)
+    restart, cut, why = None, 0, None            # (the hub that's going, until when the next is waited for); unanswered
     while True:
         core, wait = None, timeout
         if mcp_hub.mode(env) == "off":
@@ -213,13 +216,16 @@ def open_connection(env=None, kind="sdk", session=None, tools_hash=None, timeout
             sock = mcp_hub.connect_or_start(env, timeout=timeout)
         else:
             sock = after_restart(env, *restart, timeout)
-            wait = max(0.5, min(timeout, restart[1] - time.monotonic()))
+            if sock is None:
+                raise HubError(why)
+            wait = max(0.5, restart[1] - time.monotonic())
         conn = Connection(sock, core)
-        reply, why = None, "the metacomputer hub closed the connection"
+        reply, why = None, CUT_OFF
         if conn.send(hello):
-            why = "the metacomputer hub refused the connection"
             try:
                 reply = conn.read_one(wait)
+            except ConnectionError:
+                pass                             # (its end, seen as an error)
             except (OSError, ValueError) as e:
                 why = f"no answer from the metacomputer hub ({e})"
         if reply and "result" in reply:
@@ -227,14 +233,16 @@ def open_connection(env=None, kind="sdk", session=None, tools_hash=None, timeout
             return conn
         conn.close()
         err = (reply or {}).get("error") or {}
-        if (err.get("data") or {}).get("code") == "hub_restarting" or (restart and reply is None):
-            # (asked again just as it goes, it closes the connection without a word: that isn't a refusal)
-            now = time.monotonic()
-            restart = mcp_hub.hub_pid(env), restart[1] if restart else now + RESTART_WAIT_S
-            if now >= restart[1]:
-                raise HubError(NOT_RESTARTED)
-            continue
-        raise HubError(err.get("message") or why)
+        if (err.get("data") or {}).get("code") == "hub_restarting":
+            why = NOT_RESTARTED                  # (what's true if it never does)
+        elif reply is None and why is CUT_OFF and core is None:
+            cut += 1                             # (it closes its connections as it goes)
+        else:
+            raise HubError(why if reply is None else err.get("message") or "the metacomputer hub refused the connection")
+        now = time.monotonic()
+        restart = mcp_hub.hub_pid(env), restart[1] if restart else now + RESTART_WAIT_S
+        if cut >= HELLO_TRIES or now >= restart[1]:
+            raise HubError(why)
 
 
 class Hub:

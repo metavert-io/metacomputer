@@ -2774,6 +2774,9 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   runs or when the dispatch lock can't be had, and the client that wanted it hears so within seconds; one whose hub
   never restarts says that it didn't, and one whose hub takes seconds to go starts the next only once it has gone; and
   a look at whether it's idle that fails doesn't end the hub;
+- a hub that closes a client's connection once it has read the hello, without an answer: the client asks again and is
+  let in, by the same hub or by the next one when that hub ends; after three times it says so; a refusal is final at
+  once;
 - a driver recording the driver can't be asked about: refused in the session that started it (one the driver ended),
   it's asked without a session, and the hub goes by that; an odd answer, an error, one that says nothing or none
   leaves the recording counted as running nine asks in a row, any answer that says it runs starts the count again, and

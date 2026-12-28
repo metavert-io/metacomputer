@@ -1037,6 +1037,50 @@ def own_stop_checks():
     clear_claims()
 
 
+def hung_up_checks():
+    """A hub that closes a client's connection before it has answered the hello is one that's going (a restart, its end): the
+    client waits for it, then asks again. A refusal is an answer."""
+    print("a hub that closes the connection before it answers")
+
+    def connect(r, hello, **settings):
+        """(what a client's told, None when it's let in; how many hellos the hub read), the hub's answer to the n-th one
+        being hello(n) when that isn't None: False closes the connection there without a word."""
+        real, seen = r.hub.on_hello, []
+
+        def on_hello(c, msg):
+            seen.append(msg.get("method"))
+            mine = hello(len(seen))
+            return real(c, msg) if mine is None else mine
+        r.hub.on_hello, told = on_hello, None
+        try:
+            mcomp_sdk.Hub(env=dict(r.env, **settings), timeout=20).connect().close()
+        except mcp_hub.HubError as e:
+            told = str(e)
+        r.hub.on_hello = real
+        return told, len(seen)
+    r = Running()
+    got = connect(r, lambda n: False if n == 1 else None)
+    check("a hub that closes the connection once it has read the hello, and answers the next: the client is let in",
+          got == (None, 2) and r.t.is_alive(), got)
+    got = connect(r, lambda n: False)
+    check("…one that does so each time: the client says so after three", "closed the connection without an answer"
+          in (got[0] or "") and got[1] == 3 and r.t.is_alive(), got)
+    r.hub.capture.register("mc-example-value-0123456789", W, 50, None, "a password")
+    got = connect(r, lambda n: None, MCOMP_COORD_GUARD="off")
+    check("…a refusal is an answer: the client hears it at once and doesn't ask again", "it holds a key a site made"
+          in (got[0] or "") and got[1] == 1, got)
+    r.hub.capture.release()
+    r.stop()
+
+    r = Running()
+    got = connect(r, lambda n: r.server.stop("test") or False)
+    check("a hub that ends as a client says hello: the client waits for it to go, and the next hub lets it in",
+          got == (None, 1) and not r.t.is_alive() and mcp_hub.hub_pid(r.env) not in (None, os.getpid()),
+          (got, r.t.is_alive(), mcp_hub.hub_pid(r.env)))
+    r.stop()
+    mcp_hub.stop_hub(r.env)
+
+
 def limit_checks():
     print("message limits and a client that stops reading")
     old = (mcp_hub.MAX_CLIENT_MSG, mcp_hub.MAX_UPSTREAM_MSG, mcp_hub.MAX_BACKLOG_MSGS, mcp_hub.MAX_BACKLOG_BYTES,
@@ -7088,6 +7132,7 @@ def main():
         session_checks()
         lifecycle_checks()
         own_stop_checks()
+        hung_up_checks()
         limit_checks()
         owner_checks()
         read_renewal_checks()
