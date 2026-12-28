@@ -230,11 +230,12 @@ timeout_s = 30                   # 1 to 300; 60 when left out
   another computer selected refuse, naming the one to select (`--vm NAME`).
 - `task verify` doesn't wait for the agent to release the computer (the agent asking holds it). Verifying, fixing and
   verifying again is fine: every run is kept.
-- **Reading them:** `task show NAME --json` (`metacomputer.task-show/1`: task.json, every verdict as written
-  but for keys in its details, masked as it's read, artifacts.json, which fields are untrusted) and `task list --json` (`metacomputer.task-list/1`) read only
-  `results/`. An agent sees the tasks started from its own project's folder (or a folder inside it; a task started
-  from the home folder, only there); the person at their own terminal sees every task. results/ and each task's
-  folder are 0700, the task's own records in them (task.json, the contract, verdicts, artifacts.json) 0600.
+- **Reading them:** `task show NAME --json` (`metacomputer.task-show/1`: task.json, every verdict as written but for
+  keys in its details, artifacts.json, which fields are untrusted) and `task list --json` (`metacomputer.task-list/1`)
+  read these records from `results/` only. `task show` also asks the hub of the task's computer, if one runs, which
+  values to mask in the details. An agent sees the tasks started from its own project's folder (or a folder inside
+  it; a task started from the home folder, only there); the person at their own terminal sees every task. results/ and
+  each task's folder are 0700, the task's own records in them (task.json, the contract, verdicts, artifacts.json) 0600.
 
 ## Configuration
 
