@@ -1063,15 +1063,19 @@ def shared_signs_not_guessed():
 
 def caps_currency_kept():
     """Changing the caps' currency refuses unless every cap is given again; one store's cap changes that store's alone; and what was
-    spent in another currency is never counted as nothing: capsProblem asks CardCaps.uncounted, and policy says what it holds up."""
-    p, ps, ap = raw("vault/Payments.swift"), raw("vault/PaymentServer.swift"), raw("vault/Approvals.swift")
+    spent in another currency is never counted as nothing: capsProblem asks CardCaps.uncounted, and policy says what it holds up.
+    Amounts without --currency are read in the card's own: with set --replace, once the card is at hand."""
+    p, ps, ap, c = raw("vault/Payments.swift"), raw("vault/PaymentServer.swift"), raw("vault/Approvals.swift"), raw("vault/Commands.swift")
     f = p[p.index("if let ex = existing, ex.currency != cur {"):p.index("var caps = (existing?.currency == cur ? existing : nil)")]
     return (all(x in f for x in ('missing.append("--max-purchase (now', 'missing.append("--max-per (now', 'missing.append("--merchant-max for',
                                  "guard missing.isEmpty else {"))
             and "var merchants = caps.merchants ?? []\n" in p
             and "guard e.card == card, e.unaccounted == true || e.currency != currency else { return nil }" in p
             and "caps.uncounted(p.spend ?? [], card: id, at: origin, now: now).first?.entry" in ps
-            and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap)
+            and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap
+            and 'let cur = (a.last("currency") ?? existing?.currency ?? "USD").uppercased()' in p
+            and 'parseCardOptions(a, existing: nil, amounts: !isPay || !a.has("replace") || a.last("currency") != nil)' in c
+            and "let o = try parseCardOptions(a, existing: same?.caps)" in c)
 
 
 def single_use_per_number():
@@ -4850,8 +4854,8 @@ CLAIMS = [
                     r"each one left\s+out",
      lambda m: caps_currency_kept()),
     ("docs/payments.md", r"Given again, it changes\s+that merchant's cap and leaves the others\.\s+- `--currency CODE`: the currency the "
-                         r"caps are in \(USD unless you say\)\. To change it, give every cap again in the new one:\s+`policy` names any "
-                         r"you left out, and changes nothing",
+                         r"caps are in \(unless you say: the one the card's caps have, or USD for its first\)\.\s+To change it, give every "
+                         r"cap again in the new one: `policy` names any you left out, and changes nothing",
      lambda m: caps_currency_kept()),
     ("docs/payments.md", r"A single-use card's new number has\s+its own one purchase, and can start it while one with the old number is "
                          r"still open: that one's end leaves it in the vault\.",

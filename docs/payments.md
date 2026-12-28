@@ -171,8 +171,8 @@ metacomputer secrets policy agentvisa --pay agent --currency USD --max-purchase 
 - `--max-per AMOUNT/PERIOD`: the most in any rolling period (1h to 366d), across merchants.
 - `--merchant-max https://site=AMOUNT/PERIOD` (repeatable): the most at one merchant in a period. Given again, it changes
   that merchant's cap and leaves the others.
-- `--currency CODE`: the currency the caps are in (USD unless you say). To change it, give every cap again in the new one:
-  `policy` names any you left out, and changes nothing.
+- `--currency CODE`: the currency the caps are in (unless you say: the one the card's caps have, or USD for its first).
+  To change it, give every cap again in the new one: `policy` names any you left out, and changes nothing.
 - `--allow-frame https://pay.example` (repeatable): a payment form's site the agent card may give parts to; with no
   question asked, it refuses any other. `--no-frames` clears them.
 - `--no-caps` clears the caps; `--pay ask` makes it ask again. `policy` needs your own terminal, prints the warning

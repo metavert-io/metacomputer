@@ -431,7 +431,8 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let kind = a.last("kind") ?? ""
     guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw usageError("--kind password, totp, text, api, card or shop") }
     let isPay = kind == "card" || kind == "shop"
-    let cardOpts = try parseCardOptions(a, existing: nil)
+    // (Amounts typed without --currency are in the card's own, so with --replace they're read once its settings are at hand.)
+    let cardOpts = try parseCardOptions(a, existing: nil, amounts: !isPay || !a.has("replace") || a.last("currency") != nil)
     if kind != "card" && (cardOpts.singleUse || cardOpts.merchantLocked || cardOpts.allowFrames != nil) {
         throw usageError("--single-use, --merchant-locked and --allow-frame go with --kind card")
     }

@@ -688,7 +688,8 @@ func reusableCardWarning(_ s: Secret?) -> String? {
     """
 }
 
-func parseCardOptions(_ a: Args, existing: CardCaps?) throws -> CardOptions {
+/// `amounts`: false leaves the caps out (their currency isn't known yet).
+func parseCardOptions(_ a: Args, existing: CardCaps?, amounts: Bool = true) throws -> CardOptions {
     var o = CardOptions()
     if let p = a.last("pay") {
         guard ["ask", "agent"].contains(p) else { throw usageError("--pay ask (every purchase asks you; the default) or agent (purchases within the caps don't ask)") }
@@ -715,7 +716,7 @@ func parseCardOptions(_ a: Args, existing: CardCaps?) throws -> CardOptions {
         o.allowFrames = fr
     }
     let capFlags = ["max-purchase", "max-per", "merchant-max"].filter { a.last($0) != nil }
-    if a.last("currency") != nil || !capFlags.isEmpty {
+    if amounts && (a.last("currency") != nil || !capFlags.isEmpty) {
         guard !o.clearCaps else { throw usageError("--no-caps clears the caps: leave out --currency, --max-purchase, --max-per and --merchant-max") }
         let cur = (a.last("currency") ?? existing?.currency ?? "USD").uppercased()
         guard validCurrency(cur) else { throw usageError("--currency: a three-letter code like USD or EUR") }

@@ -3997,9 +3997,9 @@ for the buyer (refused before anything is asked or read), and rules that can't b
 answer: "can't tell", which an agent card refuses and an ask card's question shows); an agent card (no question within
 its caps; refused over a purchase, period and store cap, in another or an unsupported currency, with no currency, with
 open purchases holding their amount, at a payment form's site it wasn't allowed); tightening a policy ending an approved
-purchase; a card's new number (a single-use card's own one purchase, also while one with the old number is open);
-totals (the amount after "Total", never "Total savings"; a hidden element, two amounts or zero refused); the
-spending record (counted before a part leaves and kept when the fill fails; a write that fails refuses the part; at its
+purchase; a card's new number (a cap typed with it in the card's own currency; a single-use card's own one purchase, also
+while one with the old number is open); totals (the amount after "Total", never "Total savings"; a hidden element, two
+amounts or zero refused); the spending record (counted before a part leaves and kept when the fill fails; a write that fails refuses the part; at its
 limit, set low with `MCOMP_VAULT_TEST_LEDGER_MAX`, purchases refused); a VM whose helper doesn't hold the tab to the shop
 (refused); human mode (the total after its label, the focused field); the Shop CLI (nothing run before the user pins it,
 a request naming a program refused, a clean environment, a changed package refused); a Shop spend request's single-use

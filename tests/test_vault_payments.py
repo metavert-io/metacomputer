@@ -2060,6 +2060,12 @@ def run(td, procs):
         rc2, out = card_tty("countcard", ["--replace", "--origin", SITE])
         check("what the card spent before goes on counting toward its caps after a new number", rc == rc2 == 0 and before == "USD 3.00"
               and spent("countcard") == before, (before, spent("countcard"), out[-400:]))
+        rc, _ = card_tty("dinarcard", ["--label", "Dinar Card", "--currency", "KWD", "--max-purchase", "10.500"], number=NUMBER2)
+        rc2, out = card_tty("dinarcard", ["--replace", "--max-purchase", "12.250"], number=NUMBER2)
+        rc3, out3 = card_tty("dinarcard", ["--replace", "--max-purchase", "12.2505"], number=NUMBER2, upto=1)
+        check("a cap given with the new number, without --currency, is read in the card's own: three decimals in dinars; one more is refused "
+              "before the number is asked for", rc == rc2 == 0 and caps_of("dinarcard") == "at most KWD 12.250 a purchase" and rc3 != 0
+              and "an amount in KWD" in out3 and "Card number" not in out3, (rc, rc2, out[-300:], caps_of("dinarcard"), rc3, out3[-300:]))
 
         # A single-use card's number, given to a shop that declines it, and a new one put in while that purchase is still open
         def names():
