@@ -3909,6 +3909,17 @@ def dialog_checks():
     lines = [handoff.reset_line((s, "2", still), unnamed) for s, still in (("removed", False), ("removed", True), ("failed", False))]
     check("an agent without a name of its own: \"Your agent\" only where a sentence starts", unnamed == "Your agent"
           and all("your agent's leftover virtual input devices" in x and "Your agent" not in x for x in lines), lines)
+    import events
+    said, real = [], events.emit
+    events.emit = lambda source, kind, msg, *a, **kw: said.append(msg)
+    try:
+        for status in ("done", "cancelled", "timed_out"):
+            handoff.emit_end({"id": "h-1", "status": status, "why": "login", "opened": 1.0, "ended": 61.0,
+                              "agent": owners.UNKNOWN_AGENT})
+    finally:
+        events.emit = real
+    check("...in the events that say how a handoff ended, too", len(said) == 3
+          and all("your agent" in x and "Your agent" not in x for x in said), said)
     long_say = "x" * 600
     check("the dialog's text is cleaned and capped (240 characters)", len(handoff.dialog_text(long_say)) == 240
           and handoff.dialog_text("a\x1b[31mb\nc") == "a [31mb c", handoff.dialog_text("a\x1b[31mb\nc"))
