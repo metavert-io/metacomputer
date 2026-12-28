@@ -540,11 +540,15 @@ def built_before_baseline():
 
 def two_files_stay_two():
     """A file whose name another has on the Mac's disk is left out, named and never counted as copied: in a stream, onto
-    what the Mac had, in the harness's copy, and in what `reset` asks before it deletes (tests/test_guest_import.py)."""
+    what the Mac had, in the harness's copy, and in what `reset` asks before it deletes. One the Mac has under another
+    spelling of its path is that file only with the same contents, and the copy and `reset` find it the same way
+    (tests/test_guest_import.py)."""
     gi, har = raw("lib/guest_import.py"), raw("lib/harness.py")
-    unsynced = py_top_fn("lib/recording.py", "cmd_unsynced")
-    return ('there = came_as.get(st.st_ino)\n                    if there != "/".join(parts):' in gi
+    unsynced, spelled = (py_top_fn("lib/recording.py", f) for f in ("cmd_unsynced", "spelled_by_disk"))
+    return ("there = came_as.get(st.st_ino)\n                    if there != path:" in gi
             and gi.count("if other and stat.S_ISREG(dt.st_mode):") == 2
+            and "if not same_content(src_fd, dst_fd, name):\n                    report.clash(path, other)" in gi
+            and "on_mac = Names(dst_fd)" in gi and "seen[folder] = Names(folder)" in spelled
             and "if report.clashed_count:\n        rc = 1" in gi
             and "rep.failure is None and not rep.clashed_count" in har
             and "spelled_by_disk(root, rel, seen)" in unsynced and "there != rel and there in names" in unsynced
@@ -1709,7 +1713,10 @@ CLAIMS = [
                         r"deleted is reached as before", lambda m: replace_asks()),
     ("SECURITY.md", r"that one stays \(the first to come, or one the Mac had before\), and the later one is left out, named, and "
                     r"never counted as copied: the copy isn't whole", lambda m: two_files_stay_two()),
-    ("SECURITY.md", r"names no file this Mac doesn't have under that name, at that size", lambda m: two_files_stay_two()),
+    ("SECURITY.md", r"is the VM's own, copied before, when its contents are the same: it stays and counts\. With other contents "
+                    r"it's another file", lambda m: two_files_stay_two()),
+    ("SECURITY.md", r"names no file this Mac doesn't have at that path and that size \(however the Mac spells the path, and a "
+                    r"file here counts for one of the VM's only\)", lambda m: two_files_stay_two()),
     ("docs/guide.md", r"Stopped while the vault waits for you \(Ctrl-C, an agent's time limit, a closed terminal\), it ends there "
                       r"and withdraws the request: an approval given later starts nothing\. `renew` does the same",
      lambda m: claude_stops()),

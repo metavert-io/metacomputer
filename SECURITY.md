@@ -2054,13 +2054,16 @@ say which mode is.
   a file's name is taken on the Mac by another file, that one stays (the first to come,
   or one the Mac had before), and the later one is left out, named, and never counted as
   copied: the copy isn't whole, so `get`, `recordings --sync` and the test harness say so
-  and fail, and `task finish` says so.
+  and fail, and `task finish` says so. A file the Mac has under another spelling of the
+  path (in `demo`, which is `Demo` in the VM by now) is the VM's own, copied before, when
+  its contents are the same: it stays and counts. With other contents it's another file.
 - **It deletes nothing in the VM that wasn't copied.** `reset`, `restore`, `baseline`
   and `build --replace` copy the VM's `~/metacomputer-runs` first, and delete it (with the VM,
   or inside it) only once that copy is whole. A folder that's missing or empty
   counts as whole, so a VM whose home was wiped resets as usual. Whole means the
   copy came through and the VM's own listing names no file this Mac doesn't have
-  under that name, at that size; both are checked every time, and a listing that can't be had (the
+  at that path and that size (however the Mac spells the path, and a file here
+  counts for one of the VM's only); both are checked every time, and a listing that can't be had (the
   VM can't be reached, or it's over 4 MB) is never whole. When the copy stops
   short (the VM went quiet or can't be reached, the disk reached its reserve, a
   file came through cut off or was left out), they stop before deleting anything,

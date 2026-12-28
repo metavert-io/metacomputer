@@ -317,7 +317,9 @@ All notable changes to metacomputer are recorded here. The format follows
   Mac** (`lib/guest_import.py`, `lib/recording.py`; SECURITY.md "Recordings"). A Mac's usual disk takes such names for
   one, so `get`, `task finish` and `recordings --sync` kept the later file in place of the first and counted both. Now
   the first stays, the other is left out and named, and the copy says it isn't whole (`get` and `recordings --sync`
-  exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder.
+  exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder. A file
+  that was copied before and whose folder or name is in another case since is still that file, as long as its contents
+  are the same.
 - **`build --replace` saves a running VM's recordings before it deletes the VM** (`scripts/build-vm.sh`,
   `bin/metacomputer`; SECURITY.md "Recordings"). They went with it, unsaid. Now it first does what `reset` does: it
   finishes a desktop recording, copies the recordings to this Mac and shuts the VM down, and it stops with nothing

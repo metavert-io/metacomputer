@@ -1460,7 +1460,8 @@ VM, and checks:
 - the copy before `reset`, `restore` and `baseline`, with a stand-in VM: a copy cut off (the VM goes quiet) and an
   unreachable VM stop `reset` before anything is deleted and list what wasn't copied, and so does a copy that came
   through but left out a file (a name the importer refuses, shown escaped); `--yes` doesn't go on,
-  `--discard-unsynced` does; a wiped home (no folder) and an empty folder go on with no flag; a copy that keeps
+  `--discard-unsynced` does; a wiped home (no folder) and an empty folder go on with no flag, and so do recordings in
+  a folder this Mac has in another case, unless one of them is another file than the Mac's; a copy that keeps
   moving, with pauses under the idle limit, is never cut off; `baseline` deletes the VM's recordings only after a
   whole copy. Two copies with room for one stretch: the first claims it, the second stops until it's released; a
   real copy holds its 65 MiB claim while it writes and none after;
@@ -2020,7 +2021,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `--profile=DIR`, another spelling of the path or a relative path from its own working folder, and Chrome with
   `--user-data-dir`, block the delete; bad names
   are refused; a delete removes the profile without following a link inside it.
-- `python3 tests/test_guest_import.py` (87 checks; needs ffmpeg): files copied from the
+- `python3 tests/test_guest_import.py` (102 checks; needs ffmpeg): files copied from the
   VM (`lib/guest_import.py`). A fake `ssh` and Lume stand in for a hostile VM whose tar
   stream holds a link named `x-contact.png` pointing at a Mac file, a FIFO, a hard link,
   a device, a folder link with a file behind it, absolute and `..` names and names with
@@ -2032,7 +2033,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   Two names the Mac's disk takes for one (another case, an accent written another way, a
   file and a folder, one that's already on the Mac): the first stays, the other is left
   out, named and not counted, and `get`, `recordings --sync` and a task's evidence say
-  that the copy isn't whole.
+  that the copy isn't whole. The copy and what `reset` asks after it (`recording.py
+  unsynced`) are checked together, on paths the Mac spells another way than the VM: a file
+  with the same contents there is copied, one with others isn't, in either order of the
+  stream; and 450 copies of random names are held against the files themselves.
   Limits against a hostile stream: the size, free-space and entry limits; a GNU
   long-name or pax header claiming 100 MB is refused before its payload is read; a
   chain of extension headers, global pax headers past their cap and GNU sparse

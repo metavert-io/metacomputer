@@ -57,7 +57,6 @@ import signal
 import subprocess
 import sys
 import time
-import unicodedata
 
 GIB = 1 << 30
 SAVE_CHECK_EVERY = 64 << 20     # bytes saved between free-space checks (and one before the first)
@@ -727,31 +726,33 @@ def cmd_moments(a):
 
 
 def spelled_by_disk(root, rel, seen):
-    """The path under root that rel names, as the Mac's disk spells it, or None when nothing there has that name. The
-    disk finds a file by a name in another case too, but that's another file of the VM's; how an accent is written may
-    differ (some disks write it their own way). seen: what each folder looked at so far holds."""
-    nfd, out = lambda n: unicodedata.normalize("NFD", n), []
+    """The path under root of what the Mac's disk finds at rel, as the disk spells it (lib/guest_import.py Names: it finds
+    a name in another case too), or None when nothing is there or its spelling can't be told. seen: the folders looked at
+    so far."""
+    from guest_import import Names
+    out = []
     for part in rel.split("/"):
         folder = os.path.join(root, *out)
-        if folder not in seen:
-            try:
-                seen[folder] = os.listdir(folder)
-            except OSError:
-                seen[folder] = []
-            seen[folder] = set(seen[folder]), {nfd(n): n for n in seen[folder]}
-        exact, by_form = seen[folder]
-        name = part if part in exact else by_form.get(nfd(part))
-        if name is None:
+        try:
+            if folder not in seen:
+                seen[folder] = Names(folder)
+            if part not in seen[folder].inodes:
+                part = seen[folder].spelled(part, os.lstat(os.path.join(folder, part)))
+        except OSError:
             return None
-        out.append(name)
+        if part is None:
+            return None
+        out.append(part)
     return "/".join(out)
 
 
 def cmd_unsynced(a):
     """What the VM's ~/metacomputer-runs holds that DEST doesn't have whole, from the VM's own listing in a.listing
     ("SIZE\tPATH" records ending in NUL, as `find . -type f -printf '%s\t%P\0'` writes them; empty: no such folder
-    or nothing in it). A file on the Mac counts for one path of the VM's, the one it has the name of: two names the
-    Mac's disk takes for one are two files. Prints a count and up to 20 names, escaped (the names are the VM's).
+    or nothing in it). A file on the Mac counts for one path of the VM's: the one spelled like it, or else the first
+    that its disk finds it by (in a folder the Mac has in another case, say). It goes by names and sizes: whether the copy
+    itself was whole (a file left out because another has its name) is the caller's other check (bin/metacomputer
+    sync_or_stop asks both). Prints a count and up to 20 names, escaped (the names are the VM's).
     Exit 0: everything is on the Mac; 1: something isn't, or the listing couldn't be had (a.listing missing)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from termsafe import escape_for_terminal as esc

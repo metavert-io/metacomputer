@@ -613,11 +613,16 @@ def sync_guard_checks():
                     with open(os.path.join(runs, name), "wb") as f:
                         f.write(os.urandom(size))
 
-        def reset(mode, extra="", body="restore_from base baseline reset"):
+        def reset(mode, extra="", body="restore_from base baseline reset", mac=None):
             for f in (calls,):
                 if os.path.exists(f):
                     os.remove(f)
-            shutil.rmtree(os.path.join(td, "lab", "recordings", "guest-runs"), ignore_errors=True)
+            here = os.path.join(td, "lab", "recordings", "guest-runs")
+            shutil.rmtree(here, ignore_errors=True)
+            for name, data in (mac or {}).items():       # what the Mac has already
+                os.makedirs(os.path.dirname(os.path.join(here, name)), exist_ok=True)
+                with open(os.path.join(here, name), "wb") as f:
+                    f.write(data)
             t0 = time.time()
             r = run_bash(cli_script(td, funcs, stubs + extra + body), dict(env, FAKE_SSH_MODE=mode), timeout=120)
             log = open(calls).read() if os.path.exists(calls) else ""
@@ -665,6 +670,17 @@ def sync_guard_checks():
         check("a copy that keeps moving is never cut off by the idle limit (pauses under it, longer than it in all)",
               r.returncode == 0 and "LUME delete" in log and os.path.isfile(got) and os.path.getsize(got) == 400_000
               and took > 2, (r.returncode, round(took, 1), r.stderr[-300:]))
+        # Folders this Mac has in another case, from an earlier VM: a new file in one, and a file copied before.
+        vm_runs({"Demo/new.mp4": 1000, "Demo/Sub/old.mp4": 500})
+        with open(os.path.join(home, "metacomputer-runs", "Demo", "Sub", "old.mp4"), "rb") as f:
+            old = f.read()
+        r, log, _ = reset("home", mac={"demo/sub/old.mp4": old, "demo/its.mp4": b"another VM's"})
+        check("recordings in a folder this Mac has in another case are whole once they're copied: reset goes on",
+              r.returncode == 0 and "LUME delete" in log and "not on this Mac" not in r.stderr, (r.returncode, log, r.stderr[-400:]))
+        r, log, _ = reset("home", mac={"demo/sub/old.mp4": b"x" * 500})
+        check("...and it stops when one of them is another file than the Mac's, of the same size, naming it", r.returncode != 0
+              and "LUME delete" not in log and "Demo/Sub/old.mp4 (demo/sub/old.mp4 has the name)" in r.stderr
+              and "nothing was deleted" in r.stderr, (r.returncode, log, r.stderr[-600:]))
         # baseline: the recordings are deleted in the VM only after a whole copy.
         vm_runs({"demo-3/recording.mp4": 300_000})
         r, log, _ = reset("stall", body="ASSUME_YES=1\ndo_baseline")
