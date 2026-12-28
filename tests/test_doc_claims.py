@@ -500,6 +500,18 @@ def put_one_name():
             and 'if name in ("", ".", "..") or "/" in name:\n            raise OSError' in gp)
 
 
+def claude_stops():
+    """A signal ends `claude start` and `renew` while they wait for the vault: run_guarded gives the caller's handlers back,
+    SIGTERM and SIGHUP end the command as Ctrl-C does, and one that came as a step was logged ends it before the vault is
+    asked (tests/test_vm_claude.py, tests/test_vm_shell.py)."""
+    sh, cl = raw("lib/vm_shell.py"), raw("lib/vm_claude.py")
+    start, renew = py_top_fn("lib/vm_claude.py", "do_start"), py_top_fn("lib/vm_claude.py", "do_renew")
+    return ("callers = {sig: signal.getsignal(sig) for sig in STOPS}" in sh and "        finally:\n            give_back(callers)" in sh
+            and "signal.signal(sig, signal.default_int_handler)" in py_top_fn("lib/vm_claude.py", "main")
+            and 0 < start.find("go_on(res)") < start.find("get_token(") and 0 < renew.find("go_on(res)") < renew.find('"renew"')
+            and "def go_on(res):" in cl)
+
+
 def recording_events_fixed():
     """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration and a
     size bound; task.finished: count classes. A sidecar spelling a value in its numbers doesn't reach the event."""
@@ -1578,6 +1590,11 @@ CLAIMS = [
     ("SECURITY.md", r"that one stays \(the first to come, or one the Mac had before\), and the later one is left out, named, and "
                     r"never counted as copied: the copy isn't whole", lambda m: two_files_stay_two()),
     ("SECURITY.md", r"names no file this Mac doesn't have under that name, at that size", lambda m: two_files_stay_two()),
+    ("docs/guide.md", r"Stopped while the vault waits for you \(Ctrl-C, an agent's time limit, a closed terminal\), it ends there "
+                      r"and withdraws the request: an approval given later starts nothing\. `renew` does the same",
+     lambda m: claude_stops()),
+    ("docs/shell.md", r"One that arrives later, while the output is checked for secrets or printed, ends the command there \(130\)",
+     lambda m: "except KeyboardInterrupt:" in py_top_fn("lib/vm_shell.py", "main") and claude_stops()),
     ("docs/storage.md", r"`put \.`, `put \.\.` and a path that ends in `/` copy the folder they reach, under that folder's own "
                         r"name", lambda m: put_one_name()),
     ("docs/commands.md", r"`put \.` copies the folder you're in, under its name", lambda m: put_one_name()),

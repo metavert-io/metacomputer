@@ -41,7 +41,7 @@ metacomputer sh -c 'COMMANDS' | --file SCRIPT | -   [options] [-- ARGS...]
 | 124 | `--timeout` passed; the script was stopped |
 | 125 | Refused, nothing ran: `VM_SHELL`, the bounded driver, another session, an invalid setting, a claim on the computer that couldn't be written, an action log that couldn't be opened or signed, or a `--read-only` run its guest couldn't confine |
 | 255 | Couldn't run or finish: the VM is off, SSH failed, no such `--cwd`, a malformed or oversized answer from the VM, or a run whose final log signature failed |
-| 130 | Interrupted on the Mac; the script was stopped in the VM too |
+| 130 | Interrupted on the Mac; the script was stopped in the VM too, or had already ended (it says so) |
 | 2 | Usage error |
 
 A script can also exit with 124, 125 or 255 itself; `--json` tells them apart
@@ -125,7 +125,9 @@ VM:  python3 -I -c '<read a length, then that much Python, and run it>'   ◀─
   VM's half stops the script the same way, and exits only once the group is
   gone. On the Mac, interrupts that arrive while the connection is being
   ended are noted, not acted on, so ssh is always killed, reaped and its
-  pipes closed, and the result is still logged and printed.
+  pipes closed, and the result is still logged and printed. One that arrives
+  later, while the output is checked for secrets or printed, ends the command
+  there (130): the script had already ended, and its result is logged as usual.
 - **Leftovers.** A run folder left by a killed runner is removed by the next
   run after a day.
 

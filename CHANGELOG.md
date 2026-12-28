@@ -312,6 +312,11 @@ All notable changes to metacomputer are recorded here. The format follows
   (`lib/guest_put.py`; docs/storage.md). `put .` and `put ..` sent everything and then failed the check, and with
   `--overwrite`, from a folder with no files in it, could empty the folder in the VM instead. Each item now has one name,
   used for the check, the copy and the move, and the VM's half moves nothing else.
+- **Stopping `metacomputer claude` while you're asked for its token really stops it** (`lib/vm_claude.py`,
+  `lib/vm_shell.py`; docs/guide.md). After its first look at the VM it no longer noticed Ctrl-C, an agent's time limit or
+  a closed terminal, so an approval given later still made the token and started Claude Code (or renewed it). Now the
+  command ends there, and nothing starts. `metacomputer sh` can be stopped while its output is checked or shown, too: exit
+  130, saying the script had already ended.
 
 ## [0.10.0] - 2026-12-23
 

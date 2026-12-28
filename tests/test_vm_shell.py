@@ -1117,6 +1117,86 @@ def signal_checks(td):
           p.returncode == 130 and gone(pidfile) and el < 15, (p.returncode, gone(pidfile), el))
 
 
+HANDLERS = r'''
+import json, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import vm_shell
+got, out = [], {}
+SIGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, lambda n, _f: got.append("TERM"))
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+mine = [signal.getsignal(s) for s in SIGS]
+o = {"cwd": "/", "timeout": 30, "max_output": 65536, "read_only": True, "override": False, "args": [],
+     "source": "command"}
+
+def run():
+    return vm_shell.run_guarded(o, ["bash", "-c"], b"echo ran", tool="probe")
+
+def back():
+    return [signal.getsignal(s) for s in SIGS] == mine
+
+res, code = run()
+out["after a run"] = [code, res.get("status"), back()]
+os.kill(os.getpid(), signal.SIGTERM)
+out["a later signal"] = list(got)
+# One that arrives while the result is logged: the run is over, so it's kept for the caller.
+log_result, log_close = vm_shell.Log.result, vm_shell.Log.close
+def result(self, *a):
+    os.kill(os.getpid(), signal.SIGTERM)
+    return log_result(self, *a)
+vm_shell.Log.result = result
+got.clear()
+res, code = run()
+out["while it was logged"] = [code, res.get("status"), res.get("_late"), list(got), back()]
+vm_shell.Log.result = log_result
+def full(self):
+    log_close(self)
+    raise OSError("disk full")
+vm_shell.Log.close = full
+try:
+    run()
+    out["a log that fails"] = "no error"
+except OSError:
+    out["a log that fails"] = back()
+print(json.dumps(out))
+'''
+
+SHOWING = r'''
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import vm_shell
+check_it = vm_shell.capture_gate.mask_text
+def interrupted(texts, *a, **k):          # Ctrl-C while the output is checked for secrets (up to a minute)
+    os.kill(os.getpid(), signal.SIGINT)
+    return check_it(texts, *a, **k)
+vm_shell.capture_gate.mask_text = interrupted
+sys.exit(vm_shell.main(sys.argv[2:]))
+'''
+
+
+def handler_checks(td):
+    """A run stops for a signal while it's in flight, and gives the caller's own handlers back: what the caller does
+    next (`metacomputer claude` waits minutes for an approval) can be stopped too."""
+    r = subprocess.run([sys.executable, "-c", HANDLERS, os.path.join(LAB, "lib")], capture_output=True, text=True,
+                       timeout=120, env=env_for(td, MCOMP_ACTION_LOG="on"))
+    d = js(r)
+    check("after a run, SIGINT, SIGTERM and SIGHUP are the caller's again", d.get("after a run") == [0, "exited", True],
+          (d, r.stderr[-300:]))
+    check("...and one that comes later reaches the caller's handler", d.get("a later signal") == ["TERM"], d)
+    check("one that comes while the result is logged doesn't cut that short; the caller is told", d.get(
+        "while it was logged") == [0, "exited", [int(signal.SIGTERM)], [], True], d)
+    check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") is True, d)
+    for form in ([], ["--json"]):
+        p = cmd(td, [*form, "-c", "echo SHOWN; exit 3"])
+        r = subprocess.run([sys.executable, "-c", SHOWING, os.path.join(LAB, "lib"), *p[2:]], capture_output=True, text=True,
+                           timeout=120, env=env_for(td), preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        said = js(r).get("message", "") if form else r.stderr
+        check(f"Ctrl-C while the output is checked{' (--json)' if form else ''}: exit 130, saying the script had ended; "
+              "nothing of the output, no traceback", r.returncode == 130 and "SHOWN" not in r.stdout + r.stderr
+              and "Traceback" not in r.stderr and "had already ended" in said, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+
+
 def signer_checks(td):
     """A signer that never answers counts as a failed signature, within a bound."""
     import shutil as _sh
@@ -1252,6 +1332,7 @@ def main():
         log_checks(td)
         lifecycle_checks(td)
         signal_checks(td)
+        handler_checks(td)
         signer_checks(td)
         refresh_checks(td)
         relay_owner_checks(td)

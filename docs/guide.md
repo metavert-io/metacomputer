@@ -484,6 +484,9 @@ metacomputer claude stop --revoke                  # end it and its token
   - It runs in a tmux session, in `~/claude-work` (`--cwd DIR`). `--model M`,
     `--skip-permissions`, `--session NAME` (several at once) and `-- ARGS` (Claude Code's
     own, such as `-- --continue`) are there when you need them.
+  - Stopped while the vault waits for you (Ctrl-C, an agent's time limit, a closed
+    terminal), it ends there and withdraws the request: an approval given later starts
+    nothing. `renew` does the same.
 - **The header decides how Claude Code is signed in.** With `Authorization: Bearer` (the
   default, for a subscription token) the token goes in `CLAUDE_CODE_OAUTH_TOKEN`; with
   `x-api-key` it goes in `ANTHROPIC_API_KEY`. Either way `ANTHROPIC_BASE_URL` points at the

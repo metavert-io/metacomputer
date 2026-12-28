@@ -599,6 +599,13 @@ def parse_output(raw):
     return fields, "\n".join(screen)
 
 
+def go_on(res):
+    """Between a step and what follows it (the user's approval, say): a stop that came as the step's result was logged
+    ends the command here."""
+    if res.get("_late"):
+        raise KeyboardInterrupt
+
+
 def step_failure(code, res, fields, what):
     """A failed run -> Failed, with the shell channel's own message when it refused or couldn't run (code None)."""
     if res.get("status") == "refused":
@@ -661,6 +668,7 @@ def do_start(transport, o):
                      "(metacomputer claude read / send; or claude stop first)")
     if fields.get("claude") == "none" and not o["install"]:
         raise Failed(EXIT_FAILED, "Claude Code isn't installed in the VM, and --no-install was given")
+    go_on(res)
 
     rc, listing = secrets_cmd("list", "--json", timeout=60)
     if rc != 0 or listing is None:
@@ -681,6 +689,14 @@ def do_start(transport, o):
 
     old = load_state(o["session"])
     tok = get_token(name, o["ttl"])
+    # From here a stop still ends the step in the VM (run_guarded), and is only noted otherwise: the token is revoked or
+    # recorded, and a session that started always has its record, which `claude stop --revoke` needs.
+    with vm_shell.deferred_signals():
+        return start_session(transport, o, name, tok, old, warnings)
+
+
+def start_session(transport, o, name, tok, old, warnings):
+    """do_start with its token: Claude Code started in the VM, the session recorded, its keeper started."""
     claude_args = []
     if o["model"]:
         claude_args += ["--model", o["model"]]
@@ -892,6 +908,7 @@ def do_renew(transport, o):
     if fields.get("state") != "running":
         raise Failed(EXIT_ENDED, f"Claude Code isn't running in session {o['session']}, so its token wasn't renewed: "
                      "claude stop, then start it again (-- --continue picks up the conversation)")
+    go_on(res)
     rc, r = secrets_cmd("token", "renew", tid, *(["--ttl", o["ttl"]] if o["ttl"] else []), timeout=330)
     if rc != 0 or not r or r.get("ok") is not True:
         f = vault_failure(rc if rc != 0 else 4, r, "renewal")
@@ -1236,6 +1253,12 @@ def main(argv):
         fields, ok = probe(transport, o["session"])
         print(json.dumps({"ok": ok, "fields": fields}))
         return 0 if ok else EXIT_FAILED
+    # SIGTERM (an agent's timeout) and SIGHUP (a closed terminal) end the command as Ctrl-C does, whatever it waits for:
+    # what it asked the vault for ends with it, so an approval given later starts nothing. (One that's ignored, as under
+    # nohup, stays ignored.)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, signal.default_int_handler)
     try:
         if o["action"] == "start":
             out = do_start(transport, o)
