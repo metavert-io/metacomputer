@@ -319,23 +319,20 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Changing the currency of a card's caps keeps every cap** (`vault/Payments.swift`; docs/payments.md, "Approvals, agent
   cards and caps"). `secrets policy CARD --currency` needs each cap again in the new currency and names the ones you left
   out, which were dropped without a word before: if you've changed a card's currency, check its caps with `secrets list`.
-  `--merchant-max` for one store leaves the other stores' caps as they were. And what a card spent in another currency than
-  its caps no longer counts as nothing: the purchases those caps cover are refused until it's older than the caps' period,
-  and `policy` says so when you set them.
+  `--merchant-max` for one store leaves the other stores' caps as they were. What a card spent in another currency than its
+  caps can't be counted toward them: the purchases those caps cover are refused until it's older than the caps' period, and
+  `policy` says so when you set them.
 - **`secrets audit --verify` fails when the audit log is gone or its beginning is missing** (`vault/Server.swift`;
-  SECURITY.md, "What each check proves"). A deleted `audit.jsonl` gave "No audit records yet" and success. `audit --head` and
-  plain `audit` say so too, and fail.
-- **A record in the audit log counts only while its line is exactly what the vault wrote.** One changed so that it still
-  read the same here (a key given twice, `16.9` for `16`) passed `audit --verify` and went to the audit sinks signed as
-  verified, though another program could read it differently. The sinks get an `audit_tamper` notice instead, and
-  `scripts/verify-audit.py` refuses such a line. It also counts lines without a hash at the log's start, and says that
-  nothing proves them.
-- **One bad line in the audit log stops nothing.** A line with a huge number ended the unlock, and half a line, left when
-  the power went, took the next record with it.
+  SECURITY.md, "What each check proves"). With the log gone, `audit --head` and plain `audit` say so and fail too.
+- **A record in the audit log counts only while its line is exactly what the vault wrote**, its canonical JSON
+  (`vault/Util.swift`; SECURITY.md, "What each check proves"), so every program that reads the log sees the same record. For
+  a line that isn't, the audit sinks get an `audit_tamper` notice, and `scripts/verify-audit.py` refuses it. That script
+  also counts lines without a hash at the log's start, and says that nothing proves them.
+- **The audit log goes on after a bad line.** A line that isn't a record never ends the unlock, and half a line, left when
+  the power went, no longer takes the next record with it.
 - **Only the last `presence on|off|auto` setting in the audit log counts** (`vault/Approvals.swift`; SECURITY.md, "Presence
-  mode"). An unlock compares it with the vault file's, to notice a file put back to an older copy. An old setting copied
-  behind it never takes its place, whatever line stands before it. One that's the log's first record, or that comes after a
-  very long one, was passed over and counts now.
+  mode"). An unlock compares it with the vault file's, to notice a file put back to an older copy. Older settings copied
+  behind it never loosen it.
 - **`policy NAME --approval each` ends what was allowed before it** (`vault/Approvals.swift`; SECURITY.md, "Unattended
   rules"). Approvals given with `NAME session` or `NAME unlock` and the secret's API tokens end at once. The command names
   each unattended rule that still covers the secret, and how to remove it. `session policy` does the same for a sealed
@@ -352,9 +349,9 @@ All notable changes to metacomputer are recorded here. The format follows
   replaced a secret, look at it with `secrets list`. The command lists what it kept and what changed now, and names apart
   whatever allows more than before. A change made in another terminal while you type the value isn't undone.
 - **Changing the Mac's date doesn't move the end of an unlock** (`vault/Util.swift`; SECURITY.md, "Setting it up"). The
-  unlock, API tokens, one-time code requests, purchases and the vault's waits went by the Mac's date. They go by the time
-  that has passed now, sleep included, so a Mac that slept past the end still locks the vault when it wakes. An unattended
-  rule gets no more time when the date is set back while the vault is unlocked.
+  unlock, API tokens, one-time code requests, purchases and the vault's waits go by the time that has passed, sleep
+  included, so a Mac that slept past the end still locks the vault when it wakes. An unattended rule gets no more time when
+  the date is set back while the vault is unlocked.
 
 ## [0.10.0] - 2026-12-23
 
