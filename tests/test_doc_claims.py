@@ -773,6 +773,20 @@ def refuses_over_limit():
     return False
 
 
+def modes_read():
+    """A delivery mode as lib/batch_steps.py reads it in a call, in a batch and in a step of it."""
+    b, takes = normaliser(), {"properties": {"delivery_mode": {}}}
+    schemas = {"click": takes, "run_steps": takes}
+
+    def read(given):
+        batch = b.normalize_call("run_steps", dict(given, steps=[{"click": dict(given)}]), schemas)
+        return {(a.get("delivery_mode"), "dispatch" in a) for a in
+                (b.normalize_call("click", dict(given), schemas), batch, batch["steps"][0]["args"])}
+    return (read({"delivery_mode": "FOREGROUND"}) == read({"dispatch": "foreground"}) == {("foreground", False)}
+            and read({"delivery_mode": "auto"}) == read({"delivery_mode": None, "dispatch": "foreground"})
+            == {("background", False)})
+
+
 def normalised_first():
     """The hub normalises a call (lib/batch_steps.py, for the pinned driver) before every guard and sends that call;
     one it can't normalise isn't passed on."""
@@ -1396,6 +1410,10 @@ CLAIMS = [
                     r"pinned version \(`lib/batch_steps\.py`\), before any guard",
      lambda m: normalised_first()),
     ("SECURITY.md", r"A call the hub can't normalise isn't passed on", lambda m: normalised_first()),
+    ("SECURITY.md", r"A delivery mode is read the driver's way as well, for a call, a batch and each of its steps: "
+                    r"`foreground` in any case, anything else `background`, and `dispatch`, its old name, only where there's "
+                    r"no `delivery_mode`",
+     lambda m: modes_read()),
     # Human mode and human pacing (lib/pacing.py, the hub's BROWSER_PACING)
     ("SECURITY.md", r"\*\*Human pacing \(`BROWSER_PACING=human`, the default\)\.\*\*",
      lambda m: D["BROWSER_PACING"] == "human" and mcp_hub.settings_of({})["browser_pacing"] == "human"

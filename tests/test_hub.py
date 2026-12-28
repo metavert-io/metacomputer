@@ -2226,6 +2226,11 @@ def input_reset_checks():
              ("run_steps", {"delivery_mode": "foreground", "steps": [{"click": {"x": 1, "y": 1,
                                                                                "delivery_mode": "BACKGROUND"}}]}, True),
              ("run_steps", {"delivery_mode": "FOREGROUND", "steps": [{"click": {"x": 1, "y": 1}}]}, False),
+             # …but it trims nothing, and a mode that's there as null is one (background)
+             ("click", {"delivery_mode": " foreground "}, True),
+             ("run_steps", {"delivery_mode": " foreground ", "steps": [{"click": {"x": 1, "y": 1}}]}, True),
+             ("run_steps", {"delivery_mode": "foreground", "steps": [{"click": {"x": 1, "y": 1, "delivery_mode": None}}]},
+              True),
              ("run_steps", {"steps": [{"tool": "get_window_state", "args": {}}]}, False)]
     got = [(n, devices.may_use_devices(n, a)) for n, a, _ in cases]
     check("may_use_devices: input that isn't all in the foreground, each step by its effective mode as the driver reads "
@@ -3054,6 +3059,38 @@ def normalize_checks():
     check("a batch: its own scalars coerced, the latest trailing read folded into observe (explicit fields win), a "
           "trailing zoom kept last", b["pid"] == 88 and b["delay_ms"] == 150 and b["observe"] == {"query": "q"}
           and b["steps"] == [{"tool": "type_text", "args": {"text": "x"}}, {"zoom": {"x1": 0}}], b)
+    # (what's given, the mode the driver's dispatch makes of it)
+    modes = [({"delivery_mode": "foreground"}, "foreground"), ({"delivery_mode": "Foreground"}, "foreground"),
+             ({"delivery_mode": "background"}, "background"), ({"delivery_mode": "BACKGROUND"}, "background"),
+             ({"delivery_mode": "auto"}, "background"), ({"delivery_mode": " foreground "}, "background"),
+             ({"delivery_mode": None}, "background"), ({"delivery_mode": ["foreground"]}, "background"),
+             ({"dispatch": "foreground"}, "foreground"), ({"dispatch": "background"}, "background"),
+             ({"dispatch": "auto"}, "background"), ({"dispatch": "foreground", "delivery_mode": None}, "background"),
+             ({"dispatch": "background", "delivery_mode": "FOREGROUND"}, "foreground"), ({}, None)]
+
+    def read_as(given):
+        """The mode of a call, of a batch, and of a step (in a foreground batch) that is given this."""
+        at = dict(given, x=1, y=1)
+        got = [batch_steps.normalize_call("click", dict(at), sch),
+               batch_steps.normalize_call("run_steps", dict(given, steps=[{"wait_for": {"text": "x"}}]), sch),
+               batch_steps.normalize_call("run_steps", {"delivery_mode": "foreground", "steps": [{"click": at}]},
+                                          sch)["steps"][0]["args"]]
+        return [a.get("delivery_mode") for a in got if "dispatch" not in a]
+    wrong = [(g, want, read_as(g)) for g, want in modes if read_as(g) != [want] * 3]
+    check("a delivery mode is read as the driver's dispatch reads it, in a call, a batch and each of its steps: foreground "
+          "in any case, anything else background, `dispatch` (its old name) only without a delivery_mode", not wrong, wrong[:3])
+    moves = {"tool": "move_cursor", "args": {"x": 1, "y": 1, "dispatch": "auto"}}
+    check("…and a tool that takes no mode keeps what it was given", N(moves, sch) == moves, N(moves, sch))
+    wrong = []
+    for given, want in modes:
+        a = batch_steps.normalize_call("run_steps", {"delivery_mode": "foreground", "steps": [
+            {"click": dict(given, x=1, y=1)}]}, sch)
+        got = [devices.may_use_devices("run_steps", a), bool(devices.foreground_only("run_steps", a)),
+               (a["steps"][0]["args"].get("delivery_mode") or a["delivery_mode"])]
+        if got != [want == "background", want == "background", "foreground"]:
+            wrong.append((given, got))
+    check("…so a step in the background of a foreground batch counts as one that may use the driver's own devices, and goes "
+          "in the foreground on a computer without background input, however its mode is written", not wrong, wrong[:3])
 
     clear_claims()
     set_windows(BASE_WINDOWS + [win(FIREFOX, 88, "firefox", 200, 150, 1280, 900, "Sign in - Mozilla Firefox")])
@@ -3078,6 +3115,18 @@ def normalize_checks():
             missed.append((f, st, len(resets) - r0))
     check("each shorthand form and alias aimed at Chrome (nested target, no default window) goes in the foreground, "
           "with the input reset before keys", not missed, missed[:3])
+    missed = []
+    for given in ({"delivery_mode": "BACKGROUND"}, {"delivery_mode": "auto"}, {"delivery_mode": None},
+                  {"delivery_mode": " foreground "}, {"dispatch": "background"}):
+        for batch in ({"delivery_mode": "foreground"}, {"dispatch": "foreground"}, {}):
+            n0 = len(calls())
+            res = h.call("run_steps", dict(batch, steps=[{"type_text": dict(given, target=dict(tg), text="abc")}]))
+            fwd = (sent_args("run_steps", n0) or [{}])[-1]
+            a = ((fwd.get("steps") or [{}])[0].get("args") or {})
+            if res.is_error or a.get("delivery_mode") != "foreground" or "dispatch" in a or "dispatch" in fwd:
+                missed.append((given, batch, fwd))
+    check("…and so does a step whose own mode is background, in any spelling, in a foreground batch or not", not missed,
+          missed[:2])
     n0 = len(calls())
     res = h.call("run_steps", {"steps": [{"set": {"target": dict(tg), "value": "x"}}]})
     check("…and `set` (set_value) aimed at Chrome is refused before the driver", res.is_error and "set_value" in res.text

@@ -294,6 +294,11 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A `run_steps` step's `delivery_mode` is read like a single call's** (`lib/batch_steps.py`; SECURITY.md "The call as the
+  driver reads it"): `foreground` in any case, anything else as `background`, and its old name `dispatch`. The driver
+  refused a batch with a step's mode written another way. What the hub checks before input (a browser that ignores
+  background input, a computer that has none, input devices that were reset) reads the same mode, for the batch and for
+  each of its steps.
 
 ### Security
 
