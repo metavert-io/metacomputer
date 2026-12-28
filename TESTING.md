@@ -3911,7 +3911,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (231 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (237 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -3965,12 +3965,16 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     selection's or a highlight's; in a gradient cut to the text that isn't there, is covered or leaves them out; in the
     colour of what's behind them, or of the page where the dark box around them isn't drawn; tiny, flattened, scaled or
     turned away; cut short by an ellipsis or a limit of lines; masked or clipped on the child that holds them; under a
-    cover (one that clicks go through, whatever its style says, an inert one, their own `::after`, two that leave a slit,
-    one that draws an outline, a line between columns, a list's marker, wide scroll bars or through a filter); out of
-    order, on top of each other or in blots; and in what this can't read (a blend, a mirror, a drawing, a select). Shown:
-    a total split into spans, one beside words for screen readers, in a form, in a gradient cut to its text, once an
-    animation has settled, a little faded, light on dark whatever makes it dark, in a box with a line of its colour at the
-    edge, in one whose ellipsis cuts nothing of it, and between layers that let clicks through and draw nothing there;
+    cover (one that clicks go through, whatever its style says, an inert one or what's in it, their own `::after`, two that
+    leave a slit, one that draws an outline, a line between columns, a list's marker, wide scroll bars or through a filter),
+    or behind their own card; out of order, on top of each other or in blots; and in what this can't read (a blend, a mirror,
+    a drawing, a select). Shown: a total split into spans, one beside words for screen readers, in a form, in a gradient cut
+    to its text, once an animation has settled, a little faded, light on dark whatever makes it dark, in a box with a line of
+    its colour at the edge, in one whose ellipsis or limit of lines cuts nothing of it, between layers that let clicks through
+    and draw nothing there, on a background such a layer draws, and with a closed drawer, a folded menu or the next slide about;
+  - reads the same, and puts the same scroll back, when a form's fields and the page's pictures have every name a form and a
+    document have of their own; and looks through the source of its reads by a selector (a total, a text, links, the field to
+    fill) for anything asked right off an element or the document instead of by its prototype;
   - says when a read cut an element's text at 8,192 UTF-16 units (an emoji-filled text, 4,096 characters after the cut,
     and one of many short lines: `cut: true`; a short one `cut: false`), for a total and a relay's text alike;
   - finds the profile from the browser's own command line, with no `/proc`;

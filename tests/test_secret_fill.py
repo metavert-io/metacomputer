@@ -21,6 +21,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -749,6 +750,7 @@ SHOWN_TOTALS = ("#shown", "#okclip", "#partpoly", "#okcircle", "#r23left", "#r23
 # together, by colour, by size, by a mask or a clip, by what's drawn over them, or where nothing can tell.
 SR_ONLY = "position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0"
 CLIPPED = "background:linear-gradient(90deg, #a0134f, #0b3d91); -webkit-background-clip:text; background-clip:text;"
+LINES = "display:-webkit-box; -webkit-box-orient:vertical; overflow:hidden;"
 PICTURE = "background-image:url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7);"       # (a clear pixel)
 UNSEEN = {
     "a child's opacity or filter, or several of them together": {
@@ -800,6 +802,7 @@ UNSEEN = {
         "tinted": '<div style="background:rgba(0, 0, 0, .5)"><p id=T style="color:#808080">Total $1.00</p></div>',
         "white-gradient": '<div style="background:linear-gradient(#fff, #fefefe)"><p id=T style="color:#fff">Total $1.00</p></div>',
         "white-card": '<div style="background:#222"><div style="background:#fff"><p id=T style="color:#fff">Total $1.00</p></div></div>',
+        "white-card-insists": '<div style="background:#222"><div class="insists" style="background:#fff"><p id=T style="pointer-events:auto; color:#fff">Total $1.00</p></div></div>',
         "clear-picture": f'<div style="{PICTURE}"><p id=T style="color:#fff">Total $1.00</p></div>',
         "a-line-of-red": '<p id=T style="color:#fff; background:linear-gradient(red, red) no-repeat 0 100%/100% 1px">Total $1.00</p>',
         "sepia": '<div style="filter:sepia(1)"><p id=T style="color:#ffc8c0">Total $1.00</p></div>',
@@ -839,11 +842,21 @@ UNSEEN = {
         "ellipsis-for-a-box": '<div style="width:185px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis">Sum <b id=T style="display:inline-block">Total $1000.00 a month</b></div>',
         "last-line": '<p id=T style="width:112px; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1; overflow:hidden">Total $1000.00 a month</p>',
         "last-line-of-a-part": '<div style="width:300px; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:1; overflow:hidden"><p id=T style="width:112px">'
-                               'Total $1000.00 a month</p></div>'},
+                               'Total $1000.00 a month</p></div>',
+        "second-line": f'<p id=T style="width:112px; {LINES} -webkit-line-clamp:2">Tea for two<br>Total $1000.00 a month</p>',
+        "after-a-gap": f'<p id=T style="width:112px; line-height:13px; {LINES} -webkit-line-clamp:3">Tea<br><br>Total $1000.00 a month</p>',
+        "in-a-taller-box": f'<p id=T style="width:112px; min-height:40px; line-height:13px; {LINES} -webkit-line-clamp:2">Tea for two<br>Total $1000.00 a month</p>',
+        "after-a-before": f'<p id=T class="deal" style="width:112px; {LINES} -webkit-line-clamp:2">Total $1000.00 a month</p>',
+        "after-a-shadow": f'<div style="width:112px; {LINES} -webkit-line-clamp:2"><x-tea></x-tea><p id=T>Total $1000.00 a month</p></div>',
+        "slotted-lines": '<x-short><p>Tea for two</p><p id=T>Total $1000.00 a month</p></x-short>',
+        "before-its-note": f'<p id=T class="noted" style="width:108px; {LINES} -webkit-line-clamp:1">Total $1000.00</p>',
+        "cut-either-way": f'<p id=T style="width:108px; {LINES} -webkit-line-clamp:1; white-space:nowrap; text-overflow:ellipsis">Total $1000.00 a month</p>',
+        "beside-its-link": '<p id=T style="width:134px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis"><span style="float:right">edit</span>Total $1000.00 a month</p>'},
     "a mask, or a clip on the child that holds them": {
         "child-mask": '<p id=T>Total <span style="-webkit-mask-image:linear-gradient(transparent, transparent); mask-image:linear-gradient(transparent, transparent)">$1.00</span></p>',
         "parent-mask": '<div style="-webkit-mask-image:linear-gradient(transparent, transparent); mask-image:linear-gradient(transparent, transparent)"><p id=T>Total $1.00</p></div>',
         "child-clip": f'<p id=T>Total <span style="{SR_ONLY}">$1.00</span></p>',
+        "clip-round-a-form": '<div style="height:20px; overflow:hidden"><div style="height:200px">Total $9.00</div><form><input type="hidden" name="nodeType"><p id=T>Total $1.00</p></form></div>',
         "child-clip-path": '<p id=T>Total <span style="display:inline-block; clip-path:inset(50%)">$1.00</span></p>',
         "child-cut": '<p id=T>Total <span style="display:inline-block; width:0; height:1em; overflow:hidden">$1.00</span></p>',
         "hangs-out": '<div style="height:26px; line-height:20px; overflow:hidden"><p id=T>Total<br>$1.00</p></div>'},
@@ -855,6 +868,12 @@ UNSEEN = {
         "own-after-insists": '<p id=T class="covered part-insists">Total $1.00</p>',
         "own-after-by-name": '<p id=T class="covered">Total $1.00</p>',
         "layer-insists": '<p id=T>Total $1.00</p><div class="insists" style="position:absolute; inset:0; background:#fff">Total $9.00</div>',
+        "layers-part-insists": '<p id=T>Total $1.00</p><div class="covered insists part-insists" style="position:absolute; inset:0"></div>',
+        "round-it-insists": '<div class="covered insists part-insists"><p id=T>Total $1.00</p></div>',
+        "part-of-nothing": '<p id=T>Total $1.00</p><i class="lid part-insists"></i>',
+        "behind-its-card": '<div class="insists" style="background:#fff"><p id=T style="pointer-events:auto; position:relative; z-index:-1">Total $1.00</p></div>',
+        "inert-part": '<p id=T>Total $1.00</p><div inert class="covered" style="position:absolute; inset:0"></div>',
+        "in-an-inert-box": '<p id=T>Total $1.00</p><div inert style="position:absolute; inset:0"><div style="height:40px; background:#fff">Total $9.00</div></div>',
         "inert": '<p id=T>Total $1.00</p><div inert style="position:absolute; inset:0; background:#fff">Total $9.00</div>',
         "insists": '<p id=T>Total $1.00</p><div style="position:absolute; inset:0; background:#fff; pointer-events:none !important">Total $9.00</div>',
         "thick-border": '<p id=T>Total $1.00</p><div style="position:absolute; inset:0; box-sizing:border-box; border:20px solid #fff; pointer-events:none"></div>',
@@ -910,6 +929,11 @@ SEEN = {
         "fits": '<p id=T style="overflow:hidden; white-space:nowrap; text-overflow:ellipsis">Total $2.00</p>',
         "fits-exactly": '<b id=T style="display:inline-block; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis">Total $2.00</b>',
         "fits-its-lines": '<p id=T style="display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden">Total $2.00</p>',
+        "two-lines": f'<div style="width:300px; {LINES} -webkit-line-clamp:2"><p id=T style="text-align:right">Total $2.00</p><p>Free shipping</p></div>',
+        "ends-a-line-before": f'<p id=T style="width:104px; line-height:13px; {LINES} -webkit-line-clamp:3">Tea for two<br>Total $2.00 a month, with cups and saucers</p>',
+        "after-its-icon": f'<p id=T class="starred" style="width:200px; text-align:right; {LINES} -webkit-line-clamp:2">Total $2.00</p>',
+        "beside-its-label": '<p id=T style="width:200px; text-align:right; overflow:hidden; white-space:nowrap; text-overflow:ellipsis"><span style="float:left">Total</span>$2.00</p>',
+        "beside-its-button": '<p id=T style="width:200px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis"><span style="float:right">edit</span>Total $2.00</p>',
         "fits-a-button": '<button id=T style="padding:7px 20px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis">Pay $2.00</button>',
         "fits-made-smaller": '<div style="transform:scale(.9); transform-origin:0 0"><b id=T style="display:inline-block; padding:0 12px; overflow:hidden; white-space:nowrap; '
                              'text-overflow:ellipsis">Total $2.00</b></div>',
@@ -932,6 +956,9 @@ SEEN = {
         "dark-row": '<table><tr style="background:#222; color:#fff"><td id=T>Total $2.00</td></tr></table>',
         "dark-layer": '<div style="position:absolute; inset:0; background:#111; pointer-events:none"></div><p id=T style="position:relative; color:#fff">Total $2.00</p>',
         "dark-before": '<p id=T class="backed" style="color:#fff">Total $2.00</p>',
+        "dark-card-insists": '<div class="insists" style="background:#222; color:#fff"><p id=T style="pointer-events:auto">Total $2.00</p></div>',
+        "dark-before-insists": '<p id=T class="backed part-insists" style="color:#fff">Total $2.00</p>',
+        "dark-in-an-inert-box": '<div inert style="position:absolute; inset:0"><div style="height:40px; background:#222"></div></div><p id=T style="position:relative; color:#fff">Total $2.00</p>',
         "dark-gradient": '<div style="background:linear-gradient(#111, #333)"><p id=T style="color:#fff">Total $2.00</p></div>',
         "picture-colour": f'<div style="{PICTURE} background-color:#123"><p id=T style="color:#fff">Total $2.00</p></div>',
         "picture": f'<div style="{PICTURE}"><p id=T>Total $2.00</p></div>',
@@ -955,6 +982,15 @@ SEEN = {
         "focus-ring": '<p id=T>Total $2.00</p><div style="position:absolute; inset:0; outline:2px solid #05f; outline-offset:-2px; pointer-events:none"></div>',
         "stamp": '<p id=T>Total $2.00</p><div style="position:absolute; inset:0; font-size:30px; opacity:.1; pointer-events:none">PAID PAID</div>',
         "watermark": '<div style="position:absolute; font-size:30px; color:#eee">SHOP SHOP SHOP</div><p id=T style="position:relative">Total $2.00</p>',
+        "background-insists": '<div class="tinted part-insists"><p id=T>Total $2.00</p></div>',
+        "under-a-card": '<div class="covered part-insists" style="position:absolute; inset:0"></div><div style="position:relative; background:#fff"><p id=T>Total $2.00</p></div>',
+        "part-not-drawn": '<p id=T class="covered part-insists part-off">Total $2.00</p>',
+        "part-hidden": '<p id=T class="covered part-insists part-hidden">Total $2.00</p>',
+        "faint-part": '<p id=T class="covered part-insists part-faint">Total $2.00</p>',
+        "closed-drawer": '<p id=T>Total $2.00</p><div inert style="position:absolute; inset:0"><div style="position:absolute; inset:0"></div></div>',
+        "folded-menu": '<div inert style="position:absolute; height:0; width:400px; overflow:hidden"><p class="starred" style="background:#fff">Tea, cups and saucers</p></div><p id=T>Total $2.00</p>',
+        "next-slide": '<div style="position:absolute; left:200px; width:200px; overflow:hidden"><div style="position:relative; left:-200px; width:400px"><p inert style="background:#222">Tea</p></div></div>'
+                      '<p id=T>Total $2.00</p>',
         "glass-bar": '<div style="background:rgba(255, 255, 255, .72); backdrop-filter:saturate(180%) blur(20px)"><p id=T>Total $2.00</p></div>',
         "drawer": '<div style="position:absolute; inset:0; z-index:2; background:#fff"><p id=T>Total $2.00</p></div>'
                   '<div inert style="position:absolute; inset:0; z-index:1; background:#222; color:#fff">Shop</div>'},
@@ -962,8 +998,10 @@ SEEN = {
 DIGITS_HTML = """<!doctype html><meta charset="utf-8"><title>digits</title><style>html{overflow-y:scroll} body{font:16px sans-serif; margin:0}
 .row{position:relative; z-index:0; width:400px; height:40px} .row p{margin:0}
 .faint-line::first-line{color:transparent} .covered{position:relative} .covered::after{content:"Total $9.00"; position:absolute; inset:0; background:#fff}
-@layer page{.insists, .part-insists::after{pointer-events:none !important}}
+@layer page{.insists, .part-insists::before, .part-insists::after{pointer-events:none !important}}
 #unseen-own-after-by-name#unseen-own-after-by-name#unseen-own-after-by-name#unseen-own-after-by-name::after{pointer-events:none !important}
+.part-off::after{display:none} .part-hidden::after{visibility:hidden} .part-faint::after{opacity:.05} .lid::after{content:""; position:absolute; inset:0; background:#fff}
+.tinted{position:relative; z-index:0} .tinted::after{content:""; position:absolute; inset:0; background:#eef; z-index:-1} .deal::before{content:"Tea for two"; display:block} .starred::before{content:"\\2605 "} .noted::after{content:"in all"; display:block}
 .backed{position:relative; z-index:0} .backed::before{content:""; position:absolute; inset:0; background:#111; z-index:-1} .scrolls::before{overflow:scroll}
 .ringed, .shimmers{position:relative} .ringed::after{content:""; position:absolute; inset:-2px; border:2px solid #05f; pointer-events:none}
 .shimmers::after{content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255, 255, 255, .5), transparent)}
@@ -979,6 +1017,8 @@ const shadow = (name, html) => customElements.define(name, class extends HTMLEle
   constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = html; } });
 shadow('x-faint', '<div style="opacity:.05"><slot></slot></div>');
 shadow('x-card', '<div style="padding:2px; overflow:hidden"><slot></slot></div>');
+shadow('x-tea', 'Tea for two');
+shadow('x-short', '<style>div{width:112px; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden} ::slotted(p){margin:0}</style><div><slot></slot></div>');
 shadow('x-lid', '<div style="position:relative"><slot></slot><div style="position:absolute; inset:0; background:#fff; pointer-events:none"></div></div>');
 getSelection().selectAllChildren(document.getElementById('unseen-selected'));
 const words = document.createRange(); words.selectNodeContents(document.getElementById('unseen-highlighted')); CSS.highlights.set('faint', new Highlight(words));
@@ -990,11 +1030,51 @@ PAINTED_HTML = """<!doctype html><meta charset="utf-8"><title>painted</title><st
 <p id="below" style="margin-top:300px">Total $2.00</p><p id="lost" style="color:#121212">Total $1.00</p>"""
 POPOVER_HTML = """<!doctype html><meta charset="utf-8"><title>popover</title><style>#menu::backdrop{background:#fff}</style>
 <p id="under">Total $1.00</p><div popover="manual" id="menu"><p id="inside">Total $2.00</p></div><script>document.getElementById('menu').showPopover()</script>"""
+BACKED_HTML = """<!doctype html><meta charset="utf-8"><title>backed</title><style>body{margin:0; color:#fff} .card{position:relative; background:#fff; color:#000}
+body::before{content:""; position:fixed; inset:0; z-index:-1; background:#111} @layer page{body::before{pointer-events:none !important}}</style>
+<p id="on-it">Total $2.00</p><div class="card"><p id="in-a-card">Total $2.00</p></div><p id="lost" style="color:#121212">Total $1.00</p>"""
 LAYERS_HTML = """<!doctype html><meta charset="utf-8"><title>layers</title><style>.behind, .toasts, .cart{position:fixed; inset:0}
 @layer page{.behind, .toasts{pointer-events:none !important} .behind div, .toasts b{pointer-events:auto !important}}</style>
 <div class="behind" style="z-index:1"><div style="width:100%; height:100%; background:#222; color:#fff">Shop</div></div>
 <div class="cart" style="z-index:2; background:#fff"><p id="cart">Total $2.00</p></div>
 <div class="toasts" style="z-index:3"><b style="position:absolute; right:0; bottom:0; background:#fff">Saved</b></div>"""
+
+# A page can name a form's field, or a picture, form or frame of its own, like anything a script asks that form or the document for,
+# and then that's what the script gets. EVERY_NAME: all the names there are to take. On this page they're all taken (TAKE_NAMES).
+EVERY_NAME = """(o => { const l = new Set(); for (let p = Object.getPrototypeOf(o); p; p = Object.getPrototypeOf(p)) Object.getOwnPropertyNames(p).forEach(n => l.add(n)); return [...l]; })"""
+TAKE_NAMES = """(() => { const every = """ + EVERY_NAME + """, make = (tag, names) => names.map(n => { const e = document.createElement(tag); e.hidden = true; e.setAttribute('name', n); return e; });
+  const page = document.body, pictures = make('img', every(document)), forms = Array.from(document.forms, f => [f, make('input', every(f))]);
+  window.box = document.getElementById('box'); for (const [f, fields] of forms) f.append(...fields); page.append(...pictures); })()"""
+FORMS = {
+    "faded": '<form style="opacity:.02"><p id=T>Total $1.00</p></form>',
+    "filtered": '<form style="filter:contrast(0)"><p id=T>Total $1.00</p></form>',
+    "white-on-white": '<div style="background:#222"><form style="background:#fff; color:#fff"><p id=T>Total $1.00</p></form></div>',
+    "cut-off": '<form style="height:3px; overflow:hidden"><p id=T>Total $1.00</p></form>',
+    "cut-off-round-it": '<div style="height:20px; overflow:hidden"><div style="height:200px"></div><form><p id=T>Total $1.00</p></form></div>',
+    "clipped": '<form style="clip-path:inset(0 0 90% 0)"><p id=T>Total $1.00</p></form>',
+    "ellipsis": '<form style="width:70px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis"><b id=T>Total $1000.00</b></form>',
+    "covered": '<p id=T>Total $1.00</p><form style="position:absolute; inset:0; background:#fff; pointer-events:none"></form>',
+    "covered-inert": '<p id=T>Total $1.00</p><form inert style="position:absolute; inset:0; background:#fff"></form>',
+    "covered-by-words": '<p id=T>Total $1.00</p><form style="position:absolute; inset:0; pointer-events:none">Total $9.00</form>',
+    "itself": '<form id=T style="color:#fff">Total $1.00</form>',
+    "ordinary": '<form><p id=T>Total $2.00</p></form>',
+    "ordinary-itself": '<form id=T>Total $2.00</form>',
+    "light-on-dark": '<form style="background:#222; color:#fff"><p id=T>Total $2.00</p></form>',
+    "clear-over-it": '<p id=T>Total $2.00</p><form style="position:absolute; inset:0; pointer-events:none"></form>',
+    "scrolled-to": '<div id="box" style="height:36px; line-height:18px; overflow:auto"><div style="height:18px"></div><form><p id=T>Total $2.00</p></form><div style="height:200px"></div></div>',
+}
+FORMS_HTML = '<!doctype html><meta charset="utf-8"><title>forms</title><style>.row{position:relative; z-index:0; width:400px; height:40px} p{margin:0}</style>' + "".join(
+    f'<div class="row">{html.replace("id=T", f"id={k}", 1)}</div>\n' for k, html in FORMS.items()) + '<form id="with-a-link"><a href="/tea">Tea</a><input id="field"></form>'
+
+
+def read_directly(js, names):
+    """What a page script reads right off something (x.name), by a name a form or the document has too or the script itself asks a prototype for:
+    a field, a picture or a frame could be there instead. (Not an element's: a list's length, a style's translate, a digit's all.)"""
+    asked = set(re.findall(r"\b(?:of|ask|put)\((?:[^()']|\([^()]*\))*, '(\w+)'", js))
+    for helpers in re.findall(r"const \{([\w,\s]+)\}\s*= new Proxy", js):
+        asked |= set(re.findall(r"\w+", helpers))
+    return sorted(set(re.findall(r"(?<!\.)(?<!window)(?<!Node)\.([A-Za-z_]\w*)", js)) & (set(names) | asked) - {"length", "translate", "all"})
+
 
 LONG_HTML = """<!doctype html><meta charset="utf-8"><title>long</title><style>body{font:16px sans-serif}</style>
 <p id="short">Total $12.34</p><p id="emoji" style="word-break:break-all">""" + "\U0001F600" * 4100 + """</p>
@@ -1032,7 +1112,8 @@ def chrome_suite(td, chrome):
     open(os.path.join(a_dir, "totals.html"), "w").write(TOTALS_HTML)
     open(os.path.join(a_dir, "totals2.html"), "w").write(TOTALS2_HTML)
     open(os.path.join(a_dir, "long.html"), "w").write(LONG_HTML)
-    for name, html in (("digits", DIGITS_HTML), ("dark", DARK_HTML), ("painted", PAINTED_HTML), ("popover", POPOVER_HTML), ("layers", LAYERS_HTML)):
+    for name, html in (("digits", DIGITS_HTML), ("dark", DARK_HTML), ("painted", PAINTED_HTML), ("popover", POPOVER_HTML), ("layers", LAYERS_HTML),
+                       ("backed", BACKED_HTML), ("forms", FORMS_HTML)):
         open(os.path.join(a_dir, name + ".html"), "w").write(html)
     for d in (a_dir, b_dir):
         open(os.path.join(d, "frame.html"), "w").write(FRAME_HTML)
@@ -1212,14 +1293,18 @@ def chrome_suite(td, chrome):
               and seen["#r42coverdiv"][:2] == (True, False) and seen["#r42coverframe"][:2] == (True, False)
               and seen["#r42inline"][:2] == (True, True), {k: v for k, v in seen.items() if k.startswith(("#r41", "#r42"))})
         # The digits themselves: what a person sees of each, in the element, its children and its parents.
-        def totals(name, ids):
+        def totals(name, ids, first=""):
             h.call("Page.navigate", {"url": f"{site}/{name}.html"})
             wait_for(f"location.pathname === '/{name}.html' && document.readyState === 'complete'"
                      " && document.getAnimations().every(a => a.playState === 'finished')")
+            h.value(first)
             now = sf.Page(h, [site])
             got = {}
             for i in ids:
-                r = h.value(sf.total_js("#" + i), now.world(now.top)) or {}
+                try:
+                    r = h.value(sf.total_js("#" + i), now.world(now.top)) or {}
+                except sf.Failed as e:
+                    r = {"visible": str(e)}
                 got[i] = (r.get("visible"), r.get("text"))
             return got
         seen = totals("digits", [f"{kind}-{k}" for kind, groups in (("unseen", UNSEEN), ("seen", SEEN)) for rows in groups.values() for k in rows])
@@ -1239,6 +1324,26 @@ def chrome_suite(td, chrome):
         layers = totals("layers", ("cart",))
         check("chrome: a total between two layers over the whole window that let clicks through, whatever the page's style says of them, is read "
               "as shown: one behind it, and one in front with nothing drawn on it there", layers["cart"] == (True, "Total $2.00"), layers)
+        backed = totals("backed", ("on-it", "in-a-card", "lost"))
+        check("chrome: ...so is one on a page whose background is drawn by such a layer, right on it or in a card, but not one in its colour",
+              [backed[k][0] for k in ("on-it", "in-a-card", "lost")] == [True, True, False], backed)
+        for how, first in (("a form round it, over it or itself", ""), ("...the same when the form's fields and the page's pictures take every "
+                                                                      "name that a form and the document have", TAKE_NAMES)):
+            seen = totals("forms", FORMS, first)
+            got = {k: v for k, v in seen.items() if v[0] is not ("2.00" in FORMS[k])}
+            check(f"chrome: a total is read as shown, or not, by what a person sees of it with {how}", not got, got)
+        check("chrome: ...and what was scrolled for it is put back", h.value("box.scrollTop") == 0, h.value("box.scrollTop"))
+        now = sf.Page(h, [site])
+        got = [h.value(js, now.world(now.top)) for js in (sf.read_js("#ordinary-itself", "text"), sf.read_js("#with-a-link", "links"), sf.focus_selector_js("#field"),
+                                                          "Reflect.get(Document.prototype, 'activeElement', document).id")]
+        check("chrome: ...nor do those names change a form's text, its links or the field to fill", got
+              == [{"n": 1, "text": "Total $2.00", "cut": False}, {"n": 1, "links": [site + "/tea"]}, 1, "field"], got)
+        h.call("Page.navigate", {"url": f"{site}/digits.html"})
+        wait_for("location.pathname === '/digits.html' && document.readyState === 'complete'")
+        names = h.value(f"[document, document.createElement('form')].flatMap({EVERY_NAME})")
+        got = {n: read_directly(js, names) for n, js in (("total", sf.total_js("#t")), ("read", sf.read_js("#t", "text")), ("focus", sf.focus_selector_js("#t")))}
+        check("chrome: the reads by a selector ask elements and the document for everything by their prototypes, never right off them",
+              len(names) > 300 and not any(got.values()), got)
         whole = {}
         for k in ("unseen-child-opacity", "unseen-point", "seen-split"):
             h.call("Page.navigate", {"url": f"{site}/digits.html"})

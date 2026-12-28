@@ -4355,7 +4355,7 @@ CLAIMS = [
      and "guard place, let total = money else { continue }" in raw("vault/Payments.swift")
      and "if let w = payableLabelProblem(totalLabel) { return payFinish(" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"and only if a person would see it \(a box of at least\s+2x2 pixels, and what's left of it once every clip on the way up is applied together has an area",
-     lambda m: "for (let e = el; e && e.nodeType === 1; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     lambda m: "for (let e = el; e; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (r.width < 2 || r.height < 2) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and 'guard read.visible == true else { return (nil, "the element --total-selector names isn\'t shown on the page") }' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"if it can't all be\s+shown within what the dialog shows, nothing is asked and the purchase is refused\. So a purchase names at most (\w+)\s+payment-form sites, each address at most (\d+) characters",
@@ -4429,15 +4429,15 @@ CLAIMS = [
     ("SECURITY.md", r"each digit\s+and currency sign of the text read, with a number's points and commas, is looked at too, where the browser draws it, with\s+"
      r"the total scrolled into view \(every scroll put back after\)",
      lambda m: all(raw(FILL).count(x) == 1 for x in (
-         "  return hit(); })();", "   ok = digitsSeen();", "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});",
+         "  return hit(); })();", "   ok = digitsSeen();", "scrollIntoView(el, {block: 'center', inline: 'center', behavior: 'instant'});",
          "put([e, shut(cs.overflowX) ? x : now[0], shut(cs.overflowY) ? y : now[1]]);", "for (const was of saved.reverse()) { try { put(was); }",
          "const SIGNS = /[0-9.,\\p{Sc}]/gu", "matchAll(/[0-9\\p{Sc}]|(?<=[0-9]\\s?)[.,]|[.,](?=\\s?[0-9])/gu)", "said.join('') !== amount(text)) return false;"))),
     ("SECURITY.md", r"It counts as seen when it's at least (\d+) pixels high and not\s+squeezed, piled up or cut short by an ellipsis; when at least a "
      r"fifth of its strength is left after its colour's own\s+opacity and every opacity and filter around it",
-     lambda m: f"!(parseFloat(s.fontSize) * (own.currentCSSZoom || 1) >= {m[1]})" in raw(FILL) and f"if (h < Math.max({m[1]}, w / 4) || w < Math.max(tight, " in raw(FILL)
+     lambda m: f"!(parseFloat(s.fontSize) * (currentCSSZoom(own) || 1) >= {m[1]})" in raw(FILL) and f"if (h < Math.max({m[1]}, w / 4) || w < Math.max(tight, " in raw(FILL)
      and all(raw(FILL).count(x) == 1 for x in (
-         "|| cut(chain, q)) return false;", "const FAINT = 0.2;", "p.ink.every(c => c[3] * p.a * a >= FAINT && apart(c, p) * a >= SAME)",
-         "if (f && (beside(f, style(f), p) || !boxed(f, p.x, p.y, p.ink.cut)", "const up = (e) => of(e, 'assignedSlot') || of(e, 'parentElement') ||"))),
+         "|| cut(chain, n, q)) return false;", "const FAINT = 0.2;", "p.ink.every(c => c[3] * p.a * a >= FAINT && apart(c, p) * a >= SAME)",
+         "if (f && (beside(f, style(f), p) || !boxed(f, p.x, p.y, p.ink.cut)", "const up = (e) => assignedSlot(e) || parentElement(e) ||"))),
     ("SECURITY.md", r"when it's clearly lighter or darker than what's drawn right behind it",
      lambda m: all(raw(FILL).count(x) == 1 for x in (
          "const SAME = 12;", "[[0.5, 0.5], [0.5, 0.76]] : [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]", "return !!page && spots.every(p => {",
@@ -4445,7 +4445,7 @@ CLAIMS = [
     ("SECURITY.md", r"when nothing is over it: the browser's own hit test lands on it, and a cover that lets clicks through counts by what\s+it draws",
      lambda m: all(raw(FILL).count(x) == 1 for x in (
          "yes = 'pointer-events: auto !important;", "look(yes, yes, yes,", "if (!p.whose.includes(p.top) &&", "object(e) || words(e, x, y) ? 1 : hides(s, e)",
-         "const hides = (s, e) => bars(s, e) ||", "|| lines(s) || /list-item|table/", "const a = open * p.lid * uncovered(p);"))),
+         "const hides = (s, e) => bars(s, e) ||", "|| lines(s) || /list-item|table/", "if (q) unfound.push([e, part, q, part && !all]); }", "const a = open * uncovered(p);"))),
     ("SECURITY.md", r"when digits are drawn in another order than they're\s+read in, when the total has `pointer-events: none`, or when something can't be told",
      lambda m: all(raw(FILL).count(x) == 1 for x in (
          "(b.q.bottom < p.q.top || (b.q.left < p.q.left + 0.5 && b.q.top < p.q.bottom - 2)); })) return false;", "if (style(el).pointerEvents === 'none') return false;",
@@ -4457,7 +4457,7 @@ CLAIMS = [
      lambda m: "it's no proof against one built to show a" in raw(FILL)),
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+     and "if (e !== el && cb && e !== HTML" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"never touches\s+encoded binary data \(an image's or audio's base64, a resource's non-text blob, a media data: URL\)",
      lambda m: 'if t in ("image", "audio") and "data" in d:' in raw("lib/cardmask.py") and "skip = _binary_fields(v)" in raw("lib/cardmask.py")),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
@@ -4731,7 +4731,7 @@ CLAIMS = [
      lambda m: "the page's own claim" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"overflow on the axes it clips: `overflow-x` alone leaves the height alone",
      lambda m: "const cx = pc || cs.overflowX !== 'visible', cy = pc || cs.overflowY !== 'visible';" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "fromBody = !!bd && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+     and "fromBody = !!BODY && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"keeps trying to find the vault folder if it starts before the vault is set up",
      lambda m: "if not vm or not self.ack_lock or not os.path.isdir(vd):" in hub_src() and "self._ack_stop.wait(0.5)" in hub_src()),
     ("SECURITY.md", r"fingerprints a result only after masking it, with an HMAC under a per-install secret beside\s+the log's signing key",
