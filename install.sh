@@ -792,6 +792,19 @@ lume_have=0; lume_ready && lume_have=1
 # States: none | built | interrupted | nobaseline | snapshotonly (the baseline, no VM) | unknown
 VM_MARKER="${RUN_DIR:-$ROOT/.run}/build-unfinished-$VM_NAME"
 vm_only_snapshot() { grep -q '^built=' "$VM_MARKER" 2>/dev/null; }    # its build finished the VM, not its snapshot
+# The command to type for this VM, by scripts/lib.sh mc_cmd's rule: a bare one reaches the computer config/default-vm
+# names, so it names this one while that's another, or can't be read.
+vm_cmd() {
+  local ptr="$ROOT/config/default-vm" default="" dir
+  if [ -n "${MCOMP_CONFIG:-}" ]; then
+    dir="$(cd "$(dirname "$CONF")" 2>/dev/null && pwd -P)" || dir="$(dirname "$CONF")"
+    printf 'MCOMP_CONFIG=%q metacomputer' "$dir/$(basename "$CONF")"; return 0
+  fi
+  if [ -e "$ptr" ] || [ -L "$ptr" ]; then
+    default="$("${PY311:-python3}" -I -B "$ROOT/lib/defaultvm.py" read "$ptr" 2>/dev/null || echo "?")"
+  fi
+  case "$default" in ""|"$VM_NAME") printf 'metacomputer' ;; *) printf 'metacomputer --vm %s' "$VM_NAME" ;; esac
+}
 vm_lookup() { # RUNNER -> the state of VM_NAME and BASELINE_NAME (in its storage location, VM_STORAGE, when it has one:
   # one that can't be told, or whose drive isn't connected, is unknown, never "none")
   local out
@@ -904,9 +917,9 @@ case "$vm_state:$build_vm:$vm_replace" in
   *:1:1) todo+=("${b}delete${o} the VM $VM_NAME and its clean snapshot (--replace-vm), with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first); then build them again: about 1.5 GB of downloads, then a few minutes") ;;
   interrupted:0:*) todo+=("leave the VM $VM_NAME alone: an earlier build of it didn't finish (--replace-vm rebuilds it)") ;;
   nobaseline:0:*) todo+=("leave the VM $VM_NAME alone: it has no clean snapshot and may hold your work (see the last step)") ;;
-  snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there (metacomputer reset restores it)") ;;
+  snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there ($(vm_cmd) reset restores it)") ;;
   unknown:*) todo+=("leave the VM alone (Lume couldn't list the VMs)") ;;
-  *) todo+=("not build the VM yet (--no-build; later: metacomputer build)") ;;
+  *) todo+=("not build the VM yet (--no-build; later: $(vm_cmd) build)") ;;
 esac
 existing_checks main
 echo "  This run will:"
@@ -1030,7 +1043,7 @@ fi
 step "The virtual computer ($VM_NAME)" "$([ "$build_vm" = 1 ] && echo "about 3 minutes on a fast connection, 10 or more on a slow one; about 1.5 GB of downloads" || echo "no build")"
 FAIL_HINT=("The VM build stopped; its log is the newest build-*.log in ${LOG_DIR:-$ROOT/logs}."
            "Finished downloads are kept. To delete the unfinished VM and build it again: ./install.sh --replace-vm"
-           "If provisioning failed inside the VM, the VM is left running so you can look: metacomputer ssh admin")
+           "If provisioning failed inside the VM, the VM is left running so you can look: $(vm_cmd) ssh admin")
 # metacomputer build [--replace]. A build that stops before it begins (no build marker: a refusal, such as settings whose
 # folders are another VM's, or a failed download) makes and deletes no VM, so --replace-vm and the VM to look at aren't
 # offered; its own message says why it stopped. Nor are they when only the snapshot of the VM it made is missing.
@@ -1043,7 +1056,7 @@ vm_build() {
     FAIL_HINT=("The VM build stopped before it began, so no VM was made or deleted; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs}).")
   elif vm_only_snapshot; then
     FAIL_HINT=("$VM_NAME is built, but its clean snapshot wasn't made; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs})."
-               "To make it, once the VM has stopped: metacomputer baseline")
+               "To make it, once the VM has stopped: $(vm_cmd) baseline")
   fi
   return "$rc"
 }
@@ -1051,10 +1064,10 @@ if [ "$BUILD" = no ]; then
   # --no-build: whatever the VM's state, it's left as it is and this run succeeds; say what's there.
   case "$vm_state" in
     built) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;
-    none) echo "  Build it later with: metacomputer build" ;;
+    none) echo "  Build it later with: $(vm_cmd) build" ;;
     interrupted) warn "left as it is (--no-build): an earlier build of $VM_NAME didn't finish; when you're ready: ./install.sh --replace-vm" ;;
-    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it, and make one, with metacomputer baseline" ;;
-    snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with metacomputer reset" ;;
+    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it, and make one, with $(vm_cmd) baseline" ;;
+    snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with $(vm_cmd) reset" ;;
     *) warn "left as it is (--no-build): Lume couldn't list the VMs" ;;
   esac
 else
@@ -1078,15 +1091,15 @@ else
           "Everything else is set up." ;;
     nobaseline:*)
       ! vm_only_snapshot || die "$VM_NAME is built, but its clean snapshot ($BASELINE_NAME) wasn't made; it was left as it is." \
-          "To make it from the VM as it is now, once it has stopped: metacomputer baseline" \
+          "To make it from the VM as it is now, once it has stopped: $(vm_cmd) baseline" \
           "To delete the VM and build a new one: ./install.sh --replace-vm"
       die "$VM_NAME exists without its clean snapshot ($BASELINE_NAME), and nothing says a build of it was under way," \
           "so it may hold your work: it was left as it is." \
-          "To keep it and make its current state the clean snapshot: metacomputer baseline" \
+          "To keep it and make its current state the clean snapshot: $(vm_cmd) baseline" \
           "To delete it and build a new one: ./install.sh --replace-vm" ;;
     snapshotonly:*)
       die "$VM_NAME is missing, but its clean snapshot $BASELINE_NAME is there; it was left as it is." \
-          "To restore the VM from the snapshot: metacomputer reset" \
+          "To restore the VM from the snapshot: $(vm_cmd) reset" \
           "To delete the snapshot and build both again: ./install.sh --replace-vm" ;;
     *) die "couldn't list the VMs with ${vm_runner:-the runner}; the VM was left alone" ;;
   esac
@@ -1097,11 +1110,12 @@ FAIL_HINT=()
 echo
 echo "${b}==> Done${o}"
 for t in ${STAGE_TIMES[@]+"${STAGE_TIMES[@]}"}; do [ "${t##*|}" -lt 5 ] || printf '  %-58s %s\n' "${t%|*}" "$(dur "${t##*|}")"; done
+mc="$(vm_cmd)"
+for t in "$mc start|boot the VM (about 12 s)" "$mc status|check every layer; exit code 0 means ready" \
+         "$mc view|watch or take over the desktop" "metacomputer help|everything else"; do
+  printf '  %-*s%s\n' $((${#mc} + 12)) "${t%%|*}" "${t#*|}"
+done
 cat <<EOF
-  metacomputer start      boot the VM (about 12 s)
-  metacomputer status     check every layer; exit code 0 means ready
-  metacomputer view       watch or take over the desktop
-  metacomputer help       everything else
 $(agent_hook_line done "Try:")
   "Get yourself a virtual computer and tell me what's on its screen."
 EOF

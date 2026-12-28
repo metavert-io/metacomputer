@@ -1330,7 +1330,7 @@ def install_root(b):
     for f in ("defaults.env", "local.env.example"):
         shutil.copy(os.path.join(LAB, "config", f), os.path.join(root, "config"))
     for f in ("scripts/safe-rmtree.sh", "scripts/lib.sh", "config/defaults.env", "lib/safedelete.py", "lib/vms.py", "lib/termsafe.py",
-              "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh"):   # every recursive delete goes through it; the rules of its command lines
+              "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh", "lib/defaultvm.py"):   # every recursive delete goes through it; the rules of its command lines
         os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
         shutil.copy2(os.path.join(LAB, f), os.path.join(root, f))
     copy_agents(root)               # the agents' data and their own steps, which install.sh reads
@@ -2391,6 +2391,56 @@ def test_vm_build_footer():
             b.close()
 
 
+def test_hints_name_the_vm():
+    """What install.sh says to run is for the VM it sets up. While another computer is the default one (config/default-vm),
+    or which one is can't be read, a command that names none isn't: then it names the VM (scripts/lib.sh mc_cmd's rule)."""
+    verbs = r"(start|status|view|baseline|reset|build|ssh admin)\b"
+    cases = (("a VM without its snapshot", "mctest", None, (), None, 1, ("baseline",)),
+             ("a VM whose build couldn't take its snapshot", "mctest", "built", (), None, 1, ("baseline",)),
+             ("...with --no-build", "mctest", "built", ("--no-build",), None, 0, ("baseline", "start", "status", "view")),
+             ("a snapshot without its VM", "mctest-baseline", None, (), None, 1, ("reset",)),
+             ("...with --no-build", "mctest-baseline", None, ("--no-build",), None, 0, ("reset", "start", "status", "view")),
+             ("no VM, with --no-build", "", None, ("--no-build",), None, 0, ("build", "start", "status", "view")),
+             ("a build that failed", "", None, (), "started=1", 1, ("ssh admin",)),
+             ("a build that failed at its snapshot", "", None, (), "built=1", 1, ("baseline",)),
+             ("a VM that's there", "mctest,mctest-baseline", None, (), None, 0, ("start", "status", "view")))
+
+    def go(vms, marker, args, fails, default, config=False):
+        b, root = vm_box(vms, marker)
+        try:
+            if not config:
+                os.rename(b.env.pop("MCOMP_CONFIG"), os.path.join(root, "config", "local.env"))
+            if default:
+                write(os.path.join(root, "config", "default-vm"), default)
+            if fails:
+                left = os.path.join(root, ".run", "build-unfinished-mctest")
+                write(os.path.join(root, "bin", "metacomputer"),
+                      f'#!/bin/bash\nmkdir -p "{os.path.dirname(left)}"; echo {fails} > "{left}"\nexit 1\n', 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *args])
+            said = (p.stdout + p.stderr).replace(os.path.realpath(b.t), "BOX")
+            return p.returncode, re.findall(r"((?:MCOMP_CONFIG=\S+ )?metacomputer(?: --vm \S+)?) " + verbs, said), said
+        finally:
+            b.close()
+    for what, vms, marker, args, fails, rc, want in cases:
+        got, said, out = go(vms, marker, args, fails, "work\n")
+        check(f"another computer is the default, {what}: what it says to run ({', '.join(want)}) names the VM",
+              got == rc and {v for _, v in said} == set(want) and {c for c, _ in said} == {"metacomputer --vm mctest"},
+              (got, said, out[-600:]))
+    for what, default, words in (("no default computer", None, "metacomputer"), ("the VM is the default itself", "mctest\n", "metacomputer"),
+                                 ("which is the default can't be read", "two words\n", "metacomputer --vm mctest")):
+        got, said, out = go("mctest", "built", ("--no-build",), None, default)
+        check(f"{what}: `{words} baseline`, and so for the others", got == 0 and {c for c, _ in said} == {words}
+              and {v for _, v in said} == {"baseline", "start", "status", "view"}, (got, said, out[-600:]))
+        if default is None:
+            check("...the last lines as they were", "  metacomputer start      boot the VM (about 12 s)\n"
+                  "  metacomputer status     check every layer; exit code 0 means ready\n"
+                  "  metacomputer view       watch or take over the desktop\n"
+                  "  metacomputer help       everything else\n" in out, out[-900:])
+    got, said, out = go("mctest", "built", (), None, "work\n", config=True)
+    check("settings in a file of their own (MCOMP_CONFIG): it's named, as an absolute path",
+          got == 1 and said == [("MCOMP_CONFIG=BOX/local.env metacomputer", "baseline")], (got, said, out[-600:]))
+
+
 def test_no_machine_paths():
     """Nothing in the installers or the defaults names one person's machine or tools."""
     bad = re.compile(r"/Users/[a-z]|secret exec|cua-lab/VNC|taild[0-9a-f]{4}|/Volumes/Elements")
@@ -2438,6 +2488,7 @@ test_agent_choices()
 test_build_vault_quiet()
 test_quiet_builds()
 test_vm_build_footer()
+test_hints_name_the_vm()
 test_no_machine_paths()
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all passed'}")
 sys.exit(1 if FAILS else 0)

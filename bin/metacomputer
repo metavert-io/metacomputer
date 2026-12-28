@@ -1017,7 +1017,7 @@ do_start_remote() {
   wait_ssh ops 300 || die "SSH to $VM_NAME didn't answer (metacomputer status)"
   ok "SSH ($(mc_hostkey_name), pinned host key)"
   sync_guest_options
-  wait_session 300 || die "$(mc_guest desktop) session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
+  wait_session 300 || die "$(mc_guest desktop) session not ready ($(mc_cmd) ssh admin; sudo metacomputer-admin logs)"
   ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
   emit_event lifecycle started info "The computer $VM_NAME started" ""
@@ -1232,7 +1232,7 @@ do_start() { # [--no-volumes]
   ok "SSH (127.0.0.1:$SSH_PORT, pinned host key)"
   sync_guest_options
   storage_attach
-  wait_session 240 || die "$(mc_guest desktop) session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
+  wait_session 240 || die "$(mc_guest desktop) session not ready ($(mc_cmd) ssh admin; sudo metacomputer-admin logs)"
   ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
   emit_event lifecycle started info "The virtual computer $VM_NAME started" ""

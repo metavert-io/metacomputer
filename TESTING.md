@@ -1330,7 +1330,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (284 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (298 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -1398,7 +1398,9 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   interrupted build or not) or a snapshot without its VM stops the run, and is
   replaced only with `--replace-vm`; with `--no-build`, any of these is reported and
   the run succeeds. One whose build only couldn't take its snapshot isn't called
-  interrupted: the run, like that build's own advice, says `metacomputer baseline`.
+  interrupted: the run, like that build's own advice, says `metacomputer baseline`. In each
+  of these states, and in its last lines, what it says to run names its VM while another
+  computer is the default one, or which one is can't be read.
 - `scripts/lib.sh` `vm_dir` and `vm_dir_is`: the folder comes from the storage location
   of a `lume get` that succeeded and described this VM, matched literally in `lume
   config get` exactly once, absolute and existing; a VM's folder needs a real

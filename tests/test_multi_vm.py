@@ -396,8 +396,8 @@ def ambiguity(td):
 
 
 def hint_words(td):
-    """The command a hint names this VM with (scripts/lib.sh mc_cmd, and lib/handoff.py cli_words in Python) reaches this
-    VM, whatever computer a command that names none would reach."""
+    """The command a hint names this VM with (scripts/lib.sh mc_cmd, lib/handoff.py cli_words in Python, and install.sh's
+    vm_cmd) reaches this VM, whatever computer a command that names none would reach."""
     b = Box(td, "hints")
     try:
         b.settings("config/local.env", "VM_NAME=metacomputer\n")
@@ -407,6 +407,9 @@ def hint_words(td):
                     f'RUN_DIR="{b.root}/aw-run"\nLOG_DIR="{b.root}/aw-logs"\n')
         script = ('MCOMP_VM_ARG="$1"; . "$2/scripts/lib.sh"; export_options; echo "SH $(mc_cmd)"; cd "$2/lib"; '
                   '"$PY" -B -c "import handoff; print(\'PY \' + handoff.cli_words())"')
+        with open(os.path.join(LAB, "install.sh"), encoding="utf-8") as f:
+            installer = re.search(r"^vm_cmd\(\) \{.*?^\}\n", f.read(), re.M | re.S).group(0) + (
+                'ROOT="$1"; CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"; . "$CONF"; PY311="$2"; echo "IN $(vm_cmd)"')
         pointer = os.path.join(b.co, "config", "default-vm")
         for what, arg, config, default, want in (
                 ("the main VM, no default computer chosen", "", None, None, "metacomputer"),
@@ -418,9 +421,14 @@ def hint_words(td):
             put_pointer(pointer, default and default.encode())
             r = subprocess.run(["/bin/bash", "-c", script, "_", arg, b.co], env=b.env(MCOMP_CONFIG=config),
                                capture_output=True, text=True, timeout=60)
-            said = [shlex.split(ln)[1:] for ln in r.stdout.splitlines() if ln[:3] in ("SH ", "PY ")]
-            check(f"a hint for {what}: `{want.replace(b.root, 'DIR')}`, in bash and in Python",
-                  said == [shlex.split(want)] * 2, (r.stdout[-300:], r.stderr[-300:]))
+            out = r.stdout
+            if arg != "demo":                # (install.sh sets up config/local.env's VM, or MCOMP_CONFIG's)
+                out += subprocess.run(["/bin/bash", "-c", installer, "_", b.co, sys.executable], env=b.env(MCOMP_CONFIG=config),
+                                      capture_output=True, text=True, timeout=60).stdout
+            said = [shlex.split(ln)[1:] for ln in out.splitlines() if ln[:3] in ("SH ", "PY ", "IN ")]
+            check(f"a hint for {what}: `{want.replace(b.root, 'DIR')}`, in bash and in Python"
+                  + (", and in the installer" if arg != "demo" else ""),
+                  said == [shlex.split(want)] * (2 if arg == "demo" else 3), (out[-300:], r.stderr[-300:]))
         # What says to rebuild a VM names it: typed as shown without its name, that would replace another one.
         put_pointer(pointer, None)
         b.set_vms([vm("metacomputer"), vm("demo")])

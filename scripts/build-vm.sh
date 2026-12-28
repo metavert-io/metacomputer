@@ -216,7 +216,7 @@ while :; do
   [ "$st" != "$last" ] && { echo "  … $st"; last="$st"; }
   case "$st" in
     DONE) break ;;
-    FAILED) gssh admin 'sudo tail -60 /var/log/metacomputer-provision.log' || true; die "guest provisioning failed (VM left running for inspection: metacomputer ssh admin)" ;;
+    FAILED) gssh admin 'sudo tail -60 /var/log/metacomputer-provision.log' || true; die "guest provisioning failed (VM left running for inspection: $(mc_cmd) ssh admin)" ;;
     "(ssh unavailable)") gssh admin true 2>/dev/null || true ;;
   esac
   [ $(( $(date +%s) - start )) -gt 3600 ] && die "provisioning took over an hour"

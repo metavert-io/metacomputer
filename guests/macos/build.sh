@@ -195,7 +195,7 @@ ok "offline setup done"
 gs_macos_lume_first_login() {
 local pw="$SSH_DIR/admin-password" done_line
 { cat "$pw"; echo; cat "$RUN_DIR/first-login.sh"; } | gssh admin 'sudo -S -p "" /bin/sh -s' >/dev/null \
-  || die "the first-login script failed in the VM (metacomputer ssh admin; /var/db/mcomp-vm/first-login.done)"
+  || die "the first-login script failed in the VM ($(mc_cmd) ssh admin; /var/db/mcomp-vm/first-login.done)"
 rm -f "$RUN_DIR/first-login.sh"
 { cat "$pw"; echo; printf '%s\n' \
   "printf '%s ALL=(ALL) NOPASSWD: ALL\n' '$ADMIN_USER' > /etc/sudoers.d/89-metacomputer-setup" \
