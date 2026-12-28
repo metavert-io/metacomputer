@@ -2193,8 +2193,8 @@ Common to every kind:
   system path. Each mount goes onto the folder that was opened with its flags (`nosuid`,
   `nodev`, read-only) already set, and an attach that fails takes its own mounts off by
   the mounts, not their paths, so folders moved or replaced meanwhile change neither (a VM
-  built with 0.10.0 or earlier needs a rebuild for this). The helper takes its plan only
-  from the maintenance account's fixed verb (`sudo metacomputer-admin storage attach`).
+  has this once it's rebuilt: `metacomputer build --replace`). The helper takes its plan
+  only from the maintenance account's fixed verb (`sudo metacomputer-admin storage attach`).
 - **Nothing half-attached:** problems found before boot refuse the start; a mount that
   fails after boot stops the VM again. On a computer that's running already, `start`
   refuses and leaves it running: only a read-write folder whose watcher can't run still

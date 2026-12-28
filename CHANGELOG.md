@@ -330,15 +330,14 @@ All notable changes to metacomputer are recorded here. The format follows
 
 - **A macOS computer's approval holds it until its setup run is closed** (`guests/macos/cli.sh`, `lib/owners.py`,
   `bin/metacomputer`; SECURITY.md, docs/macos.md). Leaving `metacomputer macos approve` early (`q`, Ctrl-C, closing the
-  terminal, an error) let agents back in while its window was still open, with your clipboard shared and the typing
-  channel there. It now shuts the computer down first and says so; start it again with `metacomputer --vm NAME start`.
-  If it can't be shut down it stays held for you, and the command names what ends it. The hold no longer depends on the
-  language or time zone the programs run in, and a check of it that fails refuses the agent's command.
-- **In the VM, storage goes onto its folder with its flags already set, whatever happens to the folders meanwhile**
-  (the guest's `storage-helper`; SECURITY.md, docs/storage.md). A program in the VM that moved folders while its storage
-  was being attached could have a shared folder mounted without its read-only flag inside the VM (the Mac still kept it
-  read-only), or another mount taken off. A computer has this once it's rebuilt: `metacomputer build --replace` (its
-  volumes are kept).
+  terminal, an error) now shuts the computer down before agents can reach it again, and says so; start it again with
+  `metacomputer --vm NAME start`. If it can't be shut down it stays held for you, and the command names what ends it. (With
+  `--setup-help none` there's nothing to close, and it goes on running.) The hold doesn't depend on the language or time
+  zone the programs run in, and a check of it that fails refuses the agent's command.
+- **In the VM, storage goes onto the folder opened for it, its flags already set** (the guest's `storage-helper`;
+  SECURITY.md, docs/storage.md). Folders moved in the VM while its storage is being attached change neither a mount's
+  flags nor which mounts are taken off again when an attach fails, and a mount that isn't where it belongs in the end
+  fails it. A computer has this once it's rebuilt: `metacomputer build --replace` (its volumes are kept).
 
 ## [0.10.0] - 2026-12-23
 
