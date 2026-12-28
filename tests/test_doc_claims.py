@@ -3419,6 +3419,16 @@ CLAIMS = [
          ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
          ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
      and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
+    ("docs/remote.md", r"\*\*What your Mac saw end is gone\*\*, whatever a later command's credentials find: the record keeps the server's "
+                       r"id from\s+the moment its provider has deleted it",
+     lambda m: (lambda f: -1 < f.find('a.api.wait_state(iid, "TERMINATED"') < f.find('note_ended(rd, iid, cur.get("op"))'))(
+         py_top_fn("lib/remote.py", "end_instance"))
+     and 'st["made_instance"] = iid' in py_top_fn("lib/remote.py", "note_ended")
+     and all("R.note_ended(rd, " in raw(f"providers/{p}/remote.py") and c in raw(f"providers/{p}/adapter.py") for p, c in (
+         ("vercel", "self.api.delete(sandbox)\n            if ended is not None:\n                ended()"),
+         ("cloudflare", "rest.delete_script(worker)\n            if ended is not None:\n                ended()"),
+         ("sprites", 'self.destroy(name, st["instance"], ended)')))
+     and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
     ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
      lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
          py_top_fn("lib/remote.py", "let_go"))),

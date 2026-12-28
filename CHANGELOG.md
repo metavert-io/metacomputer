@@ -345,10 +345,12 @@ All notable changes to metacomputer are recorded here. The format follows
   team and project, Cloudflare's account ID; never a key or a token), and a command for another one is refused, naming
   what to put back. An EC2 computer is looked for in the region it was made in, whatever its settings say since. Where
   the credentials don't say whose they are, and for every computer made before this version, a server that isn't found
-  counts as gone only while something else recorded for it (its firewall, its key) is still found. Otherwise `status`
-  says `unknown`, and `start`, `stop`, `vm delete` and a failed build's clean-up change nothing and say why. If you
-  deleted a server and its firewall by hand: `metacomputer vm delete NAME --checked-provider`, in your own terminal. If
-  you use more than one account, project or region at a provider, look there once for a server you thought was deleted.
+  counts as gone only while something else recorded for it (its firewall, its key) is still found, or once your Mac has
+  seen it end: a `vm delete` that's cut off after that is finished by the next one, and at Fly a delete that gets no
+  answer is followed by a look for the Sprite. Otherwise `status` says `unknown`, and `start`, `stop`, `vm delete` and a
+  failed build's clean-up change nothing and say why. If you deleted a server and its firewall by hand: `metacomputer vm
+  delete NAME --checked-provider`, in your own terminal. If you use more than one account, project or region at a
+  provider, look there once for a server you thought was deleted.
 - **`vm delete` changes nothing on your Mac until the provider has deleted the computer** (`scripts/vm-commands.sh`). It
   removed the computer's identity and API tokens and locked its vault first, so when the provider refused, or couldn't
   be reached, the computer went on running cut off from its vault.

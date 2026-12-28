@@ -31,9 +31,9 @@ to EC2) gets it. metacomputer never reads `~/.aws`, a profile or a credentials f
 
 An access key doesn't say which account it's for, and another account's gets the same "not found" from EC2 for a computer
 of yours. So an instance that isn't found is gone only while its security group or its network is still found with the
-same key, or EC2 still shows the instance as ended; otherwise nothing is changed ([gone, or only not
-found](remote.md#gone-or-only-not-found)). EC2's answer to the launch gives the account's number, which the computer's
-record keeps, so what you're told then can name it.
+same key, or EC2 still shows the instance as ended, or your Mac saw it end; otherwise nothing is changed ([gone, or only
+not found](remote.md#gone-or-only-not-found)). EC2's answer to the launch gives the account's number, which the
+computer's record keeps, so what you're told then can name it.
 
 | Variable | What |
 |---|---|

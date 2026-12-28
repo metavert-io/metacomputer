@@ -495,11 +495,16 @@ def end_instance(rd, a, iid, cur):
     if cur.get("state") not in ("TERMINATING", "TERMINATED"):
         a.api.terminate(iid)
     a.api.wait_state(iid, "TERMINATED", timeout=900)       # read by its id until it's gone
-    note_ended(rd, iid)
+    note_ended(rd, iid, cur.get("op"))
 
 
-def note_ended(rd, iid):
+def note_ended(rd, iid, op=None):
+    """The record says from now on that this Mac saw the server `iid` end. When it's what the launch in the journal made
+    (its operation `op`), and that launch's answer was lost, the journal names it too: what it made is known, and gone,
+    so nothing looks for a server it may have made."""
     st = read_state(rd)
+    if op and st.get("launching") == op and not st.get("made_instance"):
+        st["made_instance"] = iid
     write_state(rd, dict(st, ended=[*(x for x in st.get("ended") or [] if x != iid), iid][-8:]))
 
 

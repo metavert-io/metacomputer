@@ -3459,6 +3459,33 @@ def elsewhere():
             rc, _o, _e, why2 = run(remote_mod.cmd_delete, s, args())
             check(f"{label}: a delete cut off after the server ended (this Mac saw it end): the next one finishes it",
                   "dropped" in why and gone == (0, 0, 0) and rc == 0 and not record(s).get("instance"), (why, gone, why2))
+            # The same for the server of a launch whose answer was lost: found by its mark, ended, and then cut off.
+            for what, first, then, kw in (("vm delete", remote_mod.cmd_delete, remote_mod.cmd_delete, {}),
+                                          ("vm create", remote_mod.cmd_create, remote_mod.cmd_create, {"op": OP2}),
+                                          ("a failed build's clean-up", remote_mod.cmd_abort, remote_mod.cmd_abort, {"op": OP})):
+                s, h = box(prov), StandInREST(prov)
+                api = use(h)
+                h.lose_answer.add(("POST", {"hetzner": "servers", "digitalocean": "droplets", "vultr": "instances"}[prov]))
+                run(remote_mod.cmd_create, s, args(op=OP))
+                h.lose_answer.clear()
+                sent, made = record(s), len(h.servers)
+                real, ended = remote_mod.end_instance, []
+
+                def cut(rd_, a_, iid, cur):
+                    real(rd_, a_, iid, cur)
+                    ended.append(iid)
+                    raise AdapterError("the connection dropped")
+                remote_mod.end_instance = cut
+                try:
+                    _rc, _o, _e, why = run(first, s, args(**kw))
+                finally:
+                    remote_mod.end_instance = real
+                left_then = len(h.servers)
+                rc, _o, _e, why2 = run(then, s, args(**kw))
+                check(f"{label}: {what} over a launch with no answer, cut off after its server ended: the next one goes on (this "
+                      "Mac saw it end), and never says that a server may exist", sent.get("launch_state") == "sent"
+                      and not sent.get("made_instance") and made == 1 and ended and "dropped" in why and left_then == 0
+                      and rc == 0 and not remote_mod.unresolved_launches(), (sent, made, why, left_then, rc, why2))
             # A build that was cut off, its server journaled: another create, or its clean-up, with another project's
             # token never takes the server for gone (one that runs would be forgotten, and a second one made).
             s, mine, theirs = box(prov), StandInREST(prov), StandInREST(prov)

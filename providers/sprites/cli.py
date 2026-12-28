@@ -170,7 +170,9 @@ class SpriteCLI:
     def destroy(self, org, name):
         code, _ = self.api(org, f"/v1/sprites/{name}", "DELETE")
         if code not in (200, 202, 204, 404):
-            raise AdapterError(f"Fly's Sprites API didn't delete the Sprite {name}: HTTP {code}")
+            err = AdapterError(f"Fly's Sprites API didn't delete the Sprite {name}: HTTP {code}")
+            err.status = code           # a 4xx: Fly didn't; a 5xx, like no answer, proves nothing (adapter.py destroy)
+            raise err
         return code != 404
 
     def policy(self, org, name):

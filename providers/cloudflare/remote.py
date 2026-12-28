@@ -302,7 +302,8 @@ def delete_everything(R, s, a, rd, st):
         cur = R.read_state(rd)
         R.write_state(rd, dict(cur, deleting=plan))
     a.states[s["VM_NAME"]] = st
-    out = a.delete(s["VM_NAME"], journal=journal)
+    made = st.get("instance") or st.get("made_worker")          # (as check_there asks about it)
+    out = a.delete(s["VM_NAME"], journal=journal, ended=(lambda: R.note_ended(rd, made)) if made else None)
     if not out.get("gone"):
         raise R.Refused(f"{s['VM_NAME']}'s Worker or container application still shows at Cloudflare: its record stays; "
                         f"metacomputer vm delete {s['VM_NAME']} again finishes it")
@@ -367,7 +368,7 @@ def create(R, s, a, rd, st, op):
               "deleting it", file=sys.stderr)
         delete_everything(R, s, a, rd, adopt_lost(R, s, a, rd, st, lost))
         st = R.read_state(rd)
-    elif st.get("worker_sent") and not R.gone_here(s, st, a):
+    elif st.get("worker_sent") and not R.gone_here(s, st, a, st.get("made_worker")):
         raise R.cant_tell(s, a)
     elif st.get("made_image") and not st.get("instance"):
         # An earlier try copied the image but never uploaded a Worker: its manifest is this computer's to replace.

@@ -333,6 +333,9 @@ another account, project or region. So metacomputer never takes that answer alon
   without naming it, and EC2's keys do too), and for a computer made before its record kept this, a server that isn't
   found is gone only when something else recorded for the same computer is still found with these credentials: its own
   firewall, or its first-boot key.
+- **What your Mac saw end is gone**, whatever a later command's credentials find: the record keeps the server's id from
+  the moment its provider has deleted it. So a `vm delete`, a `vm create` or a failed build's clean-up that's cut off
+  after that is finished by the next one.
 - **Otherwise nothing here can tell**, and nothing is changed, on your Mac or at the provider. `status` says `unknown`,
   never `absent`; `start`, `stop`, `vm delete` and a failed build's clean-up refuse and say why. Run it again with the
   credentials the computer was made with. If you've looked at the provider and nothing of it is there (say you deleted
