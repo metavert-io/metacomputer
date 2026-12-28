@@ -250,6 +250,8 @@ class CF:
         self.upload_location_host = None
         self.nonces = set()
         self.on_prepare = None                # called at each image-preparation poll (another create racing this one)
+        self.cut_after = None                 # (method, path) after whose answer nothing is reached any more
+        self.cut = False
 
     # REST
     def http(self, method, url, headers, body=None, timeout=60):
@@ -260,7 +262,11 @@ class CF:
         pre = f"/accounts/{self.account}"
         assert path.startswith(pre), path
         p = path[len(pre):]
+        self.cut = self.cut and self.cut_after is not None
+        if self.cut:
+            raise OSError("the network went")
         st, obj = self.route(method, p, qs, body, headers)
+        self.cut = (method, p) == self.cut_after
         return st, {}, json.dumps(obj).encode()
 
     def ok(self, result):
@@ -1210,6 +1216,24 @@ def whose_account(td):
                   "and the journal kept", lost.get("worker_sent") and lost.get("made_in") == where and rc is None
                   and cant_tell(why, "acct2") and not writes(other) and remote.read_state(box.rd) == old,
                   (rc, why, writes(other), remote.read_state(box.rd)))
+        # That launch's Worker found and deleted, and the command cut off there (the connection went): its journal names no
+        # account, and nothing of it is left to find, but this Mac saw it end.
+        for n, (what, first, then, kw) in enumerate((
+                ("vm delete", remote.cmd_delete, remote.cmd_delete, {}),
+                ("vm create", remote.cmd_create, remote.cmd_create, {"op": OP2}),
+                ("vm create after a vm delete", remote.cmd_delete, remote.cmd_create, {"op": OP2}),
+                ("a failed build's clean-up", remote.cmd_abort, remote.cmd_abort, {"op": OP}))):
+            box, c = Box(td, f"acct-cut{n}"), CF()
+            mine[0], c.lose_upload = c, True
+            use(c)
+            run(remote.cmd_create, box.s, op=OP)
+            remote.write_state(box.rd, {k: v for k, v in remote.read_state(box.rd).items() if k != "made_in"})
+            c.lose_upload, c.cut_after = False, ("DELETE", "/workers/scripts/metacomputer-" + box.s["VM_NAME"])
+            _rc, _o, _e, why = run(first, box.s, **kw)
+            gone, c.cut_after = not c.scripts, None
+            rc, _o, _e, why2 = run(then, box.s, **kw)
+            check(f"{what} over an older launch with no answer, cut off right after its Worker was deleted: the next one "
+                  "finishes", gone and "the network went" in why and rc == 0, (why, gone, rc, why2, remote.read_state(box.rd)))
     finally:
         for k, v in kept.items():
             setattr(hooks, k, v)

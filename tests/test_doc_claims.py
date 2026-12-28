@@ -3331,9 +3331,15 @@ CLAIMS = [
                 and "h.regions_here(" in od and "unresolved_launches()" in od and "labconfig.computers(LAB)" in od)(
          *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "in_regions", "other_regions")))
      and "return machost.regions(R)" in raw("providers/aws/remote.py")),
-    ("docs/aws.md", r"A region that can't be asked is said, and the command\s+fails once the rest is done",
-     lambda m: 'return 1 if unread or any("error" in r for r in rest) else 0' in py_top_fn("lib/remote.py", "cmd_cloud")
-     and "file=sys.stderr" in py_top_fn("lib/remote.py", "in_regions").split("except (AdapterError, Refused) as e:", 1)[1]),
+    ("docs/aws.md", r"A region that can't be asked is said, and the command\s+fails once the rest is done\. When it's the one the command works in, `cloud status aws` still lists the others, and\s+`cloud teardown aws` deletes no network in any: it lists what's in the others too, with the command for one alone",
+     lambda m: (lambda cc, ts: 'return 1 if unread or any("error" in r for r in (here, *rest)) else 0' in py_top_fn("lib/remote.py", "cloud_answer")
+                and "file=sys.stderr" in py_top_fn("lib/remote.py", "not_asked")
+                and all("not_asked(a, " in py_top_fn("lib/remote.py", f).split("except (AdapterError, Refused) as e:", 1)[1]
+                        for f in ("in_regions", "own_region"))
+                and "here = own_region(a, regions, what_is_there)" in cc
+                and cc.index("teardown_stopped(a, regions, here)") < cc.index("with network_lock(a.name):")
+                and "in_regions(a, regions, what_is_there)" in ts and 'cloud_command(a.in_region(r), "teardown")' in ts)(
+         *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "teardown_stopped")))),
     ("docs/commands.md", r"`vm create --on\s+PLACE --os OS` refuses an operating system the place doesn't offer before anything is written, naming the places\s+that do",
      lambda m: (lambda vc: vc.index('os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}"') < vc.index(
          '"gs_${os}_cli_create_check"') < vc.index('f="$MC_VMS_DIR/$name.env"'))(raw("scripts/vm-commands.sh"))
@@ -3418,6 +3424,16 @@ CLAIMS = [
          ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
          ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
      and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
+    ("docs/remote.md", r"\*\*What your Mac saw end is gone\*\*, whatever a later command's credentials find: the record keeps the server's "
+                       r"id from\s+the moment its provider has deleted it",
+     lambda m: (lambda f: -1 < f.find('a.api.wait_state(iid, "TERMINATED"') < f.find('note_ended(rd, iid, cur.get("op"))'))(
+         py_top_fn("lib/remote.py", "end_instance"))
+     and 'st["made_instance"] = iid' in py_top_fn("lib/remote.py", "note_ended")
+     and all("R.note_ended(rd, " in raw(f"providers/{p}/remote.py") and c in raw(f"providers/{p}/adapter.py") for p, c in (
+         ("vercel", "self.api.delete(sandbox)\n            if ended is not None:\n                ended()"),
+         ("cloudflare", "rest.delete_script(worker)\n            if ended is not None:\n                ended()"),
+         ("sprites", 'self.destroy(name, st["instance"], ended)')))
+     and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
     ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
      lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
          py_top_fn("lib/remote.py", "let_go"))),

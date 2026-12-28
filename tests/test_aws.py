@@ -2891,13 +2891,13 @@ def mh_name_under_lock(td):
         fresh_records(R)
         real_swept = machost.swept
 
-        def meanwhile(ad, keep):
+        def meanwhile(R_, ad, keep):
             # another setup (another region) takes ec2-mac-1 while this one is between its choice and its lock
             import storage
             machost.write_rec(R, "ec2-mac-1", {"provider": "aws", "region": "us-west-2", "op": OP3, "state": "making",
                                                "pid": os.getpid(), "pstart": storage.proc_start(os.getpid()),
                                                "mac": machost.MAC_ID})
-            return real_swept(ad, keep)
+            return real_swept(R_, ad, keep)
         machost.swept = meanwhile
         try:
             rc, ans, err = pick(R, allocate_host=True)
@@ -3444,6 +3444,273 @@ def mh_other_regions(td):
         fresh_records(R)
 
 
+def mh_own_region_down(td):
+    # cloud status and teardown when the region the command works in is the one that can't be asked (EC2 down there, or a
+    # policy for another region only): what's recorded elsewhere is said all the same, and nothing is deleted
+    class Silent:
+        region, now = REGION, datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+
+        def __call__(self, *a):
+            raise ConnectionResetError("no answer")
+    with far_mac(td, "own") as (R, H, on, account, run):
+        rd, vms = os.path.join(R.LAB, ".run-vms", "box"), os.path.join(R.LAB, "config", "vms")
+        teardown_there = "AWS_REGION=eu-west-1 metacomputer cloud teardown aws"
+
+        def nothing_here():
+            fresh_records(R)
+            for d in (os.path.join(R.LAB, ".run-vms"), vms):
+                shutil.rmtree(d, ignore_errors=True)
+            R.update_unresolved(lambda entries: [])
+
+        def recorded():
+            """A new account with, in eu-west-1: a computer, an EC2 Mac host kept for its 24 hours, a launch with no answer."""
+            nothing_here()
+            east, west = account()
+            for d in (rd, vms):
+                os.makedirs(d)
+            with open(os.path.join(vms, "box.env"), "w") as f:
+                f.write("VM_NAME=box\nBASELINE_NAME=box-baseline\nPLACE=aws\nPROVIDER=aws\nREGION=eu-west-1\nSIZE=t4g.medium\n")
+            run(R.cmd_create, dict(settings("box", rd), REGION="eu-west-1"), A(op=OP1, keep=False))
+            pick(R, region="eu-west-1", allocate_host=True)
+            pick(R, action="end", host="ec2-mac-1", region="")
+            R.update_unresolved(lambda entries: [{"provider": "aws", "computer": "lost", "op": OP3, "since": "x", "look": "",
+                                                  "region": "eu-west-1"}])
+            return east, west
+
+        def silent(east, west):
+            account(Silent(), west)
+            return "didn't answer"
+
+        def denied(east, west):
+            east.fail.update({a: (403, "UnauthorizedOperation", 999) for a in (
+                "DescribeInstances", "DescribeHosts", "DescribeVpcs", "DescribeSecurityGroups")})
+            return "UnauthorizedOperation"
+
+        def there(out):
+            return next((x for x in out.get("other_regions", []) if x.get("region") == "eu-west-1"), {})
+        for what, cant in (("doesn't answer", silent), ("refuses this key", denied)):
+            east, west = recorded()
+            hid = machost.read_rec(R, "ec2-mac-1").get("host")
+            words = cant(east, west)
+            rc, out, err, why = typed(R, run, "metacomputer cloud status aws")
+            check(f"cloud status aws when the region it works in {what}: what's recorded in another is listed all the same, "
+                  "with this one's error, and the command fails", rc == 1 and out.get("region") == REGION
+                  and words in str(out.get("error"))
+                  and [i["name"] for i in there(out).get("instances", [])] == ["box"]
+                  and [x["id"] for x in there(out).get("dedicated_hosts", [])] == [hid]
+                  and [x["name"] for x in out.get("mac_hosts_here", [])] == ["ec2-mac-1"]
+                  and [e["op"] for e in out.get("unresolved_launches", [])] == [OP3], (rc, why, out, err))
+            check("...said on standard error too, naming the region", f"couldn't be asked in {REGION}" in err
+                  and words in err and "isn't known" in err, err)
+            n = len(west.calls)
+            rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+            did = [a for a in west.actions()[n:] if not a.startswith("Describe")]
+            check(f"cloud teardown aws when the region it works in {what}: nothing deleted anywhere, what's recorded in "
+                  "another region said, and the command fails", rc == 1 and not did and words in str(out.get("error"))
+                  and out.get("region") == REGION and [i["name"] for i in there(out).get("instances", [])] == ["box"]
+                  and [(x["id"], x["region"]) for x in out.get("dedicated_hosts_kept", [])] == [(hid, "eu-west-1")]
+                  and out.get("unresolved_left") == [OP3] and [e["op"] for e in R.unresolved_launches()] == [OP3],
+                  (rc, why, did, out, err))
+            check("...said on standard error too, with the command that works where something is", teardown_there in printed(err)
+                  and f"couldn't be asked in {REGION}" in err and "nothing else was deleted" in err, err)
+            west.now += datetime.timedelta(hours=25)
+            rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+            check("...a dedicated host that's due in the other region is released, and said, all the same", rc == 1
+                  and west.hosts[hid]["state"] == "released" and out.get("dedicated_hosts_released") == [hid]
+                  and out.get("dedicated_hosts_kept") == [], (rc, why, out, err))
+            run(R.cmd_delete, dict(settings("box", rd), REGION="eu-west-1"),
+                A(network_too=False, checked_provider=False, force=True))
+            rc, out, err, why = typed(R, run, teardown_there)
+            check("...and that command, typed as printed once no computer is left there, deletes the network there", rc == 0
+                  and out.get("region") == "eu-west-1" and out.get("network_deleted") is True and not west.vpcs,
+                  (rc, why, out, err))
+            nothing_here()
+            for action in ("status", "teardown"):
+                rc, out, err, why = typed(R, run, f"metacomputer cloud {action} aws")
+                check(f"cloud {action} aws when the region it works in {what} and nothing is recorded elsewhere: the "
+                      "command's own refusal, and no answer", rc is None and out == {} and words in why
+                      and "couldn't be asked in" not in err, (rc, why, out, err))
+        recorded()
+        creds = dict(R.CREDS)
+        R.CREDS.clear()
+        for action in ("status", "teardown"):
+            rc, out, err, why = typed(R, run, f"metacomputer cloud {action} aws")
+            check(f"cloud {action} aws with no credentials: one refusal that says so, not one for each region", rc is None
+                  and out == {} and "AWS_ACCESS_KEY_ID" in why and "couldn't be asked in" not in err, (rc, why, out, err))
+        R.CREDS.update(creds)
+        # the other way round: a launch with no answer in a region that can't be asked now
+        nothing_here()
+        east, west = account()
+        aws.AWSAPI(dict(R.CREDS), east, region=REGION).make_network()
+        R.update_unresolved(lambda entries: [{"provider": "aws", "computer": "lost", "op": OP3, "since": "x", "look": "",
+                                              "region": "eu-west-1"}])
+        west.fail.update({a: (403, "UnauthorizedOperation", 999) for a in ("DescribeInstances", "DescribeHosts")})
+        rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+        check("cloud teardown aws when a launch with no answer was made in a region that can't be asked: the command's own "
+              "region is torn down, the launch stays listed, that region is said, and the command fails", rc == 1
+              and out.get("network_deleted") is True and not east.vpcs and out.get("unresolved_left") == [OP3]
+              and "UnauthorizedOperation" in str(there(out).get("error")) and "couldn't be asked in eu-west-1" in err,
+              (rc, why, out, err))
+        rc, out, err, why = typed(R, run, f"metacomputer cloud teardown aws --forget {OP3}")
+        check("...and it isn't forgotten while that region can't be asked", rc is None and "UnauthorizedOperation" in why
+              and [e["op"] for e in R.unresolved_launches()] == [OP3], (rc, why, out, err))
+        nothing_here()
+
+
+def mh_release_noted(td):
+    # a dedicated host released by a command about another host: its own record says so, and goes, once EC2 shows nothing
+    # of it any more
+    day = datetime.timedelta(hours=25)
+    status = A(cmd="cloud", action="status", provider="aws")
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        def kept_beside(n=1):
+            """A new account: ec2-mac-1 ready with both its places taken, and N more hosts, ended and kept for their 24
+            hours, which are over now. The kept hosts' ids."""
+            h.__init__()
+            h.host_quota, h.scrub_reads = n + 1, 1
+            fresh_records(R)
+            on.clear()
+            for i in range(n + 1):
+                pick(R, allocate_host=True)
+                on[f"ec2-mac-{i + 1}"] = ["m1", "m2"]
+            for i in range(n):
+                on.pop(f"ec2-mac-{i + 2}")
+                pick(R, action="end", host=f"ec2-mac-{i + 2}")
+            h.now += day
+            return [machost.read_rec(R, f"ec2-mac-{i + 2}").get("host") for i in range(n)]
+
+        def host_removed():
+            on.clear()
+            return pick(R, action="end", host="ec2-mac-1")
+
+        def vm_placed():
+            on["ec2-mac-1"] = ["m1"]
+            return pick(R, vm_name="m2")
+
+        def says(name):
+            return machost.read_rec(R, name).get("host_state")
+
+        def later():
+            """The next command for Amazon EC2, once EC2 shows nothing of these hosts any more: what it said."""
+            for d in (h.hosts, h.ins, h.subnets, h.acls, h.sgs, h.vpcs, h.igws, h.rts):
+                d.clear()
+            return quiet(R.sweep_first, status)[1]
+        for what, does in (("host remove of another host", host_removed), ("a VM placed on another host", vm_placed)):
+            hid, = kept_beside()
+            rc, _a, err = does()
+            check(f"{what} releases a dedicated host whose 24 hours are over, says so, and notes it in that host's record",
+                  rc == 0 and h.hosts[hid]["state"] == "released" and f"released the dedicated host {hid}" in err
+                  and says("ec2-mac-2") == "released" and says("ec2-mac-1") in (None, "allocated"),
+                  (rc, err, machost.records(R)))
+            err = later()
+            check("...so once EC2 no longer shows it, its record goes, and nothing says that it may still bill",
+                  "ec2-mac-2" not in machost.records(R) and hid not in err, (err, machost.records(R)))
+
+        def refused():
+            h.fail["ReleaseHosts"] = (403, "UnauthorizedOperation", 1)
+
+        def not_done():
+            h.a_ReleaseHosts = lambda p: {"successful": [], "unsuccessful": [
+                {"error": {"code": "Client.InternalError", "message": "not now"}, "resourceId": p["HostId.1"]}]}
+
+        def unanswered():
+            h.drop["ReleaseHosts"] = 99
+        for what, breaks in (("EC2 refuses", refused), ("EC2 answers isn't done", not_done),
+                             ("gets no answer", unanswered)):
+            hid, = kept_beside()
+            breaks()
+            _rc, _a, err = vm_placed()
+            h.__dict__.pop("a_ReleaseHosts", None)
+            noted = says("ec2-mac-2")
+            said = later()
+            check(f"a release that {what} isn't noted: once EC2 shows nothing of the host, its record stays, and it's said "
+                  "that it may still bill", noted == "allocated" and hid in said and "would still bill" in said
+                  and says("ec2-mac-2") == "allocated", (noted, err, said, machost.records(R)))
+        hid, = kept_beside()
+        h.lose["ReleaseHosts"] = 1
+        _rc, _a, err = vm_placed()
+        check("a release EC2 took, but whose answer was lost (sent again, EC2 knows no such host to release): its state shows "
+              "it's released, and it's noted", h.hosts[hid]["state"] == "released" and says("ec2-mac-2") == "released"
+              and f"released the dedicated host {hid}" in err, (err, h.hosts, machost.records(R)))
+        first, second = kept_beside(2)
+        real = h.a_ReleaseHosts
+
+        def one_only(p):
+            if p["HostId.1"] == second:
+                raise Err("UnauthorizedOperation", "made up", 403)
+            return real(p)
+        h.a_ReleaseHosts = one_only
+        _rc, _a, err = vm_placed()
+        h.__dict__.pop("a_ReleaseHosts", None)
+        check("two hosts due, and an error at the second: the first one's release is noted all the same, the second's isn't",
+              h.hosts[first]["state"] == "released" and says("ec2-mac-2") == "released"
+              and h.hosts[second]["state"] != "released" and says("ec2-mac-3") == "allocated", (err, machost.records(R)))
+        # one dedicated host, set up twice within its 24 hours: two records name it
+        kept_beside(0)
+        host_removed()                      # (ended past its 24 hours: released, its record gone)
+        h.host_quota = 1
+        pick(R, allocate_host=True)
+        pick(R, action="end", host="ec2-mac-1")
+        pick(R)                             # the same host used again, as ec2-mac-2
+        same = [machost.read_rec(R, n).get("host") for n in ("ec2-mac-1", "ec2-mac-2")]
+        h.now += day
+        pick(R, action="end", host="ec2-mac-2")
+        left = sorted(machost.records(R)), says("ec2-mac-1")
+        err = later()
+        check("a dedicated host two records name, released as the second one's ended: noted in the first one's too, which goes "
+              "with no word that it may still bill", same[0] and same[0] == same[1] and left == (["ec2-mac-1"], "released")
+              and not machost.records(R) and same[0] not in err, (same, left, err, machost.records(R)))
+        # noted under the lock picks and ends take, and only where the record names that host in that region
+        hid, = kept_beside()
+        machost.write_rec(R, "ec2-mac-7", {"state": "ended", "region": "eu-west-1", "host": hid, "host_state": "allocated",
+                                           "op": OP3})
+        locked, under, real_lock, real_write = [], [], R.mac_lock, machost.write_rec
+
+        @contextlib.contextmanager
+        def lock(name):
+            with real_lock(name):
+                locked.append(name)
+                try:
+                    yield
+                finally:
+                    locked.pop()
+
+        def write(R_, name, rec):
+            under.extend([(name, list(locked))] if rec.get("host_state") == "released" else [])
+            return real_write(R_, name, rec)
+        R.mac_lock, machost.write_rec = lock, write
+        try:
+            vm_placed()
+        finally:
+            R.mac_lock, machost.write_rec = real_lock, real_write
+        check("...noted under the lock picks and ends take, and not in a record that names a host of that id in another region",
+              under == [("ec2-mac-2", [machost.LOCK])] and says("ec2-mac-7") == "allocated", (under, machost.records(R)))
+        # what's said of a released host whose clean-up isn't finished, or whose setup was cut off
+        hid, = kept_beside()
+        vm_placed()
+        rec = machost.read_rec(R, "ec2-mac-2")
+        machost.write_rec(R, "ec2-mac-2", dict(rec, abandon_error="made up"))
+        err = later()
+        row = next((x for x in machost.kept(R) if x["name"] == "ec2-mac-2"), {})
+        check("a released host whose clean-up isn't finished, and nothing of which is found: its record stays, says that the "
+              "host was released, and never that it may still bill", row.get("dedicated_host_released") is True
+              and "still bill" not in str(row) and "nothing of it bills" in str(row.get("clean_up"))
+              and "still bill" not in err, (row, err))
+        got, err = quiet(machost.forget, R, rec["op"])
+        check("...and dropping it says nothing of a host that may bill", got == "ec2-mac-2" and "may still be there" not in err
+              and "ec2-mac-2" not in machost.records(R), (got, err))
+        hid, = kept_beside()
+        rec = dict(machost.read_rec(R, "ec2-mac-2"), state="making", pid=dead_pid(), pstart="x", mac=machost.MAC_ID)
+        machost.write_rec(R, "ec2-mac-2", rec)
+        api.release_host(hid)
+        machost.note_released(R, REGION, hid)
+        _rc, err = quiet(R.sweep_first, status)
+        check("a cut-off setup whose dedicated host was released meanwhile: ended, saying so, not that the host stays "
+              "allocated", "was released already" in err and "stays allocated" not in err
+              and "ec2-mac-2" not in machost.records(R), (err, machost.records(R)))
+
+
 def mh_malformed_host_remove(td):
     # host remove of a host whose settings can't be read
     h = StandIn()
@@ -3544,7 +3811,8 @@ def mh_reservation_retry(td):
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
-                   mh_malformed_host_remove, mh_hosted_billing, mh_reservations, mh_reservation_retry)
+                   mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
+                   mh_reservations, mh_reservation_retry)
 
 
 def manifest_options():

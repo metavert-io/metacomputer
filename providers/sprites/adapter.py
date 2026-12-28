@@ -50,6 +50,10 @@ LABEL = "metacomputer"                       # every Sprite metacomputer makes c
 OP_LABEL = "mcop-"                           # ...and its build's operation (mcop-<32 hex>), set atomically at creation:
                                              # the only proof that a Sprite whose answer was lost is that build's
 OP_RE = re.compile(r"[0-9a-f]{32}")
+# A delete with no answer: the Sprite is looked for again, this far apart and for this long (its delete may still be
+# under way, or Fly out of reach for a moment).
+LOST_DELETE_GAP_S = 5
+LOST_DELETE_S = 30
 
 # Fly's list prices for Sprites (USD, fly.io/pricing, read 2026-11-22): CPU time used, memory in use, the disk while
 # awake (hot) and while asleep (cold). A Sprite has 8 CPUs and 8 GB here (its resources policy; Fly manages it).
@@ -311,9 +315,12 @@ class Sprites(RemoteVM):
         org, sprite, _ = self._live(name)
         return self.cli.exec(org, sprite, argv, input=input, timeout=timeout, max_output=max_output)
 
-    def delete(self, name):
+    def delete(self, name, ended=None):
+        """The computer's recorded Sprite, with its disk and checkpoints. `ended` is called once it's gone (destroy)."""
         org, sprite = self._where(name)
         st = self._state(name)
+        if st["instance"] in (st.get("ended") or []):
+            return {"deleted": False}       # this Mac saw it end: what has its name now, if anything, is another's
         if (st.get("org") and st["org"] != org) or (st.get("sprite") and st["sprite"] != sprite):
             raise AdapterError(f"{name}'s settings name the Sprite {sprite} in {org}, but it was made as {st.get('sprite')} "
                                f"in {st.get('org')}: nothing was deleted")
@@ -322,8 +329,36 @@ class Sprites(RemoteVM):
             raise AdapterError(f"the Sprite named {sprite} isn't the one this computer made (another id): metacomputer "
                                "leaves it alone")
         if cur is not None:
-            self.cli.destroy(org, sprite)
+            self.destroy(name, st["instance"], ended)
         return {"deleted": cur is not None}
+
+    def destroy(self, name, iid, ended=None):
+        """Deletes the Sprite `iid`, which this run has just found under the computer's name, and calls `ended` the
+        moment it's gone. With no answer, or a server's error, it may be gone all the same, so it's looked for again
+        (LOST_DELETE_GAP_S, LOST_DELETE_S): this sign-in found it a moment ago, so "not found" now, or another one
+        under the name, does mean gone. (A later run can't tell that: its sign-in may be another. See witness.) Still
+        there, never told, or refused by Fly: the delete's own error."""
+        org, sprite = self._where(name)
+        try:
+            self.cli.destroy(org, sprite)
+        except AdapterError as e:
+            if 400 <= getattr(e, "status", 0) < 500 or not self._went(org, sprite, iid):
+                raise
+        if ended is not None:
+            ended()
+
+    def _went(self, org, sprite, iid):
+        t0 = time.monotonic()
+        while True:
+            try:
+                cur = self.cli.info(org, sprite)
+                if cur is None or (iid and isinstance(cur.get("id"), str) and cur["id"] not in ("", iid)):
+                    return True
+            except AdapterError:
+                pass                        # no answer says nothing: asked again
+            if time.monotonic() - t0 >= LOST_DELETE_S:
+                return False
+            time.sleep(LOST_DELETE_GAP_S)
 
     def status(self, name):
         check_name(name)

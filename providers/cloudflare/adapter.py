@@ -569,13 +569,13 @@ class Cloudflare(RemoteVM):
         self._live(name)
         return self.ask("setup-done", {}, 60)
 
-    def delete(self, name, journal=None):
+    def delete(self, name, journal=None, ended=None):
         """The computer's container and its object's storage (through the Worker, with its key: what Cloudflare keeps is
         said, with dates), its container application, its Worker (its Durable Object namespace goes with it), and the
         image's manifest in its repository. Never a Worker of that name this computer didn't make (owns_script: the same
-        check as a lost launch's). `journal(plan)` is called before anything is deleted. Returns {deleted, residue,
-        registry, image}: residue is the snapshots the Worker knew of (with their expiry), registry what the repository
-        still holds."""
+        check as a lost launch's). `journal(plan)` is called before anything is deleted, `ended` once the Worker is.
+        Returns {deleted, residue, registry, image}: residue is the snapshots the Worker knew of (with their expiry),
+        registry what the repository still holds."""
         worker = self._worker_name(name)
         st = self.states.get(name) or {}
         rec_worker, _do16 = parse_instance(st.get("instance"))
@@ -611,6 +611,8 @@ class Cloudflare(RemoteVM):
                 rest.delete_application(ns)
         if settings is not None:
             rest.delete_script(worker)
+            if ended is not None:
+                ended()
         gone = rest.script_settings(worker) is None and (not ns or rest.application(ns) is None)
         image = None
         if repo:

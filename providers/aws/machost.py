@@ -24,9 +24,9 @@ abandoned. What got no answer (AllocateHosts, RunInstances: each carries the ope
 never taken for nothing: it stays unresolved in the record, which keeps its region, until its tags show what it made (or,
 for a launch, its dedicated host is gone: an instance on a host keeps it from being released). A host that isn't found,
 with nothing else of it found either (known_here), may be in another account, where it bills: its record stays too, and
-only `cloud teardown aws --forget OP`, in the person's own terminal, drops it. A dedicated host is claimed before it's
-launched on (adapter.py CLAIM_TAG), so two setups, here or on two Macs, never take one, and no sweep releases one under a
-setup.
+only `cloud teardown aws --forget OP`, in the person's own terminal, drops it; one released from here isn't in doubt, for
+its record says so (note_released), and goes. A dedicated host is claimed before it's launched on (adapter.py CLAIM_TAG),
+so two setups, here or on two Macs, never take one, and no sweep releases one under a setup.
 
 A host's setup, in order, each step checked before the next (a failure ends its instance and deletes its parts, and
 says what's kept):
@@ -220,6 +220,31 @@ def unresolved(rec):
     return out
 
 
+def note_released(R, region, hid):
+    """EC2 took the release of the dedicated host `hid`, or shows it released: every record here that names it (a host set
+    up again within its 24 hours is in two) says so from now on (is_released), read and written again under LOCK. EC2 shows
+    a released host only for a while, and after that nothing there tells it from one in another account. A launch on it that
+    got no answer is settled: EC2 releases no host with an instance on it."""
+    with R.mac_lock(LOCK):
+        for name, rec in records(R).items():
+            if rec.get("host") == hid and rec.get("region") == region:
+                if "launch" in unresolved(rec):
+                    rec["launch_state"] = "settled"
+                rec["host_state"] = "released"
+                write_rec(R, name, rec)
+
+
+def is_released(rec):
+    """Whether the record says that its dedicated host was released (note_released): nothing of that host bills."""
+    return rec.get("host_state") == "released"
+
+
+def release_due(R, api, keep=()):
+    """The region's dedicated hosts past their 24 hours with nothing on them and no live claim, released (never one in
+    KEEP), each noted in its records here as it goes: [(id, released, why)]."""
+    return api.sweep_hosts(keep=keep, released=lambda hid: note_released(R, api.region, hid))
+
+
 def computers_on(R, name):
     """This checkout's computers on host NAME (config/vms/ files whose PLACE is it)."""
     import labconfig
@@ -295,12 +320,16 @@ def launch_words(rec):
 
 def unseen_words(name, rec):
     """What "not found" says of host NAME when nothing of it is found (known_here), and how to go on."""
-    what = (f"{name}'s dedicated host {rec['host']}" if rec.get("host") else
+    done = is_released(rec)
+    what = (f"what {name}'s setup made besides its dedicated host" if done else
+            f"{name}'s dedicated host {rec['host']}" if rec.get("host") else
             f"{name}'s instance {rec['instance']}" if rec.get("instance") else f"what {name}'s setup made")
     account = f" (it was made in the AWS account {rec['account']})" if rec.get("account") else ""
+    bills = f"{account}; its dedicated host was released, so nothing of it bills" if done else (
+        f", where it would still bill{account}")
     return (f"{what} isn't found at Amazon EC2 in {rec.get('region') or 'its region'} with these credentials, and "
             f"neither is anything else recorded for {name}, so nothing here can tell whether it's gone or in another "
-            f"account, where it would still bill{account}. Its record stays. Run this again with the credentials it was "
+            f"account{bills}. Its record stays. Run this again with the credentials it was "
             "made with. If you've looked at Amazon EC2 and nothing of it is there: metacomputer cloud teardown aws "
             f"--forget {rec.get('op')}, in your own terminal")
 
@@ -606,7 +635,7 @@ def cmd_pick(R, a):
             break
     if chosen:
         say(f"the new VM goes on the EC2 Mac host {chosen[0]} ({chosen[1]} of {VMS_PER_HOST} VMs there): no new charge")
-        swept(ad, ())
+        swept(R, ad, ())
         tell(sweep_others(R, region))
         return {"host": chosen[0], "made": False}
     making = [n for n, r in records(R).items() if r.get("state") == "making" and r.get("region") == region
@@ -654,16 +683,15 @@ def cmd_pick(R, a):
         sys.stderr.flush()
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             raise Refused("not set up; nothing was allocated or sent", 3)
-    swept(ad, (reuse["id"],) if reuse else ())
+    swept(R, ad, (reuse["id"],) if reuse else ())
     tell(sweep_others(R, region))
     return setup(R, ad, region, size, reuse, vm)
 
 
-def swept(ad, keep):
-    """The other dedicated hosts past their 24 hours with nothing on them and no live claim, released (never one in
-    KEEP); said."""
+def swept(R, ad, keep):
+    """The other dedicated hosts that are due, released (release_due: never one in KEEP); said."""
     try:
-        tell(ad.api.sweep_hosts(keep=keep))
+        tell(release_due(R, ad.api, keep))
     except AdapterError as e:
         say(f"couldn't look for dedicated hosts to release ({e})")
 
@@ -997,7 +1025,9 @@ def abandon(R, ad, name, rec, wait=True, cut_off=False):
     if rec.get("host") and not rec.get("abandon_error"):
         api.unclaim_host(rec["host"], rec.get("op"))     # free for the next setup at once (its instance is gone)
     lost_alloc = "allocation" in unresolved(rec)
-    if rec.get("host"):
+    if is_released(rec):
+        words = f"its dedicated host {rec['host']} was released already"
+    elif rec.get("host"):
         words = release_words({"id": rec["host"], "release_after": rec.get("release_after")}, rec["region"])
     elif lost_alloc:
         words = allocation_words(rec)
@@ -1035,12 +1065,14 @@ def release(R, api, name, rec, out):
     if not rec.get("host"):
         drop_rec(R, name)
         return
-    ok, why = api.release_host(rec["host"], op=rec.get("op"))
+    ok, why = (True, "released already") if is_released(rec) else api.release_host(rec["host"], op=rec.get("op"))
     if not ok and api.host_shown(rec["host"]) is None:
         if not known_here(api, name, rec):
             raise Refused(unseen_words(name, rec))
         ok, why = True, "gone already"
     if ok:
+        note_released(R, api.region, rec["host"])       # (another record may name it too)
+        rec["host_state"] = "released"
         if "launch" in unresolved(rec):
             rec["launch_state"] = "settled"     # released: EC2 releases no host with an instance on it
         if rec.get("abandon_error"):
@@ -1144,7 +1176,7 @@ def cmd_end(R, a):
     out["instance"] = "terminated" if rec.get("instance") else None
     release(R, api, name, rec, out)
     end_network(R, api, rec)            # after the record is saved and the host released or kept: never before
-    swept(ad, ())
+    swept(R, ad, ())
     tell(sweep_others(R, api.region))
     return out
 
@@ -1189,9 +1221,9 @@ def sweep_region(R, ad, again=False):
     """In the adapter's region: setups whose process is gone, ended (abandon); clean-ups that didn't finish tried again;
     an allocation or a launch that got no answer looked for by its tags (found: recorded, ended); every dedicated host
     of metacomputer's with no instance, no live claim and past its 24 hours, released; then the records here of ended
-    hosts whose dedicated host is released or gone (and nothing unresolved) dropped. One that isn't found, nor anything
-    else of it (known_here), keeps its record: said the first time, and each time with `again` (a teardown). [(id,
-    released, why)]."""
+    hosts whose dedicated host is released (now, or before: is_released) or gone (and nothing unresolved) dropped. One
+    that isn't found, nor anything else of it (known_here), keeps its record: said the first time, and each time with
+    `again` (a teardown). [(id, released, why)]."""
     api = ad.api
     mine = {n: r for n, r in records(R).items() if r.get("region") == api.region and not r.get("unreadable")}
     try:
@@ -1216,13 +1248,12 @@ def sweep_region(R, ad, again=False):
                 else:
                     rec.pop("abandon_error", None)
                 write_rec(R, name, rec)
-        done = api.sweep_hosts()
-        released = {hid for hid, ok, _why in done if ok}
+        done = release_due(R, api)
         for name in mine:
             rec = read_rec(R, name)
             if rec.get("state") != "ended" or "allocation" in unresolved(rec):
                 continue
-            if rec.get("host") and rec["host"] not in released:
+            if rec.get("host") and not is_released(rec):
                 if api.dedicated_host(rec["host"]) is not None:
                     if rec.pop("not_found_since", None):
                         write_rec(R, name, rec)
@@ -1272,6 +1303,8 @@ def kept(R):
                "instance": rec.get("instance"), "release_after": rec.get("release_after"),
                "operation": rec.get("op"), "unresolved": unresolved(rec), "clean_up": rec.get("abandon_error"),
                "keychain": rec.get("keychain")}
+        if is_released(rec):
+            row["dedicated_host_released"] = True
         if rec.get("state") == "making":
             row["setup"] = {"alive": "running", "dead": "cut off"}.get(owner_state(rec), "can't tell")
         if rec.get("not_found_since"):
@@ -1312,7 +1345,7 @@ def forget(R, op):
                           "now: it isn't forgotten while one shows. " + (
                               f"metacomputer host remove {name} ends it" if rec.get("state") != "ended" else
                               "metacomputer cloud teardown aws (without --forget) ends it"))
-        if not known_here(api, name, rec):
+        if not is_released(rec) and not known_here(api, name, rec):
             say(f"WARNING: nothing of {name} (operation {op}) is found at Amazon EC2 in {api.region} with these "
                 "credentials, so its record is forgotten, as you asked. If they aren't for the account it was made in"
                 + (f" ({rec['account']})" if rec.get("account") else "")

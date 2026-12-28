@@ -345,10 +345,12 @@ All notable changes to metacomputer are recorded here. The format follows
   team and project, Cloudflare's account ID; never a key or a token), and a command for another one is refused, naming
   what to put back. An EC2 computer is looked for in the region it was made in, whatever its settings say since. Where
   the credentials don't say whose they are, and for every computer made before this version, a server that isn't found
-  counts as gone only while something else recorded for it (its firewall, its key) is still found. Otherwise `status`
-  says `unknown`, and `start`, `stop`, `vm delete` and a failed build's clean-up change nothing and say why. If you
-  deleted a server and its firewall by hand: `metacomputer vm delete NAME --checked-provider`, in your own terminal. If
-  you use more than one account, project or region at a provider, look there once for a server you thought was deleted.
+  counts as gone only while something else recorded for it (its firewall, its key) is still found, or once your Mac has
+  seen it end: a `vm delete` that's cut off after that is finished by the next one, and at Fly a delete that gets no
+  answer is followed by a look for the Sprite. Otherwise `status` says `unknown`, and `start`, `stop`, `vm delete` and a
+  failed build's clean-up change nothing and say why. If you deleted a server and its firewall by hand: `metacomputer vm
+  delete NAME --checked-provider`, in your own terminal. If you use more than one account, project or region at a
+  provider, look there once for a server you thought was deleted.
 - **`vm delete` changes nothing on your Mac until the provider has deleted the computer** (`scripts/vm-commands.sh`). It
   removed the computer's identity and API tokens and locked its vault first, so when the provider refused, or couldn't
   be reached, the computer went on running cut off from its vault.
@@ -362,15 +364,17 @@ All notable changes to metacomputer are recorded here. The format follows
   release the host, which went on billing after its 24 hours. `cloud status aws` and `cloud teardown aws` now cover every
   region something recorded on your Mac was made in, and say which each thing is in; the first command that asks EC2 once
   a host is due releases it, wherever it is; `--forget` finds its record in any region; and a command printed for one
-  region names it. When one of those regions can't be asked, the two commands do the rest, say so and exit 1. If you've
-  ever ended an EC2 Mac host outside your usual region, run `metacomputer cloud status aws` now: it lists what's still
-  there.
+  region names it. When one of those regions can't be asked, the two commands do the rest, say so and exit 1; when it's
+  the one they work in, `cloud status aws` still lists the others, and `cloud teardown aws` deletes no network, lists
+  them too and gives the command for one alone. If you've ever ended an EC2 Mac host outside your usual region, run
+  `metacomputer cloud status aws` now: it lists what's still there.
 - **An EC2 Mac host that isn't found isn't taken for gone.** Another AWS account's key finds none of it either, and the
   record of a host that went on billing was dropped. Its settings, its key and its record now stay, and `host remove`,
   `cloud status aws` and `cloud teardown aws` say why and how to go on; its record keeps the account's number, to name
   it. If you've looked in the EC2 console and it isn't there: `metacomputer cloud teardown aws --forget OPERATION`, in
-  your own terminal. `host remove` without credentials now changes nothing, and a host's record that can't be read is
-  listed. If you use more than one AWS account, look once under Dedicated Hosts in each.
+  your own terminal. The record of a host that a command released says so, and goes by itself. `host remove` without
+  credentials now changes nothing, and a host's record that can't be read is listed. If you use more than one AWS
+  account, look once under Dedicated Hosts in each.
 - **`vm create` for a computer elsewhere works with `SSH_AUTH=cert` in this Mac's settings** (`scripts/vm-commands.sh`).
   It always failed: it copied the setting, which only a VM on this Mac can have, into the new computer's settings, where
   it's refused; for a VM on an EC2 Mac host, only after a host had been picked or set up. The certificates' settings are
