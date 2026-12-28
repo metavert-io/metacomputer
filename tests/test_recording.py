@@ -2358,7 +2358,7 @@ def discard_checks():
         """A computer with a recording of KIND, `record stop --discard` answered with ANSWER, and what this Mac has then."""
         name = f"r{len(os.listdir(td))}-{kind}"
         c, t = Computer(os.path.join(td, name), os.path.join(td, name, "rec"), video), time.time()
-        mode = "guest" if kind in ("guest", "gone", "nothing") else "host"
+        mode = "guest" if kind in ("guest", "gone", "nothing", "unasked") else "host"
         said = {"format": 2, "id": RID, "name": "it", "mode": mode, "dir": c.rec, "started": f"{t - 6:.2f}", "unsure": 0,
                 "fps": 10, "quality": "standard", "stopping": f"{t - 1:.2f}", "ended": f"{t - 1:.2f}"}
         c.file = lambda what, ext="mp4": os.path.join(c.rec, f".it.{RID}.{what}.{ext}")
@@ -2371,6 +2371,10 @@ def discard_checks():
             shutil.copy(video, c.file("copying"))
         if kind == "gone":
             said["gone"] = 1
+        elif kind == "unasked":                              # (its VM couldn't be reached)
+            del said["ended"]
+            with open(os.path.join(c.td, "records"), "w") as f:
+                f.write("it")
         elif kind == "going":                                # (nobody has asked it to stop)
             for k in ("stopping", "ended"):
                 del said[k]
@@ -2459,6 +2463,17 @@ def discard_checks():
         check("one the VM has: what came of it here goes, the VM's own video stays, and this Mac notes that only the VM has it",
               g["rc"] == 0 and not g["state"] and g["left"] == [] and g["noted"] == "yes it\n" and not g["asked"]
               and "the VM's own video of it, if it has one: /home/u/metacomputer-runs/manual/it.mp4" in g["out"], g)
+        check("...it doesn't say that the VM may still be recording: that one had ended", "may still be recording" not in g["out"], g)
+        g = case("unasked", body="FAKE_VM=down; do_record stop --discard; echo RC=$?")
+        c = g["c"]
+        on = os.path.exists(os.path.join(c.td, "records"))
+        os.remove(os.path.join(c.rec, ".it.0badcafe.unfinished.mkv"))          # (another computer's, by the same name)
+        r = c.cli("do_record stop")
+        check("...one whose VM couldn't be asked to stop: it says that the VM may still be recording, and what ends that",
+              g["rc"] == 0 and "RC=0" in g["out"] and not g["state"] and "the VM may still be recording: it couldn't be asked to "
+              "stop. Once it can be reached, metacomputer record stop ends that and copies the video" in g["out"], g)
+        check("...and record stop does", on and r.returncode == 0 and not os.path.exists(os.path.join(c.td, "records"))
+              and left(c) == ["it.mp4"], (on, r.returncode, r.stdout, r.stderr, left(c)))
         g = case("gone")
         check("...not once the VM doesn't have it any more", g["rc"] == 0 and not g["state"] and g["left"] == [] and not g["noted"]
               and "the VM's own video" not in g["out"], g)

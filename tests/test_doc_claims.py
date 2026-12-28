@@ -716,7 +716,8 @@ def given_up_by_its_owner():
     import recording
     give, files = function_text("record_discard"), inspect.getsource(recording.cmd_files)
     steps = ("user_tty || die", "record_lock", '[ -n "$(record_state stopping)" ]', "deleted for good: $f", "stays: what's in its folder",
-             "which was checked and has its name", "Give up the recording '%s'? [y/N]", '|| die "cancelled: nothing was changed"',
+             "which was checked and has its name", '[ -n "$(record_state ended)" ]', "the VM may still be recording",
+             "Give up the recording '%s'? [y/N]", '|| die "cancelled: nothing was changed"',
              "end-stream", 'files "$state" --delete', 'rm -f "$state"')
     at = [give.find(s) for s in steps]
     return (-1 not in at and at == sorted(at) and "confirm" not in give and "gssh" not in give and give.count("rm -f") == 2
@@ -2771,7 +2772,8 @@ CLAIMS = [
     ("SECURITY.md", r"`metacomputer record stop --discard` deletes what this Mac has of it, so that another can start\. It works "
                     r"only in your own terminal, not through an agent, and only after a `record stop` that didn't finish the "
                     r"recording\. It names the videos it deletes and what stays, and asks first\. A video that was checked and "
-                    r"has its name stays, and so do the VM's own copy and whatever is in a folder that can't be read",
+                    r"has its name stays, and so do the VM's own copy and whatever is in a folder that can't be read\. .*? When "
+                    r"the VM couldn't be asked to stop recording, it says so: `record stop` ends that once the VM can be reached",
      lambda m: given_up_by_its_owner()),
     *[(doc, r"`(?:metacomputer )?record stop --discard`,? in your own terminal(?: only,|:)(?: it)? says what it deletes and asks "
             r"first", lambda m: given_up_by_its_owner()) for doc in ("docs/commands.md", "docs/guide.md", "CHANGELOG.md")],

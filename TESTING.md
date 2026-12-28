@@ -1539,7 +1539,8 @@ VM, and checks:
   one an agent gave a terminal: test_handoff) and before a `record stop` was tried; anything but `y` and Return changes
   nothing. Then its private files, its stream's log and its record are gone, after a stream that was still being saved has
   ended, and nothing of another recording is. A video that has its name, the VM's own copy and a folder that isn't there
-  stay, each said, and a file that can't be deleted is named;
+  stay, each said, and a file that can't be deleted is named. A VM that couldn't be asked to stop may still be recording:
+  it says so, and the next `record stop` ends that;
 - a `record stop` that's cut short, with real ffmpeg but for the step that never ends: Ctrl-C, a TERM, the terminal
   closing, the command killed, everything it runs killed and the Mac restarting, while it converts the stream, copies the
   VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is

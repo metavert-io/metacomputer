@@ -2135,7 +2135,8 @@ say which mode is.
   through an agent, and only after a `record stop` that didn't finish the recording. It names the videos it deletes and
   what stays, and asks first. A video that was checked and has its name stays, and so do the VM's own copy and whatever is
   in a folder that can't be read. What was on screen can't be checked any more in what stays in that folder, so it's yours
-  to look at or delete.
+  to look at or delete. When the VM couldn't be asked to stop recording, it says so: `record stop` ends that once the VM
+  can be reached.
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.
