@@ -86,6 +86,7 @@ import owners  # noqa: E402
 import pacing  # noqa: E402
 
 pacing.rng = lambda seed=None: random.Random(1728)        # human pacing's delays, the same every run
+mcp_hub.BROWSER_KEEP_S = mcp_hub.BROWSER_KEEP_TICK_S = 3600.0   # the hub's reads that keep a browser open go by the clock
 # Which agent session a client belongs to depends on where this test runs (under an agent or a plain shell): none, here.
 owners.claude_of = lambda pid, table=None: None
 owners.agent_of = lambda pid, table=None: None

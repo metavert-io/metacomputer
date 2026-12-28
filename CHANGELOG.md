@@ -69,6 +69,13 @@ All notable changes to metacomputer are recorded here. The format follows
 - **The Claude desktop extension takes the signals that end it before it starts metacomputer's command**
   (`coding-agents/claude-code/mcpb/index.cjs`). One that came in the instant the command started ended the extension's own
   process and left the command running. `tests/test_mcpb.py` sends it one right then.
+- **A page-mode Chrome no longer closes while it's in use** (`lib/mcp_hub.py`; SECURITY.md "Handing the computer to you").
+  Cua Driver gives a browser it launched two owners, the session the launch named and its connection's own, which a call
+  that names no session runs in, and closes the browser once either has gone five minutes without a call. The hub's own
+  questions name none, so about five minutes after its last one Chrome could close under the agent, or under you during a
+  handoff. Once a call has run in that second session, the hub now reads there too (`list_windows`, never input), at most
+  once a minute, as long as calls run or a handoff is open. A browser nobody uses still closes after five minutes. Tests:
+  `tests/test_hub.py`, and K of `tests/test_input_vm.py` on a real computer.
 - **Tests that failed by chance on a busy Mac wait for what they need** (`tests/waits.py`). Those that started a program,
   slept for a second or so and sent it a signal now wait until it says it's up; those that say a command returns at once
   give it far longer than it needs, and far less than what it mustn't wait for; and the suites that commit and then clone
