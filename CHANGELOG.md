@@ -334,13 +334,15 @@ All notable changes to metacomputer are recorded here. The format follows
   behind it never takes its place, whatever line stands before it. One that's the log's first record, or that comes after a
   very long one, was passed over and counts now.
 - **`policy NAME --approval each` ends what was allowed before it** (`vault/Approvals.swift`; SECURITY.md, "Unattended
-  rules"). Approvals given with `NAME session` or `NAME unlock` and the secret's API tokens end at once, where they went on
-  without asking until the vault locked or the token expired. The command names each unattended rule that still covers the
-  secret, and how to remove it. `session policy` does the same for a sealed session.
-- **An approval or a rule is for the secret it was given for** (`vault/Server.swift`; SECURITY.md, "Who is asking, and how
-  long an approval lasts"). Another secret that gets the name after a `delete`, or another account's put there with `set
-  --replace`, asks. A rule that names a deleted or replaced secret is removed with it, and the command says so. And one
-  replaced, deleted or made to ask while its question waits isn't used: the answer says to ask again.
+  rules"). Approvals given with `NAME session` or `NAME unlock` and the secret's API tokens end at once. The command names
+  each unattended rule that still covers the secret, and how to remove it. `session policy` does the same for a sealed
+  session.
+- **An approval or a rule is for the secret it was given for** (`vault/Server.swift`, `vault/Import.swift`,
+  `vault/Capture.swift`; SECURITY.md, "Who is asking, and how long an approval lasts" and "Unattended rules"). Another
+  secret that gets the name after a `delete`, or another account's put there with `set --replace`, asks. A rule that names a
+  deleted or replaced secret is removed with it, and the command says so. The same goes for a session replaced with
+  `import-session --replace`, and when a captured or minted key, or a rollback, puts one for another site or API host under
+  the name. And a secret replaced, deleted or made to ask while its question waits isn't used: the answer says to ask again.
 - **`secrets set --replace` keeps the secret's protections** (`vault/Commands.swift`; SECURITY.md, "Setting it up"). Only
   what you type again changes. What you left out went back to its default before: `--approval each`, `--project`, an API
   secret's `--api-path-prefix` and `--answer-timeout`, and a card's single use, merchant lock and payment forms. If you've

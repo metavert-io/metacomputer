@@ -1143,13 +1143,19 @@ def answers_for_the_secret_as_it_was():
 
 def asking_ends_what_was_allowed():
     """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
-    covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded."""
-    a, c = raw("vault/Approvals.swift"), raw("vault/Commands.swift")
+    covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
+    session imported over another (a new generation too), and a key captured, minted or rolled back under another account's name."""
+    a, c, i, k, m = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Import", "Capture", "Mint"))
     return ('if ap == "each" { p.secrets[name]?.gen = newGen() }' in a and 'if ap == "each" { p.sessions[name]?.gen = newGen() }' in c
             and "covering = p.rulesCovering(secret: name)" in a and "covering = p.rulesCovering(session: name)" in c
             and "stillCoveredWords(covering)" in a and "stillCoveredWords(covering)" in c
             and c.count("p.dropRules(secret: name)") == 2 and c.count("p.dropRules(session: name)") == 1
-            and c.count("recordDroppedRules(paths, key, rules, why:") == 3 and '["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]' in a)
+            and c.count("recordDroppedRules(paths, key, rules, why:") == 3 and '["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]' in a
+            and i.count("rules = p.dropRules(session: name)") == i.count("gen: newGen())") == i.count("recordDroppedRules(paths, key, rules, why:") == 1
+            and "s.id = old.flatMap { sameAccount($0, s) ? $0.id : nil } ?? newSecretID()" in k
+            and "return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))" in k
+            and k.count("q.storeCaptured(") == k.count("recordRulesOfAnother(vname, rules") == 2
+            and m.count("q.storeCaptured(") == m.count("recordRulesOfAnother(vname, rules") == 1)
 
 
 def replace_keeps_settings():
@@ -4912,9 +4918,19 @@ CLAIMS = [
                     r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
                     r"given then is refused",
      lambda m: answers_for_the_secret_as_it_was()),
-    ("SECURITY.md", r"A rule that names a secret goes with it: `delete`, and a `set --replace` that puts\s+another account under the name, "
-                    r"remove it and say so \(`session delete` too\)",
+    ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
+                    r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
+                    r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
+                    r"rule allowed",
      lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
+                    r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
+                    r"provider keeps that mark",
+     lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
+    ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
+                    r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
+                    r"which is said and recorded",
+     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()),
     ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
                     r"covers the secret with how to remove it\. `session policy` does the same",
      lambda m: asking_ends_what_was_allowed()),

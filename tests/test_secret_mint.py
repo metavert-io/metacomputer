@@ -936,6 +936,25 @@ def mint_checks(v, store, deploy, flaky_flag, paths):
     listing = json.loads(v.run("list", "--json").stdout or "{}")
     check("a Cloudflare token into the vault itself (an API key for tokens through the proxy): stored as vlt.CF",
           r.returncode == 0 and "vlt.CF" in json.dumps(listing), (j, listing))
+    # The destination is for another API now, so the next key under that name is another account's.
+    answer = [("Vault passphrase", PASS + "\n")]
+    v.tty(["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "vlt/CF", "--to", "vaultapi", "--rotate",
+           "--passphrase"], answer)
+    rc, out = v.tty(["rule", "add", "--secret", "vlt.CF", "--project", TD, "--for", "1h", "--passphrase"], answer)
+    rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+
+    def rotated():
+        """A new key under the name: whether that worked, and whether the rule for vlt.CF is still there."""
+        r_, _ = v.mint("cloudflare-token", "--for", "dns", "--as", "vlt/CF", "--rotate")
+        return r_.returncode == 0, rid in [x["id"] for x in json.loads(v.run("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    same = rotated()
+    v.tty(["dest", "add", "vaultapi", "--vault", "--kind", "api", "--api-host", "api2.example.com", "--replace"], answer)
+    other = rotated()
+    recs = [json.loads(l_) for l_ in open(os.path.join(VDIR, "audit.jsonl"))]
+    check("a new key under a secret's name keeps the unattended rule that names it; one for another API's host ends it, which is said "
+          "and recorded", rc == 0 and same == (True, True) and other == (True, False) and f"({rid})" in v.unlock.text()
+          and [x.get("result") for x in recs if x.get("op") == "rule_remove" and x.get("rule_id") == rid] == ["ok"],
+          (rid, same, other, v.unlock.text()[-600:]))
     n_fly, dels = len(V.fly), sum(1 for x in V.log if x[:2] == ("fly", "delete"))
     r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "vlt/FLY")
     check("a Fly token (it has a space) into a vault API destination, which takes none: refused once the value is known, "

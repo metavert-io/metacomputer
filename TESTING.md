@@ -3637,7 +3637,8 @@ person at it, and without it there is none. It covers:
   covering only sessions in the project (never a request that only claims one with
   `--on-behalf-pid`, which is recorded as unverified), site rules, removal, expiry (on time
   too when the Mac's date is set back meanwhile, or was before the rule was made),
-  `--passphrase` with and without the right passphrase;
+  `--passphrase` with and without the right passphrase; a rule going with the secret it names
+  (`delete`, or another account under the name: `set --replace`, a capture, a rollback);
 - **binding:** a use covered by a grant or a rule is still checked in the VM and the
   value goes only to the site checked, including a site rule on the secret's second
   site;
@@ -3714,7 +3715,8 @@ release build contains neither switch. It covers:
   two such logins without ids getting one id each, so the import that opened the vault
   replaces both codes;
 - **`import-session`:** `--site` required, a dry run, only the named site's cookies sealed,
-  `--replace` (which keeps an identity provider's mark), an identity provider needing
+  `--replace` (which keeps an identity provider's mark, and ends the unattended rules and the
+  answers given for the session it replaces), an identity provider needing
   `--allow-identity-provider` and asking at every load whatever its policy, the load sending
   each value encrypted with the VM's Chrome key (with and without the domain hash) to the
   cookie loader; a store older than version 24 and a cookie relabeled from `.google.com` to
@@ -3884,7 +3886,8 @@ run time.
 - **rules and refusals:** a kind not set up, a target, name or destination outside the rule, a project, `--id-as`
   where the kind takes none (and its absence where it's needed), a template the owner didn't write, `--rotate` under a
   rule for new names only; an agent's request with its own template, permissions, lifetime, credential, endpoint or
-  adapter (none read); an option the command lacks (64);
+  adapter (none read); an option the command lacks (64); a new key for another API's host under a secret's name ending
+  the unattended rule that named it;
 - **lifecycle:** new names only; a first destination that fails (the new key deleted again, no record), and the
   same when that delete fails (kept for `mint retry`); a value a destination's form can't take (deleted again); a
   rotation that reaches only some destinations (the old key kept), `mint retry` finishing it and then deleting the old

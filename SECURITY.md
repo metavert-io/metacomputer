@@ -3469,9 +3469,11 @@ metacomputer secrets rule list | rule remove ID
   it's shown, and refuses to store anything that differs.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
   making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
-- A rule that names a secret goes with it: `delete`, and a `set --replace` that puts
-  another account under the name, remove it and say so (`session delete` too). An API
-  token it allowed goes on until it expires (`tokens` lists them, `revoke ID` ends one).
+- A rule that names a secret goes with it: `delete` removes it and says so, and so does
+  whatever puts another account under the name (`set --replace`, a captured or minted key, a
+  rollback). A sealed session's goes with `session delete` and `import-session --replace`.
+  The secret's API tokens end then too. `rule remove` alone ends no token the rule allowed
+  (`tokens` lists them, `revoke ID` ends one).
 - `metacomputer secrets policy NAME --approval session|each` (passphrase) changes
   whether a secret's uses ask at all, without typing its value again. `each` also ends
   the approvals and API tokens given before it. It leaves rules alone, and names each one
@@ -3778,8 +3780,9 @@ plain text: delete it once it's imported.
   the site itself, its subdomains, and domain cookies above it. There is no "every site".
 - The values are decrypted with the Safe Storage key (macOS asks, as above) and sealed in
   the vault like a saved session, for profile `P` on the current VM. The session's approval
-  starts at `each`, also when `--replace` replaces one, and a replaced session that reached
-  an identity provider keeps that mark.
+  starts at `each`, also when `--replace` replaces one: the approvals given for the old one
+  end, the unattended rules that name it are removed (the command says which), and a session
+  that reached an identity provider keeps that mark.
 - **Each value must name its own domain.** From version 24 of its cookie store (Chrome 130),
   Chrome puts the SHA-256 of the cookie's domain before each encrypted value. The import
   requires it: a store older than version 24 is refused (update Chrome), and a value whose
@@ -4230,7 +4233,9 @@ value on its standard input: your own key store's command, a deploy platform's s
 command line. Or `dest add NAME --vault --kind text --origin https://site ...` (this vault, as text that fills into
 those sites: capture, then fill into another console) or `--vault --kind api --api-host H` (this vault, as an API key
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
-`.` (so two names are never one).
+`.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
+than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
+rules that name it are removed, which is said and recorded.
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`

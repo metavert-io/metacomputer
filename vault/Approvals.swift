@@ -235,8 +235,18 @@ extension Payload {
 
 /// The audit records of rules dropped with what they named, and the words for the person (empty: there were none).
 func recordDroppedRules(_ paths: Paths, _ key: VaultKey, _ ids: [String], why: String) -> String {
-    for id in ids { audit(paths, ["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why], macKey: vaultAuditKey(paths, key)) }
+    recordDroppedRules(ids, why: why) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
+}
+
+func recordDroppedRules(_ ids: [String], why: String, _ record: ([String: Any]) -> Void) -> String {
+    for id in ids { record(["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]) }
     return ids.isEmpty ? "" : " The unattended rule\(ids.count == 1 ? "" : "s") that named it (\(ids.joined(separator: ", "))) went with it."
+}
+
+/// The same for a captured or minted key that took the name of another account's secret (Payload.storeCaptured).
+func recordRulesOfAnother(_ name: String, _ ids: [String], _ record: ([String: Any]) -> Void) -> String {
+    let said = recordDroppedRules(ids, why: "\(name) now holds another account", record)
+    return said.isEmpty ? "" : "\(name) now holds another account." + said
 }
 
 /// One line for each rule that still covers what was just made to ask, and how to end it.

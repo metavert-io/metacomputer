@@ -647,10 +647,11 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
                 var ok = false
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
-                    let (sec, problem) = captureVaultSecret(d, value: v, old: (try? ctx.load())?.secrets[vname])
-                    if let sec {
-                        do { try updateVault(ctx.paths, ctx.key) { q in q.secrets[vname] = sec }; ok = true } catch { why = "the vault couldn't be written" }
-                    } else { why = problem }
+                    var rules: [String] = []
+                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v) } } catch { (why, rules) = ("the vault couldn't be written", []) }
+                    ok = why == nil
+                    let ruled = recordRulesOfAnother(vname, rules, ctx.record)
+                    if !ruled.isEmpty { ctx.say(ruled) }
                 } else {
                     (ok, why) = runCaptureDest(d, name: n, value: v, rotate: e.rotate == true, timeout: min(destTimeout, left))
                 }

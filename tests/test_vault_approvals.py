@@ -47,7 +47,8 @@ SITE, SITE2 = ts.SITE, ts.SITE2
 IDP = "https://accounts.google.com"
 IDP2 = "https://login.microsoftonline.com"
 API_VALUE = "dummy-value-for-the-approvals-test"
-VALUES = [PASS, PW_VALUE, API_VALUE]
+CAPTURED = ["Dummy-captured-key-1", "Dummy-captured-key-2", "Dummy-captured-key-3"]
+VALUES = [PASS, PW_VALUE, API_VALUE, *CAPTURED]
 REQ_RE = re.compile(r"Request ([0-9a-f]{8}):")
 outputs = []
 
@@ -788,6 +789,39 @@ def run(td, procs):
     check("...and so does a card that takes the login's name: its rule goes, which is said and recorded", rc == 0 and left == []
           and mail_rule in out and gone == [mail_rule], (rc, mail_rule, left, gone, out[-900:]))
     secured(*replace, "--username", USERNAME, answers=new_value)
+    # A key that's captured under a secret's name is that secret again only with the same kind and site, which its destination says.
+    dest = ["dest", "add", "vaultkeys", "--vault", "--kind", "text", "--replace", "--origin"]
+    secured(*dest, SITE)
+    secured("rule", "add", "capture", "--site", SITE, "--names", "ns/*", "--to", "vaultkeys", "--rotate", "--passphrase")
+
+    def capture(value):
+        return raw({"op": "capture", "name": "ns/KEY", "value": value, "dests": [], "site": SITE, "kind": "a secret", "vm": "avm",
+                    "source": "handle"}).get("ok")
+
+    def dropped(rid, said):
+        """Whether a rule is gone, which said(its id) finds in what was said, and the audit log records."""
+        rec = [x for x in audit_recs() if x.get("op") == "rule_remove" and x.get("rule_id") == rid]
+        return rid not in rules_now(), said(f"({rid})"), [x.get("result") for x in rec] == ["ok"]
+    took = [capture(CAPTURED[0])]
+    key_rule = add_rule("--secret", "ns.KEY", "--project", proj1)
+    took.append(capture(CAPTURED[1]))
+    kept = key_rule in rules_now()
+    secured(*dest, SITE2)
+    took.append(capture(CAPTURED[2]))
+    ended = dropped(key_rule, lambda t: soft(u, t, 10))
+    check("a capture that puts a new value under a secret's name keeps the rule that names it; one for another site ends it, which is "
+          "said and recorded", took == [True] * 3 and kept and ended == (True, True, True), (took, key_rule, kept, ended, u.text()[-600:]))
+    key_rule = add_rule("--secret", "ns.KEY", "--project", proj1)
+    secured(*dest, SITE)
+    rc, out = secured("capture-rollback", "ns/KEY")
+    ended = dropped(key_rule, out.__contains__)
+    check("...and so does a rollback that puts one for another site there", rc == 0 and ended == (True, True, True), (rc, key_rule, ended, out[-600:]))
+    for x in rules_now():
+        client("rule", "remove", x)
+    for x in rules_now():                       # (the capture rule: only at a terminal, with the passphrase)
+        secured("rule", "remove", x)
+    secured("dest", "remove", "vaultkeys")
+    secured("delete", "ns.KEY")
     # What waits for an answer is the secret as it was asked about: never the one before it, nor the one that has its name now.
     waits = []
     for cmd, change, value in ((fill_mail, [*replace, "--username", USERNAME], new_value), (login_mail, ["delete", "mail"], ())):
