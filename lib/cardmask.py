@@ -293,8 +293,8 @@ def mask(text, active=(), as_json=False):
     """(text with card details masked, how many). Looked for with the letters of its codes (a line break in JSON text, a
     colour) set apart: a detail can start right after one. In what JSON wrote (as_json) no mask cuts one in two; in other
     text a backslash's letters can be the text's own, so what's found with them or without them is masked."""
-    if not isinstance(text, str) or not text:
-        return text, 0
+    if not isinstance(text, str) or not text or (len(text) < 12 and not active):
+        return text, 0                      # (no card number is shorter, and an answer can hold 200,000 short strings)
     looks = [apart_json(text)] if as_json else list(dict.fromkeys((apart(text), uncoloured(text))))
     total = 0
 

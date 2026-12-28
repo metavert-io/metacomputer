@@ -526,6 +526,8 @@ def offline_masks(td, cardmask, M):
     finally:
         cardmask.MAX_NODES = old
     check("F6: a message with more values than the check takes raises Unfinished (the hub then withholds it), never passes unchecked", unfinished)
+    left = [n for n in ("501800000009", "4000000000006", "4242424242424242", "5018000000000000007") if cardmask.mask(n) != (M, 1)]
+    check("a card number that is all of a text is masked, from the shortest there is (12 digits) to the longest (19)", not left, left)
     salt = "a1b2"
     hint = {"exp": True, "cvc_len": 3, "zip_shape": "AA9 9A9",
             "name": {"salt": salt, "sha256": hashlib.sha256((salt + HOLDER.lower()).encode()).hexdigest(), "words": 3}}

@@ -329,6 +329,8 @@ class Detector:
         whose value it covers whole) is the known format's; one it covers only in part is still judged. names: the
         agent's own labels (own_names), whole, are passed over as the driver's ids are. A code's letters aren't a token's:
         what follows them is judged. Where they may be the text's own, it's judged both ways, and the longer one counts."""
+        if DRIVER_ID.match(text):
+            return []                       # (an answer can hold 200,000 of them)
         codes = _Codes(text)
         look = codes.look
         out = self.known(text, codes)
