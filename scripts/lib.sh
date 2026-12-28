@@ -895,11 +895,11 @@ mc_export_provider_env() { # in a subshell, before it runs what needs them: lib/
   local k; for k in $MC_PROVIDER_ENV; do [ -z "${!k:-}" ] || export "$k"; done
 }
 remote_py() { # lib/remote.py with the Python that has the provider's SDK (the setting its manifest names: python;
-  # it needs nothing else)
+  # it needs nothing else), and this computer's own event spool beside its log (MCOMP_LOG_DIR), for the events it sends
   local py="$PY" k=""
   k="$(mc_pv "${PROVIDER:-}" python || true)"        # (|| inside: no ERR trap of a caller's fires in it)
   [ -z "$k" ] || [ -z "${!k:-}" ] || py="${!k}"
-  ( mc_export_provider_env; exec "$py" "$LAB_ROOT/lib/remote.py" "$@" )
+  ( export MCOMP_VM_EVENTS_SPOOL="${EVENTS_SPOOL:-}"; mc_export_provider_env; exec "$py" "$LAB_ROOT/lib/remote.py" "$@" )
 }
 # Every connection made as your own account to your own server (the setup's checks, its bootstrap, the uninstall):
 # your ssh config and agent sign it in, but it never shares a connection you have open (each check authenticates on
@@ -1662,14 +1662,18 @@ export_options() {
 mc_background_input() { mc_pv "${PROVIDER:-local-lume}" background_input || printf on; }
 
 # --- the optional event stream (docs/events.md; off until a sink is added) ------
-# Best effort: it never fails the command, and waits at most about 3 s per sink.
+# Best effort: it never fails the command, and waits at most about 3 s per sink. One that lib/events.py doesn't take (its
+# type, its severity) is a line of `metacomputer events status`; tests/test_events.py tries every call there is.
 emit_event() { # FAMILY TYPE SEVERITY MESSAGE ACTION [KEY=VALUE ...] (ACTION may be "")
   local fam="$1" typ="$2" sev="$3" msg="$4" act="$5" kv f=()
   shift 5
   for kv in "$@"; do f+=(--field "$kv"); done
-  ( export_options
+  ( export_options; rc=0
     "$PY" "$LAB_ROOT/lib/events.py" emit "$fam" "$typ" --severity "$sev" --message "$msg" \
-      ${act:+--action "$act"} ${f[@]+"${f[@]}"} --quiet ) >/dev/null 2>&1 || true
+      ${act:+--action "$act"} ${f[@]+"${f[@]}"} --quiet || rc=$?
+    [ "$rc" != 2 ] || "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import events
+events.note_error("not sent: " + " ".join(sys.argv[2:]) + " (metacomputer events emit says why)")' \
+      "$LAB_ROOT/lib" "$fam" "$typ" "$sev" ) >/dev/null 2>&1 || true
 }
 # The user's own terminal: standard input is a terminal and no agent session is above this process (lib/owners.py
 # at_user_terminal). An agent can give its commands a pseudo-terminal, so `[ -t 0 ]` alone can't

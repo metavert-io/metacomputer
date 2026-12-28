@@ -90,6 +90,26 @@ All notable changes to metacomputer are recorded here. The format follows
   before the files after it, and before its event); now `verify` says the file was changed and goes on. An error's text
   in a log comes from the VM, and `show` printed its control characters as they were, which could rewrite what's on the
   screen or set the clipboard: they're escaped, and each record stays on one line.
+- **Two action logs never share a file** (`lib/actionlog.py`; SECURITY.md "Signed action log"). A log's file was named by
+  the second and the process, so a command that wrote two within a second (`metacomputer claude start`: one for each
+  step) put both in one, and `actions verify` said that file was changed though nobody had touched it. The next log of a
+  name now gets `TIME-PID_2.jsonl`, then `_3`, whatever the process or the clock; and the day's folder and the time in
+  the name are one look at the clock, so a log begun at midnight is where its name says. `actions list`, `show` and
+  `verify`, and what else reads the logs, take both forms. A file that two logs share already still reads as changed: its
+  second log's records look like ones added later.
+- **Changing a network allowlist that a computer's provider holds sends its events** (`lib/netpolicy.py`,
+  `lib/remote.py`; docs/events.md). `net allow`, `net remove` and `net clear` sent none on Vercel Sandbox, Cloudflare
+  Containers and Fly Sprites: the one they tried was refused, and nothing said so. They send what a VM on this Mac
+  sends (`security.net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted`: counts, never the names; a
+  warning when more is let out), only when the list changed, and `net egress` sends the last one when it ends a list. A
+  change whose answer from the provider got lost, or that was made at the provider, is sent too, at the latest with the
+  next `net` command that reads the list (`net status`, say).
+- **A stopped Fly Sprites computer that something still keeps awake, and billing, sends its warning** (`lifecycle.stopped`).
+  That event was refused too. An event that a command couldn't send is now a line of `metacomputer events status`.
+- **`metacomputer learn`: a session format that fails leaves nothing behind in another agent's session**
+  (`lib/transcripts.py`). Each agent's format is tried on every session file; one that had changed what was read so far and
+  then failed left that in, so the session could be counted under the wrong agent. The file is now read again without that
+  format, and the report still names the agent whose sessions weren't read.
 - **A call's result in the action log is the answer its client got** (`lib/mcp_relay.py`). A hostile VM could answer a
   call before it was sent (the next call's id can be guessed): the client took that answer, while the log had it before
   the call, or had another one. The relay drops an answer that nothing waits for, and notes the first on a connection
@@ -309,6 +329,23 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+
+### Security
+
+- **Every record of the signed action log reaches a sink for `actions`** (`lib/actionlog.py`, `lib/events.py`;
+  docs/events.md). Only the driver's connections' did: the records of `metacomputer sh`, `claude` and `secrets`, and of a
+  refusal outside the hub, were in the log on this Mac and never sent, though the page said each record was. Each is now
+  an event, once, holding what the others hold (never arguments, output, or which secret or site), sent by a process
+  beside the command, so the command doesn't wait for a sink. A sink added while a connection is open gets its records
+  from then on (they began with the next connection). Nothing sends the earlier ones: `metacomputer actions list` has them.
+  Only with `ACTION_LOG=on` and a sink added with `--families all,actions` (or `actions`).
+- **`metacomputer actions verify` checks a log with the key it's given, however the option is written**
+  (`lib/actionlog.py`; SECURITY.md "Signed action log"). Written as `--key=PUB`, the key was taken and then not used: the
+  log was checked with this Mac's own key, and could be reported OK though the key named never signed it. `--key PUB`
+  always worked. If you've relied on a check written with `--key=`, run it again. The key is now the one public key in its
+  file, whatever comments are around it; a file with none, or that isn't there or can't be read, is an error (exit 2) and
+  nothing is checked. A private key saved as `.pub`, or a comment above the key, made a log nobody had touched read as
+  changed. `actions list --days=N` goes back N days, not always 7, and `show` and `verify` read a file named after `--`.
 
 ## [0.10.0] - 2026-12-23
 

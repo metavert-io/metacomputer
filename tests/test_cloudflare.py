@@ -48,6 +48,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import cloud  # noqa: E402
+import list_events  # noqa: E402
 import remote  # noqa: E402
 from cloud import capabilities as caps  # noqa: E402
 from cloud import transport  # noqa: E402
@@ -1061,6 +1062,7 @@ def hooks_tests(td):
             check("...after it's set up: refused", e and "set up already" in e, e)
         finally:
             owners.at_user_terminal = real_term
+        list_events.changes(check, remote, hooks, box.s, cf.widens, cf.policy_for)
         # exec's fixed forms
         buf = io.BytesIO()
         real_out = sys.stdout

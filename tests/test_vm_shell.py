@@ -364,7 +364,8 @@ def env_for(td, **extra):
                MCOMP_ACTION_LOG_KEY=os.path.join(td, "keys", "action-log"), MCOMP_VM_NAME="testvm",
                MCOMP_GUEST_USER="cua", XDG_RUNTIME_DIR=os.path.join(td, "xdg"),
                MCOMP_SSH_PORT=str(SSH_PORT),   # this run's own: no other run's (or real) connection is this "VM"'s
-               MCOMP_SESSIONS_DIR=os.path.join(td, "sessions"))   # lib/sessionvm.py's records: never the account's
+               MCOMP_SESSIONS_DIR=os.path.join(td, "sessions"),   # lib/sessionvm.py's records: never the account's
+               MCOMP_EVENTS_DIR=os.path.join(td, "events"))       # ...nor its event sinks
     env.pop("DISPLAY", None)
     env.update({k: str(v) for k, v in extra.items()})
     return env
@@ -1266,6 +1267,7 @@ def relay_owner_checks(td):
 
 def main():
     td = tempfile.mkdtemp(prefix="mcomp-sh-")
+    os.environ["MCOMP_EVENTS_DIR"] = os.path.join(td, "events")    # (the logs written here: never the account's event sinks)
     try:
         unit_checks()
         run_checks(td)

@@ -1077,6 +1077,88 @@ def nothing_cut_read_as_whole():
             and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
 
 
+def actions_events_hold_no_more():
+    """An `actions` event for every kind of record, each field of it a mark: what comes out is the fixed names, numbers and
+    hashes, and the tool's name."""
+    had = {k: "mark" for k in ("args", "client", "script", "stdout", "text", "name", "origin", "site", "field", "why", "reason",
+                               "what", "message", "sig", "session", "result", "rpc_error")}
+    got = [events.action_record_event(dict(had, type=t, tool="sh", seq=3, hash="h", prev="p", ms=5, covers_seq=2, final=True,
+                                           result={"error": False, "text": "mark"}), "/x/DAY/TIME-PID.jsonl")
+           for t in ("start", "call", "result", "refused", "checkpoint", "end", "capture_refused", "secrets_fill")]
+    return "mark" not in json.dumps(got) and set().union(*(e["data"] for e in got)) == {
+        "record_type", "record_seq", "hash", "prev", "file", "tool", "error", "ms", "refused", "covers_seq", "final"}
+
+
+def logs_of_one_name(n):
+    """What n action logs that would have the same name get, in the order they're begun: each file's name and access."""
+    import tempfile
+    made = []
+    with tempfile.TemporaryDirectory() as td:
+        for _ in range(n):
+            fd, name = actionlog._new_file(td, "TIME-PID")
+            made.append((name, f"0{os.fstat(fd).st_mode & 0o777:o}"))
+            os.close(fd)
+    return made
+
+
+def list_events_elsewhere():
+    """Every provider whose `net allow` changes a list of names there reads and changes it through lib/netpolicy.py's
+    Elsewhere, which tells each change, and so does `net egress`, which ends one (what each sends: tests/list_events.py)."""
+    import cloud
+    lists = [p for p in cloud.registry.PROVIDERS if os.path.exists(os.path.join(LAB, "providers", p, "remote.py"))
+             and "def cmd_allow(" in raw(f"providers/{p}/remote.py")]
+
+    def through(src, change, times):      # (each change in it follows one of these words)
+        return (src.count("= netpolicy.Elsewhere(") == 1 and src.count("net.read(") == 1 and src.count("net.change(") == times
+                and set(re.findall(r"(\S+) a\.(?:set_policy|set_egress|apply_egress)\(", src)) <= change)
+    allow = [function_src(f"providers/{p}/remote.py", "cmd_allow") for p in lists]
+    return (len(allow) >= 3 and all(through(src, {"net.change(lambda:", "else"}, 2) for src in allow)
+            and through(function_src("lib/remote.py", "cmd_egress"), {"return"}, 1)
+            and "net.change(change, ended=True, setup=args.setup) if net else change()" in raw("lib/remote.py"))
+
+
+def list_changes_told_late():
+    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    import tempfile
+    import netpolicy
+    told, real, there = [], netpolicy.emit, {"outside": "internet"}
+    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+    adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
+
+    def taken():
+        there.update(outside="allowlist", allow=["a.example.com"])
+        raise TimeoutError("no answer")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            for make in (taken, None, None):
+                told.append([])
+                net = netpolicy.Elsewhere(td, "box", "id", adapter)
+                net.read()
+                if make:
+                    try:
+                        net.change(make)
+                    except TimeoutError:
+                        there["allow"].append("b.example.com")
+    finally:
+        netpolicy.emit = real
+    return told == [[("net_allowlist_started", "info", {"names": 1})],
+                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+
+
+def one_public_key():
+    """What a key file must hold for `actions verify --key`: one public key, comments and blank lines aside."""
+    import tempfile
+    key, line = b"ssh-ed25519 AAAAC3Nz", []
+    with tempfile.NamedTemporaryFile() as f:
+        for text in (key + b" someone@there", b"# mine\n\n" + key + b"\r\n", key + b"\n" + key, b"-----BEGIN A KEY-----\nAAAA\n", b""):
+            f.seek(0)
+            f.truncate()
+            f.write(text)
+            f.flush()
+            line.append(actionlog.key_line(f.name))
+    return line == [key, key, None, None, None] and actionlog.key_line(f.name) is None
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -1720,6 +1802,16 @@ CLAIMS = [
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
      and not re.search(r"\bprint\(f?\"[^\"]*\{(r|v|at|pr|state)\b", raw("lib/actionlog.py"))),
+    ("SECURITY.md", r"`logs/actions/DAY/(TIME-PID\.jsonl)` \(private to you, (\d+); `(TIME-PID_2\.jsonl)` and\s+so on where there's a "
+     r"file of that name: two logs never share one\)",
+     lambda m: logs_of_one_name(2) == [(m[1], m[2]), (m[3], m[2])]
+     and "fd, name = _new_file(cfg[\"dir\"], " in raw("lib/actionlog.py")),
+    ("SECURITY.md", r"The log is\s+then checked with that key alone: a key file that isn't there, can't be read or\s+holds anything but one "
+     r"public key \(comments aside\) is an error \(exit (\d+)\), and\s+this Mac's own key is never used in its place\.",
+     lambda m: one_public_key() and "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
+     and "        why = key_problem(pub)\n        if why:\n            print(f\"{why} (pass --key PUB)\", file=sys.stderr)\n"
+     f"            return {m[1]}\n" in raw("lib/actionlog.py")
+     and "verify checks a log with the key it's given, --key PUB or --key=PUB" in raw("tests/test_actionlog.py")),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
@@ -1889,6 +1981,22 @@ CLAIMS = [
     ("SECURITY.md", r"the tool, and the site's host when that result itself shows the address .{0,300}?else none, and "
                     r"never page text", lambda m: hidden_event_has_no_text()),
     ("docs/events.md", r"`complete`\. Never page text\.", lambda m: hidden_event_has_no_text()),
+    # The actions family: every log's records, sent by the log's own process, with nothing of what they're about
+    ("docs/events.md", r"Each record of the signed action log as it's written \(`ACTION_LOG=on`\), whichever command writes it: the "
+                       r"driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub",
+     lambda m: "        if followed or _actions_sink():\n            self.follower, self.tell = _start_follower(self.path, self.key)\n"
+     "            if self.tell is None:\n                self.listener, self.events = _record_events()\n" in raw("lib/actionlog.py")
+     and "each record of a command's log is an event, once, with what docs/events.md says one holds and no more" in raw("tests/test_events.py")),
+    ("docs/events.md", r"record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a "
+                       r"signature, the record it covers and whether it's the last\. Never arguments, typed text or output, nor which "
+                       r"secret or site\.", lambda m: actions_events_hold_no_more()),
+    ("docs/events.md", r"Such a process sends what's waiting before it ends, for (\d+) seconds at most\.",
+     lambda m: events.SEND_S == int(m[1]) and "        t.join(SEND_S)\n" in function_src("lib/events.py", "flush_async")
+     and "events.flush_async(FOLLOWER_FLUSH_S, send=True)" in function_src("lib/actionlog.py", "follow")),
+    ("docs/events.md", r"starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either\.\s+Such a "
+                       r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
+     lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
+     and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
@@ -3603,6 +3711,13 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
+    ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
+                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
+    ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
+                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
+                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
      lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"

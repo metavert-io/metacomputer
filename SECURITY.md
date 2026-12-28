@@ -69,7 +69,8 @@ scripts, and also `web` and the tests. The hub's connection is one log file,
 and each call in it names the client that made it (kind, pid, Claude Code
 process, project folder, driver session).
 With the log on, a relay there writes one file per connection to
-`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600). The file holds:
+`logs/actions/DAY/TIME-PID.jsonl` (private to you, 0600; `TIME-PID_2.jsonl` and
+so on where there's a file of that name: two logs never share one). The file holds:
 - who connected, from which project, and the VM's settings;
 - every tool call exactly as it was sent. A message that the log can't record (over a million values, nested
   more than 100 levels deep, not one JSON object, a call with no id) isn't sent to the VM: its client gets an error, and it's
@@ -150,7 +151,10 @@ each open file stood; check the files themselves with `actions verify`.
 
 To verify on another machine, use the public key:
 `metacomputer actions verify FILE --key action-log.pub`, or plain
-`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`.
+`ssh-keygen -Y verify` with the namespace `metacomputer-action-log`. The log is
+then checked with that key alone: a key file that isn't there, can't be read or
+holds anything but one public key (comments aside) is an error (exit 2), and
+this Mac's own key is never used in its place.
 
 ## Event stream (`metacomputer events`, optional)
 
@@ -375,7 +379,10 @@ those names for that long:
 - **It ends on time.** The length is fixed when the list starts (1 minute to 24 hours,
   2 hours by default), and a small timer on this Mac lifts it then (or the next start,
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
-  and `net_allowlist_lifted` carry counts and minutes, never the names.
+  and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
+  computer elsewhere has at its provider sends the same events when it changes, once
+  each; a change whose answer was lost, or that was made at the provider, at the latest
+  with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
