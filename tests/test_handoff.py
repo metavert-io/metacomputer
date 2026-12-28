@@ -3905,6 +3905,10 @@ def dialog_checks():
     check("...which the record decides (agent_word)", handoff.agent_word({"agent": "Codex"}) == "Codex"
           and handoff.agent_word({"agent": "Claude Code"}) == "Claude" and handoff.agent_word({}) == "Claude"
           and handoff.agent_word({"agent": "Evil\nname"}) == "Claude")
+    unnamed = handoff.agent_word({"agent": owners.UNKNOWN_AGENT})
+    lines = [handoff.reset_line((s, "2", still), unnamed) for s, still in (("removed", False), ("removed", True), ("failed", False))]
+    check("an agent without a name of its own: \"Your agent\" only where a sentence starts", unnamed == "Your agent"
+          and all("your agent's leftover virtual input devices" in x and "Your agent" not in x for x in lines), lines)
     long_say = "x" * 600
     check("the dialog's text is cleaned and capped (240 characters)", len(handoff.dialog_text(long_say)) == 240
           and handoff.dialog_text("a\x1b[31mb\nc") == "a [31mb c", handoff.dialog_text("a\x1b[31mb\nc"))
