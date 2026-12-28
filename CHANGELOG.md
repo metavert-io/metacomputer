@@ -300,8 +300,8 @@ All notable changes to metacomputer are recorded here. The format follows
   gets a new certificate.
 - **`vm create --on sprites` refuses a path to Fly's command that nothing could use afterwards** (`SPRITE_CLI`,
   `providers/sprites`; docs/sprites.md). With a space or the like in it, the computer's settings were written and then no
-  command could reach it. It says so before anything is made, and what to do: put a link to the command in a folder
-  without one, and set `SPRITE_CLI` to that.
+  command could reach it. It says so before anything is made, and what to do: put the command itself (a copy, not a
+  link) in a folder without spaces, and set `SPRITE_CLI` to its path there.
 - **Setup checks the computer it set up, not your default one** (`get.sh`, `install.sh`, `scripts/build-vm.sh`;
   docs/commands.md, "More than one VM"). With another computer as your default (`metacomputer default NAME`), the check
   after an install started, read or tested that one, and the self-test closes windows. It's always this checkout's own

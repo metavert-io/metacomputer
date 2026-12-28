@@ -588,8 +588,9 @@ Sprites API's answers in a file under its HOME.
   launches only by their operation's label, network policy changes judged on where they end, byte caps on what Fly's
   command prints, and the CLI in a copy of
   the checkout: `vm create --on sprites` (a path to Fly's command that the adapter won't run is refused before anything
-  is made or written), `ssh_base`, `net status|egress|allow|remove|clear` (widening only at your own terminal),
-  checkpoints, `stop`, `cloud status`, `vm delete`.
+  is made or written, and what it says to do instead passes the adapter's rule and the vault's), `ssh_base`,
+  `net status|egress|allow|remove|clear` (widening only at your own terminal), checkpoints, `stop`, `cloud status`,
+  `vm delete`.
 
 The vault's side (a binding with `--tunnel`: the program pinned, ssh's ProxyCommand through `mcomp-vault _tunnel`, a
 changed program refused) is in `tests/test_secrets.py`.

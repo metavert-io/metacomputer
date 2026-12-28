@@ -567,6 +567,14 @@ def guest():
           '[ -e /etc/metacomputer/remote ] && [ -z "$OWNER" ]' in fin and "[ ! -d /etc/cloud ]" in fin)
 
 
+def vault_takes(path):
+    """Whether `secrets bind` takes the program at path for a computer's tunnel, by the rule in the vault's own source."""
+    src = open(os.path.join(LAB, "vault", "Commands.swift"), encoding="utf-8").read()
+    m = re.search(r'let tp = URL\(fileURLWithPath: absolutePath\(t\)\)(\.resolvingSymlinksInPath\(\))?\.path\n'
+                  r'(?:[^\n]*\n)?[ ]*guard matches\(tp, "([^"\n]+)"\) else', src)
+    return re.search(m[2], os.path.realpath(path) if m[1] else path) is not None
+
+
 def cli(td):
     print("\nthe CLI, in a copy of the checkout, with the stand-in as Fly's command")
     import test_multi_vm as tmv
@@ -593,13 +601,15 @@ def cli(td):
         check("vm create --on sprites without Fly's command: refused, saying to install it", r.returncode != 0
               and "sprite login" in r.stderr, r.stderr[-300:])
         # Fly's command is run by the path in the computer's settings from then on, and the adapter runs none with a space or
-        # another odd character in it: vm create refuses it, before anything is made or written, and says how to use it.
+        # another odd character in it: vm create refuses it, before anything is made or written, and says how to use it, in a
+        # way that suits the vault too (secrets bind takes the path a link leads to).
+        advice = "Put the command itself (a copy, not a link) in a folder without spaces, and set SPRITE_CLI to its path there"
         ran, plain = os.path.join(td, "ran"), os.path.join(td, "bin")
         os.makedirs(plain)
         f = os.path.join(b.co, "config", "vms", "sp9.env")
         make9 = ("vm", "create", "sp9", "--on", "sprites", "--org", "my-org", "--no-build", "--yes")
         for what, folder in (("with a space in its name", "My Tools"), ("whose name holds a command", "fly;touch " + ran + ";it's")):
-            odd, link = os.path.join(td, folder, "sprite"), os.path.join(plain, "sprite")
+            odd, link, own = os.path.join(td, folder, "sprite"), os.path.join(plain, "sprite"), os.path.join(td, "own", "sprite")
             os.makedirs(os.path.dirname(odd))
             shutil.copy2(standin, odd)
             os.symlink(odd, link)
@@ -608,15 +618,19 @@ def cli(td):
                 asked = len(standin_log(b.home))
                 r = b.run(*make9, env=b.env(**given))
                 check(f"vm create with Fly's command in a folder {what}, {how}: refused, saying which setting and how to use it",
-                      r.returncode != 0 and "SPRITE_CLI" in r.stderr and "a link to it" in r.stderr and not os.path.exists(f)
+                      r.returncode != 0 and f"SPRITE_CLI {odd!r} isn't" in r.stderr and advice in r.stderr and not os.path.exists(f)
                       and not os.path.exists(ran) and len(standin_log(b.home)) == asked, (r.returncode, r.stderr[-400:]))
                 if os.path.exists(f):
                     os.remove(f)
-            r = b.run(*make9, env=b.env(SPRITE_CLI=link))
+            os.makedirs(os.path.dirname(own), exist_ok=True)
+            shutil.copy2(odd, own)
+            r = b.run(*make9, env=b.env(SPRITE_CLI=own))
             q = subprocess.run(["/bin/bash", "-c", '. "$1"; printf %s "$SPRITE_CLI"', "_", f], capture_output=True, text=True, timeout=60)
-            check("... and SPRITE_CLI naming that link, in a plain folder, is taken as it is: a path the computer's commands run",
-                  r.returncode == 0 and q.stdout == link and sprites.cli_path({"SPRITE_CLI": link}) == link, (r.returncode, r.stderr[-300:], q.stdout))
-            for x in (link, f):
+            check("... and SPRITE_CLI naming the command itself in a plain folder, as it says, is taken as it is: a path the computer's commands run",
+                  r.returncode == 0 and q.stdout == own and sprites.cli_path({"SPRITE_CLI": own}) == own, (r.returncode, r.stderr[-300:], q.stdout))
+            check("... and the vault takes it for the computer's tunnel, where it takes neither the first path nor a link to it",
+                  vault_takes(own) and not vault_takes(odd) and not vault_takes(link), [vault_takes(x) for x in (own, odd, link)])
+            for x in (link, own, f):
                 if os.path.lexists(x):
                     os.remove(x)
         # A Sprite as if made: its record and the stand-in's.
