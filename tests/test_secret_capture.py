@@ -7826,7 +7826,24 @@ def shields_record_checks():
         check("...and it's looked through again only once it has grown", os.path.getsize(path) > size
               and st._prune_at > 200_000, (size, st._prune_at))
 
-        # An earlier version's says nothing of since when: at least the two days before it was last written.
+        # A hub that went away with a window still on display: that goes on counting for a while, past the cut too.
+        gone = secretmask.BEAT_GRACE_S + secretmask.PREROLL_S
+        st, path = hub()
+        shown(st, start)
+        t[0] = start + 3 * day - gone - 1                                  # (one whose time is over when the cut comes)
+        on(st, 8)
+        st, _ = hub(os.path.dirname(path))
+        t[0] = start + 3 * day - 20
+        on(st, 9)
+        st, _ = hub(os.path.dirname(path))
+        st._prune_at = 1
+        shown(st, start + 5 * day)
+        got = [x - start for x in starts(path)], recorded(path, start + 3 * day + 5, start + 3 * day + 600)
+        check("a window whose hub went away while it was on display stays in it as long as it counts",
+              got == ([3 * day - 20, 5 * day], ([(0.0, gone - 20 + 2 - 5.0)], False)), got)
+
+        # An earlier version's says nothing of since when: at least the two days before it was last written, less the time
+        # such a window counts (it was cut away with the rest).
         old = os.path.join(TD, "run-record-old.jsonl")
 
         def earlier(*lines):
@@ -7838,7 +7855,7 @@ def shields_record_checks():
                earlier(("start", "a", start - 9 * day), ("end", "a", start - 8 * day), ("start", "b", start - 60)),
                earlier(("end", "a", start - day), ("start", "b", start - 60)))
         check("one of an earlier version goes back two days from its last line, further as far as it holds an end, and not "
-              "past an end whose beginning was cut away", got == (-2 * day, -8 * day, -day), got)
+              "past an end whose beginning was cut away", got == (gone - 2 * day, gone - 8 * day, -day), got)
         os.chmod(old, 0)
         check("one that can't be read: the whole recording is covered", recorded(old, start, start + 60) == ([], True))
     finally:

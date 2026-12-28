@@ -1191,11 +1191,12 @@ class CaptureState:
 
     def _prune_shields(self, path):
         """Keep the last two days' records, what a recording that isn't finished needs (at most 30 days back), and every
-        open shield's: all the lines of a shield that was open at any time since. The file is a record of the hub's own,
-        rewritten whole; what went is said in it (a "whole" line: recorded_since)."""
+        open shield's: all the lines of a shield that was open at any time since, or that counts as open then (one whose
+        hub never closed it: intervals). The file is a record of the hub's own, rewritten whole; what went is said in it
+        (a "whole" line: recorded_since)."""
         now = self.clock()
         cut = max(now - SHIELDS_KEEP_MAX_S, min(now - SHIELDS_KEEP_S, recording_since(self.run_dir, now)))
-        since, lines, last = min(now, recorded_since(path)), [], {}
+        since, lines, last, ended = min(now, recorded_since(path)), [], {}, set()
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
@@ -1209,8 +1210,11 @@ class CaptureState:
                 lines.append((t, ids, line))
                 for i in ids:
                     last[i] = max(t, last.get(i, t))
+                if r.get("event") == "end":
+                    ended.update(ids)
         opened = set(self.open_shields.values())
-        keep = [line for t, ids, line in lines if t >= cut or any(i in opened or last[i] >= cut for i in ids)]
+        until = {i: t if i in ended else t + BEAT_GRACE_S + PREROLL_S for i, t in last.items()}
+        keep = [line for t, ids, line in lines if t >= cut or any(i in opened or until[i] >= cut for i in ids)]
         if len(keep) < len(lines):
             since = max(since, cut)
         tmp = path + f".tmp-{os.getpid()}"
@@ -2376,9 +2380,10 @@ def recorded_since(path):
     """Since when the shields' record holds every shield (a time; 0: since it was begun). Its hub says so in it ("whole"
     lines: at its start, after a write that failed, and when old records leave it). A record of an earlier version has no
     such line, and kept two days whenever it was cut: at least the two days before it was last written, and further back
-    as far as it holds an end or a word that a shield was still open (what's cut keeps only the starts of open ones).
-    0 with no record; never (inf) while a write that failed is all there is to say. OSError when it can't be read (the
-    caller fails closed)."""
+    as far as it holds an end or a word that a shield was still open (what's cut keeps only the starts of open ones); less
+    the time a shield that was never closed counts after its last word, which was cut with the rest. 0 with no record;
+    never (inf) while a write that failed is all there is to say. OSError when it can't be read (the caller fails
+    closed)."""
     said, oldest, started, orphan = None, None, set(), None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -2408,6 +2413,7 @@ def recorded_since(path):
     since = written - SHIELDS_KEEP_S
     if oldest is not None:
         since = min(since, oldest)
+    since += BEAT_GRACE_S + PREROLL_S
     return since if orphan is None else max(since, orphan)
 
 
