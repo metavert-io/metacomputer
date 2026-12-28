@@ -1643,9 +1643,16 @@ def own_name_checks():
         r = cli("do_record stop")
         check("...and it's finished once that's moved away", r.returncode == 0 and "taken.mp4" in videos()
               and ".taken.unfinished.mp4" not in videos(), (r.returncode, r.stderr, videos()))
+        broken = os.path.join(td, "broken")
+        os.makedirs(broken)
+        for tool in ("ffmpeg", "ffprobe"):
+            with open(os.path.join(broken, tool), "w") as f:
+                f.write("#!/bin/bash\nkill -ABRT $$\n")
+            os.chmod(f.name, 0o755)
         for what, cfg, more, words in (
                 ("no room to blank it above the reserve", "IMPORT_MIN_FREE_GB=99999999", {}, "IMPORT_MIN_FREE_GB"),
-                ("no ffmpeg", "", {"PATH": f"{os.path.join(td, 'none')}:/usr/bin:/bin:/usr/sbin:/sbin"}, "brew install ffmpeg")):
+                ("no ffmpeg", "", {"PATH": f"{os.path.join(td, 'none')}:/usr/bin:/bin:/usr/sbin:/sbin"}, "brew install ffmpeg"),
+                ("an ffmpeg that doesn't run", "", {"PATH": broken + os.pathsep + env["PATH"]}, "brew reinstall ffmpeg")):
             name = "wait" + str(len(what))
             stream = noted(name)
             shown(5.5, 5.4)
@@ -1763,6 +1770,53 @@ def last_steps_checks():
         check("a blanked copy that isn't a video when ffmpeg is done: nothing of it is left, whatever becomes of the recording",
               got[0] == 5 and got[2] == [], got)
         os.remove(os.path.join(tools, "ffmpeg"))
+
+        # A program that's here and doesn't run (an upgrade that broke it) says nothing about the recording: it waits, as it
+        # does without one. One that runs, and fails on this recording, does.
+        real = {tool: shutil.which(tool) for tool in ("ffmpeg", "ffprobe")}
+        aborts, killed, fails = "kill -ABRT $$\n", "kill -KILL $$\n", "exit 1\n"
+        only = lambda when, text, tool: f'case "$*" in {when}) {text.strip()} ;; esac\nexec "{real[tool]}" "$@"\n'     # noqa: E731
+        got = {}
+        for name, how in (("both", {"ffmpeg": aborts, "ffprobe": aborts}), ("ffmpeg-aborts", {"ffmpeg": aborts}),
+                          ("ffmpeg-killed", {"ffmpeg": killed}), ("ffmpeg-fails", {"ffmpeg": fails}),
+                          ("ffprobe-fails", {"ffprobe": fails}),
+                          ("ffprobe-later", {"ffprobe": only("*blanking*|-version", aborts, "ffprobe")})):
+            for tool, text in how.items():
+                stand_in(tool, text)
+            got[name] = blank(name)
+            for tool in how:
+                os.remove(os.path.join(tools, tool))
+        check("ffmpeg or ffprobe is here and doesn't run: the recording stays as it is, to be blanked once it does, and it "
+              "says what to do", all(v[0] == 3 and v[2] == [f".{n}.unfinished.mp4"] and "brew reinstall ffmpeg" in v[1]
+                                     and os.path.getsize(os.path.join(rec, v[2][0])) == os.path.getsize(video)
+                                     for n, v in got.items()), got)
+        got = {}
+        for name, tool in (("no-video", "ffprobe"), ("no-blanking", "ffmpeg")):
+            stand_in(tool, only("*unfinished*", fails, tool))
+            got[name] = blank(name)
+            os.remove(os.path.join(tools, tool))
+        check("...one that runs and fails on this recording: it couldn't be blanked, and it's removed",
+              all(v[0] == 5 and v[2] == [] for v in got.values()), got)
+        stand_in("ffprobe", only("*blanking*", "exec sleep 60\n", "ffprobe"))
+        slow = os.path.join(rec, ".slow.unfinished.mp4")
+        shutil.copy(video, slow)
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); import recording; "
+                            "recording.PROBE_S = 1; sys.exit(recording.main())", os.path.join(LAB, "lib"), "blank", slow,
+                            "--shields", shields, "--started", f"{now - 6:.2f}", "--ended", f"{now - 1:.2f}", "--min-free-gb",
+                            "0"], capture_output=True, text=True, env=env, timeout=120)
+        left = sorted(n for n in os.listdir(rec) if "slow" in n)
+        check("...and one that takes too long over the blanked copy: it waits too", r.returncode == 3
+              and left == [".slow.unfinished.mp4"], (r.returncode, r.stderr, left))
+        mkv, mp4 = os.path.join(rec, ".made.unfinished.mkv"), os.path.join(rec, ".made.unfinished.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-c", "copy", mkv], check=True, stdin=subprocess.DEVNULL)
+        for tool in ("ffprobe", "ffmpeg"):
+            stand_in(tool, aborts)
+            r = subprocess.run([sys.executable, REC, "finalize", mkv, mp4, "--min-free-gb", "0"], capture_output=True, text=True,
+                               env=env, timeout=120)
+            got[tool] = r.returncode, "brew reinstall ffmpeg" in r.stderr, os.path.exists(mkv), os.path.exists(mp4)
+            os.remove(os.path.join(tools, tool))
+        check("...and with either, the stream isn't made into an MP4: the .mkv is kept, and it says why",
+              got["ffprobe"] == got["ffmpeg"] == (1, True, True, False), got)
 
         # A drive that keeps no rights: the recording gets its name all the same.
         real, f = os.chmod, os.path.join(rec, ".plain.unfinished.mp4")

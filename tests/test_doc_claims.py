@@ -429,6 +429,17 @@ def private_until_checked():
             and '( do_record stop ) || true' in rec and '"$5"' in start)
 
 
+def asked_if_it_runs():
+    """A failed ffmpeg or ffprobe is asked whether it runs at all (capture_gate.runs) before the file is what failed."""
+    import capture_gate
+    import recording
+    import inspect
+    run, bl = inspect.getsource(recording.run_ffmpeg), inspect.getsource(recording.blank)
+    return ('"missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else' in run
+            and "if not runs(exe," in inspect.getsource(capture_gate.ask_ffprobe)
+            and '"missing": no_ffmpeg()}' in bl and bl.index("if why in later:") < bl.index("os.unlink(a.file)"))
+
+
 def nothing_goes_on():
     """ffmpeg runs under LEASH, which ends it once recording.py is gone; each step ends when record stop is gone."""
     import recording
@@ -491,7 +502,7 @@ def videos_opened_alone():
     return (capture_gate.only_file("/x/a.mp4", "mov") == ["-protocol_whitelist", "file", "-f", "mov", "-i", "file:/x/a.mp4"]
             and "if not fmt or fmt == PICTURE:\n        return None" in ask
             and "left = min(left, until - time.monotonic())" in ask and "max_out=4096, timeout=left)" in ask
-            and '"ffprobe"' not in rec and rec.count("run_ffmpeg([") == 1 and '*capture_gate.only_file(mkv, "matroska")' in rec
+            and '["ffprobe"' not in rec and rec.count("run_ffmpeg([") == 1 and '*capture_gate.only_file(mkv, "matroska")' in rec
             and "*capture_gate.only_file(a.file, capture_gate.media_kind(a.file))" in inspect.getsource(recording.blank_into)
             and "0 < seconds < float(\"inf\")" in inspect.getsource(capture_gate.video_length)
             and "ffprobe" not in sheet and 'recording.py" probe "$in") || die "unreadable video' in sheet
@@ -1705,9 +1716,9 @@ CLAIMS = [
                     r"stop and a reset",
      lambda m: nothing_goes_on() and private_until_checked()
      and "unfinished recording $(record_state name)" in function_text("do_record")),
-    ("SECURITY.md", r"One that there's no room \(or no ffmpeg\) to blank yet waits the same way, and so does one whose video "
-                    r"is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
-     lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record")
+    ("SECURITY.md", r"One that there's no room \(or no ffmpeg that runs\) to blank yet waits the same way, and so does one whose "
+                    r"video is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
+     lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record") and asked_if_it_runs()
      and 'elif [ -n "$cut" ]; then\n          rec_waits\n' in function_text("do_record")
      and 'case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
     ("SECURITY.md", r"The hub's record of the shielded stretches keeps at least the last two days, and as much as a recording "

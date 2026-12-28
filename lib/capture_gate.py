@@ -323,6 +323,16 @@ def only_file(path, fmt):
     return ["-protocol_whitelist", "file", "-f", fmt, "-i", "file:" + os.path.abspath(path)]
 
 
+def runs(tool, most=None):
+    """Whether one of ffmpeg's programs runs on this Mac at all. Asked once it has failed: one that an upgrade broke, say,
+    fails whatever it's given, and that says nothing about the file."""
+    import boundedrun  # noqa: E402
+    try:
+        return boundedrun.run([tool, "-version"], max_out=1 << 20, max_err=1 << 20, timeout=most or PROBE_S)[0] == 0
+    except (OSError, boundedrun.Overflow, boundedrun.Timeout):
+        return False
+
+
 def ask_ffprobe(path, fmt, *show, until=None, most=None):
     """What ffprobe says of a video of this format (media_kind; SHOW: what to show of it, and how), as text: None when it
     can't read the file, or the file makes it say too much. NotNow when it couldn't tell: it takes MOST seconds at the most
@@ -337,6 +347,7 @@ def ask_ffprobe(path, fmt, *show, until=None, most=None):
         raise NotNow("ffprobe, which reads how long a video is, isn't on this Mac (brew install ffmpeg)")
     if left <= 0:
         raise NotNow("reading how long the videos are took too long", slow=True)
+    end = time.monotonic() + left
     try:
         rc, out, _err = boundedrun.run([exe, "-v", "quiet", *show, *only_file(path, fmt)], max_out=4096, timeout=left)
     except boundedrun.Overflow:
@@ -345,9 +356,11 @@ def ask_ffprobe(path, fmt, *show, until=None, most=None):
         raise NotNow("reading how long it is took too long", slow=True)
     except OSError as e:
         raise NotNow(f"ffprobe, which reads how long a video is, doesn't start ({type(e).__name__})")
-    if rc not in (0, 1):                # (1: it ran and can't read the file; anything else: it didn't run)
-        raise NotNow("ffprobe, which reads how long a video is, doesn't run on this Mac")
-    return out.decode("utf-8", "replace") if rc == 0 else None
+    if rc == 0:
+        return out.decode("utf-8", "replace")
+    if not runs(exe, max(1.0, min(PROBE_S, end - time.monotonic()))):
+        raise NotNow("ffprobe, which reads how long a video is, doesn't run on this Mac (brew reinstall ffmpeg)")
+    return None
 
 
 def video_length(path, fmt, until=None, most=None):

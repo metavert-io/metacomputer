@@ -7970,6 +7970,17 @@ def copied_media_checks():
             capture_gate.PROBE_S = saved
         check("a video ffprobe takes too long over is given up on: left out of a new copy, with the reason",
               hits == [p] and "too long" in why.get(p, "") and time.time() - t0 < 30, (hits, why, time.time() - t0))
+        os.remove(seen + ".hang")
+        said = {}
+        for name, text in (("it doesn't run", "exit 1\n"), ("this file ends it", f"case \"$*\" in *a.mp4) kill -SEGV $$ ;; esac\n"
+                                                                                f"exec '{real}' \"$@\"\n")):
+            with open(os.path.join(bindir, "ffprobe"), "w") as f:
+                f.write("#!/bin/bash\n" + text)
+            why = {}
+            said[name] = capture_gate.media_in_spans(top, env, why=why), why.get(p, "")
+        check("...and one that ffprobe fails on: the reason says whether ffprobe doesn't run at all, or can't read this one",
+              all(v[0] == [p] for v in said.values()) and "doesn't run on this Mac" in said["it doesn't run"][1]
+              and "its length can't be read" in said["this file ends it"][1], said)
         os.environ["PATH"] = "/usr/bin:/bin"
         why = {}
         hits = capture_gate.media_in_spans(top, env, why=why)

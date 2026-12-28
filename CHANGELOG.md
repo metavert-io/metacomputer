@@ -313,9 +313,10 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A recording gets its own name only once it's checked for keys a site made** (`bin/metacomputer`, `lib/recording.py`,
   `lib/secretmask.py`; SECURITY.md "Recordings"). Until then its files have private names in the recordings' folder,
   readable by you alone, and metacomputer lists, copies and describes none of them. When the check can't be made yet (no
-  room or no ffmpeg to blank a stretch), the recording waits there until `record stop` can finish it. The hub's record of
-  when a key was on screen now lasts as long as an unfinished recording needs it (30 days at most); where it doesn't
-  reach back to a recording's start, the whole recording is blanked. So recordings' names no longer start with a dot.
+  room, or no ffmpeg that runs, to blank a stretch), the recording waits there until `record stop` can finish it, and it
+  says what to do. The hub's record of when a key was on screen now lasts as long as an unfinished recording needs it (30
+  days at most); where it doesn't reach back to a recording's start, the whole recording is blanked. So recordings' names
+  no longer start with a dot.
 - **A recording whose copy from the VM stops part-way is checked too** (`RECORD_TO=guest`). What arrived is blanked where a
   key was on screen, or removed when it can't be, and the VM's own copy is quarantined.
 - **A video copied from a computer is judged by the whole time it was being recorded** (`lib/capture_gate.py`,

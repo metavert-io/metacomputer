@@ -27,7 +27,7 @@ The description file written beside each recording, the Mac's half of a streamed
                     [--min-free-gb G] [--caller PID]
                                          the time ranges a capture shield covered (a secret on screen, the
                                          hub's record), blanked black in FILE; 5 if it can't be (FILE removed),
-                                         3 if it can't be yet (no room, no ffmpeg: FILE kept as it is)
+                                         3 if it can't be yet (no room, no ffmpeg that runs: FILE kept as it is)
   recording.py publish FILE OUT          FILE, checked, gets its own name OUT; never in place of another file (4)
   recording.py note STATE [--new] KEY=VALUE...
                                          what `record start` and `record stop` keep about a recording until
@@ -221,8 +221,8 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
     """ffmpeg ARGS OUT, watched every FINALIZE_POLL seconds. None once it made OUT; else why there's none (OUT is
     deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "space" (the Mac's free space came within
     FINALIZE_GUARD of MIN_FREE: writes nobody claimed), "unchecked" (it can't be read: a drive gone), "size" (OUT past
-    LIMIT), "time" (more than SECONDS), "missing" (no ffmpeg) or "failed". Nothing of it runs once this returns, nor
-    once this program is gone (LEASH)."""
+    LIMIT), "time" (more than SECONDS), "missing" (no ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once
+    this returns, nor once this program is gone (LEASH)."""
     folder = os.path.dirname(os.path.abspath(out))
     until = time.monotonic() + seconds if seconds else None
 
@@ -253,9 +253,11 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=FINALIZE_POLL)
         if why is None and proc.returncode:
-            why = ("missing" if proc.returncode == 127 else
-                   "interrupted" if stop.now() or proc.returncode < 0 or proc.returncode in ENDED_FROM_OUTSIDE else
-                   room() or "failed")
+            # (One that doesn't run fails in many ways, a kill among them: macOS ends a program whose signature is broken.)
+            import capture_gate
+            why = ("interrupted" if stop.now() else
+                   "missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else
+                   "interrupted" if proc.returncode < 0 or proc.returncode in ENDED_FROM_OUTSIDE else room() or "failed")
         return why
     finally:
         os.close(held)
@@ -267,6 +269,27 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
         if why is not None or proc is None or proc.returncode != 0:
             with contextlib.suppress(OSError):
                 os.unlink(out)
+
+
+def no_ffmpeg():
+    """What to say of an ffmpeg (or the ffprobe that comes with it) that isn't here, or is and doesn't run."""
+    return ("ffmpeg doesn't run on this Mac: brew reinstall ffmpeg" if shutil.which("ffmpeg") and shutil.which("ffprobe")
+            else "ffmpeg isn't installed: brew install ffmpeg")
+
+
+def unusable(made, stop):
+    """Why a video ffmpeg has just made isn't taken for one: None when ffprobe reads its length, "failed" when it can't,
+    "missing" when ffprobe isn't here or doesn't run, "slow" when it takes too long to tell, "interrupted" (STOP)."""
+    import capture_gate
+    why = "failed"
+    try:
+        if os.path.isfile(made) and capture_gate.video_length(made, capture_gate.media_kind(made), most=PROBE_S):
+            return None
+    except capture_gate.NotNow as e:
+        why = "slow" if e.slow else "missing"
+    except OSError:
+        pass
+    return "interrupted" if stop.now() else why
 
 
 def ask_ffprobe(path, *show):
@@ -883,10 +906,8 @@ def finalize(mkv, mp4, min_free, stop):
                           "-c", "copy", "-movflags", "+faststart", "-fs", str(limit)], mp4, min_free, stop, limit=limit)
         if why is None:
             size = os.path.getsize(mp4) if os.path.isfile(mp4) and not os.path.islink(mp4) else -1
-            if size >= limit - (1 << 20):
-                why = "limit"                             # -fs ended it early: not the whole video
-            elif size <= 0 or probe_duration(mp4) is None:
-                why = "interrupted" if stop.now() else "failed"
+            # (At its limit, -fs ended it early: not the whole video.)
+            why = "limit" if size >= limit - (1 << 20) else unusable(mp4, stop)
             if why is None:
                 settle(mp4)                               # (the caller removes the MKV next)
                 return 0
@@ -899,7 +920,7 @@ def finalize(mkv, mp4, min_free, stop):
             return 3
         words = {"interrupted": "it was interrupted", "unchecked": "its folder's free space couldn't be checked",
                  "size": "it grew past its size limit", "limit": "it reached its size limit",
-                 "missing": "ffmpeg isn't installed: brew install ffmpeg"}.get(why, "ffmpeg failed")
+                 "slow": "ffprobe took too long to check it", "missing": no_ffmpeg()}.get(why, "ffmpeg failed")
         print(f"metacomputer: not converted to MP4 ({words}); the partial MP4 is deleted and the .mkv is kept"
               + ("" if why == "interrupted" else " and plays as it is"), file=sys.stderr)
         return INTERRUPTED if why == "interrupted" else 1
@@ -914,8 +935,8 @@ def cmd_blank(a):
     sound silent for those ranges (a margin on each side), re-encoded into a private file beside it that then takes its
     place. When it can't be told what was covered (covered), all of it is. 0: done, or no range falls inside the
     recording (the file untouched); 5: it couldn't be blanked, and the file, which holds a secret's pixels, is removed
-    (said on stderr); 3: it can't be yet (no room for it above --min-free-gb, no ffmpeg, a drive gone) and INTERRUPTED:
-    the file is as it was, not blanked (the caller keeps it private and does this again)."""
+    (said on stderr); 3: it can't be yet (no room for it above --min-free-gb, no ffmpeg that runs, a drive gone) and
+    INTERRUPTED: the file is as it was, not blanked (the caller keeps it private and does this again)."""
     with Interrupts(a.caller) as stop:
         rc = blank(a, stop)
     return stop.leave(rc)
@@ -950,25 +971,25 @@ def covered(a):
 
 def blank(a, stop):
     ranges, whole = covered(a)
-    covers = bool(ranges or whole)
-    video = probe_video(a.file) if covers else None
     if stop.now():
         return INTERRUPTED
-    if not covers:
+    if not (ranges or whole):
         return 0
-    why = "failed" if video is False else None
-    if why is None and (shutil.which("ffmpeg") is None or video is None):
-        print("metacomputer: a secret may have been on screen during this recording, and it can't be blanked without "
-              "ffmpeg: brew install ffmpeg", file=sys.stderr)
-        return 3
     folder, min_free = os.path.dirname(os.path.abspath(a.file)), int(max(0.0, a.min_free_gb) * GIB)
     out = private_beside(a.file, "blanking")
-    if why is None:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(out)                           # one that was cut short
-        size = os.path.getsize(a.file)
-        with blank_room(folder, size, min_free) as room:
-            why = blank_into(a, out, ranges, whole, min_free, stop) if room else "space"
+    try:
+        video = probe_video(a.file)
+        why = "failed" if video is False else "missing" if video is None or shutil.which("ffmpeg") is None else None
+        if stop.now():
+            return INTERRUPTED
+        if why is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(out)                       # one that was cut short
+            size = os.path.getsize(a.file)
+            with blank_room(folder, size, min_free) as room:
+                why = blank_into(a, out, ranges, whole, min_free, stop) if room else "space"
+    except OSError:
+        why = "unread"
     if why is None:
         settle(out)
         os.replace(out, a.file)
@@ -981,11 +1002,13 @@ def blank(a, stop):
     if why == "interrupted":
         print("metacomputer: interrupted before the recording was blanked where a secret was on screen", file=sys.stderr)
         return INTERRUPTED
-    if why in ("space", "unchecked", "missing"):
-        print("metacomputer: the recording isn't blanked yet where a secret was on screen: " + (
-              f"there isn't room for that above the {min_free / GIB:g} GiB this Mac keeps free (IMPORT_MIN_FREE_GB)"
-              if why == "space" else "its folder's free space can't be read (is the drive connected?)"
-              if why == "unchecked" else "ffmpeg isn't installed: brew install ffmpeg"), file=sys.stderr)
+    later = {"space": f"there isn't room for that above the {min_free / GIB:g} GiB this Mac keeps free (IMPORT_MIN_FREE_GB)",
+             "unchecked": "its folder's free space can't be read (is the drive connected?)",
+             "unread": "it can't be read (is the drive connected?)",
+             "slow": "ffprobe took too long to check the blanked one", "missing": no_ffmpeg()}
+    if why in later:
+        print(f"metacomputer: the recording isn't blanked yet where a secret was, or may have been, on screen: {later[why]}",
+              file=sys.stderr)
         return 3
     with contextlib.suppress(OSError):
         os.unlink(a.file)
@@ -1029,10 +1052,11 @@ def blank_into(a, out, ranges, whole, min_free, stop):
             *(["-movflags", "+faststart"] if out.lower().endswith(".mp4") else [])]
     length = max(a.ended - a.started, probe_duration(a.file) or 0.0)
     why = run_ffmpeg(args, out, min_free, stop, seconds=max(600.0, length * 4), quiet=True)
-    if why is None and not (os.path.isfile(out) and probe_duration(out) is not None):
-        why = "interrupted" if stop.now() else "failed"
-        with contextlib.suppress(OSError):
-            os.unlink(out)
+    if why is None:
+        why = unusable(out, stop)
+        if why is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(out)
     return why
 
 

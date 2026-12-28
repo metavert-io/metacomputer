@@ -2022,8 +2022,8 @@ say which mode is.
   another file. When `record stop` is cut short (Ctrl-C, its terminal closed, the command killed, the Mac restarted), no
   ffmpeg goes on by itself and nothing is lost: `metacomputer recordings` and `record status` say the recording is
   unfinished, `record stop` run again finishes it, and so do the next `record start`, a stop and a reset. One that
-  there's no room (or no ffmpeg) to blank yet waits the same way, and so does one whose video is still in a VM that can't
-  be reached (`RECORD_TO=guest`).
+  there's no room (or no ffmpeg that runs) to blank yet waits the same way, and so does one whose video is still in a VM
+  that can't be reached (`RECORD_TO=guest`).
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.
