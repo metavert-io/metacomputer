@@ -3326,9 +3326,15 @@ CLAIMS = [
                 and "h.regions_here(" in od and "unresolved_launches()" in od and "labconfig.computers(LAB)" in od)(
          *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "in_regions", "other_regions")))
      and "return machost.regions(R)" in raw("providers/aws/remote.py")),
-    ("docs/aws.md", r"A region that can't be asked is said, and the command\s+fails once the rest is done",
-     lambda m: 'return 1 if unread or any("error" in r for r in rest) else 0' in py_top_fn("lib/remote.py", "cmd_cloud")
-     and "file=sys.stderr" in py_top_fn("lib/remote.py", "in_regions").split("except (AdapterError, Refused) as e:", 1)[1]),
+    ("docs/aws.md", r"A region that can't be asked is said, and the command\s+fails once the rest is done\. When it's the one the command works in, `cloud status aws` still lists the others, and\s+`cloud teardown aws` deletes no network in any: it lists what's in the others too, with the command for one alone",
+     lambda m: (lambda cc, ts: 'return 1 if unread or any("error" in r for r in (here, *rest)) else 0' in py_top_fn("lib/remote.py", "cloud_answer")
+                and "file=sys.stderr" in py_top_fn("lib/remote.py", "not_asked")
+                and all("not_asked(a, " in py_top_fn("lib/remote.py", f).split("except (AdapterError, Refused) as e:", 1)[1]
+                        for f in ("in_regions", "own_region"))
+                and "here = own_region(a, regions, what_is_there)" in cc
+                and cc.index("teardown_stopped(a, regions, here)") < cc.index("with network_lock(a.name):")
+                and "in_regions(a, regions, what_is_there)" in ts and 'cloud_command(a.in_region(r), "teardown")' in ts)(
+         *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "teardown_stopped")))),
     ("docs/commands.md", r"`vm create --on\s+PLACE --os OS` refuses an operating system the place doesn't offer before anything is written, naming the places\s+that do",
      lambda m: (lambda vc: vc.index('os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}"') < vc.index(
          '"gs_${os}_cli_create_check"') < vc.index('f="$MC_VMS_DIR/$name.env"'))(raw("scripts/vm-commands.sh"))

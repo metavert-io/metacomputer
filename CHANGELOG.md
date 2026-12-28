@@ -362,9 +362,10 @@ All notable changes to metacomputer are recorded here. The format follows
   release the host, which went on billing after its 24 hours. `cloud status aws` and `cloud teardown aws` now cover every
   region something recorded on your Mac was made in, and say which each thing is in; the first command that asks EC2 once
   a host is due releases it, wherever it is; `--forget` finds its record in any region; and a command printed for one
-  region names it. When one of those regions can't be asked, the two commands do the rest, say so and exit 1. If you've
-  ever ended an EC2 Mac host outside your usual region, run `metacomputer cloud status aws` now: it lists what's still
-  there.
+  region names it. When one of those regions can't be asked, the two commands do the rest, say so and exit 1; when it's
+  the one they work in, `cloud status aws` still lists the others, and `cloud teardown aws` deletes no network, lists
+  them too and gives the command for one alone. If you've ever ended an EC2 Mac host outside your usual region, run
+  `metacomputer cloud status aws` now: it lists what's still there.
 - **An EC2 Mac host that isn't found isn't taken for gone.** Another AWS account's key finds none of it either, and the
   record of a host that went on billing was dropped. Its settings, its key and its record now stay, and `host remove`,
   `cloud status aws` and `cloud teardown aws` say why and how to go on; its record keeps the account's number, to name

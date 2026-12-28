@@ -1346,6 +1346,14 @@ def other_regions(a):
     return sorted({r for r in found if isinstance(r, str) and r} - {a.api_region()}), unread
 
 
+def not_asked(a, region, what, e):
+    """A region (WHAT: why the command asks it) that couldn't be asked, as the answer has it: {region, error}. Said on
+    standard error too."""
+    print(f"metacomputer: {a.manifest['label']} couldn't be asked in {region}, {what} ({e}): what's there isn't known",
+          file=sys.stderr)
+    return {"region": region, "error": no_creds(str(e))}
+
+
 def in_regions(a, regions, fn):
     """fn(an adapter working there) for each of these regions: [{region, ...}]. One that can't be asked says why (error),
     on standard error too, and stops none of the others."""
@@ -1354,10 +1362,21 @@ def in_regions(a, regions, fn):
         try:
             rows.append(dict(fn(a.in_region(region)), region=region))
         except (AdapterError, Refused) as e:
-            rows.append({"region": region, "error": no_creds(str(e))})
-            print(f"metacomputer: {a.manifest['label']} couldn't be asked in {region}, where something recorded here was "
-                  f"made ({e}): what's there isn't known", file=sys.stderr)
+            rows.append(not_asked(a, region, "where something recorded here was made", e))
     return rows
+
+
+def own_region(a, regions, fn):
+    """fn(a), in the region the command works in. When that one can't be asked and something is recorded in others
+    (REGIONS), it's said as in_regions says one of them, so the command can still say what's there. With none recorded the
+    error ends the command."""
+    a.api               # without credentials: refused here, once, not for each region
+    try:
+        return fn(a)
+    except (AdapterError, Refused) as e:
+        if not regions:
+            raise
+        return not_asked(a, a.api_region(), "the region this command works in", e)
 
 
 def what_is_there(a):
@@ -1392,6 +1411,32 @@ def delete_shared_unused(a):
     return delete_shared(a)
 
 
+def teardown_stopped(a, regions, here):
+    """`cloud teardown` when the region it works in can't be asked (HERE says why): nothing is deleted or forgotten in any,
+    and what's in the others is listed as `cloud status` lists it, with the command for one alone. (its answer, the
+    others')."""
+    rest = in_regions(a, regions, what_is_there)
+    can = [r["region"] for r in rest if "error" not in r]
+    print("metacomputer: the teardown stopped there: nothing else was deleted or forgotten" + (
+        f". To tear down {' or '.join(can)} on its own now: "
+        + " or ".join(cloud_command(a.in_region(r), "teardown") for r in can) if can else ""), file=sys.stderr)
+    return {"provider": a.name, **here, "network_deleted": False, "unresolved_settled": [],
+            "unresolved_left": [e["op"] for e in unresolved_launches() if e.get("provider") == a.name]}, rest
+
+
+def cloud_answer(args, out, here, rest, unread):
+    """Prints a `cloud` command's answer, with the other regions' (REST). Returns its exit status: 1 when one of them, or
+    the command's own (HERE), couldn't be asked, or when something here that may name another couldn't be read."""
+    if rest:
+        out["other_regions"] = rest
+    if unread:
+        out["not_read"] = unread
+        print(f"metacomputer: couldn't read {'; '.join(unread)}: if it names a region of its own, that one isn't covered "
+              "here", file=sys.stderr)
+    print(json.dumps(out, indent=None if args.json else 2, sort_keys=True, default=str))
+    return 1 if unread or any("error" in r for r in (here, *rest)) else 0
+
+
 def cmd_cloud(args):
     if args.provider not in cloud.ADAPTERS or args.provider in ("local-lume", "fake"):
         raise Refused(f"no provider called {args.provider} ({', '.join(sorted(cloud.providers().values()))})")
@@ -1399,14 +1444,15 @@ def cmd_cloud(args):
     if h is not None:
         return h.cloud(sys.modules[__name__], args)
     a = cloud.adapter(args.provider, **provider_kw(args.provider))
-    regions, unread, rest = [], [], []
+    regions, unread, rest, here = [], [], [], {}
     if args.action in ("status", "teardown"):
         regions, unread = other_regions(a)      # read before anything is settled: a record goes with what it names
     if args.action == "status":
         if a.name == "ubuntu-vm":
             out = {"provider": a.name, "note": "your own servers are listed by metacomputer list --on server"}
         else:
-            out = {"provider": a.name, **what_is_there(a),
+            here = own_region(a, regions, what_is_there)
+            out = {"provider": a.name, **here,
                    "unresolved_launches": [e for e in unresolved_launches() if e.get("provider") == a.name]}
             rest = in_regions(a, regions, what_is_there)
         h = hooks_for(a.name, "status_extra")
@@ -1423,6 +1469,11 @@ def cmd_cloud(args):
         # is a computer being made (or one whose setup was cut off), and the network stays for it.
         h = hooks_for(a.name, "teardown_extra")
         extra = h.teardown_extra(sys.modules[__name__], a, args) if h is not None else {}
+        if regions:     # the region it works in answers, or nothing is deleted or forgotten: asked first
+            here = own_region(a, regions, lambda x: {"instances": x.list(), "groups": x.api.nsg_names()})
+            if "error" in here:
+                out, rest = teardown_stopped(a, regions, here)
+                return cloud_answer(args, {**out, **extra}, here, rest, unread)
         with network_lock(a.name):
             # Launches a vm delete left unresolved, first. What shows now under their mark is only a candidate: each
             # is read by its own id and must carry the entry's computer and operation (owned), all of them checked
@@ -1455,9 +1506,14 @@ def cmd_cloud(args):
             # time), for the guard and the delete alike.
             plan = []
             for e in mine:
-                ea = where_launched(a, e, forget == e["op"])
-                rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
-                shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
+                try:
+                    ea = where_launched(a, e, forget == e["op"])
+                    rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
+                    shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
+                except AdapterError:
+                    if forget == e["op"] or e.get("region") not in regions:
+                        raise
+                    continue    # another region, which can't be asked now: it stays listed, and in_regions says so
                 if forget == e["op"] and shown:
                     raise Refused(f"operation {e['op']} has {len(shown)} {getattr(a, 'thing', 'instance')}(s) at "
                                   f"{a.manifest['label']}{' in ' + e['region'] if e.get('region') else ''} now "
@@ -1499,14 +1555,7 @@ def cmd_cloud(args):
             if getattr(a, "REGIONAL_API", False):
                 out["region"] = a.api_region()
             rest = in_regions(a, regions, delete_shared_unused)
-    if rest:
-        out["other_regions"] = rest
-    if unread:
-        out["not_read"] = unread
-        print(f"metacomputer: couldn't read {'; '.join(unread)}: if it names a region of its own, that one isn't covered "
-              "here", file=sys.stderr)
-    print(json.dumps(out, indent=None if args.json else 2, sort_keys=True, default=str))
-    return 1 if unread or any("error" in r for r in rest) else 0
+    return cloud_answer(args, out, here, rest, unread)
 
 
 def cmd_target(args):

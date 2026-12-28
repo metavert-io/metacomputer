@@ -3444,6 +3444,119 @@ def mh_other_regions(td):
         fresh_records(R)
 
 
+def mh_own_region_down(td):
+    # cloud status and teardown when the region the command works in is the one that can't be asked (EC2 down there, or a
+    # policy for another region only): what's recorded elsewhere is said all the same, and nothing is deleted
+    class Silent:
+        region, now = REGION, datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+
+        def __call__(self, *a):
+            raise ConnectionResetError("no answer")
+    with far_mac(td, "own") as (R, H, on, account, run):
+        rd, vms = os.path.join(R.LAB, ".run-vms", "box"), os.path.join(R.LAB, "config", "vms")
+        teardown_there = "AWS_REGION=eu-west-1 metacomputer cloud teardown aws"
+
+        def nothing_here():
+            fresh_records(R)
+            for d in (os.path.join(R.LAB, ".run-vms"), vms):
+                shutil.rmtree(d, ignore_errors=True)
+            R.update_unresolved(lambda entries: [])
+
+        def recorded():
+            """A new account with, in eu-west-1: a computer, an EC2 Mac host kept for its 24 hours, a launch with no answer."""
+            nothing_here()
+            east, west = account()
+            for d in (rd, vms):
+                os.makedirs(d)
+            with open(os.path.join(vms, "box.env"), "w") as f:
+                f.write("VM_NAME=box\nBASELINE_NAME=box-baseline\nPLACE=aws\nPROVIDER=aws\nREGION=eu-west-1\nSIZE=t4g.medium\n")
+            run(R.cmd_create, dict(settings("box", rd), REGION="eu-west-1"), A(op=OP1, keep=False))
+            pick(R, region="eu-west-1", allocate_host=True)
+            pick(R, action="end", host="ec2-mac-1", region="")
+            R.update_unresolved(lambda entries: [{"provider": "aws", "computer": "lost", "op": OP3, "since": "x", "look": "",
+                                                  "region": "eu-west-1"}])
+            return east, west
+
+        def silent(east, west):
+            account(Silent(), west)
+            return "didn't answer"
+
+        def denied(east, west):
+            east.fail.update({a: (403, "UnauthorizedOperation", 999) for a in (
+                "DescribeInstances", "DescribeHosts", "DescribeVpcs", "DescribeSecurityGroups")})
+            return "UnauthorizedOperation"
+
+        def there(out):
+            return next((x for x in out.get("other_regions", []) if x.get("region") == "eu-west-1"), {})
+        for what, cant in (("doesn't answer", silent), ("refuses this key", denied)):
+            east, west = recorded()
+            hid = machost.read_rec(R, "ec2-mac-1").get("host")
+            words = cant(east, west)
+            rc, out, err, why = typed(R, run, "metacomputer cloud status aws")
+            check(f"cloud status aws when the region it works in {what}: what's recorded in another is listed all the same, "
+                  "with this one's error, and the command fails", rc == 1 and out.get("region") == REGION
+                  and words in str(out.get("error"))
+                  and [i["name"] for i in there(out).get("instances", [])] == ["box"]
+                  and [x["id"] for x in there(out).get("dedicated_hosts", [])] == [hid]
+                  and [x["name"] for x in out.get("mac_hosts_here", [])] == ["ec2-mac-1"]
+                  and [e["op"] for e in out.get("unresolved_launches", [])] == [OP3], (rc, why, out, err))
+            check("...said on standard error too, naming the region", f"couldn't be asked in {REGION}" in err
+                  and words in err and "isn't known" in err, err)
+            n = len(west.calls)
+            rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+            did = [a for a in west.actions()[n:] if not a.startswith("Describe")]
+            check(f"cloud teardown aws when the region it works in {what}: nothing deleted anywhere, what's recorded in "
+                  "another region said, and the command fails", rc == 1 and not did and words in str(out.get("error"))
+                  and out.get("region") == REGION and [i["name"] for i in there(out).get("instances", [])] == ["box"]
+                  and [(x["id"], x["region"]) for x in out.get("dedicated_hosts_kept", [])] == [(hid, "eu-west-1")]
+                  and out.get("unresolved_left") == [OP3] and [e["op"] for e in R.unresolved_launches()] == [OP3],
+                  (rc, why, did, out, err))
+            check("...said on standard error too, with the command that works where something is", teardown_there in printed(err)
+                  and f"couldn't be asked in {REGION}" in err and "nothing else was deleted" in err, err)
+            west.now += datetime.timedelta(hours=25)
+            rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+            check("...a dedicated host that's due in the other region is released, and said, all the same", rc == 1
+                  and west.hosts[hid]["state"] == "released" and out.get("dedicated_hosts_released") == [hid]
+                  and out.get("dedicated_hosts_kept") == [], (rc, why, out, err))
+            run(R.cmd_delete, dict(settings("box", rd), REGION="eu-west-1"),
+                A(network_too=False, checked_provider=False, force=True))
+            rc, out, err, why = typed(R, run, teardown_there)
+            check("...and that command, typed as printed once no computer is left there, deletes the network there", rc == 0
+                  and out.get("region") == "eu-west-1" and out.get("network_deleted") is True and not west.vpcs,
+                  (rc, why, out, err))
+            nothing_here()
+            for action in ("status", "teardown"):
+                rc, out, err, why = typed(R, run, f"metacomputer cloud {action} aws")
+                check(f"cloud {action} aws when the region it works in {what} and nothing is recorded elsewhere: the "
+                      "command's own refusal, and no answer", rc is None and out == {} and words in why
+                      and "couldn't be asked in" not in err, (rc, why, out, err))
+        recorded()
+        creds = dict(R.CREDS)
+        R.CREDS.clear()
+        for action in ("status", "teardown"):
+            rc, out, err, why = typed(R, run, f"metacomputer cloud {action} aws")
+            check(f"cloud {action} aws with no credentials: one refusal that says so, not one for each region", rc is None
+                  and out == {} and "AWS_ACCESS_KEY_ID" in why and "couldn't be asked in" not in err, (rc, why, out, err))
+        R.CREDS.update(creds)
+        # the other way round: a launch with no answer in a region that can't be asked now
+        nothing_here()
+        east, west = account()
+        aws.AWSAPI(dict(R.CREDS), east, region=REGION).make_network()
+        R.update_unresolved(lambda entries: [{"provider": "aws", "computer": "lost", "op": OP3, "since": "x", "look": "",
+                                              "region": "eu-west-1"}])
+        west.fail.update({a: (403, "UnauthorizedOperation", 999) for a in ("DescribeInstances", "DescribeHosts")})
+        rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+        check("cloud teardown aws when a launch with no answer was made in a region that can't be asked: the command's own "
+              "region is torn down, the launch stays listed, that region is said, and the command fails", rc == 1
+              and out.get("network_deleted") is True and not east.vpcs and out.get("unresolved_left") == [OP3]
+              and "UnauthorizedOperation" in str(there(out).get("error")) and "couldn't be asked in eu-west-1" in err,
+              (rc, why, out, err))
+        rc, out, err, why = typed(R, run, f"metacomputer cloud teardown aws --forget {OP3}")
+        check("...and it isn't forgotten while that region can't be asked", rc is None and "UnauthorizedOperation" in why
+              and [e["op"] for e in R.unresolved_launches()] == [OP3], (rc, why, out, err))
+        nothing_here()
+
+
 def mh_malformed_host_remove(td):
     # host remove of a host whose settings can't be read
     h = StandIn()
@@ -3544,7 +3657,7 @@ def mh_reservation_retry(td):
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
-                   mh_malformed_host_remove, mh_hosted_billing, mh_reservations, mh_reservation_retry)
+                   mh_own_region_down, mh_malformed_host_remove, mh_hosted_billing, mh_reservations, mh_reservation_retry)
 
 
 def manifest_options():

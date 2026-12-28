@@ -410,7 +410,9 @@ the disk's charge.
   attached to nothing and any Elastic IP tagged `metacomputer`; it refuses while a computer's security group, subnet or
   network ACL is there (`vm delete NAME` first). Then it does the same in each other region recorded here, where a
   computer that's still there only keeps its network (it's named). A region that can't be asked is said, and the command
-  fails once the rest is done. Each of these is safe to run again.
+  fails once the rest is done. When it's the one the command works in, `cloud status aws` still lists the others, and
+  `cloud teardown aws` deletes no network in any: it lists what's in the others too, with the command for one alone
+  (`AWS_REGION=eu-west-1 metacomputer cloud teardown aws`). Each of these is safe to run again.
 - `metacomputer cloud status` (no provider) lists every place and the operating systems it offers.
 - `cloud status aws` also lists metacomputer's EC2 Mac dedicated hosts (each one's state, what runs on it, when it can be
   released) and this Mac's record of the hosts it set up, each with its region; `cloud teardown aws` releases each that's
