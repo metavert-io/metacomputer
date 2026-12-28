@@ -730,8 +730,24 @@ def offline_masks(td, cardmask, M):
         left += [power[:24]] if "123" in out or '"11"' in out or '"17.41"' not in out or n != 3 else []
     out, n = cardmask.mask_value('{"cvc":\n123, "x": %s, "expiry": {"month": "11"}, "s": "17.41"}' % ("9" * 5000), act)
     left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out)["x"] != "9" * 5000 or n != 2 else []
+    for inner in ('{"a": {"name": "CVC", "element_index": 123, "value": ""}, "at": 1735401234567, "x": %s}',
+                  '{"rows": ["Security code", "123"], "at": 1735401234567, "x": %s}'):          # (JSON in JSON)
+        got = json.loads(cardmask.mask_value(json.dumps({"page": inner % ("9" * 5000)}), act)[0])["page"].replace("9" * 5000, "0")
+        want = dict(json.loads(inner % 0), **({"rows": ["Security code", cardmask.CVC_MASK]} if "rows" in inner else {}))
+        try:
+            left += [got] if json.loads(got) != want else []
+        except ValueError:
+            left.append(got)
     for a, b in (("0.", "4000000000000000006e1000019"), ("0.", "55555555555544449e1000016"), ("55555555555544449", "e-1000001")):
         left += [a + b] if cardmask.mask_value('{"n": %s}' % (a + "0" * 1000000 + b), act)[1] != 1 else []
+    for a, zeros, b in (("0.", 1000000, "4242424242424242e1000001"), ("5555555555554444", 1000000, "e-1000015"), ("0.", 3, "4242424242424242e4"),
+                        ("0.", 3, "4242424242424242e3"), ("4242424242424242", 5, "e-21")):       # (across its point, or behind it, once the power is worked out)
+        for more in ("", '"cvc": 123, '):
+            out, n = cardmask.mask_value("{%s\"n\": %s}" % (more, a + "0" * zeros + b), act)
+            try:
+                left += [a + b] if json.loads(out)["n"] != M or n != 1 + bool(more) else []
+            except ValueError:
+                left.append(a + b)
     check("...and one written in JSON's numbers is hidden with a purchase open as with none: across a point, with a power, over a list's numbers",
           len(whole) > 200 and len(listed) > 40 and not left, left[:8])
     whole = '{"cvc": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'

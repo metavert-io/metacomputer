@@ -375,12 +375,20 @@ _BACK = {v: k for k, v in _ASIDE.items()}
 _ASIDE_CHARS = re.compile("[\ue000-\ue009]")
 
 
+def _whole_number(digits):
+    """A JSON number of digits only. One with thousands of them, which Python doesn't read, stays those digits."""
+    try:
+        return int(digits) if len(digits) < 4000 else digits
+    except ValueError:                          # (how many it reads can be set)
+        return digits
+
+
 def _parsed(s, **hooks):
     """The object or list that a text is as JSON; None for any other text. hooks: json.loads's."""
     if s.lstrip()[:1] not in ("{", "[") or len(s) > (4 << 20):
         return None
     try:
-        return json.loads(s, **hooks)
+        return json.loads(s, parse_int=_whole_number, **hooks)
     except ValueError:
         return None
 
@@ -433,14 +441,12 @@ def _json_text(s, active, kinds):
         return out
 
     def number(digits):
-        if _card_in_number(digits):          # (whole: what a mask left of it would be no JSON)
+        value = float(digits)
+        if _card_in_number(digits) or _card_in_number(repr(value)):         # (as it stands, and as it would be written again)
             hidden.append(True)
-            return CARD_MASK
-        return float(digits)
-
-    def integer(digits):
-        return int(digits) if len(digits) < 4000 else digits        # (Python reads no longer one: its digits, then)
-    obj = _parsed(s, object_pairs_hook=fields, parse_float=number, parse_int=integer) if active else None
+            return CARD_MASK                 # (whole: what a mask left of it would be no JSON)
+        return value
+    obj = _parsed(s, object_pairs_hook=fields, parse_float=number) if active else None
     if obj is None:
         return None
     obj, n = mask_value(obj, active, kinds)
