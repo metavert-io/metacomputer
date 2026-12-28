@@ -566,15 +566,26 @@ def put_one_name():
 
 
 def claude_stops():
-    """A signal ends `claude start` and `renew` while they wait for the vault: run_guarded gives the caller's handlers back,
-    SIGTERM and SIGHUP end the command as Ctrl-C does, and one that came as a step was logged ends it before the vault is
-    asked (tests/test_vm_claude.py, tests/test_vm_shell.py)."""
+    """A signal ends `claude start` and `renew` while they wait for the vault, and `sh` before its script is sent or once it
+    has ended: run_guarded gives the caller's handlers back, SIGTERM and SIGHUP end both commands as Ctrl-C does, and one that
+    came as a step was logged ends it before the vault is asked (tests/test_vm_claude.py, tests/test_vm_shell.py)."""
     sh, cl = raw("lib/vm_shell.py"), raw("lib/vm_claude.py")
     start, renew = py_top_fn("lib/vm_claude.py", "do_start"), py_top_fn("lib/vm_claude.py", "do_renew")
     return ("callers = {sig: signal.getsignal(sig) for sig in STOPS}" in sh and "        finally:\n            give_back(callers)" in sh
-            and "signal.signal(sig, signal.default_int_handler)" in py_top_fn("lib/vm_claude.py", "main")
+            and "signal.signal(sig, signal.default_int_handler)" in py_top_fn("lib/vm_shell.py", "stop_like_ctrl_c")
+            and "    vm_shell.stop_like_ctrl_c()\n    try:" in py_top_fn("lib/vm_claude.py", "main")
             and 0 < start.find("go_on(res)") < start.find("get_token(") and 0 < renew.find("go_on(res)") < renew.find('"renew"')
             and "def go_on(res):" in cl)
+
+
+def sh_stops():
+    """`metacomputer sh` ends for each of the three signals before its script is sent (reading it included) and once the run
+    is over, says which it was, and leaves nothing for its exit to write (tests/test_vm_shell.py handler_checks)."""
+    m, i = py_top_fn("lib/vm_shell.py", "main"), py_top_fn("lib/vm_shell.py", "interrupted")
+    return (claude_stops() and 0 < m.find("stop_like_ctrl_c()") < m.find("script = read_script(o)") < m.find("run_guarded(")
+            and "        return finish(o, res, code)\n    except KeyboardInterrupt:" in m and "return interrupted(o, res)" in m
+            and all(x in i for x in ("the script wasn't run", "the script had already ended", '"status": "cancelled"',
+                                     "select.select([], [f], [], 1)", "os.dup2(null, fd)")))
 
 
 def recording_events_fixed():
@@ -1721,7 +1732,10 @@ CLAIMS = [
                       r"and withdraws the request: an approval given later starts nothing\. `renew` does the same",
      lambda m: claude_stops()),
     ("docs/shell.md", r"One that arrives later, while the output is checked for secrets or printed, ends the command there \(130\)",
-     lambda m: "except KeyboardInterrupt:" in py_top_fn("lib/vm_shell.py", "main") and claude_stops()),
+     lambda m: sh_stops()),
+    ("docs/shell.md", r"One that arrives before the script is sent ends it too \(130\): the script wasn't run\. The command says "
+                      r"which of these it was, with `--json` as a `cancelled` result, and doesn't wait for whatever reads its output",
+     lambda m: sh_stops()),
     ("docs/storage.md", r"`put \.`, `put \.\.` and a path that ends in `/` copy the folder they reach, under that folder's own "
                         r"name", lambda m: put_one_name()),
     ("docs/commands.md", r"`put \.` copies the folder you're in, under its name", lambda m: put_one_name()),

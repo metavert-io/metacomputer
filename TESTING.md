@@ -1740,7 +1740,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (134 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (144 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1761,8 +1761,10 @@ the rest. It checks:
   changes nothing;
 - SIGINT, SIGTERM and SIGHUP are the caller's again after a run, also when its log
   fails at the end; one that comes while the result is logged is passed on to the
-  caller, and one while the output is checked for secrets ends with 130, saying the
-  script had already ended;
+  caller. Each of them ends the command with 130 (`--json`: `cancelled`) before the
+  script is sent and while its output is checked for secrets, and it says whether the
+  script had run; one that's ignored (`nohup`) changes nothing then. A stop waits for
+  nobody to read the output: a full pipe, a terminal that's gone;
 - the hostile VM: endless stdout, endless stderr and one endless line are cut
   off at the wire limit; a VM that stops reading stdin or never answers is
   given up at the deadline; 29 malformed answers (wrong types, exit code 256,
@@ -1820,7 +1822,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (151 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (152 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -1850,7 +1852,8 @@ checks:
 - a stop while the user is asked for the token ends `start` (SIGINT, SIGTERM, SIGHUP) and
   `renew` (SIGTERM) with 130, and an approval given later makes or renews nothing; one
   while Claude Code is being installed revokes the token; one as the session's record is
-  written leaves the record, with which `stop --revoke` ends both;
+  written leaves the record, with which `stop --revoke` ends both; one as the command says
+  what it did doesn't cut that short;
 - the VM's text: field-like lines in a screen stay text, and a VM whose tmux hands
   back OSC 52, a screen clear or a bidi override has them shown escaped, plain and
   `--json`;

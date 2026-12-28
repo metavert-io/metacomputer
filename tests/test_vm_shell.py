@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pty
+import select
 import shutil
 import signal
 import subprocess
@@ -1089,7 +1090,9 @@ def lifecycle_checks(td):
 
     p = subprocess.Popen(cmd(td, ["-c", f"(trap '' TERM; sleep 35.1{T}) & wait"]), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env_for(td))
-    time.sleep(1.5)
+    end = time.monotonic() + 30
+    while not pgrep(f"^sleep 35.1{T}$") and time.monotonic() < end:      # until that child is there
+        time.sleep(0.1)
     t = time.monotonic()
     p.send_signal(signal.SIGTERM)
     p.communicate(timeout=30)
@@ -1162,17 +1165,46 @@ except OSError:
 print(json.dumps(out))
 '''
 
-SHOWING = r'''
-import os, signal, sys
+STOPPED = r'''
+import os, pty, signal, sys
 sys.path.insert(0, sys.argv[1])
 import vm_shell
-check_it = vm_shell.capture_gate.mask_text
-def interrupted(texts, *a, **k):          # Ctrl-C while the output is checked for secrets (up to a minute)
-    os.kill(os.getpid(), signal.SIGINT)
-    return check_it(texts, *a, **k)
-vm_shell.capture_gate.mask_text = interrupted
-sys.exit(vm_shell.main(sys.argv[2:]))
+sig, when = int(sys.argv[2]), sys.argv[3]
+mod, name = {"reading": (vm_shell, "read_script"), "before": (vm_shell, "settings")}.get(when, (vm_shell.capture_gate, "mask_text"))
+real = getattr(mod, name)
+def stopped(*a, **k):      # the signal comes as this is called: once a run is over, its output is checked for secrets (up to a minute)
+    if when == "terminal gone":           # writing there fails from now on
+        m, s = pty.openpty()
+        os.dup2(s, 1), os.dup2(s, 2), os.close(m)
+    os.kill(os.getpid(), sig)
+    return real(*a, **k)
+setattr(mod, name, stopped)
+if when == "again":                      # the run itself was stopped, and here's another as that's said
+    def execute(*a, **k):
+        raise KeyboardInterrupt
+    vm_shell.execute = execute
+sys.exit(vm_shell.main(sys.argv[4:]))
 '''
+SIGNALS = (("Ctrl-C", signal.SIGINT), ("SIGTERM", signal.SIGTERM), ("SIGHUP", signal.SIGHUP))
+
+
+def stopped(td, sig, when, *args, ignored=False, **env):
+    """`metacomputer sh ARGS` that gets SIG at WHEN (STOPPED, above), or that IGNORED it from the start, as under nohup."""
+    def signals():
+        for _n, s in SIGNALS:
+            signal.signal(s, signal.SIG_IGN if ignored and s == sig else signal.SIG_DFL)
+    return subprocess.run([sys.executable, "-c", STOPPED, os.path.join(LAB, "lib"), str(int(sig)), when, *cmd(td, args)[2:]],
+                          capture_output=True, text=True, timeout=120, env=env_for(td, **env), preexec_fn=signals)
+
+
+def ended(p, seconds):
+    """P's exit status, or None when it's still there after SECONDS (then it's killed)."""
+    try:
+        return p.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        return None
 
 
 def handler_checks(td):
@@ -1187,14 +1219,46 @@ def handler_checks(td):
     check("one that comes while the result is logged doesn't cut that short; the caller is told", d.get(
         "while it was logged") == [0, "exited", [int(signal.SIGTERM)], [], True], d)
     check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") is True, d)
-    for form in ([], ["--json"]):
-        p = cmd(td, [*form, "-c", "echo SHOWN; exit 3"])
-        r = subprocess.run([sys.executable, "-c", SHOWING, os.path.join(LAB, "lib"), *p[2:]], capture_output=True, text=True,
-                           timeout=120, env=env_for(td), preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-        said = js(r).get("message", "") if form else r.stderr
-        check(f"Ctrl-C while the output is checked{' (--json)' if form else ''}: exit 130, saying the script had ended; "
-              "nothing of the output, no traceback", r.returncode == 130 and "SHOWN" not in r.stdout + r.stderr
-              and "Traceback" not in r.stderr and "had already ended" in said, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+    ran = os.path.join(td, "ran-stopped")
+    for name, sig in SIGNALS:
+        for when, says, never in (("while the output is checked", "had already ended", "wasn't run"),
+                                  ("before", "wasn't run", "ended")):
+            if os.path.exists(ran):
+                os.remove(ran)
+            r, j = (stopped(td, sig, when, *form, "-c", f"touch {ran}; echo SHOWN; exit 3") for form in ((), ("--json",)))
+            d = js(j)
+            check(f"{name} {when if when != 'before' else 'before the script is sent'}: exit 130, saying the script {says} "
+                  "(--json too: cancelled, interrupted); nothing of the output, no traceback",
+                  r.returncode == j.returncode == 130 and says in r.stderr and never not in r.stderr and r.stdout == ""
+                  and (d.get("status"), d.get("kind"), d.get("exit")) == ("cancelled", "interrupted", 130)
+                  and says in d.get("message", "") and "SHOWN" not in r.stderr + j.stdout + j.stderr
+                  and "Traceback" not in r.stderr + j.stderr and os.path.exists(ran) == (when != "before"),
+                  (r.returncode, r.stdout[-200:], r.stderr[-300:], j.returncode, j.stdout[-300:], j.stderr[-300:]))
+    r = stopped(td, signal.SIGHUP, "while the output is checked", "-c", "echo SHOWN; exit 3", ignored=True)
+    check("a SIGHUP the command ignores (nohup) changes nothing: the output and the script's own exit code", r.returncode == 3
+          and r.stdout == "SHOWN\n" and "interrupted" not in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
+    r = stopped(td, signal.SIGHUP, "terminal gone", "-c", "echo SHOWN")
+    check("a terminal that's gone, with nowhere left to say it: 130 all the same", r.returncode == 130, (r.returncode, r.stderr[-300:]))
+    r = stopped(td, signal.SIGTERM, "while its words are checked", "-c", "echo SHOWN", MCOMP_VM_SHELL="off")
+    check("a refused run stopped while it says so doesn't say its script had ended", r.returncode == 130 and "wasn't run" in r.stderr
+          and "ended" not in r.stderr, (r.returncode, r.stderr[-300:]))
+    r = stopped(td, signal.SIGINT, "again", "-c", "echo SHOWN")
+    check("a second Ctrl-C while a stopped run says so: still that the script was stopped in the VM", r.returncode == 130
+          and "is stopped too" in r.stderr and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
+    r = stopped(td, signal.SIGINT, "reading", "--json", "-")
+    check("stopped while it reads the script: 130, and it wasn't run", r.returncode == 130 and "Traceback" not in r.stderr
+          and "wasn't run" in js(r).get("message", ""), (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+    got = {}
+    for name, sig in SIGNALS[:2]:           # the script's output fills the pipe, and what it wrote to stderr has no room left
+        p = subprocess.Popen(cmd(td, ["-c", "head -c 65536 /dev/zero | tr '\\0' x; head -c 4000 /dev/zero | tr '\\0' y >&2"]),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env_for(td),
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        select.select([p.stdout], [], [], 60)
+        time.sleep(1)
+        p.send_signal(sig)
+        got[name] = ended(p, 20)
+        p.stdout.close()
+    check("stopped while it prints into a pipe nobody reads: it ends, and waits for no reader", set(got.values()) == {130}, got)
 
 
 def signer_checks(td):

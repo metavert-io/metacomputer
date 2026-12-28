@@ -354,8 +354,8 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Stopping `metacomputer claude` while you're asked for its token really stops it** (`lib/vm_claude.py`,
   `lib/vm_shell.py`; docs/guide.md). After its first look at the VM it no longer noticed Ctrl-C, an agent's time limit or
   a closed terminal, so an approval given later still made the token and started Claude Code (or renewed it). Now the
-  command ends there, and nothing starts. `metacomputer sh` can be stopped while its output is checked or shown, too: exit
-  130, saying the script had already ended.
+  command ends there, and nothing starts. `metacomputer sh` ends the same way, for any of the three, before its script is
+  sent and while its output is checked or shown: exit 130, saying whether the script had run (`--json`: `cancelled`).
 
 ## [0.10.0] - 2026-12-23
 

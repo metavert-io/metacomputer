@@ -1254,12 +1254,9 @@ def main(argv):
         fields, ok = probe(transport, o["session"])
         print(json.dumps({"ok": ok, "fields": fields}))
         return 0 if ok else EXIT_FAILED
-    # SIGTERM (an agent's timeout) and SIGHUP (a closed terminal) end the command as Ctrl-C does, whatever it waits for:
-    # what it asked the vault for ends with it, so an approval given later starts nothing. (One that's ignored, as under
-    # nohup, stays ignored.)
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        if signal.getsignal(sig) == signal.SIG_DFL:
-            signal.signal(sig, signal.default_int_handler)
+    # Whatever it waits for, a stop ends the command, and with it what it asked the vault for: an approval given later
+    # starts nothing.
+    vm_shell.stop_like_ctrl_c()
     try:
         if o["action"] == "start":
             out = do_start(transport, o)
@@ -1283,7 +1280,8 @@ def main(argv):
         return show_failure(o, f)
     except KeyboardInterrupt:
         return show_failure(o, Failed(EXIT_INTERRUPTED, "interrupted"))
-    return show_result(o, out, out.pop("exit", EXIT_OK))
+    with vm_shell.deferred_signals():        # it's done: what it did is said whole
+        return show_result(o, out, out.pop("exit", EXIT_OK))
 
 
 if __name__ == "__main__":

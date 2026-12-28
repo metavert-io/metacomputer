@@ -41,7 +41,7 @@ metacomputer sh -c 'COMMANDS' | --file SCRIPT | -   [options] [-- ARGS...]
 | 124 | `--timeout` passed; the script was stopped |
 | 125 | Refused, nothing ran: `VM_SHELL`, the bounded driver, another session, an invalid setting, a claim on the computer that couldn't be written, an action log that couldn't be opened or signed, or a `--read-only` run its guest couldn't confine |
 | 255 | Couldn't run or finish: the VM is off, SSH failed, no such `--cwd`, a malformed or oversized answer from the VM, or a run whose final log signature failed |
-| 130 | Interrupted on the Mac; the script was stopped in the VM too, or had already ended (it says so) |
+| 130 | Interrupted on the Mac (Ctrl-C, SIGTERM or SIGHUP); the script was stopped in the VM too, had already ended, or wasn't run (it says which) |
 | 2 | Usage error |
 
 A script can also exit with 124, 125 or 255 itself; `--json` tells them apart
@@ -123,11 +123,15 @@ VM:  python3 -I -c '<read a length, then that much Python, and run it>'   ◀─
 - **Interruption.** The Mac keeps SSH's stdin open until the answer arrives.
   If it closes first (Ctrl-C, the command killed, the connection lost), the
   VM's half stops the script the same way, and exits only once the group is
-  gone. On the Mac, interrupts that arrive while the connection is being
+  gone. On the Mac, interrupts (Ctrl-C, an agent's time limit's SIGTERM, a
+  closed terminal's SIGHUP) that arrive while the connection is being
   ended are noted, not acted on, so ssh is always killed, reaped and its
   pipes closed, and the result is still logged and printed. One that arrives
   later, while the output is checked for secrets or printed, ends the command
   there (130): the script had already ended, and its result is logged as usual.
+  One that arrives before the script is sent ends it too (130): the script
+  wasn't run. The command says which of these it was, with `--json` as a
+  `cancelled` result, and doesn't wait for whatever reads its output.
 - **Leftovers.** A run folder left by a killed runner is removed by the next
   run after a day.
 

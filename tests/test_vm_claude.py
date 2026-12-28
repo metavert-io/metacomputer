@@ -826,7 +826,7 @@ def install_checks(td):
     mc(td, "stop", "--session", "inst", "--revoke")
 
 
-# claude, sent SIGTERM as it starts to write the session's record on the Mac.
+# claude, sent SIGTERM as it starts to write the session's record on the Mac, and again as it says what it did.
 STOPPED_AT_RECORD = r'''
 import os, signal, sys
 sys.path.insert(0, sys.argv[1])
@@ -838,6 +838,11 @@ def save_state(session, rec):
         os.kill(os.getpid(), signal.SIGTERM)
     return save(session, rec)
 vm_claude.save_state = save_state
+show = vm_claude.show_result
+def show_result(*a):
+    os.kill(os.getpid(), signal.SIGTERM)
+    return show(*a)
+vm_claude.show_result = show_result
 sys.exit(vm_claude.main(sys.argv[2:]))
 '''
 
@@ -898,6 +903,8 @@ def interrupt_checks(td):
     tid = json.load(open(rec)).get("token_id") if os.path.exists(rec) else None
     check("a stop as the started session's record is written: the record is there, with its token", len(tokens("issued"))
           == n + 1 and tid == tokens("issued")[-1], (r.returncode, tokens("issued"), tid, r.stderr[-300:]))
+    check("...and one as the command says what it did: it's said whole", r.returncode == 0 and "session rec" in r.stdout
+          and "claude stop --revoke" in r.stdout and "Traceback" not in r.stderr, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
     r = mc(td, "stop", "--session", "rec", "--revoke")
     check("...so claude stop --revoke ends both", r.returncode == 0 and tid in tokens("revoked"), (r.stdout, r.stderr))
     os.remove(os.path.join(td, "bin", "claude"))

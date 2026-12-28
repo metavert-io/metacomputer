@@ -37,6 +37,7 @@ import json
 import math
 import os
 import re
+import select
 import selectors
 import signal
 import subprocess
@@ -651,6 +652,14 @@ def give_back(handlers):
         signal.signal(sig, signal.SIG_DFL if handler is None else handler)
 
 
+def stop_like_ctrl_c():
+    """SIGTERM (an agent's time limit) and SIGHUP (a closed terminal) end a command as Ctrl-C does: a KeyboardInterrupt,
+    wherever it is. One that's ignored, as under nohup, stays ignored."""
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, signal.default_int_handler)
+
+
 @contextlib.contextmanager
 def deferred_signals():
     """While cleanup runs, SIGINT, SIGTERM and SIGHUP are only noted (the list it
@@ -941,7 +950,7 @@ def finish(o, res, exit_code):
         if hid:
             out["secrets_hidden"] = hid
         o["showing"] = True
-        print(json.dumps(out, indent=1, ensure_ascii=sys.stdout.isatty()))
+        print(json.dumps(out, indent=1, ensure_ascii=sys.stdout.isatty()), flush=True)
         return exit_code
     for k, f in (("stdout", sys.stdout), ("stderr", sys.stderr)):
         if k in shown:
@@ -968,6 +977,37 @@ def finish(o, res, exit_code):
     return exit_code
 
 
+def interrupted(o, res):
+    """Say what a stop (Ctrl-C, SIGTERM, SIGHUP) ended here: the command before its script was sent (RES None), or the
+    showing of its result, RES. run_guarded answers one that comes in between. Nothing here waits for whoever reads the
+    output: what's left of it is dropped, and another stop ends the command at once."""
+    for sig in STOPS:
+        if signal.getsignal(sig) == signal.default_int_handler:
+            signal.signal(sig, signal.SIG_DFL)
+    status = (res or {}).get("status")
+    if not o.get("started") or status == "refused":
+        msg = "interrupted; the script wasn't run"
+    elif status == "exited":
+        msg = "interrupted before all of its output was shown; the script had already ended"
+    elif status == "cancelled":          # the run was stopped, and this is another stop as that was said
+        msg = res["message"]
+    else:
+        msg = "interrupted before its result was shown; the run was already over"
+    f, line = sys.stderr, f"metacomputer sh: {msg}"
+    if o.get("json") and not o.get("showing"):
+        f, line = sys.stdout, json.dumps({"status": "cancelled", "kind": "interrupted", "exit": EXIT_INTERRUPTED,
+                                          "message": msg})
+    try:
+        if select.select([], [f], [], 1)[1]:
+            os.write(f.fileno(), line.encode() + b"\n")
+    except (OSError, ValueError, TypeError):     # a terminal that's gone, or an output that was closed
+        pass
+    null = os.open(os.devnull, os.O_WRONLY)      # where the exit flushes what its buffers still hold
+    for fd in (1, 2):
+        os.dup2(null, fd)
+    return EXIT_INTERRUPTED
+
+
 # --- main ----------------------------------------------------------------------------
 def main(argv):
     transport = []
@@ -982,6 +1022,7 @@ def main(argv):
             print(USAGE)
             return 0
     want_json = "--json" in argv
+    stop_like_ctrl_c()
     try:
         o = parse(argv)
         if o["help"]:
@@ -995,19 +1036,17 @@ def main(argv):
         else:
             print(f"metacomputer sh: {clean(str(e))}\n\n{USAGE}", file=sys.stderr)
         return EXIT_USAGE
+    except KeyboardInterrupt:        # while it read the script
+        return interrupted({"json": want_json}, None)
     if not transport:
         return finish(o, {"status": "error", "message": "no way to reach the VM (run it as metacomputer sh)"}, EXIT_FAILED)
 
-    res, code = run_guarded(o, transport, script, user_script=True)
+    res = None
     try:
+        res, code = run_guarded(o, transport, script, user_script=True)
         return finish(o, res, code)
-    except KeyboardInterrupt:        # while the output was checked for secrets (up to a minute) or printed
-        msg = "interrupted before all of its output was shown; the script had already ended"
-        if o.get("json") and not o.get("showing"):
-            print(json.dumps({"status": "cancelled", "kind": "interrupted", "exit": EXIT_INTERRUPTED, "message": msg}))
-        else:
-            print(f"metacomputer sh: {msg}", file=sys.stderr)
-        return EXIT_INTERRUPTED
+    except KeyboardInterrupt:        # before it was sent, or while its output was checked for secrets (up to a minute) or printed
+        return interrupted(o, res)
 
 
 UNCONFINED_WAITS = (" A --read-only script waits too on this computer: its --read-only isn't confined (its guest has no "
@@ -1207,6 +1246,7 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
     res, code = None, EXIT_FAILED
     try:
         try:
+            o["started"] = True      # from here a stop is answered below, or comes once the run is over (interrupted, above)
             for sig in STOPS:
                 signal.signal(sig, on_signal)
             res, code = execute(o, transport, header, script, deadline, base,
