@@ -4037,6 +4037,14 @@ CLAIMS = [
      lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
                 and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
      (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
+                        r"before anything in the checkout runs",
+     lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')
+                < f.find('\n    [ -z "$why" ] || refuse "$why" ') < f.find("\n    return 0\n  fi\n  if [ -e ")
+                and "clone -q --no-checkout " in c and '"$REPO" "$tmp/copy"' in c and '= "$REF_COMMIT" ] || ' in c
+                and 'copy "$1" status --porcelain -z --no-renames --untracked-files=all --ignored ' in c)
+     (sh_function("get.sh", "checkout"), raw("get.sh").split("\ncopy_problems() (")[1].split("\n)\n")[0])
+     and re.search(r"\n  checkout\n  install\n", raw("get.sh"))),
     ("docs/install.md", r"Setup runs git from `/`, so the git settings of the folder you're in \(a project you just unpacked, say\) don't count, "
                         r"and neither do the shell's `GIT_\*` variables",
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))

@@ -175,7 +175,7 @@ Two limits:
   runs only the project's own code, with settings that only set values. It
   never deletes anything in an existing checkout. A checkout in that folder is
   used only if it's a clean checkout of github.com/metavert-io/metacomputer on
-  its default branch that holds nothing but its tracked files, logs, run state,
+  its default branch that holds nothing but the project's files, logs, run state,
   verified downloads (`.cache/ubuntu-*`, `cua-driver-*`, `mozilla`, `google`,
   and in `.cache/rclone-v*` rclone's signed sums, its keys and the pinned zip)
   and a `config/local.env` whose settings only set values (storage's
@@ -183,9 +183,13 @@ Two limits:
   `S3_BACKUP_MAX_GB` among them): each line is blank, a comment or one plain
   `NAME=value`, and a number, a port, a size or a time has to look like one, in
   quotes or not. `setup` names the line it can't take, never what's on it.
-  Refused: git settings beyond a plain
-  clone's (or that can't be read), git hooks, files git doesn't know, build outputs (`vendor/`,
-  `.cache/cua-src`, `.cache/mcomp-vm`, `__pycache__`, and the rclone program
+  Setup from the plugin compares every file with a new copy of the repository
+  (about 5 MB, in a temporary folder) before anything in the checkout runs, so
+  what counts is what's in the files, not what the checkout's own git says of
+  them. It names the ones that are changed, missing or not the project's.
+  Also refused: git settings beyond a plain clone's (or that can't be read),
+  files in `.git` that make git read or run something else, git hooks, build
+  outputs (`vendor/`, `.cache/cua-src`, `.cache/mcomp-vm`, `__pycache__`, and the rclone program
   unpacked from its zip, which is checked only against a digest kept beside
   it: delete `.cache/rclone-v*/rclone`, and storage unpacks it again from the
   checked zip when it needs it), any other `.cache` entry, a Lume storage
@@ -485,7 +489,7 @@ installed (`brew uninstall ffmpeg go gnupg` if nothing else uses them).
 | `an earlier build of … didn't finish` | The VM build was interrupted. Everything else is set up. `./install.sh --replace-vm` (or `metacomputer build --replace`) deletes the unfinished VM and builds it again; finished downloads are kept. |
 | `… exists without its clean snapshot` | The VM is there, but not its baseline, and nothing says a build was under way, so it may hold your work and is left alone. To keep it, make its current state the baseline: `metacomputer baseline`. To start over: `./install.sh --replace-vm`. |
 | `… is missing, but its clean snapshot … is there` | Restore the VM from the snapshot: `metacomputer reset`. Or build both again: `./install.sh --replace-vm`. |
-| `isn't a plain checkout of the project` | You ran setup from the plugin with a folder that holds another checkout, local changes, a branch of its own, build outputs, other files, or settings that choose a command, a source or a pin. Nothing in it was changed. Use a new folder (`setup --dir …`), or run that checkout's `./install.sh` yourself. |
+| `isn't a plain checkout of the project` | You ran setup from the plugin with a folder that holds another checkout, local changes, a branch of its own, build outputs, other files, or settings that choose a command, a source or a pin. Nothing in it was run; the message says what's wrong, and whether the checkout was changed (at most, brought to the release). Use a new folder (`setup --dir …`), or run that checkout's `./install.sh` yourself. |
 | `another build or change of the VM … is running` | A build, `reset`, `restore`, `baseline` or `checkpoint` of the same VM is running (the message names it). Wait for it to finish, then run the command again. |
 | `couldn't list … releases` or `not the commit … named` | get.sh couldn't ask the repository which release to install, or the checkout didn't match the commit the repository named (a push or a moved tag in between). Nothing is installed from it; run get.sh again. |
 | `can't reach github.com` or `Ubuntu's image server` | Check the network, and any proxy, VPN or firewall that blocks github.com or cloud-images.ubuntu.com. |

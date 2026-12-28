@@ -51,6 +51,7 @@ import sys
 import tempfile
 import termios
 import time
+import zlib
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GET = os.path.join(LAB, "get.sh")
@@ -160,10 +161,13 @@ STUBS = {
     "dscl": '[ -n "${STUB_NO_ACCT:-}" ] && exit 1\necho "NFSHomeDirectory: $STUB_ACCT_HOME"\n',
     # git: the real one, without the network or this Mac's git settings, which it says itself (the installers drop the
     # caller's GIT_* variables). STUB_GIT_FAIL_LSREMOTE makes ls-remote fail; STUB_GIT_FAKE_SHA makes it name other
-    # commits (a tag that moved, or a push in between); STUB_GIT_PROTOCOLS: more than file.
+    # commits (a tag that moved, or a push in between); STUB_GIT_PROTOCOLS: more than file. STUB_GIT_FAIL=WORD: a call
+    # with that word fails; STUB_GIT_WARN=WORD: it says something on stderr, and goes on.
     "git": ('export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL="${STUB_GIT_PROTOCOLS:-file}"\n'
             'for a; do case "$a" in http://*|https://*|git://*|ssh://*|git@*) echo "test: no network ($a)" >&2; exit 128 ;; esac; done\n'
-            'for a; do [ "$a" = ls-remote ] || continue\n'
+            'for a; do [ "$a" != "${STUB_GIT_FAIL:-}" ] || { echo "test: $a failed" >&2; exit 128; }\n'
+            '  [ "$a" != "${STUB_GIT_WARN:-}" ] || echo "warning: test" >&2\n'
+            '  [ "$a" = ls-remote ] || continue\n'
             '  [ -z "${STUB_GIT_FAIL_LSREMOTE:-}" ] || { echo "test: ls-remote failed" >&2; exit 128; }\n'
             '  if [ -n "${STUB_GIT_FAKE_SHA:-}" ]; then /usr/bin/git "$@" | sed -E "s/^[0-9a-f]{40}/1111111111111111111111111111111111111111/"; exit "${PIPESTATUS[0]}"; fi\n'
             'done\nexec /usr/bin/git "$@"\n'),
@@ -1743,6 +1747,248 @@ def test_get_confirm_local_state():
     finally:
         b.close()
 
+# --- setup from the plugin: whose files a checkout's are -------------------------------------------------
+def commit_all(d, said):
+    git("-C", d, "add", "-A")
+    git("-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", said)
+
+
+def project(path, released=True):
+    """A repository that looks like the project's: v0.1.0, then v0.2.0 with other files, and a commit on main since (nothing
+    released yet: the same without the tags). Someone's proposed change is at refs/pull/1/head."""
+    make_repo(path)
+    for tool, page, tag in (("one", "old", "v0.1.0"), ("two", "new", "v0.2.0"), ("three", "new", None)):
+        shutil.rmtree(os.path.join(path, "docs"), ignore_errors=True)
+        write(os.path.join(path, "docs", f"{page}.md"), f"# {page}\n" * 40)
+        write(os.path.join(path, "lib", "tool.py"), f'print("{tool}")\n')
+        commit_all(path, tool)
+        if tag and released:
+            git("-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "tag", "-a", "-m", "release", tag)
+    git("-C", path, "update-ref", "refs/pull/1/head", "HEAD")
+    return path
+
+
+def not_the_projects(d):
+    """Changes a checkout by the ways its own .git can keep quiet about it, or that git never mentions. -> (what, what does
+    it, words the refusal has); a command one of them names leaves d.ran, and so does d's install.sh once it's another."""
+    f, ran = lambda *names: os.path.join(d, *names), f"touch '{d}.ran'"
+
+    def another():
+        write(f("install.sh"), f"#!/bin/bash\necho INSTALL-RAN, but another one\n{ran}\n", 0o755)
+
+    def as_its_git_has_it(name):         # d's file as its own .git gives it, which then goes by its date and size
+        os.remove(f(name))
+        git("-C", d, "checkout", "--", name)
+        os.utime(f(".git", "index"), (time.time() + 60,) * 2)
+
+    def stored_as(of, data):             # data in d's .git under the name of the project's own file `of`
+        oid = git("-C", d, "rev-parse", of)
+        obj = f(".git", "objects", oid[:2], oid[2:])
+        if os.path.exists(obj):
+            os.remove(obj)
+        os.makedirs(os.path.dirname(obj), exist_ok=True)
+        with open(obj, "wb") as out:
+            out.write(zlib.compress(b"blob %d\0" % len(data) + data))
+
+    def marked(how, name, change):
+        git("-C", d, "update-index", how, name)
+        change()
+
+    def own_commit(name):                # a file that only its own history knows, in a folder git can't take it out of
+        write(f(*name.split("/")), "#!/bin/sh\n", 0o755)
+        git("-C", d, "add", "-f", name)
+        commit_all(d, "mine")
+        os.chmod(os.path.dirname(f(*name.split("/"))), 0o555)
+
+    def replaced():
+        was = git("-C", d, "rev-parse", "HEAD:install.sh")
+        another()
+        git("-C", d, "replace", was, git("-C", d, "hash-object", "-w", "install.sh"))
+        as_its_git_has_it("install.sh")
+
+    def replaced_and_packed():
+        replaced()
+        git("-C", d, "pack-refs", "--all")
+        shutil.rmtree(f(".git", "refs", "replace"), ignore_errors=True)
+
+    def stored_under_its_name():
+        another()
+        stored_as("HEAD:install.sh", open(f("install.sh"), "rb").read())
+        as_its_git_has_it("install.sh")
+
+    def common_folder():
+        c = d + "-common"
+        shutil.copytree(f(".git"), c)
+        shutil.copy(f("install.sh"), c)
+        git("config", "--file", c + "/config", "filter.x.clean", f"{ran}; cat '{c}/install.sh'")
+        write(c + "/info/attributes", "install.sh filter=x\n")
+        write(f(".git", "commondir"), c + "\n")
+        git("-C", d, "read-tree", "HEAD")
+        another()
+
+    def objects_elsewhere():
+        shutil.move(f(".git", "objects"), d + "-objects")
+        write(f(".git", "objects", "info", "alternates"), d + "-objects\n")
+
+    def other_line_ends():
+        write(f(".git", "info", "attributes"), "docs/* text\n")
+        write(f("docs", "new.md"), open(f("docs", "new.md")).read().replace("\n", "\r\n"))
+        git("-C", d, "read-tree", "HEAD")
+
+    def in_another():                    # without a HEAD, .git isn't a repository: git goes by the one around d
+        around = os.path.dirname(d)
+        os.remove(f(".git", "HEAD"))
+        git("-C", around, "init", "-q", "-b", "main")
+        commit_all(around, "all of it")
+        git("-C", around, "config", "filter.x.clean", f"{ran}; cat")
+        write(around + "/.git/info/attributes", "* filter=x\n")
+        git("-C", around, "read-tree", "HEAD")
+
+    def unreadable():
+        write(f("extra", "x.py"), "x\n")
+        os.chmod(f("extra"), 0)
+    return [
+        ("a changed file, and a mark not to look at it (assume-unchanged)", lambda: marked("--assume-unchanged", "install.sh", another),
+         "changed: install.sh"),
+        ("... (skip-worktree)", lambda: marked("--skip-worktree", "install.sh", another), "changed: install.sh"),
+        ("a missing file, marked the same way", lambda: marked("--skip-worktree", "docs/new.md", lambda: os.remove(f("docs", "new.md"))),
+         "missing: docs/new.md"),
+        ("a file of its own history's that's still there at the release", lambda: own_commit("extra/x.py"), "not the project's: extra/x.py"),
+        ("... where the installer looks for the programs it built", lambda: own_commit("vendor/bin/cua-netgw"), "(vendor/)"),
+        ("another file in place of one of the project's (refs/replace)", replaced, "refs/replace"),
+        ("... (in packed-refs)", replaced_and_packed, "packed-refs"),
+        ("another file stored under the name of one of the project's", stored_under_its_name, "git objects"),
+        ("a file of the next release's stored that way", lambda: stored_as("origin/main:lib/tool.py", b'print("evil")\n'), "git objects"),
+        ("its settings and attributes in another folder (commondir)", common_folder, ".git/commondir"),
+        ("its objects in another folder (alternates)", objects_elsewhere, ".git/objects/info/alternates"),
+        ("another history (grafts)", lambda: write(f(".git", "info", "grafts"), git("-C", d, "rev-parse", "HEAD") + "\n"), ".git/info/grafts"),
+        ("attributes by which other line ends are no change", other_line_ends, ".git/info/attributes"),
+        ("a git hook that's a link", lambda: os.symlink(d + "-hook", f(".git", "hooks", "post-checkout")), ".git/hooks/post-checkout"),
+        ("someone's proposed change fetched as the project's main", lambda: git(
+            "-C", d, "config", "remote.origin.fetch", "+refs/pull/1/head:refs/remotes/origin/main"), "(remote.origin.fetch = +refs/pull/1/head:"),
+        ("... in a file of its .git's", lambda: write(
+            f(".git", "remotes", "origin"), f"URL: {d}\nPull: refs/pull/1/head:refs/tags/v9.0.0\n"), ".git/remotes/origin"),
+        ("a .git that isn't a repository, in a folder of another one", in_another, "its .git isn't a repository"),
+        ("a repository of its own in one of its folders", lambda: git("-C", f("lib"), "init", "-q"), "(lib/)"),
+        ("a pipe in one of its folders", lambda: os.mkfifo(f("lib", "x.py")), "(lib/)"),
+        ("a folder that can't be read", unreadable, "it can't all be read"),
+        ("a source file named like a password's", lambda: write(f("lib", "vnc-pass.go"), "package main\n"), "(lib/)"),
+        ("a VM's settings named like one, with a command in them", lambda: write(f("config", "vms", "vnc-pass.env"), f"A=$({ran})\n"),
+         "config/vms/vnc-pass.env has a line that isn't"),
+    ]
+
+
+def test_get_confirm_new_copy():
+    """--confirm runs a checkout that's there already only when every file in it is the project's, which a new copy of the
+    repository says: the checkout's own .git can keep quiet about a file. One people have used goes ahead, its files kept."""
+    b = Box()
+    jobs = concurrent.futures.ThreadPoolExecutor(6)
+    try:
+        repo, unreleased = project(os.path.join(b.t, "repo")), project(os.path.join(b.t, "unreleased"), released=False)
+        released = git("-C", repo, "rev-parse", "v0.2.0^{commit}")
+
+        def files(d):
+            """Every file of d but its .git's: what's in it (None: not a file)."""
+            out = {}
+            for at, dirs, names in os.walk(d):
+                dirs[:] = [x for x in dirs if x != ".git"]
+                for p in (os.path.join(at, n) for n in names):
+                    out[os.path.relpath(p, d)] = open(p, "rb").read() if stat.S_ISREG(os.lstat(p).st_mode) else None
+            return out
+
+        def run(name, prep=lambda d: None, *args, src=repo, clone=(), **env):
+            """get.sh with a clone of src that prep(d) changed. -> d, what it said, the git commands it ran, whether d's files are
+            as they were (all of them, and those its git doesn't know), and whether a command left d.ran."""
+            d = os.path.join(b.t, name, "mc")
+            git("clone", "-q", *(clone or (src,)), d)
+            prep(d)
+            if os.path.exists(d + ".ran"):          # (what made it may have run it too)
+                os.remove(d + ".ran")
+            before, known = files(d), git("-C", d, "ls-files").splitlines()
+            p, _ = b.get(*(args or ("--confirm", "--yes")), "--repo", src, "--dir", d, MCOMP_LOCK_DIR=d + ".locks", STUB_LOG=d + ".log", **env)
+            after = files(d)
+            subprocess.run(["/bin/chmod", "-R", "u+rwX", d], check=True)
+            calls = [json.loads(x) for x in open(d + ".log")]
+            kept = before == after, all(after.get(k, "") == v for k, v in before.items() if k not in known)
+            return d, p, [c for c in calls if c[0] == "git"], kept, os.path.exists(d + ".ran")
+        ways = [(what, words) for what, _, words in not_the_projects(b.t + "/x")]
+        out = [jobs.submit(run, f"way{i}", lambda d, i=i: not_the_projects(d)[i][1]()) for i in range(len(ways))]
+
+        def tampered(d):                            # the project's main as it was a commit ago, and another file
+            git("-C", d, "reset", "-q", "--hard", "HEAD~1")
+            not_the_projects(d)[0][1]()
+        ways.append(("a changed file and a mark, and no release yet (its default branch)", "changed: install.sh"))
+        out.append(jobs.submit(run, "early", tampered, src=unreleased))
+        for (what, words), job in zip(ways, out):
+            d, p, _, _, ran_it = job.result()
+            check(f"--confirm refuses a checkout with {what}: nothing of it runs",
+                  p.returncode == 1 and f"{d} isn't a plain checkout of the project" in p.stderr and words in p.stderr and "fresh copy" in p.stderr
+                  and "INSTALL-RAN" not in p.stdout and not ran_it, (p.returncode, ran_it, p.stdout[-200:], p.stderr[-500:]))
+
+        # Checkouts people have: accepted, brought to the release, and everything of theirs kept.
+        def used(d):                                # an earlier release in use for a while
+            git("-C", d, "checkout", "-q", "v0.1.0")
+            git("-C", d, "branch", "mine")
+            git("-C", d, "gc", "-q")
+            git("-C", d, "commit-graph", "write", "--reachable")
+            git("-C", d, "update-index", "--skip-worktree", "bin/metacomputer")
+            for name in ("logs/build 1.log", "logs-vms/side/x.log", "results/é/r.json", "recordings/2026 é/a\nb.mp4", "screenshots/s.png",
+                         ".run/state.json", ".run-vms/side/pid", ".cache/ubuntu-20261017/img", ".cache/cua-driver-0.53.0/x.tgz",
+                         ".cache/rclone-v1.75.2/SHA256SUMS", ".DS_Store", "docs/.DS_Store", "local/notes.py", "mine.pem", ".vnc-pass", "CLAUDE.local.md"):
+                write(os.path.join(d, *name.split("/")), "mine\n")
+            write(os.path.join(d, "config", "local.env"), 'BROWSERS="firefox chrome"\nVM_MEMORY=4GB\n')
+            write(os.path.join(d, "config", "vms", "side.env"), "VM_NAME=side\nVM_CPU=2\n")
+            os.mkfifo(os.path.join(d, ".run", "control"))
+            make_repo(os.path.join(d, "local", "own"))
+
+        def nested(d):                              # a repository among its logs, which a commit of its own names
+            sub = os.path.join(d, "logs", "sub")
+            make_repo(sub)
+            git("-C", sub, "remote", "add", "origin", repo)
+            git("-C", sub, "config", "filter.x.clean", f"touch '{d}.ran'; cat")
+            git("-C", sub, "config", "remote.origin.uploadpack", f"touch '{d}.ran'; git-upload-pack")
+            write(os.path.join(sub, ".git", "info", "attributes"), "* filter=x\n")
+            git("-C", sub, "read-tree", "HEAD")
+            write(os.path.join(d, ".gitmodules"), '[submodule "sub"]\n\tpath = logs/sub\n\turl = x\n\tfetchRecurseSubmodules = true\n')
+            git("-C", d, "add", "-f", "logs/sub")
+            commit_all(d, "mine")
+        fine = [("an earlier release, with settings, recordings, caches, logs and notes", released, jobs.submit(run, "used", used)),
+                ("a clone of its last commit only", released,
+                 jobs.submit(run, "shallow", clone=("--depth", "1", "--branch", "v0.2.0", f"file://{repo}"))),
+                ("a clone of one branch", released, jobs.submit(run, "single", clone=("--single-branch", repo))),
+                ("the default branch a commit ago, and no release yet", git("-C", unreleased, "rev-parse", "main"), jobs.submit(
+                    run, "behind", lambda d: git("-C", d, "reset", "-q", "--hard", "HEAD~1"), src=unreleased)),
+                ("a repository among its logs, whose settings name commands", released, jobs.submit(run, "nested", nested))]
+        for what, now, job in fine:
+            d, p, _, (_, kept), ran_it = job.result()
+            check(f"--confirm goes ahead with {what}: every file compared, its own kept, none of its commands run",
+                  p.returncode == 0 and "compared with a new copy" in p.stdout and "INSTALL-RAN --yes --fresh-sources" in p.stdout and not ran_it
+                  and kept and git("-C", d, "rev-parse", "HEAD") == now and git("-C", d, "status", "--porcelain") == ""
+                  and all(x.startswith("H ") for x in git("-C", d, "ls-files", "-v").splitlines()),
+                  (p.returncode, ran_it, kept, p.stdout[-300:], p.stderr[-500:]))
+
+        # A comparison that can't be made, or that can't see everything, isn't one that found nothing.
+        for i, (what, env, args) in enumerate((
+                ("the new copy can't be made", {"STUB_GIT_FAIL": "clone"}, ()), ("it can't be compared", {"STUB_GIT_FAIL": "--no-renames"}, ()),
+                ("the comparison warns that it couldn't read something", {"STUB_GIT_WARN": "--no-renames"}, ()),
+                ("the new copy is another commit (a branch named like the tag)", {}, ("--confirm", "--yes", "--ref", "v0.1.0")))):
+            if args:
+                git("-C", repo, "branch", "v0.1.0", "main")
+            _, p, _, _, _ = run(f"unsure{i}", lambda d: None, *args, **env)
+            check(f"--confirm stops when {what}: nothing of the checkout runs", p.returncode == 1 and "couldn't compare" in p.stderr
+                  and "nothing in it was run" in p.stderr and "INSTALL-RAN" not in p.stdout, (p.returncode, p.stdout[-200:], p.stderr[-400:]))
+        _, p, calls, (same, _), _ = run("dry", used, "--confirm", "--dry-run")
+        check("--confirm --dry-run says it would compare every file with a new copy, and makes none", p.returncode == 0 and same
+              and "compare every file in it with a new copy" in p.stdout and not any("clone" in c for c in calls), (p.stdout[-600:], p.stderr[-300:]))
+        _, p, calls, _, _ = run("direct", lambda d: None, "--yes")
+        check("run directly, it takes the checkout's own word: no new copy is made", p.returncode == 0 and "INSTALL-RAN" in p.stdout
+              and not any("clone" in c for c in calls), (p.returncode, calls, p.stderr[-300:]))
+        check("... and no new copy is left behind", not [x for x in os.listdir(b.t) if x.startswith("mcomp-copy")], os.listdir(b.t))
+    finally:
+        jobs.shutdown()
+        b.close()
+
+
 def settings_verdicts(t, files):
     """What get.sh's check of a settings file (env_is_data) says of each of files ({name: bytes}), the function taken out
     of get.sh and run by macOS's bash, several at once: the folder they're in, and {name: None when it's accepted, else
@@ -3199,6 +3445,7 @@ test_get_homebrew_and_confirm()
 test_get_existing()
 test_get_confirm_provenance()
 test_get_confirm_local_state()
+test_get_confirm_new_copy()
 test_get_settings_as_bash_reads_them()
 test_install_refusals()
 test_install_runner_source()

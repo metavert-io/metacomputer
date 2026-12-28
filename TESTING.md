@@ -1344,7 +1344,12 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   git settings beyond a plain clone's, hooks, unknown files, build outputs, other
   `.cache` entries, a Lume storage location inside it (tested with VMs stored in its
   `.cache`, with and without `--no-build`) and settings that choose a command, a source
-  or a pin are refused, every file kept; install.sh then gets `--fresh-sources`. Storage:
+  or a pin are refused, every file kept; install.sh then gets `--fresh-sources`. Every file is
+  compared with a new copy of the repository: checkouts whose own `.git` keeps quiet about a file that
+  isn't the project's, or makes git read or run something else, are refused with nothing of them run, and
+  a copy or a comparison that fails, warns or is of another commit stops setup. An earlier release in
+  use (settings, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
+  repository among its logs, and the default branch before any release go ahead, their files kept. Storage:
   rclone's verified download (signed sums, keys, the pinned zip) and the value-only storage
   settings are accepted; the unpacked rclone program (in its folder or below it) and every
   `RCLONE_*` pin or source are refused. What `--confirm` takes for a settings file that only sets values is

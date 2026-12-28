@@ -681,7 +681,8 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   (`install.sh`'s local marketplace) or from a GitHub install's copy. With no checkout, its only other action, in a
   copy inside Claude Code's plugin folder or Codex's plugin cache (`$CODEX_HOME/plugins/cache`), is `setup`: `/bin/bash` with the `get.sh` at that copy's root, with
   `--confirm` and an allowlist of options; never let a variable or option pick another script or repository (with
-  `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
+  `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository, every file compared with a
+  new copy: what a checkout's own `.git` says of its files proves nothing). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
 - Installers never delete a VM on their own: a VM without its baseline is replaced only
   with `install.sh --replace-vm` (never implied by `--yes`); lookups that fail (the VM
   listing, `vm_dir`, release tags, where Lume keeps VMs) stop instead of guessing. One

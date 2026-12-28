@@ -102,9 +102,10 @@ ask() { # QUESTION DEFAULT(Y|N) -> 0 = yes. --yes answers yes; with no terminal,
 
 # git reads the settings of the folder it's run from, and this is run from anywhere, an unpacked project included, whose
 # settings could name a command or send a question elsewhere. So git runs from / (a checkout is named with -C), without
-# the caller's GIT_* variables; and on a checkout it never runs the hooks or a file-system monitor its settings could name.
+# the caller's GIT_* variables; and on a checkout it never runs the hooks or a file-system monitor its settings could name,
+# nor goes into another repository inside it, which has settings of its own.
 unset ${!GIT_@}
-git_local() { git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+git_local() { git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false "$@"; }
 # git that also works for a private fork or mirror: when plain git can't reach it, retry
 # with the GitHub CLI's credentials (gh auth login), if gh is installed and logged in.
 git_net() {
@@ -356,14 +357,15 @@ origin_is_project() {
   case "$u" in "https://$gh/$MC_SLUG"|"git@$gh:$MC_SLUG"|"ssh://git@$gh/$MC_SLUG") return 0 ;; esac
   return 1
 }
-# --confirm (the plugin's setup) runs only the project's own code, with settings that only set values. An
-# existing checkout is accepted only as a clean checkout of the project's repository on its default branch
-# that holds nothing else that could run code or that the installer would replace: git settings beyond a
-# plain clone's (read from the file, so reading them runs nothing), git hooks, files git doesn't know, build
-# outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), anything else in .cache but the verified
-# downloads, a Lume storage location inside the checkout, or a config/local.env (or a VM's config/vms/NAME.env)
-# with settings that do more than set values (env_is_data). Nothing is ever deleted: such a checkout is refused, and its
-# owner runs its ./install.sh or picks a fresh --dir. Prints the problems found, nothing if there are none.
+# --confirm (the plugin's setup) runs only the project's own code, with settings that only set values. An existing
+# checkout is accepted only when it's a plain clone of the project's repository on its default branch, and every file in it
+# is the project's or data (data_problems). It's looked at twice, each time before anything in it could run:
+# - as it's found, before anything in it changes (confirm_problems): its .git has a plain clone's settings and nothing that
+#   makes git run or read something else, and it has no other files, nor one of Lume's storage locations inside it;
+# - at the version being installed (copy_problems): which files are the project's was its own .git's word until then, and
+#   a .git can call another file the project's. So every file is compared with a new copy of the repository.
+# Nothing is ever deleted: any other checkout is refused, and its owner runs its ./install.sh or picks a fresh --dir. These
+# functions print the problems they find, nothing if there are none.
 # Whether a settings file only sets values, told as bash will read it: every line is blank, a comment or one
 # [export ]NAME=value (one bare word or one quoted string; a comment after it only after a space or a tab, the only
 # blanks bash knows), and no other control character is in it anywhere. A number, a port, a size or a time must look like
@@ -431,18 +433,65 @@ lume_locations() {
     case "$l" in "~") printf '%s\n' "$h" ;; "~/"*) printf '%s\n' "$h/${l#\~/}" ;; /*) printf '%s\n' "$l" ;; esac
   done
 }
-confirm_problems() {
-  local d="$1" p="" bad hooks others e real loc why
+# File names, each with a zero byte after it (-z, -print0), as lines: a line break in a name is a \001 from here on.
+lines() { LC_ALL=C tr '\n\000' '\001\n'; }
+# The names on stdin for a message: each once, the first three, and only characters that are safe to show.
+few() {
+  LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort -u \
+    | LC_ALL=C awk 'length($0) { if (++n <= 3) l = l (n > 1 ? ", " : "") $0 } END { printf "%s", l (n > 3 ? " and " n - 3 " more" : "") }'
+}
+# The names on stdin are files in DIR that git ignores. Data is accepted: logs, recordings and notes, run state, verified
+# downloads, and settings that only set values (env_is_data). Anything else is something the installer could run or would
+# replace: build outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), or a file it doesn't know.
+data_problems() { # DIR
+  local d="$1" p="" bad="" e why
+  while IFS= read -r e; do
+    case "$e" in
+      ''|logs/*|results/*|recordings/*|screenshots/*|.run/*|local/*|.run-vms/*|logs-vms/*) ;;
+      .cache/ubuntu-*/*|.cache/cua-driver-*/*|.cache/mozilla/*|.cache/google/*) ;;
+      .cache/rclone-v*/*) rclone_download "${e#.cache/rclone-v*/}" || bad="$bad$e"$'\n' ;;
+      config/local.env|config/*.local.env|config/vms/*.env) why="$(env_is_data "$d/$e")" || p="${p:+$p; }$(few <<<"$e") $why" ;;
+      .DS_Store|*/.DS_Store|*.pem|CLAUDE.local.md) ;;
+      *) case "$e" in
+           .cache/*) e=".cache/$(printf '%s' "${e#.cache/}" | cut -d/ -f1)" ;;
+           */__pycache__/*) e="${e%%/__pycache__/*}/__pycache__" ;;
+           */*) e="${e%%/*}/" ;;
+           *vnc-pass*) continue ;;
+         esac
+         bad="$bad$e"$'\n' ;;
+    esac
+  done
+  [ -z "$bad" ] || p="${p:+$p; }build outputs or other files the installer would use or replace ($(few <<<"$bad"))"
+  printf '%s' "$p"
+}
+confirm_problems() { # DIR
+  local d="$1" p="" bad real loc
   if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
-  bad="$(git_local config --file "$d/.git/config" --name-only --list 2>/dev/null)" || p="its git settings can't be read"
-  bad="$(printf '%s\n' "$bad" \
-    | grep -Ev '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)|remote\.origin\.(url|fetch)|branch\.[^.]+\.(remote|merge))$' \
-    | grep -v '^$' | head -3 | paste -sd, - || true)"
-  [ -z "$bad" ] || p="${p:+$p; }git settings beyond a plain clone's ($bad)"
-  hooks="$(find "$d/.git/hooks" -type f ! -name '*.sample' 2>/dev/null | head -3 | sed "s|^$d/||" | paste -sd, - || true)"
-  if [ -n "$hooks" ] || [ -L "$d/.git/hooks" ]; then p="${p:+$p; }git hooks (${hooks:-.git/hooks is a link})"; fi
-  others="$(git_local -C "$d" ls-files --others --exclude-standard 2>/dev/null | head -3 | paste -sd, - || true)"
-  [ -z "$others" ] || p="${p:+$p; }files git doesn't know ($others)"
+  # First its .git, read as files: what's in there decides what git would read and run when it's asked about the rest.
+  bad="$(cd "$d/.git" && find . \( -type l -o ! -type d \( -path ./commondir -o -path ./info/attributes -o -path ./info/grafts \
+      -o -path './objects/info/*alternates' -o -path './refs/replace/*' -o -path './remotes/*' -o -path './branches/*' \) \) -print0 2>/dev/null \
+      | lines && { ! LC_ALL=C grep -qs refs/replace/ packed-refs || echo ./packed-refs; })" || p="its .git can't all be read"
+  [ -z "$bad" ] || p="${p:+$p; }its .git has more in it than a plain clone's ($(LC_ALL=C sed 's|^\.|.git|' <<<"$bad" | few))"
+  bad="$(git_local config --file "$d/.git/config" --name-only --list 2>/dev/null)" || p="${p:+$p; }its git settings can't be read"
+  # (What it fetches as well: branches and tags, each under its own name.)
+  bad="$(LC_ALL=C grep -Ev '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)|remote\.origin\.(url|fetch)|branch\.[^.]+\.(remote|merge))$' <<<"$bad"
+    git_local config --file "$d/.git/config" --get-all remote.origin.fetch 2>/dev/null | LC_ALL=C grep -Ev \
+      '^\+?refs/(heads/([^:]*):refs/remotes/origin/\2|tags/([^:]*):refs/tags/\3)$' | LC_ALL=C sed 's/^/remote.origin.fetch = /')"
+  [ -z "$bad" ] || p="${p:+$p; }git settings beyond a plain clone's ($(few <<<"$bad"))"
+  bad="$(cd "$d/.git" && find hooks -type f ! -name '*.sample' -print0 2>/dev/null | lines | LC_ALL=C sed 's|^|.git/|')"
+  [ -z "$bad" ] || p="${p:+$p; }git hooks ($(few <<<"$bad"))"
+  if [ -n "$p" ]; then printf '%s' "$p"; return 0; fi
+  # (A .git that git doesn't take for one makes it go by a repository in a folder above, and that one's settings.)
+  real="$(git_local -C "$d" rev-parse --absolute-git-dir 2>/dev/null)"
+  if [ -z "$real" ] || ! [ "$real" -ef "$d/.git" ]; then printf '%s' "its .git isn't a repository git can read"; return 0; fi
+  bad="$(git_local -C "$d" ls-files -z --others --exclude-standard 2>/dev/null | lines)" || p="git can't tell which files are its own"
+  [ -z "$bad" ] || p="${p:+$p; }files git doesn't know ($(few <<<"$bad"))"
+  # With what git ignores, what it never mentions: a repository inside this one, and pipes and other things that aren't files.
+  bad="$(git_local -C "$d" ls-files -z --others --ignored --exclude-standard 2>/dev/null | lines && cd "$d" \
+    && find . -path ./.git -prune -o \( -iname .git -o ! -type f ! -type d ! -type l \) -print0 2>/dev/null | lines | LC_ALL=C sed 's|^\./||')" \
+    || p="${p:+$p; }it can't all be read"
+  bad="$(data_problems "$d" <<<"$bad")" || bad="it can't all be read"
+  [ -z "$bad" ] || p="${p:+$p; }$bad"
   real="$(cd "$d" && pwd -P)"
   while IFS= read -r loc; do
     [ -n "$loc" ] || continue
@@ -450,25 +499,34 @@ confirm_problems() {
       "$real"/*) p="${p:+$p; }a Lume storage location inside it ($loc)" ;;
     esac
   done <<<"$(lume_locations)"
-  bad=""
-  while IFS= read -r e; do
-    case "$e" in
-      ''|logs/*|results/*|recordings/*|screenshots/*|.run/*|local/*|.run-vms/*|logs-vms/*) ;;
-      .cache/ubuntu-*/*|.cache/cua-driver-*/*|.cache/mozilla/*|.cache/google/*) ;;
-      .cache/rclone-v*/*) rclone_download "${e#.cache/rclone-v*/}" || bad="$bad$e"$'\n' ;;
-      .DS_Store|*/.DS_Store|*.pem|*vnc-pass*|CLAUDE.local.md) ;;
-      config/local.env|config/*.local.env|config/vms/*.env) why="$(env_is_data "$d/$e")" || p="${p:+$p; }$e $why" ;;
-      *) case "$e" in
-           .cache/*) e=".cache/$(printf '%s' "${e#.cache/}" | cut -d/ -f1)" ;;
-           */__pycache__/*) e="${e%%/__pycache__/*}/__pycache__" ;;
-           */*) e="${e%%/*}/" ;;
-         esac
-         bad="$bad$e"$'\n' ;;
-    esac
-  done <<<"$(git_local -C "$d" ls-files --others --ignored --exclude-standard 2>/dev/null)"
-  [ -z "$bad" ] || p="${p:+$p; }build outputs or other files the installer would use or replace ($(printf '%s' "$bad" | sort -u | grep -v '^$' | head -5 | paste -sd, -))"
+  # Last, since it takes a few seconds: git checks that an object is what its name says when it downloads it, not later.
+  [ -n "$p" ] || git_local -C "$d" fsck --no-dangling --no-reflogs --no-progress >/dev/null 2>&1 \
+    || p="its git objects aren't all in order (git fsck says which)"
   printf '%s' "$p"
 }
+# DIR is at REF_COMMIT, by its own .git's word. A new copy of the repository, in a private folder of its own, says whether
+# each file is: byte for byte, without the line ends and filters that attributes or this Mac's git settings could name.
+# Status 1 when it can't tell.
+copy_problems() ( # DIR
+  p=""; tmp="$(mktemp -d -t mcomp-copy)" || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  copy() { git_local --git-dir="$tmp/copy/.git" --work-tree="$1" -c core.fileMode=false -c core.ignoreCase=false "${@:2}"; }
+  git_net clone -q --no-checkout --no-local --template= --depth 1 --branch "$REF" "$REPO" "$tmp/copy" || exit 1
+  [ "$(copy / rev-parse HEAD)" = "$REF_COMMIT" ] || { echo "  its $REF is another commit now" >&2; exit 1; }
+  mkdir -p "$tmp/copy/.git/info" && echo '* -text -ident -filter !working-tree-encoding' > "$tmp/copy/.git/info/attributes" \
+    && copy / read-tree HEAD || exit 1
+  copy "$1" status --porcelain -z --no-renames --untracked-files=all --ignored 2> "$tmp/said" | lines > "$tmp/files" && [ ! -s "$tmp/said" ] \
+    || { LC_ALL=C tr -c ' -~\n' '?' < "$tmp/said" | sed 's/^/  /' >&2; exit 1; }
+  add() { # WORDS SED-SCRIPT COMMAND...: what COMMAND says of the names that script picks
+    local it; it="$(LC_ALL=C sed -n "$2" "$tmp/files" | "${@:3}")" || exit 1
+    [ -z "$it" ] || p="${p:+$p; }$1$it"
+  }
+  add "changed: " '/^ D /d; /^?? /d; /^!! /d; s/^...//p' few
+  add "missing: " 's/^ D //p' few
+  add "not the project's: " 's/^?? //p' few
+  add "" 's/^!! //p' data_problems "$1"
+  printf '%s' "$p"
+)
 # What to install, decided from the repository before anything is downloaded: REF and REF_KIND (given,
 # release or default), and REF_COMMIT, the commit it names there, which the checkout must then be. A failed
 # query stops here: it never looks like "no releases".
@@ -506,6 +564,12 @@ pick_ref() {
   [ -n "$branch" ] && [ -n "$REF_COMMIT" ] || die "$REPO didn't say what its default branch is"
   REF_BRANCH="$branch"; REF="$branch"
 }
+# A checkout --confirm doesn't take, and what to do instead.
+refuse() { # WHY WHAT-IT-DID
+  die "$DIR isn't a plain checkout of the project: $1. $2" \
+      "metacomputer setup runs only the project's own code, with settings that only set values. Either run that" \
+      "checkout's installer yourself if you trust it ($DIR/install.sh), or set up a fresh copy: setup --dir <a new folder>"
+}
 checkout() {
   step "Getting metacomputer" "under a minute"
   pick_dir
@@ -513,31 +577,42 @@ checkout() {
   if is_checkout "$DIR"; then
     ok "already here: $DIR${DIR_FROM:+ ($DIR_FROM)}"
     # From the plugin (--confirm), only the project's own code runs: a checkout from elsewhere, with local
-    # changes or on a branch of its own is refused. Run directly, get.sh runs such a checkout as it is: that
-    # is trusting the code in DIR, and it says so.
-    [ "$CONFIRM" = 0 ] || why="$(confirm_problems "$DIR")"
+    # changes, other files or on a branch of its own is refused. Run directly, get.sh runs such a checkout as it is:
+    # that is trusting the code in DIR, and it says so.
+    [ "$CONFIRM" = 0 ] || why="$(confirm_problems "$DIR")" || why="it can't be looked at"
     origin_is_project "$DIR" || [ "$REPO" != "$MC_REPO" ] \
       || why="${why:+$why; }its origin isn't github.com/$MC_SLUG ($(git_local -C "$DIR" remote get-url origin 2>/dev/null || echo none))"
     # (Not asked of one --confirm refuses already: to tell what changed, git runs the filters a checkout's settings name.)
-    [ "$CONFIRM" = 1 ] && [ -n "$why" ] || [ -z "$(git_local -C "$DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] \
-      || why="${why:+$why; }it has local changes"
+    if [ "$CONFIRM" = 0 ] || [ -z "$why" ]; then
+      cur="$(git_local -C "$DIR" status --porcelain --untracked-files=no --ignore-submodules=all 2>/dev/null)" \
+        || [ "$CONFIRM" = 0 ] || why="git can't tell what's changed in it"
+      [ -z "$cur" ] || why="${why:+$why; }it has local changes"
+    fi
     cur="$(git_local -C "$DIR" symbolic-ref -q --short HEAD 2>/dev/null || true)"
     if [ -n "$cur" ] && [ -z "$REF" ]; then
       local def; def="$(git_local -C "$DIR" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
       [ "$cur" = "${def:-main}" ] || why="${why:+$why; }it's on the branch $cur"
     fi
     if [ -n "$why" ]; then
-      [ "$CONFIRM" = 0 ] || die "$DIR isn't a plain checkout of the project: $why. Nothing in it was changed." \
-          "metacomputer setup runs only the project's own code, with settings that only set values. Either run that" \
-          "checkout's installer yourself if you trust it ($DIR/install.sh), or set up a fresh copy: setup --dir <a new folder>"
+      [ "$CONFIRM" = 0 ] || refuse "$why" "Nothing in it was changed."
       warn "$why: it isn't updated or checked against the repository; install.sh runs the code in $DIR as it is (you chose it)"
       return 0
     fi
     pick_ref
     act git_net -C "$DIR" fetch -q --tags --prune origin || die "couldn't update $DIR from its origin." \
         "Check the network (and, for a private fork, that 'gh auth status' is logged in), then run this again."
-    if [ "$DRY" = 1 ]; then note "would switch it to $(ref_desc)"; return 0; fi
+    if [ "$DRY" = 1 ]; then
+      note "would switch it to $(ref_desc)$([ "$CONFIRM" = 0 ] || echo ", and compare every file in it with a new copy of the repository")"
+      return 0
+    fi
     switch_ref "$DIR"
+    [ "$CONFIRM" = 1 ] || return 0
+    why="$(copy_problems "$DIR")" || die "couldn't compare $DIR with a new copy of $REPO (above), so nothing in it was run." \
+        "Check the network (and, for a private fork, that 'gh auth status' is logged in), then run this again."
+    [ -z "$why" ] || refuse "$why" "It's at $REF now, and nothing in it was run."
+    # And its index is made anew: the old one can hold marks by which git, a later update's too, leaves a file as it is.
+    git_local -C "$DIR" read-tree "$REF_COMMIT" || die "couldn't write $DIR's git index (above), so nothing in it was run."
+    ok "compared with a new copy of the repository: every file in it is the project's, or data"
     return 0
   fi
   if [ -e "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
@@ -724,7 +799,8 @@ ${b}metacomputer setup${o} will:
   2. offer to install Homebrew if it's needed and missing (its installer asks for your password
      itself), and Apple's Command Line Tools if they're missing (a dialog: click Install);
   3. download metacomputer into $DIR (git clone, about 3 MB), or update a clean checkout of
-     github.com/$MC_SLUG there (any other checkout, or one with changes, is refused);
+     github.com/$MC_SLUG there and compare every file in it with a new copy (any other
+     checkout, or one with changes, is refused);
   4. run its ./install.sh: Go, GnuPG and ffmpeg from Homebrew if missing, mcomp-vm (the VM runner)
      and the secrets vault built from source, this Mac's settings, $(agents_found), and
      $([ "$NO_BUILD" = 1 ] && echo "NOT the VM (--no-build)" || echo "the VM: an Ubuntu desktop with Firefox$([ "$NO_CHROME" = 1 ] || echo " and Google Chrome"), about 1.5 GB of downloads");

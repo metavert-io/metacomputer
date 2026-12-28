@@ -311,6 +311,12 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **`setup` from the plugin compares every file with a new copy of the repository** (`get.sh --confirm`;
+  docs/install.md). When the folder already holds a checkout, it no longer asks that checkout's own git which files are
+  the project's: it downloads a new copy (about 5 MB, into a temporary folder) and names each file that's changed, missing
+  or not the project's before anything in the checkout runs. It also refuses a checkout with files in its `.git` that make
+  git read or run something else. One you've used goes ahead as before, its settings, recordings, logs and caches kept,
+  now also when a recording or a note has an accent in its name.
 - **`setup` from the plugin reads a checkout's settings file exactly as bash will** (`get.sh --confirm`;
   docs/install.md). Each line has to be blank, a comment or one plain `NAME=value` with no control characters, and a
   number, a port, a size or a time has to look like one, in quotes too: some files that did more than set values passed
