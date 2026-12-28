@@ -7,8 +7,9 @@
                                             the MP4 conversion under disk pressure (a stand-in ffmpeg) and
                                             the free-space claims it shares with every copy; guest-mode
                                             deadlines; record stop when the stream ended early or the VM
-                                            can't be reached; the task copier (TASK_SYNC_INTERVAL) against
-                                            a stand-in VM
+                                            can't be reached, and one that's cut short and finished by the
+                                            next; description files that aren't; `metacomputer shot`; the
+                                            task copier (TASK_SYNC_INTERVAL) against a stand-in VM
     MCOMP_CONFIG=test-vm.env python3 tests/test_recording.py --vm
                                             also `metacomputer record` in both RECORD_TO modes and
                                             both qualities on a running test VM (about a minute)
@@ -68,7 +69,37 @@ def write_log(path, vm, records):
             f.write(json.dumps({"seq": i, "ts": t, "type": typ, "id": i, "tool": tool, "args": args}) + "\n")
 
 
+def variant(folder, name, *lines):
+    """The settings one check on a real computer runs with: this run's own (MCOMP_CONFIG, or config/local.env), then LINES,
+    in a file of their own in FOLDER. A copy, since a settings file is plain assignments only (lib/labconfig.py) and can't
+    read another; what's given again further down is what counts."""
+    with open(os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")) as f:
+        own = f.read().rstrip("\n")
+    path = os.path.join(folder, name + ".env")
+    with open(path, "w") as f:
+        f.write(own + "\n" + "\n".join(lines) + "\n")
+    return path
+
+
+def variant_checks():
+    """No computer needed: the settings those checks run with are ones the settings' reader takes."""
+    import labconfig
+    td = tempfile.mkdtemp(prefix="mcomp-rec-settings-")
+    saved = os.environ.get("MCOMP_CONFIG")
+    os.environ["MCOMP_CONFIG"] = os.path.join(td, "own.env")
+    try:
+        with open(os.environ["MCOMP_CONFIG"], "w") as f:
+            f.write("# a test computer\nVM_NAME=t\nRECORD_TO=guest")          # (its last line isn't ended)
+        got = labconfig._parse_strict(variant(td, "v", "RECORD_TO=host", f'RECORD_DIR="{td}"'))
+        check("a check on a real computer runs with settings the reader takes: this run's own, with its changes after them",
+              got == {"VM_NAME": "t", "RECORD_TO": "host", "RECORD_DIR": f'"{td}"'}, got)
+    finally:
+        os.environ.pop("MCOMP_CONFIG") if saved is None else os.environ.__setitem__("MCOMP_CONFIG", saved)
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def vm_tests():
+    import recording
     cli = os.path.join(LAB, "bin", "metacomputer")
     out_dir = tempfile.mkdtemp(prefix="mcomp-rec-vm-")
     gs = subprocess.run([cli, "ssh", "ops", "/opt/metacomputer/bin/guest-status"], capture_output=True, text=True)
@@ -80,12 +111,8 @@ def vm_tests():
     try:
         for mode, quality, fps in (("guest", "standard", 20), ("host", "high", 30)):
             env = dict(os.environ, RECORD_TO=mode, RECORD_QUALITY=quality, RECORD_DIR=out_dir)
-            # The config file sets RECORD_*; a wrapper file layers these on top of it.
-            cfg = os.path.join(out_dir, f"{mode}.env")
-            base = os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")
-            with open(cfg, "w") as f:
-                f.write(f'. "{base}"\nRECORD_TO={mode}\nRECORD_QUALITY={quality}\nRECORD_DIR="{out_dir}"\n')
-            env["MCOMP_CONFIG"] = cfg
+            env["MCOMP_CONFIG"] = variant(out_dir, mode, f"RECORD_TO={mode}", f"RECORD_QUALITY={quality}",
+                                          f'RECORD_DIR="{out_dir}"')
             name = f"t-{mode}-{int(time.time())}"
             r = subprocess.run([cli, "record", "start", name, str(fps)], env=env, capture_output=True, text=True)
             check(f"{mode}: start", r.returncode == 0, r.stderr.strip())
@@ -109,8 +136,8 @@ def vm_tests():
                   (mode, quality, fps), side)
             check(f"{mode}: sound track {'present' if has_sound else 'absent'}, as the VM's sound card says",
                   bool(side.get("audio")) == has_sound, side.get("audio"))
-            check(f"{mode}: nothing else left", sorted(os.listdir(out_dir)) ==
-                  sorted(set(os.listdir(out_dir)) - {name + ".mkv", name + ".stream.log"}))
+            rest = [f for f in os.listdir(out_dir) if f in (name + ".mkv", name + ".stream.log") or recording.is_private(f)]
+            check(f"{mode}: nothing else left", rest == [], rest)
             left = subprocess.run([cli, "ssh", "ops", f"ls ~/metacomputer-runs/manual/{name}.mp4 2>/dev/null"],
                                   env=env, capture_output=True, text=True).stdout.strip()
             check(f"{mode}: VM keeps {'its copy' if mode == 'guest' else 'no video'}",
@@ -119,11 +146,8 @@ def vm_tests():
                 subprocess.run([cli, "ssh", "ops", f"rm -f ~/metacomputer-runs/manual/{name}.mp4 "
                                 f"~/metacomputer-runs/manual/{name}.ffmpeg.log"], env=env, capture_output=True)
         if has_sound:   # RECORD_AUDIO=off leaves the sound out even when the VM has it
-            cfg = os.path.join(out_dir, "quiet.env")
-            with open(cfg, "w") as f:
-                f.write(f'. "{os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")}"\n'
-                        f'RECORD_TO=host\nRECORD_AUDIO=off\nRECORD_DIR="{out_dir}"\n')
-            env = dict(os.environ, MCOMP_CONFIG=cfg)
+            env = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "quiet", "RECORD_TO=host", "RECORD_AUDIO=off",
+                                                        f'RECORD_DIR="{out_dir}"'))
             name = f"t-quiet-{int(time.time())}"
             subprocess.run([cli, "record", "start", name], env=env, capture_output=True, text=True)
             time.sleep(3)
@@ -131,22 +155,13 @@ def vm_tests():
             side = json.load(open(os.path.join(out_dir, name + ".json"))) if os.path.exists(
                 os.path.join(out_dir, name + ".json")) else {"audio": "missing"}
             check("RECORD_AUDIO=off: no sound track", side.get("audio") is None, side.get("audio"))
-        bad = dict(os.environ)
-        cfg = os.path.join(out_dir, "bad-audio.env")
-        with open(cfg, "w") as f:
-            f.write(f'. "{os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")}"\n'
-                    f'RECORD_AUDIO="on; true"\nRECORD_DIR="{out_dir}"\n')
-        bad["MCOMP_CONFIG"] = cfg
+        bad = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "bad-audio", 'RECORD_AUDIO="on; true"',
+                                                    f'RECORD_DIR="{out_dir}"'))
         r = subprocess.run([cli, "record", "start", "t-bad-audio"], env=bad, capture_output=True, text=True)
         check("a RECORD_AUDIO other than auto/off is refused", r.returncode != 0 and "RECORD_AUDIO" in r.stderr,
               r.stderr.strip())
         missing = os.path.join(out_dir, "no-such-parent", "child")
-        env = dict(os.environ)
-        cfg = os.path.join(out_dir, "missing.env")
-        with open(cfg, "w") as f:
-            f.write(f'. "{os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")}"\n'
-                    f'RECORD_DIR="{missing}"\n')
-        env["MCOMP_CONFIG"] = cfg
+        env = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "missing", f'RECORD_DIR="{missing}"'))
         r = subprocess.run([cli, "record", "start", "t-missing"], env=env, capture_output=True, text=True)
         check("a RECORD_DIR on a missing drive is refused, not created", r.returncode != 0
               and not os.path.exists(os.path.dirname(missing)), r.stderr.strip())
@@ -1144,16 +1159,13 @@ def task_sync_checks():
 
 def wipe_tests():
     """On the test VM: what a VM that wipes its own home folder mid-recording can and can't take back."""
-    env = dict(os.environ)
-    cfg_base = os.environ.get("MCOMP_CONFIG")
-    if not cfg_base:
+    if not os.environ.get("MCOMP_CONFIG"):
         print("SKIP wipe tests: they need a test VM's MCOMP_CONFIG (they reset it)")
         return
     out_dir = tempfile.mkdtemp(prefix="mcomp-rec-wipe-")
-    cfg = os.path.join(out_dir, "wipe.env")
-    with open(cfg, "w") as f:   # the default RECORD_TO, whatever the test VM's config says
-        f.write(f'. "{cfg_base}"\nRECORD_TO=host\nRECORD_DIR="{out_dir}"\nTASK_SYNC_INTERVAL=5\n')
-    env["MCOMP_CONFIG"] = cfg
+    # the default RECORD_TO, whatever the test VM's config says
+    env = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "wipe", "RECORD_TO=host", f'RECORD_DIR="{out_dir}"',
+                                                "TASK_SYNC_INTERVAL=5"))
     sh = lambda c, t=60: subprocess.run([CLI, "sh", "-c", c], env=env, capture_output=True, text=True, timeout=t)  # noqa
     cli = lambda *a, t=120: subprocess.run([CLI, *a], env=env, capture_output=True, text=True, timeout=t)  # noqa
     try:
@@ -2012,6 +2024,7 @@ def main():
     before = os.environ.get("MCOMP_STORAGE_HOME")
     os.environ["MCOMP_STORAGE_HOME"] = claims
     try:
+        variant_checks()
         where_checks()
         save_checks()
         finalize_guard_checks()
