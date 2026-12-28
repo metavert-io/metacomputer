@@ -1115,7 +1115,7 @@ def task_sync_checks():
         logs = os.path.join(td, "evlogs")
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_gate", "capture_excludes",
                                      "capture_sweep", "capture_sweep_flag", "do_task"),
-                                'vm_running() { return 1; }\ndo_contact_sheet() { :; }\n'
+                                'vm_state_word() { echo off; }\ndo_contact_sheet() { :; }\n'
                                 f'do_task finish {tname}'),
                      {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
         evs = [json.loads(x) for x in open(os.path.join(logs, "events.jsonl"))] \

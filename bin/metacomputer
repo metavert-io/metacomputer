@@ -917,7 +917,10 @@ need_running() {
   [ "$st" != unknown ] || die "$(vm_unknown_says "$VM_NAME")"
   die "the virtual computer is off (metacomputer start)"
 }
-vm_state_word() { # running, unknown (vm_status) or off: for the Python commands that need the VM (MCOMP_VM_STATE)
+# running, unknown (vm_status) or off: for the Python commands that need the VM (MCOMP_VM_STATE), and for a command here
+# that does one thing or another by it. Such a command asks once and goes by that answer: a runner too busy to look the
+# first time can see it the next, or the other way round.
+vm_state_word() {
   case "$(vm_settled_status "$VM_NAME" 3)" in running) echo running ;; unknown) echo unknown ;; *) echo off ;; esac
 }
 
@@ -1475,12 +1478,12 @@ do_stop() { # [--force] (immediate power-off) [--override] (even if another sess
 
 do_security() { # [apply] [--json]: the optional hardening (SECURITY.md) as configured and as the VM has it
   local json=0 apply=0 a; for a in "$@"; do case "$a" in --json) json=1 ;; apply) apply=1 ;; *) die "usage: metacomputer security [apply] [--json]" ;; esac; done
-  local vm_ssh="" vm_drv=""
-  if vm_running "$VM_NAME" && gssh admin true >/dev/null 2>&1; then
+  local vm_ssh="" vm_drv="" state; state="$(vm_state_word)"
+  if [ "$state" = running ] && gssh admin true >/dev/null 2>&1; then
     [ "$apply" = 1 ] && { handoff_hold_unless_user; sync_guest_options all; }   # it changes the guest's settings
     vm_ssh="$(guest_option ssh-auth)"; vm_drv="$(guest_option driver-policy)"
   elif [ "$apply" = 1 ]; then
-    case "$(vm_state_word)" in
+    case "$state" in
       unknown) die "$(vm_unknown_says "$VM_NAME")" ;;
       running) die "the virtual computer doesn't answer over SSH, so nothing was applied ($(mc_cmd) status)" ;;
     esac
@@ -2910,11 +2913,12 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       # A task with a contract is finished from its own project (or at the person's terminal), as it's verified.
       if [ -f "$host/task.json" ]; then contract="$(tasks_py finishing "$name")" || exit $?; fi
       # (what a VM that may be running still has isn't taken for missing)
-      [ "$(vm_state_word)" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied, and the task isn't finished"
+      local state; state="$(vm_state_word)"
+      [ "$state" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied, and the task isn't finished"
       ( umask 077; mkdir -p "$host/guest" )
       task_sync_stop "$name"
       local keeprep="$RUN_DIR/task-keep.$name.json"; rm -f "$keeprep"
-      if vm_running "$VM_NAME"; then
+      if [ "$state" = running ]; then
         # Plain files and folders only: links and special files from the VM are left out, so the
         # contact sheets below can't be written through a link it planted (lib/guest_import.py).
         # Recording turns copied while the task ran stay as they were copied: the VM can't swap them now,
@@ -3118,7 +3122,7 @@ do_view() { # [--open | --print | --tailnet | --forget] [--remember | --no-remem
   if [ "${PROVIDER:-}" != mac-host ] && declare -F "gs_${MC_GUEST}_cli_view" >/dev/null; then
     case "$mode:$flag" in
       open:|:) if [ "$mode" = open ] || { [ -t 0 ] && [ -t 1 ] && "$PY" "$LAB_ROOT/lib/liveview.py" gui >/dev/null; }; then
-                 vm_running "$VM_NAME" || [ "$mode" = open ] || { echo "$VM_NAME is off; its live view is its window on this Mac's screen: metacomputer --vm $VM_NAME view --open"; return 0; }
+                 [ "$mode" = open ] || [ "$(vm_state_word)" != off ] || { echo "$VM_NAME is off; its live view is its window on this Mac's screen: metacomputer --vm $VM_NAME view --open"; return 0; }
                  "gs_${MC_GUEST}_cli_view"; return $?
                fi
                mc_guest_has runner_vnc || { echo "$VM_NAME's live view is its own window on this Mac's screen: metacomputer --vm $VM_NAME view --open, in Terminal there"; return 0; }
@@ -3291,8 +3295,7 @@ view_open() {
   local why secs="${MCOMP_VIEW_CLIPBOARD_S:-${VIEW_CLIPBOARD_S:-45}}" saved=0 failed=0
   [[ "$secs" =~ ^[0-9]{1,4}$ ]] || secs=45
   # (A runner that still can't tell keeps nobody out: its run process is there, and Screen Sharing says if nothing answers.)
-  vm_running "$VM_NAME" || [ "$(vm_state_word)" = unknown ] \
-    || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
+  [ "$(vm_state_word)" != off ] || die "the virtual computer is off: metacomputer start, then metacomputer view --open"
   if ! why="$("$PY" "$LAB_ROOT/lib/liveview.py" gui)"; then
     cat <<EOF
 metacomputer view --open needs the Mac's own screen, and $why.
@@ -3873,7 +3876,7 @@ case "$cmd" in
               "$PY" "$LAB_ROOT/lib/events.py" "$@"; rc=$?
               # A sink added or removed while the computer runs: make sure the watcher runs now (removing the
               # last sink leaves its own announcement to deliver), rather than at the next start.
-              if [ $rc = 0 ] && [ "${1:-}" = sink ] && { [ "${2:-}" = add ] || [ "${2:-}" = remove ]; } && vm_running "$VM_NAME"; then events_watcher_start; fi
+              if [ $rc = 0 ] && [ "${1:-}" = sink ] && { [ "${2:-}" = add ] || [ "${2:-}" = remove ]; } && [ "$(vm_state_word)" != off ]; then events_watcher_start; fi
               exit $rc ;;
   _health)    do_health ;;
   inspect)    do_inspect "$@" ;;

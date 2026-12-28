@@ -3068,11 +3068,13 @@ CLAIMS = [
                    for f in ("need_running", "vm_state_word"))
      and 'vm_running() { [ "$(vm_settled_status "$1" "${2:-3}")" = running ]; }' in raw("scripts/lib.sh")
      and raw("scripts/lib.sh").count('vm_running "$name" 0') == 1 and not re.search(r'vm_running "\$VM_NAME" \d', raw("bin/metacomputer"))
-     and "n=$(( ${2:-10} * 2 ))" in fn_src("scripts/lib.sh", "vm_settled_status")),
+     and "n=$(( ${2:-10} * 2 ))" in fn_src("scripts/lib.sh", "vm_settled_status")
+     and "if [ $n != 0 ] && [[ " in fn_src("scripts/lib.sh", "vm_settled_status")),
     ("CHANGELOG.md", r"`view --open` opens even then, and `task finish` stops there",
-     lambda m: 'vm_running "$VM_NAME" || [ "$(vm_state_word)" = unknown ]' in fn_src("bin/metacomputer", "view_open")
-     and 0 < function_text("do_task").find('[ "$(vm_state_word)" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied')
-     < function_text("do_task").find('mkdir -p "$host/guest"')),
+     lambda m: '[ "$(vm_state_word)" != off ] || die "the virtual computer is off' in fn_src("bin/metacomputer", "view_open")
+     and (lambda f: 0 < f.find('[ "$state" != unknown ] || die "$(vm_unknown_says "$VM_NAME"). Nothing was copied')
+          < f.find('mkdir -p "$host/guest"') < f.find('if [ "$state" = running ]; then') and "vm_running" not in f)(function_text("do_task"))
+     and not any("vm_running" in fn_src("bin/metacomputer", f) for f in ("view_open", "do_security"))),
     ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
      lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")
      and 'say_stopped(s["VM_NAME"], out.get("state")' in py_top_fn("lib/remote.py", "cmd_sleep")

@@ -874,10 +874,10 @@ vm_unknown_says() {
 # NAME's status, asked again while it's "unknown" (vm_status): a run process that is finishing (a stop just now), or a
 # runner too busy to look. For 10 s, for a command about to start, stop, delete, copy or replace NAME; for SECONDS where
 # one only needs it running (vm_running; bin/metacomputer need_running, vm_state_word); for MCOMP_VM_SETTLE_S when that's
-# set. Still "unknown" after that.
+# set (one look, SECONDS 0, stays one). Still "unknown" after that.
 vm_settled_status() { # NAME [SECONDS]
   local st i=0 n=$(( ${2:-10} * 2 ))
-  [[ "${MCOMP_VM_SETTLE_S:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_VM_SETTLE_S * 2 ))
+  if [ $n != 0 ] && [[ "${MCOMP_VM_SETTLE_S:-}" =~ ^[0-9]{1,3}$ ]]; then n=$(( 10#$MCOMP_VM_SETTLE_S * 2 )); fi
   st="$(vm_status "$1")"
   while [ "$st" = unknown ] && [ $i -lt $n ]; do sleep 0.5; i=$((i+1)); st="$(vm_status "$1")"; done
   printf '%s\n' "$st"

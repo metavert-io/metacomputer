@@ -236,6 +236,10 @@ def state_cases(td):
                   r.stdout.strip() == "yes", (r.stdout, r.stderr[-200:]))
         r = state("running", vm.pid, 'vm_running fake-runner-vm 0 && echo yes || echo no', answers=["stopped"])
         check("...and with 0 seconds it's one look (vm_start's own loop asks again)", r.stdout.strip() == "no", r.stdout)
+        r = state("running", vm.pid, 'MCOMP_VM_SETTLE_S=2; vm_running fake-runner-vm 0 && echo yes || echo no; '
+                  'vm_running fake-runner-vm && echo yes || echo no', answers=["stopped", "stopped", "stopped"])
+        check("...with MCOMP_VM_SETTLE_S set too, which says how long the others ask", r.stdout.split() == ["no", "yes"],
+              (r.stdout, r.stderr[-200:]))
         r = state("stopped", vm.pid, 'vm_start fake-runner-vm')
         check("...and start refuses to start it again, saying it can't tell", r.returncode != 0
               and "can't tell whether the virtual computer is running" in r.stderr and "not starting it again" in r.stderr
@@ -318,9 +322,9 @@ def lifecycle_cases(td):
     os.makedirs(home)
     calls = os.path.join(home, "calls")
     # A stand-in runner: its VMs (the working one, unless FAKE_GONE, its baseline and a checkpoint); the working one's status is
-    # FAKE_STATUS until a stop changes it ($STATE), but FAKE_WRONG_SAYS (stopped) at the first FAKE_WRONG looks at it and none at look
-    # FAKE_NO_ANSWER; its copies' is FAKE_SRC_STATUS, but "stopped" at the first FAKE_SRC_WRONG looks at them; clone, delete
-    # and stop written down.
+    # FAKE_STATUS until a stop changes it ($STATE), but FAKE_WRONG_SAYS (stopped) at the first FAKE_WRONG looks at it, or at
+    # every one from look FAKE_WRONG_FROM on, and none at look FAKE_NO_ANSWER; its copies' is FAKE_SRC_STATUS, but "stopped"
+    # at the first FAKE_SRC_WRONG looks at them; clone, delete and stop written down.
     write(os.path.join(home, ".local", "bin", "mcomp-vm"),
           "#!/bin/sh\n"
           "case \"$1\" in\n"
@@ -329,6 +333,7 @@ def lifecycle_cases(td):
           "  get) case \"$2\" in\n"
           "       life-vm) st=\"$FAKE_STATUS\"; [ ! -s \"$STATE\" ] || st=$(cat \"$STATE\")\n"
           "         echo look >> \"$STATE.looks\"; [ $(wc -l < \"$STATE.looks\") -gt \"${FAKE_WRONG:-0}\" ] || st=\"${FAKE_WRONG_SAYS-stopped}\"\n"
+          "         [ $(wc -l < \"$STATE.looks\") -lt \"${FAKE_WRONG_FROM:-999}\" ] || st=\"${FAKE_WRONG_SAYS-stopped}\"\n"
           "         [ $(wc -l < \"$STATE.looks\") != \"${FAKE_NO_ANSWER:-0}\" ] || st='' ;;\n"
           "       *) st=\"${FAKE_SRC_STATUS-stopped}\"; echo look >> \"$STATE.copies\"\n"
           "         [ $(wc -l < \"$STATE.copies\") -gt \"${FAKE_SRC_WRONG:-0}\" ] || st=stopped ;; esac\n"
@@ -431,12 +436,28 @@ def lifecycle_cases(td):
                   (r.returncode != 0 and "can't tell whether the virtual computer is running" in r.stderr
                    and "GOES" not in r.stdout and "is off" not in r.stderr
                    and not os.path.exists(os.path.join(lab, "results", task))), (r.returncode, r.stdout, r.stderr[-300:]))
+        # Each asks once and goes by that answer: a runner that sees the VM only after the wait (its first three looks, 1 s) or
+        # stops seeing it right after changes nothing.
+        for what, body, goes in (("security apply", "do_security apply", False), ("view --open", "view_open", True),
+                                 ("task finish", f"do_task finish {task}", False)):
+            r, done = run(past + body, "running", vm.pid, FAKE_WRONG="4")
+            looks = open(state_file + ".looks").read().count("look")
+            check(f"{what}, the runner sees the VM only once the command has given up asking: "
+                  + ("it goes ahead" if goes else "refused, saying it can't tell, and nothing else"), looks == 3
+                  and ((r.returncode == 0 and r.stdout.strip() == "GOES") if goes else
+                       (r.returncode != 0 and "can't tell whether the virtual computer is running" in r.stderr
+                        and "GOES" not in r.stdout and "over SSH" not in r.stderr)), (r.returncode, looks, r.stdout, r.stderr[-300:]))
+            r, done = run(past + body, "running", vm.pid, FAKE_WRONG_FROM="2")
+            check(f"...{what} when it sees the VM at the first look and never again: it goes ahead", r.returncode == 0
+                  and r.stdout.strip() == "GOES", (r.returncode, r.stdout, r.stderr[-300:]))
+            shutil.rmtree(os.path.join(lab, "results"), ignore_errors=True)
         r, done = run(past + "do_security apply", "stopped", None)
         check("security apply of a VM that is off: refused, saying so", r.returncode != 0
               and "the virtual computer is off; start it" in r.stderr, (r.returncode, r.stderr[-300:]))
-        r, done = run(past + "gssh() { return 1; }; do_security apply", "running", vm.pid)
-        check("...and of one that runs and doesn't answer over SSH: refused, saying that, not that it's off", r.returncode != 0
-              and "doesn't answer over SSH" in r.stderr and "is off" not in r.stderr, (r.returncode, r.stderr[-300:]))
+        for more, how in (({}, ""), ({"FAKE_WRONG_FROM": "2"}, ", its runner seeing it at the first look only")):
+            r, done = run(past + "gssh() { return 1; }; do_security apply", "running", vm.pid, **more)
+            check(f"...and of one that runs and doesn't answer over SSH{how}: refused, saying that, not that it's off",
+                  r.returncode != 0 and "doesn't answer over SSH" in r.stderr and "is off" not in r.stderr, (r.returncode, r.stderr[-300:]))
         # The same harness, the VM stopped (no run process): they go ahead, so the refusals above are the state's.
         r, done = run("do_reset --yes", "stopped", None)
         check("...while a stopped VM is reset: deleted and cloned from its baseline",
