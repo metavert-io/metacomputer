@@ -1851,6 +1851,7 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   say "cloning $src -> $VM_NAME"
   mc_clone_args "$src" "$VM_NAME"
   "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
+  rm -f "$RUN_DIR/recordings-in-vm"      # (what only the replaced VM had was copied or given up, above)
   ok "restored from $label"
   emit_event lifecycle "$evtype" info "The virtual computer $VM_NAME was replaced by $label" "" "from=$src"
   do_start
@@ -2103,6 +2104,14 @@ record_reserve() { # DIR NAME ID: that name is this recording's from now on: its
   record_taken "$1" "$2" "$3" || return 0
   rm -f "$f"; return 1
 }
+record_in_vm() { # NAME yes|no: whether only the VM has the whole video of that recording, as far as this Mac knows: a line in
+  # RUN_DIR/recordings-in-vm, NAME's last one counts. record stop has nothing left to finish then, and vm delete looks for
+  # it in the VM (scripts/vm-commands.sh vm_recordings_left). 1 when it can't be noted.
+  local f="$RUN_DIR/recordings-in-vm"
+  [ "$2" = yes ] || grep -qxF -e "yes $1" "$f" 2>/dev/null || return 0
+  ( umask 077; mkdir -p "$RUN_DIR"; printf '%s %s\n' "$2" "$1" >> "$f" ) 2>/dev/null
+  [ "$(tail -1 "$f" 2>/dev/null)" = "$2 $1" ]
+}
 record_size() { # FILE: its size in bytes, 0 when it isn't there
   /usr/bin/stat -f %z "$1" 2>/dev/null || echo 0
 }
@@ -2274,7 +2283,13 @@ do_record() {
         emit_event task recording_failed error "Recording '$name' failed: $1" "metacomputer record status" \
           "name=$name" "mode=$mode" "reason=$reason"
         [ -s "$file" ] || rm -f "$file"        # (nothing came: what kept its name for it)
-        rm -f "$state"; die "$2"
+        # (RECORD_TO=guest: only the VM has the whole of it. Where that can't be noted, this record of it stays.)
+        if [ "$mode" = host ] || record_in_vm "$name" yes; then rm -f "$state"; fi
+        die "$2"
+      }
+      rec_stays() { # WHY: a video of the VM's that this Mac has no record of, and can't take up
+        record_in_vm "$name" yes || true
+        die "the video stays in the VM: $1"
       }
       rec_later() { # WHY: it can't be finished now; what there is of it stays as it is, under its private name
         die "the recording '$name' isn't finished: $1. Nothing of it is lost: metacomputer record stop finishes it"
@@ -2292,18 +2307,19 @@ do_record() {
         case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped (metacomputer recordings says where its file is, if it's here)" ;; esac
         # The path comes from the VM: the recorder's own folder and a plain name only, never written through a link.
         case "$path" in "$GUEST_RUN_DIR/manual/"*.mp4) ;; *) die "the VM's recorder named an unexpected file; it stays in the VM" ;; esac
-        name="$(basename "$path" .mp4)"; dir="$(record_dir)" || exit 1
+        name="$(basename "$path" .mp4)"
         [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "the VM's recorder named an unexpected file; it stays in the VM"
-        local taken="the video stays in the VM: $dir has a recording called $name already, finished or not"
-        record_taken "$dir" "$name" && die "$taken"
+        dir="$(record_dir)" || rec_stays "there's no folder for it here (above)"
+        local taken="$dir has a recording called $name already, finished or not"
+        record_taken "$dir" "$name" && rec_stays "$taken"
         # Ended when the recorder's stop answered; the stretches widened by how long that took (the end lies in between).
         id="$(record_id)"
         record_note --new format=2 "id=$id" "name=$name" mode=guest "dir=$dir" started=auto "stopping=$stop0" "ended=$stop1" \
           "unsure=$(record_between "$stop0" "$stop1")"
         record_reserve "$dir" "$name" "$id" || rc=$?
         [ "$rc" = 0 ] || rm -f "$state"
-        [ "$rc" != 1 ] || die "$taken"
-        [ "$rc" = 0 ] || die "the video stays in the VM: can't write in $dir"
+        [ "$rc" != 1 ] || rec_stays "$taken"
+        [ "$rc" = 0 ] || rec_stays "can't write in $dir"
       fi
       name="$(record_state name)"; mode="$(record_state mode)"; dir="$(record_state dir)"; started="$(record_state started)"
       fps="$(record_state fps)"; quality="$(record_state quality)"; ended="$(record_state ended)"; unsure="$(record_state unsure)"
@@ -2414,6 +2430,7 @@ do_record() {
         not_converted) rec_fail "it couldn't be converted to MP4 (the .mkv is kept)" "could not convert $out to MP4; the .mkv is kept and plays as it is" not_converted ;;
         copy_failed) rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (what arrived is kept as $out; the file stays in the VM: $(esc_text "$guest"))" copy_failed ;;
       esac
+      [ "$mode" = host ] || record_in_vm "$name" no || true
       [ "$mode" != host ] || [ -s "$log" ] || rm -f "$log"
       if [ "$started" = auto ]; then
         rm -f "$state"; ok "saved $out ($(du -h "$out" | cut -f1))"; return 0

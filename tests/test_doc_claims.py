@@ -440,6 +440,20 @@ def recordings_kept_apart():
             and '"$1/.$2."????????.{unfinished,copying,blanking}.{mkv,mp4}' in function_text("record_taken"))
 
 
+def delete_asks_for_recordings():
+    """vm delete finishes the computer's recording before anything is stopped or deleted, and asks the computer for those that
+    record stop left there whole (noted before its own record of one goes); each stops it without --force."""
+    rec, sh = function_text("do_record"), lambda f: fn_src("scripts/vm-commands.sh", f)
+    one, left, vd = sh("vm_delete_recording"), sh("vm_recordings_left"), sh("vm_delete")
+    return ('if [ "$mode" = host ] || record_in_vm "$name" yes; then rm -f "$state"; fi' in rec and rec.count("|| rec_stays ") == 3
+            and rec.count("&& rec_stays ") == 1 and one.index("( do_record stop ) || true") < one.index("vm_recordings_left")
+            and '[ "$force" = 1 ] || die' in one and one.index('[ "$force" != 1 ] || { warn') < one.index('[ "$asked" = 1 ] || die')
+            and one.count("Nothing was deleted") == 3 and "recordings --sync" in one and "return 1; }" in left
+            and '[ "$(record_size "$f")" != "$size" ] || continue 2' in left
+            and all(f.index("vm_delete_recording") < f.index("lock_fd_take 6") for f in (vd, sh("vm_delete_remote")))
+            and vd.index('runner_delete "$v"') < vd.index('rm -f "$RUN_DIR/recordings-in-vm"'))
+
+
 def asked_if_it_runs():
     """A failed ffmpeg or ffprobe is asked whether it runs at all (capture_gate.runs) before the file is what failed."""
     import capture_gate
@@ -1750,6 +1764,14 @@ CLAIMS = [
                     r"refused until the first one's files are moved or deleted\. Its private files carry an `ID` of their own, "
                     r"so `record stop` on one computer never changes, names or deletes what another recorded",
      lambda m: recordings_kept_apart()),
+    ("SECURITY.md", r"`vm delete` finishes the computer's desktop recording first\.\*\* Without `--force` it stops, and deletes "
+                    r"nothing, when that can't be done, and when only the computer has the whole video of one that `record stop` "
+                    r"was to copy, then or earlier \(.*?\)\. It says where the video is and how to copy it, and stops too when it "
+                    r"can't ask the computer about one",
+     lambda m: delete_asks_for_recordings()),
+    ("docs/commands.md", r"Finishes its desktop recording first, and refuses, unless `--force`, when it can't, or when only the VM "
+                         r"has the whole video of one that `record stop` was to copy \(it says how to copy it\)",
+     lambda m: delete_asks_for_recordings()),
     ("SECURITY.md", r"The hub's record of the shielded stretches keeps at least the last two days, and as much as a recording "
                     r"that isn't finished needs, up to 30 days\. When it can't be read, or doesn't reach back to a recording's "
                     r"start \(.*?\), the whole recording is blanked",

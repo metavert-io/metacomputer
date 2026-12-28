@@ -177,6 +177,13 @@ def function(src, name):
     return m.group(0)
 
 
+def vm_delete_step():
+    """vm delete's own functions about recordings, as written in scripts/vm-commands.sh."""
+    with open(os.path.join(LAB, "scripts", "vm-commands.sh")) as f:
+        src = f.read()
+    return "".join(function(src, name) for name in re.findall(r"^(vm_\w*recording\w*)\(\) \{", src, re.M))
+
+
 # Stand-ins for the VM and the CLI's helpers; the real functions under test come from bin/metacomputer.
 STUBS = r'''
 set -uo pipefail
@@ -1451,11 +1458,12 @@ def stop_cut_short_checks():
 
 # A VM whose recorder streams the video $GUEST_VIDEO, then nothing more until it's asked to stop ($STEP_DIR/streams goes),
 # and which hands that video over as one of its own (FAKE_VM=down: it can't be reached; quiet: it takes the question and
-# says nothing; gone: it hasn't got it any more).
+# says nothing; gone: it doesn't hand it over; half: only its first half).
 STREAMING_SSH = r"""#!/bin/bash
 said="$*"
 case "$said" in
-  *"cat '"*) case "${FAKE_VM:-up}" in down) exit 255 ;; quiet) exec sleep 600 ;; gone) exit 1 ;; *) exec cat "$GUEST_VIDEO" ;; esac ;;
+  *"cat '"*) case "${FAKE_VM:-up}" in down) exit 255 ;; quiet) exec sleep 600 ;; gone) exit 1 ;;
+      half) head -c "$(($(wc -c < "$GUEST_VIDEO") / 2))" "$GUEST_VIDEO"; exit 1 ;; *) exec cat "$GUEST_VIDEO" ;; esac ;;
   *"desktop-record stream '"*) [ "${FAKE_VM:-up}" != fails ] || exit 1 ;;
   *) exit 0 ;;
 esac
@@ -1483,6 +1491,7 @@ gssh() { # FAKE_VM=down: it can't be reached; fails: its recorder doesn't start;
     *"desktop-record stop"*) if [ -e "$TD/streams" ]; then echo "stream:$(cat "$TD/streams")"; rm -f "$TD/streams"
                              elif [ -e "$TD/records" ]; then echo "$GUEST_RUN_DIR/manual/$(cat "$TD/records").mp4"; rm -f "$TD/records"
                              else echo "not recording"; fi ;;
+    *"wc -c"*) shift; bash -c "${*//$GUEST_RUN_DIR/$TD/guest}" ;;        # (its own files are in $TD/guest)
   esac
 }
 exec 6</dev/null
@@ -1748,7 +1757,6 @@ def own_name_checks():
               and ev["data"]["duration_s"] is None and ev["data"]["key_moments"] is None, (r.stderr, side, ev))
 
         # vm delete: the record of what was on screen goes with the computer, so its recording is finished first.
-        vmc = open(os.path.join(LAB, "scripts", "vm-commands.sh")).read()
         got = {}
         for what, stop, force in (("none", "false", 0), ("done", 'rm -f "$RUN_DIR/manual-recording"', 0), ("stuck", "false", 0),
                                   ("forced", "false", 1)):
@@ -1756,7 +1764,7 @@ def own_name_checks():
                 with open(state, "w") as f:
                     f.write(f"format=2\nid={RID}\nname=x\ndir={rec}\n")
                 open(os.path.join(rec, f".x.{RID}.unfinished.mkv"), "w").close()
-            r = run_bash(cli_script(td, record_funcs(), function(vmc, "vm_delete_recording")
+            r = run_bash(cli_script(td, record_funcs(), vm_delete_step()
                                     + f"do_record() {{ echo STOP; {stop}; }}\nforce={force}\nvm_delete_recording; echo WENT-ON"), env)
             got[what] = ("STOP" in r.stdout, "WENT-ON" in r.stdout, r.stderr.strip())
         check("vm delete finishes the computer's recording first; one that can't be stops it before anything is deleted, "
@@ -1951,7 +1959,6 @@ def two_computers_checks():
               "VM's by that name stays there", all(v == (True, True, True, True) for v in got.values()), got)
 
         # vm delete --force of a computer whose recording can't be finished: a name nothing came for is free again.
-        vmc = function(open(os.path.join(LAB, "scripts", "vm-commands.sh")).read(), "vm_delete_recording")
         got = {}
         for came in (0, 9):
             name = f"goes{came}"
@@ -1960,7 +1967,7 @@ def two_computers_checks():
                 part = os.path.join(rec, f".{name}.{re.search('^id=(.*)$', open(b.state).read(), re.M)[1]}.copying.mp4")
                 with open(part, "wb") as f:
                     f.write(b"x" * came)
-            r = b.cli(f"{vmc}\nforce=1\nvm_delete_recording; echo WENT-ON", FAKE_VM="down")
+            r = b.cli(vm_delete_step() + "force=1\nvm_delete_recording; echo WENT-ON", FAKE_VM="down")
             got[came] = "WENT-ON" in r.stdout, sorted(size for size, _t in files(name).values()), \
                 "stays unfinished" in r.stderr, "goes with the computer" in r.stderr
             os.remove(b.state)
@@ -1972,6 +1979,119 @@ def two_computers_checks():
         for d in ("a", "b", "a-host", "b-host"):
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(td, d, "streams"))
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def only_in_vm_checks():
+    """vm delete of a computer that has the only whole video of a recording (RECORD_TO=guest): record stop couldn't bring it
+    here, and has nothing left to finish."""
+    print("# vm delete, and a recording that only the computer has whole")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-vmdel-")
+    video, junk = os.path.join(td, "white.mp4"), os.path.join(td, "junk.mp4")
+
+    def computer(name, made=video):
+        """One whose recorder is making NAME, which is in its folder too (as record stop finds it)."""
+        c = Computer(os.path.join(td, name), os.path.join(td, name, "rec"), made)
+        c.inside = os.path.join(c.td, "guest", "manual", name + ".mp4")
+        c.synced = os.path.join(c.td, "lab", "recordings", "guest-runs", "manual", name + ".mp4")
+        os.makedirs(os.path.dirname(c.inside))
+        c.cli(f"do_record start {name}", "RECORD_TO=guest")
+        os.makedirs(os.path.dirname(c.synced))
+        shutil.copy(made, c.inside)
+        return c
+
+    def delete(c, force=0, vm="up"):
+        """vm delete's own step: whether it goes on, and what it says."""
+        r = c.cli(vm_delete_step() + f"force={force}\nvm_delete_recording; echo WENT-ON", FAKE_VM=vm)
+        return "WENT-ON" in r.stdout, r.stderr
+
+    def refused(got, c, *words):
+        path = "/home/u/metacomputer-runs/manual/" + os.path.basename(c.inside)
+        return not got[0] and all(w in got[1] for w in ("DIE not deleting", path, "--force", "Nothing was deleted", *words))
+
+    def case(kind):
+        c = computer(kind, junk if kind == "secret" else video)
+        if kind == "answer":
+            os.remove(os.path.join(c.td, "records"))                          # its recorder had ended
+        if kind == "secret":
+            with open(os.path.join(c.run, "capture-shields.jsonl"), "w") as f:
+                f.writelines(json.dumps({"event": ev, "id": "s1", "t": time.time() + t}) + "\n"
+                             for ev, t in (("start", -0.2), ("end", -0.1)))
+        first, again = delete(c, vm={"half": "half", "nothing": "gone"}.get(kind, "up")), delete(c)
+        return {"first": refused(first, c, "recordings --sync"), "again": refused(again, c, "recordings --sync"),
+                "off": refused(delete(c, vm="down"), c, "can't be asked"), "state": os.path.exists(c.state),
+                "forced": [go and "goes with" in said and kind + ".mp4" in said
+                           for go, said in (delete(c, 1), delete(c, 1, "down"))], "said": (first, again)}, c
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=2:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        with open(junk, "wb") as f:
+            f.write(open(video, "rb").read()[:60] + b"no video after all" * 99)
+        kinds = {"half": "its copy came in part", "nothing": "nothing of it came", "answer": "the recorder didn't hand it over",
+                 "secret": "a secret was on screen and it couldn't be blanked"}
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = dict(zip(kinds, pool.map(case, kinds)))
+        for kind, what in kinds.items():
+            g = got[kind][0]
+            check(f"vm delete, {what}: it stops there, says where the video is and how to copy it, and the next one does too; so "
+                  "does one while the computer can't be asked; --force goes on, and says what goes with it",
+                  g["first"] and g["again"] and g["off"] and g["forced"] == [True, True] and not g["state"], g)
+
+        c = got["half"][1]
+        with open(c.synced, "wb") as f:
+            f.write(open(video, "rb").read()[:-1])
+        part = delete(c)
+        shutil.copy(c.inside, c.synced)
+        whole = delete(c)
+        os.remove(c.synced)
+        with open(os.path.join(c.run, "recordings-in-vm"), "a") as f:
+            f.write("yes other\n")
+        shutil.copy(video, os.path.join(os.path.dirname(c.inside), "other.mp4"))
+        two = delete(c)
+        for name in ("half", "other"):
+            os.remove(os.path.join(os.path.dirname(c.inside), name + ".mp4"))
+        gone = delete(c)
+        check("vm delete goes on without a word once recordings --sync has copied that video whole, not a part of it, and when it "
+              "isn't in the computer any more; with two, it names both", refused(part, c) and refused(two, c)
+              and "/manual/half.mp4, /home/u/metacomputer-runs/manual/other.mp4)" in two[1] and whole == gone == (True, ""),
+              (part, whole, two, gone))
+
+        # The same name again, which this time comes whole and is then moved away; a recording that came whole at once.
+        c = got["nothing"][1]
+        c.cli("do_record start nothing", "RECORD_TO=guest")
+        r = c.cli("do_record stop")
+        os.rename(os.path.join(c.rec, "nothing.mp4"), os.path.join(td, "moved.mp4"))
+        fine = computer("fine")
+        did, said = delete(fine)
+        check("vm delete goes on once a recording has come whole, wherever it is now", r.returncode == 0
+              and delete(c) == (True, "") and did and not said and os.path.exists(os.path.join(fine.rec, "fine.mp4")),
+              (r.stderr[-300:], did, said))
+
+        # Not noted here (the VM's own doing), and its name is taken here; and a note that can't be made.
+        c = Computer(os.path.join(td, "own"), os.path.join(td, "own", "rec"), video)
+        c.inside = os.path.join(c.td, "guest", "manual", "own.mp4")
+        os.makedirs(os.path.dirname(c.inside))
+        shutil.copy(video, c.inside)
+        for path, text in ((os.path.join(c.rec, "own.mp4"), "another"), (os.path.join(c.td, "records"), "own")):
+            with open(path, "w") as f:
+                f.write(text)
+        r = c.cli("do_record stop")
+        check("...and stops for one that record stop left in the VM because its name is taken here", r.returncode != 0
+              and "stays in the VM" in r.stderr and refused(delete(c), c), (r.stderr, delete(c)))
+        # The computer itself isn't there any more, or was replaced (what was only in it was copied or given up then).
+        away = c.cli(vm_delete_step() + "force=0; DP_VM=absent\nvm_delete_recording; echo WENT-ON", FAKE_VM="down")
+        r = c.cli(function(open(CLI).read(), "restore_from") + "vm_lock_or_die() { :; }\nexpect_guard() { :; }\n"
+                  "vm_exists() { return 1; }\nmc_clone_args() { :; }\ndo_start() { echo STARTED; }\nLUME=true\n"
+                  "restore_from base baseline reset")
+        check("...and goes on when there's no such computer any more, and after a reset, even while it can't be asked",
+              "WENT-ON" in away.stdout and not away.stderr and "STARTED" in r.stdout and delete(c, vm="down") == (True, ""),
+              (away.stderr, r.stdout, r.stderr, delete(c, vm="down")))
+        c = computer("unnoted")
+        os.mkdir(os.path.join(c.run, "recordings-in-vm"))
+        did, said = delete(c, vm="half")
+        check("one that can't be noted keeps this Mac's record of the recording, and vm delete stops for that", not did
+              and "isn't finished" in said and os.path.exists(c.state), (did, said))
+    finally:
         shutil.rmtree(td, ignore_errors=True)
 
 
@@ -2616,6 +2736,7 @@ def main():
         own_name_checks()
         starting_checks()
         two_computers_checks()
+        only_in_vm_checks()
         last_steps_checks()
         probe_checks()
         description_checks()

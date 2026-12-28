@@ -2028,6 +2028,11 @@ say which mode is.
   another start by that name, on whichever computer, is refused until the first one's files are moved or deleted. Its
   private files carry an `ID` of their own, so `record stop` on one computer never changes, names or deletes what another
   recorded.
+- **`vm delete` finishes the computer's desktop recording first.** Without `--force` it stops, and deletes nothing, when
+  that can't be done, and when only the computer has the whole video of one that `record stop` was to copy, then or earlier
+  (`RECORD_TO=guest`: the copy was cut short, or a secret was on screen and it couldn't be blanked). It says where the video
+  is and how to copy it, and stops too when it can't ask the computer about one. Whatever else is in the VM's
+  `~/metacomputer-runs` goes with the VM: `metacomputer recordings --sync` copies it first.
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.

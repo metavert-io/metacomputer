@@ -296,10 +296,14 @@ All notable changes to metacomputer are recorded here. The format follows
   network ACL of its own; with every zone full it names them.
 - **An interrupted `record stop` loses nothing** (`bin/metacomputer`, `lib/recording.py`; SECURITY.md "Recordings"). Run
   it again and it goes on where it was: `metacomputer recordings` and `record status` say when a recording is unfinished.
-  The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`, which stops when it
-  can't be finished (`--force` deletes the computer anyway). With `RECORD_TO=guest`, a recording waits for a VM that can't
-  be reached. ffmpeg never goes on by itself after the command is gone. When only the video says when such a recording
-  ended, its description file says so (`end_estimated`) and its event gives no length or number of key moments.
+  The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`. With `RECORD_TO=guest`,
+  a recording waits for a VM that can't be reached. ffmpeg never goes on by itself after the command is gone. When only the
+  video says when such a recording ended, its description file says so (`end_estimated`) and its event gives no length or
+  number of key moments.
+- **`vm delete` stops when a desktop recording would be lost with the computer** (`scripts/vm-commands.sh`,
+  `bin/metacomputer`): when it can't be finished, and when only the computer has its whole video (`RECORD_TO=guest`, and
+  `record stop` couldn't bring it to this Mac). It says where the video is and how to copy it; `--force` deletes the
+  computer anyway.
 - **Computers that record into one folder keep their recordings apart** (`bin/metacomputer`, `lib/recording.py`,
   `scripts/vm-commands.sh`; SECURITY.md "Recordings"). A name is one recording's from `record start` on, with
   `RECORD_TO=guest` too: a second start by that name says so, on whichever computer. What there is of an unfinished

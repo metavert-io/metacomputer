@@ -1469,6 +1469,10 @@ VM, and checks:
   unfinished recordings by one name (one of them an earlier version's) wait side by side, and each is finished with its own
   video, black where its own screen showed a secret. A start that fails, and a `vm delete --force` before anything came,
   leave nothing;
+- `vm delete` when only the computer has a recording's whole video (its copy was cut short or never came, its recorder said
+  something else, it couldn't be blanked, its name was taken here): it stops and says how to copy the video, the second time
+  too, and while the computer can't be asked. It goes on once that video is here whole, or not in the computer any more,
+  and with `--force`;
 - what ffprobe and ffmpeg are asked about a video, with stand-ins that write it down: its format and that file only, for a
   length, a contact sheet, the MP4 and the blanking, and nothing about a file that isn't a video by its first bytes; a
   length that isn't a number above 0, or that comes with an error, is none; one time limit for the lengths of a listing;

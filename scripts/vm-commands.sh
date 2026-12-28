@@ -1040,6 +1040,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
     runner_delete "$v" >/dev/null || die "couldn't delete $v (above); deleted so far: ${gone[*]:-nothing}"
     gone+=("$v")
   done
+  rm -f "$RUN_DIR/recordings-in-vm"      # (its recordings went with it)
   if [ -n "$settings_file" ]; then
     rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
     if [ "$DP_RUN" = 1 ]; then
@@ -1083,16 +1084,48 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
 # anything of the computer goes: what was on screen is known only from its runtime folder, so without that the video
 # could never be checked, and would keep its private name. With --force, one that can't be finished is left at that.
 vm_delete_recording() {
-  [ -s "$RUN_DIR/manual-recording" ] || return 0
-  say "finishing the desktop recording first"
-  ( do_record stop ) || true      # (a subshell: one that can't be saved ends with die)
-  [ -s "$RUN_DIR/manual-recording" ] || return 0
-  [ "$force" = 1 ] || die "not deleting $VM_NAME: its recording isn't finished (above). Finish it first (metacomputer --vm $VM_NAME record stop), or add --force to delete the computer anyway. Nothing was deleted"
-  local name dir f; name="$(record_state name)"; dir="$(record_state dir)"
-  f="$(record_private "$dir" "$name" "$(record_state id)" unfinished mp4)"
-  [ -s "$f" ] || rm -f "$f"       # (what kept its name, while nothing had come)
-  if record_taken "$dir" "$name"; then warn "the recording '$name' stays unfinished: metacomputer recordings says where its file is"
-  else warn "nothing of the recording '$name' has come to this Mac: it goes with the computer"; fi
+  local name dir f names at="" asked=1
+  if [ -s "$RUN_DIR/manual-recording" ]; then
+    say "finishing the desktop recording first"
+    ( do_record stop ) || true      # (a subshell: one that can't be saved ends with die)
+  fi
+  if [ -s "$RUN_DIR/manual-recording" ]; then
+    [ "$force" = 1 ] || die "not deleting $VM_NAME: its recording isn't finished (above). Finish it first (metacomputer --vm $VM_NAME record stop), or add --force to delete the computer anyway. Nothing was deleted"
+    name="$(record_state name)"; dir="$(record_state dir)"
+    f="$(record_private "$dir" "$name" "$(record_state id)" unfinished mp4)"
+    [ -s "$f" ] || rm -f "$f"       # (what kept its name, while nothing had come)
+    if record_taken "$dir" "$name"; then warn "the recording '$name' stays unfinished: metacomputer recordings says where its file is"
+    else warn "nothing of the recording '$name' has come to this Mac: it goes with the computer"; fi
+  fi
+  # One that record stop couldn't bring here whole, now or before, has nothing left to finish: only the computer has it.
+  [ "${DP_VM:-}" != absent ] || return 0        # (there's none any more)
+  names="$(vm_recordings_left)" || asked=0
+  [ -n "$names" ] || return 0
+  for name in $names; do at="${at:+$at, }$GUEST_RUN_DIR/manual/$name.mp4"; done
+  [ "$force" != 1 ] || { warn "the only whole video of a recording goes with $VM_NAME: $at"; return 0; }
+  [ "$asked" = 1 ] || die "not deleting $VM_NAME: it may have the only whole video of a recording ($at), and it can't be asked. Start it and run this again, or add --force to delete it anyway. Nothing was deleted"
+  die "not deleting $VM_NAME: only it has the whole video of a recording ($at). Copy it first (metacomputer --vm $VM_NAME recordings --sync; in your own terminal when a secret was on screen), or add --force to delete it too. Nothing was deleted"
+}
+# The recordings whose whole video only the computer has, a name a line: those that record stop left there (bin/metacomputer
+# record_in_vm) and that are there still, unless a file of that size is here, from recordings --sync or as the recording.
+# When the computer can't be asked: 1, and all that were left there.
+vm_recordings_left() {
+  local names n f size said
+  names="$(awk '{said[$2 ""] = $1} END {for (n in said) if (said[n] == "yes") print n}' "$RUN_DIR/recordings-in-vm" 2>/dev/null \
+    | grep -xE '[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}' | sort)"
+  [ -n "$names" ] || return 0
+  # (Names of plain characters only, so they're words here and in the computer's shell.)
+  said="$(vm_answer 65536 60 "cd '$GUEST_RUN_DIR/manual' 2>/dev/null || exit 0; for n in $(printf '%s ' $names); do [ ! -s \"\$n.mp4\" ] || echo \$(wc -c < \"\$n.mp4\") \"\$n\"; done" 2>/dev/null)" \
+    || { printf '%s\n' "$names"; return 1; }
+  for n in $names; do
+    size="$(printf '%s\n' "$said" | awk -v n="$n" '$2 "" == n "" && $1 ~ /^[0-9]+$/ {print $1; exit}')"
+    [ -n "$size" ] || continue
+    for f in "$LAB_ROOT/recordings/guest-runs/manual/$n.mp4" "${RECORD_DIR:-$LAB_ROOT/recordings/manual}/$n.mp4"; do
+      [ "$(record_size "$f")" != "$size" ] || continue 2
+    done
+    printf '%s\n' "$n"
+  done
+  return 0
 }
 # vm delete of a computer elsewhere (MC_REMOTE): a provider's instance (and its boot volume) is deleted at the
 # provider, and its network with the last one; your own server is left exactly as it is (its accounts and desktop stay:
