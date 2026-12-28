@@ -346,7 +346,6 @@ class Detector:
             reach.append(far)
 
         memo, cues = {}, {}         # (each bounded: MEMO_MAX)
-        shortest = (self.site_wide if strong else self.labelled)[0]
 
         def covered(a, b):
             i = bisect.bisect_right(starts, a) - 1
@@ -366,6 +365,11 @@ class Detector:
             return bool(DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
                                                     for label, n in names.get(t, ()))
 
+        def value_at(tok):
+            """Where the value of a `name=value` token starts when its name is words; 0 for any other token."""
+            nv = _NAME_EQ.match(tok)
+            return nv.end() if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p) else 0
+
         def judged(tok, start):
             """(start, end, kind) of what a guess hides of a token; () when it's passed over, None when it's no key's."""
             if tok.startswith("//"):
@@ -375,16 +379,15 @@ class Detector:
             whole, tok = tok, tok[:before_known(start, start + len(tok)) - start]
             if tok.isdigit() or an_id(tok, start):
                 return ()
-            nv = _NAME_EQ.match(tok)
             cands = [(tok, start, True)]
-            if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
-                val = tok[nv.end():]
-                if val.isdigit() or an_id(val, start + nv.end()):
+            if eq := value_at(tok):
+                val = tok[eq:]
+                if val.isdigit() or an_id(val, start + eq):
                     return ()           # the driver's name=number or name=id (window_id=12345678): no guess
                 # The value alone first, then the whole token; the whole token is never a random string when the value
                 # is a run of words in a command's output (the name before it doesn't make it random), but it's still
                 # a labelled secret next to a label.
-                cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]
+                cands = [(val, start + eq, True), (tok, start, not (words_ok and wordy(val)))]
             if any(covered(at, at + len(t)) for t, at, _r in cands):
                 return ()               # (a known format already masks it, or its whole value)
             for t, at, random_ok in cands:
@@ -405,9 +408,10 @@ class Detector:
                 # What's only too short for a key without the code's letters (it has a digit and a letter of its own, and isn't
                 # words) is judged with them, and masked from after them.
                 got = judged(tok[after - start:], after)
-                if (got is None and len(own) < shortest and _DIGIT.search(own) and _LETTER.search(own)
-                        and not (words_ok and wordy(own)) and (got := judged(tok, start))):
-                    got = max(after, got[0]), *got[1:]
+                if (got is None and _DIGIT.search(own) and _LETTER.search(own)
+                        and not (words_ok and wordy(own[value_at(own):])) and (got := judged(tok, start))):
+                    least, _bits = self.labelled if got[2] is LABELLED else self.site_wide
+                    got = (max(after, got[0]), *got[1:]) if len(own) < least else None
             elif covered(after, m.end()):
                 continue                    # (a known format right after a code)
             else:

@@ -697,7 +697,8 @@ def offline_masks(td, cardmask, M):
           not left, left)
     long_n = '{"x": 0.1234567890123456, "n": [%s], "e": 1.5e-7, "s": "17.41"%s}'
     left = []
-    for n in ("17.4111111111111111", "-4242424242424242.5", "4242424242424242e0", "4242424242424242"):
+    for n in ("17.4111111111111111", "-4242424242424242.5", "4242424242424242e0", "4242424242424242", "4.2424242424242425e15",
+              "424242424242424.25E1"):
         for more in ("", ', "expiry": "11/30"'):
             t = cardmask.mask_value({"text": long_n % (n, more)}, act)[0]["text"]
             want = dict(json.loads(long_n % ("0", more)), n=[M], **({"expiry": cardmask.EXP_MASK} if more else {}))
@@ -709,6 +710,14 @@ def offline_masks(td, cardmask, M):
                 left.append(t)
     check("...and a number with a card number among its digits goes whole, so the text is still JSON, its other numbers as they were",
           not left, left)
+    counted = [cardmask.mask_value(v, act)[1] for v in ('{"a": 17.4242424242424242, "b": 17.4111111111111111}', "[4.2424242424242425e15]",
+                                                        {"n": 4242424242424242.5, "m": 0.4242424242424242, "o": 1735401234567.5})]
+    check("...each counted; one that isn't in a text, by what's before its point", counted == [2, 1, 1], counted)
+    whole = '{"cvc": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
+    whole %= "a" * ((4 << 20) - len(whole) + 2)
+    out, n = cardmask.mask_value(whole, act)
+    check("...and in the longest text that's read as JSON, all of it is still masked", len(whole) == 4 << 20 and n == 3
+          and json.loads(out)["cvc"] == cardmask.CVC_MASK and "4242" not in out, (len(whole), n, out[:200]))
     icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
     got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]
     check("...and its other characters stay what they are", json.loads(got) == dict(icons, rows=["Security code", cardmask.CVC_MASK]), got)

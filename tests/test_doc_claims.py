@@ -434,7 +434,8 @@ def card_json_text():
     twice = '{"note": "4242 4242 4242 4242", "note": ""}'
     if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
         return False
-    if json.loads(cardmask.mask_value('{"n": 17.4242424242424242}', CARD_HINTS)[0]) != {"n": cardmask.CARD_MASK}:
+    numbers = cardmask.mask_value('{"n": 17.4242424242424242, "m": 4.2424242424242425e15, "expiry": "11/30"}', CARD_HINTS)
+    if (json.loads(numbers[0]), numbers[1]) != ({"n": cardmask.CARD_MASK, "m": cardmask.CARD_MASK, "expiry": cardmask.EXP_MASK}, 3):
         return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
@@ -4561,8 +4562,8 @@ CLAIMS = [
     ("SECURITY.md", r"Text that is JSON, and a resource's JSON blob,\s+are masked as JSON, so their fields' names count, and as "
                     r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
                     r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A number with a "
-                    r"card number among its digits \(`17\.4242424242424242`\) goes whole\. \(Where a field is written "
-                    r"twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
+                    r"card number among its digits \(`17\.4242424242424242`, `4\.2424242424242425e15`\) goes whole\.\s+"
+                    r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
                     r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON\. In other text the "

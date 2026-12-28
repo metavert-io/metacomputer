@@ -11,8 +11,8 @@ passed on.
 Always: a card number. A run of 12-19 digits that starts like a card (2-6) and passes the card check, written whole or in
 groups with up to three separators between them (spaces of any kind, dashes, dots, slashes, quotes and commas: so a number
 split across a JSON list's strings counts too), standing on its own (no letter or digit right before or after it, so a
-hash's or an identifier's digits aren't touched), and a JSON number of that shape (a whole number or a float with nothing
-after the point), becomes CARD_MASK. (A number run into other digits or letters, or spelled some other way on purpose,
+hash's or an identifier's digits aren't touched), and a JSON number of that shape (all of it, or what's before its
+point), becomes CARD_MASK. (A number run into other digits or letters, or spelled some other way on purpose,
 isn't caught: pattern masking can't stop a VM that means to hide one.)
 
 While a purchase is open (the vault's <vault folder>/purchases-active.json, which holds shapes and a fingerprint, never a
@@ -362,8 +362,6 @@ def _object_kinds(d):
     return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
-# JSON's strings, and its numbers whole.
-_JSON_NUMBERS = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?')
 _LONG_DIGITS = re.compile("[0-9]{12,}")
 # JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.
 _JSON_PIECES = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
@@ -372,21 +370,14 @@ _BACK = {v: k for k, v in _ASIDE.items()}
 _ASIDE_CHARS = re.compile("[\ue000-\ue009]")
 
 
-def _parsed(s, fields=None):
-    """The object or list that a text is as JSON; None for any other text. fields: makes an object of its fields."""
+def _parsed(s, **hooks):
+    """The object or list that a text is as JSON; None for any other text. hooks: json.loads's."""
     if s.lstrip()[:1] not in ("{", "[") or len(s) > (4 << 20):
         return None
     try:
-        return json.loads(s, object_pairs_hook=fields)
+        return json.loads(s, **hooks)
     except ValueError:
         return None
-
-
-def _whole_number(m):
-    """A number of JSON with a card number among its digits (17.4242424242424242): the mask's words, as a string, in place of
-    all of it (what's left of it would be no JSON, and JSON reads fewer digits of it than the text has)."""
-    s = m.group()
-    return json.dumps(CARD_MASK) if s[0] != '"' and any(is_card(d) for d in _LONG_DIGITS.findall(s)) else s
 
 
 def _set_aside(m):
@@ -402,26 +393,30 @@ def _json_text(s, active, kinds):
     """While a purchase is open: text that is a JSON object or list, masked as JSON (its fields' names count, and kinds, the
     card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
     its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON."""
-    twice = []
+    twice, hidden = [], []
 
     def fields(pairs):
         out = dict(pairs)
         if len(out) < len(pairs):
             twice.append(True)
         return out
-    obj = _parsed(s, fields) if active else None
+
+    def number(digits):
+        # (17.4242424242424242, whole: what a mask left of it would be no JSON, and a float keeps fewer digits than it has)
+        if any(is_card(d) for d in _LONG_DIGITS.findall(digits)):
+            hidden.append(True)
+            return CARD_MASK
+        return float(digits)
+    obj = _parsed(s, object_pairs_hook=fields, parse_float=number) if active else None
     if obj is None:
         return None
-    whole = _JSON_NUMBERS.sub(_whole_number, s) if _LONG_DIGITS.search(s) else s
-    if whole != s:
-        obj = _parsed(whole, fields)
     obj, n = mask_value(obj, active, kinds)
+    n += len(hidden)
     if twice and not n:
         return None                         # (JSON keeps one of two fields with one name, the text has both)
-    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], whole)
+    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
     out, more = mask(_JSON_PIECES.sub(_set_aside, text), active, as_json=True)
-    n += more + (whole != s)
-    return (out.translate(_BACK), n) if n else (s, 0)
+    return (out.translate(_BACK), n + more) if n + more else (s, 0)
 
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
@@ -477,7 +472,7 @@ def mask_value(value, active=(), kinds=()):
         if isinstance(v, int) and not isinstance(v, bool) and is_card(str(abs(v))):
             count[0] += 1
             return CARD_MASK
-        if isinstance(v, float) and v == v and abs(v) < 1e20 and v.is_integer() and is_card(str(int(abs(v)))):
+        if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):     # (4242424242424242.5, too)
             count[0] += 1
             return CARD_MASK
         return v
