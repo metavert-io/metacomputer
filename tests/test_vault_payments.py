@@ -695,6 +695,20 @@ def offline_masks(td, cardmask, M):
         '{"note": "4242 4242 4242 4242", "note": "x"}', '{"cvc": 123, "cvc": 0}', '{"n": 17.4242424242424242}')) if re.search("4242|123", t)]
     check("...but not one that JSON reads as less than it says (a field written twice, a number with more digits than it keeps)",
           not left, left)
+    long_n = '{"x": 0.1234567890123456, "n": [%s], "e": 1.5e-7, "s": "17.41"%s}'
+    left = []
+    for n in ("17.4111111111111111", "-4242424242424242.5", "4242424242424242e0", "4242424242424242"):
+        for more in ("", ', "expiry": "11/30"'):
+            t = cardmask.mask_value({"text": long_n % (n, more)}, act)[0]["text"]
+            want = dict(json.loads(long_n % ("0", more)), n=[M], **({"expiry": cardmask.EXP_MASK} if more else {}))
+            try:
+                same = json.loads(t) == want
+            except ValueError:
+                same = False
+            if not same:
+                left.append(t)
+    check("...and a number with a card number among its digits goes whole, so the text is still JSON, its other numbers as they were",
+          not left, left)
     icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
     got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]
     check("...and its other characters stay what they are", json.loads(got) == dict(icons, rows=["Security code", cardmask.CVC_MASK]), got)

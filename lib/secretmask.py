@@ -182,9 +182,12 @@ _ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
 _LETTERS = r"(?:u001[bB]|x1[bB]|033|e)" + _COLOUR + r"|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[bfnrt]"
 _CODES = re.compile(r"\\(?:" + _LETTERS + ")")
 _ESCAPES = re.compile(r"\\(?:(" + _LETTERS + r")|[\s\S])")
-# Where JSON wrote a part of a text: an object or a list, or a row of the driver's tree (its strings are written as JSON's).
-_WRITTEN = re.compile(r'^ *- \[\d{1,7}\] [a-z][a-z ]{0,40}? "(?P<row>.*)|[\[{](?=\s*["\[{])', re.M)
+# Where JSON wrote a part of a text: an object, a list with a string, a list or an object in it (after any numbers and such),
+# or a row of the driver's tree (its strings are written as JSON's).
+_WRITTEN = re.compile(r'^ *- \[\d{1,7}\] [a-z][a-z ]{0,40}? "(?P<row>.*)|\{(?=\s*")'
+                      r'|\[(?=\s*(?:(?:-?\d[\d.eE+-]*|true|false|null)\s*,\s*)*["\[{])', re.M)
 _DECODE = json.JSONDecoder().raw_decode
+_DIGIT, _LETTER = re.compile("[0-9]"), re.compile("[A-Za-z]")
 JSON_TRIES = 16                           # (how many parts that look like JSON and aren't, before a text's others aren't tried)
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
@@ -343,6 +346,7 @@ class Detector:
             reach.append(far)
 
         memo, cues = {}, {}         # (each bounded: MEMO_MAX)
+        shortest = (self.site_wide if strong else self.labelled)[0]
 
         def covered(a, b):
             i = bisect.bisect_right(starts, a) - 1
@@ -398,9 +402,11 @@ class Detector:
             if after == start:
                 got = judged(tok, start)
             elif codes.sure[start] == BLANK:
-                # What's too short for a key without the code's letters is judged with them, and masked from after them.
+                # What's only too short for a key without the code's letters (it has a digit and a letter of its own, and isn't
+                # words) is judged with them, and masked from after them.
                 got = judged(tok[after - start:], after)
-                if got is None and (got := judged(tok, start)):
+                if (got is None and len(own) < shortest and _DIGIT.search(own) and _LETTER.search(own)
+                        and not (words_ok and wordy(own)) and (got := judged(tok, start))):
                     got = max(after, got[0]), *got[1:]
             elif covered(after, m.end()):
                 continue                    # (a known format right after a code)

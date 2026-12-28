@@ -5021,7 +5021,8 @@ named like one counts at any depth, whatever the fields on the way are called, a
 object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
 are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
 second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
-it was. (Where a field is written twice and the first finds nothing, all of it is masked as plain text.) A line
+it was. A number with a card number among its digits (`17.4242424242424242`) goes whole. (Where a field is written twice
+and the first finds nothing, all of it is masked as plain text.) A line
 break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
 a detail right after one is masked, and the text stays JSON. In other text the digits after a backslash can be its own,
 so a detail is looked for with them and without them. The hub

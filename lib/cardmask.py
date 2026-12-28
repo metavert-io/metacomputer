@@ -362,6 +362,9 @@ def _object_kinds(d):
     return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
+# JSON's strings, and its numbers whole.
+_JSON_NUMBERS = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?')
+_LONG_DIGITS = re.compile("[0-9]{12,}")
 # JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.
 _JSON_PIECES = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
 _ASIDE = {ord(d): 0xE000 + i for i, d in enumerate(string.digits)}
@@ -379,15 +382,19 @@ def _parsed(s, fields=None):
         return None
 
 
+def _whole_number(m):
+    """A number of JSON with a card number among its digits (17.4242424242424242): the mask's words, as a string, in place of
+    all of it (what's left of it would be no JSON, and JSON reads fewer digits of it than the text has)."""
+    s = m.group()
+    return json.dumps(CARD_MASK) if s[0] != '"' and any(is_card(d) for d in _LONG_DIGITS.findall(s)) else s
+
+
 def _set_aside(m):
     """A piece of JSON for the masks of text: a string as it is, but for one of the driver's own ids, an image's bytes and
     JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside."""
     s = m.group()
-    if s[0] == '"':
-        stays = (not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
-                 and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
-    else:
-        stays = is_card(s)                  # (a part of a longer number: a card number of its own is masked as JSON)
+    stays = (s[0] == '"' and not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
+             and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
     return s if stays else s.translate(_ASIDE)
 
 
@@ -405,12 +412,16 @@ def _json_text(s, active, kinds):
     obj = _parsed(s, fields) if active else None
     if obj is None:
         return None
+    whole = _JSON_NUMBERS.sub(_whole_number, s) if _LONG_DIGITS.search(s) else s
+    if whole != s:
+        obj = _parsed(whole, fields)
     obj, n = mask_value(obj, active, kinds)
     if twice and not n:
         return None                         # (JSON keeps one of two fields with one name, the text has both)
-    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
+    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], whole)
     out, more = mask(_JSON_PIECES.sub(_set_aside, text), active, as_json=True)
-    return (out.translate(_BACK), n + more) if n + more else (s, 0)
+    n += more + (whole != s)
+    return (out.translate(_BACK), n) if n else (s, 0)
 
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")

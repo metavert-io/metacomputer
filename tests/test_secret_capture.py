@@ -585,6 +585,12 @@ MUST_NOT_MASK = [
      json.dumps({"a": f"Notes\nKeys are kept here\none\ntwo\ncommit {HEX40}"}), ("normal",)),
     ("...each on a line of its own in JSON text", json.dumps({"note": "Ids:\n" + "\n".join(DRIVER_IDS.values())}),
      ("normal", "strong", "output")),
+    ("words right after a terminal's colour code or a quote JSON writes as a code, below a label (the digits there are the code's)",
+     "API key: \x1b[32mconfiguration\x1b[0m \x1b[38;5;208mApplication-Settings-View\x1b[0m\n" + json.dumps(["\u201cenvironment\u201d"]),
+     ("normal", "strong", "output")),
+    ("...a file's name and a name=words pair there, in a command's output",
+     "\x1b[32mstatus=ok_active_value_12\x1b[0m \x1b[38;5;208mrelease-notes-v2-ab\x1b[0m\n" + json.dumps(["\u201crelease-notes-v2-ab"]),
+     ("output",)),
     ("...right after an address's code, below a label, with digits alone and a name=number pair",
      f"API keys: https://a.example/?a=%3Dtab-{UUID}&b=%2F123456789012345&c=%3Fwindow_id=12345678901",
      ("normal", "strong", "output")),
@@ -621,6 +627,7 @@ def after_code_checks():
             once = written(key)             # (in JSON text, all of it or a part, and in a row of the driver's tree)
             for deep, t, w in ((0, said, key), (1, json.dumps({"a": said}), once), (1, json.dumps(said), once),
                                (1, f"done: {json.dumps([said])} (1 row)", once), (1, f"- [12] text {json.dumps(said)}", once),
+                               (1, json.dumps([-1.5, True, None, said]), once),
                                (2, json.dumps([json.dumps([said])]), written(once))):
                 for strong in (False, True):
                     found = list(secretmask.find_values([t], strong=strong))
@@ -640,6 +647,11 @@ def after_code_checks():
     check("...what's found is the key alone: with the letter after a path's backslash, without a code's (where the text can't "
           "say which, the longer of the two)", not wrong, (len(wrong), wrong[:3]))
     check("...and text that was JSON still is", not broken, (len(broken), broken[:3]))
+    log = "".join(f"[{i}, main] up\n[12:{i}] ok\n[2026-12-28 10:{i}] x\n" for i in range(10, 40))
+    box = [log + json.dumps({"a": f"API key: x\n{SHORT22}"})]
+    secretmask.mask_value(box)
+    check("...after a log's lines with numbers in brackets, too", box == [log + json.dumps({"a": f"API key: x\n{secretmask.MASK}"})],
+          box[0][-120:])
 
 
 def false_positive_checks():
@@ -672,6 +684,7 @@ def false_positive_checks():
     began = time.process_time()
     secretmask.mask_value(["\\" * 20_000 + "n"], strong=True)
     secretmask.mask_value(['{"a": [' * 20_000 + "\\n" + UNLABELLED], strong=True)
+    secretmask.mask_value(["[1, " * 40_000 + "\\n" + UNLABELLED, "[" + "1, " * 60_000 + "\\n" + UNLABELLED], strong=True)
     took = time.process_time() - began
     check("a long run of backslashes, or of what looks like JSON and isn't, costs what its length does, not its square (a page can "
           "send one)", took < 2, f"{took:.2f} s")
