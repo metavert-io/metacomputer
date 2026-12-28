@@ -1074,6 +1074,31 @@ def caps_currency_kept():
             and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap)
 
 
+def audit_lines_exact():
+    """A record's line must be exactly the canonical JSON it reads as: for audit --verify, for what goes to the sinks, and for
+    verify-audit.py (a local line, an OTLP or syslog record's, a webhook's whole body)."""
+    util, server, sinks, py = raw("vault/Util.swift"), raw("vault/Server.swift"), raw("vault/Sinks.swift"), raw("scripts/verify-audit.py")
+    v = server[server.index("func opAuditVerify("):server.index("// MARK: sealed browser sessions")]
+    p = sinks[sinks.index("func pendingEvents("):sinks.index("struct Delivery {")]
+    return ("-> Bool { line == Array(canonicalJSON(e).utf8) }" in util
+            and "let asWritten = auditLineAsWritten(raw, e), hashed = h == eventHash(e)" in v and "if !asWritten { bad.append(" in v
+            and "verified += asWritten && hashed ? 1 : 0" in v and "if !auditLineAsWritten(Array(l), e) {" in p
+            and "if canonical(ev) != raw:" in py and "if canonical(doc) != body:" in py)
+
+
+def audit_start_and_end():
+    """audit --verify is asked also when the log is gone (cmdAudit) and names that, an empty one, one whose first record isn't
+    number 1 or doesn't link to the zero hash (or to the line before it), and any line that isn't a record; lines without seq
+    and hash count as legacy only before the chain."""
+    server, cmd = raw("vault/Server.swift"), raw("vault/Commands.swift")
+    v = server[server.index("func opAuditVerify("):server.index("// MARK: sealed browser sessions")]
+    return ('if !a.has("verify") && !fileExists(paths.audit) {' in cmd
+            and "if !there {" in v and "} else if total == 0 {" in v and "if total == 1 && seq != 1 {" in v
+            and 'if (e["prev"] as? String) != (prev ?? zeroHash) {' in v and v.count("prev = sha256Hex(raw)") == 1
+            and 'if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else {' in v
+            and "known.sorted(by: { $0.key < $1.key }) where seen[seq] != h" in v)
+
+
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
     counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
@@ -4742,6 +4767,18 @@ CLAIMS = [
      and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (s.convex) wins.push(s.pts); else { if (concave) return false; concave = s.pts; } }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "for (const w of wins) { V = clipBy(V, w); if (!V.length) return false; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"A record counts only while its line is \*\*exactly what the vault wrote\*\*, its canonical\s+JSON\. With a key "
+                    r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
+     lambda m: audit_lines_exact()),
+    ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
+                    r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
+     lambda m: audit_start_and_end()),
+    ("SECURITY.md", r"Lines from before the chain, at the log's start, with no `seq`\s+or `hash`, are legacy too: the first record links "
+                    r"to the last of them",
+     lambda m: audit_start_and_end()),
+    ("docs/guide.md", r"`audit --verify` names\s+any record the vault didn't write or that was changed since, any gap, and a log that's\s+"
+                      r"gone or whose beginning is",
+     lambda m: audit_start_and_end() and audit_lines_exact()),
     ("SECURITY.md", r"Masking card details in what the agent reads is a defense against\s+accidental exposure to an agent that works with you, not against a malicious process running as you",
      lambda m: 'could still forge all of it (SECURITY.md, "Accepted limits")' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"is kept only as which refusal it was; the hub says it in its own words, with\s+the VM name and port it pinned when it started, never anything from the line",

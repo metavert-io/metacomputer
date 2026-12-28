@@ -559,10 +559,10 @@ log show --predicate 'subsystem == "io.metavert.metacomputer.vault"' --last 1d
 `verify-audit.py` recomputes every hash and checks the chain and the sequence
 (`--expect-start` and `--expect-head` pin the ends). Your own account could
 still rewrite the file and its hashes, but not the MACs: `audit --verify` names
-any record the vault didn't write. Records that were deleted, or never
-delivered before a rewrite, are simply missing, so copies sent off the Mac as
-events happen are the record to rely on. There are four kinds of these
-**audit sinks**, all optional:
+any record the vault didn't write or that was changed since, any gap, and a log that's
+gone or whose beginning is. Records cut off its end while the vault was locked are simply
+missing, so copies sent off the Mac as events happen are the record to rely on. There are
+four kinds of these **audit sinks**, all optional:
 
 | Kind | Sends to |
 | --- | --- |
@@ -1391,6 +1391,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
 | The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks. `metacomputer secrets audit --verify` names it; the sinks got an `audit_tamper` notice in its place. |
+| `secrets audit` says the audit log isn't there, or `audit --verify` that it starts at a later record | `audit.jsonl` was moved or deleted, or its beginning cut off. Put it back if you moved it. If you didn't, look at your audit sinks' copies: something running as you changed it. |
 | A program in the VM gets 401 from the proxy | The token expired, was revoked, or its secret changed: ask for a new one. |
 | `secrets token` or `fill` says to rebuild the VM | The VM predates the proxy or fill account: `metacomputer build --replace`, then `metacomputer secrets bind` again. |
 | `notify` says nobody was pinged | No event sink is set up. Add one in your own terminal (`metacomputer events sink add`). |

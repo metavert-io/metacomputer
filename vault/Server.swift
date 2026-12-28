@@ -2228,35 +2228,46 @@ final class UnlockServer {
     }
 
     /// Every record's creation MAC and the chain, checked by the one process holding the audit
-    /// key, and reconciled with what this unlock remembers writing. Lines that aren't records,
-    /// an empty log, and a record this unlock wrote that's missing or changed are all problems.
-    /// Records up to the vault's migration boundary predate the audit key: counted as legacy.
+    /// key, and reconciled with what this unlock remembers writing. A log that's gone, that's empty
+    /// or that starts anywhere but at the first record, lines that aren't records, a line that
+    /// isn't exactly as the vault writes it, and a record this unlock wrote that's missing or changed
+    /// are all problems. Records up to the vault's migration boundary predate the audit key: counted
+    /// as legacy, with the lines from before the chain (no seq, no hash) at the log's start.
     func opAuditVerify() -> [String: Any] {
         guard let p = try? load() else { return ["ok": false, "status": "error", "reason": "cannot read the vault"] }
-        guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else {
+        let there = fileExists(paths.audit)
+        guard let bytes = there ? try? readFileBytes(paths.audit, max: auditReadMax) : [] else {
             return ["ok": false, "status": "error", "reason": auditUnreadable]
         }
         var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, line = 0
-        var prev: String?
+        var prev: String?           // what the next record links to: the last one's hash, or that of the bytes of a line that isn't one
         var bad: [String] = []
         var seen: [Int: String] = [:]
         let known = knownSnapshot()
         for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: false) {
             line += 1
             if l.isEmpty { continue }
-            guard let e = parseJSONObject(Array(l)) else { bad.append("line \(line) isn't a record"); continue }
-            guard let seq = (e["seq"] as? NSNumber)?.intValue, let h = e["hash"] as? String else {
+            let raw = Array(l)
+            let read = parseJSONObject(raw)
+            guard let e = read, let seq = auditSeq(e), let h = e["hash"] as? String else {
                 // A line from before the chain existed is legacy only before the first chained record.
-                if total == 0 && lastSeq == 0 && p.legacyThrough >= 0 { legacy += 1 } else { bad.append("line \(line) has no seq or hash") }
+                if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else { bad.append("line \(line) isn't a record") }
+                prev = sha256Hex(raw)
                 continue
             }
             total += 1
-            if lastSeq != 0 && seq != lastSeq + 1 { bad.append("seq \(seq) follows \(lastSeq)") }
-            if h != eventHash(e) { bad.append("seq \(seq): its hash doesn't match") }
-            if let pr = prev, (e["prev"] as? String) != pr { bad.append("seq \(seq): doesn't link to the record before") }
+            let asWritten = auditLineAsWritten(raw, e), hashed = h == eventHash(e)
+            if !asWritten { bad.append("seq \(seq): isn't as the vault writes it (changed after it was written)") }
+            if !hashed { bad.append("seq \(seq): its hash doesn't match") }
+            if total == 1 && seq != 1 {
+                bad.append("the log starts at seq \(seq): the records before it are missing")
+            } else {
+                if total > 1 && seq != lastSeq + 1 { bad.append("seq \(seq) follows \(lastSeq)") }
+                if (e["prev"] as? String) != (prev ?? zeroHash) { bad.append("seq \(seq): doesn't link to the line before") }
+            }
             if let k = known[seq], k != h { bad.append("seq \(seq): not the record this unlock wrote") }
             if e.keys.contains("mac") {
-                if let m = e["mac"] as? String, m == auditRecordMAC(auditKey, e) { verified += 1 } else {
+                if let m = e["mac"] as? String, m == auditRecordMAC(auditKey, e) { verified += asWritten && hashed ? 1 : 0 } else {
                     bad.append("seq \(seq): fails its creation MAC")
                 }
             } else if seq <= p.legacyThrough {
@@ -2270,7 +2281,11 @@ final class UnlockServer {
             prev = h
             lastSeq = seq
         }
-        if total == 0 { bad.append("the log holds no records") }
+        if !there {
+            bad.append("the audit log isn't there: every unlock writes to it, so it was moved or deleted")
+        } else if total == 0 {
+            bad.append("the log holds no records")
+        }
         for (seq, h) in known.sorted(by: { $0.key < $1.key }) where seen[seq] != h {
             bad.append("seq \(seq), written by this unlock, is " + (seen[seq] == nil ? "missing" : "changed"))
         }

@@ -319,6 +319,16 @@ All notable changes to metacomputer are recorded here. The format follows
   `--merchant-max` for one store leaves the other stores' caps as they were. And what a card spent in another currency than
   its caps no longer counts as nothing: the purchases those caps cover are refused until it's older than the caps' period,
   and `policy` says so when you set them.
+- **`secrets audit --verify` fails when the audit log is gone or its beginning is missing** (`vault/Server.swift`;
+  SECURITY.md, "What each check proves"). A deleted `audit.jsonl` gave "No audit records yet" and success. `audit --head` and
+  plain `audit` say so too, and fail.
+- **A record in the audit log counts only while its line is exactly what the vault wrote.** One changed so that it still
+  read the same here (a key given twice, `16.9` for `16`) passed `audit --verify` and went to the audit sinks signed as
+  verified, though another program could read it differently. The sinks get an `audit_tamper` notice instead, and
+  `scripts/verify-audit.py` refuses such a line. It also counts lines without a hash at the log's start, and says that
+  nothing proves them.
+- **One bad line in the audit log stops nothing.** A line with a huge number ended the unlock, and half a line, left when
+  the power went, took the next record with it.
 
 ## [0.10.0] - 2026-12-23
 

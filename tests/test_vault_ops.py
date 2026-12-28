@@ -765,22 +765,60 @@ def run(td, procs):
         check("init without a Secure Enclave: passphrase only", rc == 0 and "passphrase only" in out, out)
     olddir = os.path.join(td, "vold")
     oenv = {"MCOMP_VAULT_DIR": olddir}
+    olog = os.path.join(olddir, "audit.jsonl")
+    os.mkdir(olddir, 0o700)
+    with open(olog, "w") as f:              # a line as the first versions wrote them, before the chain: no seq, no hash
+        f.write('{"name": "old0", "op": "fill", "result": "ok", "time": "2026-01-01T00:00:00Z"}\n')
     tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")],
         extra=dict(oenv, MCOMP_VAULT_TEST_OLD_VAULT="1"))
     rc, out = tty([BIN, "set", "old1", "--kind", "text", "--origin", SITE], [("Vault passphrase", PASS + "\n"), ("Value for old1", TEXT_O + "\n")],
                   extra=oenv)
-    orecs = [json.loads(l) for l in open(os.path.join(olddir, "audit.jsonl"))]
+    orecs = [json.loads(l) for l in open(olog)]
     check("a vault from before the audit key (test switch) gets one on its next change; its earlier record has no MAC, the new one has",
-          rc == 0 and "mac" not in orecs[0] and "mac" in orecs[-1], [sorted(r) for r in orecs])
+          rc == 0 and orecs[1].get("seq") == 1 and "mac" not in orecs[1] and "mac" in orecs[-1], [sorted(r) for r in orecs])
     po = ts.Pty([BIN, "unlock", *allow], dict(env, **oenv))
     procs.append(po)
     po.expect("Vault passphrase: ")
     po.send(PASS + "\n")
     po.expect("unlocked until")
     r = client("audit", "--verify", extra=oenv)
-    check("audit --verify on the upgraded vault: its older record is legacy (from before the audit key), not a forgery",
-          r.returncode == 0 and "1 from before the vault had an audit key" in r.stdout and "checks out" in r.stdout, r.stdout + r.stderr)
-    po.send("\x03")
+    check("audit --verify on the upgraded vault: its older records (one from before the chain, one from before the audit key) are "
+          "legacy, not forgeries", r.returncode == 0 and "2 from before the vault had an audit key" in r.stdout and "checks out" in r.stdout,
+          r.stdout + r.stderr)
+    r = subprocess.run([sys.executable, "-I", verify, olog], capture_output=True, text=True)
+    check("verify-audit.py counts a line from before the chain, and says that nothing proves it", r.returncode == 0
+          and "1 line without a hash before them" in r.stdout and "the 1 line without a hash" in r.stdout.split("Doesn't prove")[-1], r.stdout)
+
+    # What can happen to the end of the log outside the vault: half a line (the power went, or the writer was killed), and
+    # a line made up by another program with a number no count reaches.
+    def odd_end(text):
+        """Add text to the log's end; then two uses (refused: this vault has no VM). The records the two wrote."""
+        n_ = len(open(olog).read().splitlines())
+        with open(olog, "a") as f:
+            f.write(text)
+        for _ in range(2):
+            client("fill", "old1", "--vm", "opsvm", "--field", "text", extra=oenv)
+        out_ = []
+        for l_ in open(olog).read().splitlines()[n_:]:
+            try:
+                out_.append(json.loads(l_))
+            except ValueError:
+                pass
+        return [e_ for e_ in out_ if e_.get("op") == "fill"]
+    top = json.loads(open(olog).read().splitlines()[-1])["seq"]
+    got = odd_end('{"approval":"-","chars":')
+    check("half a line at the end of the audit log doesn't take the next record with it: that one is whole, on a line of its own, "
+          "and the numbers go on", [e.get("seq") for e in got] == [top + 1, top + 2], got)
+    got = odd_end('{"hash":"x","seq":9223372036854775807}\n')
+    alive = json.loads(client("status", "--json", extra=oenv).stdout or "{}").get("unlocked") is True
+    check("a made-up line whose number no count reaches stops nothing: the vault stays unlocked and goes on writing its records",
+          alive and [e.get("seq") for e in got] == [top + 3, top + 4], (alive, got, po.text()[-300:]))
+    r = client("audit", "--verify", "--json", extra=oenv)
+    got = json.loads(r.stdout) if r.stdout.startswith("{") else {}
+    check("audit --verify names those two lines, once each, and nothing else", r.returncode == 4 and got.get("problem_count") == 2
+          and all("isn't a record" in x for x in got.get("problems", [])), got or r.stdout + r.stderr)
+    if alive:
+        po.send("\x03")
     po.wait(15)
     st = client("status")
     check("status says how the vault is keyed", "keys:" in st.stdout and (("Secure Enclave" in st.stdout) == enclave), st.stdout)
@@ -1083,6 +1121,39 @@ def run(td, procs):
     r = client("audit", "--verify")
     open(alog, "w").write(saved_log)
     check("audit --verify: an empty log is a problem", r.returncode == 4 and "no records" in r.stdout, r.stdout)
+    os.rename(alog, alog + ".away")
+    r, r2, r3 = client("audit", "--verify"), client("audit", "--head"), client("audit")
+    os.rename(alog + ".away", alog)
+    check("a log that's gone is a failure for audit --verify, --head and the plain list, never 'no records yet'",
+          [x.returncode for x in (r, r2, r3)] == [4, 4, 4] and "isn't there" in r.stdout and "written by this unlock, is missing" in r.stdout
+          and "checks out" not in r.stdout and all(not x.stdout.strip() and "isn't there" in x.stderr for x in (r2, r3)),
+          [(x.returncode, x.stdout[-300:], x.stderr[-200:]) for x in (r, r2, r3)])
+
+    def verified_after(change):
+        """audit --verify with the log's lines as change() makes them (the log is put back): its exit code and what it said."""
+        with open(alog, "w") as f:
+            f.write("".join(l_ + "\n" for l_ in change(saved_log.splitlines())))
+        r_ = client("audit", "--verify")
+        with open(alog, "w") as f:
+            f.write(saved_log)
+        return r_.returncode, r_.stdout
+    early = '{"op":"fill","result":"ok","time":"2026-01-01T00:00:00Z"}'
+    got = verified_after(lambda ls: ls[5:])
+    got2 = verified_after(lambda ls: [early] + ls)
+    check("audit --verify: a log whose beginning was cut off, or that a line was put in front of, doesn't check out", got[0] == 4
+          and "starts at seq 6" in got[1] and got2[0] == 4 and "seq 1: doesn't link to the line before" in got2[1], (got, got2))
+    # Each of these reads as the record the vault wrote, and as something else to another program that reads the file.
+    misread = {"a key given twice, the other value last": lambda l_: l_.replace('"result":"ok"', '"result":"ok","result":"denied"', 1),
+               "a key given twice, the other value first": lambda l_: l_.replace('"result":"ok"', '"result":"denied","result":"ok"', 1),
+               "a fraction added to a number": lambda l_: re.sub(r'"chars":(\d+)', r'"chars":\1.9', l_, count=1),
+               "a space": lambda l_: "{ " + l_[1:]}
+    at = max(i for i, l_ in enumerate(saved_log.splitlines()) if '"chars":' in l_ and '"result":"ok"' in l_)
+    got = {}
+    for what, f_ in misread.items():
+        rc_, out_ = verified_after(lambda ls: ls[:at] + [f_(ls[at])] + ls[at + 1:])
+        got[what] = rc_ == 4 and f"seq {at + 1}: isn't as the vault writes it" in out_
+    check("audit --verify: a record whose line isn't exactly what the vault wrote doesn't check out, also where it reads the same",
+          got and all(got.values()) and client("audit", "--verify").returncode == 0, got)
     check("no sink received a value", not any(v in g["body"] for g in rx.got for v in VALUES)
           and not any(v in m for m in (sl.got if sl else []) for v in VALUES))
 
@@ -1137,6 +1208,20 @@ def run(td, procs):
     r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
     check("verify-audit.py: a removed event fails (gap)", r.returncode == 1 and "missing" in r.stdout, r.stdout)
 
+    got = {}
+    for what, f_ in misread.items():
+        open(bad, "w").write("\n".join(lines[:at] + [f_(lines[at])] + lines[at + 1:]) + "\n")
+        r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
+        got[what] = r.returncode == 1 and any(f"seq {at + 1}: {w}" in r.stdout for w in ("not as the vault writes it", "hash doesn't match"))
+    check("verify-audit.py: an event whose line isn't exactly what the vault wrote fails, also where it reads the same", all(got.values()), got)
+    open(bad, "w").write("\n".join([early] + lines) + "\n")
+    r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
+    check("verify-audit.py: a line put in front of the log's first event fails", r.returncode == 1 and "seq 1: prev" in r.stdout, r.stdout)
+    one = rehash({"op": "fill", "seq": True, "prev": "0" * 64})
+    open(bad, "w").write(canon(one) + "\n" + canon(rehash({"op": "fill", "seq": 2, "prev": one["hash"]})) + "\n")
+    r = subprocess.run([sys.executable, "-I", verify, bad], capture_output=True, text=True)
+    check("verify-audit.py: true isn't a number", r.returncode == 1 and "bad seq True" in r.stdout, r.stdout)
+
     # M6: capture mode needs every event signed; local mode keeps order; checkpoints pin the ends
     def vrun(*args):
         return subprocess.run([sys.executable, "-I", verify, *args], capture_output=True, text=True)
@@ -1154,6 +1239,15 @@ def run(td, procs):
         open(bad, "w").write("\n".join(content) + "\n")
         r = vrun(bad)
         check(f"verify-audit.py, local log: {what} fails", r.returncode == 1, r.stdout)
+    twice = []                 # a webhook's body with a key given twice, signed by a vault that didn't look
+    for l_ in hook_lines:
+        b_ = json.loads(l_)["body"]
+        b_ = b_.replace('"result":"ok"', '"result":"denied","result":"ok"', 1)
+        twice.append(json.dumps({"signature": "sha256=" + hmac.new(base64.b64decode(keys["hook"]), b_.encode(), hashlib.sha256).hexdigest(), "body": b_}))
+    open(mixed, "w").write("\n".join(twice) + "\n")
+    r = vrun("--key", keys["hook"], mixed)
+    check("verify-audit.py, capture: a signed event whose bytes aren't what the vault wrote fails, also where it reads the same",
+          r.returncode == 1 and "not as the vault writes it" in r.stdout and "signature" not in r.stdout, r.stdout[-400:])
     rep_cap = os.path.join(td, "cap-repeat.jsonl")
     open(rep_cap, "w").write("\n".join(hook_lines + [hook_lines[-1]]) + "\n")
     r = vrun("--key", keys["hook"], rep_cap)
@@ -1462,6 +1556,24 @@ def run(td, procs):
           and not any("forged by the agent" in json.dumps(d) for d in hook_data), at_seq)
     check("...the unlock terminal says so, and the local log records it", "AUDIT LOG CHANGED" in u.text()
           and any(x.get("op") == "audit_tamper" and x.get("target_seq") == forged["seq"] for x in audit_recs()))
+    got = {}
+    for what, f_ in misread.items():
+        rx.down.add("/hook")
+        client("fill", "web-login", "--vm", "opsvm", "--field", "password")
+        ls_ = open(alog).read().splitlines()
+        with open(alog, "w") as f:
+            f.write("".join(l_ + "\n" for l_ in ls_[:-1] + [f_(ls_[-1])]))
+        n_ = len(rx.got)
+        rx.down.discard("/hook")
+        client("audit-sink", "test", "hook")
+        now_ = open(alog).read().splitlines()
+        with open(alog, "w") as f:
+            f.write("".join((ls_[-1] if l_ == f_(ls_[-1]) else l_) + "\n" for l_ in now_))
+        q_ = json.loads(ls_[-1])["seq"]
+        sent = [json.loads(g["body"])["data"] for g in rx.got[n_:] if g["path"] == "/hook"]
+        got[what] = f_(ls_[-1]) != ls_[-1] and [d.get("op") for d in sent if d.get("seq") == q_] == ["audit_tamper"]
+    check("nor is one whose line isn't exactly what the vault wrote, also where it reads the same: a key given twice, a fraction, a space",
+          got and all(got.values()), got)
     r = client("audit", "--verify")
     check("audit --verify finds the changed record (exit 4)", r.returncode == 4 and f"seq {forged['seq']}" in r.stdout, r.stdout)
     rc, out = tty([BIN, "audit-sink", "add", "req2", "--kind", "webhook", "--url", f"http://127.0.0.1:{hp}/second", "--required"],

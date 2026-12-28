@@ -534,6 +534,19 @@ func eventHash(_ e: [String: Any]) -> String {
     return sha256Hex(Array(canonicalJSON(x).utf8))
 }
 
+/// A record's number, from 1 to 2^53 (above it, a program that reads JSON numbers as doubles can't tell two apart). nil for
+/// anything else, which no record of the vault's has: a made-up number never overflows a count. A fraction is left out:
+/// auditLineAsWritten shows it.
+func auditSeq(_ e: [String: Any]) -> Int? {
+    guard let n = e["seq"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 1, n.doubleValue <= 9007199254740992 else { return nil }
+    return n.intValue
+}
+
+/// Whether a log line's bytes are exactly the record it reads as, in the form audit() writes: another program that reads
+/// the line (a sink's, say) then sees the same record. A key given twice, a space, a number written another way (16.9 for
+/// 16) read here as if they weren't there.
+func auditLineAsWritten(_ line: [UInt8], _ e: [String: Any]) -> Bool { line == Array(canonicalJSON(e).utf8) }
+
 /// A record stays small whatever a caller puts in it: a list keeps its first 32 items (how many more there
 /// were goes in `<key>_more`), and a record still over 64 KiB keeps only the fields that say what it was.
 func boundAuditRecord(_ r: [String: Any]) -> [String: Any] {
@@ -570,12 +583,12 @@ func lastAuditEvent(_ path: String) -> (Int, String) {
     var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
     if bytes.count == size, lines.count > 1 { lines.removeFirst() }  // a partial first line
     guard let last = lines.last else { return (0, zeroHash) }
-    if let e = parseJSONObject(Array(last)), let seq = (e["seq"] as? NSNumber)?.intValue, let h = e["hash"] as? String {
+    if let e = parseJSONObject(Array(last)), let seq = auditSeq(e), let h = e["hash"] as? String {
         return (seq, h)
     }
     var seq = 0
     for l in lines.reversed() {
-        if let e = parseJSONObject(Array(l)), let s = (e["seq"] as? NSNumber)?.intValue { seq = s; break }
+        if let e = parseJSONObject(Array(l)), let s = auditSeq(e) { seq = s; break }
     }
     return (seq, sha256Hex(Array(last)))
 }
@@ -622,7 +635,10 @@ func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil) -> [
         defer { close(fd) }
         var st = stat()
         let before = fstat(fd, &st) == 0 ? st.st_size : -1
-        guard writeAll(fd, Array((line + "\n").utf8)), fullSync(fd) else {
+        // A line left half written (the power went, or the writer was killed) is ended first, so it doesn't take this
+        // record with it.
+        let ended = readTail(paths.audit, 1).map { $0.isEmpty || $0 == [0x0A] } ?? true
+        guard writeAll(fd, Array(((ended ? "" : "\n") + line + "\n").utf8)), fullSync(fd) else {
             why = "can't write audit.jsonl: \(String(cString: strerror(errno)))"
             if before >= 0 { _ = ftruncate(fd, before) }   // no half line for the chain to trip over
             return

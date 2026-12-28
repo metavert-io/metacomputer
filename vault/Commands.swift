@@ -1382,7 +1382,15 @@ func cmdAudit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         throw usageError("usage: audit [--tail N] [--json] | audit --verify [--json] | audit --head")
     }
     let n = Int(a.last("tail") ?? "20") ?? 20
-    guard fileExists(paths.audit) else { oprint("No audit records yet (\(paths.audit))."); return Exit.ok }
+    // --verify asks the unlock process, which says so itself when the log is gone.
+    if !a.has("verify") && !fileExists(paths.audit) {
+        if vaultExists(paths) {
+            throw VaultError("the audit log isn't there (\(paths.audit)): every unlock writes to it, so it was moved or deleted", code: Exit.error)
+        }
+        if a.has("head") { throw VaultError("there is no audit log yet (\(paths.audit)), so no head", code: Exit.error) }
+        oprint("No audit records yet (\(paths.audit)).")
+        return Exit.ok
+    }
     if a.has("head") {
         // The last record as SEQ:HASH, for verify-audit.py --expect-head (note it at a moment you trust).
         guard readTail(paths.audit, 1) != nil else { throw VaultError("cannot read \(paths.audit)", code: Exit.error) }

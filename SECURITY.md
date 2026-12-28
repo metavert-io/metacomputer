@@ -5222,20 +5222,28 @@ you've just given the passphrase.
   `python3 scripts/verify-audit.py audit.jsonl` checks it (`--expect-start 1` and
   `--expect-head SEQ:HASH` pin the ends; `metacomputer secrets audit --head` prints the
   current head, to note at a moment you trust).
+- A record counts only while its line is **exactly what the vault wrote**, its canonical
+  JSON. With a key given twice, a space or a number in another form it fails every check
+  here, even where it reads the same: another program could read it differently.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
-  writing (one missing or changed is named), and treats a line that isn't a record, or
-  an empty log, as a failure; it says "checks out" only when the check ran and found
-  nothing. Refusals written while the vault is locked come from a client without the
+  writing (one missing or changed is named), and treats a log that isn't there, one that's
+  empty or doesn't start at its first record, and a line that isn't a record as failures;
+  it says "checks out" only when the check ran and found nothing. It can't see records cut
+  off the end while the vault was locked, or a log deleted then: the next unlock goes on
+  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  record is missing, or has another hash).
+  Refusals written while the vault is locked come from a client without the
   key; they carry no MAC and are counted as unverified. A record of a kind only the vault
   writes (a fill that went ahead, a token, a `begin`, an unlock) without a valid MAC is a
   forgery, and so is any record whose `mac` is present but isn't a matching string.
 - **Upgrading.** A vault made by an earlier version gets its audit key on its first
   change after the upgrade, and records the log's last seq then: records up to it are
   **legacy** (no MAC expected; counted, and sent to sinks, as unverified), never
-  reported as forgeries. Sink places saved before then are taken as they are, once, and
-  signed.
+  reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
+  or `hash`, are legacy too: the first record links to the last of them. Sink places saved
+  before then are taken as they are, once, and signed.
 - The unlock process also remembers the hash of every record it writes, and the highest
   seq it wrote, so a record it wrote and that was rewritten since is caught even before
   the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't

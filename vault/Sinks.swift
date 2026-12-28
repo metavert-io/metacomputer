@@ -491,9 +491,9 @@ func tamperEvent(_ seq: Int, _ reason: String, seen: String?) -> OutEvent {
     return OutEvent(seq: seq, raw: canonicalJSON(e), e: e, verified: true, tamper: true)
 }
 
-/// The events after `after`, in order, each checked: its hash, its place in the chain, the
-/// hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be read (over
-/// 1 GiB, say): never taken for a log with nothing left to send.
+/// The events after `after`, in order, each checked: its line (exactly as the vault writes it), its hash, its place in
+/// the chain, the hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be
+/// read (over 1 GiB, say): never taken for a log with nothing left to send.
 func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
     var prevHash: String?
@@ -501,7 +501,7 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
     var linkOK = true
     var out: [OutEvent] = []
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
-        guard let e = parseJSONObject(Array(l)), let seq = (e["seq"] as? NSNumber)?.intValue else { continue }
+        guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e) else { continue }
         if seq <= after {
             if seq == after { prevHash = e["hash"] as? String }
             continue
@@ -519,7 +519,9 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
         let raw = String(decoding: l, as: UTF8.self)
         var problem: String?
         var verified = false
-        if h != eventHash(e) {
+        if !auditLineAsWritten(Array(l), e) {
+            problem = "record \(seq) isn't as the vault writes it (changed after it was written); not sent"
+        } else if h != eventHash(e) {
             problem = "record \(seq) doesn't match its own hash (changed after it was written); not sent"
         } else if let k = known[seq], k != h {
             problem = "record \(seq) isn't the one the unlock process wrote; not sent"
