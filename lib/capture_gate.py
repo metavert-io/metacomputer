@@ -147,7 +147,7 @@ def stale_hint(env=None):
     """STALE_HUB when this computer's hub runs older code than this checkout (mcp_hub.runs_other_code), else ""."""
     try:
         import mcp_hub  # noqa: E402
-        return secretmask.for_this_computer(STALE_HUB) if mcp_hub.runs_other_code(env) else ""
+        return secretmask.for_this_computer(STALE_HUB, env) if mcp_hub.runs_other_code(env) else ""
     except Exception:       # noqa: BLE001  (the hint is extra)
         return ""
 

@@ -76,6 +76,8 @@ MAX_TAKEN = 256                           # values --from captures took that the
 MEMO_MAX = 65536                          # one spans() call remembers this many answers (tokens, labels' windows)...
 MEMO_TOKEN_MAX = 256                      # ...for tokens up to this long
 MAX_DIGESTS = 65536                       # values every window's display keeps digests of (past it: it can't end)
+MAX_LABELS = 256                          # the labels its clients give their own sessions that the hub remembers...
+MAX_LABEL = 64                            # ...none longer than one can be
 PREROLL_S = 15                            # a handle found in a read: the key was on screen before the hub saw it
 BEGIN_MAX_S = 1800                        # a --begin shield lasts at most this long (default BEGIN_DEFAULT_S)
 BEGIN_DEFAULT_S = 600
@@ -158,9 +160,13 @@ GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known
 # likes): a snapshot and its elements, a page and its refs, a tab, its browser and a continuation, a capture. Never masked
 # as a guess (a known format, or a value found elsewhere, still is).
 _DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt|bc)-[0-9a-f-]{36}|capture_[0-9a-f]{32}_[0-9a-f]{16})$")
-# An address: its scheme, right before a token that starts with two slashes, and the host that token starts with.
-_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}:\Z")
+# An address: its scheme, right before a token that starts with two slashes, the host that token starts with, and what
+# else stands before the address's path. A scheme is a whole word, never the end of a longer one (secret_value://...):
+# only a web address may start right after other letters or digits (a terminal's colour code, text with no spaces).
+_SCHEME = re.compile(r"(?:(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}|(?<![_+.-])https?):\Z")
 _HOST = re.compile(r"//[a-z0-9-]{0,63}(?:/|\Z)")
+_AUTHORITY_MAX = 256                      # (a host has at most 253 characters)
+_AUTHORITY = re.compile(r"[^\s/?#\"'<>\\]{0,%d}" % _AUTHORITY_MAX)
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
 # What image and sound files start with: a field is passed over only when its bytes are one of these.
@@ -169,6 +175,16 @@ _MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"ID3", b
 
 class Unfinished(Exception):
     """The check couldn't finish: the caller doesn't pass the message on."""
+
+
+def own_names(labels):
+    """{a token of a label: [(the label, where in it the token starts)]}: how Detector.spans tells the agent's own labels
+    (CaptureState.know_labels) in a text."""
+    out = {}
+    for label in labels:
+        for m in _TOKEN.finditer(label):
+            out.setdefault(m.group(), []).append((label, m.start()))
+    return out
 
 
 # --- the detectors (data) ---------------------------------------------------------------------------------------------
@@ -203,14 +219,16 @@ class Detector:
             memo[w] = out
         return out
 
-    def spans(self, text, strong=False, cue=False, words_ok=False):
+    def spans(self, text, strong=False, cue=False, words_ok=False, names=None):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
         object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
         of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
-        qualifies (the value alone when it does), and passed over only when its value is digits alone or a driver id
-        (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or whose
-        value it covers whole) is the known format's; one it covers only in part is still judged."""
+        qualifies (the value alone when it does), and passed over only when its value is digits alone, a driver id or one
+        of names (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or
+        whose value it covers whole) is the known format's; one it covers only in part is still judged. names: the
+        agent's own labels (own_names), whole, are passed over as the driver's ids are."""
         out = self.known(text)
+        names = names or {}
         # The known spans by start, with the furthest end reached so far: whether one covers [a, b) is a bisect.
         known = sorted((s, e) for s, e, _k in out)
         starts, reach, far = [s for s, _e in known], [], -1
@@ -223,18 +241,23 @@ class Detector:
         def covered(a, b):
             i = bisect.bisect_right(starts, a) - 1
             return i >= 0 and reach[i] >= b
+
+        def an_id(t, at):
+            """Whether t (at in text) is one of the driver's ids, or stands in a label the agent chose itself."""
+            return bool(_DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
+                                                    for label, n in names.get(t, ()))
         for m in _TOKEN.finditer(text):
             tok, start = m.group(), m.start()
             if tok.startswith("//"):
                 n = self._address(text, tok, start)
                 tok, start = tok[n:], start + n
-            if _DRIVER_ID.match(tok):
+            if an_id(tok, start):
                 continue
             nv = _NAME_EQ.match(tok)
             cands = [(tok, start, True)]
             if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
                 val = tok[nv.end():]
-                if val.isdigit() or _DRIVER_ID.match(val):
+                if val.isdigit() or an_id(val, start + nv.end()):
                     continue            # the driver's name=number or name=id (window_id=12345678): no guess
                 # The value alone first, then the whole token; the whole token is never a random string when the value
                 # is a run of words in a command's output (the name before it doesn't make it random), but it's still
@@ -251,15 +274,19 @@ class Detector:
 
     def _address(self, text, tok, start):
         """How much of a token that starts with two slashes (at start in text) isn't judged: an address's host
-        (https://host/...), or the slashes alone when a user's name stands where the host would (before an @) or it isn't
-        a host's shape. 0 when no address's scheme comes before it, or a label does ("key://..."): two slashes are
-        base64 like any other two characters."""
+        (https://host/...), or the slashes alone when a user's name stands where the host would (an @ comes before the
+        address's path: https://name:password@host/) or it isn't a host's shape. 0 when no address's scheme comes before
+        it, or a label does ("key://..."): two slashes are base64 like any other two characters."""
         scheme = _SCHEME.search(text, max(0, start - 40), start)
         if scheme is None or self.labels.search(scheme.group()):
             return 0
         host = _HOST.match(tok)
-        if host is None or (host.end() == len(tok) and text.startswith("@", start + len(tok))):
+        if host is None:
             return 2
+        if host.end() == len(tok) and not host.group().endswith("/"):
+            rest = _AUTHORITY.match(text, start + len(tok)).group()
+            if "@" in rest or len(rest) >= _AUTHORITY_MAX:
+                return 2
         return host.end()
 
     def _guess(self, text, tok, start, strong, cue, words_ok, memo=None, cues=None):
@@ -850,9 +877,9 @@ def _walk_strings(value):
     return root[0]
 
 
-def find_values(value, strong=False, words_ok=False):
+def find_values(value, strong=False, words_ok=False, names=None):
     """{secret value: kind} in a JSON value (keys and strings at any depth). A value found by a known format anywhere
-    is that format's, whatever a guess elsewhere in it said."""
+    is that format's, whatever a guess elsewhere in it said. names: the agent's own labels, never a guess (own_names)."""
     det = detector()
     found = {}
     for where, holder, k, field, cue in list(_walk_strings(value)):
@@ -860,7 +887,8 @@ def find_values(value, strong=False, words_ok=False):
         s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
-        for a, b, kind in det.spans(s, strong=strong, cue=cue and field_name(field or "") in VALUE_KEYS, words_ok=words_ok):
+        for a, b, kind in det.spans(s, strong=strong, cue=cue and field_name(field or "") in VALUE_KEYS, words_ok=words_ok,
+                                    names=names):
             val = s[a:b]
             if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):
                 found[val] = kind
@@ -966,6 +994,17 @@ def trim_cut(head, tail):
     return head, tail
 
 
+def trim_ends(text, start, end):
+    """text with what may be part of a secret left out at each end that was cut off elsewhere (trim_cut): CUT_MARK in its
+    place at the start, "…" at the end."""
+    data = text.encode("utf-8", "replace")
+    if end:
+        data = trim_cut(data, b"")[0].removesuffix(CUT_MARK) + "…".encode()
+    if start:
+        data = trim_cut(b"", data)[1]
+    return data.decode("utf-8", "replace") if start or end else text
+
+
 def strip_screens(res):
     """A result's screenshots taken out (image content, screenshot fields, a screenshot's file in the VM, any image's
     bytes anywhere in it), in place. Returns how many."""
@@ -1055,12 +1094,12 @@ class Handle:
         return f"{self.hid}, {self.kind} ({self.found_by()}) found {_span(now - self.made)} ago in {where}, {how}"
 
 
-def for_this_computer(text):
-    """text with each command it gives the owner naming this computer when a bare one would reach another
-    (lib/handoff.py named)."""
+def for_this_computer(text, env=None):
+    """text with each command it gives the owner naming this computer (env's, else this process's) when a bare one would
+    reach another (lib/handoff.py named)."""
     try:
         import handoff  # noqa: E402  (only when there's something to say: it imports much of lib/)
-        return handoff.named(text)
+        return handoff.named(text, env)
     except Exception:       # noqa: BLE001  (the words as they are: a name is extra)
         return text
 
@@ -1148,6 +1187,8 @@ class CaptureState:
         self._seq = 0                                # the last request's number (next_seq)
         self._salt = secrets.token_bytes(32)         # every window's display keeps salted digests of what it saw
         self.listed_ever = collections.OrderedDict()  # window ids a list of every window named (at most 4096)
+        self._labels = collections.OrderedDict()     # what the hub's clients call their own sessions (know_labels)...
+        self.names = {}                              # ...and what finds them (own_names: replaced whole)
 
     # -- the shields' record, for recordings (lib/recording.py blank) and the commands outside the hub --
     def _write(self, rec):
@@ -1300,6 +1341,23 @@ class CaptureState:
             self.handles.pop(pool.pop(0)).drop()
 
     # -- state --
+    def know_labels(self, labels):
+        """The labels the hub's clients give their own driver sessions and cursors, which the driver's answers repeat:
+        the agent's own words, so never taken for a secret by a guess (a known format, or a value held, is still masked).
+        By their value, whatever field holds one; at most MAX_LABELS, the least recently used going first."""
+        those = [x for x in labels if isinstance(x, str) and len(x) <= MAX_LABEL and _TOKEN.search(x)]
+        if not those:                                # (a short one is never judged)
+            return
+        with self.lock:
+            new = any(x not in self._labels for x in those)
+            for x in those:
+                self._labels[x] = True
+                self._labels.move_to_end(x)
+            while len(self._labels) > MAX_LABELS:
+                self._labels.popitem(last=False)
+            if new:
+                self.names = own_names(self._labels)
+
     def sweep(self):
         """Expired handles go (their values dropped), a --begin shield past its time ends, the record says what's open.
         No display ends on a clock: each ends only on what reads showed (mask_message, windows_listed)."""
@@ -1640,7 +1698,7 @@ class CaptureState:
             shown_strong or self.strong(home, None) or any(s and s in rules for s in touched)
             or any(self.strong(w, None) for w in named) or (window is None and begun is not None)
             or (unsure and (shown_any or bool(rules))))
-        found = find_values(msg, strong=strong)
+        found = find_values(msg, strong=strong, names=self.names)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # What the owner released in this window is found again whatever the strength (a random string only full
         # strength finds, a value a --from capture took), in any form it can stand in.
@@ -2070,7 +2128,7 @@ class CaptureState:
         hub holds as its handle, every other one it looks for (what every window's display saw, what a --from capture
         took) or the detectors find as MASK (with words_ok: a run of words isn't a random string, a command's output being
         full of files' names); in place (no new handle, no window on display). Returns how many."""
-        found = find_values(obj, strong=strong, words_ok=words_ok)
+        found = find_values(obj, strong=strong, words_ok=words_ok, names=self.names)
         with self.lock:
             every = self.displays.get(None)
             index = every["index"] if every is not None else None

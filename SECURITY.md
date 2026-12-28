@@ -2163,9 +2163,16 @@ done; `task verify` runs them and keeps each verdict
   and escapes them on a terminal.
 - **A secret a site made is masked in them**, as in the output of `metacomputer sh`
   ("Keys a site makes (capture)"): in all a check printed, before one line of it is
-  taken, cut and saved, and again when `task show` shows one an older version saved.
-  When that can't be checked, a fixed note takes the detail's place, and the check's
-  result still counts.
+  taken, cut and saved, and again when `task show` shows one an older version saved,
+  with what the hub of the computer the task ran on holds, whichever is selected.
+  Where the words were cut before that (the detail of a snippet's item, at 200
+  characters, in the VM; a detail an older version saved), the word at the cut is
+  left out: a piece of a key isn't recognised as one. When that can't be checked, a
+  fixed note takes the detail's place, and the check's result still counts. Two
+  limits: for a computer this checkout has no settings for any more there's no hub to
+  ask, so its tasks' details are masked by known formats and labels alone; and where
+  an older version's detail doesn't show that it was cut (blank space in it was
+  dropped afterwards), a piece of a key can stay.
 - **Kept, never rewritten, not sealed.** Each run writes a new verdict file
   (created, never opened over one). `results/` and every task folder are 0700 and
   the task's own records in them (task.json, the contract, verdicts,
@@ -4142,8 +4149,9 @@ What is out of scope, and isn't engineered around:
    out of everything the VM sends, and looks for keys in the text as it is then (a key next to a `⟦` is found and
    masked like any other). No field is passed over for its name, its type or a MIME type beside it: only an
    image or a sound whose bytes are one (checked) is, and a guess is never made of a value with the exact shape of one
-   of the driver's own ids, whatever field it's in. A handle never spells a secret: a site whose address looks like
-   one is shown as "a site not shown".
+   of the driver's own ids, whatever field it's in, nor of a label that a call to this hub gave its session or its
+   cursor (the last 256, by their exact words: they're the agent's own). A handle never spells a secret: a site whose
+   address looks like one is shown as "a site not shown".
 2. **The hub keeps the value in memory only**, for 300 seconds after it was last seen in a read (at most 900 seconds
    after it was found), bound to the computer (each computer has its own hub, and handle ids are random), the window
    and the page's site. The site is the browser's own, from what the browser says and nothing the page shapes: a page
@@ -4450,7 +4458,8 @@ any other. Destinations and rules are recorded when they're made (`dest_add`, `r
 
 **Outside the hub.** `metacomputer sh` and `inspect` mask their output with what the hub holds (each value as its
 handle) and the detectors, every byte of it (output that isn't UTF-8 is checked all the same), the run of key-like
-characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side), and
+characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side; a
+command line that `inspect` cuts in the VM ends before the word it's cut in), and
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld.
 `metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
@@ -4516,11 +4525,12 @@ no client connected, no call running, no recording, nothing held or shown.
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
   a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A
-  guess is never made from the driver's own ids (told by their exact shape), from the host of an address
-  (`https://host/...`; the rest of the address is judged like any text) or from the number in a `name=number`
+  guess is never made from the driver's own ids (told by their exact shape), from an agent's own labels for its session
+  or cursor (above), from the host of an address (`https://host/...`; the rest of the address is judged like any text,
+  and so is all that comes before an `@` in it, a user's name) or from the number in a `name=number`
   pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
-  lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone or a driver's id,
-  and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
+  lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone, a driver's id or
+  such a label, and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
   known format that covers only the start of the value leaves the rest to be judged too); digits alone are never a
   labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
   `inspect`, `claude`, `task verify`) while a value is held or shown, every long random string leaves out a run of

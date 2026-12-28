@@ -303,9 +303,10 @@ All notable changes to metacomputer are recorded here. The format follows
   screen that can't be checked is withheld and a note says why; what the step did still counts. With `ACTION_LOG=on`,
   `claude keys` that spell something out are recorded as how many they were.
 - **`metacomputer task verify` masks keys a site made in what its checks print** (`lib/check.py`, `lib/tasks.py`;
-  SECURITY.md "Verified task outcomes") before a line of it is cut and saved. Details that can't be checked are replaced
-  by a note, and the result still counts. `task show` masks the ones saved before; their files keep what they had, so if
-  a check of yours printed a key, delete that task's folder in `results/`.
+  SECURITY.md "Verified task outcomes") before a line of it is cut and saved; where the VM had cut a detail already, the
+  word at the cut is left out. Details that can't be checked are replaced by a note, and the result still counts. `task
+  show` masks the ones saved before, asking the hub of the computer the task ran on, whichever is selected; their files
+  keep what they had, so if a check of yours printed a key, delete that task's folder in `results/`.
 - **The action log keeps less of what's typed** (`lib/actionlog.py`; SECURITY.md "Signed action log"). The answer to a
   page's dialog, the value a check compares, and typed text sent as a number, a list or JSON in one string are
   recorded as their size, like other typed text. What a recording is told to hide (`redact_values`) is never recorded,
@@ -313,8 +314,10 @@ All notable changes to metacomputer are recorded here. The format follows
   names it is recorded as its size. Logs and traces written before keep what they had: if you had `ACTION_LOG=on` and
   passwords in `redact_values`, keep `logs/actions/` as safe as those passwords, or delete the files you don't need.
 - **Keys a site made are looked for in every field** (`lib/secretmask.py`; SECURITY.md "Keys a site makes (capture)").
-  One in a field named like an id, or written after two slashes, is masked like any other. Only the driver's own ids,
-  by their exact form, and the host of an address are left as they are.
+  One in a field named like an id, or written after two slashes, is masked like any other, and so is one that stands as
+  the user's name in an address. Only the driver's own ids, by their exact form, the labels your agents give their own
+  sessions and cursors, and the host of an address are left as they are. A command line that `metacomputer inspect` cuts
+  short (`guests/ubuntu/guest_inspect.py`) ends at a whole word.
 - **Card details are masked however a page names their field** (`lib/cardmask.py`; SECURITY.md "Paying for things"): with
   hyphens, underscores or capitals in it, when it names two parts at once, and when the value is nested deeper in it,
   however deep. A picture or a sound is told by its own bytes, so text that calls itself one is checked like any other,

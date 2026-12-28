@@ -5364,13 +5364,19 @@ CLAIMS = [
     ("SECURITY.md", r"At most (\d+) characters per check, on one line,\s+control characters shown as `\?`",
      lambda m: int(m[1]) == 200 and "DETAIL_MAX = 200" in raw("lib/check.py")),
     ("SECURITY.md", r"in all a check printed, before one line of it is\s+taken, cut and saved, and again when `task show` shows "
-                    r"one an older version saved\.\s+When that can't be checked, a fixed note takes the detail's place, and the "
-                    r"check's\s+result still counts",
+                    r"one an older version saved,\s+with what the hub of the computer the task ran on holds, whichever is "
+                    r"selected",
      lambda m: 'check.outcome(raw, c["kind"], mask)' in function_src("lib/tasks.py", "run_checks")
-     and "return capture_gate.mask_text([text])[0][0]" in function_src("lib/tasks.py", "masker")
-     and function_src("lib/tasks.py", "masker").count("return DETAIL_WITHHELD") == 2
-     and "return mask(text, (raw.get(\"cut\") or {}).get(name, False)) if mask and text else text" in raw("lib/check.py")
-     and 'ch["detail_untrusted"] = mask(str(ch["detail_untrusted"]))' in function_src("lib/tasks.py", "cmd_show")),
+     and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")
+     and "env.append(hub_env(task))" in function_src("lib/tasks.py", "masker")
+     and "masker(task)" in function_src("lib/tasks.py", "cmd_show")
+     and 'mask(check.saved_pieces(ch["detail_untrusted"]))' in function_src("lib/tasks.py", "cmd_show")),
+    ("SECURITY.md", r"Where the words were cut before that \(the detail of a snippet's item, at (\d+)\s+characters, in the VM; a "
+                    r"detail an older version saved\), the word at the cut is\s+left out",
+     lambda m: f"DETAIL_MAX = {m[1]}\n" in raw("bench/guest/checklib.py") and details_cut_whole(int(m[1]))),
+    ("SECURITY.md", r"When that can't be checked, a\s+fixed note takes the detail's place, and the check's result still counts",
+     lambda m: function_src("lib/tasks.py", "masker").count("return DETAIL_WITHHELD") == 2
+     and "except Exception as e:" in function_src("lib/tasks.py", "masker")),
     ("SECURITY.md", r"Each run writes a new verdict file\s+\(created, never opened over one\)\. `results/` and every task "
                     r"folder are 0700 and\s+the task's own records in them \(task.json, the contract, verdicts,\s+"
                     r"artifacts.json\) 0600",
@@ -7204,12 +7210,39 @@ CLAIMS += guest_claims()
 
 
 def address_judged():
-    """While every long random string is masked, an address keeps its host, and a key in its path or beside no scheme goes."""
+    """While every long random string is masked, an address keeps its host, and a key in its path, before an @ in it, beside
+    no scheme or after a longer word's end goes."""
     import secretmask
-    key = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5Hd0Kf"
-    host = f"https://{key.lower()}.example/"
-    return (secretmask.mask_text(host, strong=True) == host and all(key not in secretmask.mask_text(t, strong=True) for t in (
-        f"{host}{key}", f"//{key}/x", f"https://{key}@a.example/")))
+    word = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5Hd0Kf"
+    host = f"https://{word.lower()}.example/"
+    return (secretmask.mask_text(host, strong=True) == host and all(word not in secretmask.mask_text(t, strong=True) for t in (
+        f"{host}{word}", f"//{word}/x", f"https://{word}@a.example/", f"https://{word.lower()}:x@a.example/",
+        f"https://{word.lower()}.b@a.example/", f"secret_value://{word.lower()}/x")))
+
+
+def own_labels_kept():
+    """A label an agent gave its session is no guess, whole and by its own words; the same characters elsewhere are."""
+    import secretmask
+    label = "run-" + "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5"
+    names, det = secretmask.own_names([label]), secretmask.detector()
+    return (not det.spans(f"session {label} (session={label})", strong=True, names=names)
+            and all(det.spans(t, strong=True, names=n) for t, n in ((label, None), (label[4:] + "a", names))))
+
+
+def details_cut_whole(limit):
+    """A check's detail that was cut before it's masked loses the word at the cut: a snippet item's (cut in the VM), and one
+    an older version saved; one that wasn't cut stays whole."""
+    import check
+    import secretmask
+    word, trim = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5Hd0Kf", lambda ps: "".join(secretmask.trim_ends(*p) for p in ps)
+    said = ("word " * limit)[:limit - 20] + word
+
+    def item(detail):
+        rep = json.dumps({"pass": True, "score": 1, "checks": [{"name": "a", "ok": True, "detail": detail}]})
+        return check.outcome({"ran": True, "rc": 0, "report": rep, "report_sent": True}, "snippet", trim)[2]
+    saved = trim(check.saved_pieces(check.clean_detail(said)))
+    return (check.ITEM_MAX == limit and word[:8] not in item(said[:limit]) + saved and "word word" in saved
+            and item(word) == f"a: ok ({word})" and trim(check.saved_pieces(word)) == word)
 
 
 def capture_claims():
@@ -7227,7 +7260,12 @@ def capture_claims():
         ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is, and a guess is never made of a value with the exact shape of one\s+of the driver's own ids, whatever field it's in",
          lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
          and '"blob"' not in sm.split("def media_fields")[1].split("def ")[0]
-         and "            if _DRIVER_ID.match(tok):\n                continue\n" in sm and "ID_KEYS" not in sm),
+         and "return bool(_DRIVER_ID.match(t)) or any(" in sm
+         and "            if an_id(tok, start):\n                continue\n" in sm and "ID_KEYS" not in sm),
+        ("SECURITY.md", r"nor of a label that a call to this hub gave its session or its\s+cursor \(the last (\d+), by their exact words",
+         lambda m: secretmask.MAX_LABELS == int(m[1]) and own_labels_kept()
+         and "self.capture.know_labels(labels_of(call.args))" in hub
+         and 'for k in ("session", "cursor_id") if isinstance(a.get(k), str)]' in raw("lib/hubguards/targets.py")),
         ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds after it was found\)",
          lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
          and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm),
@@ -7446,9 +7484,13 @@ def capture_claims():
          lambda m: "texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)" in vsh
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints",
-         lambda m: claude_masked() and "return capture_gate.mask_text([text])[0][0]" in function_src("lib/tasks.py", "masker")),
+         lambda m: claude_masked() and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
+        ("SECURITY.md", r"a\s+command line that `inspect` cuts in the VM ends before the word it's cut in",
+         lambda m: '"command": command_line(cmd),' in raw("guests/ubuntu/guest_inspect.py")
+         and 're.sub(r"\\S+\\Z", "", cmd[:200])' in raw("guests/ubuntu/guest_inspect.py")
+         and '"command": mask(cmd), ' in raw("guests/macos/guest_inspect.py")),        # (never cut there)
         ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a bind read any of whose\s+tabs is on one, or that lists more than 256 while any rule exists; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, or aims at one by an element token \(even beside a window id\), a pid, an app or a name,\s+while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one\s+its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and\s+only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it\s+knows of a window's site; a tab's snapshot is held, and changes none, as are the clipboard's, a script's,\s+`parse_visual_regions`' and the desktop's results\), masks every long random string and keeps none\s+of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog
          and "held = _rule_site_read(msg, tool, args, self.window_sites, seq) or held" in alog
@@ -7577,10 +7619,10 @@ def capture_claims():
         ("SECURITY.md", r"a `name=` pair next to a label is still a labelled secret, a run of words or not",
          lambda m: "cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]" in sm
          and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)" in sm),
-        ("SECURITY.md", r"A\s+guess is never made from the driver's own ids \(told by their exact shape\), from the host of an address\s+\(`https://host/\.\.\.`; the rest of the address is judged like any text\) or from the number in a `name=number`\s+pair it writes",
+        ("SECURITY.md", r"A\s+guess is never made from the driver's own ids \(told by their exact shape\), from an agent's own labels for its session\s+or cursor \(above\), from the host of an address \(`https://host/\.\.\.`; the rest of the address is judged like any text,\s+and so is all that comes before an `@` in it, a user's name\) or from the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "return host.end()" in sm and address_judged()),
-        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone or a driver's id,\s+and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
-         lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm and "for t, at, random_ok in cands:" in sm
+        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone, a driver's id or\s+such a label, and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
+         lambda m: "if val.isdigit() or an_id(val, start + nv.end()):" in sm and "for t, at, random_ok in cands:" in sm
          and "if any(covered(at, at + len(t)) for t, at, _r in cands):" in sm and "return i >= 0 and reach[i] >= b" in sm
          and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
          and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm

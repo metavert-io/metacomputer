@@ -116,6 +116,7 @@ TOOLS = json.load(open(os.path.join(STATE, "tools.json")))
 PNG = "iVBORw0KGgo="
 PNG_LONG = "iVBORw0KGgo" + "A" * 85
 out = sys.stdout
+SESSIONS = []            # (the labels its callers gave, in a call or a batch's step)
 def log(m):
     with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
         f.write(json.dumps(m) + "\n")
@@ -170,6 +171,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "no such method"}})
         continue
     name, a = m["params"]["name"], m["params"].get("arguments") or {}
+    SESSIONS.extend(x["session"] for x in [a] + [s.get("args") or {} for s in a.get("steps") or []] if x.get("session"))
     W = world()
     w = W["windows"].get(str(a.get("window_id")))
     if name == "list_windows":
@@ -284,6 +286,13 @@ for line in sys.stdin:
     elif name == "get_recording_state":
         r = os.path.exists(os.path.join(STATE, "recording"))
         ok(mid, "state", {"recording": r, "video_active": r})
+    elif name in ("start_session", "get_session", "end_session"):
+        # (as the real driver: the label the caller gave, back in its answer)
+        ok(mid, "session '%s': active" % a.get("session"), {"session": a.get("session"), "implicit": False, "state": "active"})
+    elif name == "list_sessions":
+        seen = list(dict.fromkeys(SESSIONS + (W.get("sessions") or [])))
+        ok(mid, "%d session(s): %s" % (len(seen), ", ".join(seen)),
+           {"sessions": [{"session": x, "implicit": False, "state": "active"} for x in seen], "next_cursor": None})
     else:
         ok(mid, "%s ok" % name, {"ok": True})
 '''
@@ -466,6 +475,20 @@ MUST_MASK_GUESSES = [
     ("...with a label", f"Reset token: http://localhost/reset/{SHORT22}", SHORT22, ("normal", "strong", "output")),
     ("...in a file's address", f"file:///srv/{UNLABELLED}", UNLABELLED, ("strong", "output")),
     ("a key before an address's @ (a user's name)", "https://" + LOWERNUM + "@host.example.com/x", LOWERNUM, ("strong", "output")),
+    ("...with a password after it", "https://" + LOWERNUM + ":x@git.example.com/r", LOWERNUM, ("strong", "output")),
+    ("...an empty one, below a label", "API key: https://" + LOWERNUM + ":@api.example.com/v1", LOWERNUM,
+     ("normal", "strong", "output")),
+    ("...with a dot in the user's name", "https://" + LOWERNUM + ".user@host.example.com/", LOWERNUM, ("strong", "output")),
+    ("...a hash, after a label", "token https://" + HEX40 + ":x@git.example.com/r", HEX40, ("normal", "strong", "output")),
+    ("...with a long password (a rest that isn't looked at whole)", "https://" + LOWERNUM + ":" + "x." * 200
+     + "@git.example.com/r", LOWERNUM, ("strong", "output")),
+    ("a label's own word before :// (it's no address's scheme)", "secret_value://" + LOWERNUM, LOWERNUM,
+     ("normal", "strong", "output")),
+    ("...another", "password_b64://" + LOWERNUM, LOWERNUM, ("normal", "strong", "output")),
+    ("...a word longer than a scheme", "customerportalproductionapisecret://" + LOWERNUM, LOWERNUM, ("strong", "output")),
+    ("...much longer", "customerportal" * 5 + "apisecret://" + LOWERNUM, LOWERNUM, ("strong", "output")),
+    ("...a word with a web address's scheme at its end", "secret_https://" + LOWERNUM, LOWERNUM,
+     ("normal", "strong", "output")),
     ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
      ("strong", "output")),
     ("a code in groups", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", ("strong", "output")),
@@ -480,6 +503,7 @@ MUST_MASK_GUESSES = [
 DRIVER_IDS = {"snapshot_id": "s0000001a", "element_token": "s0000001a:24", "ref": "p12:345", "tab_id": f"tab-{UUID}",
               "target_id": f"bt-{UUID}", "continuation": f"bc-{UUID}",
               "capture_id": "capture_4ce86a3b9f664f668bfc78e0bf9796e5_000000000000001f"}
+HOST_ID = "preview-7f3a9c2e41-build-2026"         # a host's name that looks random
 # What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
 # names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
 MUST_NOT_MASK = [
@@ -520,6 +544,14 @@ MUST_NOT_MASK = [
     ("an address's host: a long name, a random one, one with no dot, an extension's, none at all",
      f"API keys: https://preview-7f3a9c2e41-build-2026.example.com/x https://{UUID}.example.com/a http://localhost/iam/home "
      f"chrome-extension://{UUID}/popup.html file:///tmp/a.txt", ("normal", "strong", "output")),
+    ("...with a port, or an @ after the host (in its path, its query or its fragment), and an address that starts later "
+     "in a word",
+     f"API keys: https://{HOST_ID}:8443/x@y https://{HOST_ID}/@user https://{HOST_ID}?to=a@b.example "
+     f"https://{HOST_ID}.example.com#a@b url=https://{HOST_ID}/x (https://{HOST_ID}) /https://{HOST_ID}/x",
+     ("normal", "strong", "output")),
+    ("...a web address right after a terminal's colour code, or after text that puts no space before it",
+     f"API keys: \x1b[36mhttps://{HOST_ID}/x \u8be6\u89c1https://{HOST_ID}.example.com/x see%20http://{HOST_ID}:8080/",
+     ("normal", "strong", "output")),
     ("the driver's own ids: a snapshot, an element, a page's ref, a tab, its browser, a continuation, a capture",
      DRIVER_IDS, ("normal", "strong", "output")),
     ("...in its words, below a label", "Secret key\n" + " ".join(f"{k}={v}" for k, v in DRIVER_IDS.items() if "token" not in k),
@@ -7664,6 +7696,85 @@ def record_cli_fix_checks():
         rc_hub.stop()
 
 
+# --- the labels an agent gives its own sessions -----------------------------------------------------------------------
+OWN_LABELS = ("checkout-flow-2026-12-28-run3", "mcomp-20261228-101010-checkout", "run.checkout-2026-12-28-flow-b7")
+
+
+def own_label_checks():
+    print("# the labels an agent gives its own sessions and cursors: its own words, never taken for a secret by a guess")
+    names = secretmask.own_names([*OWN_LABELS, AKID])
+
+    def found(msg, names=names, **how):
+        return secretmask.find_values(msg, strong=True, names=names, **how)
+    said = [({"session": x, "state": "active"}, f"session '{x}' has ended", f"session={x} state=ending",
+             f"Secret key\n{x}") for x in OWN_LABELS]
+    check("a label the hub was told of isn't a long random string, nor a labelled secret, wherever an answer repeats it "
+          "(without being told, each is one)", not any(found(m, words_ok=w) for ms in said for m in ms for w in (False, True))
+          and all(found(m, names=None) for ms in said for m in ms), [found(m) for ms in said for m in ms])
+    check("...only as the whole label: a longer string with one in it, and a part of one on its own, are judged as ever",
+          len(found(f"{OWN_LABELS[0]}-{UNLABELLED}")) == 1 and len(found(OWN_LABELS[2][len("run."):])) == 1,
+          (found(f"{OWN_LABELS[0]}-{UNLABELLED}"), found(OWN_LABELS[2][len("run."):])))
+    check("...and a known format is one whatever the hub was told, as is a random string nobody told it of",
+          set(found({"session": AKID, "x": UNLABELLED})) == {AKID, UNLABELLED}, found({"session": AKID, "x": UNLABELLED}))
+
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.know_labels(OWN_LABELS)
+    st.begin(None, None, 600)
+    msg = {"result": {"structuredContent": {"sessions": [{"session": x} for x in OWN_LABELS]}}}
+    n, _made, _new = st.mask_message(msg, None, 1, None)
+    clean = n == 0 and all(x in dumps(msg) for x in OWN_LABELS) and not st.displays
+    box = ["\n".join(OWN_LABELS)]
+    st.mask_texts(box, strong=True, words_ok=False)
+    check("the hub's masks pass over them too, in a message (no window goes on display) and in a command's output",
+          clean and all(x in box[0] for x in OWN_LABELS), (dumps(msg), box))
+    st.register(OWN_LABELS[0], 9, 1, None, "a value from the field")
+    msg = {"result": {"structuredContent": {"sessions": [{"session": x} for x in OWN_LABELS]}}}
+    st.mask_message(msg, None, 1, None)
+    check("...but a value the hub holds is masked, label or not", OWN_LABELS[0] not in dumps(msg) and OWN_LABELS[1] in
+          dumps(msg), dumps(msg))
+
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    many = [f"checkout-flow-2026-12-28-run{i:04d}" for i in range(secretmask.MAX_LABELS + 44)]
+    for x in many:
+        st.know_labels([x, many[0], 7, None, "short", "x" * 65])
+    left = [x for x in many if not secretmask.find_values([x], strong=True, names=st.names)]
+    check(f"at most {secretmask.MAX_LABELS} labels are kept, the least recently used going first; none longer than a "
+          "label can be", left == [many[0], *many[-(secretmask.MAX_LABELS - 1):]]
+          and sum(len(v) for v in st.names.values()) == secretmask.MAX_LABELS, (len(left), left[:3], len(st.names)))
+
+    base_world()
+    r = Running()
+    h = None
+    try:
+        h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+        read(h, "list_windows", {})
+        r.hub.capture.begin(W_PLAIN, None, 600)         # (every answer from no one window is checked at full strength)
+        step = "nightly-2026-12-28-step-flow-9b"
+        got = [read(h, "start_session", {"session": OWN_LABELS[0]}), read(h, "get_session", {"session": OWN_LABELS[0]}),
+               read(h, "run_steps", {"session": OWN_LABELS[1], "steps": [
+                   {"tool": "press_key", "args": {"key": "Shift_L", "session": step}}]}),
+               read(h, "list_sessions", {}), read(h, "end_session", {"session": OWN_LABELS[2]})]
+        texts = [dumps(x.raw) for x in got]
+        check("in the hub, while a shield is on: the driver's answers name the sessions as the agent did, a batch's own "
+              "and its steps' too, and no window goes on display",
+              OWN_LABELS[0] in texts[0] and OWN_LABELS[0] in texts[1]
+              and all(x in texts[3] for x in (*OWN_LABELS[:2], step)) and OWN_LABELS[2] in texts[4]
+              and secretmask.OPEN not in "".join(texts) and not r.hub.capture.displays,
+              (texts, dict(r.hub.capture.displays)))
+        shot = read(h, "get_window_state", {"window_id": W_TERM, "pid": 52})
+        check("...so another window's screenshot still comes", len(shot.images) == 1, dumps(shot.raw)[:400])
+        world(sessions=[UNLABELLED])
+        got = read(h, "list_sessions", {})
+        check("...and a random string no call named a session by is masked there, and shields every window",
+              UNLABELLED not in dumps(got.raw) and OWN_LABELS[0] in dumps(got.raw) and None in r.hub.capture.displays,
+              dumps(got.raw)[:400])
+    finally:
+        if h is not None:
+            h.close()
+        r.stop()
+        world(sessions=[])
+
+
 def main():
     procs = []
     try:
@@ -7677,6 +7788,7 @@ def main():
             b = subprocess.run([os.path.join(LAB, "scripts", "build-vault.sh"), "--test", bin_], capture_output=True, text=True)
             check("build: the vault's test binary", b.returncode == 0, b.stderr[-800:])
         setup_driver()
+        safe("the labels an agent gives its own sessions", own_label_checks)
         v = Vault(bin_)
         store, deploy = vault_setup(v)
         v.start_unlock()

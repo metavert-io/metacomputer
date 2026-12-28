@@ -77,6 +77,14 @@ def steps_of(args):
     return out
 
 
+def labels_of(args):
+    """The labels a call names its driver sessions and cursors by: its own, its batch's steps' and its drags' (the agent's
+    own words: secretmask's CaptureState.know_labels)."""
+    objs = [args] + [a for _t, a in steps_of(args)]
+    objs += [d for a in objs for d in (a["drags"] if isinstance(a.get("drags"), list) else []) if isinstance(d, dict)]
+    return [a[k] for a in objs for k in ("session", "cursor_id") if isinstance(a.get(k), str)]
+
+
 def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 

@@ -885,26 +885,61 @@ def build_verdict(name, task, results, reason=None, intact=True):
     }
 
 
-def masker():
-    """What hides the secrets a site made in the guest's words (check.outcome's mask): those the hub holds and those the
-    detectors find (lib/capture_gate.py), as in `metacomputer sh`'s output. DETAIL_WITHHELD for words that can't be
-    checked, and for all after them: a hub that doesn't answer isn't asked again."""
-    able = [True]
+def hub_env(task):
+    """The environment to ask the hub of the computer a task ran on with (its vm), whichever is selected now: this one when
+    that's it or the task doesn't say, None when this checkout has no settings for it (so no hub to ask). Refused when
+    that can't be told."""
+    want = (task or {}).get("vm")
+    if not isinstance(want, str) or not want or want == os.environ.get("MCOMP_VM_NAME"):
+        return dict(os.environ)
+    import labconfig
+    try:
+        comp = next((c for c in labconfig.computers() if c["name"] == want), None)
+    except (ValueError, OSError) as e:              # (labconfig.Unclear: a file that isn't plain settings)
+        raise Refused(f"the computers' settings can't be read ({type(e).__name__}), so which hub to ask can't be told")
+    if comp is None:
+        return None
+    if not comp["run_dir"]:
+        raise Refused(f"the settings of {esc(want)} don't give its run folder plainly, so which hub to ask can't be told")
+    env = {k: v for k, v in os.environ.items() if k not in ("MCOMP_VM", "MCOMP_CONFIG")}
+    env.update(MCOMP_VM_NAME=want, MCOMP_RUN_DIR=comp["run_dir"], MCOMP_MCP_HUB="on")       # (on: its lock says if one runs)
+    if os.path.isfile(comp["file"]):
+        env["MCOMP_CONFIG"] = comp["file"]
+    return env
 
-    def mask(text, cut=False):
+
+def masker(task=None):
+    """What hides the secrets a site made in the guest's words (check.outcome's mask): those the hub holds and those the
+    detectors find (lib/capture_gate.py), as in `metacomputer sh`'s output, with what may be a piece of one left out
+    where the guest cut the words. The hub is that of the computer the task ran on (hub_env; no task: the selected
+    one's). DETAIL_WITHHELD for words that can't be checked, and for all after them: a hub that doesn't answer isn't
+    asked again."""
+    able, env = [True], []
+
+    def mask(pieces):
         if not able[0]:
             return DETAIL_WITHHELD
         try:
             import capture_gate
             import secretmask
-            if cut:                     # (what's left of a secret there can't be told from other text)
-                text = secretmask.trim_cut(b"", text.encode("utf-8", "replace"))[1].decode("utf-8", "replace")
-            return capture_gate.mask_text([text])[0][0]
-        except Exception as e:          # noqa: BLE001  (capture_gate.Unknown, or anything else: withheld)
-            able[0] = False
-            why = capture_gate.unknown_words(e) if isinstance(e, capture_gate.Unknown) else type(e).__name__
-            err(f"what the checks printed couldn't be checked for secrets a site made, so it's withheld: {why}")
-            return DETAIL_WITHHELD
+            if not env:
+                env.append(hub_env(task))
+            text = "".join(secretmask.trim_ends(*p) for p in pieces)
+            if env[0] is None:
+                box = [text]
+                secretmask.mask_value(box, words_ok=True)
+                return box[0]
+            try:
+                return capture_gate.mask_text([text], env[0])[0][0]
+            except capture_gate.Unknown as e:
+                why = capture_gate.unknown_words(e, env[0])
+        except Refused as e:
+            why = str(e)
+        except Exception as e:          # noqa: BLE001  (anything else, a part that can't be loaded too: withheld)
+            why = type(e).__name__
+        able[0] = False
+        err(f"what the checks printed couldn't be checked for secrets a site made, so it's withheld: {why}")
+        return DETAIL_WITHHELD
     return mask
 
 
@@ -1115,10 +1150,11 @@ def cmd_list(a):
 def cmd_show(a):
     me = who()
     tdir, task = load_task(a.name, me)
-    vs, mask = verdicts_of(tdir), masker()
+    import check
+    vs, mask = verdicts_of(tdir), masker(task)
     for ch in (c for v in vs for c in v.get("checks") or []):      # (one an earlier version saved may hold a secret)
         if isinstance(ch, dict) and ch.get("detail_untrusted"):
-            ch["detail_untrusted"] = mask(str(ch["detail_untrusted"]))
+            ch["detail_untrusted"] = mask(check.saved_pieces(ch["detail_untrusted"]))
     arts = read_json(os.path.join(tdir, "artifacts.json"))
     if a.json:
         print(json.dumps({"schema": SCHEMA_SHOW, "name": a.name, "task": task, "verdicts": vs, "artifacts": arts,

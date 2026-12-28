@@ -28,6 +28,9 @@ LIB = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(LIB)
 CHECKLIB = os.path.join(LAB, "bench", "guest", "checklib.py")
 DETAIL_MAX = 200                    # characters of a check's detail kept in a verdict (untrusted text)
+ITEM_MAX = 200                      # ...of one item's detail that a snippet's report has: checklib.py's DETAIL_MAX
+CUT = "…"                           # ...at the end of a detail that was longer
+NO_RESULT = "the guest gave no result"
 TIMEOUT_DEFAULT, TIMEOUT_MAX = 60, 300
 MARKER = "MCOMP-CHECK "
 MAX_OUT, MAX_ERR = 2 << 20, 64 << 10          # what the Mac reads of one check's answer (a report up to 256 KB, whole)
@@ -163,7 +166,7 @@ def run(transport, kind, code, timeout=TIMEOUT_DEFAULT):
                        report=got.get("report") if isinstance(got.get("report"), str) else None,
                        report_sent="report" in got)
             return raw
-    raw.update(error=f"the guest gave no result (exit {rc})", err=(err or out).strip())
+    raw.update(error=f"{NO_RESULT} (exit {rc})", err=(err or out).strip())
     return raw
 
 
@@ -213,7 +216,20 @@ def clean_detail(text, limit=DETAIL_MAX):
     s = "".join("?" if (ord(c) < 32 or 0x7f <= ord(c) <= 0x9f or 0x202a <= ord(c) <= 0x202e
                         or 0x2066 <= ord(c) <= 0x2069 or 0x200e <= ord(c) <= 0x200f or 0xd800 <= ord(c) <= 0xdfff)
                 else c for c in s)
-    return s if len(s) <= limit else s[:limit - 1] + "…"
+    return s if len(s) <= limit else s[:limit - 1] + CUT
+
+
+def saved_pieces(detail):
+    """A detail a verdict holds, as its mask takes it (outcome). One that was cut to DETAIL_MAX can end inside a secret,
+    and what came back instead of an answer began wherever its last 300 characters did."""
+    s, head = str(detail or ""), ""
+    if len(s) < DETAIL_MAX or not s.endswith(CUT):
+        return [(s, False, False)]
+    s = s[:-len(CUT)]
+    if s.startswith(NO_RESULT) and "): " in s:
+        n = s.index("): ") + 3
+        head, s = s[:n], s[n:]
+    return [(head, False, False), (s, bool(head), True)]
 
 
 def outcome(raw, kind, mask=None):
@@ -221,12 +237,16 @@ def outcome(raw, kind, mask=None):
     A script: exit 0 passed, 1 failed, anything else inconclusive. A snippet: its report passed or failed, when it then
     ended with exit 0; no report (an error), one with no items, or an exit other than 0 inconclusive. A deadline
     passed, an error or no answer from the guest: inconclusive.
-    mask(text, cut), for a detail that's kept: the guest's words with the secrets in them hidden (cut: their start was cut
-    off in the guest). It gets all of them, before one line is taken and cut to DETAIL_MAX, so that what says a value is a
-    secret can stand on another line and no half of one is left. The result and the exit never depend on it."""
+    mask(pieces), for a detail that's kept: the guest's words with the secrets in them hidden. The pieces are one text in
+    parts, each (text, whether the guest cut its start off, whether it cut its end off): a piece of a secret isn't
+    recognised as one, so what may be one at such a cut is left out. It gets all of them, before one line is taken and
+    cut to DETAIL_MAX, so that what says a value is a secret can stand on another line and no half of one is left. The
+    result and the exit never depend on it."""
+    def shown(*pieces):
+        return mask(pieces) if mask and any(p[0] for p in pieces) else "".join(p[0] for p in pieces)
+
     def said(name):
-        text = raw.get(name) or ""
-        return mask(text, (raw.get("cut") or {}).get(name, False)) if mask and text else text
+        return shown((raw.get(name) or "", (raw.get("cut") or {}).get(name, False), False))
     if not raw.get("ran"):
         return "inconclusive", None, clean_detail(no_answer(raw, said("err")))
     rc = raw.get("rc")
@@ -249,9 +269,13 @@ def outcome(raw, kind, mask=None):
         items = listed
         if not items:                   # a snippet that checked nothing passes nothing
             return "inconclusive", rc, "the snippet added no items (C.add), so it checked nothing"
-        detail = "; ".join(f"{i.get('name')}: {'ok' if i.get('ok') else 'no'}"
-                           + (f" ({i.get('detail')})" if str(i.get("detail") or "") else "") for i in items)
-        detail = clean_detail((mask(detail, False) if mask else detail) or f"score {r.get('score')}")
+        pieces = []
+        for i in items:
+            d = str(i.get("detail") or "")
+            pieces.append((("; " if pieces else "") + f"{i.get('name')}: {'ok' if i.get('ok') else 'no'}", False, False))
+            if d:
+                pieces += [(" (", False, False), (d, False, len(d) >= ITEM_MAX), (")", False, False)]
+        detail = clean_detail(shown(*pieces) or f"score {r.get('score')}")
         return ("passed" if r.get("pass") is True else "failed"), rc, detail
     lines = said("out").strip().splitlines() or said("err").strip().splitlines()
     detail = clean_detail(lines[-1] if lines else f"exit {rc}")
