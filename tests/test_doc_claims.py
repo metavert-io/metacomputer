@@ -4242,6 +4242,9 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
+    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing",
+     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")),
     ("docs/sprites.md", r"one that exists already in the organization is refused \(metacomputer never takes over a Sprite it didn't make\)",
      lambda m: 'if self.cli.info(org, sprite) is not None:' in raw("providers/sprites/adapter.py")
      and 'if cur is not None and cur.get("id") != st["instance"]:' in raw("providers/sprites/adapter.py")

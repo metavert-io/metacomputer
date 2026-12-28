@@ -298,8 +298,10 @@ All notable changes to metacomputer are recorded here. The format follows
   five minutes here, so a command's later connections could come with a certificate that had run out, and `1h30m` or
   `08m` ended a command at its second connection. For a lifetime this can't work out (`1h30m`, `1d`) each connection now
   gets a new certificate.
-- **`vm create --on sprites` takes Fly's command from a folder with a space in its name** (`SPRITE_CLI`,
-  `providers/sprites/cli.sh`).
+- **`vm create --on sprites` refuses a path to Fly's command that nothing could use afterwards** (`SPRITE_CLI`,
+  `providers/sprites`; docs/sprites.md). With a space or the like in it, the computer's settings were written and then no
+  command could reach it. It says so before anything is made, and what to do: put a link to the command in a folder
+  without one, and set `SPRITE_CLI` to that.
 - **Setup checks the computer it set up, not your default one** (`get.sh`, `install.sh`, `scripts/build-vm.sh`;
   docs/commands.md, "More than one VM"). With another computer as your default (`metacomputer default NAME`), the check
   after an install started, read or tested that one, and the self-test closes windows. It's always this checkout's own

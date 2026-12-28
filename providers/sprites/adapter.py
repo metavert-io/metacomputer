@@ -78,7 +78,9 @@ def cli_path(settings):
         raise AdapterError("Fly's sprite command isn't installed (docs/sprites.md: install it, then sprite login)")
     p = os.path.expanduser(p)
     if not os.path.isabs(p) or not re.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p):
-        raise AdapterError(f"SPRITE_CLI {p!r} isn't an absolute path metacomputer runs")
+        raise AdapterError(f"SPRITE_CLI {p!r} isn't an absolute path metacomputer runs: one starts with / and has only "
+                           "letters, digits and ._/+@- in it, so no space. Put Fly's sprite command, or a link to it, in a "
+                           "folder like that and set SPRITE_CLI to its path there")
     return p
 
 

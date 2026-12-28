@@ -592,19 +592,33 @@ def cli(td):
                   env=b.env(SPRITE_CLI="/nonexistent/sprite", PATH="/usr/bin:/bin"))
         check("vm create --on sprites without Fly's command: refused, saying to install it", r.returncode != 0
               and "sprite login" in r.stderr, r.stderr[-300:])
-        # The path of Fly's command goes into the computer's settings, which every later command reads as shell: as a value,
-        # whatever folder it's in.
-        ran = os.path.join(td, "ran")
-        odd = os.path.join(td, "fly;touch " + ran + ";it's", "sprite")
-        os.makedirs(os.path.dirname(odd))
-        shutil.copy2(standin, odd)
-        r = b.run("vm", "create", "sp9", "--on", "sprites", "--org", "my-org", "--no-build", "--yes", env=b.env(SPRITE_CLI=odd))
+        # Fly's command is run by the path in the computer's settings from then on, and the adapter runs none with a space or
+        # another odd character in it: vm create refuses it, before anything is made or written, and says how to use it.
+        ran, plain = os.path.join(td, "ran"), os.path.join(td, "bin")
+        os.makedirs(plain)
         f = os.path.join(b.co, "config", "vms", "sp9.env")
-        q = subprocess.run(["/bin/bash", "-c", '. "$1"; printf %s "$SPRITE_CLI"', "_", f], capture_output=True, text=True, timeout=60)
-        check("vm create with Fly's command in a folder whose name holds a command: written as the path it is, and nothing in it runs",
-              r.returncode == 0 and q.stdout == odd and not os.path.exists(ran), (r.returncode, r.stderr[-300:], q.stdout, q.stderr))
-        if os.path.exists(f):
-            os.remove(f)
+        make9 = ("vm", "create", "sp9", "--on", "sprites", "--org", "my-org", "--no-build", "--yes")
+        for what, folder in (("with a space in its name", "My Tools"), ("whose name holds a command", "fly;touch " + ran + ";it's")):
+            odd, link = os.path.join(td, folder, "sprite"), os.path.join(plain, "sprite")
+            os.makedirs(os.path.dirname(odd))
+            shutil.copy2(standin, odd)
+            os.symlink(odd, link)
+            for how, given in (("named by SPRITE_CLI", dict(SPRITE_CLI=odd)),
+                               ("found on PATH, by a link", dict(SPRITE_CLI=None, PATH=plain + ":/usr/bin:/bin"))):
+                asked = len(standin_log(b.home))
+                r = b.run(*make9, env=b.env(**given))
+                check(f"vm create with Fly's command in a folder {what}, {how}: refused, saying which setting and how to use it",
+                      r.returncode != 0 and "SPRITE_CLI" in r.stderr and "a link to it" in r.stderr and not os.path.exists(f)
+                      and not os.path.exists(ran) and len(standin_log(b.home)) == asked, (r.returncode, r.stderr[-400:]))
+                if os.path.exists(f):
+                    os.remove(f)
+            r = b.run(*make9, env=b.env(SPRITE_CLI=link))
+            q = subprocess.run(["/bin/bash", "-c", '. "$1"; printf %s "$SPRITE_CLI"', "_", f], capture_output=True, text=True, timeout=60)
+            check("... and SPRITE_CLI naming that link, in a plain folder, is taken as it is: a path the computer's commands run",
+                  r.returncode == 0 and q.stdout == link and sprites.cli_path({"SPRITE_CLI": link}) == link, (r.returncode, r.stderr[-300:], q.stdout))
+            for x in (link, f):
+                if os.path.lexists(x):
+                    os.remove(x)
         # A Sprite as if made: its record and the stand-in's.
         rd = os.path.join(b.co, ".run-vms", "sp1")
         os.makedirs(rd, exist_ok=True)
