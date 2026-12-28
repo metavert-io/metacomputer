@@ -143,11 +143,11 @@ def note(msg):
 class Stops:
     """A stop asked for during a run: Ctrl-C, a kill, a closed terminal. The first one raises wherever the run is
     (KeyboardInterrupt, or SystemExit with 128 + the signal's number), so what it holds is given back on the way out. While
-    something is held() it's only noted, and raised at its end: bench waits for the metacomputer command it runs, for a
-    session's end and for the run's own clean-up. Later ones change nothing."""
+    something is held() it's only noted, and raised at its end: bench waits for the metacomputer command it runs (and says
+    so), for a session's end and for the run's own clean-up. Later ones change nothing."""
 
     def __init__(self):
-        self.asked, self.raised, self.depth = None, False, 0
+        self.asked, self.raised, self.depth, self.command = None, False, 0, None
 
     def catch(self):
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -155,9 +155,14 @@ class Stops:
                 signal.signal(s, self.came)
 
     def came(self, num, _frame):
-        self.asked = self.asked or num
+        first, self.asked = not self.asked, self.asked or num
         if not self.depth:
             self.go()
+        elif first and self.command:
+            try:                      # (never print: this may have come in the middle of one)
+                os.write(sys.stdout.fileno(), f"stopping once metacomputer {self.command} is done\n".encode())
+            except OSError:
+                pass
 
     def go(self):
         if self.asked and not self.raised:
@@ -196,16 +201,20 @@ def own_env():
     return {k: v for k, v in os.environ.items() if k not in SESSION_ONLY}
 
 
-def mc(*args, input=None, timeout=300, alone=False):
-    """(exit status, output, errors) of a metacomputer command. ALONE: in a session of its own, where a second Ctrl-C at the
-    terminal doesn't reach it."""
+def mc(*args, input=None, timeout=300):
+    """(exit status, output, errors) of a metacomputer command. It ends whole, a reset say, whatever stops the run: it's in a
+    session of its own, since a terminal sends Ctrl-C to every program of the one that runs there. So it has no terminal
+    either: without INPUT, its input is empty."""
     with STOPS.held():
+        STOPS.command = args[0]
         try:
-            r = subprocess.run([CLI, *args], input=input, capture_output=True, text=True, timeout=timeout, env=own_env(),
-                               start_new_session=alone)
+            r = subprocess.run([CLI, *args], input=input, stdin=subprocess.DEVNULL if input is None else None,
+                               capture_output=True, text=True, timeout=timeout, env=own_env(), start_new_session=True)
             return r.returncode, r.stdout, r.stderr
         except subprocess.TimeoutExpired:
             return 124, "", f"timed out after {timeout} s: metacomputer {' '.join(args[:2])}"
+        finally:
+            STOPS.command = None
 
 
 def guest(script, timeout=300):
@@ -1053,7 +1062,7 @@ def cmd_run(a):
                     shutil.rmtree(work, ignore_errors=True)
                 if not a.keep_running:
                     note(f"stopping {vc['vm']}")
-                    mc("stop", timeout=300, alone=True)
+                    mc("stop", timeout=300)
     path = report.write_summary(rdir)
     log(f"summary: {path}")
 

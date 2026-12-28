@@ -2419,7 +2419,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
-- `python3 tests/test_bench_workdir.py` (113 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
@@ -2442,7 +2442,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   agent and for metacomputer's command): Ctrl-C to the run's process group, SIGTERM, SIGHUP with its output gone, a time
   limit with a helper that ignores SIGTERM, an end that leaves a helper behind, an error of the benchmark's own. Every
   process of the session is gone before anything else is asked of the VM, what the launcher changed is put back, no work
-  folder is left and the VM is stopped. A stop during a reset waits for it, a second Ctrl-C leaves the VM's stop alone, and
+  folder is left and the VM is stopped. A stop during a reset, a Ctrl-C to every program at the terminal too, waits for it
+  and says so; a second Ctrl-C leaves the VM's stop alone; no metacomputer command has the run's terminal on its input; and
   `learn bench` ends only after the benchmark has, without its second run.
 - `python3 tests/test_bench_checks.py` (96 checks, a few seconds): the benchmark's check
   readers on made-up ODF and OOXML files (what shows in bold, sheets by name, a chart

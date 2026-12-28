@@ -1437,15 +1437,18 @@ CLAIMS = [
     ("bench/README.md", r"You can stop a run at any time, with Ctrl-C, `kill` or by closing the terminal\.\s+It ends the agent's "
                         r"session first, with the programs that session started \(its\s+process group\), puts back what the agent's "
                         r"launcher changed in your settings \(for\s+Codex, the trust it saved for the run's folder\), and then stops "
-                        r"the VM\. A\s+`metacomputer` command under way, such as a reset, is waited for",
+                        r"the VM\. A\s+`metacomputer` command under way, such as a reset, is waited for, and the run says\s+so: "
+                        r"Ctrl-C doesn't reach that command",
      lambda m: 'if a.cmd in ("run", "check"):\n        STOPS.catch()' in function_src("bench/bench.py", "main")
      and "for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):" in function_src("bench/bench.py", "Stops.catch")
      and "        finally:\n            if not end_session(proc):" in function_src("bench/bench.py", "_agent_run")
      and "os.killpg(proc.pid, sig)" in function_src("bench/bench.py", "end_session")
      and '    finally:\n        if hasattr(h, "after"):\n            h.after(B, kept, cfg)' in function_src("bench/bench.py", "_session")
-     and "    with STOPS.held():\n        try:\n            r = subprocess.run([CLI, *args]" in function_src("bench/bench.py", "mc")
+     and "    with STOPS.held():\n        STOPS.command = args[0]\n        try:\n            r = subprocess.run([CLI, *args]"
+     in function_src("bench/bench.py", "mc") and "env=own_env(), start_new_session=True)" in function_src("bench/bench.py", "mc")
+     and "[CLI," not in raw("bench/bench.py").replace(function_src("bench/bench.py", "mc"), "")
      and '    finally:\n        with STOPS.held():' in function_src("bench/bench.py", "cmd_run")
-     and 'mc("stop", timeout=300, alone=True)' in function_src("bench/bench.py", "cmd_run")),
+     and 'mc("stop", timeout=300)' in function_src("bench/bench.py", "cmd_run")),
     ("bench/README.md", r"A\s+session that ends by itself, or at its time limit, is cleaned up the same way\s+before its task is checked",
      lambda m: function_src("bench/bench.py", "run_task").index("run_session(t, sw, work, cfg, shim, tdir)")
      < function_src("bench/bench.py", "run_task").index('rec["check"] = check_task(t)')),

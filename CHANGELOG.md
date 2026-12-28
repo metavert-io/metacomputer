@@ -341,9 +341,10 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Stopping a benchmark ends the agent's session too** (`bench/bench.py`, `lib/learn.py`; bench/README.md). After Ctrl-C
   the headless session went on by itself: it spent until its budget was used up, and what its launcher had changed in
   Codex's settings stayed. Now Ctrl-C, `kill` and a closed terminal end the session first, with the programs it started,
-  then put those settings back and stop the VM, and `learn bench` waits for all of it. What a session leaves running when
-  it ends by itself, or at its time limit, is ended before its task is checked. `run.json` says when a run was
-  interrupted.
+  then put those settings back and stop the VM, and `learn bench` waits for all of it. A `metacomputer` command under way,
+  such as a reset, isn't cut off by a Ctrl-C at the terminal any more: it ends first, and the run says that it's waiting.
+  What a session leaves running when it ends by itself, or at its time limit, is ended before its task is checked.
+  `run.json` says when a run was interrupted.
 - **What says to rebuild or restore a VM names that VM** (`status`, `start`, `checkpoint`, `volume create`,
   `secrets bind`, `claude`, `update`, the event for an interrupted build). Beside other VMs, some said
   `metacomputer build --replace`, which is the main or default VM's; now it's `metacomputer --vm NAME build --replace`.

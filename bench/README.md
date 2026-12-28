@@ -125,10 +125,10 @@ You can stop a run at any time, with Ctrl-C, `kill` or by closing the terminal.
 It ends the agent's session first, with the programs that session started (its
 process group), puts back what the agent's launcher changed in your settings (for
 Codex, the trust it saved for the run's folder), and then stops the VM. A
-`metacomputer` command under way, such as a reset, is waited for. The task it was
-in stays counted at its budget, and the same `--run-id` goes on from there. A
-session that ends by itself, or at its time limit, is cleaned up the same way
-before its task is checked.
+`metacomputer` command under way, such as a reset, is waited for, and the run says
+so: Ctrl-C doesn't reach that command. The task it was in stays counted at its
+budget, and the same `--run-id` goes on from there. A session that ends by itself,
+or at its time limit, is cleaned up the same way before its task is checked.
 
 A task whose VM didn't start or whose setup failed is retried once, then
 recorded as an infrastructure failure. A session that ends on an API error

@@ -29,6 +29,7 @@ terminal), or whose task ends in any other way, leaves no process of the agent's
 """
 import json
 import os
+import pty
 import shutil
 import signal
 import stat
@@ -803,6 +804,7 @@ exec sleep 60 >/dev/null 2>&1
 """
 COMMAND = """#!/bin/sh
 still=""; for p in $(cat '{td}/pids' 2>/dev/null); do ! kill -0 $p 2>/dev/null || still=" (its session still there)"; done
+[ ! -t 0 ] || still="$still (a terminal on its input)"
 echo "$*$still" >> '{td}/asked'
 case "$1" in
   status) echo '{{"ready": true, "guest": {{}}}}' ;;
@@ -858,7 +860,7 @@ def test_stopped_runs():
         except ProcessLookupError:
             return True
 
-    def go(argv, how="", stop=None, alone=False, on=("pids",), lost=False):
+    def go(argv, how="", stop=None, alone=False, on=("pids",), lost=False, stdin=subprocess.DEVNULL):
         """Run ARGV, its agent doing HOW, and send it STOP once each of the files ON is there: to its process group, as a
         terminal's Ctrl-C goes, or to it ALONE (LOST: what read its output is gone by then, as a closed terminal is).
         Returns its exit status, its output, what metacomputer was asked, and the session's processes that are left."""
@@ -871,7 +873,7 @@ def test_stopped_runs():
         shutil.rmtree(env["BENCH_RESULTS"], ignore_errors=True)
         session = lambda: [int(x) for x in text("pids").split()]     # noqa: E731
         with open(os.path.join(td, "out"), "w") as out:
-            p = subprocess.Popen(argv, env=env, cwd=td, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if lost else out,
+            p = subprocess.Popen(argv, env=env, cwd=td, stdin=stdin, stdout=subprocess.PIPE if lost else out,
                                  stderr=subprocess.STDOUT, start_new_session=True,
                                  preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])
         try:
@@ -920,12 +922,20 @@ def test_stopped_runs():
             meta = json.loads(text(os.path.join("results", "r", "run.json")) or "{}")
             check("...its run.json says so, and keeps the task's budget as spent for a later resume", meta.get("stopped") == "interrupted"
                   and [r["task"] for r in meta.get("reservations") or []] == ["calc-arith"], meta)
-        rc, out, asked, left = go([*bench_py, "--tasks", "calc-arith"], stop=signal.SIGTERM, alone=True, on=("reset",))
-        check("a stop while the VM is being reset: that command ends first, no session starts, and the VM is stopped",
-              rc == 143 and "reset is done" in asked and asked[-2:] == STOPPED and not text("pids"), (rc, asked, out[-400:]))
+        terminal = pty.openpty()
+        for what, sig, how in (("a kill", signal.SIGTERM, {"alone": True}), ("Ctrl-C, which a terminal sends to every program there",
+                                                                            signal.SIGINT, {"stdin": terminal[1]})):
+            rc, out, asked, left = go([*bench_py, "--tasks", "calc-arith"], stop=sig, on=("reset",), **how)
+            check(f"{what}, while the VM is being reset: that command ends whole first, no session starts, and the VM is stopped",
+                  rc == 128 + sig and "reset is done" in asked and asked[-2:] == STOPPED and not text("pids"), (rc, asked, out[-400:]))
+            check("...and the run says what it's waiting for", "stopping once metacomputer reset is done" in out, out[-400:])
+        check("no metacomputer command a run at a terminal gives has that terminal on its input", len(asked) > 3
+              and not [a for a in asked if "a terminal" in a], asked)
+        for fd in terminal:
+            os.close(fd)
         rc, out, asked, left = go([*bench_py, "--tasks", "calc-arith"], stop=signal.SIGINT, on=("pids", "stop"))
         check("Ctrl-C again while the VM is being stopped: it's stopped all the same", rc == 130 and left == []
-              and asked[-2:] == STOPPED and put_back(), (rc, left, asked, out[-400:]))
+              and asked[-2:] == STOPPED and put_back() and "stopping once" not in out, (rc, left, asked, out[-400:]))
         rc, out, asked, left = go([sys.executable, "-B", "-c", drive, co, "", "short"], "stubborn")
         rec = json.loads(text(os.path.join("results", "r", "short", "result.json")) or "{}")
         check("a task's time limit: a helper of the session that doesn't end when asked is ended too, before the check",
