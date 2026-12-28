@@ -702,6 +702,94 @@ def run(td, procs):
         client("rule", "remove", x["id"])
     lock(u)
 
+    # --- 4b. an answer, a rule or a value is for the secret as it was -----------------------------------------
+    def filed(over):
+        """The request the use just started waits with, or None when it ends without one: over() says it has ended."""
+        got = wait_for(lambda: json.loads(pending().stdout or "{}").get("requests") or (over() and [{}]), 30) or [{}]
+        return got[0].get("id")
+
+    def asked(over):
+        """Whether the use just started files a request (denied then)."""
+        rid = filed(over)
+        if rid:
+            raw({"op": "deny", "id": rid})
+        return bool(rid)
+
+    def asks(*cmd):
+        """Whether this use files a request (denied then), and its exit code."""
+        proc = background(*cmd)
+        rid = asked(lambda: proc.poll() is not None)
+        return rid, finish(proc)[0]
+
+    def answered(cmd, say, before=None):
+        """Start this use and answer its question (before(), then `say`) at the unlock terminal: its exit code and its result."""
+        proc = background(*cmd)
+        if filed(lambda: proc.poll() is not None):
+            if before:
+                before()
+            u.send(say + "\n")
+        rc_, out_, _ = finish(proc)
+        return rc_, js(out_)
+
+    def secured(*args, answers=()):
+        return tty([BIN, *args], [("Vault passphrase", PASS + "\n"), *answers])
+
+    def rules_now():
+        return [x.get("id") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+
+    def add_rule(*args):
+        return (re.findall(r"Rule ([0-9a-f]{8})", client("rule", "add", *args, "--for", "1h").stdout) or ["-"])[0]
+    fill_mail = ["fill", "mail", "--vm", "avm", "--field", "password"]
+    login_mail = ["login", "mail", "--vm", "avm", "--password-selector", "#pw"]
+    new_value = [("Password for mail", PW_VALUE + "\n"), ("same password again", PW_VALUE + "\n")]
+    replace = ["set", "mail", "--kind", "password", "--origin", SITE, "--approval", "each", "--replace"]
+    setpw("mail", [SITE])
+    u = start_unlock(["--for", "20m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+    stood = answered(fill_mail, "mail unlock")[0] == 0 and asks(*fill_mail) == (False, 0)
+    mail_rule, place_rule = add_rule("--secret", "mail", "--project", proj1), add_rule("--site", SITE, "--project", proj2)
+    rc, out = secured("policy", "mail", "--approval", "each")
+    again = asks(*fill_mail)
+    check("policy NAME --approval each ends the answers given before it (`NAME unlock`): the next use asks", stood and rc == 0
+          and "approvals already given for it have ended" in out and again == (True, 2), (stood, out[-600:], again))
+    p, outs = as_claude(proj1, fill_mail)
+    ruled = asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    check("...and it names each unattended rule that still covers the secret (one for it, one for its site), and how to end it: "
+          "a use the rule covers does go on without asking", ruled == (False, 0) and "unless an unattended rule covers them" in out
+          and all(f"Rule {x} " in out and f"secrets rule remove {x}`" in out for x in (mail_rule, place_rule)), (ruled, out[-900:]))
+    client("rule", "remove", place_rule)
+    stood = answered(fill_mail, "mail unlock")[0] == 0 and asks(*fill_mail) == (False, 0)
+    rc, out = secured("delete", "mail")
+    gone = [x for x in audit_recs() if x.get("op") == "rule_remove"][-1:]
+    left = rules_now()
+    setpw("mail", [SITE], username="someone-else@example.com")
+    again = asks(*fill_mail)
+    p, outs = as_claude(proj1, fill_mail)
+    ruled = asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    check("a secret deleted, and another set under its name: neither the answer nor the rule for the first covers it", stood
+          and again == (True, 2) and ruled == (True, 2), (stood, again, ruled))
+    check("...delete says the rule went with it, and the log records that", rc == 0 and mail_rule in out and left == []
+          and gone and gone[0].get("rule_id") == mail_rule and gone[0].get("result") == "ok", (out[-300:], left, gone))
+    for x in left:
+        client("rule", "remove", x)
+    mail_rule = add_rule("--secret", "mail", "--project", proj1)
+    rc, out = secured(*replace, "--username", "someone-else@example.com", answers=new_value)
+    kept = rules_now()
+    rc2, out2 = secured(*replace, "--username", USERNAME, answers=new_value)
+    left = rules_now()
+    check("set --replace: a new password for the same account keeps its rule; another account's under the name ends it, and says so",
+          rc == rc2 == 0 and kept == [mail_rule] and mail_rule not in out and left == [] and mail_rule in out2,
+          (kept, left, out[-300:], out2[-300:]))
+    # What waits for an answer is the secret as it was asked about: never the one before it, nor the one that has its name now.
+    waits = []
+    for cmd, change, value in ((fill_mail, [*replace, "--username", USERNAME], new_value), (login_mail, ["delete", "mail"], ())):
+        n = len(calls())
+        changed = []
+        rc, res = answered(cmd, "mail", before=lambda c=change, v=value: changed.append(secured(*c, answers=v)[0]))
+        waits.append((changed, rc, res.get("reason"), [c for c in calls()[n:] if c.get("kind") == "fill:fill"]))
+    check("a secret replaced or deleted while its question waits: a yes given then sends nothing, and says to ask again",
+          all(w[:2] == ([0], 2) and "ask again" in (w[2] or "") and not w[3] for w in waits), waits)
+    lock(u)
+
     # --- 5. the person says no at the dialog; no dialog at all -----------------------------------------------
     u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="deny"))
     proc = background(*fill)

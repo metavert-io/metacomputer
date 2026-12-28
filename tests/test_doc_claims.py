@@ -1113,6 +1113,31 @@ def presence_history_chained():
             and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
 
 
+def answers_for_the_secret_as_it_was():
+    """A standing answer is kept with the generation of the secret or sealed session it was given for, and covers that one alone;
+    approve() refuses when the vault has another one: before anything covers the use, and again after a yes."""
+    s = raw("vault/Server.swift")
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    return ("for g in grants where g.kind == kind && g.name == name && g.gen == gen {" in s
+            and s.count("grants.append(") == f.count("if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g,") == 2
+            and "if let g = gen, g != generation(kind, name) { return ApprovalOutcome(yes: false" in f
+            and f.index("g != generation(kind, name)") < f.index("if let g = gen, let how = granted(kind, name, g, who)")
+            and "let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)\n"
+                "        if outcome.allows, let g = gen, g != generation(kind, name) {" in f
+            and s.count("gen: secretGen(s)") == 4 and "gen: was, use: \"session_save\"" in s and "gen: sessionGen(meta), use: \"session_load\"" in s)
+
+
+def asking_ends_what_was_allowed():
+    """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
+    covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded."""
+    a, c = raw("vault/Approvals.swift"), raw("vault/Commands.swift")
+    return ('if ap == "each" { p.secrets[name]?.gen = newGen() }' in a and 'if ap == "each" { p.sessions[name]?.gen = newGen() }' in c
+            and "covering = p.rulesCovering(secret: name)" in a and "covering = p.rulesCovering(session: name)" in c
+            and "stillCoveredWords(covering)" in a and "stillCoveredWords(covering)" in c
+            and c.count("p.dropRules(secret: name)") == 2 and c.count("p.dropRules(session: name)") == 1
+            and c.count("recordDroppedRules(paths, key, rules, why:") == 3 and '["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]' in a)
+
+
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
     counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
@@ -4785,6 +4810,16 @@ CLAIMS = [
                     r"before it needs a later number and a later time, both covered by its\s+MAC\. \(Written after this Mac's clock was "
                     r"set back, its time is earlier: then the chain\s+has to hold from the log's first line to it\.\)",
      lambda m: presence_history_chained()),
+    ("SECURITY.md", r"It's for the secret as it is then: a new value, `policy\s+NAME --approval each` and `delete` end it, and another secret "
+                    r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
+                    r"given then is refused",
+     lambda m: answers_for_the_secret_as_it_was()),
+    ("SECURITY.md", r"A rule that names a secret goes with it: `delete`, and a `set --replace` that puts\s+another account under the name, "
+                    r"remove it and say so \(`session delete` too\)",
+     lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
+                    r"covers the secret with how to remove it\. `session policy` does the same",
+     lambda m: asking_ends_what_was_allowed()),
     ("SECURITY.md", r"A record counts only while its line is \*\*exactly what the vault wrote\*\*, its canonical\s+JSON\. With a key "
                     r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
      lambda m: audit_lines_exact()),

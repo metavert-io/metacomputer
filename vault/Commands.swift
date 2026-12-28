@@ -539,10 +539,11 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     // a 2FA code keeps the login it belongs to. Anything else is another account: a new id, and any 2FA code that
     // belonged to the old one belongs to no login now (said, and recorded), so it can never pass to the new account.
     let sameKind = old.map { o in o.kind == kind && (o.username ?? "") == (username ?? "") && Set(o.origins) == Set(origins) } ?? false
-    var unlinked: [String] = []
+    var unlinked: [String] = [], rules: [String] = []
     try updateVault(paths, key) { p in
-        if let o = old, !sameKind, let oldID = o.id {
-            for (k, v) in p.secrets where v.totp_for == oldID { p.secrets[k]?.totp_for = nil; unlinked.append(k) }
+        if let o = old, !sameKind {
+            if let oldID = o.id { for (k, v) in p.secrets where v.totp_for == oldID { p.secrets[k]?.totp_for = nil; unlinked.append(k) } }
+            rules = p.dropRules(secret: name)
         }
         p.secrets[name] = Secret(kind: kind, value: stored, username: username, origins: origins, approval: approval,
                                  created: old?.created ?? now, rotated: old == nil ? nil : now, last_used: old?.last_used,
@@ -586,6 +587,8 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     audit(paths, rec, macKey: vaultAuditKey(paths, key))
     if !unlinked.isEmpty { oprint("No longer tied to a login (\(name) now holds another account): \(unlinked.joined(separator: ", ")). A later import gives the new account a code of its own.") }
+    let ruled = recordDroppedRules(paths, key, rules, why: "\(name) now holds another account")
+    if !ruled.isEmpty { oprint("\(name) now holds another account." + ruled) }
     let where_ = kind == "api" ? "https://\(apiHost!)" + (apiPrefix ?? "") : origins.joined(separator: ", ")
     oprint((old == nil ? "Saved" : "Rotated") + " \(name) (\(kind)) for \(where_)"
            + (projects.isEmpty ? "" : ", only for Claude Code sessions in \(projects.map(tildePath).joined(separator: ", "))")
@@ -617,10 +620,11 @@ func cmdDelete(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard existing.secrets[name] != nil else { throw VaultError("no secret named \(name)") }
     // A 2FA code that belonged to this login belongs to none now: a later login, even one given this name, never
     // inherits it (codes are tied to a login's id, which is never reused).
-    var unlinked: [String] = []
+    var unlinked: [String] = [], rules: [String] = []
     try updateVault(paths, key) { p in
         let gone = p.secrets[name]?.id
         p.secrets[name] = nil
+        rules = p.dropRules(secret: name)
         if let g = gone {
             for (k, v) in p.secrets where v.totp_for == g { p.secrets[k]?.totp_for = nil; unlinked.append(k) }
         }
@@ -629,7 +633,8 @@ func cmdDelete(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var rec: [String: Any] = ["op": "delete", "result": "ok", "name": name]
     if !unlinked.isEmpty { rec["totp_unlinked"] = unlinked }
     audit(paths, rec, macKey: vaultAuditKey(paths, key))
-    oprint("Deleted \(name)." + (unlinked.isEmpty ? "" : " Its 2FA code (\(unlinked.joined(separator: ", "))) stays, tied to no login now; delete it too if it's no longer needed."))
+    let ruled = recordDroppedRules(paths, key, rules, why: "\(name) was deleted")
+    oprint("Deleted \(name)." + (unlinked.isEmpty ? "" : " Its 2FA code (\(unlinked.joined(separator: ", "))) stays, tied to no login now; delete it too if it's no longer needed.") + ruled)
     return Exit.ok
 }
 
@@ -1219,13 +1224,19 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        try updateVault(paths, key) { p in p.sessions[name]?.approval = ap }
+        var covering: [UnattendedRule] = []
+        try updateVault(paths, key) { p in
+            p.sessions[name]?.approval = ap
+            if ap == "each" { p.sessions[name]?.gen = newGen() }       // (ends the standing answers given before, as `policy` does)
+            covering = p.rulesCovering(session: name)
+        }
         audit(paths, ["op": "session_policy", "result": "ok", "name": name, "approval_mode": ap], macKey: vaultAuditKey(paths, key))
         oprint(ap == "session"
                ? (existing.sessions[name]!.alwaysAsks
                   ? "Saved, but loading \(name) still asks every time: it holds, or as a whole browser profile may hold, an identity provider's sign-in."
                   : "Loading \(name) into the VM it was saved from no longer asks (other VMs and replacing it still do).")
-               : "Loading \(name) asks at the unlock terminal each time.")
+               : "Loading \(name) asks at the unlock terminal each time\(covering.isEmpty ? "" : ", unless an unattended rule covers it"). The approvals already given for it have ended."
+                   + stillCoveredWords(covering))
         return Exit.ok
     }
     if sub == "delete" {
@@ -1235,10 +1246,14 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        try updateVault(paths, key) { p in p.sessions[name] = nil }
+        var rules: [String] = []
+        try updateVault(paths, key) { p in
+            p.sessions[name] = nil
+            rules = p.dropRules(session: name)
+        }
         unlink(paths.sessions + "/\(name).sealed")
         audit(paths, ["op": "session_delete", "result": "ok", "name": name], macKey: vaultAuditKey(paths, key))
-        oprint("Deleted the sealed session \(name).")
+        oprint("Deleted the sealed session \(name)." + recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was deleted"))
         return Exit.ok
     }
     guard sub == "save" || sub == "load" else { throw usageError(usage) }

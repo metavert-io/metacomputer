@@ -171,11 +171,13 @@ func sessionLoadScript(user: String, profile: String) -> String {
 
 // MARK: - the server
 
-/// A standing approval: for one kind of use of one secret or session, until the vault locks
-/// (claudePID nil) or until that Claude Code process (pid + start time) is gone.
+/// A standing approval: for one kind of use of one secret or session as it was then (its generation: replaced, deleted or
+/// made to ask, what has the name covers nothing), until the vault locks (claudePID nil) or until that Claude Code process
+/// (pid + start time) is gone.
 struct Grant {
     let kind: String
     let name: String
+    var gen: String
     let claudePID: pid_t?
     let claudeStart: Double?
 }
@@ -323,13 +325,20 @@ final class UnlockServer {
 
     // MARK: approvals
 
-    func granted(_ kind: String, _ name: String, _ who: Requester) -> String? {
+    func granted(_ kind: String, _ name: String, _ gen: String, _ who: Requester) -> String? {
         grants.removeAll { g in g.claudePID != nil && !(Requester(clientPID: 0, clientExe: "", claudePID: g.claudePID, claudeStart: g.claudeStart, project: nil).claudeAlive) }
-        for g in grants where g.kind == kind && g.name == name {
+        for g in grants where g.kind == kind && g.name == name && g.gen == gen {
             if g.claudePID == nil { return "grant:unlock" }
             if g.claudePID == who.claudePID, let a = g.claudeStart, let b = who.claudeStart, abs(a - b) < 0.001 { return "grant:session" }
         }
         return nil
+    }
+
+    /// The generation of the secret, or for a session's use the sealed session, that has this name now (nil: none, or the
+    /// vault can't be read).
+    func generation(_ kind: String, _ name: String) -> String? {
+        guard let p = try? load() else { return nil }
+        return kind.hasPrefix("session_") ? sessionGen(p.sessions[name]) : p.secrets[name].map(secretGen)
     }
 
     /// The unattended rule that covers this use, if any (never for an identity provider: callers check).
@@ -357,13 +366,17 @@ final class UnlockServer {
     /// Code session, NAME unlock until the vault locks), `approve ID` with Touch ID / the login password or
     /// the passphrase, the Touch ID dialog itself with `unlock --touch-id`, or `deny ID`. An identity
     /// provider's use is allowed for that one use, whatever is typed. `use` and `summary` name the use in the
-    /// request list (`requests`), the dialog and the audit log.
+    /// request list (`requests`), the dialog and the audit log. `gen`: the generation of the secret or session the caller
+    /// read. When the vault has another by the time there's an answer, it isn't what the person was asked about: refused.
+    /// (nil: the caller checks what it needs again itself.)
     func approve(_ kind: String, _ name: String, _ question: String, _ who: Requester, vm: String, site: String?,
-                 use: String, summary: String, usernameHint: String? = nil, identityProvider: Bool = false,
+                 gen: String? = nil, use: String, summary: String, usernameHint: String? = nil, identityProvider: Bool = false,
                  proposedID: String? = nil, ruleUse: String? = nil, fixedID: String? = nil, singleUse: Bool = false,
                  forceLocalAuth: Bool = false, dialogSummary: String? = nil) -> ApprovalOutcome {
+        let changed = "\(name) was replaced, deleted or changed after this was asked for: ask again"
+        if let g = gen, g != generation(kind, name) { return ApprovalOutcome(yes: false, how: "each:none", why: changed) }
         if !identityProvider && !singleUse {
-            if let g = granted(kind, name, who) { return ApprovalOutcome(yes: true, how: g, why: "") }
+            if let g = gen, let how = granted(kind, name, g, who) { return ApprovalOutcome(yes: true, how: how, why: "") }
             if let ru = ruleUse, let r = coveringRule(ru, name: name, site: site, who) {
                 return ApprovalOutcome(yes: true, how: "rule:\(r.id)", why: "")
             }
@@ -414,6 +427,9 @@ final class UnlockServer {
             say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.")
         }
         let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)
+        if outcome.allows, let g = gen, g != generation(kind, name) {
+            return ApprovalOutcome(yes: false, how: "each:none", why: changed, requestID: id)
+        }
         var how: String
         var confirmed = "terminal"
         /// The scope chosen, as a grant where it reaches further than this use (never for an identity provider).
@@ -426,11 +442,11 @@ final class UnlockServer {
                 say(use == "pay" ? "  (a purchase: allowed for this one purchase only)" : "  (a one-time code or link: allowed for this use only)")
                 return oneUse
             case .unlock:
-                grants.append(Grant(kind: kind, name: name, claudePID: nil, claudeStart: nil))
+                if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g, claudePID: nil, claudeStart: nil)) }
                 return "each:unlock"
             case .session:
                 if let cp = who.claudePID {
-                    grants.append(Grant(kind: kind, name: name, claudePID: cp, claudeStart: who.claudeStart))
+                    if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g, claudePID: cp, claudeStart: who.claudeStart)) }
                     return "each:session"
                 }
                 say("  (not from a Claude Code session: allowed for this use only)")
@@ -938,19 +954,19 @@ final class UnlockServer {
             out["owner_only"] = true
             return out
         }
+        var gone: UnattendedRule?
         do {
-            var found = false
             try updateVault(paths, key) { p in
-                found = (p.rules ?? []).contains { $0.id == id }
+                gone = (p.rules ?? []).first { $0.id == id }
                 p.rules = (p.rules ?? []).filter { $0.id != id && $0.live }
             }
-            guard found else { return failed("no rule \(id)") }
+            guard gone != nil else { return failed("no rule \(id)") }
         } catch { return failed("cannot write the vault") }
         if let q = try? load() { writeCaptureSites(paths, q) }
         record(["op": "rule_remove", "result": "ok", "rule_id": id, "requester": who.record])
         say("\(clockTime())  rule \(id) removed (from \(who.describe))")
         flushSinks(force: true)
-        return ["ok": true, "status": "ok", "id": id]
+        return ["ok": true, "status": "ok", "id": id, "use": gone?.use ?? ""]
     }
 
     /// The events hook (needs_you): one JSON file per event in the shared spool, if it exists.
@@ -1712,7 +1728,7 @@ final class UnlockServer {
                     let o = approve("fill", name, "  Fill \(name) (\(field)) into \(origin) on VM \(vm)"
                                     + (profile.map { ", Chrome profile \($0)" } ?? "")
                                     + (selector.map { ", selector '\(promptText($0, max: 80))'" } ?? "")
-                                    + "?\n  Asked by \(who.describe).", who, vm: vm, site: origin,
+                                    + "?\n  Asked by \(who.describe).", who, vm: vm, site: origin, gen: secretGen(s),
                                     use: "fill", summary: "fill \(name) (\(field)) into \(origin)", usernameHint: hint,
                                     identityProvider: idp, proposedID: proposed, ruleUse: "fill")
                     approval = o.how
@@ -1849,7 +1865,7 @@ final class UnlockServer {
         if idp || confirmEach || s.approval == "each" {
             let o = approve("fill", name, "  Sign in with \(name) (" + (userSel == nil ? "password" : "username and password") + ") on \(origin), VM \(vm)"
                             + (profile.map { ", Chrome profile \($0)" } ?? "") + "?\n  Asked by \(who.describe).", who, vm: vm, site: origin,
-                            use: "login", summary: "sign in with \(name) on \(origin)", usernameHint: hint, identityProvider: idp,
+                            gen: secretGen(s), use: "login", summary: "sign in with \(name) on \(origin)", usernameHint: hint, identityProvider: idp,
                             proposedID: req["request_id"] as? String, ruleUse: "fill")
             approval = o.how
             requestID = o.requestID
@@ -1924,7 +1940,7 @@ final class UnlockServer {
         if confirmEach || s.approval == "each" || idp {
             let minutes = max(1, min(ttlAsked, remaining()) / 60)
             let o = approve("token", name, "  Give the VM \(vm) a \(minutes)-minute token for \(name) (\(host))?\n  Asked by \(who.describe).",
-                            who, vm: vm, site: "https://\(host)", use: "token", summary: "a \(minutes)-minute API token for \(name) (\(host))",
+                            who, vm: vm, site: "https://\(host)", gen: secretGen(s), use: "token", summary: "a \(minutes)-minute API token for \(name) (\(host))",
                             identityProvider: idp, proposedID: req["request_id"] as? String, ruleUse: "token")
             approval = o.how
             if !o.yes { return finish("token", fields, denied(o.why), who, approval: approval, requestID: o.requestID) }
@@ -1966,7 +1982,7 @@ final class UnlockServer {
     }
 
     func opTokens() -> [String: Any] {
-        if let p = try? load() { hub.prune(p) }   // a secret replaced or deleted ends its tokens
+        if let p = try? load() { hub.prune(p) }   // a secret replaced, deleted or made to ask ends its tokens
         let list: [[String: Any]] = hub.live().map { t in
             var d: [String: Any] = ["id": t.id, "name": t.name, "vm": t.vm, "expires": isoTime(t.expires),
                                     "expires_in_s": max(0, Int(t.expires.timeIntervalSinceNow)), "requests": countClass(t.requests),
@@ -2099,10 +2115,10 @@ final class UnlockServer {
         do { p = try load() } catch let e as VaultError { return finish("renew", fields, e.code == Exit.locked ? lockedResult(e.message) : failed(e.message), who, approval: "-") } catch {
             return finish("renew", fields, failed("cannot read the vault"), who, approval: "-")
         }
-        // A token covers its secret as it was approved: a secret replaced or deleted since has ended it.
+        // A token covers its secret as it was approved: a secret replaced, deleted or made to ask since has ended it.
         guard let s = p.secrets[t.name], t.fits(s), let host = s.api_host else {
             _ = hub.revoke(t.id)
-            return finish("renew", fields, denied("\(t.name) changed since this token was made (set --replace or delete); get a new token"), who, approval: "-")
+            return finish("renew", fields, denied("\(t.name) changed since this token was made (set --replace, policy or delete); get a new token"), who, approval: "-")
         }
         if let why = projectProblem(t.name, s, who) { return finish("renew", fields, denied(why), who, approval: "-") }
         guard let target = target(p, t.vm) else { return finish("renew", fields, failed("VM \(t.vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
@@ -2144,7 +2160,7 @@ final class UnlockServer {
             let minutes = max(1, Int(first.timeIntervalSinceNow) / 60)
             let whose = otherRequester ? "\n  It was made for \(t.ownerDescribe), not for whoever asks now." : ""
             let o = approve("token", t.name, "  Keep token \(t.id) for \(t.name) (\(host)) on VM \(t.vm) working for \(minutes) more minutes (until \(clockTime(first)))?\n  Asked by \(who.describe).\(whose)",
-                            who, vm: t.vm, site: "https://\(host)", use: "renew",
+                            who, vm: t.vm, site: "https://\(host)", gen: secretGen(s), use: "renew",
                             summary: "renew API token \(t.id) for \(t.name) (\(host)) for \(minutes) more minutes"
                                 + (otherRequester ? ", made for another requester" : ""),
                             identityProvider: idp, proposedID: proposedID, ruleUse: "token")
@@ -2334,7 +2350,8 @@ final class UnlockServer {
         // Saving always asks (unless a standing approval covers it): the agent starts it, and a saved login is a credential.
         let question = old.map { "  Replace the sealed session \(name) (saved \($0.saved_at) from VM \($0.vm), profile \($0.profile)) with profile \(profile) from VM \(vm)?" }
             ?? "  Save Chrome profile \(profile) from VM \(vm) as the sealed session \(name)?"
-        let o = approve("session_save", name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, use: "session_save",
+        let was = sessionGen(old)
+        let o = approve("session_save", name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: was, use: "session_save",
                         summary: (old == nil ? "save" : "replace the sealed session \(name) with") + " Chrome profile \(profile)" + (old == nil ? " as the sealed session \(name)" : ""),
                         proposedID: req["request_id"] as? String)
         let approval = o.how
@@ -2361,14 +2378,21 @@ final class UnlockServer {
             // recorded only as one of a few sizes (sizeBound).
             let bytes = sizeBound(archive.count)
             let a = archive
+            let gen = newGen()
             // Sealed and recorded under the vault's lock, with whatever session key is current then.
             try updateVault(paths, key) { p in
+                let current = p.sessions[name]
+                guard sessionGen(current) == was else {
+                    throw VaultError("\(name) was replaced, deleted or changed while the profile was read: nothing was saved, ask again")
+                }
                 guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
                 try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: a, aad: sessionAAD(name)))
                 // A replacement keeps every restrictive mark the session had.
                 p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
-                                               approval: old?.approval, identity_provider: old?.identity_provider)
+                                               approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
             }
+            // Standing answers go on covering the session through a save of its own; anything else that changes it ends them.
+            for i in grants.indices where grants[i].name == name && grants[i].kind.hasPrefix("session_") && grants[i].gen == was { grants[i].gen = gen }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {
             return finish("session_save", fields, failed(e.message), who, approval: approval)
@@ -2453,7 +2477,7 @@ final class UnlockServer {
             // A load into another VM always asks this time, whatever was granted before (and no rule covers it). An
             // answer given for some of a session's sites is kept for exactly those sites.
             let kind = (meta.vm != vm ? "session_load_elsewhere:\(vm)" : "session_load") + (only.map { "|sites=" + $0.joined(separator: ",") } ?? "")
-            let o = approve(kind, name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, use: "session_load",
+            let o = approve(kind, name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: sessionGen(meta), use: "session_load",
                             summary: "load the sealed session \(name) into profile \(profile)" + (only.map { " (only the cookies for \($0.joined(separator: ", ")))" } ?? ""),
                             identityProvider: idp,
                             proposedID: req["request_id"] as? String, ruleUse: (meta.vm == vm && !idp) ? "session_load" : nil)
@@ -2463,7 +2487,11 @@ final class UnlockServer {
                 return finish("session_load", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: approval)
             }
         }
-        guard var archive = openSession(p, name) else {
+        // The vault and the file it describes, read together as they are now: either may have changed while the question waited.
+        guard var archive = try? withFileLock(paths.lock, { () throws -> [UInt8]? in
+            let now = try load()
+            return sessionGen(now.sessions[name]) == sessionGen(meta) ? openSession(now, name) : nil
+        }) else {
             return finish("session_load", fields, failed("the sealed session file is missing or was changed"), who, approval: approval)
         }
         defer { wipe(&archive) }

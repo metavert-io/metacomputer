@@ -48,8 +48,13 @@ struct Secret: Codable {
 
 func newSecretID() -> String { randomBytes(8).map { String(format: "%02x", $0) }.joined() }
 
-/// A secret's generation: tokens made for an earlier value or policy don't fit a newer one.
+/// A secret's generation: tokens and standing answers made for an earlier value or policy don't fit a newer one.
 func secretGen(_ s: Secret) -> String { s.gen ?? "\(s.created)|\(s.rotated ?? "-")" }
+
+func newGen() -> String { randomBytes(8).map { String(format: "%02x", $0) }.joined() }
+
+/// A sealed session's, likewise (one an earlier version saved has only the time it was saved); "-" for one that isn't there.
+func sessionGen(_ m: SessionMeta?) -> String { m.map { $0.gen ?? $0.saved_at } ?? "-" }
 
 struct VMBinding: Codable {
     var ssh_port: Int
@@ -132,6 +137,7 @@ struct SessionMeta: Codable {
     var kind: String? = nil         // nil: a Chrome profile saved from a VM (a tar.gz); "cookies": a site's cookies imported from this Mac's Chrome
     var source: String? = nil       // cookies: where they came from ("chrome:Default")
     var sites: [String]? = nil      // cookies: the sites named at import
+    var gen: String? = nil          // random, new when it's saved again or made to ask: standing answers are bound to it
 }
 
 extension SessionMeta {

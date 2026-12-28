@@ -3285,9 +3285,15 @@ When a use needs your approval, what you type decides how long it lasts:
 | `NAME unlock` | every use of that secret, from anyone, until the vault locks |
 
 Anything else refuses. A grant covers the same kind of use of that one secret on its
-own sites; it never widens them. A grant or a rule only decides whether to ask: a use
-that may ask is always checked in the VM first, and the value then goes only to the site
-the VM reported for that check, whatever covered it. `--project DIR` on a secret refuses
+own sites; it never widens them. It's for the secret as it is then: a new value, `policy
+NAME --approval each` and `delete` end it, and another secret given the name later asks.
+A secret replaced, deleted or made to ask while its question waits isn't used either: a
+yes given then is refused, and the use has to be asked for again. The same goes for a
+sealed session, except that a grant goes on through the session's own later saves.
+
+A grant or a rule only decides whether to ask: a use that may ask is always checked in
+the VM first, and the value then goes only to the site the VM reported for that check,
+whatever covered it. `--project DIR` on a secret refuses
 requests whose Claude Code process works outside DIR (or that come from no Claude Code
 process).
 
@@ -3448,9 +3454,15 @@ metacomputer secrets rule list | rule remove ID
   `rule add --passphrase` shows it in full in your terminal, with the expiry fixed when
   it's shown, and refuses to store anything that differs.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
-  making (`rule_add`, with how it was confirmed) and removal.
+  making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
+- A rule that names a secret goes with it: `delete`, and a `set --replace` that puts
+  another account under the name, remove it and say so (`session delete` too). An API
+  token it allowed goes on until it expires (`tokens` lists them, `revoke ID` ends one).
 - `metacomputer secrets policy NAME --approval session|each` (passphrase) changes
-  whether a secret's uses ask at all, without typing its value again.
+  whether a secret's uses ask at all, without typing its value again. `each` also ends
+  the approvals and API tokens given before it. It leaves rules alone, and names each one
+  that still covers the secret with how to remove it. `session policy` does the same for
+  a sealed session.
 
 ### Identity providers always ask
 
@@ -3824,8 +3836,9 @@ it expires.
    - checks the token right after the head, before reading any body: this secret, this
      VM, not expired, not revoked, and still the secret it was made for (401
      otherwise). A token is bound to the secret's generation and to its host, header and
-     path prefix as approved: `set --replace` or `delete` ends it, so a token can never
-     pick up a new value, host or wider scope;
+     path prefix as approved: `set --replace`, `delete` or `policy NAME --approval each`
+     ends it, so a token can never pick up a new value, host or wider scope, or go on
+     where you've said to ask;
    - checks the path: under `--api-path-prefix` if set, by whole segments (`/v1` allows
      `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments, no
      encoded slashes (403 otherwise);

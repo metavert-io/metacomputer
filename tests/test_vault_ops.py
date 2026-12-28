@@ -2297,6 +2297,27 @@ def run(td, procs):
     check("a sealed session that can't be read stops rotate-session-key, with nothing changed", rc != 0 and "can't be read" in out
           and "nothing changed" in out and open(os.path.join(vdir, "vault.json")).read() == vault_before, out)
 
+    # A standing answer for a sealed session goes on through its own saves, and ends when it's made to ask or deleted.
+    def save_s3(answer, *more):
+        """Save s3; whether it asked, and the exit code. (Answered `answer` when it asks.)"""
+        h = detached_start("session", "save", "s3", "--vm", "opsvm", "--profile", "prof1", *more)
+        got = wait_for(lambda: json.loads(client("requests", "--json").stdout or "{}").get("requests")
+                       or (os.path.exists(h + ".rc") and [None]), 30)
+        if got and got[0]:
+            u.expect("Type s3 to allow")
+            u.send(answer + "\n")
+        return bool(got and got[0]), detached_wait(h)[0]
+    first, second = save_s3("s3 unlock"), save_s3("no", "--replace")
+    check("'s3 unlock' at a session's first save covers its own next save, without a question", (first, second) == ((True, 0), (False, 0)),
+          (first, second))
+    rc, out = tty([BIN, "session", "policy", "s3", "--approval", "each"], [("Vault passphrase", current + "\n")])
+    third, fourth = save_s3("s3 unlock", "--replace"), save_s3("no", "--replace")
+    rc2, _ = tty([BIN, "session", "delete", "s3"], [("Vault passphrase", current + "\n")])
+    fifth = save_s3("no")
+    check("...session policy --approval each ends that answer, and says so; a session saved under a deleted one's name asks too",
+          rc == rc2 == 0 and "approvals already given for it have ended" in out and (third, fourth, fifth) == ((True, 0), (False, 0), (True, 2)),
+          (out[-300:], third, fourth, fifth))
+
     # --- 9b. a VM that remembers a password it was given: nothing it says reaches any output, ever -----------------
     # It spells the last password, hex-encoded, into a later check's reason and every other field, onto its stderr with no
     # answer, into secret-fill's DevTools-error form, into a sealed-session save's and load's stderr, and into the path and

@@ -642,6 +642,21 @@ def run(td, procs):
           and lst2.get("api1", {}).get("answer_timeout_s") == 3 and r3.returncode == 64, (out[-200:], out2[-200:], r3.stderr))
     rc, out = tty([BIN, "policy", "api-each", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
     check("policy NAME --approval still works on its own", rc == 0 and "asks first" in out, out[-200:])
+    # Made to ask, a secret's tokens end: the VM can't go on with one it got without a question.
+    tokR = js(client("token", "api-long", "--vm", "opsvm", "--ttl", "10m").stdout)
+    st1, _ = vm_request("GET", "/api-long/v1/echo", bearer(tokR))
+    rc, out = tty([BIN, "policy", "api-long", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
+    st2, body = vm_request("GET", "/api-long/v1/echo", bearer(tokR))
+    listed = tokR.get("token_id") in tokens_json()
+    check("policy NAME --approval each ends the API tokens already given: refused at once (401), gone from tokens, and it says so",
+          st1 == 200 and rc == 0 and "API tokens already given for it have ended" in out and st2 == 401 and not listed,
+          (st1, out[-300:], st2, body[-200:], listed))
+    rc, out = tty([BIN, "policy", "api-long", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    tokR = js(client("token", "api-long", "--vm", "opsvm", "--ttl", "10m").stdout)
+    rc2, _ = tty([BIN, "policy", "api-long", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    st1, _ = vm_request("GET", "/api-long/v1/echo", bearer(tokR))
+    check("...policy --approval session, which only loosens, ends none", rc == rc2 == 0 and st1 == 200, (rc, rc2, st1))
+    client("revoke", tokR.get("token_id", "00000000"))
     # Replacing the secret ends its tokens, and an answer streaming on one of them, without any other request.
     tokG = js(client("token", "api-long", "--vm", "opsvm", "--ttl", "10m").stdout)
     hold = {}

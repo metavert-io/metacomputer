@@ -193,6 +193,40 @@ struct UnattendedRule: Codable {
     }
 }
 
+extension Payload {
+    /// The unattended rules that let a use of this secret, or a load of this sealed session, go ahead without asking: those
+    /// that name it, and those for one of a login's sites.
+    func rulesCovering(secret name: String? = nil, session: String? = nil) -> [UnattendedRule] {
+        let sites = name.flatMap { secrets[$0]?.origins } ?? []
+        if let s = session, sessions[s]?.alwaysAsks == true { return [] }
+        return (rules ?? []).filter { r in
+            r.live && ((name != nil && r.secret == name) || (session != nil && r.session == session) || (r.use == "fill" && r.site.map(sites.contains) == true))
+        }
+    }
+
+    /// Take out the rules that name a secret or a sealed session that's gone, or whose name another account's has now: what
+    /// was allowed for the one never covers the other. The ids of those that still held.
+    mutating func dropRules(secret name: String? = nil, session: String? = nil) -> [String] {
+        let theirs = (rules ?? []).filter { (name != nil && $0.secret == name) || (session != nil && $0.session == session) }
+        if !theirs.isEmpty { rules = (rules ?? []).filter { r in !theirs.contains { $0.id == r.id } } }
+        return theirs.filter { $0.live }.map { $0.id }
+    }
+}
+
+/// The audit records of rules dropped with what they named, and the words for the person (empty: there were none).
+func recordDroppedRules(_ paths: Paths, _ key: VaultKey, _ ids: [String], why: String) -> String {
+    for id in ids { audit(paths, ["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why], macKey: vaultAuditKey(paths, key)) }
+    return ids.isEmpty ? "" : " The unattended rule\(ids.count == 1 ? "" : "s") that named it (\(ids.joined(separator: ", "))) went with it."
+}
+
+/// One line for each rule that still covers what was just made to ask, and how to end it.
+func stillCoveredWords(_ rules: [UnattendedRule]) -> String {
+    rules.map { r in
+        "\nRule \(r.id) (\(r.what)) still covers it without asking, for Claude Code sessions in \(tildePath(r.project)), until \(r.expires): "
+            + "`metacomputer secrets rule remove \(r.id)` ends it."
+    }.joined()
+}
+
 let maxRuleSeconds = 30 * 86400
 
 /// The longest text a confirmation (macOS's dialog) is given: a rule whose text is longer can't be confirmed there.
@@ -271,6 +305,13 @@ enum Decision {
     case denied(String)                 // `deny ID`, or a refusal at the Touch ID dialog
     case noAnswer(String)               // nobody decided: no answer in time, the terminal closing, the vault locking, the
                                         // asker gone (recorded each:none, so the audit log never shows a no nobody gave)
+
+    var allows: Bool {
+        switch self {
+        case .terminal, .localAuth, .passphrase: return true
+        case .terminalNo, .denied, .noAnswer: return false
+        }
+    }
 }
 
 /// A use waiting for the person. Lives only while the unlock process waits for its answer.
@@ -828,7 +869,11 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let id = a.positional[0]
         do {
             let res = try request(paths, ["op": "rule_remove", "id": id], timeout: 15)
-            if res["ok"] as? Bool == true { oprint("Removed rule \(id)."); return Exit.ok }
+            if res["ok"] as? Bool == true {
+                oprint("Removed rule \(id)." + (res["use"] as? String == "token"
+                    ? " An API token it allowed goes on until it expires: `metacomputer secrets tokens` lists them, `metacomputer secrets revoke ID` ends one." : ""))
+                return Exit.ok
+            }
             // A capture rule is removed only here, at your own terminal, with the passphrase: removing one weakens the
             // hub's masking on its site (capture-sites.json), so no program may do it (the unlock process refuses).
             if res["owner_only"] as? Bool != true {
@@ -962,9 +1007,13 @@ func cmdPolicy(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard let s = existing.secrets[name] else { throw VaultError("no secret named \(name)") }
     if s.kind == "card" || s.kind == "shop" { throw usageError("\(name) is a \(s.kind): its purchases follow --pay ask|agent and its caps (policy \(name) --pay ...)") }
     if at != nil && s.kind != "api" { throw usageError("--answer-timeout is for api secrets (\(name) is a \(s.kind) secret)") }
+    var covering: [UnattendedRule] = []
     try updateVault(paths, key) { p in
         if let ap { p.secrets[name]?.approval = ap }
+        // Made to ask, it's as a card's policy is: tokens and standing answers given before it end, their generation gone.
+        if ap == "each" { p.secrets[name]?.gen = newGen() }
         if at != nil { p.secrets[name]?.api_answer_timeout_s = timeout }
+        covering = p.rulesCovering(secret: name)
     }
     var rec: [String: Any] = ["op": "policy", "result": "ok", "name": name]
     if let ap { rec["approval_mode"] = ap }
@@ -974,7 +1023,8 @@ func cmdPolicy(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let idp = s.kind == "api" ? isIdentityProviderHost(originHost(s.api_host ?? "")) : s.origins.contains(where: isIdentityProviderOrigin)
         oprint(ap == "session"
                ? "Uses of \(name) no longer ask (unless the unlock says --confirm each)" + (idp ? "; on an identity provider's site they still ask, every time." : ".")
-               : "Every use of \(name) asks first.")
+               : (covering.isEmpty ? "Every use of \(name) asks first." : "Uses of \(name) ask first, unless an unattended rule covers them.")
+                   + " The approvals" + (s.kind == "api" ? " and API tokens" : "") + " already given for it have ended." + stillCoveredWords(covering))
     }
     if at != nil {
         oprint("Each proxied answer for \(name) may take up to \(durationWords(timeout ?? defaultAnswerTimeout))"

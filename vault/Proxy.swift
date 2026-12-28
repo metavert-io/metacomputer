@@ -628,7 +628,7 @@ final class ProxyHub: @unchecked Sendable {
         // The token covers the secret as it was approved: not a newer value, host or scope.
         guard token.fits(s) else {
             _ = revoke(token.id)
-            respond(c, 401, "\(name) changed since this token was made (set --replace or delete); get a new one")
+            respond(c, 401, "\(name) changed since this token was made (set --replace, policy or delete); get a new one")
             log(401, 0, token, host, "the secret changed since the token was made")
             return
         }
