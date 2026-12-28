@@ -4420,12 +4420,31 @@ CLAIMS = [
      and 'case " $* " in *" --done "*)' not in raw("bin/metacomputer")
      and 'let others = Set(a.values.keys).subtracting(["purchase", "vm"]).union(a.flags.subtracting(["done"]))' in raw("vault/Payments.swift")
      and 'if let vm = req["vm"] as? String, vm != pu.vm {' in raw("vault/PaymentServer.swift")),
-    ("SECURITY.md", r"the browser's own hit test must agree: with the total scrolled into view \(every\s+scroll put back after\), points inside each text that holds its digits and renders \(one hidden or invisible isn't in\s+the text read either\) must land on that text's own element or one of its ancestors within the total",
-     lambda m: "  return hit(); })();" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (!h || !h.contains(n) || !el.contains(h)) { ok = false; break; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "const pe = n.parentElement; if (!pe || getComputedStyle(pe).visibility !== 'visible') continue;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "   if (!tested) ok = false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"each digit, point, comma and currency sign of the text read is looked at too, where the browser draws it, with the\s+total "
+     r"scrolled into view \(every scroll put back after; what a person can't scroll stays where it is\)",
+     lambda m: all(raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill").count(x) == 1 for x in (
+         "  return hit(); })();", "   ok = digitsSeen();", "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});",
+         "put([e, shut(cs.overflowX) ? x : now[0], shut(cs.overflowY) ? y : now[1]]);", "for (const was of saved.reverse()) { try { put(was); }",
+         "const SIGNS = /[0-9.,\\p{Sc}]/gu", "said !== amount(text)) return false;"))),
+    ("SECURITY.md", r"at\s+least (\d+) pixels high, with at least a fifth of it left once its colour's own opacity \(or that of a gradient cut to the\s+"
+     r"text, which is there only inside its own box\) and every opacity and filter around it, up to the page, are applied\s+together",
+     lambda m: "const FAINT = 0.2;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and f"!(parseFloat(s.fontSize) * (own.currentCSSZoom || 1) >= {m[1]})" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and f"Math.max(q.width, q.height) < {m[1]} " in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "p.ink.every(c => c[3] * p.a * a >= FAINT && apart(c, p) * a >= SAME)" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "if (f && (beside(f, style(f), p) || !boxed(f, p.x, p.y, p.ink.cut)" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "const up = (e) => e.assignedSlot || e.parentElement ||" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"in each of five places of a digit \(two of a point or a comma\), it\s+must be clearly lighter or darker than what's behind it: the "
+     r"backgrounds drawn right there, with a thick border or an\s+inner shadow that reaches it, down to the page's own colour, and any other text\. Where a background "
+     r"may not be drawn\s+\(behind a block in an inline element, at a round corner, in a turned box\), it must be so with it and without it",
+     lambda m: all(raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill").count(x) == 1 for x in (
+         "[[0.5, 0.5], [0.5, 0.76]] : [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]", "return !!page && spots.every(p => {",
+         "(at === null || (!part && beside(e, s, p)))) l.push(none);", "if (reaches(edge) &&", "if (!/inset/.test(v)) continue;", "|| !level(e) ? null : true; };"))),
+    ("SECURITY.md", r"the browser's own hit test must land on it, with every box, `::before` and `::after` made to\s+answer; a cover that lets clicks through hides "
+     r"as much as its background does, or all when it may draw anything else\s+\(a scroller's bars, a line between columns\)",
+     lambda m: all(raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill").count(x) == 1 for x in (
+         "yes = 'pointer-events: auto !important;", "look(yes, yes, yes,", "if (!p.whose.includes(p.top) &&", "object(e) || words(e, x, y) ? 1 : hides(s, e)",
+         "const hides = (s, e) => bars(s, e) ||", "|| lines(s) || /list-item|table/", "if (style(el).pointerEvents === 'none') return false;"))),
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),

@@ -4810,14 +4810,26 @@ a purchase sends one.
    when it can be placed exactly: an inset (rounded corners taken as straight cuts inside them), a simple polygon (no edge
    crossing or running along another), a circle or ellipse (as a 16-sided polygon inside it), in px or %, and at most one
    polygon that isn't convex; any other shape, unit or box, or a transform other than a move on the way up (a scale,
-   rotation, zoom or motion path; with only overflow clips, a rotation or skew) counts as hidden. Neither it nor any
-   ancestor may be hidden or see-through, and its text not transparent or too small to read. And since those rules are
-   a list a page could fall outside of, the browser's own hit test must agree: with the total scrolled into view (every
-   scroll put back after), points inside each text that holds its digits and renders (one hidden or invisible isn't in
-   the text read either) must land on that text's own element or one of its ancestors within the total; covered by
-   anything (a box or frame inside the total too), clipped away by anything, out of view or `pointer-events: none`, and
-   it isn't shown). In human mode, the browser's showing text from the start of each line that says "total" or "due"
-   (at most 10 lines), with the 40 characters before it (the address bar names the site). Either way the text is read
+   rotation, zoom or motion path; with only overflow clips, a rotation or skew) counts as hidden, and neither it nor any
+   ancestor may be hidden). Those rules are about the element's own box, and what's in it can be hidden in other ways. So
+   each digit, point, comma and currency sign of the text read is looked at too, where the browser draws it, with the
+   total scrolled into view (every scroll put back after; what a person can't scroll stays where it is). Each must be at
+   least 6 pixels high, with at least a fifth of it left once its colour's own opacity (or that of a gradient cut to the
+   text, which is there only inside its own box) and every opacity and filter around it, up to the page, are applied
+   together, through slots and open shadow roots. And in each of five places of a digit (two of a point or a comma), it
+   must be clearly lighter or darker than what's behind it: the backgrounds drawn right there, with a thick border or an
+   inner shadow that reaches it, down to the page's own colour, and any other text. Where a background may not be drawn
+   (behind a block in an inline element, at a round corner, in a turned box), it must be so with it and without it. Nothing
+   may cover it there either: the browser's own hit test must land on it, with every box, `::before` and `::after` made to
+   answer; a cover that lets clicks through hides as much as its background does, or all when it may draw anything else
+   (a scroller's bars, a line between columns). Clipped away by anything, out of view, `pointer-events: none`
+   on the total, digits drawn in another order than they're read in, or anything that can't be told (a mask, a blend, an
+   SVG filter, a colour that can't be read), and the total isn't shown. What this doesn't know: a page's own font that
+   draws another digit; digits drawn beside the total's own, or between them, that aren't in its text (a `::before`'s, a
+   picture's); a picture, or a list's marker, in the text's colour right behind it; what an element elsewhere on the page
+   draws outside its own box; and what's in a closed shadow root. In human mode, the browser's showing text from the start
+   of each line that says "total" or "due" (at most 10 lines), with the 40 characters before it (the address bar names the
+   site). Either way the text is read
    by whole lines, never around a match (a redesign after ten rounds of narrowing one): the label is one of a fixed set
    (`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total
    or Total payable; default Total; nothing else, so `Total: 1`, `Total US` before `$` or `Total VAT` can't take part of

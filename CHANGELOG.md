@@ -309,6 +309,18 @@ All notable changes to metacomputer are recorded here. The format follows
   out as before; an article's own header, notes and footer are read now, as is text beside the main part. Tests:
   `tests/test_page_guest.py`.
 
+### Security
+
+- **A purchase's total counts as shown only when a person can see its digits** (the VM's `secret-fill`; SECURITY.md
+  "Paying for things", docs/payments.md). Each digit, point, comma and currency sign of the total is now looked at where
+  the browser draws it: big enough, with enough left of it once every colour, opacity and filter around it is taken
+  together, clearly lighter or darker than what's behind it, in the order it's read, and with nothing over it, a layer
+  that lets clicks through included. What can't be told isn't shown (light text on a picture with no colour of its own,
+  say), and the purchase is refused, as before. Ordinary totals read as they did (split into spans, beside words for
+  screen readers, light on dark), and one in a gradient cut to its own text is shown now too. It takes effect on a
+  computer's next build: rebuild one you pay from when you're ready (`metacomputer build --replace`, which replaces it
+  and its clean snapshot). Tests: `tests/test_secret_fill.py` (in a real headless Chromium, when one is found).
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

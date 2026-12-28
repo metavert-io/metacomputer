@@ -81,8 +81,8 @@ even the last digits.
    ```
 
    The vault reads the merchant's rules, reads the total from the element `--total-selector` names (in the one tab on
-   that site; a person must be able to see the element: not hidden, see-through, covered or clipped away, itself or any parent (the
-   browser's own hit test must land on its digits);
+   that site; a person must be able to see its digits: not hidden, see-through, in the colour of what's behind them, tiny,
+   covered or clipped away, whether by the element itself, something in it or something around it;
    its text must have the amount right after the word "Total", or after `--total-label`'s words, in exactly one place),
    checks the card's caps, then asks you. Once you allow it, it types each part into its field,
    checked in the browser first (the tab's own site, a field of the right kind), and prints a `purchase_id`: a key only
