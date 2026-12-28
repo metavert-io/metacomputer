@@ -305,7 +305,9 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A session you released doesn't take the computer back by reading** (`lib/hubguards/controller.py` renew_claim;
   SECURITY.md "The hub and its guards"). After `metacomputer release`, or once another session has taken over from one
   that went idle, the earlier session's reads leave its claim alone, so the session that has the computer isn't refused
-  for it and one `release` is enough. A read no longer fails when its claim can't be written.
+  for it and one `release` is enough. The `controller_connected` event comes with its next acting call, not with a read;
+  two steps of the hub parity corpus change with that (`tests/fixtures/hub_parity/corpus.json`), and no other. A read no
+  longer fails when its claim can't be written.
 - **A human check that comes up during a batch is noticed** (`lib/hubguards/human_checks.py` window_reads,
   `lib/botcheck.py`; SECURITY.md "Human checks on screen"). What `run_steps` observes, after a step that failed too, and
   a window's state a `run_script` returns get what any window read gets: the note to hand the check to you, the event and,
