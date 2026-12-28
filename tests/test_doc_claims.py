@@ -3973,7 +3973,8 @@ CLAIMS = [
      and 'if not url.startswith("https://") or host not in HOSTS:' in raw("lib/provider_http.py")),
     ("docs/aws.md", r"`cloud status aws` and `cloud teardown aws` cover every other region something recorded on your Mac was made in too, and say which each thing is in",
      lambda m: (lambda cc, ir, od: 'if args.action in ("status", "teardown"):\n        regions, unread = other_regions(a)' in cc
-                and "rest = in_regions(a, regions, what_is_there)" in cc and "rest = in_regions(a, regions, delete_shared_unused)" in cc
+                and "rest = in_regions(a, regions, what_is_there)" in cc
+                and "rest = [unasked.get(r) or in_regions(a, [r], delete_shared_unused)[0] for r in regions]" in cc
                 and "dict(fn(a.in_region(region)), region=region)" in ir
                 and "h.regions_here(" in od and "unresolved_launches()" in od and "labconfig.computers(LAB)" in od)(
          *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "in_regions", "other_regions")))
