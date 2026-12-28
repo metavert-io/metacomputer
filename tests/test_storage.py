@@ -1550,11 +1550,11 @@ def test_watcher_started_first():
         real = storage.watcher_start
         storage.watcher_start = lambda: 0
         try:
-            rc = quiet(storage.cmd_started, Args(pid=vm.pid))
+            rc = quiet(storage.cmd_started, Args(pid=vm.pid, running=False))
         finally:
             storage.watcher_start = real
         check("if the watcher can't start, start fails (and stops the VM)", rc != 0, rc)
-        rc = quiet(storage.cmd_started, Args(pid=vm.pid))
+        rc = quiet(storage.cmd_started, Args(pid=vm.pid, running=False))
         pid = storage.watcher_alive()
         check("the watcher starts when the VM's process does, before the VM is asked to mount anything",
               rc == 0 and pid, (rc, pid))
@@ -1678,7 +1678,7 @@ def test_vm_cant_be_told():
             pid = dead_pid()[0]
             out = io.StringIO()
             with contextlib.redirect_stderr(out):
-                rc = quiet(storage.cmd_started, Args(pid=pid))
+                rc = quiet(storage.cmd_started, Args(pid=pid, running=False))
             check("a start whose storage locks can't be moved to the VM's process fails (the VM is stopped): they'd soon "
                   "count as nobody's", rc != 0 and "lock" in out.getvalue(), (rc, out.getvalue()))
         finally:
@@ -2476,6 +2476,230 @@ def test_host_side_stop():
             os.kill(vmpid, signal.SIGKILL)
         except OSError:
             pass
+
+
+# The guest over ssh, as its admin command answers in a VM built before today: its storage helper refuses to mount where
+# something is mounted already. guest.json is what this boot of it mounted, `how` the way it misbehaves, `asked` the
+# verbs it was given.
+STAND_IN_GUEST = """import json, os, sys
+D = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def rd(name, default):
+    try:
+        return open(os.path.join(D, name)).read()
+    except OSError:
+        return default
+how, cmd = rd("how", ""), sys.argv[-1]
+verb = cmd.split()[-1] if " storage " in cmd else "true"
+with open(os.path.join(D, "asked"), "a") as f:
+    f.write(verb + chr(10))
+if how == "silent":
+    sys.exit(255)
+up = json.loads(rd("guest.json", '{"version": 1, "items": []}'))
+if verb == "version":
+    print(1)
+elif verb == "status" and how == "noise":
+    print("Welcome to Ubuntu")
+elif verb == "status":
+    for i, it in enumerate(up["items"]):
+        it["mounted"] = not (how == "partly" and i == 0)
+        if how == "another" and i == 0:
+            it["name"] = "another"
+    print(json.dumps(up))
+elif verb == "attach":
+    plan = json.loads(sys.stdin.read())
+    items = [{"kind": kind[:-1], "name": it["name"], "mount": it["mount"], "rw": it.get("rw", kind == "disks"), "ok": True}
+             for kind in ("disks", "refdisks", "folders") for it in plan[kind]]
+    at = {it["mount"] for it in up["items"]}
+    bad = [it for it in items if it["mount"] in at]
+    if bad or how == "refuses":
+        it = (bad or items)[0]
+        print(json.dumps({"ok": False, "error": f"{it['name']}: something is already mounted at {it['mount']}"}))
+        sys.exit(1)
+    with open(os.path.join(D, "guest.json"), "w") as f:
+        json.dump({"version": 1, "items": items}, f)
+    print(json.dumps({"ok": True, "items": items}))
+"""
+
+
+class StartBox:
+    """bin/metacomputer's own `start` and storage steps, run in a folder of their own, with stand-ins for the VM's run
+    process and for the guest (STAND_IN_GUEST)."""
+    STUBS = ("vm_lock_or_die expect_guard handoff_hold_unless_user mc_storage_need vm_exists vm_known_or_die netgw_alive "
+             "netgw_stop vm_force_stop sync_guest_options wait_session mcp_probe emit_event events_watcher_start")
+
+    def __init__(self, name, volumes):
+        self.name, self.d = name, os.path.join(TMP, "start-" + name)
+        for sub in ("run", "logs", "bin"):
+            os.makedirs(os.path.join(self.d, sub))
+        with open(os.path.join(TMP, "ssh", "guest-features"), "w") as f:
+            f.write("storage=1\n")
+        with open(os.path.join(self.d, "test.env"), "w") as f:
+            f.write(f"RUN_DIR={self.d}/run\nLOG_DIR={self.d}/logs\nVM_NAME={name}\nSSH_DIR={TMP}/ssh\n"
+                    f"STORAGE_DIR={TMP}/data\nVOLUMES=\"{volumes}\"\n")
+        self.ssh = os.path.join(self.d, "bin", "ssh")
+        with open(self.ssh, "w") as f:
+            f.write(f"#!{sys.executable}\n{STAND_IN_GUEST}")
+        os.chmod(self.ssh, 0o755)
+        self.env = dict(os.environ, MCOMP_CONFIG=os.path.join(self.d, "test.env"), PATH=f"{self.d}/bin:{os.environ['PATH']}")
+
+    def run(self, act="do_start", **env):
+        """One command's worth of bin/metacomputer: (exit code, what it said)."""
+        script = (f'. "{LAB}/scripts/lib.sh"\nfor f in {self.STUBS}; do eval "$f() {{ :; }}"; done\n'
+                  'vm_running() { [ -s "$RUN_DIR/lume.pid" ] && kill -0 "$(cat "$RUN_DIR/lume.pid")" 2>/dev/null; }\n'
+                  'vm_start() {\n  if [ -n "${ENDING:-}" ]; then kill "$(cat "$RUN_DIR/lume.pid")"; fi\n'
+                  '  while [ -n "${ENDING:-}" ] && vm_running "$1"; do sleep 0.1; done\n'
+                  '  vm_running "$1" && { ok "$1 already running"; return 0; }\n'
+                  '  daemonize "$LOG_DIR/vm.log" "$PY" -c "import time; time.sleep(600)" run "$1" '
+                  '${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}\n  echo "$!" > "$RUN_DIR/lume.pid"\n}\n'
+                  'wait_ssh() { gssh "$1" true 2>/dev/null; }\n'
+                  "eval \"$(sed -n -e '/^do_start()/,/^}/p' -e '/^# --- storage (lib/,/^# --- the event watcher/p' "
+                  f'"{LAB}/bin/metacomputer")"\n{act}\n')
+        r = subprocess.run(["bash", "-c", script], env=dict(self.env, **env), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=180)
+        return r.returncode, r.stdout + r.stderr
+
+    def write(self, name, text):
+        with open(os.path.join(self.d, name), "w") as f:
+            f.write(text)
+
+    def asked(self):
+        """What the guest was asked since the last look."""
+        p = os.path.join(self.d, "asked")
+        got = open(p).read().split() if os.path.exists(p) else []
+        self.write("asked", "")
+        return got
+
+    def pid(self):
+        """The VM's run process, 0 once it's gone."""
+        try:
+            pid = int(open(os.path.join(self.d, "run", "lume.pid")).read())
+            os.kill(pid, 0)
+            return pid
+        except (OSError, ValueError):
+            return 0
+
+    def state(self):
+        return storage.read_json(os.path.join(self.d, "run", "storage-state.json")) or {}
+
+    def reboot_guest(self):
+        """The VM's system starts again in the same run process: nothing is mounted in it."""
+        if os.path.exists(os.path.join(self.d, "guest.json")):
+            os.remove(os.path.join(self.d, "guest.json"))
+
+    def up(self):
+        """The VM running with its storage attached, started anew unless it is already."""
+        self.write("how", "")
+        if not (self.pid() and self.state().get("attached") and os.path.exists(os.path.join(self.d, "guest.json"))):
+            self.off()
+            rc, out = self.run()
+            assert rc == 0, out
+        self.asked()
+        return self.pid()
+
+    def off(self):
+        self.run("vm_kill \"$VM_NAME\"; storage_release --quiet")
+        self.reboot_guest()
+
+
+def test_start_again():
+    """`start` on a computer that's already running with its storage attached changes nothing; whatever else it finds
+    there it refuses, and never powers the computer off for it. A start that boots the VM still stops it again."""
+    root = os.path.join(TMP, "againf.noindex")
+    os.makedirs(root)
+    quiet(storage.cmd_volume_create, Args(name="againd", folder=None, size="64M", dir=None))
+    quiet(storage.cmd_volume_create, Args(name="againf", folder=root, size=None, dir=None))
+    image = storage.reg_load("volume", "againd")["path"]
+    box = StartBox("startbox", "againd againf:rw")
+    try:
+        rc, out = box.run()
+        pid, first = box.pid(), box.state().get("attached")
+        check("the first start boots the VM and attaches its storage", rc == 0 and pid and first and "attach" in box.asked(),
+              (rc, pid, first, out[-600:]))
+
+        rc, out = box.run()
+        check("start on a computer that's running with its storage attached: it goes on running, and start ends well",
+              rc == 0 and pid and box.pid() == pid, (rc, pid, box.pid(), out[-600:]))
+        check("...nothing is asked of the VM but what's mounted, and the record of the start stays as it was",
+              "attach" not in box.asked() and box.state().get("attached") == first, (first, box.state().get("attached")))
+        check("...it says both are attached", all(n in out for n in ("'againd'", "'againf'")) and "already" in out, out[-600:])
+
+        for how, what in (("partly", "only part of its storage is mounted"), ("another", "something else is mounted there"),
+                          ("noise", "the VM's answer can't be used"), ("silent", "the VM doesn't answer")):
+            pid = box.up()
+            box.write("how", how)
+            rc, out = box.run()
+            check(f"start on a running computer, where {what}: refused, and it's left running", rc not in (0, None)
+                  and pid and box.pid() == pid, (rc, pid, box.pid(), out[-600:]))
+            check(f"...it says so, and what to do ({how})", "left running" in out and "metacomputer restart" in out, out[-600:])
+            check(f"...nothing is mounted over what's there, and its storage stays its own ({how})",
+                  "attach" not in box.asked() and storage.not_held(box.state().get("items", []), box.name, storage.lab_root(), pid) == []
+                  and box.state().get("items"), box.state())
+
+        pid = box.up()
+        os.rename(image, image + ".aside")
+        shutil.copyfile(image + ".aside", image)
+        rc, out = box.run()
+        check("start on a running computer whose volume's image was replaced meanwhile: refused, and it's left running",
+              rc != 0 and pid and box.pid() == pid and "againd" in out and "left running" in out, (rc, pid, box.pid(), out[-600:]))
+        os.replace(image + ".aside", image)
+
+        pid = box.up()
+        box.reboot_guest()
+        rc, out = box.run()
+        check("start once the VM's system was restarted inside (nothing is mounted): the storage is attached again",
+              rc == 0 and pid and box.pid() == pid and "attach" in box.asked(), (rc, pid, box.pid(), out[-600:]))
+
+        # A folder the VM can write in is never left without its watcher, running or not.
+        pid = box.up()
+        for i in range(8):
+            open(os.path.join(root, f"f{i}"), "w").close()
+        w = int(open(os.path.join(box.d, "run", "storage-watcher.pid")).read())
+        kin = [w] + [int(x) for x in subprocess.run(["pgrep", "-P", str(w)], capture_output=True, text=True).stdout.split()]
+        for q in kin:
+            os.kill(q, signal.SIGKILL)
+        rc, out = box.run(MCOMP_WATCH_MAX="4")
+        check("start on a running computer whose folder watcher is gone: it's started again, and where it can't protect "
+              "the folder the VM is stopped", pid and "folder watcher running" in out and pid_gone(pid, 15),
+              (rc, pid, box.pid(), out[-600:]))
+        for i in range(8):
+            os.unlink(os.path.join(root, f"f{i}"))
+
+        for how, what in (("refuses", "the VM can't mount its storage"), ("silent", "the VM never answers")):
+            box.off()
+            box.write("how", how)
+            rc, out = box.run()
+            check(f"a start that boots the VM, where {what}: the VM is stopped again and its storage let go",
+                  rc != 0 and box.pid() == 0 and not box.state(), (rc, box.pid(), box.state(), out[-600:]))
+
+        pid = box.up()
+        box.reboot_guest()
+        box.write("how", "refuses")
+        rc, out = box.run(ENDING="1")
+        check("start as the computer's run was just ending: the run that follows it is a new one, stopped again when it "
+              "doesn't have its storage", rc != 0 and pid and box.pid() == 0 and not box.state(), (rc, pid, box.pid(), out[-600:]))
+
+        # What the record says once: storage_attached, when the VM first has it all.
+        box.up()
+        told, real, was = [], (storage.emit, storage.watcher_start), {k: os.environ[k] for k in ("MCOMP_RUN_DIR",
+                                                                                                    "MCOMP_VM_NAME")}
+        os.environ.update(MCOMP_RUN_DIR=os.path.join(box.d, "run"), MCOMP_VM_NAME=box.name)
+        storage.emit, storage.watcher_start = (lambda family, type_, *a, **k: told.append(type_)), lambda: 0
+        try:
+            rc = [quiet(storage.cmd_started, Args(pid=box.pid(), running=r)) for r in (False, True)]
+            check("...and a watcher that doesn't start at all stops it too, running already or not", rc == [1, 1], rc)
+            rc = quiet(storage.cmd_attach, Args(transport=1, rest=[box.ssh], running=True))
+            check("storage that's attached already isn't reported attached again", rc == 0 and told == [], (rc, told))
+            st = dict(box.state(), attached=None)
+            storage.atomic_json(storage.state_files()["state"], st)
+            rc = quiet(storage.cmd_attach, Args(transport=1, rest=[box.ssh], running=True))
+            check("...unless the start that mounted it was cut short before it was recorded", rc == 0
+                  and told == ["storage_attached"] and box.state().get("attached"), (rc, told, box.state().get("attached")))
+        finally:
+            storage.emit, storage.watcher_start = real
+            os.environ.update(was)
+    finally:
+        box.write("how", "")
+        box.off()
 
 
 # --- S3, two stages ----------------------------------------------------------------------------------
@@ -3473,6 +3697,7 @@ def main():
         test_watch_bounds()
         test_fail_closed()
         test_host_side_stop()
+        test_start_again()
         test_s3_two_stages()
         test_s3_exchange()
         test_s3_space_claims()

@@ -212,6 +212,21 @@ def made_files_told():
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
 
 
+def left_running_held():
+    """bin/metacomputer's start on a computer that was running already (the same run process before and after vm_start):
+    what's wrong with its storage never reaches storage_abort, which powers it off, but for `storage.py started`'s exit 1,
+    given then only when the folder watcher doesn't start."""
+    do, st, at = (fn_src("bin/metacomputer", f) for f in ("do_start", "storage_started", "storage_attach"))
+    began = py_top_fn("lib/storage.py", "cmd_started")
+    return (0 < do.find('was=1; run="$(cat "$RUN_DIR/lume.pid"') < do.find('vm_start "$VM_NAME"') < do.find('= "$run" ] || was=0')
+            < do.find('storage_started "$was"') < do.find('[ "$was" = 0 ] || die "') < do.find("storage_abort") < do.find('storage_attach "$was"')
+            and 0 < st.find("again=(--running)") < st.find("5) storage_left_running") < st.find("storage_abort")
+            and 0 < at.find("again=(--running)") < at.find("|| storage_left_running") < at.find("storage_abort")
+            and '  die "' in fn_src("bin/metacomputer", "storage_left_running")
+            and began.count("return 1") == 2 and 0 < began.find("if wrong and not a.running:") < began.find("return 1")
+            < began.find("pid = watcher_start()\n        if not pid:") < began.rfind("return 1") < began.find("return 5"))
+
+
 def py_top_fn(rel, name):
     """One top-level function of a Python file, as written (to the next top-level def)."""
     c = raw(rel)
@@ -5194,6 +5209,17 @@ CLAIMS = [
                     r"files keep their numbers for good \(APFS, HFS\+\): there, one with another number is another file\. There's no "
                     r"re-binding in place",
      lambda m: made_files_told()),
+    ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
+                        r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
+                        r"again; anything else is refused, saying what isn't right, and the computer is left running",
+     lambda m: left_running_held()
+     and (lambda f: 0 < f.find("if a.running:\n        rc = mounted_already(ssh)\n        if rc is not None:\n            return rc")
+          < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))
+     and (lambda f: f.count("guest_call(") == 1 and 'guest_call(ssh, "status"' in f and "if not there:\n        return None" in f
+          and 'g.get("mounted") is False' in f)(py_top_fn("lib/storage.py", "mounted_already"))),
+    ("SECURITY.md", r"On a computer that's running already, `start` refuses and leaves it running: only a read-write folder whose "
+                    r"watcher can't run still stops it",
+     lambda m: left_running_held()),
     ("docs/storage.md", r"What a program in the VM removes or replaces while a pass is under way is no error: the next pass takes what's there then",
      lambda m: (lambda f: "_readlink_at(dfd, n, st)" in f and f.count("_remove_at(dfd, n, st)") == 2 and f.count("_open_at(dfd, n, st,") == 2
                 and "os.unlink(" not in f and "os.readlink(" not in f)(py_top_fn("lib/storage.py", "protect_fd"))

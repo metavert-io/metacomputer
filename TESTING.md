@@ -2624,12 +2624,20 @@ And in the same suite:
   its file left alone. Another drive's file with the same inode number is refused, and so is a copy in
   the image's place, before a delete touches the volume's checkpoints. The WebDAV share mounted again,
   its files under other numbers: a volume a VM formatted is known.
+- **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
+  with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
+  changes. With only part of it, something else in its place, an answer that can't be used or none, or
+  an image replaced meanwhile, it's refused, and the VM is left running with its locks. Once its system
+  was restarted from inside, its storage is attached again. A watcher that's gone is started again; where
+  it can't protect the folder the VM is stopped. A start that boots the VM and can't attach stops it
+  again, also when it comes just as the last run is ending.
 
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and
 registry live in a temporary folder):
 - **V** disk volumes: formatted on first use, writable by the desktop user, `nodev,nosuid`;
-  kept across `reset`; a custom mount point (`/volume`); `--no-volumes`; another VM refused
+  left as they are by a second `start`; kept across `reset`; a custom mount point (`/volume`);
+  `--no-volumes`; another VM refused
   while one holds the volume; a missing image refuses the start; a VM without storage
   support is refused before it boots; `checkpoint --with-volumes` and `restore`; `volume
   resize` and the filesystem growing at the next start.

@@ -312,6 +312,12 @@ All notable changes to metacomputer are recorded here. The format follows
   record brought up to date at the next start (an S3 volume's at its next sync). Something nothing was ever saved on may
   not be recognised; the refusal now says what to do then. A `volume delete` that refuses no longer deletes the volume's
   checkpoint snapshots first.
+- **`metacomputer start` on a computer that's already running no longer powers it off when it has a volume, a shared
+  folder or a reference disk** (`bin/metacomputer`, `lib/storage.py`; docs/storage.md). `start` took what was mounted
+  already for a failure and stopped the computer, with whatever was open in it. With everything attached as it started,
+  nothing changes now; if something isn't, or the computer doesn't answer, `start` says so and leaves it running:
+  `metacomputer restart` attaches its storage again. After a restart from inside the computer, `start` still mounts its
+  storage again.
 - **A program that makes and removes files in a shared folder no longer gets the computer powered off** (`lib/storage.py`;
   docs/storage.md). A lock link, a socket or a scratch file (an editor's, a browser's, a build's) that vanished while the
   watcher over a read-write folder was looking at it counted as a failure of the watcher, which stops the computer. It's

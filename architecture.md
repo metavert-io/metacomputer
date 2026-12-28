@@ -796,7 +796,10 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   its size, formats only a blank disk (ext4 with the volume's UUID), runs `e2fsck -p`,
   grows the filesystem after `volume resize`, finds reference disks by volume label,
   and mounts through descriptors opened without following links. It mounts all of it
-  or nothing; on failure, `start` stops the VM again.
+  or nothing; on failure, `start` stops the VM again. On a VM that was running already it asks
+  the helper's `status` first (`mounted_already`): with everything mounted as planned nothing
+  changes, with nothing mounted (its system was restarted from inside) the plan is attached
+  again, and anything else is refused, the VM left running.
 - **Folder volumes** go to `lume run --shared-dir PATH:ro|rw`. Lume puts every shared
   folder in one virtiofs device (tag `com.apple.virtio-fs.automount`), a subfolder each,
   named after its last path component; the helper mounts it at `/run/metacomputer/vfs`
@@ -875,7 +878,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   has, or hold an image anything uses (reference disks take shared records). Operations
   (checkpoint save, restore and delete, resize, delete, S3 sync) take records too, held until
   their last change. The folders holding images are refused as shares outright.
-- **A storage failure after `lume run`** (a changed path, no watcher, a failed mount) ends
+- **A storage failure after `lume run`** (a changed path, no watcher, a failed mount; on a VM
+  that was running already, only no watcher) ends
   the VM from the Mac: `vm_kill` runs `storage.py kill-vm` (the `lume run` pid from
   `RUN_DIR/lume.pid`, checked by its command line; SIGTERM, then SIGKILL) and then Lume's
   stop, each with a host deadline; the guest is never asked. An ordinary `vm_stop` sends the

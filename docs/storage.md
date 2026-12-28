@@ -398,6 +398,13 @@ where), it isn't locked by another VM, the mount points are allowed, and the VM 
 built with storage support. Then the VM boots with the disks attached and mounts all
 of them or none; if anything fails, `start` stops the VM again and says why.
 
+On a computer that's running already, `start` only looks. With all of its storage still
+attached as it started, nothing changes; with none of it mounted (its system was
+restarted from inside), it's mounted again; anything else is refused, saying what isn't
+right, and the computer is left running: save your work in it, then `metacomputer
+restart` checks and attaches its storage again. One thing still stops it: a read-write
+folder whose watcher can't run.
+
 - `metacomputer start --no-volumes` starts with nothing attached: a clean run.
 - In bounded mode (`DRIVER_MODE=bounded`), an item is attached only when the driver's
   manifest lists its mount point under `resources.files` (read-only items under
@@ -644,7 +651,9 @@ What isn't offered:
 - What the VM's helper answers is read with a size cap (64 KiB) and a deadline, and so is
   everything `put` reads back; a VM that floods or stalls is cut off.
 - After `lume run` starts, every attached path must still lead to the file or folder that
-  was checked (same device and inode), or `start` stops the VM again.
+  was checked (same device and inode), or `start` stops the VM again. On a VM that was
+  running already it refuses instead, and asks the VM's helper only what's mounted (its
+  `status`): nothing is mounted over what's there.
 - In bounded mode the manifest is parsed as YAML (the subset manifests use; anything else,
   such as anchors, tags or duplicate keys, grants nothing), and permissions come only from
   `resources.files.read` and `.write`.

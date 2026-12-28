@@ -2193,7 +2193,9 @@ Common to every kind:
   system path. The helper takes its plan only from the maintenance account's fixed verb
   (`sudo metacomputer-admin storage attach`).
 - **Nothing half-attached:** problems found before boot refuse the start; a mount that
-  fails after boot stops the VM again.
+  fails after boot stops the VM again. On a computer that's running already, `start`
+  refuses and leaves it running: only a read-write folder whose watcher can't run still
+  stops it.
 - **The VM's answers are data.** What the helper reports back is read with a size cap and a
   deadline (a VM that floods or stalls is cut off, and the VM is stopped), checked and escaped
   before it reaches your terminal; it decides nothing on the Mac. `put` reads the VM's answers

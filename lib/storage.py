@@ -27,7 +27,9 @@ drive, a NAS mount, anything this user can reach.
              | keys NAME | test NAME | sync NAME [--force]
   storage.py refdisk create NAME --from FOLDER [--dir PATH] | list [--json] | delete NAME [--yes]
   storage.py prepare --pid PID [--no-volumes]   before `lume run`: check, lock, write the run arguments
-  storage.py started --pid PID                  after `lume run`: the VM's process holds the locks
+  storage.py started --pid PID [--running]      after `lume run`: the VM's process holds the locks
+  storage.py attach [--running] --transport N SSH...   mount it in the VM (--running, here and above: a VM that was
+                                                running already, which is never stopped for it but by `started`'s exit 1)
   storage.py attached                           the guest's answer (stdin): report, record, event
   storage.py release                            after the VM stopped: let go of everything
   storage.py watch                              the folder watcher, with its supervisor (started by `started`)
@@ -1913,21 +1915,26 @@ def cmd_prepare(a):
 
 
 def cmd_started(a):
+    """The VM's process holds its storage's locks from now on, its folders have their watcher, and every path still leads
+    to what was checked. Exit 1: the VM may not run like this (bin/metacomputer stops it). --running: it was running
+    already, so what's wrong with its locks or paths is only said (exit 5), and it's left as it is."""
     st = load_state()
     if not st:
         return 0
     items = st.get("items", [])
     update_holder(vm_name(), lab_root(), a.pid)
+    wrong = ""
     lost = not_held(items, vm_name(), lab_root(), a.pid)
     if lost:
         # The records still name the command that took them, which ends soon: another VM could then attach the same disk.
-        print("metacomputer: the VM was started, but the locks on its storage couldn't be handed to its process ("
-              + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + "). Stopping it.", file=sys.stderr)
-        return 1
-    changed = changed_items(items)
-    if changed:
-        print("metacomputer: the VM was started, but " + "; ".join(changed) + ": it's no longer what was checked. "
-              "Stopping it.", file=sys.stderr)
+        wrong = ("the locks on its storage couldn't be handed to its process ("
+                 + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + ")")
+    else:
+        changed = changed_items(items)
+        if changed:
+            wrong = "; ".join(changed) + ": it's no longer what was checked"
+    if wrong and not a.running:
+        print(f"metacomputer: the VM was started, but {wrong}. Stopping it.", file=sys.stderr)
         return 1
     if needs_watcher(items):
         # Protection starts with the VM, before the VM is asked anything: a read-write folder is writable from
@@ -1939,6 +1946,9 @@ def cmd_started(a):
             return 1
         print(f"  ✓ folder watcher running (pid {pid}): what the VM writes is quarantined, links out of a folder are "
               "removed")
+    if wrong:
+        print(f"metacomputer: {wrong}", file=sys.stderr)
+        return 5
     return 0
 
 
@@ -1988,7 +1998,8 @@ def guest_call(ssh, verb, stdin=b"", timeout=900, max_out=GUEST_REPLY_MAX):
 
 def cmd_attach(a):
     """Mount this start's storage in the VM (bin/metacomputer gives the admin ssh command). Exit 3 when the VM
-    can't (built before storage support), 1 when it didn't mount it all."""
+    can't (built before storage support), 1 when it didn't mount it all. --running: the VM was running already, so
+    what it has mounted is asked first (mounted_already)."""
     plan = state_files()["plan"]
     if not os.path.exists(plan):
         return 0
@@ -1999,6 +2010,10 @@ def cmd_attach(a):
         if why:
             print(f"metacomputer: {why}", file=sys.stderr)
         return 3
+    if a.running:
+        rc = mounted_already(ssh)
+        if rc is not None:
+            return rc
     rc, out, why = guest_call(ssh, "attach", stdin=open(plan, "rb").read())
     if why:
         print(f"metacomputer: the VM didn't mount its storage: {why}", file=sys.stderr)
@@ -2011,14 +2026,50 @@ def cmd_attached(a):
     return attached(sys.stdin.read(GUEST_REPLY_MAX + 1))
 
 
-def attached(data):
-    """The guest's answer to `storage attach` (untrusted: checked, bounded, escaped)."""
-    st = load_state()
+def guest_json(data):
+    """The JSON object on the last line of the guest's answer, None when there's none."""
     data = data[:GUEST_REPLY_MAX + 1]
     try:
         res = json.loads(data.strip().splitlines()[-1]) if data.strip() else None
     except (ValueError, IndexError):
         res = None
+    return res if isinstance(res, dict) else None
+
+
+def mounted_already(ssh):
+    """What a VM that was running already has of its storage, by its own word (untrusted: checked, bounded, escaped).
+    0: all of it, mounted as this start's plan has it, so there's nothing to do. None: none of it (its system was
+    restarted inside, or the start that booted it was cut short), so it's to be mounted. 1: anything else, said here;
+    nothing is mounted over what's there."""
+    st = load_state() or {}
+    rc, out, why = guest_call(ssh, "status", timeout=60)
+    res = guest_json(out) if rc == 0 and not why else None
+    if res is None or not isinstance(res.get("items"), list) or not st.get("items"):
+        print("metacomputer: the VM didn't say what it has mounted" + (f": {why}" if why else ""), file=sys.stderr)
+        return 1
+    there = [g for g in res["items"][:64] if not (isinstance(g, dict) and g.get("mounted") is False)]
+    if not there:
+        return None
+    want = {(guest_kind(it["kind"]), it["name"], it["mount"], bool(it["rw"])): it for it in st["items"]}
+    got = {(str(g.get("kind")), str(g.get("name")), str(g.get("mount")), g.get("rw") is True)
+           for g in there if isinstance(g, dict) and g.get("mounted") is True}
+    if got != set(want) or len(there) != len(want):
+        missing = [it for key, it in want.items() if key not in got]
+        print("metacomputer: the VM doesn't have its storage mounted as it was set up"
+              + (": not " + ", ".join(f"{it['kind']} '{it['name']}'" for it in missing) if missing else ""),
+              file=sys.stderr)
+        return 1
+    if not st.get("attached"):          # mounted, but the start that did it was cut short before it was recorded
+        return mark_attached(st, {key: {} for key in want}, want)
+    for it in want.values():
+        print(f"  ✓ {it['kind']} '{it['name']}' at {it['mount']} ({'rw' if it['rw'] else 'ro'}), attached already")
+    return 0
+
+
+def attached(data):
+    """The guest's answer to `storage attach` (untrusted: checked, bounded, escaped)."""
+    st = load_state()
+    res = guest_json(data)
     if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("items"), list):
         why = res.get("error") if isinstance(res, dict) and isinstance(res.get("error"), str) else "no usable answer"
         print(f"metacomputer: the VM didn't mount its storage: {esc(why[:500])}", file=sys.stderr)
@@ -2033,6 +2084,11 @@ def attached(data):
         print("metacomputer: the VM didn't report mounting: " + ", ".join(f"{k} '{n}'" for k, n in missing),
               file=sys.stderr)
         return 1
+    return mark_attached(st, got, want)
+
+
+def mark_attached(st, got, want):
+    """Say, record and report that the VM has its storage: want's items, got's answers for them."""
     for key, it in want.items():
         g = got[key]
         extra = []
@@ -5213,9 +5269,11 @@ def main(argv):
     p.set_defaults(fn=cmd_prepare)
     p = sub.add_parser("started")
     p.add_argument("--pid", type=int, required=True)
+    p.add_argument("--running", action="store_true")
     p.set_defaults(fn=cmd_started)
     sub.add_parser("attached").set_defaults(fn=cmd_attached)
     p = sub.add_parser("attach")
+    p.add_argument("--running", action="store_true")
     p.add_argument("--transport", type=int, required=True)
     p.add_argument("rest", nargs=argparse.REMAINDER)
     p.set_defaults(fn=cmd_attach)
