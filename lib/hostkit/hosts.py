@@ -305,8 +305,7 @@ def run_request(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
                       f"{h['HOST_SSH']} pins it")
     if not os.path.isfile(os.path.join(key_dir(h["name"]), "controller")):
         raise Refused(f"this Mac has no key for the host {h['name']} (deleted when its line wasn't safe: REMOVE THE LINE "
-                      f"NOW): once the host is safe again, metacomputer host add {h['name']} --ssh {h['HOST_SSH']} makes "
-                      "a new key and line")
+                      f"NOW). {without_key(h, computers_seen(h['name']))}")
     argv = ssh_argv(h, W.command(op, *words), extra=extra)
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
     deadline = time.monotonic() + timeout
@@ -613,6 +612,14 @@ def computers_on(name):
         raise Refused(f"couldn't read this checkout's computers' settings ({e})") from None
 
 
+def computers_seen(name):
+    """The same for a message, which is said either way: None when their settings can't be read."""
+    try:
+        return computers_on(name)
+    except Refused:
+        return None
+
+
 # --- the commands ----------------------------------------------------------------------------------------------------
 def cmd_add(a):
     name = check_name(a.name)
@@ -680,10 +687,7 @@ def cmd_add(a):
         # The warning and the key first, whatever else here can't be read.
         print(f"metacomputer: {remove_now(h, v['why'])}.", file=sys.stderr)
         drop_key(name)
-        try:
-            on = computers_on(name)
-        except Refused:
-            on = None
+        on = computers_seen(name)
         if on == [] and not h.get("HOST_PROVIDER"):
             forget_host(name)
             print(f"metacomputer: this Mac's key for {name} was deleted and the host wasn't saved, so that line can't be "

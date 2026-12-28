@@ -2775,6 +2775,20 @@ def provider_made(td):
         check("...and, asked again without its key, still says what ends it (nobody can add a new line there)", rc == 1
               and "no key for it" in st["problem"] and "metacomputer host remove made-1" in st["problem"]
               and "new key and line" not in st["problem"], st)
+
+        def asked(name):
+            try:
+                return f"answered: {hosts.run_request(hosts.read_host(name), 'list')}"
+            except hosts.Refused as e:
+                return str(e)
+        why = asked("made-1")
+        check("...and so does any request to it, a computer's there (a start, a build)", "no key for the host" in why
+              and label in why and "metacomputer host remove made-1" in why and "new key and line" not in why, why)
+        hosts.drop_key(a_host(hosts, "h7")[1])
+        why = asked("h7")
+        check("...while for your own host without its key it's host add again, with every setting it has",
+              "no key for the host" in why and "metacomputer host add h7 --ssh" in why and "--checkout" in why
+              and "new key and line" in why, why)
         # A computer's settings that can't be read are no reason to say nothing, nor to forget the host.
         add = a_host(hosts, "h8")
         write(os.path.join(root, "config", "vms", "x.env"), "VM_NAME=x\nPLACE=$(which host)\n")
