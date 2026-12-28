@@ -464,13 +464,21 @@ data_problems() { # DIR
   [ -z "$bad" ] || p="${p:+$p; }build outputs or other files the installer would use or replace ($(few <<<"$bad"))"
   printf '%s' "$p"
 }
+# Whether PATH is the folder DIR or something in it. The disk is asked about each folder from PATH up (from its nearest one,
+# when it isn't there yet), since a path can go through a link, or have a name in another case.
+inside() ( # PATH DIR
+  while ! cd -P "$1" 2>/dev/null; do set -- "$(dirname "$1")" "$2"; done
+  until [ . -ef "$2" ]; do [ ! . -ef / ] && cd -P .. || exit 1; done
+)
 confirm_problems() { # DIR
-  local d="$1" p="" bad real loc
+  local d="$1" p="" bad real loc e
   if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
-  # First its .git, read as files: what's in there decides what git would read and run when it's asked about the rest.
-  bad="$(cd "$d/.git" && find . \( -type l -o ! -type d \( -path ./commondir -o -path ./info/attributes -o -path ./info/grafts \
-      -o -path './objects/info/*alternates' -o -path './refs/replace/*' -o -path './remotes/*' -o -path './branches/*' \) \) -print0 2>/dev/null \
-      | lines && { ! LC_ALL=C grep -qs refs/replace/ packed-refs || echo ./packed-refs; })" || p="its .git can't all be read"
+  # First its .git, read as files: what's in there decides what git would read and run when it's asked about the rest. Each
+  # is looked up by the path git opens: which names are the same, one in another case say, is for the disk to tell.
+  bad="$(cd "$d/.git" && find . -type l -print0 2>/dev/null | lines && for e in commondir info/attributes info/grafts \
+      objects/info/alternates objects/info/http-alternates refs/replace remotes branches; do
+        [ ! -e "$e" ] || find "./$e" ! -type d -print0 2>/dev/null | lines || exit 1
+      done && { ! LC_ALL=C grep -qs refs/replace/ packed-refs || echo ./packed-refs; })" || p="its .git can't all be read"
   [ -z "$bad" ] || p="${p:+$p; }its .git has more in it than a plain clone's ($(LC_ALL=C sed 's|^\.|.git|' <<<"$bad" | few))"
   bad="$(git_local config --file "$d/.git/config" --name-only --list 2>/dev/null)" || p="${p:+$p; }its git settings can't be read"
   # (What it fetches as well: branches and tags, each under its own name.)
@@ -492,12 +500,8 @@ confirm_problems() { # DIR
     || p="${p:+$p; }it can't all be read"
   bad="$(data_problems "$d" <<<"$bad")" || bad="it can't all be read"
   [ -z "$bad" ] || p="${p:+$p; }$bad"
-  real="$(cd "$d" && pwd -P)"
   while IFS= read -r loc; do
-    [ -n "$loc" ] || continue
-    case "$(cd "$loc" 2>/dev/null && pwd -P || printf '%s' "$loc")/" in
-      "$real"/*) p="${p:+$p; }a Lume storage location inside it ($loc)" ;;
-    esac
+    [ -z "$loc" ] || ! inside "$loc" "$d" || p="${p:+$p; }a Lume storage location inside it ($loc)"
   done <<<"$(lume_locations)"
   # Last, since it takes a few seconds: git checks that an object is what its name says when it downloads it, not later.
   [ -n "$p" ] || git_local -C "$d" fsck --no-dangling --no-reflogs --no-progress >/dev/null 2>&1 \

@@ -1709,12 +1709,13 @@ def test_get_confirm_local_state():
         vms = os.path.join(d, ".cache", "vms")
         write(os.path.join(vms, "work", "disk.img"), "my VM's disk\n")
         write(os.path.join(vms, "work", "config.json"), "{}\n")
-        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
-              f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: ~/.lume (default)\\n  - mine: {vms}\\n"\nexit 0\n', 0o755)
         before = tree(d)
-        for extra in ((), ("--no-build",)):
+        other = os.path.join(b.t, "VMStore", ".cache", "vms")       # (the same folder, unless the disk tells case apart)
+        for how, loc, extra in (("", vms, ()), ("", vms, ("--no-build",)), (" (its path in another case)", other if os.path.exists(other) else vms, ())):
+            write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
+                  f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: ~/.lume (default)\\n  - mine: {loc}\\n"\nexit 0\n', 0o755)
             p, _ = b.get("--confirm", "--yes", "--dir", d, *extra)
-            check(f"--confirm {' '.join(extra) or ''}with Lume's VMs stored inside the checkout's .cache: refused, every file kept".replace("  ", " "),
+            check(f"--confirm {''.join(x + ' ' for x in extra)}with Lume's VMs stored inside the checkout's .cache{how}: refused, every file kept",
                   p.returncode == 1 and "a Lume storage location inside it" in p.stderr and tree(d) == before
                   and open(os.path.join(vms, "work", "disk.img")).read() == "my VM's disk\n", (p.returncode, p.stderr[-400:]))
         os.remove(os.path.join(b.home, ".local", "bin", "mcomp-vm"))
@@ -1850,6 +1851,16 @@ def not_the_projects(d):
     def unreadable():
         write(f("extra", "x.py"), "x\n")
         os.chmod(f("extra"), 0)
+
+    def spelled(change, name, other):    # the same change, with a name in its .git written another way
+        def do():
+            change()
+            plain, now = f(".git", *name.split("/")), f(".git", *other.split("/"))
+            os.rename(plain, plain + ".x")
+            os.rename(plain + ".x", now)
+            if not os.path.exists(plain):            # (a disk that tells the two apart: git doesn't read that one)
+                os.rename(now, plain)
+        return do
     return [
         ("a changed file, and a mark not to look at it (assume-unchanged)", lambda: marked("--assume-unchanged", "install.sh", another),
          "changed: install.sh"),
@@ -1865,12 +1876,22 @@ def not_the_projects(d):
         ("its settings and attributes in another folder (commondir)", common_folder, ".git/commondir"),
         ("its objects in another folder (alternates)", objects_elsewhere, ".git/objects/info/alternates"),
         ("another history (grafts)", lambda: write(f(".git", "info", "grafts"), git("-C", d, "rev-parse", "HEAD") + "\n"), ".git/info/grafts"),
+        ("its settings and attributes in another folder, named in another case (CommonDir)", spelled(common_folder, "commondir", "CommonDir"),
+         ".git/commondir"),
+        ("another file in place of one of the project's, in a folder in another case (Refs/replace)", spelled(replaced, "refs", "Refs"),
+         ".git/refs/replace/"),
+        ("its objects in another folder, named with a letter the disk takes for an s (alternate\u017f)",
+         spelled(objects_elsewhere, "objects/info/alternates", "objects/info/alternate\u017f"), ".git/objects/info/alternates"),
         ("attributes by which other line ends are no change", other_line_ends, ".git/info/attributes"),
+        ("... in another case (Info/Attributes)", spelled(spelled(other_line_ends, "info/attributes", "info/Attributes"), "info", "Info"),
+         ".git/info/attributes"),
         ("a git hook that's a link", lambda: os.symlink(d + "-hook", f(".git", "hooks", "post-checkout")), ".git/hooks/post-checkout"),
         ("someone's proposed change fetched as the project's main", lambda: git(
             "-C", d, "config", "remote.origin.fetch", "+refs/pull/1/head:refs/remotes/origin/main"), "(remote.origin.fetch = +refs/pull/1/head:"),
         ("... in a file of its .git's", lambda: write(
             f(".git", "remotes", "origin"), f"URL: {d}\nPull: refs/pull/1/head:refs/tags/v9.0.0\n"), ".git/remotes/origin"),
+        ("... in another case (Remotes)", spelled(lambda: write(
+            f(".git", "remotes", "origin"), f"URL: {d}\nPull: refs/pull/1/head:refs/tags/v9.0.0\n"), "remotes", "Remotes"), ".git/remotes/origin"),
         ("a .git that isn't a repository, in a folder of another one", in_another, "its .git isn't a repository"),
         ("a repository of its own in one of its folders", lambda: git("-C", f("lib"), "init", "-q"), "(lib/)"),
         ("a pipe in one of its folders", lambda: os.mkfifo(f("lib", "x.py")), "(lib/)"),
