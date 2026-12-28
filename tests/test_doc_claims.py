@@ -2818,6 +2818,16 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
+                    r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
+                    r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
+     lambda m: (lambda f: 0 < f.find("gs_macos_setup_open") < f.find("vm_stop") < f.find("vm_kill") < f.find('warn "couldn\'t stop')
+                < f.find("return 0\n    fi") < f.find("gs_macos_sitting_end"))(sh_function("guests/macos/cli.sh", "gs_macos_sitting_leave"))
+     and all(f"trap 'gs_macos_sitting_{how}' {sig}" in sh_function("guests/macos/cli.sh", "gs_macos_sitting_begin")
+             for how, sig in (("leave", "EXIT"), ("signal 129", "HUP"), ("signal 130", "INT"), ("signal 143", "TERM")))
+     and "GS_MACOS_OPENING=1; MC_RUN_STARTED=gs_macos_sitting_run" in sh_function("guests/macos/cli.sh", "gs_macos_start_window")
+     and '[ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"' in sh_function("scripts/lib.sh", "vm_start")
+     and "if run != procinfo.GONE:" in py_top_fn("lib/owners.py", "open_sitting")),
     ("docs/hosts.md", r"or, for a macOS VM's live view, of its own runner \(checked the same way: its pid file,\s+`RUN_DIR/lume\.pid`, its "
                       r"command line, `run ID-NAME` with `--vnc loopback --vnc-port` that port, and its socket",
      lambda m: (lambda f: "owner_hold(hname)" in f and '"lume.pid"' in f and 'f" run {hname} "' in f and '" --vnc loopback "' in f

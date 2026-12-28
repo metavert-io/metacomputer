@@ -306,6 +306,15 @@ All notable changes to metacomputer are recorded here. The format follows
   whose session can't be signalled from here still counts, and `update` tells which running programs are older in every
   language.
 
+### Security
+
+- **A macOS computer's approval holds it until its setup run is closed** (`guests/macos/cli.sh`, `lib/owners.py`,
+  `bin/metacomputer`; SECURITY.md, docs/macos.md). Leaving `metacomputer macos approve` early (`q`, Ctrl-C, closing the
+  terminal, an error) let agents back in while its window was still open, with your clipboard shared and the typing
+  channel there. It now shuts the computer down first and says so; start it again with `metacomputer --vm NAME start`.
+  If it can't be shut down it stays held for you, and the command names what ends it. The hold no longer depends on the
+  language or time zone the programs run in, and a check of it that fails refuses the agent's command.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

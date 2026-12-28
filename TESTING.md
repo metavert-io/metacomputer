@@ -808,6 +808,12 @@ or Keychain is read or touched.
   off it's refused naming `start`. On an Ubuntu computer it's refused (and `macos consents`) from an agent and from the
   owner's terminal, as it is with no VM or no settings; a word after it, or an unknown `macos` command, is a usage
   error.
+- `macos approve` left early at the owner's terminal (`q`, Ctrl-C, the terminal closed, a kill): its setup run ends
+  first, with the computer still held for an agent, then it's let go, and the command says that it's off and how to go
+  on or start it. A setup run that can't be ended keeps it held, the command saying what to do (`stop --force` there
+  ends both). So does one left open by a command killed outright: the next `macos approve` goes on in it, and closes it
+  when it's left early too. With no setup help there's nothing to close, and the computer goes on running.
+  (test_guests.py: a signal right as the setup run is started ends that run too.)
 - `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
   `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
   0 only when all three are on; the text form names each and the owner's step; with the VM off it's refused.

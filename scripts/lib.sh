@@ -1556,8 +1556,9 @@ runner_vnc_args() {
 STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/metacomputer storage_prepare)
 # How a run shows the VM, and what more it's given (a macOS setup run, guests/macos/: its window on this Mac's screen,
 # with its setup help): MC_RUN_DISPLAY (none: headless, the default) and MC_RUN_ARGS, set only by the caller that wants
-# them, for that one start. The network is always the gateway's, whatever they say.
-MC_RUN_DISPLAY=none; MC_RUN_ARGS=()   # never from the environment
+# them, for that one start. The network is always the gateway's, whatever they say. MC_RUN_STARTED: a function of the
+# caller's that gets the run process's pid as soon as there is one.
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""   # never from the environment
 vm_start() { # NAME [seed.iso]
   local name="$1" seed="${2:-}" mac st
   # Its storage location (VM_STORAGE), checked again now: a drive that isn't there refuses, saying so.
@@ -1578,6 +1579,7 @@ vm_start() { # NAME [seed.iso]
   daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_SA[@]+"${MC_SA[@]}"} "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
+  [ -z "$MC_RUN_STARTED" ] || "$MC_RUN_STARTED" "$!"
   local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
   vm_running "$name" || { tail -5 "$LOG_DIR/lume-$name.log" >&2; netgw_stop; die "VM $name did not start"; }
 }
