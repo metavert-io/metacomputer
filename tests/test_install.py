@@ -1711,23 +1711,45 @@ def test_get_confirm_local_state():
         write(os.path.join(vms, "work", "config.json"), "{}\n")
         before = tree(d)
         other = os.path.join(b.t, "VMStore", ".cache", "vms")       # (the same folder, unless the disk tells case apart)
-        for how, loc, extra in (("", vms, ()), ("", vms, ("--no-build",)), (" (its path in another case)", other if os.path.exists(other) else vms, ())):
+        # Links to a folder in there that isn't there yet: one by its whole path, one to that one from beside it. A folder that
+        # can't be entered, so what it holds can't be told.
+        # Then a row of links in a folder with a long name, each leading to the next by way of the folder above.
+        soon, chain, shut, away = (os.path.join(b.t, "vm-" + x) for x in ("soon", "chain", "shut", "away"))
+        os.symlink(os.path.join(d, ".cache", "later"), soon)
+        os.symlink("vm-soon/", chain)
+        os.mkdir(shut, 0o000)
+        row = os.path.join(b.t, "vm-row-" + "x" * 200)
+        os.mkdir(row)
+        for i in range(8):
+            os.symlink(os.path.join("..", os.path.basename(row), str(i + 1)) if i < 7 else soon, os.path.join(row, str(i)))
+        for how, loc, extra in (("", vms, ()), ("", vms, ("--no-build",)), (" (its path in another case)", other if os.path.exists(other) else vms, ()),
+                                (" (a link to a folder there that isn't made yet)", soon, ()), (" (a link to that link)", chain, ()),
+                                (" (such a link with a slash after its name)", soon + "//", ()), (" (a folder below it)", soon + "/vms", ()),
+                                (" (a row of links, one to the next)", os.path.join(row, "0"), ()),
+                                (" (in a folder that can't be entered: it can't be told)", os.path.join(shut, "vms"), ()),
+                                (" (that folder itself)", shut + "/", ())):
             write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
                   f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: ~/.lume (default)\\n  - mine: {loc}\\n"\nexit 0\n', 0o755)
             p, _ = b.get("--confirm", "--yes", "--dir", d, *extra)
             check(f"--confirm {''.join(x + ' ' for x in extra)}with Lume's VMs stored inside the checkout's .cache{how}: refused, every file kept",
                   p.returncode == 1 and "a Lume storage location inside it" in p.stderr and tree(d) == before
                   and open(os.path.join(vms, "work", "disk.img")).read() == "my VM's disk\n", (p.returncode, p.stderr[-400:]))
-        os.remove(os.path.join(b.home, ".local", "bin", "mcomp-vm"))
-        # What's accepted: tracked files, logs, verified downloads, settings that only set values.
+        os.chmod(shut, 0o700)
+        # What's accepted: tracked files, logs, verified downloads, settings that only set values. Where Lume keeps its VMs: a
+        # link to a drive that isn't connected, another folder's.
+        os.symlink("/Volumes/mcomp-not-there/vms", away)
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
+              f'#!/bin/bash\n[ "$1" = config ] && printf "Configured VM storage locations:\\n  - home: {b.t}/none (default)\\n  - mine: {away}\\n"\nexit 0\n', 0o755)
         d = clean_clone("data")
         write(os.path.join(d, "config", "local.env"),
               '# settings\nBROWSERS="firefox chrome"\nVM_MEMORY=4GB\nVNC_PASSWORD_STORE=keychain\nLUME="$HOME/.local/bin/mcomp-vm"\n')
         write(os.path.join(d, "logs", "build-1.log"), "x\n")
         write(os.path.join(d, ".cache", "ubuntu-20261017", "img"), "x\n")
         p, _ = b.get("--confirm", "--yes", "--dir", d)
-        check("--confirm accepts logs, verified downloads and settings that only set values (it then needs the network, which tests refuse)",
+        check("--confirm accepts logs, verified downloads and settings that only set values, with Lume's VMs outside the checkout, on a "
+              "drive that isn't connected (it then needs the network, which tests refuse)",
               "isn't a plain checkout" not in p.stderr and "couldn't list" in p.stderr, p.stderr[-400:])
+        os.remove(os.path.join(b.home, ".local", "bin", "mcomp-vm"))
         # Storage: rclone's verified download (checked again before every use) and the value-only storage settings.
         d = clean_clone("storage")
         write(os.path.join(d, "config", "local.env"),
