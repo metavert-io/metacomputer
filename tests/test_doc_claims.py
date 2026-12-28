@@ -482,7 +482,7 @@ def shot_whole():
 
 def media_by_whole_time():
     """A copied video is judged from its end back by its length; one whose length can't be read by any stretch that began
-    before it ended; each one left out is named with why."""
+    before it ended, alone (never the rest of a task's copy with it); each one left out is named with why."""
     import capture_gate
     import inspect
     ms = inspect.getsource(capture_gate.media_in_spans)
@@ -490,6 +490,7 @@ def media_by_whole_time():
             and "started = end - length - st.st_size / LAST_WRITE" in ms
             and "if not any(started <= b + margin for _a, b in begun):" in ms and "if length is not None:" in ms
             and "timeout=min(PROBE_S, left)" in inspect.getsource(capture_gate.video_length)
+            and "media_in_spans(a.dir, why=why, kept=a.remove and not a.all_if_unknown)" in raw("lib/capture_gate.py")
             and "capture_gate.left_out(" in raw("lib/guest_import.py") and "named = left_out(" in raw("lib/capture_gate.py"))
 
 

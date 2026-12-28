@@ -31,7 +31,8 @@ A hub that runs but can't answer, or a record that can't be read, refuses (fails
                                          the computer's) made while a window showed a secret: exit 3 and listed, or
                                          with --remove removed (they stay, quarantined, in the computer), each named
                                          with why on stderr; 4 when it can't be told, after removing every one with
-                                         --all-if-unknown
+                                         --all-if-unknown. (A video ffprobe can't tell the length of in time: with
+                                         --all-if-unknown that one goes, never the others with it; without, it's a 4)
 """
 import json
 import os
@@ -368,8 +369,8 @@ def media_in_spans(top, env=None, margin=5.0, why=None, kept=False):
     """The pictures and videos under top made during a shielded stretch (both records'), as paths: a picture by its time, a
     video by the whole time it was recorded, from its length before its time to it. One whose length can't be read counts
     when any stretch began before it ended. why (a dict) gets each one's reason. Unknown when a folder or a file can't be
-    read, and, with kept (files this Mac has had since an earlier copy), when ffprobe couldn't be asked about one: those
-    aren't deleted because ffprobe is slow or missing."""
+    read, and, with kept (files this Mac has had since an earlier copy: maybe the only ones left), when ffprobe couldn't be
+    asked about one: those aren't deleted because ffprobe is slow or missing."""
     def unread(e):
         raise Unknown(f"part of the copy can't be read ({type(e).__name__})")
     sp, hits, until = all_spans(env), [], time.monotonic() + PROBE_ALL_S
@@ -516,7 +517,9 @@ def main(argv):
         if a.cmd == "media-sweep":
             unknown, why = None, {}
             try:
-                hits = media_in_spans(a.dir, why=why, kept=a.remove)
+                # (Where what can't be told is withheld, a video ffprobe takes too long over is withheld by itself: the
+                # computer chose it, and must not have every other picture and video of the copy removed with it.)
+                hits = media_in_spans(a.dir, why=why, kept=a.remove and not a.all_if_unknown)
             except Exception as e:      # noqa: BLE001  (any failure of the check: it can't be told)
                 if not (a.remove and a.all_if_unknown):
                     raise

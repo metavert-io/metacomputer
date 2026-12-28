@@ -7960,6 +7960,13 @@ def copied_media_checks():
         r = sweep("--remove")
         check("...but one the Mac already had isn't deleted because ffprobe is slow or isn't here: the check can't tell",
               kept == "unknown" and r.returncode == 4 and os.path.exists(p) and "ffprobe" in r.stderr, (kept, r.returncode, r.stderr))
+        turn = os.path.join(top, "turn.png")
+        open(turn, "wb").write(png)
+        os.utime(turn, (now - 400, now - 400))
+        r = sweep("--remove", "--all-if-unknown")
+        check("...and in a task's copy that one video is withheld, never the pictures and videos beside it (the computer "
+              "chooses what a video costs ffprobe)", r.returncode == 0 and not os.path.exists(p) and os.path.exists(turn)
+              and "a.mp4 (ffprobe" in r.stderr, (r.returncode, os.listdir(top), r.stderr))
     finally:
         os.environ["PATH"] = path
 
