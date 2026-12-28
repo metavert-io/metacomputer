@@ -5144,10 +5144,17 @@ CLAIMS = [
     ("SECURITY.md", r"Some changes reach several computers, and wait for each that can be told,\s+in one order: `volume "
                     r"sync` for every computer that the holder records show with the volume, or a folder inside or\s+"
                     r"around its copy, attached \(records that are there and can't be read refuse, and so does a holder "
-                    r"whose process can't\s+be told alive or gone: no valid pid or start time, or `ps` can't say; who "
+                    r"whose process can't\s+be told alive or gone: no valid pid, or a process that's there and can't be told from the "
+                    r"one recorded; who "
                     r"they are is read again under the\s+sync's own lock before each exchange with the copy, and one that "
                     r"attached meanwhile stops it with exit 4",
      lambda m: volume_users_strict() and holder_liveness_strict()),
+    ("docs/storage.md", r"with when the kernel says it started, the same in every language and time zone, so a reused pid doesn't count; "
+                        r"one whose start time can't be read isn't written: that `start` refuses",
+     lambda m: '"kernel_start": start' in py_top_fn("lib/storage.py", "process_mark")
+     and "process_mark(" in py_top_fn("lib/storage.py", "acquire") and "raise StorageError" in py_top_fn("lib/storage.py", "acquire")),
+    ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
+     lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
      lambda m: shared_gated()),
     ("SECURITY.md", r"looks once when it starts, then closes every descriptor it has on that lock file,\s+so neither it "
@@ -5415,12 +5422,15 @@ def held_read_strictly():
 
 
 def holder_liveness_strict():
-    """volume_users leaves out only a holder whose process is certainly gone (holder_state "dead"); "unknown" (no valid
-    pid or start time, or ps can't say for a pid that's there) raises HoldersUnknown."""
+    """volume_users leaves out only a holder whose process is certainly gone (holder_state "dead", procinfo.whether
+    "gone": no such process, or one that started at another time); "unknown" raises HoldersUnknown."""
     hs, vu = py_top_fn("lib/storage.py", "holder_state"), py_top_fn("lib/storage.py", "volume_users")
-    return ("except ProcessLookupError:\n            return \"dead\"" in hs and 'return "unknown"' in hs
-            and "type(pid) is not int" in hs and 'if state == "unknown":\n            raise HoldersUnknown' in vu
-            and "holder_alive(" not in vu)
+    wh, np = py_top_fn("lib/procinfo.py", "whether"), py_top_fn("lib/procinfo.py", "no_process")
+    return ('.get(state, "unknown")' in hs and 'procinfo.GONE: "dead"' in hs and "procinfo.whether(" in hs
+            and "if type(pid) is not int or pid <= 0:\n        return UNKNOWN" in wh
+            and "return GONE if no_process(pid) else UNKNOWN" in wh and "return SAME if words == now else GONE" in wh
+            and "except ProcessLookupError:\n        return True" in np and np.count("return True") == 1
+            and 'if state == "unknown":\n            raise HoldersUnknown' in vu and "lstart" not in hs + vu)
 
 
 def shared_gated():

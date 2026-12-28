@@ -858,16 +858,30 @@ class GlobalLock:
 
 
 def proc_start(pid):
-    """The process's start time as ps reports it ("" when there's no such process): with the pid it
-    names one process, even after the pid is reused."""
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return ""
-    if pid <= 0:
-        return ""
-    import procinfo             # ps, or where ps can't start the kernel's time in ps's words ("" when it can't say)
-    return (procinfo.field(pid, "lstart", ps="ps") or "").strip()
+    """When the process started, as the kernel has it ("" when there's no such process, or it can't be told): with the
+    pid it names one process, even after the pid is reused (lib/procinfo.py start)."""
+    import procinfo
+    return procinfo.start(pid) or ""
+
+
+def process_mark(pid):
+    """What a lock or a claim keeps of its process: its pid; when the kernel says it started (kernel_start), which
+    holder_state goes by; and the same moment in ps's words (pstart), which is what older versions compare, and other
+    checkouts on this Mac may run one: they share these records. None when its start can't be told."""
+    start = proc_start(pid)
+    if not start:
+        return None
+    import procinfo
+    words = (procinfo.field(pid, "lstart", ps="ps") or "").strip()
+    if not words and not start.startswith("jiffies"):
+        words = procinfo.lstart_of(int(start.split(".")[0]), {})
+    return {"pid": int(pid), "kernel_start": start, "pstart": words or start}
+
+
+def own_mark():
+    """process_mark of this process, for a space claim: its pid alone when its start can't be told (then the claim
+    counts while that pid is there)."""
+    return process_mark(os.getpid()) or {"pid": os.getpid()}
 
 
 def lock_key(kind, path):
@@ -877,36 +891,14 @@ def lock_key(kind, path):
     return f"{kind}-" + hashlib.sha256(fold(canon_or_abs(path)).encode()).hexdigest()[:24]
 
 
-def holder_alive(rec):
-    return bool(rec and rec.get("pstart") and proc_start(rec.get("pid")) == rec["pstart"])
-
-
 def holder_state(rec):
-    """Whether a holder record's process is "alive", "dead" or "unknown". Dead only when that's certain: its pid names
-    no process, or one that started at another time (the pid reused). Unknown: the record has no valid pid or start
-    time, or the process is there and ps can't say when it started. holder_alive's "" for a failed ps is never read
-    as gone here."""
-    pid, start = rec.get("pid"), rec.get("pstart")
-    if type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start:
-        return "unknown"
-    for attempt in (0, 1):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return "dead"
-        except PermissionError:
-            pass                        # there, another account's
-        except OSError:
-            return "unknown"
-        if attempt:
-            return "unknown"            # there, and ps can't say when it started
-        try:
-            now_ = proc_start(pid)
-        except OSError:
-            now_ = ""
-        if now_:
-            return "alive" if now_ == start else "dead"
-    return "unknown"
+    """Whether a holder record's process is "alive", "dead" or "unknown", by the kernel's start time (procinfo.whether).
+    Dead only when that's certain: its pid names no process, or one that started at another time (the pid reused).
+    Unknown: the record has no valid pid or start time, the process is there and when it started can't be told, or an
+    older version's record (ps's words only) was written in another language or time zone. Never taken for dead."""
+    import procinfo
+    state = procinfo.whether(rec.get("pid"), rec.get("kernel_start", rec.get("pstart")))
+    return {procinfo.SAME: "alive", procinfo.GONE: "dead"}.get(state, "unknown")
 
 
 def same_holder(rec, vm, lab):
@@ -1050,8 +1042,8 @@ def acquire(items, vm, lab, pid):
     StorageError naming each conflict."""
     if not items:
         return []
-    pstart = proc_start(pid)
-    if not pstart:
+    mark = process_mark(pid)
+    if not mark:
         # Every holder record names its process by pid and start time; one without could be read as nobody's.
         raise StorageError(f"can't tell when process {pid} (the holder) started, so its storage can't be locked")
     host = hostname()
@@ -1060,7 +1052,7 @@ def acquire(items, vm, lab, pid):
         raise StorageError("can't tell this computer's name (its hostname is empty), so a disk's lock file couldn't "
                            "say which computer has it; nothing was locked")
     with GlobalLock():
-        # A holder counts until its process is certainly gone (holder_state): one ps can't tell about still holds.
+        # A holder counts until its process is certainly gone (holder_state): one that can't be told about still holds.
         # Records are read strictly: one that's there and can't be read or parsed refuses (HoldersUnknown), as does a
         # disk's lock file that can't be.
         others = [r for r in all_locks(strict=True) if not same_holder(r, vm, lab) and holder_state(r) != "dead"]
@@ -1080,7 +1072,7 @@ def acquire(items, vm, lab, pid):
             if not it.get("lock"):
                 continue
             rec = {"kind": it["kind"], "name": it["name"], "path": it["path"], "vm": vm, "lab": lab,
-                   "pid": int(pid), "pstart": pstart, "host": host, "since": now(), "state": "starting",
+                   **mark, "host": host, "since": now(), "state": "starting",
                    "rw": bool(it.get("rw", True)), "exclusive": bool(it.get("exclusive", True)), "lock": it["lock"]}
             name = record_name(it, vm, lab)
             atomic_json(os.path.join(locks_dir(), name + ".json"), rec)
@@ -1094,18 +1086,28 @@ def acquire(items, vm, lab, pid):
 
 
 def update_holder(vm, lab, pid):
-    pstart = proc_start(pid)
-    if not pstart:
+    """This VM's records name the process pid from now on (its `lume run`: the command that took them is about to end).
+    Returns how many; 0, and nothing changed, when that process has ended or can't be told apart."""
+    mark = process_mark(pid)
+    if not mark:
         return 0
     n = 0
     with GlobalLock():
         for rec in all_locks(strict=False):         # its own records only
             if same_holder(rec, vm, lab) and LOCK_NAME.fullmatch(rec["_file"]):
                 f = rec.pop("_file")
-                rec.update(pid=int(pid), pstart=pstart, state="running")
+                rec.update(mark, state="running")
                 atomic_json(os.path.join(locks_dir(), f), rec)
                 n += 1
     return n
+
+
+def not_held(items, vm, lab, pid):
+    """The items of this VM's whose lock record isn't there naming the process pid."""
+    ours = {rec["_file"] for rec in all_locks(strict=False) if same_holder(rec, vm, lab) and rec.get("pid") == int(pid)}
+    want = [(it, record_name(it, vm, lab)) for it in items if it.get("lock")]
+    want += [(it, lock_key("s3sync", it["path"])) for it in items if it["kind"] == "s3" and it.get("sync")]
+    return [it for it, name in want if name + ".json" not in ours]
 
 
 LOCK_NAME = re.compile(r"[a-z0-9]+-[0-9a-f]{24}(-ro-[0-9a-f]{12})?\.json")     # record_name's: lock_key, a shared holder's
@@ -1759,13 +1761,20 @@ def cmd_started(a):
     st = load_state()
     if not st:
         return 0
+    items = st.get("items", [])
     update_holder(vm_name(), lab_root(), a.pid)
-    changed = changed_items(st.get("items", []))
+    lost = not_held(items, vm_name(), lab_root(), a.pid)
+    if lost:
+        # The records still name the command that took them, which ends soon: another VM could then attach the same disk.
+        print("metacomputer: the VM was started, but the locks on its storage couldn't be handed to its process ("
+              + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + "). Stopping it.", file=sys.stderr)
+        return 1
+    changed = changed_items(items)
     if changed:
         print("metacomputer: the VM was started, but " + "; ".join(changed) + ": it's no longer what was checked. "
               "Stopping it.", file=sys.stderr)
         return 1
-    if needs_watcher(st.get("items", [])):
+    if needs_watcher(items):
         # Protection starts with the VM, before the VM is asked anything: a read-write folder is writable from
         # the moment it boots. No watcher, no VM.
         pid = watcher_start()
@@ -3043,16 +3052,17 @@ SPACE_NAME = re.compile(r"(?P<what>[A-Za-z0-9][A-Za-z0-9._-]*)-(?P<pid>[1-9][0-9
 
 
 def claims_on(pool):
-    """Bytes held by live claims on the pool (space_pool; every *.json there counts). Stale claims are removed: only
-    space claim files of ours (SPACE_NAME, their pid in the name), through lib/safedelete.py (which refuses when the folder is a link or is,
-    holds or reaches a folder some VM uses; then they're kept)."""
+    """Bytes held on the pool by claims (space_pool; every *.json there counts) whose process isn't certainly gone
+    (holder_state). Stale claims are removed: only space claim files of ours (SPACE_NAME, their pid in the name),
+    through lib/safedelete.py (which refuses when the folder is a link or is, holds or reaches a folder some VM uses;
+    then they're kept)."""
     held, stale = 0, []
     d = space_dir()
     for f in os.listdir(d):
         rec = read_json(os.path.join(d, f)) if f.endswith(".json") else None
         if not isinstance(rec, dict):
             continue
-        if not holder_alive(rec):
+        if holder_state(rec) == "dead":
             m = SPACE_NAME.fullmatch(f)
             if m and rec.get("pid") == int(m.group("pid")) and "pool" in rec:
                 stale.append(f)
@@ -3076,7 +3086,7 @@ def space_claims(paths, what):
     for p in paths:
         pools.setdefault(pool_of[p], p)
     files, grants = [], {}
-    pstart = proc_start(os.getpid())
+    mark = own_mark()
     try:
         with GlobalLock():
             for pool, p in pools.items():
@@ -3087,8 +3097,7 @@ def space_claims(paths, what):
                                        "claimed; not syncing")
                 grants[pool] = left // 2
                 f = os.path.join(space_dir(), f"{what}-{os.getpid()}-{uuid.uuid4().hex[:8]}.json")
-                atomic_json(f, {"pool": pool, "bytes": grants[pool], "pid": os.getpid(), "pstart": pstart,
-                                "what": what, "since": now()})
+                atomic_json(f, {"pool": pool, "bytes": grants[pool], **mark, "what": what, "since": now()})
                 files.append(f)
         yield {p: grants[pool_of[p]] for p in paths}
     finally:
@@ -3982,8 +3991,7 @@ def volume_users(name, path=None):
     live records of its holders (an attached disk, a shared folder, an S3 copy kept in sync, a folder volume whose path
     is the copy, inside it or holding it), never a command's own operation record. Records that can't be read raise
     HoldersUnknown (all_locks(strict=True)), and so does one that may be the volume's whose holder can't be told: no VM,
-    or a process that may be alive (holder_state "unknown": no valid pid or start time, or ps can't say). Only a holder
-    whose process is certainly gone is left out."""
+    or a process that may be alive (holder_state "unknown"). Only a holder whose process is certainly gone is left out."""
     out = set()
     for r in all_locks(strict=True):
         vm = r.get("vm")
@@ -4478,32 +4486,32 @@ def lume_pid():
         return 0
 
 
-def _proc_start_or_none(pid):
-    """proc_start(), or None when ps itself couldn't run."""
+def command_of(pid):
+    """A process's command line: the kernel's (this account's processes), else ps's; "" when neither can say."""
+    import procinfo
+    args = procinfo.argv(pid)
     try:
-        return proc_start(pid)
+        return " ".join(args) if args else (procinfo.field(pid, "command", ps="ps", timeout=10) or "").strip()
     except (OSError, subprocess.SubprocessError):
-        return None
+        return ""
 
 
 def stop_vm(vm_pid, vm_start, grace=10.0):
     """Power the VM off from the Mac: end its `lume run` process (Virtualization.framework runs in it) with
-    SIGTERM, then SIGKILL after grace seconds, if it's still that process. Never asks the guest anything. When
-    ps can't run at all, the pid is ended anyway: protection that can't check fails closed."""
+    SIGTERM, then SIGKILL after grace seconds, unless that process is gone (its pid names none, or another by now).
+    Never asks the guest anything. When it can't be told whether it's still that process, it's ended anyway:
+    protection that can't check fails closed."""
+    import procinfo
     import signal
-    if not vm_pid or not vm_start:
-        return False
-    cur = _proc_start_or_none(vm_pid)
-    if cur is not None and cur != vm_start:
-        return False
+    if type(vm_pid) is not int or vm_pid <= 1 or procinfo.whether(vm_pid, vm_start) == procinfo.GONE:
+        return False                        # (0 and below would signal whole groups of processes)
     try:
         os.kill(vm_pid, signal.SIGTERM)
     except OSError:
         return False
     end = time.monotonic() + grace
     while time.monotonic() < end:
-        cur = _proc_start_or_none(vm_pid)
-        if cur is not None and cur != vm_start:
+        if procinfo.whether(vm_pid, vm_start) == procinfo.GONE:
             return True
         time.sleep(0.2)
     try:
@@ -4619,13 +4627,19 @@ def cmd_watch(a):
     syncs = [it for it in st.get("items", []) if it["kind"] == "s3" and it.get("sync")]
     if not folders and not syncs:
         return 0
+    vm_pid = lume_pid()
+    vm_start = proc_start(vm_pid)
+    if not vm_start:
+        # Without it there's no telling when the VM ends, nor what to stop when protection fails. (No watcher: start
+        # stops the VM.)
+        print("metacomputer: the folder watcher can't tell which process the VM is (its run process, pid "
+              f"{vm_pid or 'unknown'}, has ended or can't be looked up), so it isn't watching", file=sys.stderr, flush=True)
+        return 1
     with open(watcher_pid_path(), "w") as f:
         f.write(str(os.getpid()))
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
-    vm_pid = lume_pid()
-    vm_start = proc_start(vm_pid)
     known, ours, roots = {}, {}, {}
     stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}}
     names = [it["name"] for it in folders]
@@ -4665,20 +4679,14 @@ def cmd_kill_vm(a):
     start). Its `lume run` process, checked to be this VM's by its command line, gets SIGTERM, then SIGKILL.
     The guest is never asked anything, so a guest that stalls can't keep itself running."""
     pid = lume_pid()
-    if not pid:
-        return 0
-    try:
-        import procinfo         # ps, or the kernel where ps can't start (a sandbox)
-        cmdline = (procinfo.field(pid, "command", ps="ps", timeout=10) or "").strip()
-    except (OSError, subprocess.SubprocessError):
-        cmdline = ""
-    if f" run {vm_name()} " not in f" {cmdline} ":
+    if not pid or f" run {vm_name()} " not in f" {command_of(pid)} ":
         return 0
     stop_vm(pid, proc_start(pid), grace=a.grace)
     return 0
 
 
 def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs=()):
+    import procinfo
     last_write = 0
     if syncs:
         import threading
@@ -4699,7 +4707,8 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
     while True:
         t0 = time.monotonic()
         deadline = t0 + pass_limit()
-        final = stop["now"] or (vm_pid and proc_start(vm_pid) != vm_start)
+        # The VM's process is certainly gone: one that can't be told about may be running, and its folder is protected.
+        final = stop["now"] or procinfo.whether(vm_pid, vm_start) == procinfo.GONE
         for it in folders:
             fs = stats["folders"][it["name"]]
             before = dict(fs)
@@ -4740,8 +4749,7 @@ def watcher_alive():
         pid = int(open(watcher_pid_path()).read().strip())
     except (OSError, ValueError):
         return 0
-    import procinfo             # ps, or the kernel where ps can't start (a sandbox)
-    return pid if "storage.py watch" in (procinfo.field(pid, "command", ps="ps") or "") else 0
+    return pid if "storage.py watch" in command_of(pid) else 0
 
 
 def watcher_start():

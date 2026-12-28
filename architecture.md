@@ -788,7 +788,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   `REFDISKS`, refuses missing images, unknown names, disallowed or overlapping mount
   points and a VM without storage support (`SSH_DIR/guest-features`, written by a
   finished build), leaves out what a bounded manifest doesn't list, takes a lock per
-  read-write volume (held by the start command, then by the `lume run` process), and
+  read-write volume (held by the start command, then by the `lume run` process, each
+  named by its pid and the kernel's start time: `procinfo.whether`), and
   writes the extra `lume run` arguments and the VM's plan to `RUN_DIR`.
 - Once SSH is up, the plan goes to `sudo metacomputer-admin storage attach`. The
   helper finds each volume among the extra read-write virtio disks in order and checks

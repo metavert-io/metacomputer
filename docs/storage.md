@@ -166,7 +166,8 @@ mount the folder if the Mac lets it.
   and only then is it reported (`security.storage_protection_failed`), so a report that
   fails, on a full disk say, can't keep the VM running. A folder or file the VM made
   unreadable or unwritable gets its owner's permission bits back so it can be checked. A
-  folder already over the limit isn't attached read-write at all.
+  folder already over the limit isn't attached read-write at all. The watcher finishes
+  only once the VM's process has certainly ended; while the Mac can't say, it goes on.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space
@@ -632,7 +633,8 @@ What isn't offered:
   such as anchors, tags or duplicate keys, grants nothing), and permissions come only from
   `resources.files.read` and `.write`.
 - The lock files are in `~/.local/share/metacomputer/storage/locks/`; each names the VM,
-  its checkout and its process (with the process's start time, so a reused pid doesn't
+  its checkout and its process (with when the kernel says it started, the same in every
+  language and time zone, so a reused pid doesn't
   count; one whose start time can't be read isn't written: that `start` refuses), keyed by the item's canonical spelling, so two spellings of one image are one lock.
   `start` takes them before the VM boots, and `stop` (also `reset`, `restore`
   and `baseline`) lets go of them after it's off. They're read strictly wherever something is decided from them (a

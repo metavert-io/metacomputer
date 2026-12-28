@@ -806,7 +806,7 @@ mc_sitting_gate() {
   if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
   user_tty && return 0
   if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
-  [ "$rc" != 1 ] || return 0
+  [ "$rc" != 5 ] || return 0           # none; any other code but 0 is a check that failed (Python's own is 1)
   [ "$rc" = 0 ] || why="couldn't check whether the computer's owner is approving it (lib/owners.py: exit $rc); nothing was done"
   printf 'metacomputer: %s\n' "$why" >&2
   exit 4

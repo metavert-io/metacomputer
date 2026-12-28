@@ -67,6 +67,7 @@ with open(os.path.join(TMP, "runner"), "w") as _f:
              f"printf 'Configured VM storage locations:\\n  - home: {os.path.join(TMP, 'runner-vms')} (default)\\n'\n")
 os.chmod(os.path.join(TMP, "runner"), 0o755)
 os.environ["MCOMP_LUME"] = os.path.join(TMP, "runner")
+import procinfo  # noqa: E402
 import storage  # noqa: E402
 H = storage.guest_home()   # the desktop user's home in the VM
 import guest_put  # noqa: E402
@@ -396,6 +397,95 @@ def test_locks():
         child.wait()
     check("...and when that process is gone, the lock is free", storage.holder_of(img, "disk") is None)
     storage.release_locks("vm-c", "/lab")
+
+
+def elsewhere(code, *args, **env):
+    """What CODE prints when another program runs it with these settings of its own (a terminal with another language, a
+    program that kept the time zone it started with): lib/storage.py imported, its state folder the same."""
+    r = subprocess.run([sys.executable, "-B", "-c", "import sys; sys.path.insert(0, %r); import storage\n"
+                        % os.path.join(LAB, "lib") + code, *map(str, args)], env=dict(os.environ, **env),
+                       capture_output=True, text=True, timeout=60)
+    return r.stdout.strip() or r.stderr[-300:]
+
+
+def quiet_ps():
+    """A folder whose ps fails, saying nothing (as one does under load, or past a limit), to put first on PATH."""
+    d = os.path.join(TMP, "quiet-ps")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "ps"), "w") as f:
+        f.write("#!/bin/sh\nexit 1\n")
+    os.chmod(os.path.join(d, "ps"), 0o755)
+    return d
+
+
+def test_told_apart():
+    """A holder is told apart by the kernel's start time: read in another language or time zone, or where ps fails, a
+    running VM's locks and a running operation's space claim still count. Records in the older form (ps's words only)
+    are read too, and one of a live process never reads as nobody's."""
+    img = os.path.join(TMP, "apart.img")
+    open(img, "w").close()
+    it = {"kind": "disk", "name": "apart", "path": img, "lock": storage.lock_key("disk", img)}
+    me, f = os.getpid(), os.path.join(storage.locks_dir(), it["lock"] + ".json")
+    storage.acquire([it], "vm-a", "/lab", me)
+    rec = json.load(open(f))
+    words = subprocess.run(["ps", "-o", "lstart=", "-p", str(me)], capture_output=True, text=True).stdout.strip()
+    check("a holder record keeps when the kernel says its process started, and ps's words for it (what an older version "
+          "on this Mac reads)", rec.get("kernel_start") == procinfo.start(me) and rec.get("pstart") == words, rec)
+    take = ("import json, os\nit = json.loads(sys.argv[1])\ntry:\n    storage.acquire([it], 'vm-b', '/lab', os.getpid())\n"
+            "    storage.release_locks('vm-b', '/lab')\n    print('taken')\nexcept storage.StorageError as e:\n"
+            "    print('refused: ' + str(e))\n")
+    far = {"LC_ALL": "fr_FR.UTF-8", "TZ": "Asia/Tokyo"}
+    got = elsewhere(take, json.dumps(it), **far)
+    check("a running VM's disk is refused to another VM's start in another language and time zone",
+          got.startswith("refused") and "vm-a" in got and json.load(open(f))["vm"] == "vm-a", got)
+    old = {k: v for k, v in rec.items() if k != "kernel_start"}
+    storage.atomic_json(f, old)
+    got = elsewhere(take, json.dumps(it), **far)
+    check("...and so is one whose record an older version wrote (ps's words only)", got.startswith("refused") and "vm-a" in got,
+          got)
+    fr = subprocess.run(["ps", "-o", "lstart=", "-p", str(me)], capture_output=True, text=True,
+                        env=dict(os.environ, **far)).stdout.strip()
+    storage.atomic_json(f, dict(old, pstart=fr))
+    e = raises(storage.acquire, [it], "vm-b", "/lab", me)
+    check("...or wrote in another language", e and "vm-a" in e, (fr, e))
+    storage.atomic_json(f, rec)
+    real = procinfo.kernel_proc
+    procinfo.kernel_proc = lambda pid: None              # there, and when it started can't be had
+    try:
+        e = raises(storage.acquire, [dict(it, path=img)], "vm-b", "/lab", me)
+        n = raises(storage.update_holder, "vm-a", "/lab", me), json.load(open(f))
+    finally:
+        procinfo.kernel_proc = real
+    check("...and one whose process can't be told about; a record is never moved to a process that can't be",
+          e is not None and n == (None, rec), (e, n))
+    storage.release_locks("vm-a", "/lab")
+
+    pool = storage.space_pool(TMP)
+    base = storage.claims_on(pool)
+    with storage.space_claims([TMP], "apart") as held:
+        name = next(x for x in os.listdir(storage.space_dir()) if x.startswith("apart-"))
+        claim = os.path.join(storage.space_dir(), name)
+        rec = json.load(open(claim))
+        check("a space claim keeps the same two", rec.get("kernel_start") == procinfo.start(me)
+              and rec.get("pstart") == words, rec)
+        counted = elsewhere("print(storage.claims_on(sys.argv[1]))", pool, **far)
+        check("a running operation's claim counts for a program in another language and time zone, and stays",
+              counted == str(base + held[TMP]) and os.path.exists(claim), (counted, base, held))
+        storage.atomic_json(claim, {k: v for k, v in rec.items() if k != "kernel_start"})
+        counted = elsewhere("print(storage.claims_on(sys.argv[1]))", pool, **far)
+        check("...an older version's too", counted == str(base + held[TMP]) and os.path.exists(claim), (counted, base, held))
+        counted = elsewhere("print(storage.claims_on(sys.argv[1]))", pool, PATH=quiet_ps() + ":" + os.environ["PATH"])
+        check("...and where ps fails", counted == str(base + held[TMP]) and os.path.exists(claim), (counted, base, held))
+        procinfo.kernel_proc = lambda pid: None
+        try:
+            n = storage.claims_on(pool)
+        finally:
+            procinfo.kernel_proc = real
+        check("...and while its process can't be told about", n == base + held[TMP] and os.path.exists(claim), (n, base, held))
+    pid, start = dead_pid()
+    gone = os.path.join(storage.space_dir(), f"apart-{pid}-0123abcd.json")
+    storage.atomic_json(gone, {"pool": pool, "bytes": 1 << 30, "pid": pid, "pstart": start, "what": "apart", "since": "then"})
+    check("(one whose process is gone doesn't, and goes)", storage.claims_on(pool) == base and not os.path.exists(gone))
 
 
 def refusal(fn, *a):
@@ -1361,6 +1451,86 @@ def test_watcher_failure_stops_vm():
         storage.release_locks(storage.vm_name(), storage.lab_root())
         storage.clear_state()
         os.environ["MCOMP_VOLUMES"] = ""
+
+
+def test_vm_cant_be_told():
+    """A look at the VM's process that fails is no answer, never "the VM is gone": the folder watcher keeps protecting,
+    a failure still powers the VM off, and nothing starts watching, or keeps its locks, for a process it can't tell."""
+    root = os.path.join(TMP, "untold.noindex")
+    os.makedirs(root)
+    vm = subprocess.Popen(["sleep", "300"])
+    start, path, real = procinfo.start(vm.pid), os.environ["PATH"], procinfo.kernel_proc
+    beat, passes = storage.beat, []
+
+    def loop(vm_start):
+        """The watcher's loop until it ends or has waited five times between passes; how many times it waited."""
+        stop = {"now": False}
+        passes.clear()
+        storage.beat = lambda: passes.append(1) or (len(passes) >= 5 and stop.update(now=True))
+        try:
+            storage.watch_loop([], {}, {}, {}, {"folders": {}}, stop, vm.pid, vm_start)
+        finally:
+            storage.beat = beat
+        return len(passes)
+    try:
+        os.environ["PATH"] = quiet_ps() + ":" + path
+        waited = loop(start)
+        check("where ps fails, the folder watcher goes on while the VM runs", waited >= 5, waited)
+        procinfo.kernel_proc = lambda pid: None
+        waited = loop(start)
+        check("...and while the VM's process can't be told about at all", waited >= 5, waited)
+        done = storage.stop_vm(vm.pid, start, grace=1)
+        check("...and a protection failure still ends that process (protection that can't check fails closed)",
+              done and vm_ends(vm, 5), done)
+        got = {}
+        os.makedirs(os.path.join(TMP, "run"), exist_ok=True)
+        for name in ("another-vm", storage.vm_name()):
+            run = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)", "run", name])
+            try:
+                open(os.path.join(TMP, "run", "lume.pid"), "w").write(str(run.pid))
+                quiet(storage.cmd_kill_vm, Args(grace=1))
+                got[name] = vm_ends(run, 5 if name == storage.vm_name() else 0.5)
+            finally:
+                run.kill()
+                run.wait()
+        os.unlink(os.path.join(TMP, "run", "lume.pid"))
+        check("...and so does a start that can't mount its storage, for this VM's run process alone (its own command line)",
+              got == {"another-vm": False, storage.vm_name(): True}, got)
+    finally:
+        os.environ["PATH"], procinfo.kernel_proc = path, real
+        vm.kill()
+        vm.wait()
+    check("(once the VM's process has ended, the watcher finishes at once)", loop(start) == 0, len(passes))
+    other = subprocess.Popen(["sleep", "300"])
+    try:
+        check("another process that has the VM's pid by now is left alone",
+              storage.stop_vm(other.pid, "1.000001", grace=1) is False and other.poll() is None)
+        # A start that can't say which process the VM is: nothing watches, so the VM is stopped.
+        root, vm = watcher_fixture("untold2")
+        pidfile = os.path.join(TMP, "run", "lume.pid")
+        try:
+            for what, text in (("no pid file", None), ("a process that has ended", str(dead_pid()[0]))):
+                os.unlink(pidfile) if text is None else open(pidfile, "w").write(text)
+                try:
+                    r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "storage.py"), "watch"], env=dict(os.environ),
+                                       capture_output=True, text=True, timeout=15)
+                    got = (r.returncode != 0 and "process" in r.stderr and "Traceback" not in r.stderr, r.stderr[-300:])
+                except subprocess.TimeoutExpired:
+                    got = (False, "it went on watching")
+                check(f"the watcher doesn't start watching without the VM's process ({what}), and says so", got[0], got[1])
+            open(pidfile, "w").write(str(vm.pid))
+            pid = dead_pid()[0]
+            out = io.StringIO()
+            with contextlib.redirect_stderr(out):
+                rc = quiet(storage.cmd_started, Args(pid=pid))
+            check("a start whose storage locks can't be moved to the VM's process fails (the VM is stopped): they'd soon "
+                  "count as nobody's", rc != 0 and "lock" in out.getvalue(), (rc, out.getvalue()))
+        finally:
+            storage.watcher_stop()
+            watcher_cleanup(vm)
+    finally:
+        other.kill()
+        other.wait()
 
 FAKE_SECURITY = """#!/bin/sh
 printf '%s\\n' "$*" >> "$MCST_SEC_LOG"
@@ -2862,6 +3032,7 @@ def main():
         test_refusals()
         test_runner_storage()
         test_locks()
+        test_told_apart()
         test_held_strictly()
         test_network()
         test_plan()
@@ -2882,6 +3053,7 @@ def main():
         test_folder_binding()
         test_watcher_started_first()
         test_watcher_failure_stops_vm()
+        test_vm_cant_be_told()
         test_s3()
         test_webdav_standin()
         test_s3_sandbox()

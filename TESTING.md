@@ -2246,6 +2246,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   sessions however they're installed (Codex's node launcher and look-alikes aren't), the
   nearest one counts, and `at-terminal` end to end with real processes: a terminal with no
   agent above it is the user's, one under a process named `codex` isn't, nor is no terminal.
+  A process a record names is told by its pid and the kernel's start time (`procinfo.whether`:
+  the same, gone, or it can't be told), whatever language and time zone the reader, or an earlier
+  version's record, is in. The owner's sitting holds the computer by that: also where `ps` can't
+  start, while its process can't be told about and while its setup run is still open; a record
+  that isn't one holds for two hours from its last change.
 - `python3 tests/test_agents.py`: `metacomputer agents` reports each agent (not installed, set up, or left alone
   by a remembered `--no-codex`), and for Claude Code (a stand-in `claude`) where the skills and the tools come from:
   the plugin and the user-scope server, a skill link and the server, the plugin with no server (no tools, and this
@@ -2593,6 +2598,15 @@ already has the folder its staging folder goes in (read-only too), and a sync is
 has that folder or the staging folder itself; cleanup removes only a recorded session's temporary
 names, never another file in the staging folder or a file of the VM's in the shared copy, and a
 staging folder replaced by another is refused with nothing in it touched.
+
+And in the same suite:
+
+- **Which process a record stands for**, by the kernel's start time: a running VM's disk stays its own
+  for a `start` in another language or time zone, and while its process can't be told about; so does a
+  running operation's space claim, also where `ps` fails; records in earlier versions' form (`ps`'s
+  words) are read. The folder watcher goes on where `ps` fails and while the VM's process can't be told
+  about; a protection failure still ends that process, never another that has its pid by now; a start
+  whose locks can't be handed to the VM's process fails.
 
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and

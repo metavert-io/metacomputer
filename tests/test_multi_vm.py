@@ -1895,6 +1895,19 @@ def sitting_gate(td):
         r = b.run("sh", "--read-only", "-c", "true")
         check("...and a record whose process is gone holds nothing", "approving it at their own terminal" not in r.stderr,
               (r.returncode, r.stderr[-200:]))
+        # The gate alone, its check standing in for one that fails (Python exits 1 for any error of its own), for one
+        # that finds no sitting and for one that does.
+        gate = ('eval "$(sed -n \'/^mc_sitting_gate() {/,/^}/p\' "$1/bin/metacomputer")"; user_tty() { return 1; }; '
+                'export_options() { :; }; RUN_DIR="$2"; LAB_ROOT="$1"; cmd=sh; PY=stub; stub() { [ "$3" != sitting ] || :; '
+                'echo "$WORDS"; return "$CODE"; }; mc_sitting_gate --read-only; echo went on')
+        got = {}
+        for code in (1, 2, 5, 0, 127):
+            r = subprocess.run(["/bin/bash", "-c", gate, "_", b.co, os.path.join(b.co, ".run")], capture_output=True, text=True,
+                               timeout=30, env={**b.env(), "CODE": str(code), "WORDS": "held" if code == 0 else ""})
+            got[code] = (r.returncode, "went on" in r.stdout, r.stderr[-200:])
+        check("...a check that fails refuses (exit 4, nothing done); only its answer that there's no sitting lets a command on",
+              all(got[c][0] == 4 and not got[c][1] and "couldn't check whether" in got[c][2] for c in (1, 2, 127))
+              and got[0][0] == 4 and "held" in got[0][2] and got[5][:2] == (0, True), got)
     finally:
         holder.kill()
         holder.wait()

@@ -1158,7 +1158,7 @@ notice (`--say` cleaned like every event) and writes a record,
   so neither it nor what it forks keeps one). Some changes reach several computers, and wait for each that can be told,
   in one order: `volume sync` for every computer that the holder records show with the volume, or a folder inside or
   around its copy, attached (records that are there and can't be read refuse, and so does a holder whose process can't
-  be told alive or gone: no valid pid or start time, or `ps` can't say; who they are is read again under the
+  be told alive or gone: no valid pid, or a process that's there and can't be told from the one recorded; who they are is read again under the
   sync's own lock before each exchange with the copy, and one that attached meanwhile stops it with exit 4: a computer
   that attaches during that last exchange isn't seen), `volume delete` for every computer of this checkout's whose
   checkpoints keep it (one of another checkout's refuses), and a provider whose setup and creates rewrite a network its

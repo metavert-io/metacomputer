@@ -294,6 +294,17 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A computer's volumes stay its own whatever language or time zone your programs run in** (`lib/procinfo.py`,
+  `lib/storage.py`; docs/storage.md). Whether a volume was in use was told by its computer's start time as `ps` words it,
+  which reads differently in another language or time zone, or not at all when `ps` fails for a moment: a volume in use
+  could then look free, and another computer attach it, and the watcher over a shared folder could take a running
+  computer for one that had stopped. It goes by the kernel's own start time now, and what can't be told counts as in
+  use. Records from earlier versions are still read. A start whose locks can't be handed to the computer stops it again
+  and says so.
+- **So do the disk space set aside for a copy or a recording, a session's claim, and `metacomputer update`**
+  (`lib/storage.py`, `lib/owners.py`, `lib/update.py`). Space in use no longer looks free again when `ps` fails, a claim
+  whose session can't be signalled from here still counts, and `update` tells which running programs are older in every
+  language.
 
 ## [0.10.0] - 2026-12-23
 
