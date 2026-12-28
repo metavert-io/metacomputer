@@ -48,7 +48,7 @@ that didn't run is marked as the action log records it: `refused` (refused by a
 guard on the Mac, or a shell run refused) or `error` (it came back as an error,
 which includes Cua Driver's own refusals in bounded mode).
 
-A recording has a private name (PRIVATE: .NAME.unfinished.mkv and so on, 0600) beside where it will be until it
+A recording has a private name (PRIVATE: .NAME.ID.unfinished.mkv and so on, 0600) beside where it will be until it
 has been checked against what was on screen and blanked where needed: the stream, the copy from the VM, the MP4 and
 the blanked one are all made there, and `publish` is the one step that gives it its own name. `save` (a copy),
 `finalize` and `blank` stop when they're asked to, or when the command that runs them is gone however it ended
@@ -90,10 +90,14 @@ INTERRUPTED = 7                 # stopped before the end (a signal, the command 
 STARTING_S = 600                # the longest a `record start` is taken to be at work (starting)
 DESCRIPTION_MAX = 4 << 20       # a description file is some kB (a day of calls: a few MB); one from the VM can be anything
 # A recording until it has been checked against what was on screen: a file of its owner's alone, beside where it will be.
-#   .NAME.unfinished.EXT  the stream as it arrives (mkv), the MP4 made from it, or the VM's video once it's here whole
-#   .NAME.copying.mp4     the VM's video on its way here
-#   .NAME.blanking.EXT    the blanked video ffmpeg is writing
-PRIVATE = re.compile(r"\.(?P<name>[A-Za-z0-9._-]{1,128})\.(?P<what>unfinished|copying|blanking)\.(?P<ext>mkv|mp4)")
+# ID is the recording's own (id= in its computer's record of it): the computers whose recordings go to one folder never
+# touch each other's files, whatever their names.
+#   .NAME.ID.unfinished.EXT  the stream as it arrives (mkv), the MP4 made from it, or the VM's video once it's here whole
+#                            (an empty .mp4 from its start on: the name is taken)
+#   .NAME.ID.copying.mp4     the VM's video on its way here
+#   .NAME.ID.blanking.EXT    the blanked video ffmpeg is writing
+PRIVATE = re.compile(r"\.(?P<name>[A-Za-z0-9._-]{1,128})\.(?P<id>[0-9a-f]{8})\.(?P<what>unfinished|copying|blanking)"
+                     r"\.(?P<ext>mkv|mp4)")
 
 # Arguments worth showing in a moment, in order; the rest of a call is in the action log.
 SHOW = ("app", "name", "bundle_id", "title", "url", "key", "keys", "action", "path", "role",
@@ -111,11 +115,11 @@ def is_private(fn):
 
 
 def private_beside(path, what):
-    """The private name for WHAT is being made of the video PATH, in its folder (.NAME.blanking.mp4)."""
+    """The private name for WHAT is being made of the video PATH, in its folder (.NAME.ID.blanking.mp4)."""
     folder, fn = os.path.split(path)
     m = PRIVATE.fullmatch(fn)
-    name, ext = (m["name"], "." + m["ext"]) if m else os.path.splitext(fn)
-    return os.path.join(folder, f".{name}.{what}{ext}")
+    name, ext = (f"{m['name']}.{m['id']}", "." + m["ext"]) if m else os.path.splitext(fn)
+    return os.path.join(folder, f".{name}{'' if m else '.' + os.urandom(4).hex()}.{what}{ext}")
 
 
 def settle(path):
@@ -1293,7 +1297,7 @@ def unfinished(run_dir, folder):
             known = None
             continue
         if known is not None:
-            known.add((os.path.realpath(said.get("dir", "")), said.get("name")))
+            known.add(said.get("id"))
         if said.get("name") and over:
             how = "`metacomputer record stop`" if name is None else f"`metacomputer --vm {name} record stop`"
             away = said.get("mode") == "guest" and not said.get("copied")
@@ -1301,11 +1305,11 @@ def unfinished(run_dir, folder):
                        + ("Its video is still in the VM: " if away else "Nothing of it is lost: ")
                        + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
     try:
-        left = [m for m in map(PRIVATE.fullmatch, sorted(os.listdir(folder))) if m and m["what"] == "unfinished"]
+        left = [m for m in map(PRIVATE.fullmatch, sorted(os.listdir(folder))) if m]
     except OSError:
         left = []
     for m in left if known is not None else ():
-        if (os.path.realpath(folder), m["name"]) not in known:
+        if m["id"] not in known:
             out.append(f"unfinished: {os.path.join(folder, m.string)}. No computer here has a record of it, so what was on "
                        "screen can't be checked any more: it's yours to look at or delete")
     return [esc(line) for line in out]

@@ -1088,7 +1088,11 @@ vm_delete_recording() {
   ( do_record stop ) || true      # (a subshell: one that can't be saved ends with die)
   [ -s "$RUN_DIR/manual-recording" ] || return 0
   [ "$force" = 1 ] || die "not deleting $VM_NAME: its recording isn't finished (above). Finish it first (metacomputer --vm $VM_NAME record stop), or add --force to delete the computer anyway. Nothing was deleted"
-  warn "the recording '$(record_state name)' stays unfinished: metacomputer recordings says where its file is"
+  local name dir f; name="$(record_state name)"; dir="$(record_state dir)"
+  f="$(record_private "$dir" "$name" "$(record_state id)" unfinished mp4)"
+  [ -s "$f" ] || rm -f "$f"       # (what kept its name, while nothing had come)
+  if record_taken "$dir" "$name"; then warn "the recording '$name' stays unfinished: metacomputer recordings says where its file is"
+  else warn "nothing of the recording '$name' has come to this Mac: it goes with the computer"; fi
 }
 # vm delete of a computer elsewhere (MC_REMOTE): a provider's instance (and its boot volume) is deleted at the
 # provider, and its network with the last one; your own server is left exactly as it is (its accounts and desktop stay:

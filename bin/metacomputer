@@ -2063,6 +2063,7 @@ record_env() { # what status and security show about recordings (lib/recording.p
 # gives it its own name. What this Mac knows of it is in RUN_DIR/manual-recording, one KEY=VALUE a line, replaced whole
 # (recording.py note), so a stop that was cut short, however it ended, is taken up by the next where it was:
 #   name= mode=host|guest dir= fps= quality=      as it was started (format=2: its files have private names)
+#   id=         eight hex digits of its own, part of those names: other computers' recordings go to that folder too
 #   started=    when it was asked to begin; auto: this Mac didn't start it, so its start comes from its length
 #   unsure=     the seconds its start (auto: its end) may be off by: how long the VM's recorder took to answer
 #   starting=   the process id of its record start, until the VM's recorder has answered that
@@ -2079,15 +2080,28 @@ record_note() { # [--new] KEY=VALUE...
   "$PY" "$LAB_ROOT/lib/recording.py" note "$RUN_DIR/manual-recording" "$@" \
     || die "couldn't write this computer's record of its recording (in $RUN_DIR); try again: metacomputer record stop"
 }
-record_private() { # DIR NAME WHAT EXT: the file's private name while it's WHAT (unfinished, copying)
-  printf '%s/.%s.%s.%s' "$@"
+record_id() { # a new recording's id
+  od -An -N4 -tx1 /dev/urandom | tr -d ' \n'
 }
-record_taken() { # DIR NAME: whether a recording there has that name, or will have it once it's finished
-  local f
-  for f in "$1/$2.mp4" "$1/$2.mkv" "$(record_private "$1" "$2" unfinished mp4)" "$(record_private "$1" "$2" unfinished mkv)"; do
-    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
-  done
-  return 1
+record_private() { # DIR NAME ID WHAT EXT: the file's private name while it's WHAT (unfinished, copying)
+  printf '%s/.%s.%s.%s.%s' "$@"
+}
+record_taken() { # DIR NAME [ID]: whether a recording there has that name, or will have it once it's finished, whichever
+  # computer's it is (but the one with ID). Capitals don't make another name: on most drives they don't.
+  ( shopt -s nocaseglob
+    for f in "$1/$2.mp4" "$1/$2.mkv" "$1/.$2."????????.{unfinished,copying,blanking}.{mkv,mp4}; do
+      case "$f" in "$1/.$2.${3:-}."*) continue ;; esac
+      if [ -e "$f" ] || [ -L "$f" ]; then exit 0; fi
+    done
+    exit 1 )
+}
+record_reserve() { # DIR NAME ID: that name is this recording's from now on: its private file is there, still empty. 1 when
+  # another took it meanwhile (looked for once this one's file is there: of two that start at once, neither misses the
+  # other's), 2 when DIR can't be written.
+  local f; f="$(record_private "$1" "$2" "$3" unfinished mp4)"
+  ( umask 077; set -C; : > "$f" ) 2>/dev/null || return 2
+  record_taken "$1" "$2" "$3" || return 0
+  rm -f "$f"; return 1
 }
 record_size() { # FILE: its size in bytes, 0 when it isn't there
   /usr/bin/stat -f %z "$1" 2>/dev/null || echo 0
@@ -2181,7 +2195,7 @@ do_record() {
     start)
       need_running
       local name="${1:-manual-$(date +%Y%m%d-%H%M%S)}" fps="${2:-${RECORD_FPS:-20}}" quality="${RECORD_QUALITY:-standard}"
-      local mode="${RECORD_TO:-host}" audio="${RECORD_AUDIO:-auto}" dir started
+      local mode="${RECORD_TO:-host}" audio="${RECORD_AUDIO:-auto}" dir started id file rc=0
       record_args_ok "$name" "$fps" "$quality" "$audio" || exit 1
       case "$mode" in host|guest) ;; *) die "RECORD_TO must be host or guest" ;; esac
       # It starts the recorder in the guest: not while the user has the computer (but at their own terminal).
@@ -2201,18 +2215,24 @@ do_record() {
       fi
       [ -s "$state" ] && die "already recording ($(record_state name)); metacomputer record stop first"
       dir="$(record_dir)" || exit 1
-      record_taken "$dir" "$name" && die "$dir has a recording called $name already (metacomputer recordings lists it); pick another name"
+      local taken="$dir has a recording called $name already, finished or not, of this computer or another; pick another name"
+      record_taken "$dir" "$name" && die "$taken"
       # Noted before anything records: a start that's cut short leaves a recording that record stop knows. (unsure: a
       # minute, about all its recorder gets to start, until it's known how long that took.)
-      started="$(record_now)"
-      record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 "fps=$fps" "quality=$quality" \
-        "starting=$$"
+      started="$(record_now)"; id="$(record_id)"
+      record_note --new format=2 "id=$id" "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 "fps=$fps" \
+        "quality=$quality" "starting=$$"
+      record_reserve "$dir" "$name" "$id" || rc=$?
+      [ "$rc" = 0 ] || rm -f "$state"
+      [ "$rc" != 1 ] || die "$taken"
+      [ "$rc" = 0 ] || die "can't write in $dir: no recording was started"
+      file="$(record_private "$dir" "$name" "$id" unfinished mp4)"
       if [ "$mode" = host ]; then
         # The VM encodes and streams; this Mac saves it as it arrives (detached, so it
         # outlives this command). stop ends ffmpeg in the VM, which ends the stream.
-        local stream; stream="$(record_private "$dir" "$name" unfinished mkv)"
+        local stream; stream="$(record_private "$dir" "$name" "$id" unfinished mkv)"
         ( umask 077; : > "$state.stream" )      # (save writes its pid there once the stream's file is its own)
-        record_stream_start "$name" "$fps" "$quality" "$audio" "$stream" "$dir/$name.stream.log" || { rm -f "$state"; exit 1; }
+        record_stream_start "$name" "$fps" "$quality" "$audio" "$stream" "$dir/$name.stream.log" || { rm -f "$file" "$state"; exit 1; }
         local pid=$! i=0
         while [ $i -lt 20 ]; do
           vm_answer 4096 15 /opt/metacomputer/bin/desktop-record status 2>/dev/null | grep -q "^recording stream:$name\$" && break
@@ -2222,8 +2242,7 @@ do_record() {
         if ! vm_answer 4096 15 /opt/metacomputer/bin/desktop-record status 2>/dev/null | grep -q "^recording stream:$name\$"; then
           "$PY" "$LAB_ROOT/lib/recording.py" end-stream "$state"
           "$PY" "$LAB_ROOT/lib/termsafe.py" < "$dir/$name.stream.log" >&2 2>/dev/null
-          [ ! -s "$state.stream" ] || rm -f "$stream"
-          rm -f "$state"
+          rm -f "$stream" "$file" "$state"
           die "could not start streaming the recording"
         fi
         record_note "pid=$pid" "unsure=$(record_between "$started" "$(record_now)")" starting=
@@ -2238,7 +2257,7 @@ do_record() {
         local wait_s="${MCOMP_RECORD_WAIT:-60}" src
         run_until $((SECONDS + wait_s)) gssh ops "/opt/metacomputer/bin/desktop-record start '$name' $fps $quality $audio" | term_safe
         src="${PIPESTATUS[0]}"
-        [ "$src" = 0 ] || rm -f "$state"
+        [ "$src" = 0 ] || rm -f "$file" "$state"
         [ "$src" != 124 ] || die "could not start recording: the VM's recorder didn't answer within $wait_s s (if it started anyway, metacomputer record stop copies what it made)"
         [ "$src" = 0 ] || die "could not start recording"
         record_note "unsure=$(record_between "$started" "$(record_now)")" starting=
@@ -2247,13 +2266,14 @@ do_record() {
     stop)
       handoff_hold_unless_user          # it stops the recorder in the guest
       record_lock "record stop"
-      local name mode dir started fps quality ended unsure late="" early="" cut="" why="" path="" rc=0
+      local name mode dir id started fps quality ended unsure late="" early="" cut="" why="" path="" rc=0
       rec_fail() { # WHY MESSAGE [REASON]: tell the event stream (a fixed sentence and a fixed category: nothing the
                    # VM said or chose, which could spell a value it was given), then stop with the message
         local reason="${3:-other}"
         case "$reason" in no_stream|no_room|not_converted|recorder_answer|copy_failed|not_blanked) ;; *) reason=other ;; esac
         emit_event task recording_failed error "Recording '$name' failed: $1" "metacomputer record status" \
           "name=$name" "mode=$mode" "reason=$reason"
+        [ -s "$file" ] || rm -f "$file"        # (nothing came: what kept its name for it)
         rm -f "$state"; die "$2"
       }
       rec_later() { # WHY: it can't be finished now; what there is of it stays as it is, under its private name
@@ -2274,16 +2294,23 @@ do_record() {
         case "$path" in "$GUEST_RUN_DIR/manual/"*.mp4) ;; *) die "the VM's recorder named an unexpected file; it stays in the VM" ;; esac
         name="$(basename "$path" .mp4)"; dir="$(record_dir)" || exit 1
         [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "the VM's recorder named an unexpected file; it stays in the VM"
-        record_taken "$dir" "$name" && die "$dir has a recording called $name already; the video stays in the VM"
+        local taken="the video stays in the VM: $dir has a recording called $name already, finished or not"
+        record_taken "$dir" "$name" && die "$taken"
         # Ended when the recorder's stop answered; the stretches widened by how long that took (the end lies in between).
-        record_note --new format=2 "name=$name" mode=guest "dir=$dir" started=auto "stopping=$stop0" "ended=$stop1" \
+        id="$(record_id)"
+        record_note --new format=2 "id=$id" "name=$name" mode=guest "dir=$dir" started=auto "stopping=$stop0" "ended=$stop1" \
           "unsure=$(record_between "$stop0" "$stop1")"
+        record_reserve "$dir" "$name" "$id" || rc=$?
+        [ "$rc" = 0 ] || rm -f "$state"
+        [ "$rc" != 1 ] || die "$taken"
+        [ "$rc" = 0 ] || die "the video stays in the VM: can't write in $dir"
       fi
       name="$(record_state name)"; mode="$(record_state mode)"; dir="$(record_state dir)"; started="$(record_state started)"
       fps="$(record_state fps)"; quality="$(record_state quality)"; ended="$(record_state ended)"; unsure="$(record_state unsure)"
-      late="$(record_state late)"; early="$(record_state early)"; cut="$(record_state cut)"
+      late="$(record_state late)"; early="$(record_state early)"; cut="$(record_state cut)"; id="$(record_state id)"
+      [ -n "$id" ] || { id="$(record_id)"; record_note "id=$id"; }          # (an earlier version's has none)
       local out="$dir/$name.mp4" file stream log="${dir:?}/${name:?}.stream.log" guest="$GUEST_RUN_DIR/manual/$name.mp4"
-      file="$(record_private "$dir" "$name" unfinished mp4)"; stream="$(record_private "$dir" "$name" unfinished mkv)"
+      file="$(record_private "$dir" "$name" "$id" unfinished mp4)"; stream="$(record_private "$dir" "$name" "$id" unfinished mkv)"
       if [ -z "$ended" ]; then
         # Asked before, by a stop that was cut short: the recorder may have ended at any time since.
         [ -z "$(record_state stopping)" ] || late=1
@@ -2309,11 +2336,14 @@ do_record() {
       fi
       [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)"
       if [ -z "$(record_state format)$(record_state named)" ]; then
-        # An earlier version's: what it has under the recording's own name isn't checked either.
+        # An earlier version's: what it has under the recording's own name isn't checked either. (Not one with a description
+        # file: that's finished, so it's another computer's. A version that kept no private names wrote it after this record
+        # had gone.)
         if [ ! -e "$stream" ] && [ ! -e "$file" ]; then
           local old="$out" to="$file"
           if [ -e "$dir/$name.mkv" ]; then old="$dir/$name.mkv"; to="$stream"; fi
-          [ ! -e "$old" ] || "$PY" "$LAB_ROOT/lib/recording.py" publish "$old" "$to" || rec_later "$old couldn't be moved"
+          [ ! -e "$old" ] || [ -e "$dir/$name.json" ] || "$PY" "$LAB_ROOT/lib/recording.py" publish "$old" "$to" \
+            || rec_later "$old couldn't be moved"
         fi
       fi
       if [ -n "$(record_state named)" ] && [ ! -e "$stream" ] && [ ! -e "$file" ]; then
@@ -2338,7 +2368,7 @@ do_record() {
             rec_fail "the stream saved nothing" "the stream saved nothing (see $log)" no_stream
           fi
         elif [ -z "$(record_state copied)" ] || [ ! -s "$file" ]; then
-          local copying; copying="$(record_private "$dir" "$name" copying mp4)"
+          local copying; copying="$(record_private "$dir" "$name" "$id" copying mp4)"
           # A copy cut short stands in for the recording only if it's the most that ever arrived: one that was interrupted
           # (what's there now), and then this one.
           if [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi

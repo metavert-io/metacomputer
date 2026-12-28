@@ -413,11 +413,11 @@ def private_until_checked():
     import recording
     import inspect
     rec, start = function_text("do_record"), function_text("record_stream_start")
-    names = [recording.PRIVATE.fullmatch(f".x.{what}.{ext}") for what in ("unfinished", "copying", "blanking")
+    names = [recording.PRIVATE.fullmatch(f".x.0123abcd.{what}.{ext}") for what in ("unfinished", "copying", "blanking")
              for ext in ("mkv", "mp4")]
     save, pub = inspect.getsource(recording.cmd_save), inspect.getsource(recording.cmd_publish)
-    return (all(names) and "'%s/.%s.%s.%s'" in function_text("record_private")
-            and rec.count('$(record_private "$dir" "$name" ') == 4
+    return (all(names) and "'%s/.%s.%s.%s.%s'" in function_text("record_private")
+            and rec.count('$(record_private "$dir" "$name" "$id" ') == 5
             and 'vm_copy_video "$guest" "$copying"' in rec and 'finalize "$stream" "$file"' in rec
             and rec.index('blanked="$(record_blank "$file" "$started" "$ended" "$unsure")"')
             < rec.index('publish "$file" "$out"') and rec.count("publish ") == 2
@@ -427,6 +427,17 @@ def private_until_checked():
             and "recording.unfinished(run_dir" in function_text("do_recordings")
             and '[ -z "$(record_state stopping)" ] || late=1' in rec and 'rec_later "it was interrupted"' in rec
             and '( do_record stop ) || true' in rec and '"$5"' in start)
+
+
+def recordings_kept_apart():
+    """A recording's name is taken before anything records, by a private file of its own (made only if it isn't there, then
+    looked for beside every other computer's), and all its private files have its id."""
+    start, stop = function_text("do_record").split("\n    stop)\n", 1)
+    reserve, mine = function_text("record_reserve"), 'record_reserve "$dir" "$name" "$id"'
+    return (private_until_checked() and mine in stop and start.index('record_taken "$dir" "$name" && die "$taken"')
+            < start.index(mine) < min(start.index("record_stream_start"), start.index("desktop-record start"))
+            and reserve.index('set -C; : > "$f"') < reserve.index('record_taken "$1" "$2" "$3" || return 0')
+            and '"$1/.$2."????????.{unfinished,copying,blanking}.{mkv,mp4}' in function_text("record_taken"))
 
 
 def asked_if_it_runs():
@@ -1720,7 +1731,7 @@ CLAIMS = [
      and '--wait "$([ -n "$cut" ] && echo 1 || echo 30)"' in function_text("do_record")),
     # A recording until it's finished (do_record; lib/recording.py), what's read of one that came from the VM, a screenshot.
     ("SECURITY.md", r"\*\*A recording gets its own name only once it's checked\.\*\* Until then what there is of it has a private "
-                    r"name in the recordings' folder \(`\.NAME\.unfinished\.mkv` and the like, readable by you alone\): the "
+                    r"name in the recordings' folder \(`\.NAME\.ID\.unfinished\.mkv` and the like, readable by you alone\): the "
                     r"stream as it arrives, the MP4 made from it, the copy from the VM, whole or cut short, and the blanked "
                     r"video\. metacomputer lists, copies and describes none of these as a recording\. Its own name is the last "
                     r"step of `record stop`: one rename, never in place of another file",
@@ -1735,6 +1746,10 @@ CLAIMS = [
      lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record") and asked_if_it_runs()
      and 'elif [ -n "$cut" ]; then\n          rec_waits\n' in function_text("do_record")
      and 'case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
+    ("SECURITY.md", r"A name is one recording's from `record start` on: another start by that name, on whichever computer, is "
+                    r"refused until the first one's files are moved or deleted\. Its private files carry an `ID` of their own, "
+                    r"so `record stop` on one computer never changes, names or deletes what another recorded",
+     lambda m: recordings_kept_apart()),
     ("SECURITY.md", r"The hub's record of the shielded stretches keeps at least the last two days, and as much as a recording "
                     r"that isn't finished needs, up to 30 days\. When it can't be read, or doesn't reach back to a recording's "
                     r"start \(.*?\), the whole recording is blanked",
@@ -7501,7 +7516,7 @@ def capture_claims():
          and 'f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill{when}"' in rec and 'f"volume=volume=0{when}"' in rec),
         ("SECURITY.md", r"margin and as much more as the VM's recorder took to start \(a minute when `record start` was cut short before it had answered\), before the recording gets its own name, is described or announced",
          lambda m: cli.count('"unsure=$(record_between "$started" "$(record_now)")"') == 2 and private_until_checked()
-         and 'record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 ' in cli),
+         and 'record_note --new format=2 "id=$id" "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 ' in cli),
         ("SECURITY.md", r"A shield whose hub went away without closing it ends at most (\d+) seconds after the\s+hub last said it was open \(it says so every minute\)",
          lambda m: secretmask.BEAT_GRACE_S + secretmask.PREROLL_S == int(m[1]) and secretmask.BEAT_S == 60),
         ("SECURITY.md", r"One that can't be blanked is removed, and\s+`record stop` says so",

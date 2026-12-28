@@ -300,6 +300,10 @@ All notable changes to metacomputer are recorded here. The format follows
   can't be finished (`--force` deletes the computer anyway). With `RECORD_TO=guest`, a recording waits for a VM that can't
   be reached. ffmpeg never goes on by itself after the command is gone. When only the video says when such a recording
   ended, its description file says so (`end_estimated`) and its event gives no length or number of key moments.
+- **Computers that record into one folder keep their recordings apart** (`bin/metacomputer`, `lib/recording.py`,
+  `scripts/vm-commands.sh`; SECURITY.md "Recordings"). A name is one recording's from `record start` on, with
+  `RECORD_TO=guest` too: a second start by that name says so, on whichever computer. What there is of an unfinished
+  recording is its own computer's, and `metacomputer recordings` names every file that no computer here has a record of.
 - **`metacomputer shot` saves a whole picture or changes nothing** (`lib/shot.py`). A picture that was there is replaced
   only once the new one has come whole; one that's cut short, too big (128 MiB), too slow (two minutes) or without room
   above `IMPORT_MIN_FREE_GB` is given up on, with the reason. A folder, a pipe or a device is refused as its destination,

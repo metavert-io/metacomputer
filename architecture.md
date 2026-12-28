@@ -978,7 +978,7 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    saves to `recordings/manual/` (or `RECORD_DIR`). With `RECORD_TO=host`, the
    default, `desktop-record stream` writes Matroska to stdout over SSH, and the
    Mac's half (started detached by `record start` itself) is `lib/recording.py save`: it runs that
-   ssh, writes what arrives to a new `.NAME.unfinished.mkv` (exclusive, no-follow, 0600), and stops the
+   ssh, writes what arrives to a new `.NAME.ID.unfinished.mkv` (exclusive, no-follow, 0600), and stops the
    stream before the Mac's free space falls below `IMPORT_MIN_FREE_GB`. `record
    stop` asks the VM's recorder to stop (its answer through `vm_answer`: at most 4 KB
    within 60 s), waits up to 30 s for the stream to end (none if the VM can't be

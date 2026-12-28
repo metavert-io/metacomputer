@@ -2016,7 +2016,7 @@ say which mode is.
   recording that can't be blanked; the driver's own recording is stopped instead, and quarantined (left out of what
   metacomputer copies to this Mac) ("Keys a site makes (capture)", in "Secrets and logins").
 - **A recording gets its own name only once it's checked.** Until then what there is of it has a private name in the
-  recordings' folder (`.NAME.unfinished.mkv` and the like, readable by you alone): the stream as it arrives, the MP4
+  recordings' folder (`.NAME.ID.unfinished.mkv` and the like, readable by you alone): the stream as it arrives, the MP4
   made from it, the copy from the VM, whole or cut short, and the blanked video. metacomputer lists, copies and
   describes none of these as a recording. Its own name is the last step of `record stop`: one rename, never in place of
   another file. When `record stop` is cut short (Ctrl-C, its terminal closed, the command killed, the Mac restarted), no
@@ -2024,6 +2024,10 @@ say which mode is.
   unfinished, `record stop` run again finishes it, and so do the next `record start`, a stop and a reset. One that
   there's no room (or no ffmpeg that runs) to blank yet waits the same way, and so does one whose video is still in a VM
   that can't be reached (`RECORD_TO=guest`).
+- **Computers that record into one folder keep their recordings apart.** A name is one recording's from `record start` on:
+  another start by that name, on whichever computer, is refused until the first one's files are moved or deleted. Its
+  private files carry an `ID` of their own, so `record stop` on one computer never changes, names or deletes what another
+  recorded.
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.
