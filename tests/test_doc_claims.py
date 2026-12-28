@@ -228,18 +228,23 @@ def guest_mounts_held():
 
 
 def left_running_held():
-    """bin/metacomputer's start on a computer that was running already (the same run process before and after vm_start):
-    what's wrong with its storage never reaches storage_abort, which powers it off, but for `storage.py started`'s exit 1,
-    given then only when the folder watcher doesn't start."""
+    """bin/metacomputer's start on a computer that was running already (told once, by vm_known_or_die; the same run process
+    before and after vm_start): what's wrong with its storage, or keeps it from being looked at, never reaches
+    storage_abort, which powers it off, but for `storage.py started`'s exit 6. That's given only when the folder watcher
+    doesn't start, whatever kept it from starting, and before anything else there can fail."""
     do, st, at = (fn_src("bin/metacomputer", f) for f in ("do_start", "storage_started", "storage_attach"))
     began = py_top_fn("lib/storage.py", "cmd_started")
-    return (0 < do.find('was=1; run="$(cat "$RUN_DIR/lume.pid"') < do.find('vm_start "$VM_NAME"') < do.find('= "$run" ] || was=0')
+    return (0 < do.find('vm_known_or_die "$VM_NAME"') < do.find('[ "$MC_VM_STATE" = running ] && netgw_gone; then')
+            < do.find('was=1; run="$(cat "$RUN_DIR/lume.pid"') < do.find('vm_start "$VM_NAME"') < do.find('= "$run" ] || was=0')
             < do.find('storage_started "$was"') < do.find('[ "$was" = 0 ] || die "') < do.find("storage_abort") < do.find('storage_attach "$was"')
-            and 0 < st.find("again=(--running)") < st.find("5) storage_left_running") < st.find("storage_abort")
+            and "vm_running" not in do and 'MC_VM_STATE="$st"' in fn_src("scripts/lib.sh", "vm_known_or_die")
+            and 0 < st.find("again=(--running)") < st.find("    0:*|*:6) ;;") < st.find("    *:5) storage_left_running")
+            < st.find("    *) storage_left_running") < st.find("storage_abort")
             and 0 < at.find("again=(--running)") < at.find("|| storage_left_running") < at.find("storage_abort")
             and '  die "' in fn_src("bin/metacomputer", "storage_left_running")
-            and began.count("return 1") == 2 and 0 < began.find("if wrong and not a.running:") < began.find("return 1")
-            < began.find("pid = watcher_start()\n        if not pid:") < began.rfind("return 1") < began.find("return 5"))
+            and "\nNO_WATCHER = 6 " in raw("lib/storage.py") and began.count("return NO_WATCHER") == 1
+            and 0 < began.find("pid = watcher_start()") < began.find("        except Exception as e:") < began.find("return NO_WATCHER")
+            < began.find("update_holder(") < began.find("if wrong and not a.running:") < began.find("return 1") < began.find("return 5"))
 
 
 def py_top_fn(rel, name):
@@ -5226,7 +5231,8 @@ CLAIMS = [
      lambda m: made_files_told()),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
-                        r"again; anything else is refused, saying what isn't right, and the computer is left running",
+                        r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "
+                        r"storage locks on the Mac that can't be read\), is refused, saying so, and the computer is left running",
      lambda m: left_running_held()
      and (lambda f: 0 < f.find("if a.running:\n        rc = mounted_already(ssh)\n        if rc is not None:\n            return rc")
           < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))

@@ -1735,13 +1735,21 @@ def test_watcher_started_first():
     open(os.path.join(TMP, "run", "lume.pid"), "w").write(str(vm.pid))
     try:
         quiet(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
-        real = storage.watcher_start
+        real, said = storage.watcher_start, io.StringIO()
         storage.watcher_start = lambda: 0
         try:
             rc = quiet(storage.cmd_started, Args(pid=vm.pid, running=False))
+            os.rename(root, root + ".was")
+            os.makedirs(root)
+            with contextlib.redirect_stderr(said):
+                again = quiet(storage.cmd_started, Args(pid=vm.pid, running=False))
+            os.rmdir(root)
+            os.rename(root + ".was", root)
         finally:
             storage.watcher_start = real
         check("if the watcher can't start, start fails (and stops the VM)", rc != 0, rc)
+        check("...and names a folder that was replaced since it was checked", again == rc and "'wfirst'" in said.getvalue()
+              and "changed after it was checked" in said.getvalue(), (again, said.getvalue()))
         rc = quiet(storage.cmd_started, Args(pid=vm.pid, running=False))
         pid = storage.watcher_alive()
         check("the watcher starts when the VM's process does, before the VM is asked to mount anything",
@@ -2712,8 +2720,8 @@ elif verb == "attach":
 class StartBox:
     """bin/metacomputer's own `start` and storage steps, run in a folder of their own, with stand-ins for the VM's run
     process and for the guest (STAND_IN_GUEST)."""
-    STUBS = ("vm_lock_or_die expect_guard handoff_hold_unless_user mc_storage_need vm_exists vm_known_or_die netgw_alive "
-             "netgw_stop vm_force_stop sync_guest_options wait_session mcp_probe emit_event events_watcher_start")
+    STUBS = ("vm_lock_or_die expect_guard handoff_hold_unless_user mc_storage_need vm_exists netgw_stop vm_force_stop "
+             "sync_guest_options wait_session mcp_probe emit_event events_watcher_start").split()
 
     def __init__(self, name, volumes):
         self.name, self.d = name, os.path.join(TMP, "start-" + name)
@@ -2730,10 +2738,14 @@ class StartBox:
         os.chmod(self.ssh, 0o755)
         self.env = dict(os.environ, MCOMP_CONFIG=os.path.join(self.d, "test.env"), PATH=f"{self.d}/bin:{os.environ['PATH']}")
 
-    def run(self, act="do_start", **env):
-        """One command's worth of bin/metacomputer: (exit code, what it said)."""
-        script = (f'. "{LAB}/scripts/lib.sh"\nfor f in {self.STUBS}; do eval "$f() {{ :; }}"; done\n'
-                  'vm_running() { [ -s "$RUN_DIR/lume.pid" ] && kill -0 "$(cat "$RUN_DIR/lume.pid")" 2>/dev/null; }\n'
+    def run(self, act="do_start", real=(), **env):
+        """One command's worth of bin/metacomputer: (exit code, what it said). real: stand-ins left out, so the function
+        itself runs."""
+        stubs = " ".join(f for f in self.STUBS if f not in real)
+        script = (f'. "{LAB}/scripts/lib.sh"\nfor f in {stubs}; do eval "$f() {{ :; }}"; done\n'
+                  + ('' if "netgw_gone" in real else 'netgw_gone() { return 1; }\n') +
+                  'vm_status() { if [ -s "$RUN_DIR/lume.pid" ] && kill -0 "$(cat "$RUN_DIR/lume.pid")" 2>/dev/null; then '
+                  'echo running; else echo stopped; fi; }\n'
                   'vm_start() {\n  if [ -n "${ENDING:-}" ]; then kill "$(cat "$RUN_DIR/lume.pid")"; fi\n'
                   '  while [ -n "${ENDING:-}" ] && vm_running "$1"; do sleep 0.1; done\n'
                   '  vm_running "$1" && { ok "$1 already running"; return 0; }\n'
@@ -2874,7 +2886,7 @@ def test_start_again():
         storage.emit, storage.watcher_start = (lambda family, type_, *a, **k: told.append(type_)), lambda: 0
         try:
             rc = [quiet(storage.cmd_started, Args(pid=box.pid(), running=r)) for r in (False, True)]
-            check("...and a watcher that doesn't start at all stops it too, running already or not", rc == [1, 1], rc)
+            check("...and a watcher that doesn't start at all stops it too, running already or not", rc == [6, 6], rc)
             rc = quiet(storage.cmd_attach, Args(transport=1, rest=[box.ssh], running=True))
             check("storage that's attached already isn't reported attached again", rc == 0 and told == [], (rc, told))
             st = dict(box.state(), attached=None)
@@ -2886,6 +2898,129 @@ def test_start_again():
             storage.emit, storage.watcher_start = real
             os.environ.update(was)
     finally:
+        box.write("how", "")
+        box.off()
+
+
+def test_start_cant_look():
+    """`start` on a running computer where the look at its storage itself fails, however it does: the computer is left
+    running. One thing stops it: a read-write folder whose watcher can't run."""
+    root = os.path.join(TMP, "lookf.noindex")
+    os.makedirs(root)
+    quiet(storage.cmd_volume_create, Args(name="lookd", folder=None, size="64M", dir=None))
+    quiet(storage.cmd_volume_create, Args(name="lookf", folder=root, size=None, dir=None))
+    box = StartBox("lookbox", "lookd lookf:rw")
+    locks, run_d = os.path.join(storage.state_home(), "locks"), os.path.join(box.d, "run")
+    real = 'eval "real_$(declare -f %s)"\n'
+
+    def left(what, rc, out, pid, *said):
+        check(f"start on a running computer, {what}: refused, and it's left running", rc not in (0, None) and pid
+              and box.pid() == pid and "left running" in out and "metacomputer restart" in out and "Traceback" not in out
+              and all(w in out for w in said), (rc, pid, box.pid(), out[-900:]))
+
+    def watcher():
+        return int(open(os.path.join(run_d, "storage-watcher.pid")).read())
+
+    def end_watcher():
+        w = watcher()
+        os.kill(w, signal.SIGSTOP)              # (it and its supervisor each stop the VM when the other one ends)
+        for q in subprocess.run(["pgrep", "-P", str(w)], capture_output=True, text=True).stdout.split():
+            os.kill(int(q), signal.SIGKILL)
+        os.kill(w, signal.SIGKILL)
+        assert pid_gone(w, 10)
+    try:
+        act = real % "storage_py" + 'storage_py() { [ "$1" != started ] || return %d; real_storage_py "$@"; }\ndo_start'
+        for code, what in ((1, "it refused"), (2, "it doesn't know the words"), (4, "the user has the computer"),
+                           (127, "nothing to run it with"), (137, "it was killed")):
+            pid = box.up()
+            rc, out = box.run(act % code)
+            left(f"the check of its storage ending with {code} ({what})", rc, out, pid)
+        pid = box.up()
+        rc, out = box.run(act % 6)
+        check("...but for the one that says a read-write folder has no watcher: it's stopped", rc != 0 and pid
+              and box.pid() == 0 and not box.state(), (rc, pid, box.pid(), out[-600:]))
+
+        # Nothing can be written there (a full disk, say). What names the VM's process already needn't be.
+        pid = box.up()
+        os.chmod(locks, 0o500)
+        try:
+            rc, out = box.run()
+        finally:
+            os.chmod(locks, 0o700)
+        check("start on a running computer whose locks name it already writes none of them: it ends well also where nothing "
+              "can be written", rc == 0 and pid and box.pid() == pid, (rc, pid, box.pid(), out[-900:]))
+        pid = box.up()
+        rec = next(r for r in storage.all_locks() if r["name"] == "lookd")
+        at = os.path.join(locks, rec.pop("_file"))
+        storage.atomic_json(at, dict(rec, state="starting", pid=os.getpid()))
+        os.chmod(locks, 0o500)
+        try:
+            rc, out = box.run()
+        finally:
+            os.chmod(locks, 0o700)
+        left("one of its locks naming another process, where nothing can be written", rc, out, pid, "lookd",
+             "couldn't be handed")
+        storage.atomic_json(at, rec)
+
+        # The locks can't even be opened, and the folder's watcher is gone: that's seen to first.
+        pid = box.up()
+        end_watcher()
+        os.chmod(locks, 0)
+        try:
+            rc, out = box.run()
+        finally:
+            os.chmod(locks, 0o700)
+        left("its locks can't be read", rc, out, pid)
+        check("...with its folder watcher, which was gone, started again first", "folder watcher running" in out
+              and not pid_gone(watcher(), 0.1), out[-600:])
+
+        pid = box.up()
+        end_watcher()
+        log = os.path.join(box.d, "logs", "storage-watcher.log")
+        os.rename(log, log + ".aside")
+        os.mkdir(log)
+        try:
+            rc, out = box.run()
+        finally:
+            os.rmdir(log)
+            os.rename(log + ".aside", log)
+        check("start on a running computer whose folder watcher is gone and can't be started: it's stopped", rc != 0 and pid
+              and box.pid() == 0 and "Traceback" not in out, (rc, pid, box.pid(), out[-900:]))
+
+        # The gateway's process is there and ps fails: whether that's the gateway can't be told.
+        pid = box.up()
+        gw = detached([sys.executable, "-c", "import time; time.sleep(600)", "-config", os.path.join(run_d, "gw.json")])
+        with open(os.path.join(run_d, "netgw.pid"), "w") as f:
+            f.write(str(gw))
+        ps = os.path.join(box.d, "bin", "ps")
+        with open(ps, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(ps, 0o755)
+        stop = ('vm_stop() { kill "$(cat "$RUN_DIR/lume.pid")"; while vm_running "$1"; do sleep 0.1; done\n'
+                f'  rm -f "{box.d}/guest.json"; }}\ndo_start')          # (what was mounted ends with the VM)
+        try:
+            rc, out = box.run(stop, real=("netgw_gone",))
+        finally:
+            os.remove(ps)
+        check("start on a running computer whose gateway is there but can't be told (ps fails): it's left running, and "
+              "start goes on", rc == 0 and pid and box.pid() == pid, (rc, pid, box.pid(), out[-600:]))
+        os.kill(gw, signal.SIGKILL)
+        gone, pid = pid_gone(gw, 10), box.up()
+        rc, out = box.run(stop, real=("netgw_gone",))
+        check("...while one whose gateway is gone is started again with a new one, as before", gone and rc == 0
+              and box.pid() not in (0, pid) and "without its gateway" in out, (gone, rc, pid, box.pid(), out[-600:]))
+
+        # The VM runner says once that it's running, then nothing until the VM is about to be started.
+        pid = box.up()
+        rc, out = box.run(real % "vm_status" + real % "vm_start"
+                          + 'vm_status() { if [ -e "$RUN_DIR/said" ] && [ ! -e "$RUN_DIR/starting" ]; then return 0; fi\n'
+                          '  : > "$RUN_DIR/said"; real_vm_status "$@"; }\n'
+                          'vm_start() { : > "$RUN_DIR/starting"; real_vm_start "$@"; }\ndo_start')
+        check("start on a running computer, the VM runner giving no answer once it has said so: it's still the running one, "
+              "its storage left as it is", rc == 0 and pid and box.pid() == pid and "attach" not in box.asked(),
+              (rc, pid, box.pid(), out[-600:]))
+    finally:
+        os.chmod(locks, 0o700)
         box.write("how", "")
         box.off()
 
@@ -3886,6 +4021,7 @@ def main():
         test_fail_closed()
         test_host_side_stop()
         test_start_again()
+        test_start_cant_look()
         test_guest_mounts()
         test_s3_two_stages()
         test_s3_exchange()

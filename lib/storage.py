@@ -29,7 +29,7 @@ drive, a NAS mount, anything this user can reach.
   storage.py prepare --pid PID [--no-volumes]   before `lume run`: check, lock, write the run arguments
   storage.py started --pid PID [--running]      after `lume run`: the VM's process holds the locks
   storage.py attach [--running] --transport N SSH...   mount it in the VM (--running, here and above: a VM that was
-                                                running already, which is never stopped for it but by `started`'s exit 1)
+                                                running already, which is never stopped for it but by `started`'s exit 6)
   storage.py attached                           the guest's answer (stdin): report, record, event
   storage.py release                            after the VM stopped: let go of everything
   storage.py watch                              the folder watcher, with its supervisor (started by `started`)
@@ -1226,8 +1226,9 @@ def acquire(items, vm, lab, pid):
 
 
 def update_holder(vm, lab, pid):
-    """This VM's records name the process pid from now on (its `lume run`: the command that took them is about to end).
-    Returns how many; 0, and nothing changed, when that process has ended or can't be told apart."""
+    """This VM's records name the process pid from now on (its `lume run`: the command that took them is about to end);
+    one that names it already isn't written again. Returns how many; 0, and nothing changed, when that process has ended
+    or can't be told apart."""
     mark = process_mark(pid)
     if not mark:
         return 0
@@ -1236,8 +1237,8 @@ def update_holder(vm, lab, pid):
         for rec in all_locks(strict=False):         # its own records only
             if same_holder(rec, vm, lab) and LOCK_NAME.fullmatch(rec["_file"]):
                 f = rec.pop("_file")
-                rec.update(mark, state="running")
-                atomic_json(os.path.join(locks_dir(), f), rec)
+                if any(rec.get(k) != v for k, v in dict(mark, state="running").items() if k != "pstart"):
+                    atomic_json(os.path.join(locks_dir(), f), dict(rec, **mark, state="running"))
                 n += 1
     return n
 
@@ -1914,21 +1915,43 @@ def cmd_prepare(a):
     return 0
 
 
+NO_WATCHER = 6                 # started's exit code: a read-write folder is without its watcher
+
+
 def cmd_started(a):
     """The VM's process holds its storage's locks from now on, its folders have their watcher, and every path still leads
-    to what was checked. Exit 1: the VM may not run like this (bin/metacomputer stops it). --running: it was running
-    already, so what's wrong with its locks or paths is only said (exit 5), and it's left as it is."""
+    to what was checked. NO_WATCHER: a read-write folder's watcher can't run, and no VM runs like that; it's the one exit
+    code bin/metacomputer powers a computer off for that was running already (--running). What's wrong with the locks or
+    the paths is only said for that one (exit 5), and stops one that was just started (exit 1)."""
     st = load_state()
     if not st:
         return 0
     items = st.get("items", [])
-    update_holder(vm_name(), lab_root(), a.pid)
-    wrong = ""
+    if needs_watcher(items):
+        # First, so nothing that fails below leaves a folder without it. Protection starts with the VM, before the VM is
+        # asked anything: a read-write folder is writable from the moment it boots. No watcher, no VM.
+        pid, why = 0, ""
+        try:
+            pid = watcher_start()
+            why = "" if pid else "; ".join(changed_items(items))
+        except Exception as e:  # noqa: BLE001 - whatever kept it from starting, there's none
+            why = getattr(e, "strerror", None) or type(e).__name__
+        if not pid:
+            print(f"metacomputer: the folder watcher didn't start ({why or 'see storage-watcher.log'}), so a read-write "
+                  "folder would be unprotected. Stopping the VM.", file=sys.stderr)
+            return NO_WATCHER
+        print(f"  ✓ folder watcher running (pid {pid}): what the VM writes is quarantined, links out of a folder are "
+              "removed")
+    wrong = why = ""
+    try:
+        update_holder(vm_name(), lab_root(), a.pid)
+    except OSError as e:                   # (a full disk, say: the records that name its process are looked for below)
+        why = f": {e.strerror}" if e.strerror else ""
     lost = not_held(items, vm_name(), lab_root(), a.pid)
     if lost:
         # The records still name the command that took them, which ends soon: another VM could then attach the same disk.
         wrong = ("the locks on its storage couldn't be handed to its process ("
-                 + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + ")")
+                 + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + why + ")")
     else:
         changed = changed_items(items)
         if changed:
@@ -1936,16 +1959,6 @@ def cmd_started(a):
     if wrong and not a.running:
         print(f"metacomputer: the VM was started, but {wrong}. Stopping it.", file=sys.stderr)
         return 1
-    if needs_watcher(items):
-        # Protection starts with the VM, before the VM is asked anything: a read-write folder is writable from
-        # the moment it boots. No watcher, no VM.
-        pid = watcher_start()
-        if not pid:
-            print("metacomputer: the folder watcher didn't start (see storage-watcher.log), so a read-write folder "
-                  "would be unprotected. Stopping the VM.", file=sys.stderr)
-            return 1
-        print(f"  ✓ folder watcher running (pid {pid}): what the VM writes is quarantined, links out of a folder are "
-              "removed")
     if wrong:
         print(f"metacomputer: {wrong}", file=sys.stderr)
         return 5

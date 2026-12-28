@@ -400,10 +400,11 @@ of them or none; if anything fails, `start` stops the VM again and says why.
 
 On a computer that's running already, `start` only looks. With all of its storage still
 attached as it started, nothing changes; with none of it mounted (its system was
-restarted from inside), it's mounted again; anything else is refused, saying what isn't
-right, and the computer is left running: save your work in it, then `metacomputer
-restart` checks and attaches its storage again. One thing still stops it: a read-write
-folder whose watcher can't run.
+restarted from inside), it's mounted again; anything else, and whatever keeps `start`
+from looking (a computer that doesn't answer, storage locks on the Mac that can't be
+read), is refused, saying so, and the computer is left running: save your work in it,
+then `metacomputer restart` checks and attaches its storage again. One thing still stops
+it: a read-write folder whose watcher can't run.
 
 - `metacomputer start --no-volumes` starts with nothing attached: a clean run.
 - In bounded mode (`DRIVER_MODE=bounded`), an item is attached only when the driver's

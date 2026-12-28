@@ -2627,10 +2627,13 @@ And in the same suite:
 - **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
   with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
   changes. With only part of it, something else in its place, an answer that can't be used or none, or
-  an image replaced meanwhile, it's refused, and the VM is left running with its locks. Once its system
-  was restarted from inside, its storage is attached again. A watcher that's gone is started again; where
-  it can't protect the folder the VM is stopped. A start that boots the VM and can't attach stops it
-  again, also when it comes just as the last run is ending.
+  an image replaced meanwhile, it's refused, and the VM is left running with its locks. So it is when the
+  look itself fails: whatever the check ends with but its one answer for a folder without a watcher, where
+  its locks can't be read or written, and where `ps` can't tell its gateway. A VM runner that gives no
+  answer after its first doesn't make it a stopped one. Once its system was restarted from inside, its
+  storage is attached again. A watcher that's gone is started again, before anything else that can fail;
+  where it can't be started or can't protect the folder the VM is stopped. A start that boots the VM and
+  can't attach stops it again, also when it comes just as the last run is ending.
 - **The VM's `storage-helper`** on a stand-in for the kernel's mounts (real folders, told by device and
   inode): each mount has its flags before the desktop user can get to it, whatever they move or swap
   meanwhile; an attach whose mount isn't where the plan has it is refused; one that fails takes off its
