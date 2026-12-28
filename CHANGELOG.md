@@ -294,6 +294,9 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **A human-mode fill works on a page whose address holds another address** (`vault/Human.swift`). A sign-in page like
+  `example.com/login?next=https://...` was refused in Firefox and in a normally started Chrome, as if the address bar
+  didn't name the page's site.
 
 ## [0.10.0] - 2026-12-23
 
