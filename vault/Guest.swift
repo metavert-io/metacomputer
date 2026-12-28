@@ -519,7 +519,7 @@ func fillReason(_ guest: String) -> String {
         ("the focus moved while filling", "the focus moved while filling; the text may have gone to another field (check the page)"),
         ("the field holds", "the field doesn't hold as many characters as were typed (a length limit, or the page changed it)"),
         ("no open tab on", "no open tab on the secret's sites in the driver's Chrome; open the site first"),
-        ("no Chrome with DevTools", "no Chrome with DevTools is running; fills need page-mode Chrome (browser_prepare)"),
+        ("no Chrome with DevTools", "no Chrome with DevTools is running: add --human to fill the focused field of the VM's Firefox (or a Chrome started normally), or open the page in page-mode Chrome (browser_prepare)"),
         ("no Chrome is running on profile", "no Chrome is running on that profile"),
         ("the selector isn't valid CSS", "the selector isn't valid CSS (it searches the page itself, not frames or shadow roots)"),
         ("the selector matches", "the selector doesn't match exactly one element"),

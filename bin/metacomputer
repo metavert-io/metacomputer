@@ -3464,7 +3464,7 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
         fi
       fi
       [ -f "$SSH_DIR/fill" ] || die "no fill key ($SSH_DIR/fill): VMs built before secrets support have no fill account. Rebuild the VM to use secrets (metacomputer build --replace, or a new VM_NAME)"
-      [ "${SSH_AUTH:-key}" = cert ] && warn "SSH_AUTH=cert: sealed sessions sign in with the static ops key, which a VM on certificates refuses (fills use their own account and still work)"
+      [ "${SSH_AUTH:-key}" = cert ] && warn "SSH_AUTH=cert: sealed sessions and human-mode fills sign in with the static ops key, which a VM on certificates refuses (page-mode fills use their own account and still work)"
       [ -f "$SSH_DIR/hostkey" ] && warn "the VM's private host key is still in $SSH_DIR/hostkey: anything that can read it can pose as the VM. Nothing on the Mac needs it after the build (newer builds delete it): delete it with rm $SSH_DIR/hostkey"
       # API tokens reach the VM through its proxy account (mcproxy, one reverse forward); older VMs have none.
       local proxy=()
@@ -3593,7 +3593,7 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
         case "${1:-}" in save|load) kind="secrets_session_$1" ;; *) exec "$VAULT_BIN" session "$@" ;; esac
         # The vault signs in for sealed sessions with the VM's static ops key, which a VM on
         # certificates refuses: say so before anyone is asked to approve.
-        [ "${SSH_AUTH:-key}" = cert ] && die "sealed sessions need SSH_AUTH=key for now: the vault signs in with the VM's static desktop key, which SSH_AUTH=cert turns off (fills and API tokens use their own accounts and still work)"
+        [ "${SSH_AUTH:-key}" = cert ] && die "sealed sessions need SSH_AUTH=key for now: the vault signs in with the VM's static desktop key, which SSH_AUTH=cert turns off (page-mode fills and API tokens use their own accounts and still work)"
       fi
       # The VM whose handoff this checked: the vault refuses a request (give, fill --request) that's another VM's.
       [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"

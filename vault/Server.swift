@@ -2518,7 +2518,7 @@ func sessionFailure(_ status: Int32, profile: String, saving: Bool) -> String {
 func sealedSessionRefusal(_ r: ProcResult) -> String? {
     guard r.status == 255, String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") else { return nil }
     return "the VM refused the desktop account's static key: sealed sessions need SSH_AUTH=key for now "
-        + "(a VM on SSH certificates refuses it; fills and API tokens use their own accounts and still work)"
+        + "(a VM on SSH certificates refuses it; page-mode fills and API tokens use their own accounts and still work)"
 }
 
 // MARK: - the events hook
