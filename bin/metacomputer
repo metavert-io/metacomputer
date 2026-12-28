@@ -912,13 +912,13 @@ guest_import() { # DEST [--quiet]
 }
 
 need_running() {
-  local st; st="$(vm_status "$VM_NAME")"
+  local st; st="$(vm_settled_status "$VM_NAME" 3)"     # (a runner too busy to look says "stopped", and can the next moment)
   [ "$st" = running ] && return 0
   [ "$st" != unknown ] || die "$(vm_unknown_says "$VM_NAME")"
   die "the virtual computer is off (metacomputer start)"
 }
 vm_state_word() { # running, unknown (vm_status) or off: for the Python commands that need the VM (MCOMP_VM_STATE)
-  case "$(vm_status "$VM_NAME")" in running) echo running ;; unknown) echo unknown ;; *) echo off ;; esac
+  case "$(vm_settled_status "$VM_NAME" 3)" in running) echo running ;; unknown) echo unknown ;; *) echo off ;; esac
 }
 
 # --- a computer reached over SSH (scripts/lib.sh MC_REMOTE; lib/remote.py; docs/remote.md) -------------------

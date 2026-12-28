@@ -2673,6 +2673,11 @@ CLAIMS = [
                     r"the deadline, as one that runs", lambda m: stops_by_stopped()),
     ("SECURITY.md", r"of a VM whose run process the stop didn't see \(a copy, or one started by hand\) it must say so twice, a "
                     r"second apart, before that VM is deleted, copied or replaced", lambda m: stopped_twice() and stops_checked()),
+    ("CHANGELOG.md", r"A command that needs the VM running \(`sh`, `put`, `record`, `handoff` and others\) asks such a runner again "
+                     r"for 3 s before it gives up",
+     lambda m: all('$(vm_settled_status "$VM_NAME" 3)' in function_text(f) and "vm_status " not in function_text(f)
+                   for f in ("need_running", "vm_state_word"))
+     and "n=$(( ${2:-10} * 2 ))" in fn_src("scripts/lib.sh", "vm_settled_status")),
     ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
      lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")
      and 'say_stopped(s["VM_NAME"], out.get("state")' in py_top_fn("lib/remote.py", "cmd_sleep")

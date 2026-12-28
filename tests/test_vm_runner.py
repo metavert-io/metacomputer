@@ -306,8 +306,9 @@ def lifecycle_cases(td):
     os.makedirs(home)
     calls = os.path.join(home, "calls")
     # A stand-in runner: its VMs (the working one, unless FAKE_GONE, its baseline and a checkpoint); the working one's status is
-    # FAKE_STATUS until a stop changes it ($STATE), but none at look FAKE_NO_ANSWER at it; its copies' is FAKE_SRC_STATUS, but
-    # "stopped" at the first FAKE_SRC_WRONG looks at them; clone, delete and stop written down.
+    # FAKE_STATUS until a stop changes it ($STATE), but "stopped" at the first FAKE_WRONG looks at it and none at look
+    # FAKE_NO_ANSWER; its copies' is FAKE_SRC_STATUS, but "stopped" at the first FAKE_SRC_WRONG looks at them; clone, delete
+    # and stop written down.
     write(os.path.join(home, ".local", "bin", "mcomp-vm"),
           "#!/bin/sh\n"
           "case \"$1\" in\n"
@@ -315,7 +316,8 @@ def lifecycle_cases(td):
           "      echo \"[$vm{\\\"name\\\": \\\"life-vm-baseline\\\"}, {\\\"name\\\": \\\"life-vm-ckpt-c1\\\"}]\" ;;\n"
           "  get) case \"$2\" in\n"
           "       life-vm) st=\"$FAKE_STATUS\"; [ ! -s \"$STATE\" ] || st=$(cat \"$STATE\")\n"
-          "         echo look >> \"$STATE.looks\"; [ $(wc -l < \"$STATE.looks\") != \"${FAKE_NO_ANSWER:-0}\" ] || st='' ;;\n"
+          "         echo look >> \"$STATE.looks\"; [ $(wc -l < \"$STATE.looks\") -gt \"${FAKE_WRONG:-0}\" ] || st=stopped\n"
+          "         [ $(wc -l < \"$STATE.looks\") != \"${FAKE_NO_ANSWER:-0}\" ] || st='' ;;\n"
           "       *) st=\"${FAKE_SRC_STATUS-stopped}\"; echo look >> \"$STATE.copies\"\n"
           "         [ $(wc -l < \"$STATE.copies\") -gt \"${FAKE_SRC_WRONG:-0}\" ] || st=stopped ;; esac\n"
           "       printf '[{\"name\": \"%s\", \"status\": \"%s\"}]\\n' \"$2\" \"$st\" ;;\n"
@@ -334,7 +336,8 @@ def lifecycle_cases(td):
     cli = open(os.path.join(LAB, "bin", "metacomputer")).read()
     funcs = "".join(bash_function(cli, f) for f in (
         "parse_flags", "confirm", "ckpt_name", "unsynced_note", "stopped_or_die", "finish_recording", "save_and_stop", "restore_from",
-        "do_reset", "do_restore", "do_checkpoint", "do_baseline", "do_stop", "do_start", "storage_abort", "do_recordings"))
+        "do_reset", "do_restore", "do_checkpoint", "do_baseline", "do_stop", "do_start", "storage_abort", "do_recordings",
+        "need_running", "vm_state_word"))
     # A checkout of its own for what looks there (the recordings' copies; whether this Mac's screen can show a window).
     lab = os.path.join(home, "lab")
     write(os.path.join(lab, "lib", "liveview.py"), "")
@@ -379,6 +382,22 @@ def lifecycle_cases(td):
                   "(never taken for stopped)",
                   r.returncode != 0 and "can't tell whether the virtual computer is running" in r.stderr
                   and "Nothing was changed" in r.stderr and not changed, (r.returncode, changed, r.stderr[-300:]))
+        # What only needs it running (sh, put, record, handoff, ...) asks again for 3 s: a busy Mac's runner says "stopped"
+        # of a VM that runs, now and then, and the next look sees it.
+        needs = "need_running; echo \"GOES $(vm_state_word)\""
+        r, done = run(needs, "running", vm.pid, FAKE_WRONG="4", MCOMP_VM_SETTLE_S="")
+        check("a command that needs the VM running, whose runner says stopped four times first: it asks again and goes ahead",
+              r.returncode == 0 and r.stdout.strip() == "GOES running", (r.returncode, r.stdout, r.stderr[-300:]))
+        r, done = run(needs, "stopped", vm.pid)
+        check("...one whose runner never sees it: refused, saying it can't tell (not that the VM is off)", r.returncode != 0
+              and "can't tell whether the virtual computer is running" in r.stderr and "GOES" not in r.stdout,
+              (r.returncode, r.stdout, r.stderr[-300:]))
+        r, done = run("vm_state_word", "stopped", vm.pid)
+        check("...and the word the Python commands get is unknown", r.stdout.strip() == "unknown", (r.stdout, r.stderr[-300:]))
+        r, done = run("vm_state_word; need_running", "stopped", None, MCOMP_VM_SETTLE_S="")
+        looks = open(state_file + ".looks").read().count("look")
+        check("...while a VM that is off is off at the first look", r.returncode != 0 and r.stdout.strip() == "off"
+              and "the virtual computer is off" in r.stderr and looks == 2, (r.returncode, looks, r.stdout, r.stderr[-300:]))
         # The same harness, the VM stopped (no run process): they go ahead, so the refusals above are the state's.
         r, done = run("do_reset --yes", "stopped", None)
         check("...while a stopped VM is reset: deleted and cloned from its baseline",

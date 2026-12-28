@@ -869,10 +869,12 @@ vm_running() { [ "$(vm_status "$1")" = "running" ]; }
 vm_unknown_says() {
   printf '%s' "can't tell whether the virtual computer is running: the VM runner says it is stopped, but its run process (pid $(vm_run_pid "$1" || echo '?')) is still there, so the runner couldn't look. This Mac may have been too busy just then: try again in a moment. In a sandbox it never can (macOS's keeps it from looking at other processes): run this outside it"
 }
-# NAME's status for a command about to start, stop, delete, copy or replace it: vm_status, with a run process that is
-# finishing (a stop just now) given 10 s (MCOMP_VM_SETTLE_S) to go; "unknown" while it's still there after that.
-vm_settled_status() {
-  local st i=0 n=20
+# NAME's status, asked again while it's "unknown" (vm_status): a run process that is finishing (a stop just now), or a
+# runner too busy to look. For 10 s, for a command about to start, stop, delete, copy or replace NAME; for SECONDS where
+# one only needs it running (bin/metacomputer need_running, vm_state_word); for MCOMP_VM_SETTLE_S when that's set. Still
+# "unknown" after that.
+vm_settled_status() { # NAME [SECONDS]
+  local st i=0 n=$(( ${2:-10} * 2 ))
   [[ "${MCOMP_VM_SETTLE_S:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_VM_SETTLE_S * 2 ))
   st="$(vm_status "$1")"
   while [ "$st" = unknown ] && [ $i -lt $n ]; do sleep 0.5; i=$((i+1)); st="$(vm_status "$1")"; done

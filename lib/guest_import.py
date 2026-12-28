@@ -281,7 +281,7 @@ def open_dir(parent_fd, parts, create, made=None, folders=None, vm_paths=None):
                 if new:
                     folders[ino] = folders.get(os.fstat(fd).st_ino, "") + p + "/"
                 here = folders.get(ino, "")[:-1]
-                if new and here != path:
+                if vm_paths is not None and new and here != path:
                     vm_paths[fold(here)] = path
                 elif vm_paths and here == path:
                     vm_paths.pop(fold(here), None)

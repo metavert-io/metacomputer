@@ -308,8 +308,9 @@ All notable changes to metacomputer are recorded here. The format follows
   (`scripts/lib.sh` vm_stop, vm_kill). On a busy Mac the runner sometimes calls a running VM stopped, or says nothing
   about it. A stop took that for "not running": it never asked the VM, or cut its shutdown short and pulled the plug, and
   a `build` could end at its last step because of it. Now a VM is stopped only when the runner says so and the VM's own
-  process is gone (for one started by hand: when the runner says so twice), and the message for a runner that couldn't
-  look says to try again in a moment.
+  process is gone (for one started by hand: when the runner says so twice). A command that needs the VM running (`sh`,
+  `put`, `record`, `handoff` and others) asks such a runner again for 3 s before it gives up, and the message for one
+  that couldn't look says to try again in a moment.
 - **`baseline` needs a VM to copy, and saves a running desktop recording first** (`bin/metacomputer`). With no working VM
   it moved the baseline aside and then failed; now it refuses and changes nothing. A desktop recording that's running is
   finished and saved before the VM is copied, as `reset` and `restore` already did.
