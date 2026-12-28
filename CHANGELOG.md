@@ -324,6 +324,11 @@ All notable changes to metacomputer are recorded here. The format follows
   length can't be read and a window had shown one before it ended. More kinds of video are recognised, and what's left out
   is named, with why. The length is read with ffprobe, which comes with ffmpeg.
 - **`metacomputer shot` checks again once its picture is here**: one taken while a window came to show a key isn't kept.
+- **ffprobe and ffmpeg open a video from the VM as that one file** (`lib/capture_gate.py`, `lib/recording.py`; SECURITY.md
+  "Recordings"). They're told its format, from its first bytes, and may open no other file or address: for its length in
+  `metacomputer recordings` and `task finish`, a contact sheet, the MP4 made at `record stop` and the blanking. A `.mp4`
+  that isn't a video shows no length and gets no contact sheet, and `metacomputer recordings` and `task finish` take at most
+  a minute to read the lengths of all their videos.
 
 ## [0.10.0] - 2026-12-23
 

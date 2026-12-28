@@ -480,6 +480,25 @@ def shot_whole():
             < shoot.index("os.replace(private, real)"))
 
 
+def videos_opened_alone():
+    """Every ffprobe and ffmpeg a video from the VM goes to gets its format (its first bytes) and that file only
+    (capture_gate.only_file), within a time limit; its length is a number above 0 or none."""
+    import capture_gate
+    import recording
+    import inspect
+    ask, rec = inspect.getsource(capture_gate.ask_ffprobe), raw("lib/recording.py")
+    sheet = function_text("do_contact_sheet")
+    return (capture_gate.only_file("/x/a.mp4", "mov") == ["-protocol_whitelist", "file", "-f", "mov", "-i", "file:/x/a.mp4"]
+            and "if not fmt or fmt == PICTURE:\n        return None" in ask
+            and "left = min(left, until - time.monotonic())" in ask and "max_out=4096, timeout=left)" in ask
+            and '"ffprobe"' not in rec and rec.count("run_ffmpeg([") == 1 and '*capture_gate.only_file(mkv, "matroska")' in rec
+            and "*capture_gate.only_file(a.file, capture_gate.media_kind(a.file))" in inspect.getsource(recording.blank_into)
+            and "0 < seconds < float(\"inf\")" in inspect.getsource(capture_gate.video_length)
+            and "ffprobe" not in sheet and 'recording.py" probe "$in") || die "unreadable video' in sheet
+            and 'ffmpeg -v error -y -protocol_whitelist file -f "$fmt" -i "file:$in"' in sheet
+            and recording.LENGTHS_S == 60 and raw("bin/metacomputer").count("length = recording.lengths()") == 2)
+
+
 def media_by_whole_time():
     """A copied video is judged from its end back by its length; one whose length can't be read by any stretch that began
     before it ended, alone (never the rest of a task's copy with it); each one left out is named with why."""
@@ -489,7 +508,7 @@ def media_by_whole_time():
     return ("begun = [(a, b) for a, b in sp if a - margin <= end]" in ms
             and "started = end - length - st.st_size / LAST_WRITE" in ms
             and "if not any(started <= b + margin for _a, b in begun):" in ms and "if length is not None:" in ms
-            and "timeout=min(PROBE_S, left)" in inspect.getsource(capture_gate.video_length)
+            and videos_opened_alone()
             and "media_in_spans(a.dir, why=why, kept=a.remove and not a.all_if_unknown)" in raw("lib/capture_gate.py")
             and "capture_gate.left_out(" in raw("lib/guest_import.py") and "named = left_out(" in raw("lib/capture_gate.py"))
 
@@ -1699,6 +1718,11 @@ CLAIMS = [
     ("SECURITY.md", r"One is read only up to (\d+) MB, never through a link and never from a pipe or a device; one that's bigger, "
                     r"nested too deep or isn't a JSON object counts as no description",
      lambda m: m[1] == "4" and description_bounded()),
+    ("SECURITY.md", r"ffprobe and ffmpeg are told what kind of video it is, from its first bytes, and may open that file only: no "
+                    r"other file and no address, whatever it says\. A `\.mp4` that isn't a video goes to neither: it has no length "
+                    r"and no contact sheet\. A length that isn't a number above 0 counts as unknown, and so do those that "
+                    r"`metacomputer recordings` or `task finish` can't read within a minute for all their videos together",
+     lambda m: videos_opened_alone()),
     ("SECURITY.md", r"`metacomputer shot` takes at most (\d+) MiB from the VM, within two minutes, and only while that leaves "
                     r"this Mac its reserve\. It goes into a private file and takes its place only once it's a whole PNG; "
                     r"whatever goes wrong, a file that was there before is as it was and nothing partial is left",

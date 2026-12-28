@@ -292,7 +292,11 @@ LAST_WRITE = 64 << 20           # bytes a second: a recording is written once mo
 
 
 class NotNow(Exception):
-    """ffprobe couldn't be asked how long a video is, or not in time: that says nothing about the video."""
+    """ffprobe couldn't be asked about a video, or didn't answer in time (slow): that says nothing about the video."""
+
+    def __init__(self, why, slow=False):
+        super().__init__(why)
+        self.slow = slow
 
 
 def media_kind(path):
@@ -313,34 +317,48 @@ def media_kind(path):
     return next((fmt for start, fmt in _VIDEOS if head.startswith(start)), None)
 
 
-def video_length(path, fmt, until):
-    """How long a video is, in seconds, by ffprobe (told its format, given this file only, with a time limit; until: when
-    the time for a whole copy ends); None when the file doesn't say. NotNow when ffprobe couldn't tell."""
-    if not fmt:
+def only_file(path, fmt):
+    """The words that hand a video to ffprobe or ffmpeg as what it is: a file of that format, and no other file or address,
+    whatever it says (left to itself, each takes one that lists others, or names a stream to join, at its word)."""
+    return ["-protocol_whitelist", "file", "-f", fmt, "-i", "file:" + os.path.abspath(path)]
+
+
+def ask_ffprobe(path, fmt, *show, until=None, most=None):
+    """What ffprobe says of a video of this format (media_kind; SHOW: what to show of it, and how), as text: None when it
+    can't read the file, or the file makes it say too much. NotNow when it couldn't tell: it takes MOST seconds at the most
+    (PROBE_S), and none once the time for several files ends (UNTIL)."""
+    if not fmt or fmt == PICTURE:
         return None
     import boundedrun  # noqa: E402
-    exe, left = shutil.which("ffprobe"), until - time.monotonic()
+    exe, left = shutil.which("ffprobe"), PROBE_S if most is None else most
+    if until is not None:
+        left = min(left, until - time.monotonic())
     if not exe:
         raise NotNow("ffprobe, which reads how long a video is, isn't on this Mac (brew install ffmpeg)")
     if left <= 0:
-        raise NotNow("reading how long the videos are took too long")
+        raise NotNow("reading how long the videos are took too long", slow=True)
     try:
-        rc, out, _err = boundedrun.run([exe, "-v", "quiet", "-protocol_whitelist", "file", "-f", fmt, "-show_entries",
-                                        "format=duration", "-of", "csv=p=0", "file:" + os.path.abspath(path)],
-                                       max_out=4096, timeout=min(PROBE_S, left))
+        rc, out, _err = boundedrun.run([exe, "-v", "quiet", *show, *only_file(path, fmt)], max_out=4096, timeout=left)
     except boundedrun.Overflow:
         return None
     except boundedrun.Timeout:
-        raise NotNow("reading how long it is took too long")
+        raise NotNow("reading how long it is took too long", slow=True)
     except OSError as e:
         raise NotNow(f"ffprobe, which reads how long a video is, doesn't start ({type(e).__name__})")
     if rc not in (0, 1):                # (1: it ran and can't read the file; anything else: it didn't run)
         raise NotNow("ffprobe, which reads how long a video is, doesn't run on this Mac")
+    return out.decode("utf-8", "replace") if rc == 0 else None
+
+
+def video_length(path, fmt, until=None, most=None):
+    """How long a video is, in seconds, by ffprobe (ask_ffprobe); None when the file doesn't say. NotNow when ffprobe
+    couldn't tell."""
     try:
-        seconds = float(out)            # ("N/A" when the file doesn't say)
+        seconds = float(ask_ffprobe(path, fmt, "-show_entries", "format=duration", "-of", "csv=p=0", until=until, most=most)
+                        or "")          # ("N/A" when the file doesn't say)
     except ValueError:
         return None
-    return seconds if rc == 0 and 0 < seconds < float("inf") else None
+    return seconds if 0 < seconds < float("inf") else None
 
 
 def media_files(top, unread):

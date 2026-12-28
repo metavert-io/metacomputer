@@ -1465,6 +1465,9 @@ VM, and checks:
   there under a private name (0600), `recordings` says how to finish it, and `record stop` again does, black where a
   secret was and whole otherwise. A `record start` that was killed, a stream that goes on after the VM was asked to stop,
   and a video still in a VM that can't be reached, or that says nothing, are checked with a stand-in recorder;
+- what ffprobe and ffmpeg are asked about a video, with stand-ins that write it down: its format and that file only, for a
+  length, a contact sheet, the MP4 and the blanking, and nothing about a file that isn't a video by its first bytes; a
+  length that isn't a number above 0, or that comes with an error, is none; one time limit for the lengths of a listing;
 - description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
   UTF-8, a link, a pipe, a folder): each recording is listed, without a description, `record moments` says it in a line,
   and the copy before a reset goes on;

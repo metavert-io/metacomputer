@@ -2101,6 +2101,11 @@ say which mode is.
   recordings, and the VM can write anything there. One is read only up to 4 MB, never through a link and never from a
   pipe or a device; one that's bigger, nested too deep or isn't a JSON object counts as no description, so it can't stop
   `metacomputer recordings`, `record moments`, or the copy before a reset, a restore or a baseline.
+- **A video from the VM is opened as that one file.** For its length, its contact sheet, the MP4 and the blanking, ffprobe
+  and ffmpeg are told what kind of video it is, from its first bytes, and may open that file only: no other file and no
+  address, whatever it says. A `.mp4` that isn't a video goes to neither: it has no length and no contact sheet. A length
+  that isn't a number above 0 counts as unknown, and so do those that `metacomputer recordings` or `task finish` can't read
+  within a minute for all their videos together.
 - **A screenshot is one whole picture, or nothing changes.** `metacomputer shot` takes at most 128 MiB from the VM,
   within two minutes, and only while that leaves this Mac its reserve. It goes into a private file and takes its place
   only once it's a whole PNG; whatever goes wrong, a file that was there before is as it was and nothing partial is left.

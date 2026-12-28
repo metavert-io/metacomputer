@@ -7,7 +7,8 @@ The description file written beside each recording, the Mac's half of a streamed
   recording.py sidecar MP4 --name NAME --started EPOCH --ended EPOCH --fps N
                        --quality Q --mode guest|host --vm VM [--actions-dir DIR] [--ended-early] [--ended-late]
   recording.py moments MP4.json          print a recording's key moments
-  recording.py probe FILE                print its length in seconds (exit 1 if unreadable)
+  recording.py probe FILE                print its length in seconds and its format, by its first bytes (exit 1 if it isn't
+                                         a video, or can't be read)
   recording.py save OUT [--min-free-gb G] [--max-bytes N] [--idle-timeout S] [--timeout S]
                     [--running FILE] [--caller PID] -- CMD...
                                          run CMD (the SSH command that streams from the VM,
@@ -80,6 +81,8 @@ import sys
 import time
 
 GIB = 1 << 30
+PROBE_S = 60                    # the longest ffprobe gets for a question about a recording that's being finished...
+LENGTHS_S = 60                  # ...and for the lengths of all the videos of a listing or a task (lengths)
 SAVE_CHECK_EVERY = 64 << 20     # bytes saved between free-space checks (and one before the first)
 INTERRUPTED = 7                 # stopped before the end (a signal, the command that ran it gone): what there was is kept
 DESCRIPTION_MAX = 4 << 20       # a description file is some kB (a day of calls: a few MB); one from the VM can be anything
@@ -266,28 +269,44 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
                 os.unlink(out)
 
 
-def probe_duration(path):
+def ask_ffprobe(path, *show):
+    """What ffprobe says of a recording (lib/capture_gate.py ask_ffprobe: told its format, given that file only), or None
+    when it can't read it. capture_gate.NotNow when it couldn't tell."""
+    import capture_gate
+    return capture_gate.ask_ffprobe(path, capture_gate.media_kind(path), *show, most=PROBE_S)
+
+
+def probe_duration(path, until=None, most=PROBE_S):
+    """A video's length in seconds, or None when it can't be told: one that isn't a video by its first bytes, or that
+    ffprobe can't read, or not in time (MOST seconds; UNTIL: when the time for several ends)."""
+    import capture_gate
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                              "-of", "csv=p=0", path], capture_output=True, text=True, timeout=60).stdout
-        return round(float(out.strip()), 2)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        length = capture_gate.video_length(path, capture_gate.media_kind(path), until=until, most=most)
+    except (OSError, capture_gate.NotNow):
         return None
+    return None if length is None else round(length, 2)
+
+
+def lengths():
+    """probe_duration for the videos of a list (a listing, a task's folder): each in capture_gate's PROBE_S, all of them in
+    LENGTHS_S."""
+    import capture_gate
+    until = time.monotonic() + LENGTHS_S
+    return lambda path: probe_duration(path, until, capture_gate.PROBE_S)
 
 
 def probe_audio(path):
     """The first sound track's codec, rate and channels, or None for a silent video."""
+    import capture_gate
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                              "stream=codec_name,sample_rate,channels", "-of", "json", path],
-                             capture_output=True, text=True, timeout=60).stdout
+        out = ask_ffprobe(path, "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate,channels", "-of", "json")
         st = (json.loads(out or "{}").get("streams") or [None])[0]
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        if not st:
+            return None
+        return {"codec": st.get("codec_name"), "sample_rate": int(st.get("sample_rate") or 0),
+                "channels": st.get("channels"), "source": "the VM's virtual sound card (VIRTUAL_AUDIO=on)"}
+    except (OSError, ValueError, capture_gate.NotNow):
         return None
-    if not st:
-        return None
-    return {"codec": st.get("codec_name"), "sample_rate": int(st.get("sample_rate") or 0),
-            "channels": st.get("channels"), "source": "the VM's virtual sound card (VIRTUAL_AUDIO=on)"}
 
 
 def sha256(path):
@@ -434,10 +453,11 @@ def cmd_sidecar(a):
 
 
 def cmd_probe(a):
-    d = probe_duration(a.file)
+    import capture_gate
+    d = probe_duration(a.file, most=capture_gate.PROBE_S)
     if d is None or d <= 0:
         return 1
-    print(d)
+    print(d, capture_gate.media_kind(a.file))
 
 
 def settings_summary(env=None):
@@ -858,8 +878,9 @@ def finalize(mkv, mp4, min_free, stop):
         if not got:
             print(no_room, file=sys.stderr)
             return 3
-        why = run_ffmpeg(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", mkv, "-c", "copy",
-                          "-movflags", "+faststart", "-fs", str(limit)], mp4, min_free, stop, limit=limit)
+        import capture_gate
+        why = run_ffmpeg(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", *capture_gate.only_file(mkv, "matroska"),
+                          "-c", "copy", "-movflags", "+faststart", "-fs", str(limit)], mp4, min_free, stop, limit=limit)
         if why is None:
             size = os.path.getsize(mp4) if os.path.isfile(mp4) and not os.path.islink(mp4) else -1
             if size >= limit - (1 << 20):
@@ -995,11 +1016,13 @@ def blank_room(folder, size, min_free):
 def blank_into(a, out, ranges, whole, min_free, stop):
     """OUT: the recording with RANGES (or all of it) black and silent. None once it's there, else why it isn't (nothing of
     it is left then)."""
+    import capture_gate
     when = "" if whole else ":enable='" + "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in ranges) + "'"
     # The sound too: a page can read a key aloud. Silent over the same ranges (re-encoded), or none when it can't be
     # told whether there is any.
     audio = probe_has_audio(a.file)
-    args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", a.file,
+    args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+            *capture_gate.only_file(a.file, capture_gate.media_kind(a.file)),
             "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill{when}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
             *(["-af", f"volume=volume=0{when}", "-c:a", "aac", "-b:a", "128k"] if audio else ["-an"]),
@@ -1016,26 +1039,22 @@ def blank_into(a, out, ranges, whole, min_free, stop):
 def probe_video(path):
     """Whether the file has a picture ffmpeg can read (one that takes too long to tell: ffmpeg finds out); None when
     ffprobe can't be run."""
+    import capture_gate
     try:
-        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=index", "-of",
-                            "csv=p=0", path], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    except OSError:
-        return None
-    except subprocess.TimeoutExpired:
-        return True
-    return r.returncode == 0 and bool(r.stdout.strip())
+        said = ask_ffprobe(path, "-select_streams", "v:0", "-show_entries", "stream=index", "-of", "csv=p=0")
+    except capture_gate.NotNow as e:
+        return True if e.slow else None
+    return bool(said and said.strip())
 
 
 def probe_has_audio(path):
     """True when the file has a sound stream, False when it has none, None when it can't be told (ffprobe)."""
+    import capture_gate
     try:
-        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of",
-                            "csv=p=0", path], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
+        said = ask_ffprobe(path, "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0")
+    except capture_gate.NotNow:
         return None
-    if r.returncode != 0:
-        return None
-    return bool(r.stdout.strip())
+    return None if said is None else bool(said.strip())
 
 
 def cmd_publish(a):

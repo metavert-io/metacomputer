@@ -2464,11 +2464,12 @@ for line in recording.unfinished(run_dir, extra or os.path.join(root, "manual"))
     print(line)
 if not vids:
     print("no recordings yet"); sys.exit(0)
+length = recording.lengths()
 for mt, p in vids[:n]:
     j = recording.read_description(p[:-4] + ".json") or {}      # (the VM's to write, in what was synced from it)
     task = str(j.get("task") or j.get("test") or j.get("kind") or "")[:200]
     if j.get("result"): task += f" [{str(j['result'])[:80]}]"
-    dur = recording.probe_duration(p)
+    dur = length(p)
     dur = "   ?  " if dur is None else f"{dur:6.1f}s"
     print(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}  {dur}  {os.path.getsize(p)/2**20:6.1f} MB  "
           f"{esc(os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p)}  {esc(task)}")
@@ -2787,17 +2788,19 @@ do_shot() { # [HOST_PATH] [--task NAME]
 }
 
 do_contact_sheet() { # MP4 [OUT.png]
-  local in="${1:-}" out="${2:-}" dur rate tmp
+  local in="${1:-}" out="${2:-}" dur fmt rate tmp
   [ -f "$in" ] || die "usage: metacomputer contact-sheet MP4 [OUT.png]"
   [ -n "$out" ] || out="${in%.mp4}-contact.png"
   # The video may have come from the VM: never write through a link or onto anything but a
   # regular file. ffmpeg writes a new file beside it, which then replaces OUT by rename(2).
   [ -L "$out" ] && die "$out is a symbolic link; not writing through it"
   [ -e "$out" ] && [ ! -f "$out" ] && die "$out exists and isn't a regular file"
-  dur="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in" 2>/dev/null)"
-  rate="$("$PY" -c 'import sys; d=float(sys.argv[1] or 0); print(f"{12/max(d,0.5):.4f}")' "${dur:-0}")" || die "unreadable video: $in"
+  # What it is, by its first bytes, and its length; ffmpeg is told its format and may open this file only: one that lists
+  # other files, or names a stream to join, isn't followed (lib/capture_gate.py only_file).
+  read -r dur fmt < <("$PY" "$LAB_ROOT/lib/recording.py" probe "$in") || die "unreadable video: $in"
+  rate="$("$PY" -c 'import sys; print(f"{12/max(float(sys.argv[1]),0.5):.4f}")' "$dur")" || die "unreadable video: $in"
   tmp="$(mktemp "$(dirname "$out")/.contact-sheet.XXXXXX")" || die "cannot write beside $out"
-  if ! ffmpeg -v error -y -i "$in" -vf "fps=$rate,scale=480:-2,tile=4x3:padding=6:margin=6:color=0x202020" \
+  if ! ffmpeg -v error -y -protocol_whitelist file -f "$fmt" -i "file:$in" -vf "fps=$rate,scale=480:-2,tile=4x3:padding=6:margin=6:color=0x202020" \
        -frames:v 1 -update 1 -f image2 -c:v png "$tmp" </dev/null; then
     rm -f "$tmp"; die "ffmpeg could not build the contact sheet"
   fi
@@ -3006,6 +3009,7 @@ sys.path.insert(0, lib)
 import recording
 from termsafe import escape_for_terminal as esc
 items = {"videos": [], "contact_sheets": [], "screenshots": [], "files": []}
+length = recording.lengths()
 for d, dirs, fs in os.walk(host):
     if d == host:
         dirs[:] = [x for x in dirs if x not in ("contract", "verdicts")]    # the task's own record, not its artifacts
@@ -3014,7 +3018,7 @@ for d, dirs, fs in os.walk(host):
         if os.path.islink(p) or not os.path.isfile(p):
             continue
         if f.endswith(".mp4"):
-            dur = recording.probe_duration(p)       # (None: one ffprobe can't tell, or takes too long over)
+            dur = length(p)         # (None: one ffprobe can't tell, or not in the time they all have)
             items["videos"].append({"path": p, "seconds": None if dur is None else round(dur, 1)})
         elif f.endswith("-contact.png"):
             items["contact_sheets"].append(p)

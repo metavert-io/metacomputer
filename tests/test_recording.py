@@ -1781,6 +1781,118 @@ def last_steps_checks():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def probe_checks():
+    """What ffprobe and ffmpeg are asked about a video, which may be the VM's to write, for `recordings`, `task finish`, a
+    contact sheet and the steps of `record stop`: only about what is a video by its first bytes, told its format, given that
+    file only, and what they answer is looked at."""
+    print("# what ffprobe and ffmpeg are asked about a video")
+    import recording
+    td = tempfile.mkdtemp(prefix="mcomp-rec-probe-")
+    tools, vids, asked = (os.path.join(td, x) for x in ("tools", os.path.join("lab", "recordings", "guest-runs"), "asked"))
+    for d in (tools, vids):
+        os.makedirs(d)
+    clip, clip_mkv, other = (os.path.join(vids, n) for n in ("clip.mp4", "clip.mkv", "list.mp4"))
+    path = os.environ["PATH"]
+
+    def stand_in(tool, text):
+        with open(os.path.join(tools, tool), "w") as f:
+            f.write("#!/bin/bash\n" + text)
+        os.chmod(f.name, 0o755)
+
+    def questions():
+        """What was asked since the last time, a line each."""
+        got = open(asked).read().splitlines() if os.path.exists(asked) else []
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(asked)
+        return got
+
+    def bounded(line, tool, fmt, file):
+        """Whether a question to TOOL names the format and the one file it may open."""
+        return line.startswith(tool) and f" -protocol_whitelist file -f {fmt} " in line and f" file:{file}" in line + " "
+
+    def about(p):
+        return (recording.probe_duration(p), recording.probe_audio(p), recording.probe_video(p), recording.probe_has_audio(p))
+    try:
+        for out in (clip, clip_mkv):
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=2:r=5", "-f", "lavfi", "-i",
+                            "sine=duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", out], check=True,
+                           stdin=subprocess.DEVNULL)
+        with open(other, "w") as f:                        # (ffprobe and ffmpeg read this as the video it names)
+            f.write("ffconcat version 1.0\nfile clip.mp4\n")
+        for tool in ("ffprobe", "ffmpeg"):
+            stand_in(tool, f'echo "{tool} $*" >> "{asked}"\nexec "{shutil.which(tool)}" "$@"\n')
+        os.environ["PATH"] = tools + os.pathsep + path
+
+        got, q = about(clip), questions()
+        got_mkv, q_mkv = about(clip_mkv), questions()
+        check("each question about a video names its format and that file, the only one ffprobe may open", all(
+              g[0] and 1.8 <= g[0] <= 2.2 and g[1] and g[1]["codec"] == "aac" and g[1]["channels"] == 1 and g[2:] == (True, True)
+              for g in (got, got_mkv)) and len(q) == len(q_mkv) == 4 and all(bounded(x, "ffprobe", "mov", clip) for x in q)
+              and all(bounded(x, "ffprobe", "matroska", clip_mkv) for x in q_mkv), (got, got_mkv, q, q_mkv))
+        got, q = about(other), questions()
+        check("a file that isn't a video by its first bytes, whatever its name: ffprobe is never asked, and nothing is known "
+              "of it", got == (None, None, False, None) and q == [], (got, q))
+
+        # `recordings`, a contact sheet and the steps of record stop.
+        r = run_bash(cli_script(td, ("do_recordings",), "do_recordings"))
+        rows = {n: line for line in r.stdout.splitlines() for n in ("clip.mp4", "list.mp4") if line.endswith(n + "  ")}
+        q = questions()
+        check("recordings: a length for the video, none for the other file, and one question", r.returncode == 0
+              and "2.0s" in rows.get("clip.mp4", "") and " ? " in rows.get("list.mp4", "") and len(q) == 1
+              and bounded(q[0], "ffprobe", "mov", clip), (r.returncode, r.stdout, r.stderr, q))
+        sheet = lambda f: run_bash(cli_script(td, ("abs_host_path", "do_contact_sheet"), f'do_contact_sheet "{f}"'))  # noqa: E731
+        r, q = sheet(clip), questions()
+        check("contact-sheet: ffmpeg is told the format and given that file only too", r.returncode == 0
+              and open(clip[:-4] + "-contact.png", "rb").read(4) == b"\x89PNG" and len(q) == 2
+              and bounded(q[0], "ffprobe", "mov", clip) and bounded(q[1], "ffmpeg", "mov", clip), (r.stderr, q))
+        r, q = sheet(other), questions()
+        check("...and a file that isn't a video goes to neither", r.returncode == 9 and "unreadable video" in r.stderr
+              and q == [] and not os.path.exists(other[:-4] + "-contact.png"), (r.returncode, r.stderr, q))
+        env = dict(os.environ, MCOMP_RUN_DIR=os.path.join(td, "run"), MCOMP_STORAGE_HOME=os.path.join(td, "storage"))
+
+        def step(*args):
+            r = subprocess.run([sys.executable, REC, *args, "--min-free-gb", "0"], capture_output=True, text=True, env=env,
+                               timeout=120)
+            return r.returncode, [x for x in questions() if x.startswith("ffmpeg")], r.stderr
+        made = os.path.join(vids, ".made.unfinished.mp4")
+        rc, q, err = step("finalize", clip_mkv, made)
+        check("record stop: ffmpeg is told the stream's format and given that file only", rc == 0 and len(q) == 1
+              and bounded(q[0], "ffmpeg", "matroska", clip_mkv) and os.path.getsize(made) > 1000, (rc, q, err))
+        shutil.copy(other, os.path.join(vids, "fake.mkv"))
+        os.remove(made)
+        rc, q, err = step("finalize", os.path.join(vids, "fake.mkv"), made)
+        check("...so a stream that is a list of other files doesn't become a video of theirs", rc == 1
+              and not os.path.exists(made) and os.path.exists(os.path.join(vids, "fake.mkv")), (rc, q, err))
+        shutil.copy(clip, made)
+        now, shields = time.time(), os.path.join(td, "shields.jsonl")
+        with open(shields, "w") as f:
+            f.writelines(json.dumps({"event": ev, "id": "s1", "t": t}) + "\n" for ev, t in (("start", now - 2), ("end", now - 1)))
+        rc, q, err = step("blank", made, "--shields", shields, "--started", f"{now - 2:.2f}", "--ended", f"{now:.2f}")
+        check("...and so is one that's blanked", rc == 0 and len(q) == 1 and bounded(q[0], "ffmpeg", "mov", made), (rc, q, err))
+
+        # What ffprobe answers may be the VM's to choose.
+        got = {}
+        for answer, rc in (("nan", 0), ("inf", 0), ("-3", 0), ("0", 0), ("1e999", 0), ("N/A", 0), ("", 0), ("5", 1)):
+            stand_in("ffprobe", f"echo '{answer}'\nexit {rc}\n")
+            got[answer] = recording.probe_duration(clip)
+        check("a length that isn't a number above 0, or that ffprobe gives with an error, is no length",
+              set(got.values()) == {None}, got)
+        stand_in("ffprobe", "exec sleep 60\n")
+        saved, recording.LENGTHS_S, t0 = recording.LENGTHS_S, 1, time.monotonic()
+        try:
+            length = recording.lengths()
+            got = [length(clip) for _ in range(4)]
+        finally:
+            recording.LENGTHS_S = saved
+        cli = open(CLI).read()
+        check("the lengths of a list of videos have one time limit together: those past it aren't known, and that's all",
+              got == [None] * 4 and time.monotonic() - t0 < 10 and recording.LENGTHS_S == 60
+              and cli.count("recording.lengths()") == 2 and "probe_duration(" not in cli, (got, time.monotonic() - t0))
+    finally:
+        os.environ["PATH"] = path
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def description_checks():
     """What a description file (.json beside a video; the VM's to write in what's synced from it) can cost: one that's too
     big, too deep or no description at all is a recording without one, for the listing, `record moments` and the listing
@@ -2207,6 +2319,7 @@ def main():
         stop_cut_short_checks()
         own_name_checks()
         last_steps_checks()
+        probe_checks()
         description_checks()
         shot_checks()
         task_sync_checks()
