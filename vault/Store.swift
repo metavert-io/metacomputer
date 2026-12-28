@@ -474,6 +474,7 @@ func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload {
     guard let p = try? JSONDecoder().decode(Payload.self, from: Data(plain)) else {
         throw VaultError("the vault's contents are damaged")
     }
+    for r in p.rules ?? [] { _ = ruleEnds.end(r) }          // (what's left of a rule is counted from when it's first read)
     return p
 }
 

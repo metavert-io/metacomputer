@@ -3636,8 +3636,8 @@ person at it, and without it there is none. It covers:
 - **unattended rules:** `--for` required (at most 30 days), none for identity providers,
   covering only sessions in the project (never a request that only claims one with
   `--on-behalf-pid`, which is recorded as unverified), site rules, removal, expiry (on time
-  too when the Mac's date is set back meanwhile), `--passphrase` with and without the right
-  passphrase;
+  too when the Mac's date is set back meanwhile, or was before the rule was made),
+  `--passphrase` with and without the right passphrase;
 - **binding:** a use covered by a grant or a rule is still checked in the VM and the
   value goes only to the site checked, including a site rule on the secret's second
   site;

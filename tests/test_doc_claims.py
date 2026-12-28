@@ -1189,23 +1189,26 @@ DATE_ALLOWED = (                                                          # why 
 
 def ends_by_steady_clock():
     """The vault's ends and waits are Moments (CLOCK_MONOTONIC_RAW: it counts sleep, and no date moves it); a Date() measures none,
-    in the vault or a rail, but where DATE_ALLOWED says; a rule's end, kept as a date, goes by dateNotSetBack."""
+    in the vault or a rail, but where DATE_ALLOWED says; a rule's end, kept as a date, is one too from when the vault is first read
+    with that rule in it."""
     import glob
     left = {f: raw(f) for f in sorted(os.path.relpath(p, LAB) for p in glob.glob(LAB + "/vault/*.swift") + glob.glob(LAB + "/payments/*/vault/*.swift"))}
     for piece, f, n in DATE_ALLOWED:
         if left[f].count(piece) != n:
             return False
         left[f] = left[f].replace(piece, "")
-    u, sv = raw("vault/Util.swift"), raw("vault/Server.swift")
+    u, sv, ap = raw("vault/Util.swift"), raw("vault/Server.swift"), raw("vault/Approvals.swift")
     return (not any(DATE_AS_CLOCK.search(text) for text in left.values())
             and "init() { at = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }" in u
             and "self.expires = Moment().addingTimeInterval(TimeInterval(seconds))" in sv and 'if Moment() >= expires { why = "time is up"; break }' in sv
             and all("let expires: Moment\n" in raw(f) for f in ("vault/Server.swift", "vault/Codes.swift", "vault/PaymentServer.swift"))
             and "var expires: Moment " in raw("vault/Proxy.swift") and "let limit: Moment " in raw("vault/Proxy.swift")
             and "let limit = now.addingTimeInterval(maxLifetime)" in raw("vault/Proxy.swift")
-            and "var live: Bool { dateNotSetBack().timeIntervalSince1970 < expires_unix }" in raw("vault/Approvals.swift")
-            and "func dateNotSetBack() -> Date { max(Date(), firstDate.addingTimeInterval(-firstMoment.timeIntervalSinceNow)) }" in u
-            and "_ = dateNotSetBack()" in sv and "guard let seconds = parseDuration(dur), seconds <= 12 * 3600 else {" in raw("vault/Commands.swift"))
+            and "var timeLeft: TimeInterval { min(expires_unix - Date().timeIntervalSince1970, ruleEnds.end(self).timeIntervalSinceNow) }" in ap
+            and "var live: Bool { timeLeft > 0 }" in ap
+            and "let e = ends[rule] ?? Moment().addingTimeInterval(r.expires_unix - Date().timeIntervalSince1970)" in ap
+            and "for r in p.rules ?? [] { _ = ruleEnds.end(r) }" in raw("vault/Store.swift")
+            and "guard let seconds = parseDuration(dur), seconds <= 12 * 3600 else {" in raw("vault/Commands.swift"))
 
 
 def same_account_keeps_id():

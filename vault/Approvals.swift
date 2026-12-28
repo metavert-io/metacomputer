@@ -113,7 +113,9 @@ struct UnattendedRule: Codable {
     var targets: [String]? = nil    //   unchecked as a capture rule's), for these targets (patterns), each key with
     var lifetime_s: Int? = nil      //   this lifetime
 
-    var live: Bool { dateNotSetBack().timeIntervalSince1970 < expires_unix }
+    /// How long it still holds, in seconds (0 or less: it has ended).
+    var timeLeft: TimeInterval { min(expires_unix - Date().timeIntervalSince1970, ruleEnds.end(self).timeIntervalSinceNow) }
+    var live: Bool { timeLeft > 0 }
 
     func covers(use u: String, name: String, site s: String?, who: Requester) -> Bool {
         guard use == u, live, let p = who.project, who.claudePID != nil, insideAny(p, [project]) else { return false }
@@ -187,11 +189,29 @@ struct UnattendedRule: Codable {
         var d = record
         d["id"] = id
         d["created"] = created
-        d["expires_in_s"] = max(0, Int(expires_unix - dateNotSetBack().timeIntervalSince1970))
+        d["expires_in_s"] = max(0, Int(timeLeft))
         d["what"] = what
         return d
     }
 }
+
+/// When each unattended rule ends for this process, whatever the Mac's date is set to: a rule is kept with a date, so what's
+/// left of it is measured once, when the process first reads it (decryptPayload), and counted on the steady clock from there.
+/// A date set back later gives it no more time.
+final class RuleEnds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ends: [String: Moment] = [:]
+
+    func end(_ r: UnattendedRule) -> Moment {
+        lock.lock()
+        defer { lock.unlock() }
+        let rule = "\(r.id)|\(r.expires_unix)"
+        let e = ends[rule] ?? Moment().addingTimeInterval(r.expires_unix - Date().timeIntervalSince1970)
+        ends[rule] = e
+        return e
+    }
+}
+let ruleEnds = RuleEnds()
 
 extension Payload {
     /// The unattended rules that let a use of this secret, or a load of this sealed session, go ahead without asking: those

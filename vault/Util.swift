@@ -307,11 +307,6 @@ struct Moment: Comparable, Sendable {
     var date: Date { Date().addingTimeInterval(timeIntervalSinceNow) }
 }
 
-/// The Mac's date, but never earlier than when this process first asked plus the time since: what's kept with a date and ends
-/// by it (an unattended rule) gets no more time from a date set back meanwhile.
-func dateNotSetBack() -> Date { max(Date(), firstDate.addingTimeInterval(-firstMoment.timeIntervalSinceNow)) }
-private let firstMoment = Moment(), firstDate = Date()
-
 func isoTime(_ m: Moment) -> String { isoTime(m.date) }
 func isoTime(_ d: Date = Date()) -> String {
     let f = ISO8601DateFormatter()

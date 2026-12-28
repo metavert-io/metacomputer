@@ -289,7 +289,6 @@ final class UnlockServer {
         (self.requirePresence, self.presenceWhy, self.presenceWarning) = presence
         self.seconds = seconds
         self.expires = Moment().addingTimeInterval(TimeInterval(seconds))
-        _ = dateNotSetBack()                // (counted from here on)
         // The person's own setting, as bin/metacomputer passed it to this unlock (the unlock always has their terminal).
         self.interactivePrompts = ProcessInfo.processInfo.environment["MCOMP_INTERACTIVE_PROMPTS"] == "on"
         #if MCOMP_VAULT_TESTING

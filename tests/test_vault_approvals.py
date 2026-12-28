@@ -801,7 +801,7 @@ def run(td, procs):
 
     # --- 4c. a rule is kept with the date it ends on: setting the Mac's date back while the vault is unlocked adds nothing ----
     clocks = clockshift.Clocks(os.path.join(td, "clocks"), BIN)
-    u = start_unlock(["--for", "2h", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60",
+    u = start_unlock(["--for", "8h", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60",
                                                    **clocks.env), clocks.program)
     web_rule = add_rule("--secret", "web-each", "--project", proj1)
 
@@ -817,6 +817,24 @@ def run(td, procs):
     check("the Mac's date set back two hours: an unattended rule for 1 h covers its use until that hour has passed, and not after",
           covered == (False, 0) and len(left) == 1 and 0 < left[0] <= 3600 and ended == (True, 2), (web_rule, covered, left, ended))
     client("rule", "remove", web_rule)
+    # A rule made when the date has been set back already: with macOS's dialog the unlock process makes it, with the passphrase
+    # another one does.
+    late, slept = {}, 3700
+    for how in ("dialog", "passphrase"):
+        made = ["rule", "add", "--secret", "web-each", "--project", proj1, "--for", "1h"]
+        if how == "dialog":
+            r = client(*made)
+            rc, out = r.returncode, r.stdout + r.stderr
+        else:
+            rc, out = tty([clocks.program, *made, "--passphrase"], [("Vault passphrase", PASS + "\n")], extra=clocks.env)
+        rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+        now_ = rules_now() == [rid], ruled_use()
+        slept += 3700
+        clocks.set(date=-7200, asleep=slept)
+        late[how] = (rc, *now_, rules_now(), ruled_use())
+        client("rule", "remove", rid)
+    check("a rule for 1 h made after the date was set back holds for that hour: it's listed and covers its use, and ends when the hour "
+          "has passed", all(x == (0, True, (False, 0), [], (True, 2)) for x in late.values()), late)
     clocks.set()
     lock(u)
 
