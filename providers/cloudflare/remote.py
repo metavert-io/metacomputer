@@ -243,6 +243,19 @@ def adopt_lost(R, s, a, rd, st, lost):
     return st
 
 
+def check_there(R, s, a, st):
+    """Refused (lib/remote.py CantTell) when the computer's Worker isn't found, though its record says it was made, and
+    nothing shows that these credentials are for the account it was made in: it may run, and bill, in another one."""
+    made = st.get("instance") or st.get("made_worker")
+    if made and a.rest.script_settings(cf.worker_of(s)) is None and not R.gone_here(s, st, a, made):
+        raise R.cant_tell(s, a, made)
+
+
+# What a deleted computer's record drops: its Worker, what was made for it, and whose account it was in.
+GONE_KEYS = ("instance", "launching", "url", "do_id", "made_image", "worker_sent", "made_worker", "namespace",
+             "made_app", "deleting", "made_in", "ended")
+
+
 def residue_words(out):
     """What Cloudflare keeps of a deleted computer, in words, and as data for its log folder."""
     snaps = out.get("residue")
@@ -354,6 +367,8 @@ def create(R, s, a, rd, st, op):
               "deleting it", file=sys.stderr)
         delete_everything(R, s, a, rd, adopt_lost(R, s, a, rd, st, lost))
         st = R.read_state(rd)
+    elif st.get("worker_sent") and not R.gone_here(s, st, a):
+        raise R.cant_tell(s, a)
     elif st.get("made_image") and not st.get("instance"):
         # An earlier try copied the image but never uploaded a Worker: its manifest is this computer's to replace.
         pass
@@ -361,7 +376,7 @@ def create(R, s, a, rd, st, op):
     keep = {k: v for k, v in st.items() if k in ("ops",)}
     worker = cf.worker_of(s)
     try:
-        R.write_state(rd, dict(keep, provider=a.name, launching=op, launch_t=t0, worker=worker))
+        R.write_state(rd, dict(keep, provider=a.name, launching=op, launch_t=t0, worker=worker, **R.where_made(a)))
     except OSError as e:
         raise R.Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was made") from None
 
@@ -387,7 +402,8 @@ def create(R, s, a, rd, st, op):
     cur = R.read_state(rd)
     st = {"provider": a.name, "created": R.now(), "launch_started": t0, "op": op, "made_by_build": True,
           "policy": "internet", "instance": cf.instance_id(worker, ws["do"]), "do_id": ws["do"], "ops": cur.get("ops"),
-          **{k: cur[k] for k in ("made_image", "worker_sent", "made_worker", "namespace", "made_app") if k in cur},
+          **{k: cur[k] for k in ("made_image", "worker_sent", "made_worker", "namespace", "made_app", "made_in")
+             if k in cur},
           **got}
     try:
         R.write_state(rd, st)
@@ -410,8 +426,10 @@ def abort(R, s, a, rd, st, op, keep):
         lost = resolve_lost(R, a, s, st)
         if lost:
             st = adopt_lost(R, s, a, rd, st, lost)
+        elif st.get("worker_sent") and not R.gone_here(s, st, a):
+            raise R.cant_tell(s, a)
     if not st.get("instance") and not st.get("made_worker") and not st.get("made_image"):
-        st = {k: v for k, v in st.items() if k not in ("launching", "worker_sent")}
+        st = {k: v for k, v in st.items() if k not in ("launching", "worker_sent", "made_in")}
         R.write_state(rd, dict(st, aborted=R.now()))
         remove_key(s)
         print("nothing to delete: no Worker was made", file=sys.stderr)
@@ -424,11 +442,10 @@ def abort(R, s, a, rd, st, op, keep):
             R.write_state(rd, dict(R.read_state(rd), kept=R.now()))
         print("stopped")
         return 0
+    check_there(R, s, a, st)
     stop_broker(R, s)
     delete_everything(R, s, a, rd, st)
-    st = {k: v for k, v in R.read_state(rd).items()
-          if k not in ("instance", "launching", "op", "url", "do_id", "made_image", "worker_sent", "made_worker",
-                       "namespace", "made_app")}
+    st = {k: v for k, v in R.read_state(rd).items() if k not in (*GONE_KEYS, "op")}
     R.write_state(rd, dict(st, aborted=R.now()))
     print(f"deleted the control Worker this build made, its container and its image ({a.manifest['label']})",
           file=sys.stderr)
@@ -461,14 +478,25 @@ def wake(R, s, a, rd, st):
 def delete(R, s, a, rd, st, args):
     """vm delete at Cloudflare: the recorded Worker with its container application, container and image's manifest
     (journaled first), or one a lost launch made (its bindings, looked for over the visibility window). The record goes
-    only when nothing of it shows; what Cloudflare keeps (snapshots) is said, with dates."""
+    only when nothing of it shows; what Cloudflare keeps (snapshots) is said, with dates. What isn't found is gone only
+    in the account it was made in (check_there); where nothing shows that, nothing is changed, unless the person has
+    looked (--checked-provider)."""
+    try:
+        check_there(R, s, a, st)
+        if not st.get("instance") and st.get("launching"):
+            lost = resolve_lost(R, a, s, st)
+            if lost:
+                print("deleting a Worker launched for it that this Mac had no record of (its bindings show it)",
+                      file=sys.stderr)
+                st = adopt_lost(R, s, a, rd, st, lost)
+            elif st.get("worker_sent") and not R.gone_here(s, st, a):
+                raise R.cant_tell(s, a)
+    except R.CantTell:
+        if not args.checked_provider:
+            raise
+        stop_broker(R, s)
+        return R.let_go(s, a, rd, st, st.get("instance") or st.get("made_worker"), drop=GONE_KEYS)
     stop_broker(R, s)
-    if not st.get("instance") and st.get("launching"):
-        lost = resolve_lost(R, a, s, st)
-        if lost:
-            print("deleting a Worker launched for it that this Mac had no record of (its bindings show it)",
-                  file=sys.stderr)
-            st = adopt_lost(R, s, a, rd, st, lost)
     if st.get("instance") or st.get("made_worker") or st.get("made_image") or st.get("deleting"):
         if st.get("deleting") and not st.get("instance"):
             st = dict(st, **{k: v for k, v in st["deleting"].items() if k in ("namespace", "repo", "digest") and v})
@@ -477,9 +505,7 @@ def delete(R, s, a, rd, st, args):
                else "its control Worker was gone already; deleted what was left of it"), file=sys.stderr)
     else:
         remove_key(s)
-    st = {k: v for k, v in R.read_state(rd).items()
-          if k not in ("instance", "launching", "url", "do_id", "made_image", "worker_sent", "made_worker", "namespace",
-                       "made_app", "deleting")}
+    st = {k: v for k, v in R.read_state(rd).items() if k not in GONE_KEYS}
     R.write_state(rd, dict(st, deleted=R.now()))
     return 0
 

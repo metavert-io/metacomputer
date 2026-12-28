@@ -186,6 +186,7 @@ class Sprites(RemoteVM):
     it one)."""
     name = "sprites"
     manifest = MANIFEST
+    thing = "Sprite"
 
     def __init__(self, computers=None, states=None, cli=None):
         super().__init__(computers, states)
@@ -221,12 +222,19 @@ class Sprites(RemoteVM):
                                f"in {st.get('org')}: nothing was done")
         cur = self.cli.info(org, sprite)
         if cur is None:
-            raise AdapterError(f"{name}'s Sprite ({sprite} in {org}) is gone from Fly: nothing was done "
-                               f"(metacomputer vm delete {name} forgets it)")
+            raise AdapterError(f"{name}'s Sprite ({sprite} in {org}) isn't found at Fly with this sign-in: nothing was "
+                               f"done. If it's the one {name} was made with, the Sprite was deleted there: metacomputer "
+                               f"vm delete {name}")
         if cur.get("id") != st["instance"] or (cur.get("organization") not in (None, org)):
             raise AdapterError(f"the Sprite named {sprite} in {org} isn't the one {name} was made as (another id: deleted "
                                "and made again since?): metacomputer leaves it alone, and nothing was done")
         return org, sprite, st
+
+    def witness(self, name, st):
+        """Whether this sign-in is for the organization the Sprite was made in: its record names it, and its Sprites can
+        be listed. Not for "personal": every Fly account calls its own that, so the name doesn't say whose it is."""
+        org, _sprite = self._where(name)
+        return st.get("org") == org and org != "personal" and self.cli.lists(org)
 
     # lifecycle
     def create(self, name, region=None, size=None, persist="auto", op=None):

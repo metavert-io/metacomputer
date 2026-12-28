@@ -119,6 +119,7 @@ class StandIn:
 
     def __init__(self, region=REGION):
         self.region = region
+        self.zones = tuple(region + z[-1] for z in ZONES)
         self.vpcs, self.igws, self.rts, self.subnets, self.acls, self.sgs = {}, {}, {}, {}, {}, {}
         self.ins, self.eips, self.keys, self.vols = {}, {}, {}, {}
         self.tokens = {}
@@ -131,8 +132,8 @@ class StandIn:
         self.md_stuck = False       # a metadata change that never reaches applied
         self.md_stale = 0           # reads after a metadata change that still show the old setting
         self.busy = {}              # resource id -> how many more deletes say DependencyViolation
-        self.offers = {"t4g.medium": ZONES[1:], "t4g.large": ZONES, "m7g.large": ZONES, "t3.medium": ZONES,
-                       "t3.large": ZONES, "m7i.large": ZONES}
+        self.offers = {"t4g.medium": self.zones[1:], "t4g.large": self.zones, "m7g.large": self.zones,
+                       "t3.medium": self.zones, "t3.large": self.zones, "m7i.large": self.zones}
         self.signed = []
         # EC2 Mac: dedicated hosts, the account's quota for them (new accounts start at 0), whether EC2 has one free,
         # how many reads a Mac instance stays pending (they take minutes), how many a host stays pending (scrubbed) after
@@ -150,7 +151,7 @@ class StandIn:
         self.mac_pending_reads = 3
         self.scrub_reads = 2
         self.now = datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
-        self.offers["mac-m4.metal"] = ZONES[:2]
+        self.offers["mac-m4.metal"] = self.zones[:2]
 
     def nid(self, prefix):
         self.n += 1
@@ -248,7 +249,7 @@ class StandIn:
     # zones, offerings, images
     def a_DescribeAvailabilityZones(self, p):
         return {"availabilityZoneInfo": [{"zoneName": z, "zoneState": "available", "zoneType": "availability-zone"}
-                                         for z in ZONES]}
+                                         for z in self.zones]}
 
     def a_DescribeInstanceTypeOfferings(self, p):
         size = self.filters(p)["instance-type"][0]
@@ -1752,6 +1753,157 @@ def remote_fixes(td):
         R.CREDS.clear()
         R.CREDS.update(creds)
         os.environ.pop("MCOMP_LOCK_DIR", None)
+
+
+@contextlib.contextmanager
+def regions(td, tag):
+    """lib/remote.py against stand-ins for EC2 in us-east-2 and eu-west-1: (R, account, run). account() is a new account's
+    two regions, which every request goes to from then on; run(fn, ...) is (what it returned, its standard output, its
+    standard error, the refusal it raised or "")."""
+    import io
+    import provider_http
+    import remote as R
+    keep = {k: getattr(R, k) for k in ("user_data", "LOST_LAUNCH_GAP_S", "unresolved_dir", "guest_up", "API_FACTORY")}
+    creds, send, api_class, clock, now_in = dict(R.CREDS), provider_http.send, aws.AWSAPI, Clock(), {}
+    listed, lockdir = os.path.join(td, f"unresolved-{tag}"), os.environ.get("MCOMP_LOCK_DIR")
+    os.makedirs(listed)
+
+    def account(*stands):
+        if not stands:
+            stands = StandIn(), StandIn("eu-west-1")
+        now_in.clear()
+        now_in.update({f"ec2.{x.region}.amazonaws.com": x for x in stands})
+        return stands
+
+    def run(fn, *a):
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(*a)
+            except (R.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+    try:
+        R.user_data, R.LOST_LAUNCH_GAP_S, R.guest_up, R.API_FACTORY = (lambda s: "#cloud-config\n"), 0, (
+            lambda *a, **k: True), None
+        R.unresolved_dir = lambda: listed
+        os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, f"locks-{tag}")
+        provider_http.send = lambda m, url, hd, body, to: now_in[urllib.parse.urlsplit(url).hostname](m, url, hd, body, to)
+        aws.AWSAPI = lambda env, http, region=None: api_class(env, http, sleep=clock.sleep, clock=clock.now, region=region)
+        R.CREDS.clear()
+        R.CREDS.update({"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET})
+        yield R, account, run
+    finally:
+        for k, v in keep.items():
+            setattr(R, k, v)
+        provider_http.send, aws.AWSAPI = send, api_class
+        R.CREDS.clear()
+        R.CREDS.update(creds)
+        if lockdir is None:
+            os.environ.pop("MCOMP_LOCK_DIR", None)
+        else:
+            os.environ["MCOMP_LOCK_DIR"] = lockdir
+
+
+def where_it_was_made(td):
+    print("\na computer is looked for in the region it was made in, and one that isn't found is gone only when something else "
+          "of it is still there")
+    with regions(td, "made") as (R, account, run):
+        def box(tag, **kw):
+            rd = os.path.join(td, "made-" + tag)
+            os.makedirs(rd)
+            return dict(settings("box", rd), REGION="eu-west-1", **kw)
+
+        def args(**kw):
+            return A(**dict({"op": None, "keep": False, "network_too": False, "checked_provider": False, "force": True,
+                             "asked": True, "json": True, "offline": False}, **kw))
+
+        def state(s):
+            rc, out, _err, why = run(R.cmd_status, s, args())
+            return json.loads(out) if rc == 0 else {"why": why}
+        east, west = account()
+        s, sent = box("moved"), []
+        real = west.a_RunInstances
+        west.a_RunInstances = lambda p: (sent.append(R.read_state(s["RUN_DIR"])), real(p))[1]
+        run(R.cmd_create, s, args(op=OP1))
+        st = R.read_state(s["RUN_DIR"])
+        iid = st.get("instance")
+        check("a launch's journal has the region it's sent to, before it's sent", iid in west.ins
+              and [j.get("region") for j in sent] == ["eu-west-1"], (st, sent))
+        # Its settings changed since (REGION edited, or taken out and AWS_REGION another's): the record's region counts.
+        for what, now_s, env in (("its settings' REGION changed", dict(s, REGION=REGION), {}),
+                                 ("no REGION in its settings, and another AWS_REGION",
+                                  {k: v for k, v in s.items() if k != "REGION"}, {"AWS_REGION": REGION})):
+            R.CREDS.update(env)
+            got = state(now_s)
+            _rc, _o, _e, why = run(R.cmd_sleep, now_s, args())
+            stopped = west.ins[iid]["state"]
+            _rc, _o, _e, why2 = run(R.cmd_wake, now_s, args())
+            check(f"{what}: status, stop and start still ask where it was made", got.get("state") == "awake"
+                  and got.get("region") == "eu-west-1" and stopped == "stopped" and west.ins[iid]["state"] == "running"
+                  and not east.calls, (got, stopped, why, why2, east.actions()))
+            R.CREDS.pop("AWS_REGION", None)
+        rc, _o, _e, why = run(R.cmd_delete, dict(s, REGION=REGION), args(network_too=True))
+        check("...and vm delete deletes it there, with its network", rc == 0 and west.ins[iid]["state"] == "terminated"
+              and not west.subnets and not west.vpcs and not east.calls and not R.read_state(s["RUN_DIR"]).get("instance"),
+              (rc, why, west.ins[iid]["state"], east.actions()))
+        # A launch that got no answer, REGION changed before the next create: it's found and deleted where it was sent, and
+        # the new one goes where the settings say now.
+        east, west = account()
+        s = box("again")
+        west.lose["RunInstances"] = 99
+        run(R.cmd_create, s, args(op=OP1))
+        west.lose.clear()
+        rc, _o, _e, why = run(R.cmd_create, dict(s, REGION=REGION), args(op=OP2))
+        st = R.read_state(s["RUN_DIR"])
+        check("a launch with no answer in one region, then a create in another: the first one's instance is deleted where it "
+              "was sent, and the new one is made where the settings say", rc == 0
+              and [i["state"] for i in west.ins.values()] == ["terminated"] and st.get("region") == REGION
+              and [i["state"] for i in east.ins.values()] == ["running"], (rc, why, west.ins, east.ins))
+        # Another account's keys: EC2 doesn't find the instance there either.
+        mine = account()
+        s = box("account")
+        run(R.cmd_create, s, args(op=OP1))
+        before = R.read_state(s["RUN_DIR"])
+        theirs = account()
+        rc, _o, _e, why = run(R.cmd_delete, s, args(network_too=True))
+        check("vm delete with another account's keys: not found isn't gone. Refused, saying which credentials it needs and "
+              "what to run once the person has looked, and the record stays", rc is None
+              and all(w in why for w in ("with these credentials", "AWS_ACCESS_KEY_ID", "vm delete box --checked-provider"))
+              and R.read_state(s["RUN_DIR"]) == before and mine[1].ins[before["instance"]]["state"] == "running",
+              (rc, why))
+        got = state(s)
+        check("...status says it can't tell, never absent", got.get("state") == "unknown"
+              and "with these credentials" in str(got.get("note")), got)
+        rc, _o, err, why = run(R.cmd_delete, s, args(checked_provider=True))
+        listed = R.unresolved_launches()
+        account(*mine)
+        rc2, _o, _e, why2 = run(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=None))
+        check("...--checked-provider lets go of it here only and keeps it listed with its region, and a teardown with the right "
+              "keys (the command's region another) deletes it there", rc == 0 and rc2 == 0 and OP1 in err
+              and [(e["op"], e.get("instance"), e.get("region")) for e in listed] == [(OP1, before["instance"], "eu-west-1")]
+              and not [a for t in theirs for a in t.actions() if not a.startswith("Describe")]
+              and mine[1].ins[before["instance"]]["state"] == "terminated" and not R.unresolved_launches(),
+              (why, err, listed, why2, mine[1].ins))
+        # Ended by hand in the console: believed while its security group, or the network it was in, is still found.
+        for what, group, network in (("its security group", True, True), ("its network", False, True), ("nothing", False, False)):
+            _east, west = account()
+            s = box(what.split()[-1])
+            run(R.cmd_create, s, args(op=OP1))
+            st = R.read_state(s["RUN_DIR"])
+            west.ins.clear()
+            if not group:
+                west.sgs.pop(st["nsg"])
+            if not network:
+                for d in (west.vpcs, west.subnets, west.acls, west.sgs, west.igws, west.rts):
+                    d.clear()
+            rc, _o, _e, why = run(R.cmd_delete, s, args())
+            check(f"an instance that isn't found, with {what} of it still there: vm delete "
+                  + ("finishes" if network else "is refused, and the record stays"),
+                  (rc == 0 and not R.read_state(s["RUN_DIR"]).get("instance")) if network else
+                  (rc is None and "with these credentials" in why and R.read_state(s["RUN_DIR"]) == st), (rc, why))
 
 
 def teardown(td):
@@ -3292,6 +3444,7 @@ def main():
         policy()
         name_network()
         remote_fixes(td)
+        where_it_was_made(td)
         teardown(td)
         refusals()
         build_step()

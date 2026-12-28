@@ -175,6 +175,11 @@ the one layer, and the manifest's `outside_egress` says so.
 - **The token is team-wide.** Anyone with it can do anything in the team. It's in your secrets manager, in
   `lib/remote.py` for one command, and in the broker's memory while the computer is in use; never in a file, an
   argument, a log or another program's environment, and never in the sandbox.
+- **A sandbox is gone only in the project it was made in.** The team's and the project's IDs, which aren't secrets, are
+  kept in the computer's record on your Mac from its launch on, and a command for another team or project is refused,
+  naming the ones to put back. The record of a computer made before that has neither: when its sandbox isn't found,
+  `vm delete` changes nothing until you say you've looked ([gone, or only not
+  found](remote.md#gone-or-only-not-found)).
 - **Vercel holds what's in the VM.** Its screen, disk and whatever is typed into it are on Vercel's machines, and
   Vercel's own `ubuntu` account in it has sudo (that's the controller's channel, as the Mac's owner is for a VM there).
   Use a VM on your Mac for work you wouldn't put there. No file, secret or key of your Mac's goes to it.

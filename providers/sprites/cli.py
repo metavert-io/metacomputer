@@ -142,8 +142,16 @@ class SpriteCLI:
                                "JSON") from None
 
     def info(self, org, name):
+        """The Sprite's record; None only for a 404, which says there's none (an answer that isn't a record raises)."""
         d = self._json(org, f"/v1/sprites/{name}")
-        return d if isinstance(d, dict) else None
+        if d is not None and not isinstance(d, dict):
+            raise AdapterError("Fly's Sprites API answered with something that isn't the Sprite's record")
+        return d
+
+    def lists(self, org):
+        """Whether Fly lists this organization's Sprites for this sign-in (an organization it doesn't know: no)."""
+        d = self._json(org, "/v1/sprites")
+        return isinstance(d, dict) and any(isinstance(d.get(k), list) for k in ("sprites", "data"))
 
     def list(self, org, prefix=None):
         d = self._json(org, "/v1/sprites" + (f"?prefix={prefix}" if prefix else ""))

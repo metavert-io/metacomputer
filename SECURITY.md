@@ -2647,7 +2647,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   of the environment before anything else runs; `lib/remote.py`, the one program that calls OCI, is started with
   them, and nothing else metacomputer starts is (the hub, ssh, the helpers, the build's own commands). `lib/remote.py`
   takes them out of its own environment first and hands them to the adapter as a value, so nothing it starts either
-  (getconf, the settings resolver, ssh) gets them. What a provider says in an error (Hetzner Cloud, DigitalOcean,
+  (getconf, the settings resolver, ssh) gets them. None is written down, but for the ones that say only which account,
+  project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
+  (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
   error inside a successful answer (Hetzner's failed actions) too.
   Everything it makes is in the one compartment you name, tagged
@@ -2663,8 +2665,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   binding and the identity beside the computer's keys still name it, when the request arrives, again just before it's
   forwarded (its body may take minutes), and every second while its answer streams; otherwise the token is revoked,
   nothing (more) is sent and the tunnel is closed. A binding that names another computer gets a new tunnel, and the
-  tokens made for the computer before are pruned. `vm delete` removes the identity, revokes the VM's tokens in
-  whatever vault it uses, and locks the computer's own vault. A computer set up again (kept after a failed setup,
+  tokens made for the computer before are pruned. Once its provider has deleted the computer, `vm delete` removes the
+  identity, revokes the VM's tokens in whatever vault it uses, and locks the computer's own vault; one the provider
+  refused leaves all three as they were. A computer set up again (kept after a failed setup,
   even one whose launch answer was lost) gets its identity before its setup can finish; the setup refuses to finish
   without one.
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
@@ -2680,7 +2683,13 @@ provider's rules outside it where the provider enforces them, and no more than t
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. `net egress` (and DigitalOcean's
+  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
+  A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
+  project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
+  that isn't found is gone only while something else recorded for that computer (its firewall, its key) is still found
+  with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
+  and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
   read by its id and marked for its operation. Every error from a provider's
   facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
@@ -2891,7 +2900,8 @@ the first connection, read over Vercel's authenticated API), with these differen
   account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
   it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
   command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
-  printed or logged. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
+  printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
+  command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the
   providers above).
 - **Vercel's agent port is refused to every account but root.** Every sandbox has a listener on tcp 23456, on every
@@ -2965,7 +2975,8 @@ Worker's signed channel), with these differences:
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing
   (as every provider's credentials are) and reach `lib/remote.py` only: never the broker, ssh, the hub, the vault, a
-  file, an argument, a log or the container. Everything else (start, stop, checkpoints, the egress, the boot script,
+  file, an argument, a log or the container. (But for the ID, which isn't a secret: the computer's record on the Mac,
+  0600, keeps it, and a `vm delete` with another account's is refused, naming it.) Everything else (start, stop, checkpoints, the egress, the boot script,
   the logs, each SSH connection) uses **the computer's own key**: 64 random hex digits made on the Mac by `vm create`,
   kept 0600 beside its SSH keys (`~/.ssh/metacomputer-NAME/cloudflare-key`, refused if it's a link or readable by
   anyone else), uploaded once as the Worker's secret, read only by `lib/remote.py`, and handed to the computer's

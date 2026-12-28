@@ -85,3 +85,6 @@ docs/mint.md	Only `iam:CreateAccessKey`, `iam:ListAccessKeys` and `iam:DeleteAcc
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
 SECURITY.md	AWS can limit it to making, listing and deleting access keys for users under one path	mint.py	"Action": list(POLICY_ACTIONS),
+docs/aws.md	an instance that isn't found is gone only while its security group or its network is still found with the\s+same key, or EC2 still shows the instance as ended	adapter.py	return (super().witness(name, st) or bool(st.get("vpc") and self.api.network_by_id(st["vpc"]))
+docs/aws.md	an instance that isn't found is gone only while its security group or its network is still found with the\s+same key, or EC2 still shows the instance as ended	adapter.py	or bool(st.get("instance") and self.api.shown(st["instance"])))
+docs/aws.md	every later command for it works in the one it was made in, which its record keeps	adapter.py	made = {st["region"] for st in self.states.values()

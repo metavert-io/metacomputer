@@ -478,8 +478,11 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `lib/cloud/transport.py` (scripts/lib.sh `ssh_base`'s remote half and the vault's binding): its host key pinned as
   `mcomp-NAME`, never an address, never trusted on first use; a provider's tunnel registers there and runs through
   `lib/proxywrap.py`. Provider credentials come only from the environment and reach only `lib/remote.py`
-  (`remote_py`, `mc_export_provider_env`): never a file, an argument, a log or another child; `bin/metacomputer`,
-  `scripts/lib.sh` and `scripts/remote-build.sh` `export -n` them first thing. Its own firewall (`guest-firewall`,
+  (`remote_py`, `mc_export_provider_env`): never a file, an argument, a log or another child (but a computer's record
+  keeps the ones its manifest's CLI `account` names, which say where it was made and aren't secret); `bin/metacomputer`,
+  `scripts/lib.sh` and `scripts/remote-build.sh` `export -n` them first thing. A provider's "not found" is never taken
+  for gone by itself (`lib/remote.py` `gone_here`: the recorded account, or an adapter's `witness`; else `CantTell`,
+  nothing deleted or forgotten). Its own firewall (`guest-firewall`,
   fail-closed: the network requires it) is the boundary there, with the provider's rules outside it where the
   provider enforces them (OCI: a network security group per computer): never let metadata, link-local or private
   ranges through, never claim more outside isolation than the manifest's `outside_egress` (OCI can't filter

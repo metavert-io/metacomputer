@@ -2747,7 +2747,8 @@ CLAIMS = [
                 and '(its source)" 8 || lrc=$?' in f)(fn_src("guests/macos/cli.sh", "gs_macos_clone_from"))),
     ("docs/hosts.md", r"Only once the host has deleted it does this Mac let go of it: its identity",
      lambda m: (lambda f: 0 < f.find('remote_py delete --vm "$VM_NAME" --network-too \\') < f.find("remote_py identity --vm \"$VM_NAME\" --remove")
-                < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"') and f.find("hosted_first=1") > 0)
+                < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"')
+                and f.rfind("remote_py delete ") < f.find("remote_py identity "))
      (fn_src("scripts/vm-commands.sh", "vm_delete_remote"))
      and (lambda f: f.find('for label in sorted(n[len(pre):] for n in here if n.startswith(pre)):') < f.find('run_cli(["vm", "delete", hname'))
      (py_top_fn("lib/hostkit/agent.py", "_delete"))),
@@ -3331,6 +3332,32 @@ CLAIMS = [
      and 'user_tty || die "metacomputer cloud $* deletes' in raw("bin/metacomputer")
      and __import__("sessionvm").classify("cloud", ["teardown", "hetzner"]) == "act"
      and __import__("sessionvm").classify("vm", ["delete", "x", "--checked-provider"]) == "act"),
+    ("SECURITY.md", r"None is written down, but for the ones that say only which account,\s+project or region they're for",
+     lambda m: (lambda cli, names: not [k for p in names for k in cli(p)["account"] if re.search(r"TOKEN|KEY|SECRET|PEM|USER", k)]
+                and cli("oci")["account"] == ("OCI_REGION", "OCI_TENANCY", "OCI_COMPARTMENT"))(
+         __import__("cloud.manifests", fromlist=["cli"]).cli, __import__("cloud.registry", fromlist=["PROVIDERS"]).PROVIDERS)
+     and 'for k in manifests.cli(prov)["account"]}' in py_top_fn("lib/remote.py", "account_now")
+     and '"made_in": account_now(a.name)' in py_top_fn("lib/remote.py", "where_made")),
+    ("SECURITY.md", r"A command whose settings say another one than the computer's record .{0,90}? is refused before the provider is asked",
+     lambda m: 'check_account(s["VM_NAME"], cls, state or {})' in py_top_fn("lib/remote.py", "adapter_for")
+     and py_top_fn("lib/remote.py", "adapter_for").index("check_account(") < py_top_fn("lib/remote.py", "adapter_for").index("return cloud.adapter(")
+     and "**where_made(a)))" in py_top_fn("lib/remote.py", "cmd_create")),
+    ("SECURITY.md", r"a server\s+that isn't found is gone only while something else recorded for that computer \(its firewall, its key\) is still found\s+with the same credentials, or this Mac saw it end",
+     lambda m: 'return bool(a.witness(s["VM_NAME"], st))' in py_top_fn("lib/remote.py", "gone_here")
+     and 'if iid is not None and iid in (st.get("ended") or []):' in py_top_fn("lib/remote.py", "gone_here")
+     and "return bool(names) and all(k in was and was[k] == here.get(k) for k in names)" in py_top_fn("lib/remote.py", "same_account")
+     and all(c in py_top_fn("lib/remote.py", f) for f, c in (
+         ("cmd_delete", 'if recorded is None and not gone_here(s, st, a, st["instance"]):'),
+         ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
+         ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
+     and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
+    ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
+     lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
+         py_top_fn("lib/remote.py", "let_go"))),
+    ("docs/remote.md", r"`vm delete` asks the provider first\. Until the provider has deleted the computer, everything on your Mac stays as it was",
+     lambda m: (lambda f: f.rfind("remote_py delete ") < f.find("  events_watcher_stop\n") < f.find("remote_py identity ")
+                < f.find('"$VAULT_BIN" revoke') < f.find('"$VAULT_BIN" lock') < f.find('rm -f "$settings_file"'))(
+         fn_src("scripts/vm-commands.sh", "vm_delete_remote"))),
     ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation",
      lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
@@ -4936,7 +4963,7 @@ CLAIMS = [
     ("docs/remote.md", r"a group no computer's record on this Mac names, another Mac's or one whose record is gone, is never deleted on\s+its name",
      lambda m: "is never deleted on its name" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "pending = a.api.nsg_names()" in py_top_fn("lib/remote.py", "cmd_cloud")
-     and "ops=ops))" in py_top_fn("lib/remote.py", "cmd_create")
+     and "launching=op, ops=ops, " in py_top_fn("lib/remote.py", "cmd_create")
      and '"ops": mine.get("ops") or [op]' in py_top_fn("lib/remote.py", "cmd_create")),
     ("docs/remote.md", r"its\s+first rules, written after it's read again once the create's wait is over",
      lambda m: (lambda mk: mk.index("self.oci.wait_until(") < mk.index("who = self.nsg_owner(g.id)")

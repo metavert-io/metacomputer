@@ -306,6 +306,24 @@ All notable changes to metacomputer are recorded here. The format follows
   dropped the setting that says who made it, so `host remove` only forgot it here, and `status` and `rates` said nothing
   was billed, while it went on billing. `host add` now keeps every setting, and a host that lost this one is its
   provider's again. When such a host's line turns out unsafe, its settings stay, with the command that ends the host.
+- **A computer that isn't found with the credentials you gave isn't taken for deleted** (`lib/remote.py`, each
+  provider's adapter; docs/remote.md, "Gone, or only not found"). A provider says "not found" of a server in another
+  account, project or region too, so `vm delete` run with other credentials forgot a computer that went on running, and
+  billing. A computer's record now keeps where it was made (Oracle Cloud's region, tenancy and compartment, Vercel's
+  team and project, Cloudflare's account ID; never a key or a token), and a command for another one is refused, naming
+  what to put back. An EC2 computer is looked for in the region it was made in, whatever its settings say since. Where
+  the credentials don't say whose they are, and for every computer made before this version, a server that isn't found
+  counts as gone only while something else recorded for it (its firewall, its key) is still found. Otherwise `status`
+  says `unknown`, and `start`, `stop`, `vm delete` and a failed build's clean-up change nothing and say why. If you
+  deleted a server and its firewall by hand: `metacomputer vm delete NAME --checked-provider`, in your own terminal. If
+  you use more than one account, project or region at a provider, look there once for a server you thought was deleted.
+- **`vm delete` changes nothing on your Mac until the provider has deleted the computer** (`scripts/vm-commands.sh`). It
+  removed the computer's identity and API tokens and locked its vault first, so when the provider refused, or couldn't
+  be reached, the computer went on running cut off from its vault.
+- **A firewall that isn't there is no longer read as `EGRESS=off`** (`lib/cloud/vps.py`): for a DigitalOcean Droplet
+  whose firewall was deleted, `net status` says `unknown` for what's enforced outside, not `off`.
+- **An answer from Vercel or Fly without the sandbox, snapshot or Sprite asked for is an error**, not "there is none"
+  (`providers/vercel/api.py`, `providers/sprites/cli.py`).
 
 ## [0.10.0] - 2026-12-23
 

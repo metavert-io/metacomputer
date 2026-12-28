@@ -147,6 +147,13 @@ def resolve_lost(R, a, s, st):
         time.sleep(LOST_GAP_S)
 
 
+def check_there(R, s, a, st):
+    """Refused (lib/remote.py CantTell) when the computer's recorded sandbox isn't found, and nothing shows that these
+    credentials are for the project it was made in: it may run, and bill, in another one."""
+    if st.get("instance") and a.api.sandbox(vc.sandbox_of(s)) is None and not R.gone_here(s, st, a, st["instance"]):
+        raise R.cant_tell(s, a, st["instance"])
+
+
 def delete_everything(R, s, a, rd, st):
     """The computer's sandbox and every snapshot of it (adapter.delete), its snapshots journaled in the record
     (snapshots_to_delete, durably) before anything is deleted, so a try that's cut off is finished by the next from the
@@ -155,7 +162,7 @@ def delete_everything(R, s, a, rd, st):
         cur = R.read_state(rd)
         R.write_state(rd, dict(cur, snapshots_to_delete=sorted(set(cur.get("snapshots_to_delete") or []) | set(ids))))
     a.states[s["VM_NAME"]] = dict(st, snapshots_to_delete=R.read_state(rd).get("snapshots_to_delete") or [])
-    out = a.delete(s["VM_NAME"], journal=journal)
+    out = a.delete(s["VM_NAME"], journal=journal, ended=lambda: R.note_ended(rd, st["instance"]))
     left = out.get("snapshots_left") or []
     cur = R.read_state(rd)
     if left:
@@ -186,10 +193,13 @@ def create(R, s, a, rd, st, op):
               "deleting it", file=sys.stderr)
         delete_everything(R, s, a, rd, adopt_lost(R, s, a, rd, st, lost))
         st = R.read_state(rd)
+    elif st.get("launching") and not R.gone_here(s, st, a):
+        raise R.cant_tell(s, a)
     t0 = time.time()
-    st = {k: v for k, v in st.items() if k not in ("kept", "aborted", "deleted", "instance", "launching", "op")}
+    st = {k: v for k, v in st.items() if k not in ("kept", "aborted", "deleted", "instance", "launching", "op", "ended",
+                                                   "let_go")}
     try:
-        R.write_state(rd, dict(st, provider=a.name, launching=op, launch_t=t0))
+        R.write_state(rd, dict(st, provider=a.name, launching=op, launch_t=t0, **R.where_made(a)))
     except OSError as e:
         raise R.Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was made") from None
     print(f"metacomputer: making {s['VM_NAME']} on {a.manifest['label']} (the sandbox {vc.sandbox_of(s)}, "
@@ -198,7 +208,7 @@ def create(R, s, a, rd, st, op):
     made = a.create(s["VM_NAME"], region=s.get("REGION") or None, size=s.get("SIZE") or None,
                     persist=s.get("PERSIST") or "auto", op=op)
     st = {"provider": a.name, "created": R.now(), "launch_started": t0, "op": op, "made_by_build": True,
-          "policy": "internet", **made}
+          "policy": "internet", **R.where_made(a), **made}
     try:
         R.write_state(rd, st)
     except OSError as e:
@@ -215,13 +225,16 @@ def create(R, s, a, rd, st, op):
 def abort(R, s, a, rd, st, op, keep):
     """A failed build's clean-up at Vercel: the sandbox this operation made (recorded, or a lost launch found by its
     tag over Vercel's visibility delay) is deleted with every snapshot of it; --keep stops it instead (stopped, it
-    bills its snapshot only). "Nothing was made" only once the whole window has passed with nothing found."""
+    bills its snapshot only). "Nothing was made" only once the whole window has passed with nothing found, in the
+    project it was launched in."""
     if not st.get("instance") and st.get("launching") == op:
         lost = resolve_lost(R, a, s, st)
         if lost:
             st = adopt_lost(R, s, a, rd, st, lost)
+        elif not R.gone_here(s, st, a):
+            raise R.cant_tell(s, a)
     if not st.get("instance"):
-        st = {k: v for k, v in st.items() if k != "launching"}
+        st = {k: v for k, v in st.items() if k not in ("launching", "made_in")}
         R.write_state(rd, dict(st, aborted=R.now()))
         print("nothing to delete: no sandbox was made", file=sys.stderr)
         return 0
@@ -233,10 +246,11 @@ def abort(R, s, a, rd, st, op, keep):
             R.write_state(rd, dict(st, kept=R.now()))
         print("stopped")
         return 0
+    check_there(R, s, a, st)
     stop_broker(R, s)
     delete_everything(R, s, a, rd, st)
     st = {k: v for k, v in R.read_state(rd).items()
-          if k not in ("instance", "launching", "op", "checkpoints", "checkpoint_times")}
+          if k not in ("instance", "launching", "op", "checkpoints", "checkpoint_times", "made_in", "ended")}
     R.write_state(rd, dict(st, aborted=R.now()))
     print(f"deleted the sandbox this build made and its snapshots ({a.manifest['label']})", file=sys.stderr)
     return 0
@@ -267,19 +281,32 @@ def wake(R, s, a, rd, st):
 def delete(R, s, a, rd, st, args):
     """vm delete at Vercel: the recorded sandbox with its sessions and every snapshot (checkpoints too: journaled
     first, each read back until deleted), or one a lost launch made (its tag, looked for over Vercel's visibility
-    delay). The record goes only when nothing of it is left."""
+    delay). The record goes only when nothing of it is left. What isn't found is gone only in the project it was made in
+    (check_there); where nothing shows that, nothing is changed, unless the person has looked (--checked-provider)."""
+    try:
+        check_there(R, s, a, st)
+        if not st.get("instance") and st.get("launching"):
+            lost = resolve_lost(R, a, s, st)
+            if lost:
+                print("deleting a sandbox launched for it that this Mac had no record of (its tag shows it)",
+                      file=sys.stderr)
+                st = adopt_lost(R, s, a, rd, st, lost)
+            elif not R.gone_here(s, st, a):
+                raise R.cant_tell(s, a)
+    except R.CantTell:
+        if not args.checked_provider:
+            raise
+        stop_broker(R, s)
+        return R.let_go(s, a, rd, st, st.get("instance"),
+                        drop=("instance", "launching", "checkpoints", "checkpoint_times", "snapshots_to_delete"))
     stop_broker(R, s)
-    if not st.get("instance") and st.get("launching"):
-        lost = resolve_lost(R, a, s, st)
-        if lost:
-            print("deleting a sandbox launched for it that this Mac had no record of (its tag shows it)", file=sys.stderr)
-            st = adopt_lost(R, s, a, rd, st, lost)
     if st.get("instance"):
         out = delete_everything(R, s, a, rd, st)
         print(("deleted the sandbox and its " if out["deleted"] else "its sandbox was gone already; deleted its ")
               + f"{len(out.get('snapshots_deleted') or [])} remaining snapshot(s)", file=sys.stderr)
     st = {k: v for k, v in R.read_state(rd).items()
-          if k not in ("instance", "launching", "checkpoints", "checkpoint_times", "snapshots_to_delete")}
+          if k not in ("instance", "launching", "checkpoints", "checkpoint_times", "snapshots_to_delete", "made_in",
+                       "ended")}
     R.write_state(rd, dict(st, deleted=R.now()))
     return 0
 

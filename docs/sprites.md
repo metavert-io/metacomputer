@@ -138,6 +138,10 @@ unanswered). There's no firewall in the guest: this is the one layer, and the ma
 - **Fly's sign-in stays Fly's.** metacomputer runs the `sprite` command with only `HOME`, `PATH` and `LANG`, never
   sees its token, and runs `sprite exec` with `--no-port-forward` (it would otherwise forward ports a command opens
   in the Sprite to your Mac).
+- **Another sign-in isn't taken for a deleted Sprite.** One that isn't found is gone only when this sign-in can list the
+  organization it was made in (never told of `personal`, which every Fly account calls its own organization); otherwise
+  `vm delete` changes nothing until you sign in as before, or say you've looked ([gone, or only not
+  found](remote.md#gone-or-only-not-found)).
 
 ## What it costs
 

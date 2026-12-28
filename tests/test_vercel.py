@@ -26,6 +26,8 @@
   the sandbox's loopback only; provision.sh's vercel target; the scripts' command-line rules.
 """
 import base64
+import contextlib
+import io
 import json
 import os
 import re
@@ -82,7 +84,8 @@ def raises(fn, *a, kind=Exception, **k):
 class Stand:
     """Vercel's Sandbox REST API in memory: its HTTP (send's signature) and its output stream. Every call logged."""
 
-    def __init__(self, plan="hobby"):
+    def __init__(self, plan="hobby", project=PROJECT):
+        self.project = project       # the one its sandboxes are in
         self.sandboxes, self.snapshots, self.cmds, self.log = {}, {}, {}, []
         self.plan, self.n, self.now = plan, 0, 1795630000000
         self.fail_next = {}          # (method, path prefix) -> (status, body), once
@@ -155,7 +158,7 @@ class Stand:
         m = re.fullmatch(r"/v2/sandboxes/([a-z0-9-]+)", path)
         if m and m.group(1) not in ("sessions", "snapshots"):
             name = m.group(1)
-            if q.get("projectId") != PROJECT:
+            if q.get("projectId") != self.project:
                 return 400, {"error": {"code": "bad_request", "message": "projectId"}}
             sb = self.sandboxes.get(name)
             if sb is None:
@@ -275,7 +278,8 @@ class Stand:
 
 
 def api_on(stand, **kw):
-    return vapi.API(env=dict(CREDS), http=stand.http, stream=stand.stream, sleep=lambda s: None, **kw)
+    return vapi.API(env=dict(CREDS, VERCEL_PROJECT_ID=stand.project), http=stand.http, stream=stand.stream,
+                    sleep=lambda s: None, **kw)
 
 
 def computer(name="box", **extra):
@@ -510,6 +514,13 @@ def adapter():
 
 
 # --- lib/remote.py and the hooks ---------------------------------------------------------------------------------
+def A(**kw):
+    """A command's arguments, as lib/remote.py parses them."""
+    return type("Args", (), dict({"op": None, "keep": False, "network_too": False, "checked_provider": False, "force": False,
+                                  "asked": False, "json": True, "offline": False, "set": None, "setup": False, "stdin": False,
+                                  "timeout": None, "max_output": None}, **kw))()
+
+
 class Box:
     def __init__(self, td, name="box"):
         self.rd = os.path.join(td, ".run-vms", name)
@@ -1064,7 +1075,9 @@ def review_lost_launch():
     with tempfile.TemporaryDirectory(prefix="mcvt.") as td:
         box = Box(td)
         a = vc.Vercel({"box": box.s}, {}, api=api_on(st))
-        remote.write_state(box.rd, {"provider": "vercel", "launching": OP, "launch_t": time.time()})
+        remote.CREDS.update(CREDS)          # (cleared below)
+        remote.write_state(box.rd, {"provider": "vercel", "launching": OP, "launch_t": time.time(),
+                                    "made_in": {"VERCEL_TEAM_ID": TEAM, "VERCEL_PROJECT_ID": PROJECT}})
         st.fail_calls[("GET", "/v2/sandboxes/box")] = 99
         e = raises(hooks.abort, remote, box.s, a, box.rd, remote.read_state(box.rd), OP, False)
         check("...Vercel not answering the lookups: refused, the journal kept (never success)", e is not None
@@ -1073,6 +1086,7 @@ def review_lost_launch():
         e = raises(hooks.abort, remote, box.s, a, box.rd, remote.read_state(box.rd), OP, False)
         check("...a launch that never shows over the whole window: then nothing was made, and said so", e is None
               and not remote.read_state(box.rd).get("launching") and remote.read_state(box.rd).get("aborted"), e)
+        remote.CREDS.clear()
 
 
 def review_delete_owner():
@@ -1086,6 +1100,153 @@ def review_delete_owner():
     st.sandboxes["box"]["sandbox"]["tags"]["mcop"] = OP
     st.sandboxes["box"]["sandbox"]["tags"]["metacomputer"] = "other"
     check("...another computer's tag: refused too", raises(a.delete, "box") is not None and "box" in st.sandboxes)
+
+
+def unclear_answers():
+    print("\nan answer that isn't about what was asked")
+    st = Stand()
+    a = api_on(st)
+    snap = "snap_" + "1" * 24
+    for what, look, path, bodies in (
+            ("sandbox", lambda: a.sandbox("box"), "/v2/sandboxes/box", ({}, {"sandbox": None}, {"sandbox": []})),
+            ("snapshot", lambda: a.get_snapshot(snap), "/v2/sandboxes/snapshots/", ({}, {"snapshot": None}, {"snapshot": "x"}))):
+        said = []
+        for body in bodies:
+            st.fail_next[("GET", path)] = (200, body)
+            said.append(raises(look, kind=AdapterError))
+        check(f"a {what} asked for, and an answer without it: an error, never 'there's none' (only a 404 says that)",
+              all(said) and not any(w.startswith("WRONG") for w in said) and look() is None, said)
+    with tempfile.TemporaryDirectory(prefix="mcvt.") as td:
+        box = Box(td)
+        a, out = made(st)
+        a.computers["box"] = box.s
+        rec = {"instance": out["instance"], "op": OP, "provider": "vercel"}
+        remote.write_state(box.rd, rec)
+        a.states["box"] = rec
+        st.fail_next[("GET", "/v2/sandboxes/box")] = (200, {})
+        e = raises(hooks.delete, remote, box.s, a, box.rd, rec, A())
+        check("...so a delete that gets one deletes nothing and keeps the record", e is not None and "box" in st.sandboxes
+              and remote.read_state(box.rd) == rec, (e, remote.read_state(box.rd)))
+        a.sleep("box")
+        snap = st.sandboxes["box"]["sandbox"]["currentSnapshotId"]
+        st.orphans = False
+        st.stuck.add(snap)
+        st.snapshots[snap]["status"] = "pending"
+        a.SNAPSHOT_GONE_S = 0
+        e = raises(hooks.delete, remote, box.s, a, box.rd, rec, A())
+        check("...and a snapshot is gone only once Vercel has none, or says deleted or failed: in any other state it's "
+              "named, and the record stays", e is not None and snap in e
+              and remote.read_state(box.rd).get("snapshots_to_delete") == [snap], (e, remote.read_state(box.rd)))
+
+
+def whose_project():
+    """A sandbox that isn't found is gone only in the project it was made in: in another one it may run, and bill."""
+    print("\nwith another team's or project's credentials")
+    where = {"VERCEL_TEAM_ID": TEAM, "VERCEL_PROJECT_ID": PROJECT}
+    others = {"VERCEL_TEAM_ID": "team_" + "n" * 24, "VERCEL_PROJECT_ID": "prj_" + "q" * 28}
+    kept = {k: getattr(hooks, k) for k in ("API_FACTORY", "start_broker", "LOST_GAP_S", "VISIBILITY_WINDOW_S")}
+    real_ask, bk.ask = bk.ask, lambda sock, req, timeout=5.0: None
+    hooks.start_broker, hooks.LOST_GAP_S, hooks.VISIBILITY_WINDOW_S = lambda *a, **k: "started", 0.01, 0.05
+
+    def use(stand, **creds):
+        remote.CREDS.clear()
+        remote.CREDS.update(CREDS, **creds)
+        hooks.API_FACTORY = lambda c: api_on(stand)
+
+    def run(fn, s, **kw):
+        """(what it returned, its standard output, its standard error, the refusal it raised or "")."""
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(s, A(**kw))
+            except (remote.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+
+    def cant_tell(why):
+        return all(w in why for w in ("with these credentials", "vm delete box --checked-provider", "own terminal"))
+    try:
+        with tempfile.TemporaryDirectory(prefix="mcvt.") as td:
+            box, st, journals = Box(td), Stand(), []
+            real_route = st.route
+            st.route = lambda m, path, q, d: (journals.append(remote.read_state(box.rd))
+                                              if (m, path) == ("POST", "/v3/sandboxes") else None,
+                                              real_route(m, path, q, d))[1]
+            use(st)
+            rc, _o, _e, why = run(remote.cmd_create, box.s, op=OP)
+            rec = remote.read_state(box.rd)
+            check("the team and the project a sandbox is made in are in its journal before it's made, and in its record; "
+                  "the token isn't", rc == 0 and [j.get("made_in") for j in journals] == [where]
+                  and rec.get("made_in") == where and TOKEN not in json.dumps(rec), (why, journals, rec))
+            for k, v in others.items():
+                nobody = Stand(project=others["VERCEL_PROJECT_ID"])
+                use(nobody, **{k: v})
+                for what, fn, kw in (("vm delete", remote.cmd_delete, {"network_too": True}),
+                                     ("vm delete --checked-provider", remote.cmd_delete, {"checked_provider": True}),
+                                     ("start", remote.cmd_wake, {}), ("stop", remote.cmd_sleep, {}),
+                                     ("status", remote.cmd_status, {}), ("net egress", remote.cmd_egress, {"set": "off"}),
+                                     ("a command in it", remote.provider_command, {"cmd": "exec", "argv": ["true"]}),
+                                     ("a failed build's clean-up", remote.cmd_abort, {"op": OP})):
+                    rc, out, _e, why = run(fn, box.s, **kw)
+                    check(f"{what} with another {k}: refused before Vercel is asked anything, naming it and what it was",
+                          rc is None and f"{k}={where[k]}" in why and v not in why and not out and not nobody.log
+                          and remote.read_state(box.rd) == rec, (rc, out, why, nobody.log))
+                check(f"...its state is unknown with another {k}, never absent",
+                      run(remote.cmd_state, box.s)[1].strip() == "unknown" and not nobody.log)
+            check("...and the sandbox still runs", st.sandboxes["box"]["session"]["status"] == "running")
+            # Made there and gone: believed from the same team and project.
+            use(st)
+            st.sandboxes.clear()
+            rc, _o, _e, why = run(remote.cmd_delete, box.s)
+            check("a sandbox deleted by hand, asked in the project it was made in: vm delete finishes", rc == 0
+                  and not remote.read_state(box.rd).get("instance"), (rc, why))
+
+        # A record from before the project was kept, asked in another one: a missing record of it is no match.
+        with tempfile.TemporaryDirectory(prefix="mcvt.") as td:
+            box, st, other = Box(td), Stand(), Stand(project=others["VERCEL_PROJECT_ID"])
+            use(st)
+            run(remote.cmd_create, box.s, op=OP)
+            rec = {k: v for k, v in remote.read_state(box.rd).items() if k != "made_in"}
+            remote.write_state(box.rd, rec)
+            use(other, VERCEL_PROJECT_ID=other.project)
+            for what, fn in (("vm delete", remote.cmd_delete), ("start", remote.cmd_wake), ("stop", remote.cmd_sleep)):
+                rc, out, _e, why = run(fn, box.s)
+                check(f"an older record, {what} in another project: not found isn't gone. Refused, saying how to go on, and "
+                      "the record stays", rc is None and cant_tell(why) and "absent" not in out
+                      and remote.read_state(box.rd) == rec, (rc, out, why))
+            rc, out, _e, why = run(remote.cmd_status, box.s)
+            got = json.loads(out) if out.startswith("{") else {}
+            check("...its status is unknown, with why", got.get("state") == "unknown"
+                  and "with these credentials" in str(got.get("note")), (out, why))
+            check("...and the sandbox still runs", st.sandboxes["box"]["session"]["status"] == "running")
+            rc, _o, err, why = run(remote.cmd_delete, box.s, checked_provider=True)
+            left = remote.read_state(box.rd)
+            check("...vm delete --checked-provider lets go of it here only, and says what to do if it was there after all",
+                  rc == 0 and "box" in st.sandboxes and not [c for c in other.log if c["method"] != "GET"]
+                  and not left.get("instance") and "delete it at Vercel" in err, (rc, why, err, left))
+
+        # A launch whose answer was lost, looked for in another project: nothing there says it made nothing.
+        with tempfile.TemporaryDirectory(prefix="mcvt.") as td:
+            box, st, other = Box(td), Stand(), Stand(project=others["VERCEL_PROJECT_ID"])
+            journal_, st.lose_create = {"provider": "vercel", "launching": OP, "launch_t": 1.0}, True
+            use(st)
+            run(remote.cmd_create, box.s, op=OP)
+            check("a launch whose answer was lost keeps where it was sent", remote.read_state(box.rd).get("made_in") == where)
+            remote.write_state(box.rd, journal_)            # as an older version's journal is
+            use(other, VERCEL_PROJECT_ID=other.project)
+            for what, fn, kw in (("vm create", remote.cmd_create, {"op": "b" * 32}), ("vm delete", remote.cmd_delete, {})):
+                rc, _o, _e, why = run(fn, box.s, **kw)
+                check(f"{what} over an older launch with no answer, in another project: refused, nothing made there and the "
+                      "journal kept", rc is None and cant_tell(why) and not other.sandboxes
+                      and remote.read_state(box.rd) == journal_, (rc, why, remote.read_state(box.rd)))
+            check("...and the sandbox it made still runs", "box" in st.sandboxes)
+    finally:
+        for k, v in kept.items():
+            setattr(hooks, k, v)
+        bk.ask = real_ask
+        remote.CREDS.clear()
 
 
 def review_idle():
@@ -1204,8 +1365,8 @@ def main():
         adapter()
         journal(td)
         broker()
-        for part in (lambda: review_firewall(td), review_cleanup, review_lost_launch, review_delete_owner, review_idle,
-                     review_peer):
+        for part in (lambda: review_firewall(td), review_cleanup, review_lost_launch, review_delete_owner,
+                     unclear_answers, whose_project, review_idle, review_peer):
             try:
                 part()
             except Exception as e:      # noqa: BLE001  (a scenario that can't run is a failure, never a crash)

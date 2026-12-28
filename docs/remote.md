@@ -71,7 +71,10 @@ metacomputer vm create arm1 --on oci [--size arm-2x12] [--egress internet|off] [
 **Credentials** come only from the environment of the command that needs them (`vm create`, `build`, `start`,
 `stop`, `status`'s provider line, `vm delete`, `cloud ...`), so hand them over from your secrets manager for that one
 command (most can run a command with secrets in its environment); nothing writes them to disk, puts them on a command line or prints them, and only `lib/remote.py` (the one
-program that talks to OCI) gets them: the hub, `ssh` and every other helper are started without them.
+program that talks to OCI) gets them: the hub, `ssh` and every other helper are started without them. Three of them
+aren't secrets but say where a computer is, and are the exception: its record on your Mac keeps the region, the tenancy
+and the compartment it was made in, and a later command with another one is refused, naming the one to put back
+([below](#gone-or-only-not-found)).
 
 | Variable | What |
 |---|---|
@@ -274,6 +277,30 @@ on it (it changes when your public address does), Vultr answers "Unauthorized IP
 which address to add (as a `/32`) and where (the key's access control, in Vultr's console). When a user's policy
 lacks a permission a call needs, metacomputer reports Vultr's own words for it and which call it was, rather than
 guess.
+
+## Gone, or only not found
+
+A provider gives the same answer, "not found", for a server that was deleted and for one that runs, and bills, in
+another account, project or region. So metacomputer never takes that answer alone to mean a computer is gone:
+
+- **A computer's record on your Mac says where it was made**, from its launch on, where the command's variables say it:
+  Oracle Cloud's region, tenancy and compartment, Vercel's team and project, Cloudflare's account ID (names and numbers,
+  never a key or a token). A command whose variables say another one is refused before the provider is asked anything;
+  it says which to put back, and what it was. Amazon EC2's region is in the record too, and a computer there is always
+  looked for in that region, whatever its settings or `AWS_REGION` say now.
+- **Where the credentials don't say** (a token of Hetzner Cloud, DigitalOcean or Vultr belongs to one project or account
+  without naming it, and EC2's keys do too), and for a computer made before its record kept this, a server that isn't
+  found is gone only when something else recorded for the same computer is still found with these credentials: its own
+  firewall, or its first-boot key.
+- **Otherwise nothing here can tell**, and nothing is changed, on your Mac or at the provider. `status` says `unknown`,
+  never `absent`; `start`, `stop`, `vm delete` and a failed build's clean-up refuse and say why. Run it again with the
+  credentials the computer was made with. If you've looked at the provider and nothing of it is there (say you deleted
+  the server and its firewall there by hand), `metacomputer vm delete NAME --checked-provider`, in your own terminal,
+  lets go of it on your Mac and deletes nothing there. Its operation stays listed by `metacomputer cloud status
+  PROVIDER`, as above, in case it was there after all.
+
+`vm delete` asks the provider first. Until the provider has deleted the computer, everything on your Mac stays as it was
+(its settings, its identity, its API tokens, its vault), so one that's refused or cut off can simply be run again.
 
 ## What a stopped computer costs
 

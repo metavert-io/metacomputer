@@ -61,7 +61,9 @@ secret exec metacomputer-cloud/CLOUDFLARE_API_TOKEN metacomputer-cloud/CLOUDFLAR
    **Only `vm create` and `vm delete` need them.** Starting, stopping, checkpoints, the egress, the logs and every
    connection use the computer's own key instead, which `vm create` makes on your Mac (64 random hex digits, kept 0600
    beside its SSH keys in `~/.ssh/metacomputer-work/cloudflare-key`, like its SSH keys and its live-view password) and
-   gives the Worker as its secret.
+   gives the Worker as its secret. The account's ID, which isn't a secret, is kept in the computer's record on your Mac
+   too, so a `vm delete` with another account's is refused, naming the one to use, rather than told the Worker is gone
+   ([gone, or only not found](remote.md#gone-or-only-not-found)).
 
 `vm create` writes `config/vms/work.env`, says the rate and what's kept, and asks before anything is made (`--yes`
 agrees). The build (`metacomputer --vm work build`, about 5 minutes):

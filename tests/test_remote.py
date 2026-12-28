@@ -1272,6 +1272,11 @@ def vps_drivers():
                   s.egress("box")["outside"] == "off" and vps.inbound_ok(off), off)
             s.apply_egress("box", "internet")
             check(f"{label}: ...and internet again", s.egress("box")["outside"] == "internet")
+            there = dict(h.fws)
+            h.fws.clear()
+            check(f"{label}: its firewall not there any more: what holds outside isn't known, never read as off",
+                  s.egress("box")["outside"] is None, s.egress("box"))
+            h.fws.update(there)
         else:
             check(f"{label}: its firewall filters only what comes in: nothing claimed outside, `net egress` can't set it there",
                   s.egress("box")["outside"] == "none" and isinstance(_err(s.apply_egress, "box", "off"), NotSupported)
@@ -3201,6 +3206,304 @@ def oci_groups():
         shutil.rmtree(rd, ignore_errors=True)
 
 
+def elsewhere():
+    """"Gone" is believed only from the account, project and region a computer was made in: asked with another one's
+    credentials, a provider answers "not found" for a server that runs and bills."""
+    print("\nwith another account's, project's or region's credentials")
+    import contextlib
+    import io
+    import remote as remote_mod
+    rd = tempfile.mkdtemp(prefix="mcelse-")
+    kept = {k: getattr(remote_mod, k) for k in ("user_data", "guest_up", "unresolved_dir", "LOST_LAUNCH_GAP_S",
+                                                "API_FACTORY")}
+    creds = dict(remote_mod.CREDS)
+    OP, OP2, OP3 = "1a" * 16, "2b" * 16, "3c" * 16
+    n = [0]
+
+    def args(**k):
+        return type("A", (), dict({"op": None, "keep": False, "network_too": False, "checked_provider": False,
+                                   "force": True, "asked": True, "json": True, "offline": False, "set": None,
+                                   "setup": False, "forget": None, "org": None}, **k))()
+
+    def box(prov):
+        n[0] += 1
+        d = os.path.join(rd, f"{prov}-{n[0]}")
+        os.makedirs(d)
+        with open(os.path.join(d, "admin.pub"), "w") as f:
+            f.write(KEY + " mcomp-box-admin\n")
+        # Each computer here has a list of unresolved launches of its own.
+        remote_mod.unresolved_dir = lambda: os.path.join(d, "list")
+        return {"VM_NAME": "box", "PLACE": prov, "PROVIDER": prov, "EGRESS": "internet", "RUN_DIR": d, "SSH_DIR": d}
+
+    def run(fn, *a):
+        """(what it returned, its standard output, its standard error, the refusal it raised or "")."""
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(*a)
+            except (remote_mod.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+
+    def record(s):
+        return remote_mod.read_state(s["RUN_DIR"])
+
+    def cant_tell(why, *words):
+        """A refusal that says it can't tell, and how to go on."""
+        return bool(why) and not why.startswith("WRONG") and all(
+            w in why for w in ("with these credentials", "vm delete box --checked-provider", "own terminal", *words))
+    try:
+        os.environ["MCOMP_LOCK_DIR"] = os.path.join(rd, "locks")
+        remote_mod.user_data = lambda s: "#cloud-config\n"
+        remote_mod.guest_up = lambda s_, st_, tries=3, wait=5.0: True
+        remote_mod.LOST_LAUNCH_GAP_S = 0
+        for prov in ("hetzner", "digitalocean", "vultr"):
+            label, token = cloud.ADAPTERS[prov].manifest["label"], VPS_ENV[prov]
+
+            def use(h, prov=prov):
+                api = vps_api(prov, h)
+                remote_mod.API_FACTORY = lambda: api
+                return api
+
+            def left(h):
+                return len(h.servers), len(h.fws), len(h.keys)
+            # Another project's token (its ids are its own), where another Mac is making a computer of the same name.
+            s, mine, theirs = box(prov), StandInREST(prov), StandInREST(prov)
+            theirs.n = 5000
+            use(mine)
+            run(remote_mod.cmd_create, s, args(op=OP))
+            before = record(s)
+            fw = plant_fw(theirs, prov, "box", OP2)
+            use(theirs).make_key("box", OP2, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther theirs")
+            theirs.calls.clear()
+
+            def untouched():
+                return (record(s) == before and left(mine) == (1, 1, 1) and fw in theirs.fws and len(theirs.keys) == 1
+                        and not [c for c in theirs.calls if c[0] != "GET"])
+            rc, _o, _e, why = run(remote_mod.cmd_delete, s, args(network_too=True))
+            check(f"{label}: vm delete with another project's token: not found isn't gone. It's refused, saying so, "
+                  "which credentials it needs and what to run once the person has looked; the record stays, and nothing "
+                  "of the same name there is deleted", rc is None and cant_tell(why, token) and before.get("instance")
+                  and untouched(), (rc, why, record(s), theirs.calls))
+            rc, out, _e, why = run(remote_mod.cmd_status, s, args())
+            st = json.loads(out) if out.startswith("{") else {}
+            check(f"{label}: ...status says it can't tell (unknown, with why), never absent",
+                  st.get("state") == "unknown" and "with these credentials" in str(st.get("note")), (out, why))
+            check(f"{label}: ...and so does state", run(remote_mod.cmd_state, s, args())[1].strip() == "unknown")
+            for what, fn in (("start", remote_mod.cmd_wake), ("stop", remote_mod.cmd_sleep)):
+                rc, out, _e, why = run(fn, s, args())
+                check(f"{label}: ...{what} is refused the same way: nothing is said to be gone or absent",
+                      rc is None and cant_tell(why, token) and "absent" not in out and untouched(), (rc, out, why))
+            if prov != "vultr":         # (nothing outside a Vultr computer holds its egress)
+                rc, _o, _e, why = run(remote_mod.cmd_egress, s, args(set="off"))
+                check(f"{label}: ...net egress changes no rule, and says not found, not gone", rc is None and untouched()
+                      and "with these credentials" in why and "gone" not in why, why)
+            # The person has looked, and says so: this Mac lets go of it, and nothing there is touched. It stays listed,
+            # so if it was there after all, a teardown with the right token finds it by its mark.
+            rc, _o, err, why = run(remote_mod.cmd_delete, s, args(checked_provider=True, network_too=True))
+            listed = remote_mod.unresolved_launches()
+            check(f"{label}: vm delete --checked-provider then lets go of it here only: nothing under its name there is "
+                  "deleted, and its operation stays listed, with the server's id", rc == 0 and not record(s).get("instance")
+                  and left(mine) == (1, 1, 1) and fw in theirs.fws and len(theirs.keys) == 1
+                  and not [c for c in theirs.calls if c[0] != "GET"]
+                  and [(e["op"], e["computer"], e["provider"], e.get("instance")) for e in listed]
+                  == [(OP, "box", prov, before["instance"])] and OP in err, (rc, why, err, listed, theirs.calls[-4:]))
+            use(mine)
+            rc, out, _e, why = run(remote_mod.cmd_cloud, args(provider=prov, action="teardown"))
+            check(f"{label}: ...and cloud teardown with the right token still finds the server and deletes it",
+                  rc == 0 and left(mine) == (0, 0, 0) and not remote_mod.unresolved_launches(), (why, out, left(mine)))
+            # Deleted by hand at the provider: gone is believed while something else recorded for it is still found.
+            for what, keep_fw, keep_key, other in (("its firewall", True, False, False), ("its key", False, True, False),
+                                                   ("a firewall that's now another computer's", True, False, True),
+                                                   ("nothing", False, False, False)):
+                s, h = box(prov), StandInREST(prov)
+                use(h)
+                run(remote_mod.cmd_create, s, args(op=OP))
+                h.servers.clear()
+                for f in h.fws.values():
+                    f["applied_to"], f["droplet_ids"] = [], []
+                    if other:
+                        f["labels"] = {"metacomputer": "other", "metacomputer-op": OP}
+                        f["name"] = f["description"] = f"metacomputer-other.{OP[:12]}"
+                if not keep_fw:
+                    h.fws.clear()
+                if not keep_key:
+                    h.keys.clear()
+                before = record(s)
+                rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+                if other or not (keep_fw or keep_key):
+                    check(f"{label}: a server that isn't found, with {what} of it there either: refused, the record kept",
+                          rc is None and cant_tell(why) and record(s) == before, (rc, why))
+                else:
+                    check(f"{label}: a server deleted by hand, {what} still there: vm delete finishes, nothing left",
+                          rc == 0 and not record(s).get("instance") and left(h) == (0, 0, 0), (rc, why, left(h)))
+            # A delete cut off after the server had ended: the next one finishes, though nothing of it is left to find.
+            s, h = box(prov), StandInREST(prov)
+            api = use(h)
+            run(remote_mod.cmd_create, s, args(op=OP))
+            real = api.delete_keys
+            api.delete_keys = lambda name: (_ for _ in ()).throw(AdapterError("the connection dropped"))
+            _rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+            api.delete_keys = real
+            gone = left(h)
+            rc, _o, _e, why2 = run(remote_mod.cmd_delete, s, args())
+            check(f"{label}: a delete cut off after the server ended (this Mac saw it end): the next one finishes it",
+                  "dropped" in why and gone == (0, 0, 0) and rc == 0 and not record(s).get("instance"), (why, gone, why2))
+            # A build that was cut off, its server journaled: another create, or its clean-up, with another project's
+            # token never takes the server for gone (one that runs would be forgotten, and a second one made).
+            s, mine, theirs = box(prov), StandInREST(prov), StandInREST(prov)
+            theirs.n = 5000
+            use(mine)
+            run(remote_mod.cmd_create, s, args(op=OP))
+            st = record(s)
+            remote_mod.write_state(s["RUN_DIR"], {"provider": prov, "launching": OP, "ops": [OP], "launch_state": "made",
+                                                  "made_instance": st["instance"], "made_nsg": st["nsg"],
+                                                  "made_key": st["key"]})
+            before = record(s)
+            use(theirs)
+            rc, _o, _e, why = run(remote_mod.cmd_create, s, args(op=OP3))
+            check(f"{label}: vm create over a build that was cut off, with another project's token: refused, no second "
+                  "server is made and the journal stays", rc is None and cant_tell(why, token) and left(theirs) == (0, 0, 0)
+                  and record(s) == before, (rc, why, left(theirs), record(s)))
+            rc, _o, _e, why = run(remote_mod.cmd_abort, s, args(op=OP))
+            check(f"{label}: ...a failed build's clean-up with it: refused too, never 'deleted'",
+                  rc is None and cant_tell(why, token) and record(s) == before, (rc, why, record(s)))
+            use(mine)
+            rc, _o, _e, why = run(remote_mod.cmd_abort, s, args(op=OP))
+            check(f"{label}: ...and with the right token it deletes what the build made", rc == 0
+                  and left(mine) == (0, 0, 0), (rc, why, left(mine)))
+
+        # Oracle Cloud says where in its settings: the region, tenancy and compartment are recorded with the launch, and a
+        # command with others is refused before anything is asked.
+        where = {"OCI_REGION": "us-ashburn-1", "OCI_TENANCY": "ocid1.tenancy.oc1..aaaa", "OCI_COMPARTMENT":
+                 "ocid1.compartment.oc1..bbbb"}
+
+        def creds_are(**k):
+            remote_mod.CREDS.clear()
+            remote_mod.CREDS.update(dict(where, OCI_USER="ocid1.user.oc1..cccc", OCI_API_KEY_PEM="SYNTHETIC-KEY",
+                                         OCI_FINGERPRINT="aa:bb"), **k)
+
+        class Never:
+            """Oracle Cloud, when it mustn't be asked anything."""
+            def __getattr__(self, name):
+                raise AssertionError(f"Oracle Cloud was asked ({name})")
+        creds_are()
+        o, s = OracleStandIn(), dict(box("oci"), SIZE="arm-1x6")
+        sdk = o.sdk()
+        journals, launch = [], sdk.launch
+        sdk.launch = lambda *a, **k: (journals.append(record(s)), launch(*a, **k))[1]
+        remote_mod.API_FACTORY = lambda: sdk
+        rc, _o, _e, why = run(remote_mod.cmd_create, s, args(op=OP))
+        before = record(s)
+        check("Oracle Cloud: the region, tenancy and compartment a computer is made in are in its journal before the launch, "
+              "and in its record; no secret, user or fingerprint is", rc == 0 and journals
+              and journals[0].get("made_in") == where and before.get("made_in") == where
+              and not any(x in json.dumps(before) for x in ("SYNTHETIC-KEY", "ocid1.user", "aa:bb")), (why, journals, before))
+        for k, v in (("OCI_REGION", "us-phoenix-1"), ("OCI_TENANCY", "ocid1.tenancy.oc1..zzzz"),
+                     ("OCI_COMPARTMENT", "ocid1.compartment.oc1..zzzz")):
+            creds_are(**{k: v})
+            remote_mod.API_FACTORY = Never
+            for what, fn, a in (("vm delete", remote_mod.cmd_delete, args(network_too=True)),
+                                ("vm delete --checked-provider", remote_mod.cmd_delete, args(checked_provider=True)),
+                                ("start", remote_mod.cmd_wake, args()), ("stop", remote_mod.cmd_sleep, args()),
+                                ("net egress", remote_mod.cmd_egress, args(set="off")),
+                                ("a failed build's clean-up", remote_mod.cmd_abort, args(op=OP))):
+                rc, _o, _e, why = run(fn, s, a)
+                check(f"Oracle Cloud: {what} with another {k}: refused before anything is asked, naming it and what it was",
+                      rc is None and f"{k}={where[k]}" in why and v not in why and not why.startswith("WRONG")
+                      and record(s) == before, (rc, why))
+            rc, out, _e, why = run(remote_mod.cmd_state, s, args())
+            check(f"Oracle Cloud: ...its state is unknown with another {k}, never absent", out.strip() == "unknown", (out, why))
+        # The root compartment is the tenancy: a value that's also one of this command's credentials is still named.
+        remote_mod.write_state(s["RUN_DIR"], dict(before, made_in=dict(where, OCI_COMPARTMENT=where["OCI_TENANCY"])))
+        creds_are()
+        why = remote_mod.no_creds(run(remote_mod.cmd_delete, s, args())[3])
+        check("Oracle Cloud: ...the root compartment (the tenancy's own id, which this command's settings hold too) is named "
+              "by that setting, not blanked out", "OCI_COMPARTMENT" in why and "OCI_TENANCY" in why
+              and "[redacted]" not in why, why)
+        remote_mod.write_state(s["RUN_DIR"], before)
+        # What needs no answer of the provider's goes on: the rates, the build's plan, status from the record alone.
+        creds_are(OCI_REGION="us-phoenix-1")
+        remote_mod.API_FACTORY = Never
+        got = [run(remote_mod.cmd_rates, s, args()), run(remote_mod.cmd_plan, s, args()),
+               run(remote_mod.cmd_status, s, args(offline=True))]
+        check("Oracle Cloud: ...what asks it nothing (rates, the plan, status from the record) still answers",
+              all(r[0] == 0 and not r[3] for r in got), got)
+        # Made there and gone: believed from the same region, tenancy and compartment, once it lists what's there.
+        creds_are()
+        remote_mod.API_FACTORY = o.sdk
+        o.instances.clear()
+        o.groups.clear()
+        remote_mod.write_state(s["RUN_DIR"], before)
+        refusing = o.sdk()
+        refusing.instances = lambda *a, **k: (_ for _ in ()).throw(AdapterError("404 NotAuthorizedOrNotFound"))
+        remote_mod.API_FACTORY = lambda: refusing
+        rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+        check("Oracle Cloud: not found, and these credentials may not list the compartment either (Oracle answers both the "
+              "same way): refused, the record kept", rc is None and why and record(s) == before, (rc, why))
+        remote_mod.API_FACTORY = o.sdk
+        rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+        check("Oracle Cloud: an instance and its group deleted by hand, asked where it was made: vm delete finishes",
+              rc == 0 and not record(s).get("instance") and not record(s).get("made_in"), (rc, why, record(s)))
+        # A record from before this was kept names no region: the group recorded for it is what tells.
+        for there in (True, False):
+            o, s = OracleStandIn(), dict(box("oci"), SIZE="arm-1x6")
+            remote_mod.API_FACTORY = o.sdk
+            run(remote_mod.cmd_create, s, args(op=OP))
+            old = {k: v for k, v in record(s).items() if k != "made_in"}
+            remote_mod.write_state(s["RUN_DIR"], old)
+            other = OracleStandIn()
+            other.n = 500
+            if there:
+                o.instances.clear()
+            else:
+                remote_mod.API_FACTORY = other.sdk
+            rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
+            if there:
+                check("Oracle Cloud: an older record, the instance deleted by hand and its group still there: vm delete "
+                      "finishes", rc == 0 and not o.groups, (rc, why))
+            else:
+                check("Oracle Cloud: an older record (no region in it) asked in another region: a missing record of the region "
+                      "is no match. Refused, and the instance that runs isn't forgotten",
+                      rc is None and cant_tell(why, "OCI_") and record(s) == old and len(o.instances) == 1, (rc, why))
+        # A launch with no answer, let go of at the person's word: listed with where it was made. A teardown elsewhere
+        # leaves it listed, and one that forgets it is refused.
+        creds_are()
+        o, s = OracleStandIn(), dict(box("oci"), SIZE="arm-1x6")
+        remote_mod.API_FACTORY = o.sdk
+        remote_mod.write_state(s["RUN_DIR"], {"provider": "oci", "launching": OP, "launch_state": "sent", "ops": [OP],
+                                              "made_in": where})
+        rc, _o, _e, why = run(remote_mod.cmd_delete, s, args(checked_provider=True))
+        listed = remote_mod.unresolved_launches()
+        check("Oracle Cloud: an unresolved launch's entry keeps where it was made", rc == 0
+              and [e.get("made_in") for e in listed] == [where], (rc, why, listed))
+        creds_are(OCI_REGION="us-phoenix-1")
+        rc, out, err, why = run(remote_mod.cmd_cloud, args(provider="oci", action="teardown"))
+        check("Oracle Cloud: cloud teardown in another region leaves it listed, and says where it was made", rc == 0
+              and remote_mod.unresolved_launches() == listed and "OCI_REGION=us-ashburn-1" in err, (rc, why, out, err))
+        rc, out, _e, why = run(remote_mod.cmd_cloud, args(provider="oci", action="teardown", forget=OP))
+        check("Oracle Cloud: ...and --forget there is refused, naming the region to put back", rc is None
+              and "OCI_REGION=us-ashburn-1" in why and remote_mod.unresolved_launches() == listed, (rc, why))
+        creds_are()
+        rc, _o, _e, why = run(remote_mod.cmd_cloud, args(provider="oci", action="teardown", forget=OP))
+        check("Oracle Cloud: ...and goes ahead where it was made", rc == 0 and not remote_mod.unresolved_launches(), (rc, why))
+    finally:
+        os.environ.pop("MCOMP_LOCK_DIR", None)
+        remote_mod.CREDS.clear()
+        remote_mod.CREDS.update(creds)
+        for k, v in kept.items():
+            setattr(remote_mod, k, v)
+        shutil.rmtree(rd, ignore_errors=True)
+    # Letting go of a server at a provider is the person's own word: this program asks for their terminal itself, as it
+    # does for a teardown (metacomputer vm delete is only one way to run it).
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "remote.py"), "delete", "--vm", "nobody-has-this", "--checked-provider"],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True)
+    check("lib/remote.py delete --checked-provider away from the person's own terminal: refused (exit 3), nothing changed",
+          r.returncode == 3 and "own terminal" in r.stderr, (r.returncode, r.stderr[-300:]))
+
+
 def cloud_lock():
     """New #3: cloud setup and teardown change the shared network under the same lock as a build, and teardown leaves
     a network a computer is being made in (its group there, no instance yet)."""
@@ -3517,7 +3820,7 @@ def review(td):
         b.run("vm", "create", "arm1", "--on", "oci", "--size", "arm-1x6", "--no-build", "--yes")
         for part in (review_credentials, review_identity, review_default, review_egress, review_delete_recheck,
                      review_remove_from_server, review_build_cleanup, review_resumed_failure, review_resume_setup,
-                     review_start_owners,
+                     review_start_owners, delete_there_first,
                      review_create_journal):
             if REVIEW_GUARD:
                 REVIEW_GUARD(part.__name__, part, c)
@@ -3866,6 +4169,63 @@ def review_start_owners(c):
     finally:
         holder.kill()
         holder.wait()
+
+
+def delete_there_first(c):
+    """vm delete of a computer a provider made: what the provider has goes first. Refused there, everything here stays as
+    it was (the computer may run, and use its vault), and the message says so."""
+    b, td, tmv = c["b"], c["td"], c["tmv"]
+    steps, answer, fakepy, vault = (os.path.join(td, x) for x in ("delete-steps", "delete-answer", "fake-oci-python-4",
+                                                                  "fake-vault"))
+    rd, sf = os.path.join(b.co, ".run-vms", "gone1"), os.path.join(b.co, "config", "vms", "gone1.env")
+    with open(fakepy, "w") as f:
+        f.write("\n".join([
+            "#!" + tmv.PY,
+            "import json, sys",
+            "open(%r, 'a').write(sys.argv[2] + chr(10))" % steps,
+            "if sys.argv[2] == 'delete':",
+            "    how = open(%r).read()" % answer,
+            "    if how == 'refused':",
+            "        sys.exit('metacomputer: not found with these credentials')",
+            "    json.dump({'provider': 'oci', how: 'now'}, open(%r, 'w'))" % os.path.join(rd, "remote.json"),
+            ""]))
+    with open(vault, "w") as f:
+        f.write(f"""#!/bin/sh
+case "$1" in version) echo '{{"build":"release"}}'; exit 0 ;; esac
+echo "vault $1" >> {steps}
+""")
+    os.chmod(fakepy, 0o755)
+    os.chmod(vault, 0o755)
+
+    def delete(how):
+        if not os.path.exists(sf):
+            b.run("vm", "create", "gone1", "--on", "oci", "--no-build", "--yes")
+        os.makedirs(rd, exist_ok=True)
+        json.dump({"instance": "i-1", "provider": "oci"}, open(os.path.join(rd, "remote.json"), "w"))
+        open(answer, "w").write(how)
+        open(steps, "w").close()
+        sock = os.path.join(b.app, "gone1", "vault.sock")
+        os.makedirs(os.path.dirname(sock), exist_ok=True)
+        with socket.socket(socket.AF_UNIX) as v:            # its own vault, unlocked
+            v.bind(sock)
+            r = subprocess.run([b.mc, "vm", "delete", "gone1", "--confirm", "gone1"], capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL,
+                               env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_VAULT_BIN=vault))
+        os.remove(sock)
+        return r, open(steps).read().splitlines()
+    r, did = delete("refused")
+    check("vm delete of a computer whose provider refuses: its identity, API tokens, vault and settings are left as they "
+          "were, and it says so", r.returncode != 0 and did == ["delete"] and os.path.exists(sf)
+          and "nothing here was changed" in r.stderr and "run this again" in r.stderr, (did, r.stderr[-400:]))
+    r, did = delete("deleted")
+    check("...once the provider has deleted it: its identity, then its tokens, then its vault locked, its settings last",
+          r.returncode == 0 and did == ["delete", "identity", "vault revoke", "vault lock"] and not os.path.exists(sf)
+          and "deleted: its instance on Oracle Cloud" in r.stdout, (did, r.stdout[-300:], r.stderr[-300:]))
+    r, did = delete("let_go")
+    said = next((ln for ln in r.stdout.splitlines() if "deleted: " in ln), "")
+    check("...one its provider's record only let go of (the person had looked there): never said to be deleted there",
+          r.returncode == 0 and not os.path.exists(sf) and "config/vms/gone1.env" in said
+          and "its instance on" not in said, (did, r.stdout[-300:], r.stderr[-300:]))
 
 
 def review_create_journal(c=None):
@@ -4501,6 +4861,7 @@ def main():
     journal_r4()
     abort_scoped()
     oci_groups()
+    elsewhere()
     cloud_lock()
     remote_helpers()
     view_tunnel_pipes()

@@ -58,10 +58,13 @@ def create(R, s, a, rd, st, op):
         print(f"metacomputer: an earlier launch of {s['VM_NAME']} made a Sprite it never recorded (its label shows it): "
               "deleting it", file=sys.stderr)
         a.cli.destroy(cloud_sprites.org_of(s), cloud_sprites.sprite_of(s))
+    elif st.get("launching") and not R.gone_here(s, st, a):
+        raise R.cant_tell(s, a)
     t0 = time.time()
-    st = {k: v for k, v in st.items() if k not in ("kept", "aborted", "deleted")}
+    st = {k: v for k, v in st.items() if k not in ("kept", "aborted", "deleted", "let_go")}
     try:
-        R.write_state(rd, dict(st, provider=a.name, launching=op, launch_t=t0))
+        R.write_state(rd, dict(st, provider=a.name, launching=op, launch_t=t0, org=cloud_sprites.org_of(s),
+                               sprite=cloud_sprites.sprite_of(s)))
     except OSError as e:
         raise R.Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was made") from None
     print(f"metacomputer: making {s['VM_NAME']} on {a.manifest['label']} (the Sprite {cloud_sprites.sprite_of(s)} in "
@@ -91,34 +94,46 @@ def abort(R, s, a, rd, st, op, keep):
                       org=org, op=op)
             R.write_state(rd, st)
     if not st.get("instance"):
+        # (This build's own launch, a moment ago, with the same sign-in: what doesn't show wasn't made.)
         st = {k: v for k, v in st.items() if k != "launching"}
         R.write_state(rd, dict(st, aborted=R.now()))
-        print("nothing to delete: no Sprite was made", file=sys.stderr)
+        print("nothing to delete: no Sprite this build made is found at Fly with this sign-in", file=sys.stderr)
         return 0
     if keep:
         R.write_state(rd, dict(st, kept=R.now()))
         print("kept")
         return 0
     a.states[s["VM_NAME"]] = st
-    a.delete(s["VM_NAME"])
+    found = a.delete(s["VM_NAME"])["deleted"]
+    if not found and not R.gone_here(s, st, a, st["instance"]):
+        raise R.cant_tell(s, a, st["instance"])
     st = {k: v for k, v in st.items() if k not in ("instance", "launching", "op")}
     R.write_state(rd, dict(st, aborted=R.now()))
-    print(f"deleted the Sprite this build made ({a.manifest['label']})", file=sys.stderr)
+    print(f"deleted the Sprite this build made ({a.manifest['label']})" if found else
+          f"the Sprite this build made was gone already ({a.manifest['label']})", file=sys.stderr)
     return 0
 
 
 def delete(R, s, a, rd, st, args):
-    """vm delete at Fly: the recorded Sprite (with its disk and checkpoints), or one a lost launch made (its label)."""
-    if st.get("instance"):
-        gone = a.delete(s["VM_NAME"])["deleted"]
-        print("deleted the Sprite, its disk and its checkpoints" if gone else "its Sprite was gone already",
-              file=sys.stderr)
+    """vm delete at Fly: the recorded Sprite (with its disk and checkpoints), or one a lost launch made (its label). One
+    that isn't found is gone only when this sign-in is for the organization it was made in (lib/remote.py gone_here);
+    where nothing shows that, nothing is changed, unless the person has looked (--checked-provider)."""
+    iid = st.get("instance")
+    if iid:
+        found = a.delete(s["VM_NAME"])["deleted"]
     else:
-        lost = lost_sprite(a, s, st)
-        if lost:
+        found = lost_sprite(a, s, st)
+        if found:
             a.cli.destroy(cloud_sprites.org_of(s), cloud_sprites.sprite_of(s))
-            print("deleted a Sprite launched for it that this Mac had no record of (its label shows it)",
-                  file=sys.stderr)
+    if not found and (iid or st.get("launching")) and not R.gone_here(s, st, a, iid):
+        if not args.checked_provider:
+            raise R.cant_tell(s, a, iid)
+        return R.let_go(s, a, rd, st, iid)
+    if iid:
+        print("deleted the Sprite, its disk and its checkpoints" if found else "its Sprite was gone already",
+              file=sys.stderr)
+    elif found:
+        print("deleted a Sprite launched for it that this Mac had no record of (its label shows it)", file=sys.stderr)
     st = {k: v for k, v in st.items() if k not in ("instance", "launching")}
     R.write_state(rd, dict(st, deleted=R.now()))
     return 0
@@ -195,7 +210,8 @@ def check_sprite(R, args, ep, state=None):
                         f"{state.get('org')}: no connection was made")
     cur = sprite_cli(ep["proxy"][0]).info(org, ep["host"])
     if cur is None:
-        raise R.Refused(f"{args.vm}'s Sprite is gone from Fly: no connection was made (metacomputer vm delete {args.vm})")
+        raise R.Refused(f"{args.vm}'s Sprite isn't found at Fly with this sign-in: no connection was made (metacomputer "
+                        f"--vm {args.vm} status)")
     if cur.get("id") != want:
         raise R.Refused(f"the Sprite named {ep['host']} in {org} isn't the one {args.vm} was made as (another id): no "
                         "connection was made")
@@ -226,8 +242,9 @@ def probe(R, args, ep):
         cur = sprite_cli(ep["proxy"][0]).info(cloud_sprites.org_of({"SPRITE_ORG": R.setting(args, "SPRITE_ORG")}),
                                               ep["host"])
         want = (R.read_state(args.run_dir) if args.run_dir else {}).get("instance")
-        return ("absent" if cur is None or (want and cur.get("id") != want)
-                else "awake" if cur.get("status") == "running" else "asleep")
+        if cur is None or (want and cur.get("id") != want):
+            return "unknown"        # not found with this sign-in: gone, or in another account (status says which)
+        return "awake" if cur.get("status") == "running" else "asleep"
     except (AdapterError, R.Refused):
         return "unknown"
 

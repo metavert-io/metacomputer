@@ -13,3 +13,4 @@ docs/mint.md	\(`createLimitedAccessToken`, profile `deploy`, that app, an expiry
 docs/mint.md	with `org`, a token is made only for an app in that organization	mint.py	if want and org.get("slug") != want:
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
 SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
+docs/sprites.md	One that isn't found is gone only when this sign-in can list the\s+organization it was made in \(never told of `personal`	adapter.py	return st.get("org") == org and org != "personal" and self.cli.lists(org)

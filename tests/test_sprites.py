@@ -23,6 +23,8 @@
   sprites and its refusals, ssh_base through Fly's tunnel, net status/egress/allow/remove/clear (widening only at the
   user's own terminal), checkpoints, stop, cloud status, vm delete.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -83,6 +85,7 @@ if cmd == "api":
         print("Error: Fly didn't answer", file=sys.stderr); sys.exit(1)     # Fly unreachable from this call on
     sp = st["sprites"]
     m = re.fullmatch(r"/v1/sprites(?:\?prefix=(.*))?", path)
+    if org not in st.get("orgs", [org]): out({"error": "organization not found"}, 404)    # the sign-in's own only
     if m and method == "GET":
         items = [v for k, v in sorted(sp.items()) if v["org"] == org and (not m.group(1) or k.startswith(m.group(1)))]
         out({"sprites": [dict(v["info"]) for v in items], "data": [dict(v["info"]) for v in items]}, 200)
@@ -102,6 +105,7 @@ if cmd == "api":
     m = re.fullmatch(r"/v1/sprites/([a-z0-9-]+)(/.*)?", path)
     if not m: out({"error": "no route"}, 404)
     name, sub = m.group(1), m.group(2) or ""
+    if st.get("odd") and sub == "" and method == "GET": out([], 200)
     if name not in sp or sp[name]["org"] != org: out({"error": "not found"}, 404)
     s = sp[name]
     if sub == "" and method == "GET": out(s["info"], 200)
@@ -466,6 +470,124 @@ def journal(td):
         check("abort: the Sprite this operation made is deleted, the record says so",
               "box" not in standin_state(home)["sprites"] and not remote.read_state(rd).get("instance")
               and remote.read_state(rd).get("aborted"))
+    finally:
+        if old_home is not None:
+            os.environ["HOME"] = old_home
+
+
+def whose_account(td):
+    """A Sprite that isn't found is gone only where this sign-in is for the organization it was made in: in another
+    account it goes on, and bills."""
+    print("\nwith another account's sign-in")
+    mine, theirs = os.path.join(td, "home-mine"), os.path.join(td, "home-theirs")
+    cli_path = make_standin(td)
+    old_home = os.environ.get("HOME")
+    OP, OP2 = "1" * 32, "2" * 32
+    n = [0]
+
+    def box(org):
+        n[0] += 1
+        for h in (mine, theirs):
+            shutil.rmtree(h, ignore_errors=True)
+            os.makedirs(h)
+        os.environ["HOME"] = mine
+        return {"VM_NAME": "box", "PROVIDER": "sprites", "PLACE": "sprites", "SPRITE_ORG": org, "SPRITE_NAME": "box",
+                "EGRESS": "internet", "SPRITE_CLI": cli_path, "RUN_DIR": os.path.join(td, f"account-{n[0]}")}
+
+    def run(fn, s, **kw):
+        """(what it returned, its standard output, its standard error, the refusal it raised or "")."""
+        args = type("A", (), dict({"op": None, "keep": False, "network_too": False, "checked_provider": False, "force": False,
+                                   "asked": False, "json": True, "offline": False}, **kw))()
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(s, args)
+            except (remote.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+
+    def record(s):
+        return remote.read_state(s["RUN_DIR"])
+
+    def cant_tell(why):
+        return all(w in why for w in ("with these credentials", "sprite command's sign-in",
+                                      "vm delete box --checked-provider", "own terminal"))
+
+    def changed(home):
+        return [c["argv"] for c in standin_log(home) if any(x in c["argv"] for x in ("DELETE", "POST"))]
+    try:
+        # "personal" is what every account calls its own organization, so the name says nothing about whose it is.
+        s = box("personal")
+        rc, _o, _e, why = run(remote.cmd_create, s, op=OP)
+        rec = record(s)
+        os.environ["HOME"] = theirs
+        rc, _o, _e, why2 = run(remote.cmd_delete, s)
+        check("vm delete with another account's sign-in: not found isn't gone. Refused, saying which sign-in it needs and what "
+              "to run once the person has looked, and the record stays", rec.get("instance") and rc is None
+              and cant_tell(why2) and record(s) == rec, (why, rc, why2, record(s)))
+        rc, out, _e, why = run(remote.cmd_status, s)
+        st = json.loads(out) if out.startswith("{") else {}
+        check("...status says it can't tell (unknown, with why), never absent", st.get("state") == "unknown"
+              and "with these credentials" in str(st.get("note")), (out, why))
+        check("...and so does state", run(remote.cmd_state, s)[1].strip() == "unknown")
+        ep = transport.endpoint(dict(s, TRANSPORT="sprite"))
+        args = type("A", (), {"vm": "box", "run_dir": s["RUN_DIR"], "set": [], "setting": ["SPRITE_ORG=personal"]})()
+        check("...and the probe metacomputer list uses", hooks.probe(remote, args, ep) == "unknown")
+        rc, _o, _e, why = run(remote.cmd_wake, s)
+        check("...start: nothing is done, and it says not found, not gone", rc is None and "isn't found at Fly" in why
+              and "gone" not in why and record(s) == rec, (rc, why))
+        rc, _o, _e, why = run(remote.cmd_abort, s, op=OP)
+        check("...a failed build's clean-up: refused, never 'deleted'", rc is None and cant_tell(why) and record(s) == rec,
+              (rc, why, record(s)))
+        # A Sprite of the same name there is another one, and says nothing of this one either.
+        sp = {"box": {"org": "personal", "info": {"id": "sprite-9999", "name": "box", "status": "running"}, "policy": [],
+                      "checkpoints": [], "v": 1}}
+        set_state(theirs, sprites=sp)
+        rc, out, _e, why = run(remote.cmd_status, s)
+        check("...with a Sprite of that name in the other account: unknown too, by status and by the probe",
+              '"unknown"' in out and hooks.probe(remote, args, ep) == "unknown", (out, why))
+        rc, _o, _e, why = run(remote.cmd_delete, s)
+        check("...and vm delete leaves it alone", rc is None and "leaves it alone" in why and record(s) == rec, (rc, why))
+        set_state(theirs, sprites={})
+        rc, _o, err, why = run(remote.cmd_delete, s, checked_provider=True)
+        check("vm delete --checked-provider lets go of it here only, and says what to do if it was there after all",
+              rc == 0 and not record(s).get("instance") and not changed(theirs) and "box" in standin_state(mine)["sprites"]
+              and "delete it at Fly" in err, (rc, why, err, changed(theirs)))
+        # A launch whose answer was lost, looked for with another account's sign-in.
+        s = box("personal")
+        set_state(mine, lose_create=True)
+        run(remote.cmd_create, s, op=OP)
+        lost = record(s)
+        os.environ["HOME"] = theirs
+        for what, fn, kw in (("vm create", remote.cmd_create, {"op": OP2}), ("vm delete", remote.cmd_delete, {})):
+            rc, _o, _e, why = run(fn, s, **kw)
+            check(f"{what} over a launch with no answer, with another account's sign-in: refused, nothing made there and the "
+                  "journal kept", lost.get("launching") == OP and rc is None and cant_tell(why) and not changed(theirs)
+                  and record(s) == lost, (rc, why, record(s)))
+        # A build's own clean-up, a moment after its launch: it says what it looked at, not that nothing was made.
+        rc, _o, err, why = run(remote.cmd_abort, s, op=OP)
+        check("a failed build's clean-up that finds nothing of its launch: says it isn't found with this sign-in", rc == 0
+              and "with this sign-in" in err and "was made" not in err, (rc, why, err))
+        # An organization with a name of its own: the record says it, so a sign-in for it is the one.
+        s = box("my-org")
+        run(remote.cmd_create, s, op=OP)
+        rec = record(s)
+        os.environ["HOME"] = theirs
+        set_state(theirs, orgs=["else"])
+        rc, _o, _e, why = run(remote.cmd_delete, s)
+        check("an organization of its own name, and a sign-in that isn't in it: refused, the record kept", rc is None
+              and cant_tell(why) and record(s) == rec, (rc, why))
+        os.environ["HOME"] = mine
+        set_state(mine, odd=True)
+        rc, _o, _e, why = run(remote.cmd_delete, s)
+        check("an answer that isn't the Sprite's record: an error, never 'there's none'", rc is None and why
+              and record(s) == rec, (rc, why))
+        set_state(mine, odd=False, sprites={})
+        rc, _o, err, why = run(remote.cmd_delete, s)
+        check("a Sprite deleted by hand, with the sign-in of the organization it was made in: vm delete finishes", rc == 0
+              and not record(s).get("instance") and "gone already" in err, (rc, why, err))
     finally:
         if old_home is not None:
             os.environ["HOME"] = old_home
@@ -878,6 +1000,7 @@ def main():
     try:
         adapter(td)
         journal(td)
+        whose_account(td)
         hub_guard()
         guest()
         cli(td)

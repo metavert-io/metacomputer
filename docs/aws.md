@@ -29,11 +29,16 @@ An IAM user's access key, from the environment of the command that needs it (`vm
 nothing writes it to disk, puts it on a command line or prints it, and only `lib/remote.py` (the one program that talks
 to EC2) gets it. metacomputer never reads `~/.aws`, a profile or a credentials file.
 
+An access key doesn't say which account it's for, and another account's gets the same "not found" from EC2 for a computer
+of yours. So an instance that isn't found is gone only while its security group or its network is still found with the
+same key, or EC2 still shows the instance as ended; otherwise nothing is changed ([gone, or only not
+found](remote.md#gone-or-only-not-found)).
+
 | Variable | What |
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | the IAM user's access key (the policy below) |
 | `AWS_SESSION_TOKEN` | only with a temporary key |
-| `AWS_REGION` | the region `cloud ... aws` looks in, and `vm create`'s default region; us-east-2 otherwise. A computer's own region is its `REGION` setting, used by every command for it |
+| `AWS_REGION` | the region `cloud ... aws` looks in, and `vm create`'s default region; us-east-2 otherwise. A computer is made in its `REGION` setting's region, and every later command for it works in the one it was made in, which its record keeps |
 
 The secret key is never sent anywhere: each request is signed with it (Signature Version 4, Python's standard library:
 no SDK, no `aws` command), and the requests go only to the region's own API address, `ec2.REGION.amazonaws.com`,

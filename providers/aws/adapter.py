@@ -418,8 +418,7 @@ class AWSAPI(API):
     def instance(self, iid):
         """The instance with this id, read by its id: None when it's gone (or terminated); refused when it isn't
         metacomputer's (no tag)."""
-        d = self.call("DescribeInstances", {"InstanceId.1": iid}, missing_ok=True)
-        found = [x for r in ec2.items((d or {}).get("reservationSet")) for x in ec2.items(r.get("instancesSet"))]
+        found = self._shown(iid)
         if not found:
             return None
         i = self._instance(found[0])
@@ -428,6 +427,14 @@ class AWSAPI(API):
         if not i["name"]:
             raise AdapterError("that instance has no metacomputer tag at Amazon EC2; metacomputer leaves it alone")
         return i
+
+    def _shown(self, iid):
+        d = self.call("DescribeInstances", {"InstanceId.1": iid}, missing_ok=True)
+        return [x for r in ec2.items((d or {}).get("reservationSet")) for x in ec2.items(r.get("instancesSet"))]
+
+    def shown(self, iid):
+        """Whether EC2 knows this id here at all: an instance that ended is shown for about an hour more."""
+        return bool(self._shown(iid))
 
     def public_ip(self, iid):
         i = self.instance(iid)
@@ -1269,6 +1276,12 @@ class AWS(VPS):
                                f"in: {', '.join(REGIONS)}")
         return r
 
+    def witness(self, name, st):
+        """Its own security group, as at every provider; or the network it was made in (its VPC, by the id recorded); or
+        its instance, which EC2 shows for a while after it ended: each is in one account and one region only."""
+        return (super().witness(name, st) or bool(st.get("vpc") and self.api.network_by_id(st["vpc"]))
+                or bool(st.get("instance") and self.api.shown(st["instance"])))
+
     def look_for(self, name, op):
         """Where the person looks for what operation `op` may have made: the EC2 console and the aws command, in the
         region this adapter works in (the computer's)."""
@@ -1281,9 +1294,14 @@ class AWS(VPS):
                 f"{flag} --filters Name=tag:metacomputer-op,Values={op}")
 
     def _region(self):
-        """The region this adapter's API works in: its computer's REGION (the one computer lib/remote.py makes it
-        with), else AWS_REGION, else us-east-2."""
-        mine = {s.get("REGION") for s in self.computers.values() if s.get("PROVIDER") == self.name and s.get("REGION")}
+        """The region this adapter's API works in: the one its computer was made in, as its record says while it names
+        an instance or a launch that didn't finish (whatever its settings or the command say now: EC2 finds it only
+        there); else its computer's REGION (the one computer lib/remote.py makes it with), else AWS_REGION, else
+        us-east-2."""
+        made = {st["region"] for st in self.states.values()
+                if (st.get("instance") or st.get("launching")) and isinstance(st.get("region"), str) and st["region"]}
+        mine = made or {s.get("REGION") for s in self.computers.values()
+                        if s.get("PROVIDER") == self.name and s.get("REGION")}
         if len(mine) > 1:
             raise AdapterError("computers in more than one region: one adapter works in one region")
         if mine:

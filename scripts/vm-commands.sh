@@ -943,7 +943,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
       --delete-vault) del_vault=1 ;;
       --delete-volumes) del_vols=1 ;;
       --remove-from-server) remove_from_server=1 ;;
-      --checked-provider) checked_provider=--checked-provider ;;   # an unresolved launch: you've looked at the provider (your own terminal)
+      --checked-provider) checked_provider=--checked-provider ;;   # what nothing here can tell is gone: you've looked at the provider (your own terminal)
       --forget) forget=1 ;;   # a VM on a Mac host that can't be reached: let go of it here only (your own terminal)
       --yes|-y) yes_given=1 ;;
       -*) die "unknown option $1 (metacomputer vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--forget])" ;;
@@ -953,9 +953,10 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   done
   [ -n "$name" ] || die "usage: metacomputer vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes]"
   mc_valid_vm_name "$name" || die "'$name' isn't a VM name"
-  # --checked-provider says the person has looked at the provider for a launch that got no answer: only they can say
-  # that, at their own terminal (an agent tells them the command instead).
-  [ -z "$checked_provider" ] || user_tty || die "vm delete $name --checked-provider says you've looked at the provider for a server a launch may have made, so it's yours to run: in your own terminal (not through Claude Code, Codex or another agent). Nothing was deleted"
+  # --checked-provider says the person has looked at the provider for a launch that got no answer, or a computer that
+  # isn't found with these credentials: only they can say that, at their own terminal (an agent tells them the command
+  # instead).
+  [ -z "$checked_provider" ] || user_tty || die "vm delete $name --checked-provider says you've looked at the provider for a server that may still be there, so it's yours to run: in your own terminal (not through Claude Code, Codex or another agent). Nothing was deleted"
   if [ "$VM_NAME" != "$name" ] || [ "${MC_IMPLICIT:-0}" = 1 ]; then
     [ -z "${MC_VM_DELETE_HOP:-}" ] || die "the settings for $name name the VM $VM_NAME; nothing was deleted"
     local main_vm=""; [ -f "$MC_MAIN_CONFIG" ] && main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
@@ -1102,6 +1103,9 @@ remote_delete_plan() {
   fi
   RDP_SIG="in-use=${#why[@]} run=$run record=$(shasum -a 256 "$RUN_DIR/remote.json" 2>/dev/null | cut -c1-16) settings=$(shasum -a 256 "$settings_file" 2>/dev/null | cut -c1-16)"
 }
+remote_record_has() { # KEY: whether the computer's record of its provider has something for it
+  "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get(sys.argv[2]) else 1)' "$RUN_DIR/remote.json" "$1" 2>/dev/null
+}
 vm_delete_remote() {
   local settings_file="$LOCAL_CONFIG" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p v a run=0 gone=() first
   [ "$MC_SETTINGS_KIND" = vm ] || die "$VM_NAME's settings aren't a file of its own; nothing was deleted"
@@ -1148,18 +1152,25 @@ vm_delete_remote() {
   first="$RDP_SIG"
   remote_delete_plan
   [ "$RDP_SIG" = "$first" ] || die "$VM_NAME changed while you were confirming ($first, now $RDP_SIG); nothing was deleted. Run this again"
-  # A VM on a Mac host you control: the host deletes it first (its checkpoints, baseline, settings and keys there:
-  # its agent's delete), and only then does this Mac let go of it (its identity, tokens, vault binding, settings). A
-  # host that refuses, or can't be reached, leaves everything here as it was (vm delete --forget, at your own
-  # terminal, is for a host that's gone).
-  local hosted_first=0
-  if [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then
-    hosted_first=1      # nothing asked of a host that doesn't answer
-  elif [ "${PROVIDER:-}" = mac-host ]; then
-    say "deleting $VM_NAME on $(remote_where) first (its agent's delete: its checkpoints and baseline there too)"
-    remote_py delete --vm "$VM_NAME" --network-too \
-      || die "it wasn't deleted on $(remote_where) (above), so nothing here was changed: its identity, tokens, vault binding and settings stay, and you can run this again"
-    gone+=("its VM on $(remote_where)"); hosted_first=1
+  # What its provider has, or its host, is deleted first, and only then does this Mac let go of the computer (its
+  # identity, tokens, vault binding, settings): one that refuses, or can't be reached, leaves everything here as it was,
+  # and the computer, which may still run, with it. (On a Mac host you control it's the agent's delete: the VM's
+  # checkpoints, baseline, settings and keys there. vm delete --forget, at your own terminal, is for a host that's gone.)
+  if [ "${PROVIDER:-}" = mac-host ]; then
+    if [ "$forget" != 1 ]; then      # (--forget: nothing is asked of a host that doesn't answer)
+      say "deleting $VM_NAME on $(remote_where) first (its agent's delete: its checkpoints and baseline there too)"
+      remote_py delete --vm "$VM_NAME" --network-too \
+        || die "it wasn't deleted on $(remote_where) (above), so nothing here was changed: its identity, tokens, vault binding and settings stay, and you can run this again"
+      gone+=("its VM on $(remote_where)")
+    fi
+  elif remote_made; then
+    local had=0
+    ! remote_record_has instance || had=1
+    say "deleting what $(remote_where) has for $VM_NAME first"
+    remote_py delete --vm "$VM_NAME" --network-too $checked_provider \
+      || die "it wasn't deleted at $(remote_where), or not all of it (above), so nothing here was changed: its identity, tokens, vault binding and settings stay, and you can run this again"
+    ! remote_record_has let_go || had=0       # you'd looked there, and nothing was deleted (lib/remote.py let_go)
+    [ "$had" = 0 ] || gone+=("its $(mc_pv "${PROVIDER:-}" instance_word || echo instance) on $(remote_where)")
   fi
   events_watcher_stop
   hub_stop
@@ -1186,13 +1197,6 @@ vm_delete_remote() {
   fi
   if [ "$(mc_vault_dir)" = "$own_vault" ] && [ -S "$own_vault/vault.sock" ] && [ -x "$VAULT_BIN" ]; then
     MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 && gone+=("its vault's live tokens and tunnel (the vault is locked)")
-  fi
-  if remote_made && [ "$hosted_first" = 0 ]; then
-    local had=0
-    "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("instance") else 1)' "$RUN_DIR/remote.json" 2>/dev/null && had=1
-    say "deleting what $(remote_where) has for $VM_NAME"
-    remote_py delete --vm "$VM_NAME" --network-too $checked_provider || die "it wasn't deleted at $(remote_where) (above); its settings stay, so you can try again"
-    [ "$had" = 0 ] || gone+=("its $( [ "${PROVIDER:-}" = mac-host ] && echo VM || mc_pv "${PROVIDER:-}" instance_word || echo instance) on $(remote_where)")
   fi
   rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
   if [ "$run" = 1 ]; then a="$(vm_rmtree "$lab_p" ".run-vms/$VM_NAME")" || warn "kept its runtime folder: $a"; fi

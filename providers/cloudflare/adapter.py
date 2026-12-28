@@ -256,6 +256,10 @@ class Cloudflare(RemoteVM):
     name = "cloudflare"
     manifest = MANIFEST
     SOFT_STOP = "api"
+    thing = "control Worker"
+    # Its start, stop, status and rules are asked of its own Worker, at the address and with the key recorded for it,
+    # never of the account: whichever account the command's settings name, the answer is this computer's (lib/remote.py).
+    ANSWERS_ITSELF = True
 
     def __init__(self, computers=None, states=None, rest=None, images=None, worker=None):
         super().__init__(computers, states)
@@ -353,6 +357,17 @@ class Cloudflare(RemoteVM):
             raise AdapterError(f"the Worker named {worker} doesn't answer for {name} (another computer's, or made again "
                                "since): metacomputer leaves it alone, and nothing was done")
         return s, st
+
+    def witness(self, name, st):
+        """Whether these credentials are for the account the computer's Worker was made in: the workers.dev address
+        recorded for it is under this account's subdomain, which is one account's only."""
+        m = re.fullmatch(r"https://[a-z0-9-]+\.([a-z0-9-]+)\.workers\.dev", str(st.get("url") or ""))
+        if m is None:
+            return False
+        try:
+            return self.rest.subdomain() == m.group(1)
+        except AdapterError:        # (an account with none yet, or one that can't be read: nothing shows it)
+            return False
 
     @staticmethod
     def owns(name, s, st):
