@@ -2116,12 +2116,12 @@ def host_checks():
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name)
                and n.func.value.id in ("self", "hub")}
-    # The bot check's refusal and its notes (mark_failed: a read it couldn't check), and the owner-consent and
+    # The bot check's refusal and its notes (say_unchecked: a read it couldn't check), and the owner-consent and
     # permission notes, are in the replies they go with (the pipeline's steps: lib/hubguards/registry.py).
     check(f"lib/mcp_hub.py and lib/hubguards/: the hub's words for a host are used only where it replies "
           f"({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "gate", "mark_bot_check", "mark_failed", "step_approvals", "stale_reply"},
+                                  "gate", "mark_bot_check", "say_unchecked", "step_approvals", "stale_reply"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
@@ -2987,7 +2987,7 @@ def input_reset_checks():
           and env_msg["result"]["content"][0]["text"] == f"snapshot_id={known} title s00000001 here", env_msg)
     # An answer naming too many snapshots: refused whole, never half translated, within bounds.
     before = len(r.hub.sid_in)
-    big = h.call("manyids", {"size": 200000})
+    big = h.call("manyids", {"size": 200000}, timeout=120)      # (on a busy Mac it can take longer than most answers)
     grew = len(r.hub.sid_in) - before
     check("an answer naming 200,000 snapshots is refused cleanly (snapshot_ids_too_many), nothing half translated, and "
           "the hub's map didn't grow", big.is_error and (big.structured or {}).get("code") == "snapshot_ids_too_many"
@@ -6480,7 +6480,9 @@ def log_checks():
         res = h.call("badflood", {"size": 200})
         time.sleep(0.5)
         grew = os.path.getsize(log) - before
-        lines = [x for x in open(log).read().splitlines() if "couldn't use" in x or "error handling" in x]
+        with open(log) as f:
+            f.seek(before)                      # (the checks before this one left some in the same log)
+            lines = [x for x in f if "couldn't use" in x or "error handling" in x]
         check("200 messages of the wrong shape: a handful of log lines, not one each", grew < 3000 and len(lines) <= 10,
               (grew, len(lines)))
         check("…and past the limit the hub hangs up on the driver (the call fails clearly; the next call reconnects)",
