@@ -601,7 +601,12 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         rec["pay"] = saved.pay ?? "ask"
         rec["caps"] = saved.caps?.words ?? "no caps"
         rec["approval_mode"] = nil
-        audit(paths, rec, macKey: vaultAuditKey(paths, key))
+    }
+    audit(paths, rec, macKey: vaultAuditKey(paths, key))
+    if !unlinked.isEmpty { oprint("No longer tied to a login (\(name) now holds another account): \(unlinked.joined(separator: ", ")). A later import gives the new account a code of its own.") }
+    let ruled = recordDroppedRules(paths, key, rules, why: "\(name) now holds another account")
+    if !ruled.isEmpty { oprint("\(name) now holds another account." + ruled) }
+    if isPay {
         oprint(payPolicyWords(name, saved, saving: was == nil ? "Saved" : "Replaced"))
         settled.forEach { oprint($0) }
         if let after = try? loadPayload(paths, key), let w = uncountedWords(name, saved, after) { oprint(w) }
@@ -609,10 +614,6 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if kind == "card" { oprint(virtualCardAdvice) }
         return Exit.ok
     }
-    audit(paths, rec, macKey: vaultAuditKey(paths, key))
-    if !unlinked.isEmpty { oprint("No longer tied to a login (\(name) now holds another account): \(unlinked.joined(separator: ", ")). A later import gives the new account a code of its own.") }
-    let ruled = recordDroppedRules(paths, key, rules, why: "\(name) now holds another account")
-    if !ruled.isEmpty { oprint("\(name) now holds another account." + ruled) }
     let where_ = kind == "api" ? "https://\(saved.api_host ?? "?")" + (saved.api_path_prefix ?? "") : saved.origins.joined(separator: ", ")
     oprint((was == nil ? "Saved" : "Rotated") + " \(name) (\(kind)) for \(where_)"
            + (saved.projects.map { ", only for Claude Code sessions in \($0.map(tildePath).joined(separator: ", "))" } ?? "")
@@ -649,7 +650,7 @@ func replacedWords(_ name: String, _ was: Secret, _ now: Secret, typed: Set<Stri
     let same = was.kind == now.kind, pays = ["card", "shop"].contains(now.kind)
     if !same { changed.append("--kind \(now.kind) (was \(was.kind))") }
     if !pays {
-        setting("approval", was.approval == "each" ? "each" : nil, now.approval == "each" ? "each" : nil, none: "session", allowsMore: true)
+        setting("approval", was.approval == "each" ? "each" : nil, now.approval == "each" ? "each" : nil, none: "session", allowsMore: now.approval != "each")
     }
     setting("project", list(was.projects?.map(tildePath)), list(now.projects?.map(tildePath)), none: "any project",
             allowsMore: was.projects.map { p in !(now.projects ?? []).allSatisfy { insideAny($0, p) } } ?? false)

@@ -2273,6 +2273,11 @@ def run(td, procs):
     rec = [x for x in audit_recs() if x.get("op") == "rotate" and x.get("name") == "keep-pw"][-1]
     check("the audit record of a replacement says what holds now, kept or typed", rec.get("approval_mode") == "each"
           and rec.get("projects") == [proj1] and rec.get("origins") == [SITE], rec)
+    rc, out = put("keep-pw", *login, "--approval", "session", "--replace")
+    rc2, out2 = put("keep-pw", *login, "--approval", "each", "--replace")
+    check("an approval typed again is named with what allows more when it stops asking, and only as a change when it starts to",
+          rc == rc2 == 0 and part(out, "Allows more than before:") == "--approval session (was each)" and "Changed:" not in out
+          and part(out2, "Changed:") == "--approval each (was session)" and "Allows more" not in out2, (out, out2))
     # Another terminal's change, made while the value is typed here, isn't undone.
     ways = []
     tty([BIN, "policy", "keep-pw", "--approval", "session"], [("Vault passphrase", current + "\n")])

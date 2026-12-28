@@ -780,6 +780,14 @@ def run(td, procs):
     check("set --replace: a new password for the same account keeps its rule; another account's under the name ends it, and says so",
           rc == rc2 == 0 and kept == [mail_rule] and mail_rule not in out and left == [] and mail_rule in out2,
           (kept, left, out[-300:], out2[-300:]))
+    mail_rule = add_rule("--secret", "mail", "--project", proj1)
+    rc, out = secured("set", "mail", "--kind", "card", "--replace", answers=[
+        ("Card number for mail", "4242424242424242\n"), ("Expiry (MM/YY)", "11/30\n"), ("Security code (CVC)", "123\n"),
+        ("Name on the card", "Dummy Holder\n"), ("Billing ZIP or postal code", "10001\n")])
+    gone, left = [x.get("rule_id") for x in audit_recs() if x.get("op") == "rule_remove"][-1:], rules_now()
+    check("...and so does a card that takes the login's name: its rule goes, which is said and recorded", rc == 0 and left == []
+          and mail_rule in out and gone == [mail_rule], (rc, mail_rule, left, gone, out[-900:]))
+    secured(*replace, "--username", USERNAME, answers=new_value)
     # What waits for an answer is the secret as it was asked about: never the one before it, nor the one that has its name now.
     waits = []
     for cmd, change, value in ((fill_mail, [*replace, "--username", USERNAME], new_value), (login_mail, ["delete", "mail"], ())):
