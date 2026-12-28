@@ -333,18 +333,20 @@ class Elsewhere:
         try:
             now = make()
         except Exception:
-            now = self.look()             # (with what's in force as it was, nothing says that this ended the list)
-            self.tell(now, ended and now.get("outside") != self.told["outside"], terminal=not setup)
+            self.tell(self.look(), ended, terminal=not setup, failed=True)
             raise
         self.tell(now, ended, terminal=not setup)
         return now
 
-    def tell(self, now, ended=False, terminal=False):
-        """The event of a change of the list since the stream was last told, if there's one, and the record of it."""
+    def tell(self, now, ended=False, terminal=False, failed=False):
+        """The event of a change of the list since the stream was last told, if there's one, and the record of it.
+        failed: the change this command asked for failed, and may have been made all the same."""
         with self.alone():
             last = self.record()
             if last and last != self.told:          # another command told a change since this one read: read again
                 self.told, now = last, self.look()
+            if failed and now.get("outside") == self.told["outside"]:
+                ended = False                       # (what's in force is as it was: nothing says that this ended the list)
             was, new = self.told, self.state(now, ended)
             if not new["outside"] or new == was:    # (what can't be told now is left to the next command)
                 return
@@ -397,7 +399,8 @@ class Elsewhere:
         try:
             d = read_json(self.path)
             d = {k: d[k] for k in ("instance", "outside", "names")}
-            sound = d["names"] is None or all(isinstance(n, str) for n in d["names"])
+            sound = isinstance(d["outside"], str) and (
+                d["names"] is None or isinstance(d["names"], list) and all(isinstance(n, str) for n in d["names"]))
         except (OSError, ValueError, TypeError, KeyError):
             return None
         return d if sound and d["instance"] == self.instance else None

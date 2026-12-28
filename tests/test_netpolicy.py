@@ -356,7 +356,10 @@ def told_checks():
         f.write(had)
     for i, bad in enumerate((b"", b"{", b"\xff", b"[]", b"null", b'{"instance": "id-1"}', None,
                              b'{"instance": "id-1", "outside": "off", "names": [[1]]}',
-                             b'{"instance": "id-1", "outside": "off", "names": 1}')):
+                             b'{"instance": "id-1", "outside": "off", "names": 1}',
+                             b'{"instance": "id-1", "outside": "allowlist", "names": "a.example.com"}',
+                             b'{"instance": "id-1", "outside": "allowlist", "names": {"a.example.com": 1}}',
+                             b'{"instance": "id-1", "outside": ["allowlist"], "names": ["a.example.com"]}')):
         run, logs = run_dir(f"t{i}"), os.path.join(TD, f"t{i}-logs")
         told = os.path.join(run, "net-told.json")
         if bad is None:
@@ -398,6 +401,21 @@ def told_checks():
     check("two commands at once: a change the other one made and told isn't told again, nor taken back, and each one's own is "
           "told from what was in force by then", [x[4] for x in sent(logs)] == [
               {"names": 1}, {"names": 2, "added": 1}, {"names": 3, "added": 1}, {"names": 1, "removed": 2}], sent(logs))
+
+    run, there, logs = run_dir("t-fails"), There(), os.path.join(TD, "t-fails-logs")
+
+    def fails():
+        tell(run, there, "off")           # the other one takes the last name off meanwhile
+        raise OSError("not reached")
+    with events_in(logs):
+        tell(run, there, [a])
+        clear = netpolicy.Elsewhere(run, "box", "id-1", there)
+        clear.read()
+        with contextlib.suppress(OSError):
+            clear.change(fails, ended=True)
+    check("...and one that ends the list and fails ended nothing, whatever the other one changed meanwhile",
+          [x[0] for x in sent(logs)] == ["net_allowlist_started", "net_allowlist_changed"]
+          and json.load(open(os.path.join(run, "net-told.json")))["names"] == [], sent(logs))
 
     run, there, said, kept = run_dir("t-same"), There(), [], (netpolicy.emit, netpolicy.TELL_WAIT_S)
     other = threading.Thread(target=lambda: netpolicy.Elsewhere(run, "box", "id-1", there).read())

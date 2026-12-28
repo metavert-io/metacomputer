@@ -1820,13 +1820,14 @@ def emit_async(family, type_, message, severity=None, action=None, data=None, vm
 SEND_S = 20.0               # what flush_async's send may take, whatever the sinks and the network do
 
 
-def _send_rest():
+def _send_rest(end):
     """What the worker is sending is waited for (ended with the process in the middle of it, the same events would go
-    again); then what's left goes, as emit() sends it."""
+    again); then what's left goes, as emit() sends it, but with all the time there is until `end` (time.monotonic())."""
+    left = lambda: end - time.monotonic() - 1.0         # (flush_all may take a second more than it's given)
     try:
         _async["q"].join()
-        flush_all(config_safe())
-        flush_admin()
+        flush_all(config_safe(), left())
+        flush_admin(left())
     except Exception as e:
         note_error(f"async emit: {e!r}")
 
@@ -1852,7 +1853,7 @@ def flush_async(timeout=2.0, send=False):
         if _claim(it, "taken", "rescued"):
             _record_item(it)
     if send and _async["q"] is not None:
-        t = threading.Thread(target=_send_rest, daemon=True)
+        t = threading.Thread(target=_send_rest, args=(time.monotonic() + SEND_S,), daemon=True)
         t.start()
         t.join(SEND_S)
 

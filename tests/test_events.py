@@ -558,6 +558,19 @@ def command_logs(act):
               min(tries) < events.TIMEOUT and records == 6 * len(tries) and waiting >= records, (tries, records, waiting))
     held.close()
 
+    # A sink that answers late, and more records than it takes in the time one emission has for it (events.EMIT_BUDGET).
+    late, mine, n = HTTPRx(), {"MCOMP_EVENTS_DIR": os.path.join(td, "late")}, 30
+    late.delay = 0.4
+    sink_add("late", "--kind", "webhook", "--url", late.url(), "--families", "actions", env=mine)
+    many = (f"import sys; sys.path.insert(0, sys.argv[1]); import events\nfor i in range({n}):\n"
+            "    events.emit_async('actions', 'tool_call', f'record {i}', exempt=True)\nevents.flush_async(3.0, send=True)")
+    r = one(["-c", many, lib], **mine)
+    waiting = json.loads(cli("status", "--json", env=mine).stdout)["backlog"]
+    check("a process that sends what's waiting before it ends takes the time it needs for that (docs/events.md: 20 seconds at most), "
+          "not what one emission may take", n * late.delay > 2 * (events.EMIT_BUDGET + 1) and (len(late.events()), waiting) == (n, 0),
+          (len(late.events()), waiting, r.stderr[-200:]))
+    late.close()
+
     # No sinks, one that takes every family but `actions`, and one for it in the account's own folder (HOME's).
     log = ("import sys; sys.path.insert(0, sys.argv[1]); import actionlog; log = actionlog.ActionLog({}); log.close(); "
            "print(log.follower is not None, 'events' in sys.modules)")
