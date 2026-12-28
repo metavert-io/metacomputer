@@ -455,14 +455,17 @@ def sink_packages():
 
 
 # --- the logs of commands that are over in a moment ------------------------------------------------
+# How long a sink for `actions` takes to answer here, as one that isn't on this Mac does: whoever sends to it has to wait
+# for that, or its last events go out only with somebody else's.
+ANSWER_S = 0.1
 # What an event for an action-log record may hold (docs/events.md, the `actions` row).
 RECORD_DATA = {"record_type", "record_seq", "hash", "prev", "file", "tool", "error", "ms", "refused", "covers_seq", "final"}
 
 
 def command_logs(act):
     """`metacomputer sh`, `claude` and `secrets` and a refusal outside the hub write a signed log of their own each: its
-    records' events reach the sinks as a connection's do, and the command never waits for a sink. act: the receiver of a
-    sink for `actions`."""
+    records' events reach the sinks as a connection's do, with no watcher and no later event to send them, and the command
+    never waits for a sink. act: the receiver of a sink for `actions`."""
     print("the actions events of the logs commands write themselves")
     import actionlog
     import test_vm_shell
@@ -488,6 +491,13 @@ def command_logs(act):
     def one(args, text=None, **more):
         return subprocess.run([PY, *args], input=text or "", capture_output=True, text=True, timeout=120, env=dict(env, **more))
 
+    def written(had):
+        return [(os.path.basename(p), x["seq"], x["type"], x["hash"])
+                for p in actionlog.files(logs) if p not in had for x in map(json.loads, open(p))]
+
+    def got_of(evs):
+        return [(d["data"].get("file"), d["data"].get("record_seq"), d["type"], d["data"].get("hash")) for d in evs]
+
     for what, args, text, more, types in (
             ("sh", sh, None, {}, run),
             ("sh, refused", sh, None, off, ["start", "refused", "end", "checkpoint"]),
@@ -501,15 +511,35 @@ def command_logs(act):
         base, had = len(act.reqs), set(actionlog.files(logs))
         r = one(args, text, **more)
         until(lambda: not followers(td))
-        cli("drain", "--now")
-        wrote = [(os.path.basename(p), x["seq"], x["type"], x["hash"])
-                 for p in actionlog.files(logs) if p not in had for x in map(json.loads, open(p))]
-        got = act.events(base)
-        sent = [(d["data"].get("file"), d["data"].get("record_seq"), d["type"], d["data"].get("hash")) for d in got]
+        if args[0] == alone:                    # (it never waits for a sink: the next event sends them, or a drain)
+            cli("drain", "--now")
+        wrote, got = written(had), act.events(base)
         check(f"each record of a command's log is an event, once, with what docs/events.md says one holds and no more ({what})",
-              [t for _f, _n, t, _h in wrote] == types and sorted(sent) == wrote
+              [t for _f, _n, t, _h in wrote] == types and sorted(got_of(got)) == wrote
               and all(set(d["data"]) <= RECORD_DATA for d in got) and "-mark" not in json.dumps(got),
               (r.returncode, r.stderr[-200:], wrote, got))
+
+    # Others that send while the follower does, as a watcher would.
+    refill()
+    base, had, over = len(act.reqs), set(actionlog.files(logs)), threading.Event()
+
+    def sends():
+        while not over.is_set():
+            cli("drain", "--now")
+    others = [threading.Thread(target=sends) for _ in range(2)]
+    for t in others:
+        t.start()
+    try:
+        one(sh)
+        one(sh)
+        until(lambda: not followers(td))
+    finally:
+        over.set()
+        for t in others:
+            t.join()
+    wrote, bodies = written(had), act.bodies()[base:]
+    check("...also when the watcher sends at the same time: no event goes twice", len(wrote) == 12
+          and sorted(got_of([b["data"] for b in bodies])) == sorted(wrote) and len({b["id"] for b in bodies}) == 12, (wrote, bodies))
 
     # A sink that takes the connection and never answers: one try for it takes 3 s (events.TIMEOUT).
     held, mine = HTTPRx(), {"MCOMP_EVENTS_DIR": os.path.join(td, "held")}
@@ -608,6 +638,7 @@ def late_sink(relays, fake, env):
     from test_actionlog import followers, until
     for n, (who, relay) in enumerate(relays.items()):
         rx, mine = HTTPRx(), {"MCOMP_EVENTS_DIR": os.path.join(TD, f"late-{n}")}
+        rx.delay = ANSWER_S
         k = subprocess.Popen([PY, *relay, PY, fake], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, env=dict(env, **mine))
 
@@ -625,7 +656,8 @@ def late_sink(relays, fake, env):
         k.stdin.close()
         k.wait(60)
         until(lambda: not followers(TD))
-        cli("drain", "--now", env=mine)
+        if "follower" not in who:               # (the relay ends with its client: what it didn't get to waits for the next event)
+            cli("drain", "--now", env=mine)
         sent = [(d["data"].get("record_seq"), d["type"]) for d in rx.events()]
         wrote = [(x["seq"], x["type"]) for x in map(json.loads, open(f))]
         check(f"a sink for actions added while a connection is open gets each of its records from then on, once ({who} "
@@ -1158,6 +1190,7 @@ def main():
         akey = os.path.join(TD, "keys", "alog")
         actionlog.ensure_key(akey)
         aenv = dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions"), MCOMP_ACTION_LOG_KEY=akey)
+        act.delay = ANSWER_S
         msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "type_text", "arguments": {"text": "hunter2-typed"}}},
                 {"jsonrpc": "2.0", "method": "notifications/metacomputer/refused",
@@ -1166,7 +1199,6 @@ def main():
         p = subprocess.run([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, fake],
                            input="".join(json.dumps(m) + "\n" for m in msgs), capture_output=True, text=True, env=aenv, timeout=60)
         until(lambda: not followers(TD))        # (the log's follower sends them: it outlives the relay by a moment)
-        cli("drain", "--now")
         adata = act.events(base)
         kinds = [d["type"] for d in adata]
         check("with a sink for actions, each signed record becomes an event, in order",
@@ -1191,7 +1223,6 @@ def main():
             k.stdin.close()
             k.wait(60)
             until(lambda: not followers(TD))
-            cli("drain", "--now")
             sent = [(d["data"].get("file"), d["data"].get("record_seq"), d["type"]) for d in act.events(base)]
             f = next(p for p in actionlog.files(os.path.join(TD, "actions")) if p.endswith(f"-{k.pid}.jsonl"))
             wrote = [(os.path.basename(f), r["seq"], r["type"]) for r in map(json.loads, open(f))]
@@ -1232,6 +1263,7 @@ def main():
         late_sink({"its follower": [os.path.join(LAB, "lib", "mcp_relay.py")],
                    "the relay, which has none,": [alone, os.path.join(LAB, "lib")]}, fake, aenv)
         command_logs(act)
+        act.delay = 0
         alog = actionlog.files(os.path.join(TD, "actions"))[-1]
         lines = open(alog).read().splitlines()
         rec = json.loads(lines[1])

@@ -1570,7 +1570,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (268 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (269 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1606,7 +1606,7 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
 - eight processes emitting at once; debounce; `notify`;
 - the watcher's pieces (the first blocked connection after a quiet spell sent at once, also by a running watcher within seconds, even while its cycle is busy with a 20 s health probe, and at once when the cycle reads it itself, the follow-ups batched a minute at a time, floods and repeated quiet-spell reports still limited; health changes), `events watcher start|stop`, and the bridge's hooks, now in the hub (VM in use, the Chrome guard, repeated bounded-mode refusals, controllers);
 - the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too; a sink added while a connection is open gets each from then on), a failed `actions verify`, and `web open-untrusted` findings by origin only;
-- the logs that commands write themselves (`sh`, `claude`, `secrets`, a refusal outside the hub, with this Mac's bash as the VM's): each record an event, once, holding only what docs/events.md says; a command doesn't wait for a sink that never answers, also when the process that sends them can't be started; with no sink for `actions`, no such process;
+- the logs that commands write themselves (`sh`, `claude`, `secrets`, a refusal outside the hub, with this Mac's bash as the VM's): each record an event, once, holding only what docs/events.md says; a command doesn't wait for a sink that never answers, also when the process that sends them can't be started; that process sends them before it ends (nothing else does for a computer elsewhere), each once also while a watcher sends; with no sink for `actions`, no such process;
 - the bash helper, including a broken config that must not fail the command, and the exit hooks for `metacomputer secrets` ("vault locked") and builds;
 - every event that the shell code sends (bin/, scripts/, lib/, install.sh, get.sh, each provider's, guest's, agent's and payment rail's scripts): its family, type and severity tried on lib/events.py, and listed in docs/events.md; a call whose words can't be told from the script fails too. One that's refused doesn't disturb its command, and `events status` names it;
 - the review's fixes, one or more checks each:
@@ -1664,7 +1664,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (109 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (111 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1674,8 +1674,9 @@ that aren't records: `verify` says so each time, and sends its event; `list`,
 `show` and `verify` never stop at such a file, nor print control characters.
 They use what they're given in either form (`--key PUB` and `--key=PUB`, `--days`
 likewise, a file named after `--`): a log signed with another key fails with this
-Mac's own and passes with that one, and a key that isn't there, can't be read or
-isn't one is an error.
+Mac's own and passes with that one, whatever comments are around the key in its
+file, and a file that isn't there, can't be read or holds anything but one public
+key (a private key, two keys, a certificate) is an error, as is an empty name.
 Logs that would have one name (a process's own in the same second, or after its
 clock was set back; six processes' at once) get a file each: each verifies, and
 `list`, `show`, `verify --all`, a recording's key moments, learn's report and a

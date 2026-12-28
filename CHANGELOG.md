@@ -325,9 +325,10 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`metacomputer actions verify` checks a log with the key it's given, however the option is written**
   (`lib/actionlog.py`; SECURITY.md "Signed action log"). Written as `--key=PUB`, the key was taken and then not used: the
   log was checked with this Mac's own key, and could be reported OK though the key named never signed it. `--key PUB`
-  always worked. If you've relied on a check written with `--key=`, run it again. A key that isn't there, can't be read or
-  isn't a public key is now an error (exit 2) and nothing is checked. `actions list --days=N` goes back N days, not always
-  7, and `show` and `verify` read a file named after `--`.
+  always worked. If you've relied on a check written with `--key=`, run it again. The key is now the one public key in its
+  file, whatever comments are around it; a file with none, or that isn't there or can't be read, is an error (exit 2) and
+  nothing is checked. A private key saved as `.pub`, or a comment above the key, made a log nobody had touched read as
+  changed. `actions list --days=N` goes back N days, not always 7, and `show` and `verify` read a file named after `--`.
 
 ## [0.10.0] - 2026-12-23
 

@@ -633,13 +633,31 @@ def commands_as_given(td):
     check("verify checks a log with the key it's given, --key PUB or --key=PUB, before or after the file", not wrong, wrong)
     odd = os.path.join(td, "keys", "odd")
     os.makedirs(os.path.join(odd, "folder.pub"))
-    for name, text in (("empty", ""), ("text", "not a key\n"), ("shut", open(own + ".pub").read())):
+    line = open(own + ".pub").read()
+    kind, data = line.split()[:2]
+    noted = os.path.join(odd, "noted.pub")
+    with open(noted, "wb") as f:            # (a note above the key, and a word after it that isn't UTF-8)
+        f.write(b"# the other Mac's\r\n\n  " + " ".join(open(other + ".pub").read().split()[:2]).encode() + b" caf\xe9\n\n")
+    got = run("verify", mine, "--key", noted), run("verify", theirs, "--key", noted)
+    check("a public key's file may have comments: the key in it is the one used", got[0][0] == 1 and got[0][1].startswith("TAMPERED")
+          and got[1][0] == 0 and got[1][1].startswith("OK "), got)
+    subprocess.run(["ssh-keygen", "-q", "-s", other, "-I", "x", own + ".pub"], check=True, capture_output=True)
+    for name, text in (("empty", ""), ("text", "not a key\n"), ("shut", line), ("private", open(own).read()),
+                       ("two", line + open(other + ".pub").read()), ("more", line + "a word\n"), ("options", "restrict " + line),
+                       ("type", f"ssh-rsa {data}\n"), ("cut", f"{kind} {data[:-12]}\n"), ("half", kind + "\n"),
+                       ("certificate", open(own + "-cert.pub").read())):
         open(os.path.join(odd, name + ".pub"), "w").write(text)
     os.chmod(os.path.join(odd, "shut.pub"), 0)
-    wrong = [(way, got) for name in ("missing", "empty", "text", "folder", "shut", None)
-             for way in forms("--key", os.path.join(odd, name + ".pub") if name else "")
+    names = ["missing", *(f[:-4] for f in sorted(os.listdir(odd)) if f != "noted.pub")]
+    wrong = [(way, got) for name in names for way in forms("--key", os.path.join(odd, name + ".pub"))
              for got in [run("verify", mine, *way)] if not (got[0] == 2 and not got[1] and len(got[2].splitlines()) == 1)]
-    check("a key that isn't there, can't be read or isn't one is an error, and no log is checked with another", not wrong, wrong)
+    check("a key that isn't there, can't be read or isn't one public key is an error, and no log is checked with another",
+          len(names) == 13 and not wrong, (names, wrong))
+    for d in ("", "keys"):                  # (files of the name that ".pub" after an empty one makes)
+        shutil.copy(own + ".pub", os.path.join(td, d, ".pub"))
+    wrong = [(way, got) for value in ("", "keys/") for way in forms("--key", value) for got in [run("verify", mine, *way)]
+             if not (got[0] == 2 and not got[1] and "--key" in got[2])]
+    check("...and so is one with no name, whatever file is there", not wrong, wrong)
     seen = [[os.path.relpath(old, base) in run("list", *way)[1] for way in ([], *forms("--days", n))] for n in ("30", "3")]
     check("list goes back as many days as it's given, --days N or --days=N (7 when it isn't)",
           seen == [[False, True, True], [False, False, False]], seen)

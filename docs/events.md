@@ -425,6 +425,7 @@ every sink whose filters it passes.
   process beside the connection (SECURITY.md, "Signed action log"; when it's gone, from the connection's relay, on a
   background thread too), so a tool call never waits. A command with an action log of its own (`metacomputer sh`,
   `claude`, `secrets`) starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either.
+  Such a process sends what's waiting before it ends, for 20 seconds at most.
   A sink for `actions` added while a connection is open gets its records from then on; `metacomputer actions list` has
   them all.
 - **Then a backlog.** An event that couldn't be delivered stays in that

@@ -1088,6 +1088,20 @@ def list_events_elsewhere():
             and 0 < egress.find("out = a.apply_egress(") < egress.find("netpolicy.emit_elsewhere("))
 
 
+def one_public_key():
+    """What a key file must hold for `actions verify --key`: one public key, comments and blank lines aside."""
+    import tempfile
+    key, line = b"ssh-ed25519 AAAAC3Nz", []
+    with tempfile.NamedTemporaryFile() as f:
+        for text in (key + b" someone@there", b"# mine\n\n" + key + b"\r\n", key + b"\n" + key, b"-----BEGIN A KEY-----\nAAAA\n", b""):
+            f.seek(0)
+            f.truncate()
+            f.write(text)
+            f.flush()
+            line.append(actionlog.key_line(f.name))
+    return line == [key, key, None, None, None] and actionlog.key_line(f.name) is None
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -1735,9 +1749,9 @@ CLAIMS = [
      r"file of that name: two logs never share one\)",
      lambda m: logs_of_one_name(2) == [(m[1], m[2]), (m[3], m[2])]
      and "fd, name = _new_file(cfg[\"dir\"], " in raw("lib/actionlog.py")),
-    ("SECURITY.md", r"The file\s+is then checked with that key alone: one that isn't there or can't be read is an\s+error \(exit (\d+)\), "
-     r"never this Mac's own in its place\.",
-     lambda m: "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
+    ("SECURITY.md", r"The log is\s+then checked with that key alone: a key file that isn't there, can't be read or\s+holds anything but one "
+     r"public key \(comments aside\) is an error \(exit (\d+)\), and\s+this Mac's own key is never used in its place\.",
+     lambda m: one_public_key() and "        pub = pub_path(cfg[\"key\"] if a.key is None else a.key)" in raw("lib/actionlog.py")
      and "        why = key_problem(pub)\n        if why:\n            print(f\"{why} (pass --key PUB)\", file=sys.stderr)\n"
      f"            return {m[1]}\n" in raw("lib/actionlog.py")
      and "verify checks a log with the key it's given, --key PUB or --key=PUB" in raw("tests/test_actionlog.py")),
@@ -1919,8 +1933,11 @@ CLAIMS = [
     ("docs/events.md", r"record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a "
                        r"signature, the record it covers and whether it's the last\. Never arguments, typed text or output, nor which "
                        r"secret or site\.", lambda m: actions_events_hold_no_more()),
-    ("docs/events.md", r"starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either\.\s+A sink for "
-                       r"`actions` added while a connection is open gets its records from then on",
+    ("docs/events.md", r"Such a process sends what's waiting before it ends, for (\d+) seconds at most\.",
+     lambda m: events.SEND_S == int(m[1]) and "        t.join(SEND_S)\n" in function_src("lib/events.py", "flush_async")
+     and "events.flush_async(FOLLOWER_FLUSH_S, send=True)" in function_src("lib/actionlog.py", "follow")),
+    ("docs/events.md", r"starts such a process for it while a sink takes `actions`, so it doesn't wait for a sink either\.\s+Such a "
+                       r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
      lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
      and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
     # The event stream's limits (lib/events.py)

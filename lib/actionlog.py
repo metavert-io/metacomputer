@@ -276,12 +276,24 @@ def fingerprint(pub):
     return (r.stdout.split() or ["", "?"])[1]
 
 
+def key_line(pub):
+    """The one public key in the file at pub, as its type and base64 (bytes, without the words after them); None when the
+    file can't be read or holds anything else but blank lines and # comments. (A certificate isn't a key to verify with.)"""
+    try:
+        with open(pub, "rb") as f:
+            rows = [w for w in map(bytes.split, f.read().splitlines()) if w and not w[0].startswith(b"#")]
+    except OSError:
+        return None
+    return b" ".join(rows[0][:2]) if len(rows) == 1 and b"-cert-" not in rows[0][0] else None
+
+
 def key_problem(pub):
     """Why there's no public key to verify with at pub (None: there is one)."""
     if not os.path.exists(pub):
         return f"no public key at {pub}"
-    if subprocess.run(["ssh-keygen", "-l", "-f", pub], capture_output=True).returncode:
-        return f"couldn't read a public key from {pub}"
+    line = key_line(pub)
+    if line is None or subprocess.run(["ssh-keygen", "-l", "-f", "-"], input=line, capture_output=True).returncode:
+        return f"couldn't read one public key, on a line of its own, from {pub}"
     return None
 
 
@@ -623,7 +635,7 @@ def _record_events():
 def follow(path, key, source=0):
     """The follower's life. source brings each record's number and hash, right before its writer writes it, and ends when
     the writer is gone. Meanwhile, with a sink for them, it sends an event for each record it finds in the file. Then it
-    finishes the log, unless its writer did."""
+    finishes the log, unless its writer did, and ends once the last events are sent, or can't be for now."""
     tell, events = _record_events()
     heads, said, part, got = collections.deque(maxlen=2), b"", b"", -1
     with open(os.open(path, os.O_RDWR | os.O_APPEND), "r+b") as f:     # (its writer's, whatever is at its path later)
@@ -648,7 +660,7 @@ def follow(path, key, source=0):
             return 0 if finish_log(f, path, key, heads, tell) else 1
         finally:
             if events is not None:
-                events.flush_async(FOLLOWER_FLUSH_S)
+                events.flush_async(FOLLOWER_FLUSH_S, send=True)     # (a computer elsewhere has no watcher to send them)
 
 
 def finish_log(f, path, key, heads, listener=None):
@@ -745,8 +757,8 @@ def _say(line):
 def verify_sig(pub, message, sig):
     with tempfile.TemporaryDirectory() as td:
         allowed = os.path.join(td, "allowed")
-        with open(allowed, "w") as f:
-            f.write(f'{SIGNER} namespaces="{NAMESPACE}" {open(pub).read().strip()}\n')
+        with open(allowed, "wb") as f:
+            f.write(f'{SIGNER} namespaces="{NAMESPACE}" '.encode() + (key_line(pub) or b"") + b"\n")
         sigf = os.path.join(td, "sig")
         with open(sigf, "w", encoding="utf-8", errors=LONE) as f:
             f.write(str(sig))
@@ -899,6 +911,8 @@ def strict_args(cmd, rest):
     a = ap.parse_args(rest)
     if cmd == "verify" and a.all and a.targets:      # --all checked every file and left the named ones unread
         ap.error("--all or FILE..., not both")
+    if cmd == "verify" and a.key is not None and not os.path.basename(a.key):       # (pub_path would name it .pub)
+        ap.error("--key needs a public key's file")
     return a
 
 
@@ -959,7 +973,7 @@ def main(argv):
                 _say(f"{at} {t} {_fmt_args(extra) if extra else ''}")
         return 0
     if cmd == "verify":
-        pub = pub_path(cfg["key"] if a.key is None else a.key)      # (a key given and empty is no key, never this Mac's own)
+        pub = pub_path(cfg["key"] if a.key is None else a.key)
         why = key_problem(pub)
         if why:
             print(f"{why} (pass --key PUB)", file=sys.stderr)
