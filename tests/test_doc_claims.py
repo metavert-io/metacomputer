@@ -1679,6 +1679,11 @@ CLAIMS = [
                     r"stop and a reset",
      lambda m: nothing_goes_on() and private_until_checked()
      and "unfinished recording $(record_state name)" in function_text("do_record")),
+    ("SECURITY.md", r"One that there's no room \(or no ffmpeg\) to blank yet waits the same way, and so does one whose video "
+                    r"is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
+     lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record")
+     and 'elif [ -n "$cut" ]; then\n          rec_waits\n' in function_text("do_record")
+     and 'case "$rc" in 255|5) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
     ("SECURITY.md", r"The hub's record of the shielded stretches keeps at least the last two days, and as much as a recording "
                     r"that isn't finished needs, up to 30 days\. When it can't be read, or doesn't reach back to a recording's "
                     r"start \(.*?\), the whole recording is blanked",
@@ -7426,8 +7431,9 @@ def capture_claims():
          lambda m: secretmask.PREROLL_S == 15 and f"def intervals(path, started, ended, margin={m[1]}.0, extra=()):" in sm
          and f"margin = {m[1]}.0 + max(0.0, a.uncertain)" in rec
          and 'f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill{when}"' in rec and 'f"volume=volume=0{when}"' in rec),
-        ("SECURITY.md", r"margin and as much more as the VM's recorder took to start, before the recording gets its own name, is described or announced",
-         lambda m: cli.count('"unsure=$(record_between "$started" "$(record_now)")"') == 2 and private_until_checked()),
+        ("SECURITY.md", r"margin and as much more as the VM's recorder took to start \(a minute when `record start` was cut short before it had answered\), before the recording gets its own name, is described or announced",
+         lambda m: cli.count('"unsure=$(record_between "$started" "$(record_now)")"') == 2 and private_until_checked()
+         and 'record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 ' in cli),
         ("SECURITY.md", r"A shield whose hub went away without closing it ends at most (\d+) seconds after the\s+hub last said it was open \(it says so every minute\)",
          lambda m: secretmask.BEAT_GRACE_S + secretmask.PREROLL_S == int(m[1]) and secretmask.BEAT_S == 60),
         ("SECURITY.md", r"One that can't be blanked is removed, and\s+`record stop` says so",

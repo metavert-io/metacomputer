@@ -2022,7 +2022,8 @@ say which mode is.
   another file. When `record stop` is cut short (Ctrl-C, its terminal closed, the command killed, the Mac restarted), no
   ffmpeg goes on by itself and nothing is lost: `metacomputer recordings` and `record status` say the recording is
   unfinished, `record stop` run again finishes it, and so do the next `record start`, a stop and a reset. One that
-  there's no room (or no ffmpeg) to blank yet waits the same way.
+  there's no room (or no ffmpeg) to blank yet waits the same way, and so does one whose video is still in a VM that can't
+  be reached (`RECORD_TO=guest`).
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.
@@ -4399,14 +4400,15 @@ screenshot and the refusals name each window still to read and why its last read
   stretch in `RUN_DIR/capture-shields.jsonl` (and in its own memory, which `record stop` asks too, so a record that
   couldn't be written still counts), starting 15 seconds before the read that found the key (it was on screen before
   the hub saw it), and `record stop` re-encodes those stretches, the whole frame black and the sound silent with
-  2 seconds' margin and as much more as the VM's recorder took to start, before the recording gets its own name, is
-  described or announced (`lib/recording.py blank`), on every path (a recording this Mac has no record of, its end taken
-  when the recorder stopped and the margin widened by how long that took; a `.mkv` that wasn't converted; a copy from the
-  VM that was cut short; a `record stop` run again after one that was). One that can't be blanked is removed, and
-  `record stop` says so; with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked, or quarantined
-  when it can't be or when the copy was cut short. A shield whose hub went away without closing it ends at most 165
-  seconds after the hub last said it was open (it says so every minute). This was chosen over pausing the stream: a
-  streamed recording can't be cut without re-encoding, and pausing reacts only after the key was on screen.
+  2 seconds' margin and as much more as the VM's recorder took to start (a minute when `record start` was cut short
+  before it had answered), before the recording gets its own name, is described or announced (`lib/recording.py blank`),
+  on every path (a recording this Mac has no record of, its end taken when the recorder stopped and the margin widened by
+  how long that took; a `.mkv` that wasn't converted; a copy from the VM that was cut short; a `record stop` run again
+  after one that was). One that can't be blanked is removed, and `record stop` says so; with `RECORD_TO=guest` the VM's
+  own copy is deleted once the Mac's is blanked, or quarantined when it can't be or when the copy was cut short. A shield
+  whose hub went away without closing it ends at most 165 seconds after the hub last said it was open (it says so every
+  minute). This was chosen over pausing the stream: a streamed recording can't be cut without re-encoding, and pausing
+  reacts only after the key was on screen.
 
 `metacomputer secrets capture --begin [--window-id W [--site S]] [--for 10m]` turns the same shield on before you
 click Create: reads of that window mask every long random string, no screenshots, the driver's recording stopped,

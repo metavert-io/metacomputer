@@ -1220,7 +1220,9 @@ def unfinished(run_dir, folder):
             known.add((os.path.realpath(said.get("dir", "")), said.get("name")))
         if said.get("name") and over:
             how = "`metacomputer record stop`" if name is None else f"`metacomputer --vm {name} record stop`"
-            out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). Nothing of it is lost: "
+            away = said.get("mode") == "guest" and not said.get("copied")
+            out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). "
+                       + ("Its video is still in the VM: " if away else "Nothing of it is lost: ")
                        + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
     try:
         left = [m for m in map(PRIVATE.fullmatch, sorted(os.listdir(folder))) if m and m["what"] == "unfinished"]

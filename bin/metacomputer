@@ -2196,9 +2196,10 @@ do_record() {
       [ -s "$state" ] && die "already recording ($(record_state name)); metacomputer record stop first"
       dir="$(record_dir)" || exit 1
       record_taken "$dir" "$name" && die "$dir has a recording called $name already (metacomputer recordings lists it); pick another name"
-      # Noted before anything records: a start that's cut short leaves a recording that record stop knows.
+      # Noted before anything records: a start that's cut short leaves a recording that record stop knows. (unsure: a
+      # minute, about all its recorder gets to start, until it's known how long that took.)
       started="$(record_now)"
-      record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" "fps=$fps" "quality=$quality"
+      record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 "fps=$fps" "quality=$quality"
       if [ "$mode" = host ]; then
         # The VM encodes and streams; this Mac saves it as it arrives (detached, so it
         # outlives this command). stop ends ffmpeg in the VM, which ends the stream.
@@ -2251,6 +2252,9 @@ do_record() {
       rec_later() { # WHY: it can't be finished now; what there is of it stays as it is, under its private name
         die "the recording '$name' isn't finished: $1. Nothing of it is lost: metacomputer record stop finishes it"
       }
+      rec_waits() { # the same, for RECORD_TO=guest
+        die "the recording '$name' isn't finished: its video is still in the VM, which can't be reached (metacomputer status says why). Once it can, metacomputer record stop finishes it"
+      }
       if [ ! -s "$state" ]; then
         # A recording started some other way (or before this version): stop it and copy it. Its end is when the recorder
         # stopped (between these two times), never when the copy that follows ends: its blanking counts back from it.
@@ -2281,7 +2285,6 @@ do_record() {
         if [ "$mode" = host ] && [ -z "$late" ] && ! record_streaming; then early=1; fi
         [ -n "$late" ] || record_note "stopping=$(record_now)" "early=$early"
         path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop 2>/dev/null)" || path="(VM unreachable)"
-        ended="$(record_now)"
         [ "$path" != "(VM unreachable)" ] || cut=1
         if [ "$mode" = host ]; then
           # The stream ends when the VM's recorder finishes. A VM that can't be reached to stop it (on a VM built
@@ -2289,9 +2292,12 @@ do_record() {
           # is cut here and now.
           "$PY" "$LAB_ROOT/lib/recording.py" end-stream "$state" --wait "$([ -n "$cut" ] && echo 1 || echo 30)" --caller $$ \
             || rec_later "its stream is still being saved"
+        elif [ -n "$cut" ]; then
+          rec_waits
         elif [ "$path" != "$guest" ] && ! { [ -n "$late" ] && [ "$path" = "not recording" ]; }; then
           rec_fail "the VM's recorder didn't hand over a video" "the VM's recorder said: $(esc_text "$path")" recorder_answer
         fi
+        ended="$(record_now)"              # (now, not when the VM was asked: a stream may have gone on until here)
         record_note "ended=$ended" "late=$late" "cut=$cut"
       fi
       [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)"
@@ -2326,10 +2332,14 @@ do_record() {
           fi
         elif [ -z "$(record_state copied)" ] || [ ! -s "$file" ]; then
           local copying; copying="$(record_private "$dir" "$name" copying mp4)"
-          rm -f "$copying"
+          # A copy cut short stands in for the recording only if it's the most that ever arrived: one that was interrupted
+          # (what's there now), and then this one.
+          if [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi
           vm_copy_video "$guest" "$copying" || rc=$?
           [ "$rc" != 7 ] || rec_later "it was interrupted while it was copied from the VM"
-          # A copy cut short stands in for the recording only if it's the most that ever arrived.
+          if [ ! -s "$copying" ]; then
+            case "$rc" in 255|5) rec_waits ;; 0) rc=1 ;; esac      # (255: ssh couldn't connect; 5: the VM said nothing)
+          fi
           if [ "$rc" = 0 ] || [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi
           if [ "$rc" = 0 ]; then record_note copied=1; else why=copy_failed; fi
           [ -s "$file" ] || rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (nothing arrived; the file stays in the VM: $(esc_text "$guest"))" copy_failed

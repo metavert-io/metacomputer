@@ -1420,10 +1420,16 @@ def stop_cut_short_checks():
         shutil.rmtree(td, ignore_errors=True)
 
 
-# A VM whose recorder streams the video $GUEST_VIDEO, then nothing more until it's asked to stop ($STEP_DIR/streams goes).
+# A VM whose recorder streams the video $GUEST_VIDEO, then nothing more until it's asked to stop ($STEP_DIR/streams goes),
+# and which hands that video over as one of its own (FAKE_VM=down: it can't be reached; quiet: it takes the question and
+# says nothing; gone: it hasn't got it any more).
 STREAMING_SSH = r"""#!/bin/bash
 said="$*"
-case "$said" in *"desktop-record stream '"*) ;; *) exit 0 ;; esac
+case "$said" in
+  *"cat '"*) case "${FAKE_VM:-up}" in down) exit 255 ;; quiet) exec sleep 600 ;; gone) exit 1 ;; *) exec cat "$GUEST_VIDEO" ;; esac ;;
+  *"desktop-record stream '"*) ;;
+  *) exit 0 ;;
+esac
 name="${said#*desktop-record stream ?}"
 printf '%s' "${name%%[!A-Za-z0-9_-]*}" > "$STEP_DIR/streams"
 cat "$GUEST_VIDEO"
@@ -1431,9 +1437,12 @@ while [ -e "$STEP_DIR/streams" ]; do sleep 0.05; done
 """
 STREAMING_VM = r"""
 ssh_base() { SSH_ARGS=(x); }
-gssh() {
+gssh() { # FAKE_VM=down: it can't be reached; cut: the command is killed before it hears that its stream has begun
+  [ "${FAKE_VM:-up}" != down ] || return 255
   case "$*" in
-    *"desktop-record status"*) [ ! -e "$TD/streams" ] || echo "recording stream:$(cat "$TD/streams")" ;;
+    *"desktop-record status"*)
+      [ "${FAKE_VM:-up}" != cut ] || { until [ -e "$TD/streams" ]; do sleep 0.05; done; kill -KILL $$; }
+      [ ! -e "$TD/streams" ] || echo "recording stream:$(cat "$TD/streams")" ;;
     *"desktop-record stop"*) if [ -e "$TD/streams" ]; then echo "stream:$(cat "$TD/streams")"; rm -f "$TD/streams"
                              else echo "not recording"; fi ;;
   esac
@@ -1463,13 +1472,16 @@ def own_name_checks():
                                    cfg=f'RECORD_DIR="{rec}"; IMPORT_MIN_FREE_GB=0; {cfg}'), dict(env, **more), timeout=120)
 
     def noted(name, **more):
-        """This Mac's record of a recording that began six seconds ago and has ended; its stream is here."""
+        """This Mac's record of a recording that began six seconds ago and has ended; its stream is here (mode="guest": half
+        of its video, from a copy that was cut short)."""
         with open(state, "w") as f:
             f.writelines(f"{k}={v}\n" for k, v in {"format": 2, "name": name, "mode": "host", "dir": rec, "fps": 10,
                          "quality": "standard", "started": f"{time.time() - 6:.2f}", "unsure": 0, "pid": 1,
                          "stopping": f"{time.time():.2f}", "ended": f"{time.time():.2f}", **more}.items())
-        stream = os.path.join(rec, f".{name}.unfinished.mkv")
-        shutil.copy(video, stream)
+        half = more.get("mode") == "guest"
+        stream = os.path.join(rec, f".{name}.copying.mp4" if half else f".{name}.unfinished.mkv")
+        with open(video, "rb") as v, open(stream, "wb") as f:
+            f.write(v.read(os.path.getsize(video) // 2 if half else -1))
         os.chmod(stream, 0o600)
         return stream
 
@@ -1510,6 +1522,58 @@ def own_name_checks():
               "of the private one", r.returncode == 0 and videos() == ["live.json", "live.mp4"] and not os.path.exists(state)
               and mode_of(os.path.join(rec, "live.mp4")) == 0o644 and 4 < (side.get("duration_s") or 0) < 6
               and "stream_ended_early" not in side and pid and _ended(int(pid[1])), (r.returncode, r.stderr, videos(), side))
+
+        # Its two ends: what was on screen is known by this Mac's clock, so how late the recorder may have begun counts, and
+        # how long the stream went on.
+        def begun(name, ago, vm):
+            """A recording by NAME that streams and began AGO seconds before now, as far as its record says."""
+            r = cli(f"do_record start {name}", FAKE_VM=vm)
+            _until(lambda: os.path.getsize(os.path.join(rec, f".{name}.unfinished.mkv")) == os.path.getsize(video))
+            said, at = open(state).read(), time.time() - ago
+            with open(state, "w") as f:
+                f.write(re.sub(r"(?m)^started=.*$", f"started={at:.2f}", said))
+            return r, at
+        r, at = begun("early", 6, "cut")
+        shown(time.time() - at - 3.6, time.time() - at - 3.8)
+        r2 = cli("do_record stop")
+        mp4 = os.path.join(rec, "early.mp4")
+        check("a record start that was killed before the VM's recorder had answered: record stop finishes that recording, and "
+              "what it blanks allows for a recorder that took its time", r.returncode == -signal.SIGKILL
+              and r2.returncode == 0 and os.path.exists(mp4) and luma(mp4, 0.5) < 40, (r.returncode, r2.returncode, r2.stderr))
+        r, at = begun("late", 3, "up")
+        with open(os.path.join(run, "capture-shields.jsonl"), "w") as f:
+            f.write(json.dumps({"event": "start", "id": "s2", "t": at + 2.5}) + "\n")
+        r2 = cli("do_record stop", FAKE_VM="down")
+        mp4 = os.path.join(rec, "late.mp4")
+        check("a VM that can't be reached to stop its recorder: a secret still on screen is blanked until the stream was cut, "
+              "not until the VM was asked", r.returncode == 0 and r2.returncode == 0 and "the stream was cut" in r2.stderr
+              and "blanked 1 stretch" in r2.stderr and os.path.exists(mp4) and luma(mp4, 4.0) < 40, (r2.returncode, r2.stderr))
+        os.remove(os.path.join(td, "streams"))
+        os.remove(os.path.join(run, "capture-shields.jsonl"))
+
+        # A video that's still in the VM (RECORD_TO=guest) waits for a VM that can't be reached, as after the Mac restarted.
+        waits = {}
+        for what, vm, more in (("stop", "down", {"ended": ""}), ("copy", "down", {}), ("quiet copy", "quiet", {})):
+            noted("there", mode="guest", **more)
+            r = cli("do_record stop; echo WENT-ON", "MCOMP_RECORD_WAIT=1", FAKE_VM=vm)
+            waits[what] = (r.returncode, r.stderr, os.path.exists(state), [n for n in videos() if "there" in n],
+                           cli("do_recordings").stdout)
+        check("RECORD_TO=guest, a VM that can't be reached to stop its recorder, or to copy its video: record stop says so and "
+              "keeps its record of it, and nothing has its name yet", all(w[0] != 0 and "which can't be reached" in w[1]
+              and w[2] and "there.mp4" not in w[3] and "Its video is still in the VM" in w[4] for w in waits.values())
+              and not os.path.exists(os.path.join(td, "calls")), waits)
+        r = cli("do_record stop")
+        check("...the next record stop finishes it", r.returncode == 0 and not os.path.exists(state)
+              and [n for n in videos() if "there" in n] == ["there.json", "there.mp4"]
+              and os.path.getsize(os.path.join(rec, "there.mp4")) == os.path.getsize(video), (r.returncode, r.stderr, videos()))
+        half = os.path.getsize(noted("half", mode="guest"))
+        r = cli("do_record stop", FAKE_VM="down")
+        r2 = cli("do_record stop", FAKE_VM="gone")
+        check("...or, when the VM hasn't got it any more, keeps what had arrived before the first one was interrupted",
+              r.returncode != 0 and r2.returncode != 0 and "what arrived is kept" in r2.stderr and not os.path.exists(state)
+              and [n for n in videos() if "half" in n] == ["half.mp4"]
+              and os.path.getsize(os.path.join(rec, "half.mp4")) == half, (r.stderr, r2.returncode, r2.stderr, videos()))
+        os.remove(os.path.join(td, "calls"))
 
         # What stands in the way: another file by its name, no room, no ffmpeg. It waits, and nothing is lost.
         noted("taken")
