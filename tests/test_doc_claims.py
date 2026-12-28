@@ -1450,6 +1450,17 @@ CLAIMS = [
     ("SECURITY.md", r"at most (\d+) KB, and all of it within (\d+) seconds of the connection",
      lambda m: int(m[1]) << 10 == swift_num(PROXY, r"let requestHeadLimit = ([^\n]+)")
      and int(m[2]) == swift_num(PROXY, r"var head: TimeInterval = (\d+)")),
+    # What's sent is the path that was checked: the address is made from it before the body is read, compared with it
+    # byte for byte, and used for the request as it is
+    ("SECURITY.md", r"a path \(no absolute URI, no `#`, no `CONNECT` or `TRACE`\)",
+     lambda m: 'guard !target.contains("#") else { return .bad(400' in raw(PROXY)
+     and 'if method == "CONNECT" || method == "TRACE" { return .bad(405' in raw(PROXY)
+     and 'guard target.hasPrefix("/")' in raw(PROXY)),
+    ("SECURITY.md", r"The path it sends is the one it checked, byte for byte: one with a character that must be percent-encoded in a URL "
+                    r"\(`\[`, `\{`, `\"`\) gets 400, never a rewritten path",
+     lambda m: 'let checked = "\\(upstreamScheme)://\\(host)\\(rest)"' in raw(PROXY)
+     and 'let url = URL(string: checked + query), url.absoluteString == checked || url.absoluteString.hasPrefix(checked + "?") else {'
+     in raw(PROXY) and raw(PROXY).count("var u = URLRequest(url: url)") == 1 and raw(PROXY).count("URLRequest(url:") == 1),
     ("SECURITY.md", r"only then reads the body: at most (\d+) MB, within (\d+) seconds",
      lambda m: int(m[1]) << 20 == swift_num(PROXY, r"let requestBodyLimit = ([^\n]+)")
      and int(m[2]) == swift_num(PROXY, r"let bodyDeadline: TimeInterval = (\d+)")),
@@ -3129,7 +3140,7 @@ CLAIMS = [
      and 'MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
     ("SECURITY.md", r"when the request arrives, again just before it's\s+forwarded \(its body may take minutes\), and every second while its answer streams",
      lambda m: "guard computerStill(token, p2) else {" in raw("vault/Proxy.swift")
-     and raw("vault/Proxy.swift").index("guard computerStill(token, p2) else {") < raw("vault/Proxy.swift").index("guard let url = URL(string:")
+     and raw("vault/Proxy.swift").index("guard computerStill(token, p2) else {") < raw("vault/Proxy.swift").index("var u = URLRequest(url: url)")
      and "if readComputerID(idp) != token.computer {" in raw("vault/Proxy.swift")
      and "|| !computerStill(t, p)" in raw("vault/Proxy.swift")
      and 'revoke --vm "$VM_NAME"' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),

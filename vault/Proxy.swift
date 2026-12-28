@@ -632,11 +632,21 @@ final class ProxyHub: @unchecked Sendable {
             log(401, 0, token, host, "the secret changed since the token was made")
             return
         }
+        // The path, as an API may read it: no "." or ".." segment (one with a ";" parameter after it counts: some servers
+        // drop the parameter first), no slash or backslash hidden in one, and all of it within the secret's prefix.
         let segments = rest.split(separator: "/").map { $0.removingPercentEncoding ?? "/" }
-        guard !segments.contains(where: { $0 == ".." || $0 == "." || $0.contains("/") || $0.contains("\\") }),
+        guard !segments.contains(where: { [".", ".."].contains($0.prefix { c in c != ";" }) || $0.contains("/") || $0.contains("\\") }),
               token.prefix.map({ pathWithin(rest, prefix: $0) }) ?? true else {
             respond(c, 403, "that path isn't allowed for \(name)")
             log(403, 0, token, host, "path not allowed")
+            return
+        }
+        // The address that's sent holds exactly the path checked above, byte for byte: one the URL would write another way
+        // (a character it escapes by itself) is refused, never sent as a path nobody checked.
+        let checked = "\(upstreamScheme)://\(host)\(rest)"
+        guard let url = URL(string: checked + query), url.absoluteString == checked || url.absoluteString.hasPrefix(checked + "?") else {
+            respond(c, 400, "that path has a character a URL can't hold as it is: percent-encode it")
+            log(400, 0, token, host, "path not allowed")
             return
         }
         // Only now, with a live token for this VM, the body (within its own deadline).
@@ -679,7 +689,6 @@ final class ProxyHub: @unchecked Sendable {
             log(401, 0, token, host, "the computer changed while waiting")
             return
         }
-        guard let url = URL(string: "\(upstreamScheme)://\(host)\(rest)\(query)") else { respond(c, 400, "bad path"); return }
         var u = URLRequest(url: url)
         u.httpMethod = req.method
         let dropped: Set<String> = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te",
@@ -841,6 +850,8 @@ func readHTTPHead(_ c: Int32, deadline: Date) -> Parsed<HTTPHead> {
     guard target.hasPrefix("/"), target.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else {
         return .bad(400, "the target must be a path (/NAME/...), not an absolute URI")
     }
+    // A fragment is never part of a request: what follows a '#' would be checked with the path and then not be sent.
+    guard !target.contains("#") else { return .bad(400, "a '#' can't be in a request's target: write it as %23") }
     var headers: [(String, String)] = []
     for l in lines.dropFirst() {
         if l.hasPrefix(" ") || l.hasPrefix("\t") { return .bad(400, "folded header lines aren't allowed") }

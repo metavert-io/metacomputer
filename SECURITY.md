@@ -3813,8 +3813,8 @@ it expires.
 4. For each request the proxy:
    - holds at most 16 connections from one VM at once (each VM has its own count, so a VM
      holding all of its own never slows another; one more waits up to 15 s, then gets 503);
-   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no
-     `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
+   - takes only a strict HTTP/1.1 (or 1.0) request head: a path (no absolute URI, no `#`,
+     no `CONNECT` or `TRACE`), CRLF line ends, no folded or control-character headers,
      `Content-Length` or chunked but never both, at most 64 KB, and all of it within 10
      seconds of the connection however slowly it trickles in (408 after); anything else
      gets a 4xx or 5xx before a token is even looked at;
@@ -3824,8 +3824,10 @@ it expires.
      path prefix as approved: `set --replace` or `delete` ends it, so a token can never
      pick up a new value, host or wider scope;
    - checks the path: under `--api-path-prefix` if set, by whole segments (`/v1` allows
-     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments, no
-     encoded slashes (403 otherwise);
+     `/v1` and `/v1/...`, never `/v10` or `/v1-admin`), no `.` or `..` segments (with a
+     `;` parameter either), no encoded slashes or backslashes (403 otherwise). The path it
+     sends is the one it checked, byte for byte: one with a character that must be
+     percent-encoded in a URL (`[`, `{`, `"`) gets 400, never a rewritten path;
    - only then reads the body: at most 32 MB, within 300 seconds;
    - sends it to `https://<api-host><path>` with the real header in place of the token,
      checking the server's certificate against the system's trust;

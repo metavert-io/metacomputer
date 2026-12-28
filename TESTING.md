@@ -3244,7 +3244,7 @@ update the row with the doc's new wording. What it pins:
   `--confirm session`; rules at most 30 days; 600,000 PBKDF2 rounds; SECURITY.md's
   identity-provider table is exactly vault/Approvals.swift's list;
 - the API proxy: 16 connections per VM, a 15 s wait for a slot, a 64 KB head within 10 s,
-  a 32 MB body within 300 s, 600 s for the whole answer by default and a secret's own
+  the path sent the one that was checked, a 32 MB body within 300 s, 600 s for the whole answer by default and a secret's own
   `--answer-timeout` from 10 s to an hour, tokens of at most 8 hours (both where they're asked
   for and where they're made), renewals at most 12 hours after issue (the longest unlock) and
   stepping by at most 8 hours, another requester's renewal asking even for a `session` secret,
@@ -3554,6 +3554,11 @@ pseudo-terminal for the rest of the vault:
   per VM, a 1.5 s wait for a slot, 3 s for the head and for the answer):
   - the path prefix by whole segments (`/v10`, `/v1-admin`, `/v1%2Fadmin` refused,
     `/v1` allowed);
+  - the path sent is the one that was checked: a `#` (after a dot segment, a path or a
+    query), a dot segment with a `;` parameter, a hidden slash, dot or backslash, a double
+    slash, a broken escape, an absolute address, a control or non-ASCII byte and a
+    character a URL can't hold as it is are refused and nothing reaches the API; every
+    other path and query arrives as it was sent;
   - a same-host redirect keeping `%2F`, `%20`, a trailing slash and the query's escapes;
   - a wrong token answered at once while its body is still to come;
   - six clients dripping their heads a byte every 0.5 s cut off at the head deadline

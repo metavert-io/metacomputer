@@ -295,6 +295,14 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **The API proxy sends a key only to the path it checked** (`vault/Proxy.swift`; SECURITY.md "API keys: short-lived tokens
+  through a proxy"). What `--api-path-prefix` allows is now held to the address that's really sent, byte for byte. A
+  request from the VM with a `#` in its address, a `.` or `..` segment with a `;` parameter, or a character a URL can't
+  hold as it is (`[`, `{`, `"`) is refused, and its answer says why. A program that sent such a character as it is had it
+  escaped by the proxy before: it has to percent-encode it itself now (`%5B` for `[`).
+
 ## [0.10.0] - 2026-12-23
 
 ### Added
