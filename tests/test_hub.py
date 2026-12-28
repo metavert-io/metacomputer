@@ -997,6 +997,120 @@ def owner_checks():
     r.stop()
 
 
+def read_renewal_checks():
+    """A read keeps the claim of the session that has the computer fresh, and brings none back: not one that was released, nor
+    one gone idle once another session has the computer, nor one another connection has written since. It never waits for
+    the claim's lock, or fails over it."""
+    print("a read keeps only its own session's claim")
+    clear_claims()
+    r = Running()
+    h = client(r)
+    act = lambda c=h: c.call("press_key", {"pid": 50, "window_id": W, "key": "a"})      # noqa: E731
+    act()
+    holder = r.hub.active_clients()[0].holder
+    path = owners.claim_path(holder)
+
+    def put(text):
+        with open(path + ".new", "w") as f:
+            f.write(text)
+        os.replace(path + ".new", path)
+
+    def aged(s):
+        """The claim as if its session's last call had been s seconds ago."""
+        was = time.time() - s
+        put(json.dumps(dict(json.load(open(path)), last_call=was)))
+        return was
+
+    def last():
+        try:
+            return json.load(open(path)).get("last_call")
+        except (OSError, ValueError):
+            return None
+
+    def connected():
+        return sum(1 for e in local_events() if e.get("type") == "controller_connected")
+    was = aged(300)
+    look = h.call("list_windows", {})
+    check("a read by the session that has the computer keeps its claim fresh", not look.is_error and last() > was + 200,
+          (was, last()))
+    was = aged(300)
+    with owners.lock():
+        th = threading.Thread(target=lambda: h.call("list_windows", {}))
+        th.start()
+        th.join(10)
+        done, kept = not th.is_alive(), last() == was
+    th.join(20)
+    check("…but not while another step holds the owners lock, and it doesn't wait for it", done and kept, (done, kept))
+
+    n0 = connected()
+    with owners.lock():
+        owners.drop_claim(holder)                        # (what `metacomputer release` does)
+    looks = [h.call("list_windows", {}), h.call("get_window_state", {"pid": 50, "window_id": W})]
+    check("after `metacomputer release` its reads still work and don't take the computer back", not any(x.is_error for x in looks)
+          and last() is None and not owners.claims() and connected() == n0, (owners.claims(), connected() - n0))
+    other = foreign_claim()
+    try:
+        res = act()
+        check("…its next acting call is checked like anyone's: refused while another session has it", res.is_error
+              and "in use by another controller" in res.text and last() is None, res.text[:200])
+    finally:
+        drop_foreign(other)
+    res = act()
+    check("…and claims it when it's free", not res.is_error and last() is not None, res.text[:200])
+
+    was = aged(owners.ACTIVE_S + 60)
+    other = foreign_claim()
+    try:
+        look = h.call("list_windows", {})
+        active = [c["bridge_pid"] for c in owners.claims() if c["active"]]
+        check("a claim gone idle isn't renewed by a read once another session has the computer (which it would refuse)",
+              not look.is_error and last() == was and active == [other.pid], (last() == was, active, other.pid))
+    finally:
+        drop_foreign(other)
+    act()
+    was = aged(owners.ACTIVE_S + 60)
+    h.call("list_windows", {})
+    check("…with nobody else there it is, as before", last() > was + 200, (was, last()))
+
+    h2 = client(r)
+    act(h2)
+    conn = json.load(open(path)).get("conn")
+    was = aged(300)
+    h.call("list_windows", {})
+    rec = json.load(open(path))
+    check("a claim another connection in the same name has written since stays that connection's", rec.get("conn") == conn
+          and rec["last_call"] == was, (rec, conn, was))
+    h2.close()
+    wait_until(lambda: len(r.hub.active_clients()) == 1, 10)
+
+    wrong = []
+    for text in ("[]", "null", "7", "{", ""):
+        act()
+        put(text)
+        look = h.call("list_windows", {})
+        if look.is_error or open(path).read() != text:
+            wrong.append((text, look.text[:80]))
+        res = act()
+        if res.is_error or not last():
+            wrong.append((text, "act", res.text[:80]))
+    check("a damaged claim file fails neither: a read leaves it, an acting call writes it anew", not wrong, wrong)
+
+    real = owners.write_claim
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+    owners.write_claim = full
+    try:
+        look, res = h.call("list_windows", {}), act()
+    finally:
+        owners.write_claim = real
+    check("a claim that can't be written doesn't fail a read; an acting call is refused, as before", not look.is_error
+          and res.is_error and "couldn't record" in res.text, (look.text[:200], res.text[:200]))
+    h.close()
+    r.stop()
+    clear_claims()
+
+
 def browser_keep_checks():
     """A browser browser_prepare launched closes with its driver session, and Cua Driver ends a session after 5
     minutes without a call in it: during a handoff that was the page the user worked in (seen 2026-11-23 on a test VM:
@@ -6694,6 +6808,7 @@ def main():
         own_stop_checks()
         limit_checks()
         owner_checks()
+        read_renewal_checks()
         handoff_checks()
         browser_keep_checks()
         handoff_teardown_checks()

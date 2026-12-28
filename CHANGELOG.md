@@ -302,6 +302,10 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A restart of the hub for other settings no longer cuts off a client that connected meanwhile** (`lib/mcp_hub.py`).
   What uses the hub is looked at again when the restart is made. If something does, the restart is off, instead of being
   made as soon as no call is running, and the client that wanted it is told why when it asks again.
+- **A session you released doesn't take the computer back by reading** (`lib/hubguards/controller.py` renew_claim;
+  SECURITY.md "The hub and its guards"). After `metacomputer release`, or once another session has taken over from one
+  that went idle, the earlier session's reads leave its claim alone, so the session that has the computer isn't refused
+  for it and one `release` is enough. A read no longer fails when its claim can't be written.
 
 ### Security
 

@@ -295,7 +295,9 @@ against 20.2 turns, no refusals; per-task records in
 - **One controller at a time** (`lib/owners.py`). Acting calls are refused
   while another session acted within 10 minutes; reads are always allowed.
   The check and the claim are one step under this VM's owners lock, shared with
-  `metacomputer sh`. Claims are written per client in `.run/owners/`: a Claude
+  `metacomputer sh`. A read renews its connection's claim under the same lock
+  (`renew_claim`), only while it's still on file and still that connection's, and
+  without waiting. Claims are written per client in `.run/owners/`: a Claude
   Code session's under its bridge's pid (dropped when it disconnects), a
   one-shot `metacomputer call`'s under its Claude Code process, or else, like
   `metacomputer sh`'s, the shell that ran it (kept for the activity window, and

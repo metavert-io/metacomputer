@@ -397,10 +397,12 @@ def controller_checks():
           controller.one_controller(hub, call_of("click")) is DONE
           and controller.one_controller_again(hub, call_of("click")) is DONE)
     claimed = []
-    hub = Stand(claim=lambda c, t: claimed.append(t), check_and_claim=lambda c, t: [],
-                refuse_unless_owner=lambda c, m, n, busy: False)
-    controller.one_controller(hub, call_of("list_windows", acting=False, client=Client(has_claim=True)))
-    check("a read by the controller refreshes its claim, and claims nothing otherwise", claimed == ["list_windows"])
+    hub = Stand(claim=lambda c, t: claimed.append(("claim", t)), renew_claim=lambda c, t: claimed.append(("renew", t)),
+                check_and_claim=lambda c, t: [], refuse_unless_owner=lambda c, m, n, busy: False)
+    controller.one_controller(hub, call_of("list_windows", acting=False))
+    controller.one_controller(hub, call_of("get_window_state", acting=False, client=Client(has_claim=True)))
+    check("a read by the controller renews the claim it has (never claims), and does nothing otherwise",
+          claimed == [("renew", "get_window_state")], claimed)
     refused = []
 
     class H(controller.Controller, Stand):

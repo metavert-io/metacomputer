@@ -476,7 +476,10 @@ the hub, and the hub applies, to each one:
   lets go. The client's own claim stays until the lease is written, and a lease
   that can't be written still counts as another controller. An acting call
   another controller still has running counts as busy even when its claim file
-  is gone. A status connection only reads: it can't claim;
+  is gone. A status connection only reads: it can't claim. A session's reads keep its
+  claim fresh while it has the computer, and bring none back: not one you released
+  (`metacomputer release`), nor one gone idle once another session has the computer;
+  only its next acting call can claim again, checked like any other;
 - the Chrome guard, which also knows which app an element token came from (the
   hub remembers which window each read's tokens belong to), so a token alone
   can't slip background input or `set_value` past it. A token from a read the

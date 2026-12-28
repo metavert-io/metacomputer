@@ -2452,6 +2452,11 @@ CLAIMS = [
                     r"leased calls outlived their limit, and, with `MCP_HUB=off`, the end of the bridge's own connection "
                     r"once its last client has gone, whether the core's own teardown or the bridge's close ends it",
      lambda m: teardown_gated()),
+    ("SECURITY.md", r"A session's reads keep its claim fresh while it has the computer, and bring none back: not one you released "
+                    r"\(`metacomputer release`\), nor one gone idle once another session has the computer; only its next acting "
+                    r"call can claim again, checked like any other", lambda m: read_keeps_own_claim()),
+    ("architecture.md", r"A read renews its connection's claim under the same lock \(`renew_claim`\), only while it's still on "
+                        r"file and still that connection's, and without waiting", lambda m: read_keeps_own_claim()),
     ("SECURITY.md", r"The hub's own exit when idle \(`HUB_IDLE`\) and its restart for a client with other settings ask the "
                     r"same, so a key isn't dropped, nor a window's display ended while it still shows one, because nobody was "
                     r"connected: the hub stays until the hold has ended, and that client is refused and told what keeps it",
@@ -6855,6 +6860,17 @@ def claude_start_checks_handoff():
     return (pre.index("owners.open_handoff()") < pre.index('if not o["override"]:')
             and "raise Failed(EXIT_REFUSED, owners.handoff_refusal(handoff))" in pre
             and start.index("precheck(transport, o)") < start.index("get_token("))
+
+
+def read_keeps_own_claim():
+    """A read renews only a claim still on file and still its connection's, looked at under the owners lock without waiting;
+    one gone idle only with nobody else there (hubguards.controller renew_claim), and nothing else writes a claim for a read."""
+    rel = "lib/hubguards/controller.py"
+    renew, step = function_src(rel, "Controller.renew_claim"), function_src(rel, "one_controller")
+    gate = 'if rec.get("conn") != self.conn_id(client) or (not fresh and self.busy_others(client)):'
+    return (renew.index("with owners.lock(timeout=0):") < renew.index("self.claim_on_file(client)") < renew.index(gate)
+            < renew.index("client.has_claim = False") < renew.index("self.claim(client, tool)")
+            and "elif client.has_claim:\n        hub.renew_claim(client, name)" in step and "hub.claim(" not in raw(rel))
 
 
 def one_question():
