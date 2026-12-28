@@ -476,6 +476,9 @@ installed (`brew uninstall ffmpeg go gnupg` if nothing else uses them).
 
 ## Troubleshooting
 
+While another computer is your default (`metacomputer default`), run the commands as the message prints them: it
+names the one it's about (`metacomputer --vm NAME ...`).
+
 | What you see | What to do |
 | --- | --- |
 | `needs a Mac with Apple silicon` | The VM is an ARM64 Ubuntu desktop run by Apple's Virtualization framework; Intel Macs can't run it. |
@@ -486,7 +489,7 @@ installed (`brew uninstall ffmpeg go gnupg` if nothing else uses them).
 | `another metacomputer install is running` or `another build of the VM … is running` | Only one install runs at a time, and one build of each VM. Wait for the other one to finish (the message names it), then run it again. Nothing was changed. |
 | `… can be changed by someone else; refusing to keep the live-view password there` | The folder for the live-view password (`~/.ssh/metacomputer`, or `SSH_DIR`), or a folder above it, can be written by other users. Use a folder only you can change. |
 | `couldn't list the VMs` | The VM runner's `ls` failed, so the installer can't tell whether your VM exists, and it changes nothing. Check that `mcomp-vm ls` works, then run it again. |
-| `an earlier build of … didn't finish` | The VM build was interrupted. Everything else is set up. `./install.sh --replace-vm` (or `metacomputer build --replace`) deletes the unfinished VM and builds it again; finished downloads are kept. |
+| `an earlier build of … didn't finish` | The VM build was interrupted. Everything else is set up. `./install.sh --replace-vm` deletes the unfinished VM and builds it again; finished downloads are kept. |
 | `… exists without its clean snapshot` | The VM is there, but not its baseline, and nothing says a build was under way, so it may hold your work and is left alone. To keep it, make its current state the baseline: `metacomputer baseline`. To start over: `./install.sh --replace-vm`. |
 | `… is missing, but its clean snapshot … is there` | Restore the VM from the snapshot: `metacomputer reset`. Or build both again: `./install.sh --replace-vm`. |
 | `isn't a plain checkout of the project` | You ran setup from the plugin with a folder that holds another checkout, local changes, a branch of its own, build outputs, other files, or settings that choose a command, a source or a pin. Nothing in it was run; the message says what's wrong, and whether the checkout was changed (at most, brought to the release). Use a new folder (`setup --dir …`), or run that checkout's `./install.sh` yourself. |
