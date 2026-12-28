@@ -1911,7 +1911,15 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_page_guest.py`: the page helper's WebSocket client against a stand-in server (masking, long
   frames, ping, close, a wrong handshake key, loopback only), its cutting of page text and query strings, the Mac's
   reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder), and
-  `metacomputer each` (in parallel, the highest exit status, its refusals).
+  `metacomputer each` (in parallel, the highest exit status, its refusals). What `web page` keeps of a read and acts on: an
+  upload goes to the one element that has the ref, and to none when two or none have it, when the page's own look at it
+  says it changed, or when the page was opened by an earlier version and not read since. With a real Chromium
+  (`MCOMP_TEST_CHROME`, Google Chrome or Playwright's copy, headless, a throwaway profile, pages of its own; skipped when
+  there's none): a page read again after its banner went numbers what's shown from `e1` and a click and a fill reach that;
+  an action is refused, and nothing is clicked or filled, once its element was hidden, taken out, renamed, made another
+  kind of field, or its mark copied or moved to another element; an element the page puts back with an old mark isn't
+  taken for the one with that number now; a filled field can be filled again. No Firefox is run here:
+  tests/test_web_vm.py does, in a VM.
 - `MCOMP_CONFIG=... python3 tests/test_web_vm.py` (a test VM started by this checkout): a one-minute allowlist
   enforced by the gateway (an allowed site loads, an unlisted one and PTR and escaped-name questions don't,
   widening without a terminal is refused, the list ends on time), web gpu in both browsers, debug, read,

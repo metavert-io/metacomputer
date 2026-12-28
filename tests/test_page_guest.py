@@ -2,8 +2,10 @@
 """The page helper and the commands around it, no VM: lib/page_guest.py's WebSocket client against a stand-in
 server (masking, long frames, ping, close, the handshake check), its cutting of page text and query strings, the
 Mac's reading of its answer through `metacomputer sh` (lib/browser_tools.py: refusals, a cut-short answer, a
-malformed one, screenshots only from the VM's own folder), and `metacomputer each` (lib/each.py). The browsers
-themselves are tried in tests/test_web_vm.py (a test VM)."""
+malformed one, screenshots only from the VM's own folder), and `metacomputer each` (lib/each.py). What its scripts
+do in a page (`web page`'s numbering, clicks and fills) is tried in a real headless Chromium when one is found
+(MCOMP_TEST_CHROME=/path/to/chrome, Google Chrome, or Playwright's copy), on pages of its own; skipped otherwise. The
+VM's browsers are tried in tests/test_web_vm.py (a test VM)."""
 import base64
 import hashlib
 import json
@@ -189,6 +191,193 @@ check("the helper refuses filling passwords and one-time codes in the page itsel
       "el.type === 'password'" in src and "one-time-code" in src and "secrets fill --human" in src)
 check("its browsers' remote-control port is the VM's loopback", '"--remote-debugging-address=127.0.0.1"' in src
       and 'r"^ws://(127\\.0\\.0\\.1|localhost):(\\d+)(/.*)?$"' in src)
+
+# --- a kept page's elements: what the record holds, and uploads (a stand-in for the browser) ------------------------
+pg.STATE_DIR = os.path.join(TD, "pages")
+os.makedirs(pg.STATE_DIR)
+
+
+def attempt(action, **a):
+    """The action's answer, or the words it was refused with."""
+    try:
+        return pg.run(action, dict({"browser": "chrome", "wait": 0}, **a))
+    except pg.Fail as e:
+        return str(e)
+
+
+class FakeKept:
+    """Stands in for a kept Firefox: what the page's script answers, which nodes carry the mark, and what was sent."""
+    engine, ctx = "firefox", "ctx"
+    found, answer, sent, asked = [], {"ok": True}, [], []
+
+    def __init__(self, rec):
+        self.sess = self.ws = self
+
+    def evaluate(self, expr, timeout=30):
+        FakeKept.asked.append(expr)
+        return json.loads(json.dumps(FakeKept.answer))
+
+    def send(self, method, params=None, timeout=30):
+        FakeKept.sent.append((method, params))
+        return {"nodes": [{"sharedId": n} for n in FakeKept.found]} if method == "browsingContext.locateNodes" else {}
+
+    def pump(self, seconds):
+        pass
+
+    def close(self):
+        pass
+
+
+upload = os.path.join(TD, "notes.txt")
+open(upload, "w").write("dummy\n")
+record = {"name": "up", "engine": "firefox", "port": 1, "pid": 2 ** 30, "profile": "", "ctx": "ctx", "started": 1}
+json.dump(record, open(pg.state_path("up"), "w"))
+real_kept, pg.Kept = pg.Kept, FakeKept
+FakeKept.found = ["node-1"]
+said = attempt("page-upload", name="up", ref="e1", path=upload)
+check("a page opened by an earlier version (its record names no elements): an action on it says to read it again, and "
+      "nothing is sent to the page", isinstance(said, str) and "read the page again" in said
+      and not [m for m, _ in FakeKept.sent if m == "input.setFiles"], (said, FakeKept.sent))
+FakeKept.answer = {"title": "t", "url": "u", "elements": [{"ref": "e1", "tag": "input", "type": "file", "role": "",
+                                                           "name": "Attachment", "value": "", "was": ["input", "file", "", "Attachment", ""]}]}
+out = attempt("page-read", name="up")
+FakeKept.answer, FakeKept.sent = {"ok": True}, []
+sent = lambda: [p for m, p in FakeKept.sent if m == "input.setFiles"]     # noqa: E731
+up = attempt("page-upload", name="up", ref="e1", path=upload)
+check("...reading it gives its elements their refs, and then an upload goes to the one element that has it",
+      isinstance(out, dict) and [e["ref"] for e in out["elements"]] == ["e1"] and isinstance(up, dict) and up["uploaded"] == "notes.txt"
+      and [p["element"] for p in sent()] == [{"sharedId": "node-1"}], (out, up, FakeKept.sent))
+for why, found, answer in (("two elements carry the ref", ["node-1", "node-2"], {"ok": True}), ("none does", [], {"ok": True}),
+                           ("the page's own look at it says it's another one now", ["node-1"], {"ok": False, "why": "e1 has changed (read the page again: web page read)"})):
+    FakeKept.found, FakeKept.answer, FakeKept.sent = found, answer, []
+    said = attempt("page-upload", name="up", ref="e1", path=upload)
+    said = said if isinstance(said, str) else str(said.get("why"))
+    check(f"an upload is refused when {why}, and says to read the page again", "read the page again" in said and not sent(),
+          (said, FakeKept.sent))
+check("a kept page's record stays readable by its user only", os.stat(pg.state_path("up")).st_mode & 0o777 == 0o600
+      or "refs" not in json.load(open(pg.state_path("up"))), oct(os.stat(pg.state_path("up")).st_mode))
+pg.Kept = real_kept
+os.unlink(pg.state_path("up"))
+
+# --- the page's own side, in a real headless browser ------------------------------------------------------------
+BANNER = """<!doctype html><meta charset="utf-8"><title>Shop</title>
+<div id="banner"><button id="accept">Accept</button> <input id="news" aria-label="Email for news"></div>
+<button id="next">Next</button> <button id="delete">Delete account</button> <input id="email" aria-label="Email">
+<input id="pw" type="password" aria-label="Password"> <input id="go" type="submit" value="Pay now">
+<select id="size" aria-label="Size"><option>Small</option><option>Large</option></select>
+<script>window.clicked = []; for (const b of document.querySelectorAll('button, #go')) b.onclick = () => clicked.push(b.id);</script>"""
+AGAIN = "read the page again"
+
+
+def page_checks(k):
+    """Refs: k is a connection of our own to the kept page (what the page itself does between a read and an action)."""
+    def refs(out):
+        return {e["name"] or e["value"]: e["ref"] for e in out["elements"]}
+
+    def fresh():
+        """The page as it opens, read once."""
+        k.sess.events.clear()
+        k.navigate(k.evaluate("location.href"), 0)
+        return refs(attempt("page-read", name="t"))
+    first = fresh()
+    check("a page's elements are numbered from e1, and its answer holds no more than before", first["Accept"] == "e1"
+          and set(attempt("page-read", name="t")["elements"][0]) <= {"ref", "tag", "type", "role", "name", "value", "checked", "disabled", "options"},
+          first)
+    k.evaluate("void (document.getElementById('banner').style.display = 'none')")
+    second = refs(attempt("page-read", name="t"))
+    out = attempt("page-click", name="t", ref="e1")
+    check("read again once a banner is gone, e1 is the first element shown now, and a click on it reaches that one, not the "
+          "hidden button that was e1 before", second.get("Next") == "e1" and "Accept" not in second and isinstance(out, dict)
+          and out.get("ok") is True and k.evaluate("clicked") == ["next"], (second, out, k.evaluate("clicked")))
+    out = attempt("page-fill", name="t", ref=second["Email"], value="ada@example.com")
+    check("...and so does a fill: the hidden field keeps its own value", isinstance(out, dict) and out.get("ok") is True
+          and k.evaluate("[document.getElementById('email').value, document.getElementById('news').value]") == ["ada@example.com", ""], out)
+    out = attempt("page-fill", name="t", ref=second["Email"], value="ada@example.org")
+    check("a field that was filled is still the same field: it can be filled again without a new read",
+          isinstance(out, dict) and out.get("ok") is True and k.evaluate("document.getElementById('email').value") == "ada@example.org", out)
+    check("...as is one whose value or tick changed (a choice, a password field stays refused)",
+          (attempt("page-select", name="t", ref=second["Size"], value="Large") or {}).get("ok") is True
+          and (attempt("page-select", name="t", ref=second["Size"], value="Small") or {}).get("ok") is True
+          and "password" in str(attempt("page-fill", name="t", ref=second["Password"], value="x")))
+    check("every mark in the page is one of the last read's", k.evaluate("document.querySelectorAll('[data-mcomp-ref]').length")
+          == len(attempt("page-read", name="t")["elements"]))
+
+    def refused(what, js, ref="Next", action="page-click", **a):
+        """The page does js after the read; the action is refused, says to read again, and nothing was clicked or filled."""
+        r = fresh()
+        k.evaluate("(() => { " + js + " })()")
+        out = attempt(action, name="t", ref=r[ref], **a)
+        why = out if isinstance(out, str) else str(out.get("why"))
+        left = k.evaluate("[clicked, Array.from(document.querySelectorAll('input:not([type=submit])')).map(i => i.value).filter(v => v)]")
+        check(f"an action is refused, and says to read the page again, when {what}", AGAIN in why and left == [[], []]
+              and not (isinstance(out, dict) and out.get("ok")), (out, left))
+    refused("its element was hidden since the read", "document.getElementById('next').style.visibility = 'hidden'")
+    refused("its element was taken out of the page", "document.getElementById('next').remove()")
+    refused("the page put the same mark on a second element",
+            "const n = document.getElementById('next'), d = document.getElementById('delete'); for (const a of n.attributes) if (a.name.startsWith('data-')) d.setAttribute(a.name, a.value)")
+    refused("the page moved the mark to another element", "const n = document.getElementById('next'), d = document.getElementById('delete');"
+            " for (const a of Array.from(n.attributes)) if (a.name.startsWith('data-')) { d.setAttribute(a.name, a.value); n.removeAttribute(a.name); }")
+    refused("the button says something else now", "document.getElementById('next').textContent = 'Buy now'")
+    refused("...a submit button too, whose words are its value", "document.getElementById('go').value = 'Pay later'", ref="Pay now")
+    refused("the field became another kind", "document.getElementById('email').type = 'search'", ref="Email", action="page-fill", value="x")
+    refused("the mark moved to the field for something else (a fill)", "const n = document.getElementById('email'), d = document.getElementById('news');"
+            " for (const a of Array.from(n.attributes)) if (a.name.startsWith('data-')) { d.setAttribute(a.name, a.value); n.removeAttribute(a.name); }",
+            ref="Email", action="page-fill", value="x")
+    fresh()
+    k.evaluate("void (window.kept = document.getElementById('accept'), kept.remove())")
+    now = refs(attempt("page-read", name="t"))
+    k.evaluate("void document.body.prepend(kept)")
+    out = attempt("page-click", name="t", ref="e1")
+    check("an element from an earlier read that the page puts back with its old mark isn't taken for the new e1",
+          now["Email for news"] == "e1" and isinstance(out, dict) and out.get("ok") is True and k.evaluate("clicked") == []
+          and k.evaluate("document.activeElement.id") == "news", (now, out, k.evaluate("[clicked, document.activeElement.id]")))
+    out = attempt("page-click", name="t", ref="e9999")
+    check("a ref the last read didn't give is refused, and says to read the page again", AGAIN in (out if isinstance(out, str) else str(out)), out)
+    fresh()
+    k.evaluate("void (document.getElementById('next').textContent = 'Half \\ud83d of an emoji')")
+    r = refs(attempt("page-read", name="t"))
+    odd = next((v for n, v in r.items() if n.startswith("Half")), "")
+    out = attempt("page-click", name="t", ref=odd)
+    check("a name that isn't whole text (half an emoji) still names its element", isinstance(out, dict) and out.get("ok") is True
+          and k.evaluate("clicked") == ["next"], (r, out))
+    fresh()
+    rec = json.load(open(pg.state_path("t")))
+    old = {x: rec[x] for x in ("name", "engine", "port", "pid", "profile", "ctx", "started")}
+    json.dump(old, open(pg.state_path("t"), "w"))
+    out = attempt("page-click", name="t", ref="e1")
+    r = refs(attempt("page-read", name="t"))
+    after = attempt("page-click", name="t", ref=r["Delete account"])
+    check("a page kept open by an earlier version goes on working: a click says to read it again, and after that read it clicks",
+          AGAIN in (out if isinstance(out, str) else str(out)) and isinstance(after, dict) and after.get("ok") is True
+          and k.evaluate("clicked") == ["delete"], (out, after))
+
+
+from test_secret_fill import find_chrome, serve  # noqa: E402
+chrome = find_chrome()
+if chrome:
+    print(f"(real Chromium: {chrome})")
+    site_dir = os.path.join(TD, "site")
+    os.makedirs(site_dir)
+    open(os.path.join(site_dir, "shop.html"), "w").write(BANNER)
+    web = serve(site_dir)
+    site = f"http://127.0.0.1:{web.server_address[1]}"
+    pg.CHROME = os.path.join(TD, "headless")                # the helper's own flags, and never a window on this Mac
+    with open(pg.CHROME, "w") as f:
+        f.write(f"#!/bin/sh\nexec '{chrome}' --headless --disable-gpu \"$@\"\n")
+    os.chmod(pg.CHROME, 0o755)
+    try:
+        out = attempt("page-open", url=site + "/shop.html", name="t")
+        check("web page open: its elements, and a record of the page", isinstance(out, dict) and out.get("session") == "t"
+              and [e["name"] for e in out["elements"]][:2] == ["Accept", "Email for news"], out)
+        k = pg.Kept(pg.load_page("t"))
+        page_checks(k)
+        pg.end_session(k)
+    finally:
+        if os.path.exists(pg.state_path("t")):
+            pg.page_action("page-close", {"name": "t"})
+        web.shutdown()
+else:
+    print("SKIP  real Chromium checks (set MCOMP_TEST_CHROME=/path/to/chrome to run them)")
 
 # --- the Mac's side: lib/browser_tools.py page_guest() ---------------------------------------------------------
 stub = os.path.join(TD, "metacomputer")

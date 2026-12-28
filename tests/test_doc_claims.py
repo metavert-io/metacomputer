@@ -4006,6 +4006,13 @@ CLAIMS = [
      lambda m: 'timeout=60' in raw("lib/browser_tools.py") and 'if head != b"\\x89PNG\\r\\n\\x1a\\n":' in raw("lib/browser_tools.py")),
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
      lambda m: raw("lib/page_guest.py").count("secret()") >= 3 and "if (a || field(el)) return a;" in raw("lib/page_guest.py")),
+    ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
+     r"than one has it, or when\s+that element is hidden or isn't what was read any more",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "for (const el of document.querySelectorAll('[data-mcomp-ref]')) el.removeAttribute('data-mcomp-ref');",
+         'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
+         "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
+         "if len(node) != 1:"))),
     # Updates (lib/update.py, metacomputer update/version, install.sh's last step)
     ("docs/install.md", r"main moves forward only",
      lambda m: '"merge", "-q", "--ff-only", tcommit' in raw("lib/update.py") and '"reset", "--hard"' not in raw("lib/update.py")),

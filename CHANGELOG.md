@@ -294,6 +294,13 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **`web page` acts on the control its last read listed, or refuses** (`lib/page_guest.py`; SECURITY.md "Browsers of
+  their own"). After a page was read again, a ref such as `e1` could still reach the control that had it before (one the
+  page had hidden since, say) instead of the one listed now. Each read now takes the earlier marks off first, and a
+  click, fill, choice or upload is refused, with "read the page again", when the ref isn't one of the last read's, when
+  no element or more than one has it, or when that element is hidden or isn't what was read any more (its kind, its name,
+  a submit button's words). A page kept open by an earlier version works on after one new read. Tests:
+  `tests/test_page_guest.py` (the page's side in a real headless Chromium, when one is found).
 
 ## [0.10.0] - 2026-12-23
 

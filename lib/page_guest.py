@@ -538,8 +538,10 @@ READ_JS = r"""((max) => {
           headings: Array.from(document.querySelectorAll('h1,h2,h3')).slice(0, 60).map(h => (h.innerText || '').trim().slice(0, 200))};
 })"""
 
-ELEMENTS_JS = r"""(() => {
-  const els = []; let i = 0;
+# How an element is named and whether it's shown: the same for the read that numbers it and for the action that finds it
+# again. was: what the read's record keeps of it and an action compares (never what's typed in it: a filled field stays
+# the same field).
+ELEMENT_JS = r"""
   const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
   const label = el => {          // a field's name comes from its label and attributes, never from what's in it
     if (el.labels && el.labels[0]) return el.labels[0].innerText;
@@ -548,21 +550,32 @@ ELEMENTS_JS = r"""(() => {
     if (a || field(el)) return a;
     return el.innerText || '';
   };
+  const named = el => ({tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(),
+                        role: el.getAttribute('role') || '', name: String(label(el)).trim().replace(/\s+/g, ' ').slice(0, 200)});
+  const shown = el => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
+    return r.width !== 0 && r.height !== 0 && st.visibility !== 'hidden' && st.display !== 'none' && el.type !== 'hidden'; };
+  const was = el => { const n = named(el), words = el.tagName === 'INPUT' && /^(submit|button|reset|image)$/.test(el.type) ? el.value : '';
+    return [n.tag, n.type, n.role, el.isContentEditable ? el.getAttribute('aria-label') || '' : n.name, words.slice(0, 200)]
+      .map(v => v.replace(/[\ud800-\udfff]/gu, '\ufffd')); };        // (half an emoji doesn't come back as it went)
+"""
+
+# Numbers what can be used on the page. Every earlier read's marks go first, and this read's carry its own id: an element
+# the page put away with an old mark and brings back is never taken for the one that has its number now.
+ELEMENTS_JS = r"""((read) => {
+  const els = []; let i = 0;""" + ELEMENT_JS + r"""
   const secretish = el => el.type === 'password' || /one-time-code/i.test(el.autocomplete || '');
+  for (const el of document.querySelectorAll('[data-mcomp-ref]')) el.removeAttribute('data-mcomp-ref');
   for (const el of document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=link],[contenteditable=true]')) {
-    const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
-    if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
-    if (el.type === 'hidden') continue;
-    const ref = 'e' + (++i); el.setAttribute('data-mcomp-ref', ref);
-    els.push({ref, tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(),
-              role: el.getAttribute('role') || '', name: String(label(el)).trim().replace(/\s+/g, ' ').slice(0, 200),
+    if (!shown(el)) continue;
+    const ref = 'e' + (++i); el.setAttribute('data-mcomp-ref', ref + '-' + read);
+    els.push({ref, was: was(el), ...named(el),
               value: secretish(el) ? '' : String(el.value === undefined ? '' : el.value).slice(0, 200),
               checked: !!el.checked, disabled: !!el.disabled,
               options: el.tagName === 'SELECT' ? Array.from(el.options).slice(0, 50).map(o => o.text.slice(0, 80)) : undefined});
     if (els.length >= 400) break;
   }
   return {title: document.title, url: location.href, elements: els};
-})()"""
+})"""
 
 
 def gpu_summary(b, url, wait):
@@ -618,8 +631,8 @@ def run(action, a):
         elif action == "page-open":
             b.emulate()
             b.navigate(url, wait)
-            out = b.evaluate(ELEMENTS_JS)
-            out["session"] = save_page(a.get("name") or "default", b)
+            out, read = read_elements(b)
+            out["session"] = save_page(a.get("name") or "default", b, read)
             keep = True
         else:
             raise Fail(f"unknown action {action}")
@@ -638,20 +651,30 @@ def state_path(name):
     return os.path.join(STATE_DIR, name + ".json")
 
 
-def save_page(name, b):
+def read_elements(b):
+    """The page's elements, each with its ref, and what the page's record keeps of this read: its id, and what each ref was."""
+    read = os.urandom(8).hex()
+    out = b.evaluate(f"({ELEMENTS_JS})({json.dumps(read)})")
+    return out, {"read": read, "refs": {e["ref"]: e.pop("was") for e in out["elements"]}}
+
+
+def save_page(name, b, read):
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    p = state_path(name)
     old = load_page(name, missing_ok=True)
     if old:
         close_page(old)
-    rec = {"name": name, "engine": b.engine, "port": b.port, "pid": b.proc.pid, "profile": b.profile, "ctx": b.ctx,
-           "started": int(time.time())}
+    write_page({"name": name, "engine": b.engine, "port": b.port, "pid": b.proc.pid, "profile": b.profile, "ctx": b.ctx,
+                "started": int(time.time()), **read})
+    end_session(b)                       # the browser stays; later calls connect again
+    return name
+
+
+def write_page(rec):
+    p = state_path(rec["name"])
     fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(rec, f)
     os.replace(p + ".tmp", p)
-    end_session(b)                       # the browser stays; later calls connect again
-    return name
 
 
 def end_session(b):
@@ -708,9 +731,16 @@ class Kept(Browser):
             self.ctx = tree["contexts"][0]["context"]
 
 
-SET_JS = r"""((ref, kind, value) => {
-  const el = document.querySelector('[data-mcomp-ref="' + ref + '"]');
-  if (!el) return {ok: false, why: 'no element ' + ref + ' (read the page again: web page read)'};
+# Acts on the one element that has a ref, and only while it's still what the last read said it was: the page can put a mark on
+# a second element, move it to another, or change the element itself.
+SET_JS = r"""((mark, before, ref, kind, value) => {""" + ELEMENT_JS + r"""
+  const no = why => ({ok: false, why: why + ' (read the page again: web page read)'});
+  const all = document.querySelectorAll('[data-mcomp-ref="' + mark + '"]'), el = all[0];
+  if (!el) return no('no element ' + ref);
+  if (all.length > 1) return no('more than one element has the ref ' + ref + ' now');
+  if (!shown(el)) return no(ref + ' is hidden now');
+  if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(ref + ' has changed since the page was read');
+  if (kind === 'look') return {ok: true};
   const secret = () => {
     const lbl = [el.autocomplete, el.name, el.id, el.getAttribute('aria-label'), el.placeholder,
                  el.labels && el.labels[0] ? el.labels[0].innerText : ''].join(' ');
@@ -745,18 +775,25 @@ def page_action(action, a):
         ref = a.get("ref") or ""
         if action != "page-read" and not re.fullmatch(r"e\d{1,5}", ref):
             raise Fail("give an element's ref from web page read (like e12)")
+        refs = rec.get("refs") if isinstance(rec.get("refs"), dict) else {}        # (none in an earlier version's record)
+        if action != "page-read" and ref not in refs:
+            raise Fail(f"no element {ref} (read the page again: web page read)")
+        mark = f"{ref}-{rec.get('read')}"
+
+        def act(kind, value=""):
+            return k.evaluate(f"({SET_JS})({', '.join(json.dumps(x) for x in (mark, refs[ref], ref, kind, value))})")
         if action == "page-read":
-            out = k.evaluate(ELEMENTS_JS)
+            out, read = read_elements(k)
+            write_page({**rec, **read})
             if a.get("text"):
                 out["readable"] = k.evaluate(f"({READ_JS})({min(MAX_READ, int(a.get('max_chars', 20000)))})")
         elif action in ("page-fill", "page-select"):
             value = a.get("value")
             if not isinstance(value, str) or len(value) > 10000:
                 raise Fail("give the value as text (at most 10000 characters)")
-            out = k.evaluate(f"({SET_JS})({json.dumps(ref)}, {json.dumps('select' if action == 'page-select' else 'fill')}, "
-                             f"{json.dumps(value)})")
+            out = act("select" if action == "page-select" else "fill", value)
         elif action == "page-click":
-            out = k.evaluate(f"({SET_JS})({json.dumps(ref)}, 'click', '')")
+            out = act("click")
             k.sess.pump(float(a.get("wait", 1.5)))
         elif action == "page-upload":
             path = os.path.expanduser(a.get("path") or "")
@@ -764,12 +801,14 @@ def page_action(action, a):
                 raise Fail("give the full path of a file in the VM to upload")
             if k.engine != "firefox":
                 raise Fail("uploads through web page are for Firefox; Chrome has browser_set_input_files")
-            node = k.sess.send("browsingContext.locateNodes", {"context": k.ctx, "locator": {
-                "type": "css", "value": f'[data-mcomp-ref="{ref}"]'}}).get("nodes") or []
-            if not node:
-                raise Fail(f"no element {ref} (read the page again)")
-            k.sess.send("input.setFiles", {"context": k.ctx, "element": {"sharedId": node[0]["sharedId"]}, "files": [path]})
-            out = {"ok": True, "uploaded": os.path.basename(path)}
+            out = act("look")
+            if out.get("ok"):
+                node = k.sess.send("browsingContext.locateNodes", {"context": k.ctx, "locator": {
+                    "type": "css", "value": f'[data-mcomp-ref="{mark}"]'}}).get("nodes") or []
+                if len(node) != 1:
+                    raise Fail(f"{ref} isn't one element any more (read the page again: web page read)")
+                k.sess.send("input.setFiles", {"context": k.ctx, "element": {"sharedId": node[0]["sharedId"]}, "files": [path]})
+                out = {"ok": True, "uploaded": os.path.basename(path)}
         else:
             raise Fail(f"unknown action {action}")
         out["engine"] = k.engine

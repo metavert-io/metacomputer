@@ -1516,6 +1516,12 @@ that fails to open is closed at once).
   That's a guard against mistakes: the check runs in the page, which can disguise a field,
   so values from the vault go only through `metacomputer secrets fill --human` or
   `secrets code`, never through `web page`.
+- **A ref names one element, as the last read found it.** Each read takes every earlier mark
+  off the page and gives out its own. An action is refused, and says to read the page again,
+  when its ref isn't one of the last read's, when no element or more than one has it, or when
+  that element is hidden or isn't what was read any more (its kind, its name, a submit
+  button's words). This check runs in the page too: it's for a page that changes between a
+  read and a click, not for one that sets out to pass one control off as another.
 - **Where it ends:** the remote-control port is unauthenticated, as these protocols are, so
   any program in the VM can reach it (the VM is one desktop user's, and nothing in it is
   trusted); these browsers are for checking and testing pages, never for signing in.

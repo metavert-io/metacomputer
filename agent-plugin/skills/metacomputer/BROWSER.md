@@ -156,8 +156,8 @@ Options: `--task NAME` puts the results in that task's folder, `--record` record
 ## Precise mode in Firefox: `metacomputer web page`
 
 1. `metacomputer web page open URL [--name N] [--device D] [--downloads ~/Downloads/x]` starts a Firefox of its own on the VM's desktop and lists the page's controls: `e12  input[text]  'Name'`.
-2. `web page fill REF VALUE`, `select REF OPTION`, `click REF`, `upload REF ~/file` act on them exactly (fills fire the page's input and change events).
-3. `web page read [--text]` lists them again (refs are renewed on each read) and, with `--text`, the main text. Check the outcome there.
+2. `web page fill REF VALUE`, `select REF OPTION`, `click REF`, `upload REF ~/file` act on them exactly (fills fire the page's input and change events). When a ref's control is gone, hidden or changed since the last read, they refuse and say to read the page again: do that, then use the new ref.
+3. `web page read [--text]` lists them again (each read gives out new refs; the earlier ones are no good after it) and, with `--text`, the main text. Check the outcome there.
 4. `web page close` ends it. Each page is kept under its `--name` until then.
 
 It refuses password and one-time-code fields: those go through `metacomputer secrets fill --human` or `secrets code`. It shows as an automated browser, so sign-ins and account pages stay in human mode.

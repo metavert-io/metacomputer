@@ -88,7 +88,7 @@ computer ([More than one VM](#more-than-one-vm)).
 | `web gpu [URL] [--browser chrome\|firefox\|both]` | What WebGL and WebGPU a page gets in the VM (software: the VM has no GPU), whether the page asked for a GPU, its GPU-related errors, a screenshot |
 | `web debug URL [--browser B] [--device D] [--keep-query]` | Console messages, uncaught errors, failed and slowest requests, timings, a screenshot |
 | `web read URL [--max-chars N]` | The page's main text as Markdown |
-| `web page open URL [--name N] \| read [--text] \| fill REF VALUE \| select REF OPTION \| click REF \| upload REF GUEST_PATH \| close` | Precise page tools in a Firefox of its own (WebDriver BiDi): controls by ref, exact values, uploads; refuses password and one-time-code fields |
+| `web page open URL [--name N] \| read [--text] \| fill REF VALUE \| select REF OPTION \| click REF \| upload REF GUEST_PATH \| close` | Precise page tools in a Firefox of its own (WebDriver BiDi): controls by ref, exact values, uploads; refuses password and one-time-code fields. A ref is good until the next read, and refused once its control is gone, hidden or changed |
 | `trace start NAME [--session S] \| stop \| list \| show NAME \| delete NAME` | Record a session's browser steps through the hub (`RUN_DIR/traces/`, 0600; at most 24 h and 20 MB) |
 | `trace export NAME [--url URL] [--out FILE]` | The trace as a Playwright test (TypeScript): role/name locators, fills, keys, assertions, navigations; pixel clicks marked; page text only in escaped string literals |
 | `version [--json]` | This checkout's version, what's installed, and for each VM what built it and the gateway it runs |
