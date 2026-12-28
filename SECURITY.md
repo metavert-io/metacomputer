@@ -2031,7 +2031,10 @@ say which mode is.
 - **`vm delete` finishes the computer's desktop recording first.** Without `--force` it stops, and deletes nothing, when
   that can't be done, and when only the computer has the whole video of one that `record stop` was to copy, then or earlier
   (`RECORD_TO=guest`: the copy was cut short, or a secret was on screen and it couldn't be blanked). It says where the video
-  is and how to copy it, and stops too when it can't ask the computer about one. Whatever else is in the VM's
+  is and how to copy it, and stops too when it can't ask the computer about one. With `--force`, a recording that can't be
+  finished then goes with the computer, once that's deleted, when nothing of it is here. What's here of one stays under its
+  private name: `record stop` finishes the main VM's without the computer; the record of what was on another computer's
+  screen goes with its runtime folder, so that file is yours to look at or delete. Whatever else is in the VM's
   `~/metacomputer-runs` goes with the VM: `metacomputer recordings --sync` copies it first.
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back

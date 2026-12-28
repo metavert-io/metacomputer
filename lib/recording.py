@@ -1307,7 +1307,8 @@ def unfinished(run_dir, folder):
             how = "`metacomputer record stop`" if name is None else f"`metacomputer --vm {name} record stop`"
             away = said.get("mode") == "guest" and not said.get("copied")
             out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). "
-                       + ("Its video is still in the VM: " if away else "Nothing of it is lost: ")
+                       + ("Nothing of it is lost: " if not away else "Its VM was deleted before all of it had come: "
+                          if said.get("gone") else "Its video is still in the VM: ")
                        + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
     for m in left if known is not None else ():
         path = os.path.join(folder, m.string)

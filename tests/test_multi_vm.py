@@ -2047,6 +2047,80 @@ def deleting(td):
         b.close()
 
 
+def deleting_recorded(td):
+    """vm delete --force of a computer whose desktop recording can't be finished (RECORD_TO=guest; it can't be reached)."""
+    print("\nvm delete, and a desktop recording that isn't finished")
+    b = Box(td, "recorded")
+    try:
+        b.settings("config/local.env", "VM_NAME=metacomputer\n")
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
+        rec, tools = os.path.join(b.co, "recordings", "manual"), os.path.join(b.root, "tools")
+        os.makedirs(rec)
+        write(os.path.join(tools, "ssh"), "#!/bin/sh\nexit 255\n", 0o755)       # (no computer is ever asked)
+
+        def env(**more):
+            return b.env(PATH=tools + os.pathsep + b.env()["PATH"], **more)
+
+        def noted(run, name, came=b""):
+            """The record of a recording that the computer whose run folder is RUN was making, CAME of its video being here."""
+            t = time.time()
+            write(os.path.join(run, "manual-recording"), f"format=2\nid=0a1b2c3d\nname={name}\nmode=guest\ndir={rec}\n"
+                  f"started={t - 9:.2f}\nunsure=1\nfps=10\nquality=standard\nstarting=\n"
+                  + (f"stopping={t - 2:.2f}\nended={t - 1:.2f}\n" if came else ""))
+            write(os.path.join(rec, f".{name}.0a1b2c3d.unfinished.mp4"), "")
+            if came:
+                with open(os.path.join(rec, f".{name}.0a1b2c3d.copying.mp4"), "wb") as f:
+                    f.write(came)
+            write(os.path.join(run, "recordings-in-vm"), "yes older\n")
+
+        def left(run):
+            """What there is of it here, and of this Mac's notes about the computer's recordings."""
+            return (sorted(n for n in os.listdir(rec)),
+                    sorted(n for n in ("manual-recording", "recordings-in-vm") if os.path.exists(os.path.join(run, n))))
+        runner = os.path.join(b.home, ".local", "bin", "mcomp-vm")
+        got = {}
+        for name, run in (("metacomputer", os.path.join(b.co, ".run")), ("demo", os.path.join(b.co, ".run-vms", "demo"))):
+            b.set_vms([vm(n) for n in ("metacomputer", "metacomputer-baseline", "demo", "demo-baseline")])
+            noted(run, "take-" + name)
+            h = hold_lock(os.path.join(run, "owners", ".lock"))
+            r = b.run("vm", "delete", name, "--confirm", name, "--force", env=env(MCOMP_LOCK_WAIT="1"))
+            release(h)
+            stopped = r.returncode, "nothing was deleted" in r.stderr, b.deletes(), left(run)
+            # (Its baseline can't be deleted at first: the computer itself is gone by then.)
+            os.rename(runner, runner + "-real")
+            write(runner, f'#!/bin/sh\n[ "$1 $2" != "delete {name}-baseline" ] || exit 1\nexec "$0-real" "$@"\n', 0o755)
+            r = b.run("vm", "delete", name, "--confirm", name, "--force", env=env())
+            half = r.returncode, name in b.deletes(), "it goes with the computer" in r.stderr, left(run)
+            listed = b.run("recordings", env=env()).stdout
+            os.rename(runner + "-real", runner)
+            r2 = b.run("vm", "delete", name, "--confirm", name, "--force", env=env())
+            got[name] = (stopped == (1, True, [], ([f".take-{name}.0a1b2c3d.unfinished.mp4"], ["manual-recording", "recordings-in-vm"])),
+                         half == (1, True, True, ([], [])) and "unfinished" not in listed and "couldn't delete" in r.stderr
+                         and r2.returncode == 0 and b.vms() == [n for n in ("metacomputer", "metacomputer-baseline", "demo",
+                                                                           "demo-baseline") if not n.startswith(name)],
+                         (stopped, half, r.stderr[-400:], listed, r2.returncode, r2.stderr[-300:], b.vms()))
+        check("a delete that stops before anything is deleted changes nothing of a recording that can't be finished: its record "
+              "and its name stay", all(v[0] for v in got.values()), got)
+        check("...once the computer itself is deleted they go with it when nothing of its video is here: the name is free, and "
+              "nothing is listed as unfinished", all(v[1] for v in got.values()), got)
+
+        # What came of one is here still, and this Mac's record of it with it: record stop finishes it without the computer.
+        b.set_vms([vm("metacomputer"), vm("metacomputer-baseline")])
+        run = os.path.join(b.co, ".run")
+        noted(run, "part", b"half a video")
+        r = b.run("vm", "delete", "metacomputer", "--confirm", "metacomputer", "--force", env=env())
+        after, listed = left(run), b.run("recordings", env=env()).stdout
+        r2 = b.run("record", "stop", env=env())
+        path = os.path.join(rec, "part.mp4")
+        check("...and what came of one stays, with its record: record stop finishes it with that, and says so", r.returncode == 0
+              and "stays unfinished" in r.stderr and after[1] == ["manual-recording"] and len(after[0]) == 2
+              and "unfinished: 'part'" in listed and "still in the VM" not in listed
+              and "what arrived is kept" in r2.stderr and "stays in the VM" not in r2.stderr and left(run) == (["part.mp4"], [])
+              and open(path, "rb").read() == b"half a video", (r.stderr[-400:], after, listed, r2.returncode, r2.stderr[-400:], left(run)))
+    finally:
+        b.close()
+
+
 def hold_lock(path):
     """A process holding an exclusive flock on path (as a build, a delete or a session would); kill it to release."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
@@ -3869,6 +3943,7 @@ def main():
         sitting_gate(td)
         baseline_of_stopped(td)
         deleting(td)
+        deleting_recorded(td)
         audit_fixes(td)
         recheck_fixes(td)
         recheck2_fixes(td)

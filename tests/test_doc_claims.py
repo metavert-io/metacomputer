@@ -445,13 +445,27 @@ def delete_asks_for_recordings():
     record stop left there whole (noted before its own record of one goes); each stops it without --force."""
     rec, sh = function_text("do_record"), lambda f: fn_src("scripts/vm-commands.sh", f)
     one, left, vd = sh("vm_delete_recording"), sh("vm_recordings_left"), sh("vm_delete")
-    return ('if [ "$mode" = host ] || record_in_vm "$name" yes; then rm -f "$state"; fi' in rec and rec.count("|| rec_stays ") == 3
+    return ('if [ -z "$inside" ] || record_in_vm "$name" yes; then rm -f "$state"; fi' in rec and rec.count("|| rec_stays ") == 3
             and rec.count("&& rec_stays ") == 1 and one.index("( do_record stop ) || true") < one.index("vm_recordings_left")
             and one.count('[ "$force" = 1 ] || die') == 2 and one.index('[ "$force" != 1 ] || { warn') < one.index("recordings --sync")
             and one.count("Nothing was deleted") == 3 and "return 1; }" in left
             and '[ "$(record_size "$f")" != "$size" ] || continue 2' in left
             and all(f.index("vm_delete_recording") < f.index("lock_fd_take 6") for f in (vd, sh("vm_delete_remote")))
-            and vd.index('runner_delete "$v"') < vd.index('rm -f "$RUN_DIR/recordings-in-vm"'))
+            and gone_with_the_computer())
+
+
+def gone_with_the_computer():
+    """What vm delete forgets of a computer's recordings goes once the computer is deleted, before its runtime folder does, and
+    the unfinished one's record only when nothing of it is here; record stop finishes what is without asking the computer."""
+    rec, sh = function_text("do_record"), lambda f: fn_src("scripts/vm-commands.sh", f)
+    vd, far, forgets = sh("vm_delete"), sh("vm_delete_remote"), sh("vm_deleted_recording")
+    return (vd.index('runner_delete "$v"') < vd.index('[ "$v" != "$VM_NAME" ] || vm_deleted_recording') < vd.index("vm_rmtree")
+            and far.rindex("remote_py delete") < far.index("vm_deleted_recording") < far.index('vm_rmtree "$lab_p"')
+            and not re.search(r"\brm\b", sh("vm_delete_recording"))
+            and forgets.index("if record_here; then") < forgets.index("record_note gone=1") < forgets.index("\n  else\n")
+            < forgets.index('"$RUN_DIR/manual-recording"\n  fi') and '[ ! -s "$f" ] || return 0' in function_text("record_here")
+            and 'if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1;' in rec
+            and 'if [ -n "$inside" ]; then vm_copy_video "$guest" "$copying" || rc=$?; else rc=1; fi' in rec)
 
 
 def asked_if_it_runs():
@@ -1770,6 +1784,10 @@ CLAIMS = [
                     r"was to copy, then or earlier \(.*?\)\. It says where the video is and how to copy it, and stops too when it "
                     r"can't ask the computer about one",
      lambda m: delete_asks_for_recordings()),
+    ("SECURITY.md", r"With `--force`, a recording that can't be finished then goes with the computer, once that's deleted, when "
+                    r"nothing of it is here\. What's here of one stays under its private name: `record stop` finishes the main "
+                    r"VM's without the computer; the record of what was on another computer's screen goes with its runtime folder",
+     lambda m: gone_with_the_computer()),
     ("docs/commands.md", r"Finishes its desktop recording first, and refuses, unless `--force`, when it can't, or when only the VM "
                          r"has the whole video of one that `record stop` was to copy \(it says how to copy it\)",
      lambda m: delete_asks_for_recordings()),
@@ -7531,7 +7549,7 @@ def capture_claims():
          and "margin = 2.0 + max(0.0, a.uncertain)" in rec),
         ("SECURITY.md", r"with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked, or quarantined when it can't be or when the copy was cut short",
          lambda m: 'if [ -z "$why" ]; then guest_drop_recording "$guest"; else capture_gate quarantine "$guest" || true; fi' in cli
-         and cli.index('5) if [ "$mode" != host ]; then\n               capture_gate quarantine "$guest" || true')
+         and cli.index('5) if [ -n "$inside" ]; then\n               capture_gate quarantine "$guest" || true')
          < cli.index('rec_fail "a secret was on screen and it couldn\'t be blanked, so the copy was removed')),
         ("SECURITY.md", r"only then is it the current one, and until then no\s+capture of that name goes ahead",
          lambda m: "if let r = old?.rolled, !r.isEmpty {" in cap),

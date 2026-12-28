@@ -1803,7 +1803,8 @@ def own_name_checks():
             if what != "none":
                 with open(state, "w") as f:
                     f.write(f"format=2\nid={RID}\nname=x\ndir={rec}\n")
-                open(os.path.join(rec, f".x.{RID}.unfinished.mkv"), "w").close()
+                with open(os.path.join(rec, f".x.{RID}.unfinished.mkv"), "w") as f:
+                    f.write("a part")
             r = run_bash(cli_script(td, record_funcs(), vm_delete_step()
                                     + f"do_record() {{ echo STOP; {stop}; }}\nforce={force}\nvm_delete_recording; echo WENT-ON"), env)
             got[what] = ("STOP" in r.stdout, "WENT-ON" in r.stdout, r.stderr.strip())
@@ -2021,23 +2022,6 @@ def two_computers_checks():
         finally:
             labconfig.computers, recording.read_state = kept
         check("...but not one of a recording that begins or ends just then", got == {"begins": [], "ends": []}, got)
-
-        # vm delete --force of a computer whose recording can't be finished: a name nothing came for is free again.
-        got = {}
-        for came in (0, 9):
-            name = f"goes{came}"
-            b.cli(f"do_record start {name}", "RECORD_TO=guest")
-            if came:
-                part = os.path.join(rec, f".{name}.{re.search('^id=(.*)$', open(b.state).read(), re.M)[1]}.copying.mp4")
-                with open(part, "wb") as f:
-                    f.write(b"x" * came)
-            r = b.cli(vm_delete_step() + "force=1\nvm_delete_recording; echo WENT-ON", FAKE_VM="down")
-            got[came] = "WENT-ON" in r.stdout, sorted(size for size, _t in files(name).values()), \
-                "stays unfinished" in r.stderr, "goes with the computer" in r.stderr
-            os.remove(b.state)
-        check("vm delete --force of a computer whose recording can't be finished: nothing stays here of one that hadn't come, and "
-              "it says so; what came of one stays, and it says where to look", got == {
-                  0: (True, [], False, True), 9: (True, [9], True, False)}, got)
     finally:
         os.umask(umask)
         for d in ("a", "b", "a-host", "b-host"):
@@ -2156,6 +2140,107 @@ def only_in_vm_checks():
         did, said = delete(c, vm="half")
         check("one that can't be noted keeps this Mac's record of the recording, and vm delete stops for that", not did
               and "isn't finished" in said and os.path.exists(c.state), (did, said))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def deleted_with_checks():
+    """vm delete --force of a computer whose recording can't be finished then: what's left of it once the computer is deleted,
+    and what `record stop` makes of that without the computer."""
+    print("# a recording whose computer was deleted")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-gone-")
+    video, bare = os.path.join(td, "white.mp4"), "/usr/bin:/bin:/usr/sbin:/sbin"          # (BARE: no ffmpeg there)
+
+    def case(kind):
+        """(what vm delete said, what stays then, what record stop said next, what stays after that), and the computer."""
+        c, t = Computer(os.path.join(td, kind), os.path.join(td, kind, "rec"), video), time.time()
+        said = {"format": 2, "id": RID, "name": kind, "mode": "host" if kind == "streamed" else "guest", "dir": c.rec,
+                "started": f"{t - 6:.2f}", "unsure": 0, "fps": 10, "quality": "standard", "stopping": f"{t - 1:.2f}",
+                "ended": f"{t - 1:.2f}"}
+        here = lambda what, ext="mp4": os.path.join(c.rec, f".{kind}.{RID}.{what}.{ext}")          # noqa: E731
+        open(here("unfinished"), "w").close()
+        if kind in ("nothing", "away"):
+            for k in ("stopping", "ended"):
+                del said[k]
+        elif kind == "asked":
+            pass                                             # (its record stop had come to the copy, which began with nothing)
+        elif kind == "part":
+            with open(here("copying"), "wb") as f:
+                f.write(open(video, "rb").read()[:-9])
+        elif kind == "streamed":
+            subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-c", "copy", here("unfinished", "mkv")], check=True,
+                           stdin=subprocess.DEVNULL)
+        elif kind in ("whole", "junk"):
+            said["copied"] = 1
+            shutil.copy(video, here("unfinished"))
+            if kind == "junk":
+                with open(here("unfinished"), "r+b") as f:
+                    f.truncate(999)
+        else:                                                # an earlier version's, beside another's (json) or not
+            os.remove(here("unfinished"))
+            shutil.copy(video, os.path.join(c.rec, kind + ".mp4"))
+            for k in ("format", "id"):
+                del said[k]
+            if kind == "anothers":
+                open(os.path.join(c.rec, kind + ".json"), "w").close()
+        with open(c.state, "w") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+        with open(os.path.join(c.run, "capture-shields.jsonl"), "w") as f:
+            f.writelines(json.dumps({"event": ev, "id": "s1", "t": t - at}) + "\n" for ev, at in (("start", 5.9), ("end", 5.8)))
+
+        def left():
+            return [n for n in without_ids(os.listdir(c.rec)) if not n.endswith((".log", ".json"))] if os.path.isdir(c.rec) else None
+        if kind == "away":
+            os.rename(c.rec, c.rec + "-away")
+        r = c.cli(vm_delete_step() + "force=1; DP_VM=present\nvm_delete_recording; vm_deleted_recording", FAKE_VM="down",
+                  PATH=f"{c.td}/tools:{bare}")
+        noted, then = os.path.exists(c.state), left()
+        if kind == "away":
+            os.rename(c.rec + "-away", c.rec)
+        listed = c.cli("do_recordings", FAKE_VM="down").stdout
+        r2 = c.cli("do_record stop", FAKE_VM="down") if noted else None
+        return {"deleted": (noted, then), "said": r.stderr, "listed": [x for x in listed.splitlines() if "unfinished:" in x],
+                "stop": r2 and (r2.returncode, r2.stderr), "after": (os.path.exists(c.state), left()), "c": c}
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", video], check=True, stdin=subprocess.DEVNULL)
+        kinds = ("nothing", "asked", "anothers", "part", "whole", "junk", "streamed", "away", "earlier")
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = dict(zip(kinds, pool.map(case, kinds)))
+        g = got["nothing"], got["asked"], got["anothers"]
+        check("vm delete --force, and nothing of the recording came here: its record and its name go with the computer, and "
+              "another computer's recording by that name stays", all("goes with the computer" in x["said"] and not x["listed"]
+                                                                     for x in g)
+              and [x["deleted"] for x in g] == [(False, []), (False, []), (False, ["anothers.mp4"])], g)
+        c = got["nothing"]["c"]
+        r = c.cli("do_record start nothing", "RECORD_TO=guest")
+        check("...so the next one can have it", r.returncode == 0 and os.path.exists(c.state), (r.returncode, r.stderr))
+
+        g, h = got["part"], got["earlier"]
+        kept = [os.path.join(x["c"].rec, n + ".mp4") for x, n in ((g, "part"), (h, "earlier"))]
+        check("...a part of it came: that stays, listed as unfinished, and record stop finishes it without the computer, black "
+              "where a secret was on screen, saying that this is all there is", all(
+                  x["deleted"][0] and "stays unfinished" in x["said"] and "Its VM was deleted" in x["listed"][0]
+                  and x["stop"][0] != 0 and "what arrived is kept" in x["stop"][1] and "was deleted" in x["stop"][1]
+                  and "in the VM" not in x["stop"][1] and x["after"] == (False, [os.path.basename(f)])
+                  and luma(f, 0.5) < 40 and luma(f, 4.5) > 200
+                  and not os.path.exists(os.path.join(x["c"].run, "recordings-in-vm")) for x, f in zip((g, h), kept)), (g, h))
+        g, f = got["whole"], os.path.join(got["whole"]["c"].rec, "whole.mp4")
+        check("...it's here whole, and waited for ffmpeg: record stop blanks it, and says nothing of a copy in the computer",
+              g["deleted"] == (True, [".whole.unfinished.mp4"]) and "Nothing of it is lost" in g["listed"][0]
+              and g["stop"][0] == 0 and "copy" not in g["stop"][1] and "capture_gate" not in g["stop"][1]
+              and g["after"] == (False, ["whole.mp4"]) and luma(f, 0.5) < 40 and luma(f, 4.5) > 200, g)
+        g = got["junk"]
+        check("...or removes it when it can't be blanked, and doesn't say that the computer has it", g["deleted"][0]
+              and g["stop"][0] != 0 and "so the recording was removed" in g["stop"][1] and "in the VM" not in g["stop"][1]
+              and "capture_gate" not in g["stop"][1] and g["after"] == (False, []), g)
+        g = got["streamed"]
+        check("...it was streamed here: record stop finishes it as ever", g["deleted"][0] and g["stop"][0] == 0
+              and g["after"] == (False, ["streamed.mp4"]), g)
+        g = got["away"]
+        check("...its folder wasn't there: nothing is given up until it is, and then record stop says that nothing had come",
+              g["deleted"] == (True, None) and "stays unfinished" in g["said"] and "nothing arrived" in g["stop"][1]
+              and "was deleted" in g["stop"][1] and g["after"] == (False, []), g)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -2802,6 +2887,7 @@ def main():
         starting_checks()
         two_computers_checks()
         only_in_vm_checks()
+        deleted_with_checks()
         last_steps_checks()
         probe_checks()
         description_checks()

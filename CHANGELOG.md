@@ -303,7 +303,8 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`vm delete` stops when a desktop recording would be lost with the computer** (`scripts/vm-commands.sh`,
   `bin/metacomputer`): when it can't be finished, and when only the computer has its whole video (`RECORD_TO=guest`, and
   `record stop` couldn't bring it to this Mac). It says where the video is and how to copy it; `--force` deletes the
-  computer anyway.
+  computer anyway. What this Mac has of an unfinished recording stays then, and `record stop` finishes the main VM's
+  without the computer.
 - **Computers that record into one folder keep their recordings apart** (`bin/metacomputer`, `lib/recording.py`,
   `scripts/vm-commands.sh`; SECURITY.md "Recordings"). A name is one recording's from `record start` on, with
   `RECORD_TO=guest` too: a second start by that name says so, on whichever computer. What there is of an unfinished

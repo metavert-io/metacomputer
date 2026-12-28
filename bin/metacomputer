@@ -2073,6 +2073,7 @@ record_env() { # what status and security show about recordings (lib/recording.p
 #               stop's, its length says better)
 #   early=1     its stream had ended before that; cut=1: the VM couldn't be reached to stop its recorder
 #   copied=1    the VM's video is here whole (guest)
+#   gone=1      the VM was deleted since (vm delete): what's here of the video is all there will be (guest)
 #   named=EXT   it has been checked and gets its own name next, NAME.EXT (why= what to say of it: rec_fail's reasons)
 record_state() { # KEY: what that record says for KEY (nothing when it doesn't, or there's none)
   sed -n "s/^$1=//p" "$RUN_DIR/manual-recording" 2>/dev/null
@@ -2095,6 +2096,15 @@ record_taken() { # DIR NAME [ID]: whether a recording there has that name, or wi
       if [ -e "$f" ] || [ -L "$f" ]; then exit 0; fi
     done
     exit 1 )
+}
+record_here() { # whether any of the video of this computer's recording is on this Mac, or may be (its folder can't be read)
+  local dir name id named f; dir="$(record_state dir)"; name="$(record_state name)"; id="$(record_state id)"; named="$(record_state named)"
+  ls "$dir/" >/dev/null 2>&1 || return 0
+  for f in "$dir/.$name.$id."{unfinished,copying,blanking}.{mkv,mp4} ${named:+"$dir/$name.$named"}; do
+    [ ! -s "$f" ] || return 0
+  done
+  # (An earlier version's has its own name from the start; one with a description file is another computer's: record stop.)
+  [ -z "$(record_state format)$named" ] && [ ! -e "$dir/$name.json" ] && { [ -s "$dir/$name.mkv" ] || [ -s "$dir/$name.mp4" ]; }
 }
 record_reserve() { # DIR NAME ID: that name is this recording's from now on: its private file is there, still empty. 1 when
   # another took it meanwhile (looked for once this one's file is there: of two that start at once, neither misses the
@@ -2284,7 +2294,7 @@ do_record() {
           "name=$name" "mode=$mode" "reason=$reason"
         [ -s "$file" ] || rm -f "$file"        # (nothing came: what kept its name for it)
         # (RECORD_TO=guest: only the VM has the whole of it. Where that can't be noted, this record of it stays.)
-        if [ "$mode" = host ] || record_in_vm "$name" yes; then rm -f "$state"; fi
+        if [ -z "$inside" ] || record_in_vm "$name" yes; then rm -f "$state"; fi
         die "$2"
       }
       rec_stays() { # WHY: a video of the VM's that this Mac has no record of, and can't take up
@@ -2326,6 +2336,9 @@ do_record() {
       late="$(record_state late)"; early="$(record_state early)"; cut="$(record_state cut)"; id="$(record_state id)"
       [ -n "$id" ] || { id="$(record_id)"; record_note "id=$id"; }          # (an earlier version's has none)
       local out="$dir/$name.mp4" file stream log="${dir:?}/${name:?}.stream.log" guest="$GUEST_RUN_DIR/manual/$name.mp4"
+      # Whether the VM has a video of it as well (RECORD_TO=guest, and it wasn't deleted since).
+      local inside="" rest="the VM it was in was deleted"
+      if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1; rest="the file stays in the VM: $(esc_text "$guest")"; fi
       file="$(record_private "$dir" "$name" "$id" unfinished mp4)"; stream="$(record_private "$dir" "$name" "$id" unfinished mkv)"
       if [ -z "$ended" ]; then
         # Asked before, by a stop that was cut short: the recorder may have ended at any time since.
@@ -2388,14 +2401,14 @@ do_record() {
           # A copy cut short stands in for the recording only if it's the most that ever arrived: one that was interrupted
           # (what's there now), and then this one.
           if [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi
-          vm_copy_video "$guest" "$copying" || rc=$?
+          if [ -n "$inside" ]; then vm_copy_video "$guest" "$copying" || rc=$?; else rc=1; fi
           [ "$rc" != 7 ] || rec_later "it was interrupted while it was copied from the VM"
           if [ ! -s "$copying" ]; then
             case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac    # (255: ssh couldn't connect; 5 and 6: the VM said nothing)
           fi
           if [ "$rc" = 0 ] || [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi
           if [ "$rc" = 0 ]; then record_note copied=1; else why=copy_failed; fi
-          [ -s "$file" ] || rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (nothing arrived; the file stays in the VM: $(esc_text "$guest"))" copy_failed
+          [ -s "$file" ] || rec_fail "copying it from the VM failed${inside:+ (it stays in the VM)}" "copy failed (nothing arrived; $rest)" copy_failed
         fi
         # Keys a site made: a stretch where a secret was on screen (a capture handle or shield, the hub's record) is
         # blanked black before the recording gets its name; one that can't be is removed (record_blank), and the VM's own
@@ -2405,7 +2418,7 @@ do_record() {
         blanked="$(record_blank "$file" "$started" "$ended" "$unsure")" || rc=$?
         case "$rc" in
           0) ;;
-          5) if [ "$mode" != host ]; then
+          5) if [ -n "$inside" ]; then
                capture_gate quarantine "$guest" || true
                rec_fail "a secret was on screen and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)" \
                  "a secret was on screen during this recording and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)" not_blanked
@@ -2417,7 +2430,7 @@ do_record() {
         esac
         # In the VM (RECORD_TO=guest), the original still holds the key's pixels: it goes, or, when this copy doesn't have
         # all of it, stays there quarantined.
-        if [ "$mode" != host ] && [ "$blanked" = blanked ]; then
+        if [ -n "$inside" ] && [ "$blanked" = blanked ]; then
           if [ -z "$why" ]; then guest_drop_recording "$guest"; else capture_gate quarantine "$guest" || true; fi
         fi
         record_note "named=${out##*.}" "why=$why"
@@ -2428,7 +2441,7 @@ do_record() {
       case "$why" in
         no_room) rec_fail "there wasn't room to convert it to MP4 (the .mkv is kept)" "not converted to MP4: there isn't room above IMPORT_MIN_FREE_GB; $out is kept and plays as it is" no_room ;;
         not_converted) rec_fail "it couldn't be converted to MP4 (the .mkv is kept)" "could not convert $out to MP4; the .mkv is kept and plays as it is" not_converted ;;
-        copy_failed) rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (what arrived is kept as $out; the file stays in the VM: $(esc_text "$guest"))" copy_failed ;;
+        copy_failed) rec_fail "copying it from the VM failed${inside:+ (it stays in the VM)}" "copy failed (what arrived is kept as $out; $rest)" copy_failed ;;
       esac
       [ "$mode" = host ] || record_in_vm "$name" no || true
       [ "$mode" != host ] || [ -s "$log" ] || rm -f "$log"
