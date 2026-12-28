@@ -203,10 +203,12 @@ def made_files_told():
     """lib/storage.py: what a record's file is known by (made_at: its inode number and the drive's own UUID) is what's
     compared (is_made) wherever a recorded image, or an S3 volume's local copy, is opened, planned, synced or deleted."""
     st = lambda n: py_top_fn("lib/storage.py", n)  # noqa: E731
-    made = st("is_made")
+    made, numbers = st("is_made"), st("by_numbers")
     return ("attr(ATTR_VOL_UUID, 16)" in st("drive_of") and '{"drive": name}' in st("made_at")
-            and 'here == rec["drive"] if rec.get("drive") else st.st_dev == dev' in made
-            and 0 < made.index("if st.st_ino != ino and keeps:\n        return False") < made.index("says_whose(rec, fd)")
+            and 'here == rec["drive"] if rec.get("drive") else st.st_dev == dev' in numbers
+            and "return False if st.st_ino != ino and keeps else None" in numbers
+            and "made = by_numbers(rec, os.fstat(fd), drive_of(fd))" in made
+            and "return made if made is not None else says_whose(rec, fd) or None" in made
             and all("is_made(rec, " in st(f) for f in ("open_image", "unlink_walked", "open_copy_root", "plan_folder", "is_stage"))
             and all("open_image(rec" in st(f) for f in ("build_plan", "plan_volume", "resize_volume", "save_checkpoint", "cmd_prepare"))
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
@@ -5229,6 +5231,13 @@ CLAIMS = [
                     r"files keep their numbers for good \(APFS, HFS\+\): there, one with another number is another file\. There's no "
                     r"re-binding in place",
      lambda m: made_files_told()),
+    ("docs/storage.md", r"All of them are looked at before anything goes: where one is locked, or the image can't be told to be the "
+                        r"volume's, nothing is deleted",
+     lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
+     and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
+     and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)') < f.find("unlink_walked(snap, look=True)")
+          < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n') < f.find('unlink_walked(v["snapshot"])'))(
+         py_top_fn("lib/storage.py", "delete_disk"))),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
                         r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "

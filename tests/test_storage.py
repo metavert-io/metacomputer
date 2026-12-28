@@ -3569,6 +3569,112 @@ def test_reconnected_drive():
             hdiutil("detach", "-quiet", "-force", at)
 
 
+def test_delete_refused_whole():
+    """A volume's delete that can't go through leaves all of it there, its checkpoint's snapshot included; an image its
+    owner has no permission to read still goes."""
+    def volume(name):
+        rec = make_volume(name)
+        os.environ["MCOMP_VOLUMES"] = name
+        try:
+            quiet(storage.cmd_checkpoint, Args(op="save", name="dw"))
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+        return rec, storage.snapshot_path(rec["path"], storage.vm_name(), "dw")
+
+    def left(rec, snap):
+        """What's still there: the image (or what's in its place), the snapshot, the record, the checkpoint's list."""
+        return [os.path.lexists(rec["path"]), os.path.exists(snap), bool(storage.reg_load("volume", rec["name"])),
+                [s for _, s in storage.snapshots_of(rec["name"])] == [snap]]
+
+    def delete(rec):
+        return refusal(storage.cmd_volume_delete, Args(name=rec["name"], yes=True))
+
+    def refused(what, rec, snap, *said):
+        e = delete(rec)
+        check(f"volume delete, {what}: refused, saying so, with all of it still there", e is not None and "CRASH" not in e
+              and all(w in e for w in said) and all(left(rec, snap)), (e, left(rec, snap)))
+
+    rec, snap = volume("dwread")
+    os.chmod(rec["path"], 0)
+    e = delete(rec)
+    check("volume delete: an image its owner has no permission to read goes, with its checkpoint's snapshot", e is None
+          and not any(left(rec, snap)), (e, left(rec, snap)))
+
+    rec, snap = volume("dwtold")
+    formatted(rec)
+    storage.reg_save("volume", dict(rec, drive="uuid:11111111-2222-4333-8444-555555555555"))
+    os.chmod(rec["path"], 0)
+    refused("an image only what's in it could tell, which can't be read", rec, snap, "chmod u+r")
+    os.chmod(rec["path"], 0o400)
+    e = delete(rec)
+    check("...and once it can be read, the volume's own filesystem in it tells, and it goes", e is None
+          and not any(left(rec, snap)), (e, left(rec, snap)))
+
+    for what, name in (("its image", "dwimage"), ("its checkpoint's snapshot", "dwsnap")):
+        rec, snap = volume(name)
+        path = snap if name == "dwsnap" else rec["path"]
+        os.chflags(path, stat.UF_IMMUTABLE)
+        try:
+            refused(f"{what} locked (Finder's Locked)", rec, snap, path, "it's locked")
+        finally:
+            os.chflags(path, 0)
+    rec, snap = volume("dwfolder")
+    folder = os.path.dirname(rec["path"])
+    mode = stat.S_IMODE(os.stat(folder).st_mode)
+    os.chmod(folder, 0o500)
+    try:
+        refused("the folder its files are in can't be written to", rec, snap, "can't be written to")
+    finally:
+        os.chmod(folder, mode)
+
+    # What happens to the image while the question is on the screen.
+    other, real = os.path.join(TMP, "dw-other"), storage.confirm
+    open(other, "w").write("mine\n")
+
+    def swapped(*_):
+        os.rename(rec["path"], rec["path"] + ".aside")
+        os.symlink(other, rec["path"])
+    try:
+        rec, snap = volume("dwheld")
+        storage.confirm = lambda *_: os.chflags(rec["path"], stat.UF_IMMUTABLE)
+        refused("the image locked by the time it's answered", rec, snap, "couldn't be deleted")
+        os.chflags(rec["path"], 0)
+        rec, snap = volume("dwlink")
+        storage.confirm = swapped
+        refused("a link in the image's place by the time it's answered", rec, snap)
+        check("...and what the link leads to is left alone", open(other).read() == "mine\n")
+        os.replace(rec["path"] + ".aside", rec["path"])
+        storage.confirm = lambda *_: os.remove(rec["path"])
+        e = delete(rec)
+        check("volume delete, the image gone by the time it's answered: the rest goes too", e is None
+              and not any(left(rec, snap)), (e, left(rec, snap)))
+    finally:
+        storage.confirm = real
+
+    # The file goes, or a link takes its place, between the first look at it and its opening.
+    path, open_, drive_of = os.path.join(TMP, "dw-raced"), os.open, storage.drive_of
+    was = {"name": "dwraced", "kind": "disk", "ident": [0, 0], "uuid": DISK_UUID}
+
+    def linked():
+        os.remove(path)
+        os.symlink(other, path)
+    for what, act in (("gone", lambda: os.remove(path)), ("a link", linked)):
+        open(path, "w").write("x")
+
+        def raced(name, *a, **k):
+            if name == "dw-raced":
+                act()
+            return open_(name, *a, **k)
+        os.open, storage.drive_of = raced, lambda fd: (None, False)
+        try:
+            e = refusal(storage.unlink_walked, path, was)
+        finally:
+            os.open, storage.drive_of = open_, drive_of
+        check(f"an image that's {what} just as it's opened: " + ("nothing left to delete" if what == "gone" else "refused"),
+              e is None if what == "gone" else e is not None and "CRASH" not in e and os.path.lexists(path), e)
+    os.remove(path)
+
+
 def test_told_by_drive():
     """Which file a record means, short of taking a drive off: a record from before the drive was kept, another drive at the
     same path, a network drive under another name, a copy in the image's place."""
@@ -4031,6 +4137,7 @@ def main():
         test_image_paths()
         test_reconnected_drive()
         test_told_by_drive()
+        test_delete_refused_whole()
         test_s3_staging()
         test_checkpoint_order()
         test_space_pools()

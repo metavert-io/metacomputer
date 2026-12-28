@@ -2624,6 +2624,10 @@ And in the same suite:
   its file left alone. Another drive's file with the same inode number is refused, and so is a copy in
   the image's place, before a delete touches the volume's checkpoints. The WebDAV share mounted again,
   its files under other numbers: a volume a VM formatted is known.
+- **A volume's delete that can't go through** (its image or its checkpoint's snapshot locked, their folder
+  not writable, an image that only what's in it could tell and that can't be read, a link in its place by the
+  time the question is answered) leaves all of it there. An image its owner has no permission to read still
+  goes, and one that's gone by then is no error.
 - **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
   with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
   changes. With only part of it, something else in its place, an answer that can't be used or none, or

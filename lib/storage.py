@@ -472,19 +472,23 @@ def made_at(fd):
     return {"ident": [st.st_dev, st.st_ino], **({"drive": name} if name else {})}
 
 
+def by_numbers(rec, st, drive):
+    """is_made as far as the numbers say, a file's (st, its stat) and its drive's (drive_of): True, False, or None when
+    they can't. They take no permission to read the file."""
+    dev, ino = (list(rec["ident"]) + [None, None])[:2]
+    here, keeps = drive
+    if st.st_ino == ino and (here == rec["drive"] if rec.get("drive") else st.st_dev == dev):
+        return True
+    return False if st.st_ino != ino and keeps else None
+
+
 def is_made(rec, fd):
     """Whether the open file (or folder) fd is the one rec was made with: True, False (another one is in its place), or
     None (it can't be told). It is when its drive and its inode number are the recorded ones; for a record of an earlier
     version, which names no drive, when the device number still is too. That number changes each time the drive is
     connected, and some drives give their files new numbers as well: then what it holds has to say so (says_whose)."""
-    st = os.fstat(fd)
-    dev, ino = (list(rec["ident"]) + [None, None])[:2]
-    here, keeps = drive_of(fd)
-    if st.st_ino == ino and (here == rec["drive"] if rec.get("drive") else st.st_dev == dev):
-        return True
-    if st.st_ino != ino and keeps:
-        return False
-    return True if says_whose(rec, fd) else None
+    made = by_numbers(rec, os.fstat(fd), drive_of(fd))
+    return made if made is not None else says_whose(rec, fd) or None
 
 
 def says_whose(rec, fd):
@@ -606,9 +610,23 @@ def open_image(rec, flags=os.O_RDONLY, kind="volume", held=False):
     return fd
 
 
+LOCKED = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND      # flags that keep a file from going
+
+
+def stays_put(st, dfd):
+    """What shows, before it's tried, that a file (st, its stat) in the folder dfd can't be deleted; "" when nothing does."""
+    if getattr(st, "st_flags", 0) & LOCKED:
+        return "it's locked. Unlock it (in the Finder: Get Info, Locked)"
+    if getattr(os.fstat(dfd), "st_flags", 0) & LOCKED or not os.access(".", os.W_OK | os.X_OK, dir_fd=dfd):
+        return "the folder it's in can't be written to. Make it writable again"
+    return ""
+
+
 def unlink_walked(path, rec=None, kind="volume", look=False):
     """Remove the file at path, its folder reached by walk_parent; with rec, only when it's the image rec was made with
-    (is_made). Missing is fine. StorageError when the path can't be walked or the file isn't that one. look: only check."""
+    (is_made). One that's gone, at any moment, is fine. StorageError, and it's still there, when the path can't be walked,
+    the file isn't that one or can't be told to be, or it can't be removed. look: only check, also what shows that it
+    couldn't be (stays_put)."""
     try:
         dfd, leaf = walk_parent(path)
     except FileNotFoundError:
@@ -616,14 +634,15 @@ def unlink_walked(path, rec=None, kind="volume", look=False):
     except OSError as e:
         raise StorageError(f"{path} can't be reached without following a link ({e.strerror}); not deleting through it")
     try:
-        try:
-            st = os.stat(leaf, dir_fd=dfd, follow_symlinks=False)
-        except FileNotFoundError:
-            return
+        st = os.stat(leaf, dir_fd=dfd, follow_symlinks=False)
         if rec and rec.get("ident"):
-            made = False
-            if stat.S_ISREG(st.st_mode):
-                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+            made = by_numbers(rec, st, drive_of(dfd)) if stat.S_ISREG(st.st_mode) else False      # (its folder's drive)
+            if made is None:
+                try:
+                    fd = os.open(leaf, FILE_NOFOLLOW, dir_fd=dfd)
+                except PermissionError:
+                    raise StorageError(f"{path} can't be read, so whether it's the image that was created can't be told; not "
+                                       "deleting it. Give yourself permission to read it (chmod u+r), then run this again")
                 try:
                     made = os.path.samestat(os.fstat(fd), st) and is_made(rec, fd)
                 finally:
@@ -631,10 +650,17 @@ def unlink_walked(path, rec=None, kind="volume", look=False):
             if not made:
                 raise StorageError(not_made_msg(kind, rec["name"], path, made, "not deleting it"))
         if look:
+            why = stays_put(st, dfd)
+            if why:
+                raise StorageError(f"{path} can't be deleted: {why}, then run this again")
             return
         if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
             os.chmod(leaf, 0o600, dir_fd=dfd, follow_symlinks=False)
         os.unlink(leaf, dir_fd=dfd)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise StorageError(f"{path} couldn't be deleted ({e.strerror}); it's still there") from None
     finally:
         os.close(dfd)
 
@@ -2435,16 +2461,21 @@ def cmd_volume_delete(a):
 
 def delete_disk(a, rec, snaps):
     """With the volume and its checkpoints held (reserved). Everything is removed through walks (no link
-    followed), the image only while it's still the file that was made."""
+    followed), the image only while it's still the file that was made. Each file is looked at before anything is asked,
+    and one that shows it can't go refuses it whole; the image goes first, so while it can't, nothing does. Stopped after
+    that, running it again finishes it (a missing image is fine)."""
     keep = bool(getattr(a, "keep_image", False))
     extra = f" and its {len(snaps)} checkpoint snapshot(s)" if snaps else ""
     if not keep:
-        unlink_walked(rec["path"], rec, look=True)      # refused before its checkpoints are touched
+        unlink_walked(rec["path"], rec, look=True)
+    for snap in sorted({s for _, s in snaps if s}):
+        unlink_walked(snap, look=True)
     if keep:
         confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']} (no longer a volume, no longer "
                 "protected)?", a.yes)
     else:
         confirm(f"Delete volume '{a.name}' ({rec['path']}){extra}? Its files are gone for good", a.yes)
+        unlink_walked(rec["path"], rec)
     for m in sorted({m for m, _ in snaps}):
         man = read_json(m) or {}
         for v in man.get("volumes", []):
@@ -2452,8 +2483,6 @@ def delete_disk(a, rec, snaps):
                 unlink_walked(v["snapshot"])
         man["volumes"] = [v for v in man.get("volumes", []) if v.get("name") != a.name]
         atomic_json(m, man)
-    if not keep:
-        unlink_walked(rec["path"], rec)
     unlink_walked(rec["path"] + ".lock")
 
 
