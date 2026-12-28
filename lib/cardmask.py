@@ -404,7 +404,7 @@ def _set_aside(text):
     return _JSON_PIECES.sub(piece, text)
 
 
-_SMALL_POWER = re.compile(r"([+-]?)0*([0-9]{1,6})")
+_SMALL_POWER = re.compile(r"([+-]?)0*([0-9]{1,9})")
 
 
 def _card_in_number(n):
@@ -414,7 +414,7 @@ def _card_in_number(n):
         return False
     digits, _, power = n.lower().partition("e")
     before, _, after = digits.lstrip("-").partition(".")
-    small = _SMALL_POWER.fullmatch(power)    # (with a larger one it's nothing or endless, to a float)
+    small = _SMALL_POWER.fullmatch(power)    # (with a larger one, more than the text has digits, it's nothing or endless)
     every, at = before + after, len(before) + (int(small[1] + small[2]) if small else 0)
     whole = (every[:max(at, 0)] + "0" * min(at - len(every), 20)).lstrip("0")
     return any(is_card(d) for d in (before, after, every, whole))
@@ -437,7 +437,10 @@ def _json_text(s, active, kinds):
             hidden.append(True)
             return CARD_MASK
         return float(digits)
-    obj = _parsed(s, object_pairs_hook=fields, parse_float=number) if active else None
+
+    def integer(digits):
+        return int(digits) if len(digits) < 4000 else digits        # (Python reads no longer one: its digits, then)
+    obj = _parsed(s, object_pairs_hook=fields, parse_float=number, parse_int=integer) if active else None
     if obj is None:
         return None
     obj, n = mask_value(obj, active, kinds)

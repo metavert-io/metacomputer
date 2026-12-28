@@ -728,6 +728,10 @@ def offline_masks(td, cardmask, M):
         t = '{"cvc":\n123, "x": 1.0e%s, "expiry": {"month": "11"}, "n": 4.242424242424242e%s, "s": "17.41"}' % (power, power)
         out, n = cardmask.mask_value(t, act)
         left += [power[:24]] if "123" in out or '"11"' in out or '"17.41"' not in out or n != 3 else []
+    out, n = cardmask.mask_value('{"cvc":\n123, "x": %s, "expiry": {"month": "11"}, "s": "17.41"}' % ("9" * 5000), act)
+    left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out)["x"] != "9" * 5000 or n != 2 else []
+    for a, b in (("0.", "4000000000000000006e1000019"), ("0.", "55555555555544449e1000016"), ("55555555555544449", "e-1000001")):
+        left += [a + b] if cardmask.mask_value('{"n": %s}' % (a + "0" * 1000000 + b), act)[1] != 1 else []
     check("...and one written in JSON's numbers is hidden with a purchase open as with none: across a point, with a power, over a list's numbers",
           len(whole) > 200 and len(listed) > 40 and not left, left[:8])
     whole = '{"cvc": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
