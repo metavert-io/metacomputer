@@ -21,9 +21,10 @@ What counts as a credential is data (lib/secret_formats.json), never code:
   high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`: words_ok) while
   a value is held or shown, the same but a run of words, short numbers and file extensions joined by hyphens,
   underscores, dots or slashes (a file's name, a slug, a version: wordy());
-and never by a guess (a label nearby) in the driver's own ids (ID_KEYS, _DRIVER_ID) or the number in a `name=number`
-pair it writes (window_id=12345678): a `name=value` token whose name is lowercase words is passed over only when its
-value is digits alone or a driver id, and otherwise masked when either its value or the whole token qualifies.
+and never by a guess (a label nearby) in the driver's own ids (told by their shape: _DRIVER_ID), the host of an address
+(https://host/...) or the number in a `name=number` pair the driver writes (window_id=12345678): a `name=value` token
+whose name is lowercase words is passed over only when its value is digits alone or a driver id, and otherwise masked
+when either its value or the whole token qualifies.
 It is a heuristic: a key in a format nobody listed, shown away from any label on a site no rule names, isn't caught
 (`secrets capture --begin` first covers that). A value, once found, is hidden wherever it appears in that message and
 in every later message from that computer while its handle lives. No field is left out because of its name: only an
@@ -117,13 +118,10 @@ DESK_CHANGED = ("a desktop window that the last list no longer shows as the desk
 SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦secret h…⟧): the value stays in the hub. "
                "Store one with `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`; never try to reveal it.")
 
-# Fields whose values are the driver's own ids, opaque tokens it minted or names it chose: never masked as a guess (a
-# known format or a value found elsewhere still is).
-ID_KEYS = {"element_token", "snapshot_id", "element_index", "parent_index", "tab_id", "target_id", "ref", "session", "capture_id", "window_id", "pid",
-           "app_name", "bundle_id", "continuation", "role", "node", "frame", "mode", "status", "code", "tree_format",
-           "coordinate_frame", "jsonrpc", "id", "type", "mimeType", "mime_type", "snapshot", "invalidated_snapshot_ids"}
-CUE_KEYS = {"name", "label", "title", "description", "placeholder", "aria_label", "arialabel", "help", "role_description"}
-VALUE_KEYS = {"value", "text", "content", "current_value", "valuetext", "value_text"}
+# The fields of an object that say what it is, and the ones that hold its value (an accessibility node's, a form field's),
+# as field_name() gives a field's name: the card masks (lib/cardmask.py) read the same ones.
+CUE_KEYS = {"name", "label", "title", "description", "placeholder", "arialabel", "help", "roledescription"}
+VALUE_KEYS = {"value", "text", "content", "currentvalue", "valuetext"}
 SCREEN_KEYS = ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail",
                "screenshot_file_path")
 # The tools whose results say which page a window shows, and how: a window's read (its tree, the browser's own address
@@ -156,7 +154,13 @@ _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
 GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format)
-_DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt)-[0-9a-f-]{36})$")
+# The driver's own ids, told by their shape and never by the field that holds one (a script's result has any fields it
+# likes): a snapshot and its elements, a page and its refs, a tab, its browser and a continuation, a capture. Never masked
+# as a guess (a known format, or a value found elsewhere, still is).
+_DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt|bc)-[0-9a-f-]{36}|capture_[0-9a-f]{32}_[0-9a-f]{16})$")
+# An address: its scheme, right before a token that starts with two slashes, and the host that token starts with.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}:\Z")
+_HOST = re.compile(r"//[a-z0-9-]{0,63}(?:/|\Z)")
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
 # What image and sound files start with: a field is passed over only when its bytes are one of these.
@@ -221,7 +225,10 @@ class Detector:
             return i >= 0 and reach[i] >= b
         for m in _TOKEN.finditer(text):
             tok, start = m.group(), m.start()
-            if _DRIVER_ID.match(tok) or "//" in tok:
+            if tok.startswith("//"):
+                n = self._address(text, tok, start)
+                tok, start = tok[n:], start + n
+            if _DRIVER_ID.match(tok):
                 continue
             nv = _NAME_EQ.match(tok)
             cands = [(tok, start, True)]
@@ -241,6 +248,19 @@ class Detector:
                     out.append((at, at + len(t), kind))
                     break
         return out
+
+    def _address(self, text, tok, start):
+        """How much of a token that starts with two slashes (at start in text) isn't judged: an address's host
+        (https://host/...), or the slashes alone when a user's name stands where the host would (before an @) or it isn't
+        a host's shape. 0 when no address's scheme comes before it, or a label does ("key://..."): two slashes are
+        base64 like any other two characters."""
+        scheme = _SCHEME.search(text, max(0, start - 40), start)
+        if scheme is None or self.labels.search(scheme.group()):
+            return 0
+        host = _HOST.match(tok)
+        if host is None or (host.end() == len(tok) and text.startswith("@", start + len(tok))):
+            return 2
+        return host.end()
 
     def _guess(self, text, tok, start, strong, cue, words_ok, memo=None, cues=None):
         """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None. A value of digits
@@ -590,7 +610,7 @@ def _digest(salt, value):
 
 
 def _strings(value):
-    """Every string in a JSON value (keys too), an image's or a sound's bytes left out (_binary); bounded."""
+    """Every string in a JSON value (keys too), an image's or a sound's bytes left out (media_fields); bounded."""
     stack, seen = [value], 0
     while stack:
         v = stack.pop()
@@ -600,7 +620,7 @@ def _strings(value):
         if isinstance(v, str):
             yield v
         elif isinstance(v, dict):
-            skip = _binary(v)
+            skip = media_fields(v)
             for k, x in v.items():
                 if isinstance(k, str):
                     yield k
@@ -774,9 +794,19 @@ def media_bytes(v):
             or head[4:8] == b"ftyp")
 
 
-def _binary(d):
-    """The fields of an object that hold an image's or a sound's bytes (checked: media_bytes): never read here."""
+def media_fields(d):
+    """The fields of an object that hold an image's or a sound's bytes (checked: media_bytes): never read here, nor by the
+    card masks."""
     return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}
+
+
+_NOT_LETTERS = re.compile(r"[^a-z]+")
+
+
+def field_name(key):
+    """A field's name as CUE_KEYS and VALUE_KEYS hold it: its letters alone, in lower case, so current_value, currentValue
+    and current-value are one name."""
+    return _NOT_LETTERS.sub("", str(key).lower())
 
 
 def _walk_strings(value):
@@ -793,15 +823,15 @@ def _walk_strings(value):
         if seen > MAX_NODES:
             raise Unfinished("too many values to check")
         if isinstance(v, dict):
-            skip = _binary(v)
-            labelled = any(isinstance(x, str) and len(x) <= 200 and str(kk).lower() in CUE_KEYS and det.labels.search(x)
+            skip = media_fields(v)
+            labelled = any(isinstance(x, str) and len(x) <= 200 and field_name(kk) in CUE_KEYS and det.labels.search(x)
                            for kk, x in v.items())
             for key in list(v.keys()):
                 if isinstance(key, str):
                     yield ("key", v, key, None, False)
                 if key in skip:
                     continue
-                stack.append((v, key, str(key), cue or (labelled and str(key).lower() in VALUE_KEYS)))
+                stack.append((v, key, str(key), cue or (labelled and field_name(key) in VALUE_KEYS)))
         elif isinstance(v, list):
             prev = collections.deque(maxlen=2)
             for i, x in enumerate(v):
@@ -809,7 +839,7 @@ def _walk_strings(value):
                 stack.append((v, i, field, row_cue))
                 if isinstance(x, dict):
                     words = " ".join(str(y) for kk, y in x.items() if isinstance(y, str) and len(y) <= 200
-                                     and str(kk).lower() in CUE_KEYS | VALUE_KEYS)
+                                     and field_name(kk) in CUE_KEYS | VALUE_KEYS)
                     prev.append(bool(det.labels.search(words)) and not any(
                         isinstance(y, str) and _TOKEN.search(y) and entropic(_TOKEN.search(y).group(), 16, 3.0)
                         for y in x.values()))
@@ -830,10 +860,7 @@ def find_values(value, strong=False, words_ok=False):
         s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
-        idfield = field is not None and field.lower() in ID_KEYS
-        spans = det.known(s) if idfield else det.spans(s, strong=strong, cue=cue and (field or "").lower() in VALUE_KEYS,
-                                                       words_ok=words_ok)
-        for a, b, kind in spans:
+        for a, b, kind in det.spans(s, strong=strong, cue=cue and field_name(field or "") in VALUE_KEYS, words_ok=words_ok):
             val = s[a:b]
             if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):
                 found[val] = kind
@@ -866,7 +893,7 @@ def replace_values(value, values, replace, neutralize=True):
         if seen > MAX_NODES:
             raise Unfinished("too many values to check")
         if isinstance(v, dict):
-            skip = _binary(v)
+            skip = media_fields(v)
             items = list(v.items())
             v.clear()
             for key, x in items:

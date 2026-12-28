@@ -22,16 +22,19 @@ part), for the VM it's open on:
 - anything shaped like an expiry (MM/YY, not inside a path or a fraction), and the value of a field named like one
   (expiry, exp_month, expiration_year ...);
 - the security code: a number of its length in a field named like one (cvc, cvv, security_code ...), as the value of an
-  object that names one (an accessibility node "Security code" with its value), or in text after such a name on the
-  same line;
+  object that names one (an accessibility node "Security code" with its value), one level or more below either, or in
+  text after such a name on the same line;
 - the postal code: by its shape in such a field or object, after such a name in text, and anywhere in text when its
   shape has letters (UK, Canada);
+  (a name counts however it's written: securityCode, security_code, "Security code"; a field or an object that names two
+  parts is tried as each;)
 - words whose salted SHA-256 is the cardholder's name (the same words both sides: letters, apostrophes and hyphens, so
   "J. Example" is "j example").
 These are shapes, not values, so masking never confirms a value; the name's fingerprint confirms a guess of it, and no
 more. Nothing else is changed: identifiers ("[123]" element refs, ports, words with digits in them) keep their digits,
-and encoded binary data (an image's or audio's base64 `data`, a resource's non-text `blob`, data: URLs of media) is
-never touched, so a screenshot stays a screenshot. Its pixels aren't masked (SECURITY.md says so).
+and an image's or a sound's bytes (base64, or a data: URL) are never touched, so a screenshot stays a screenshot: told by
+the bytes themselves (secretmask.media_bytes), never by a field's name or a type beside it, which the VM writes. Its pixels
+aren't masked (SECURITY.md says so).
 """
 import base64
 import collections
@@ -42,6 +45,8 @@ import re
 import stat
 import threading
 import time
+
+from secretmask import CUE_KEYS, VALUE_KEYS, field_name, media_fields
 
 CARD_MASK = "[card number hidden by metacomputer]"
 EXP_MASK = "[card expiry hidden by metacomputer]"
@@ -180,13 +185,21 @@ _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
 # Names that mark a security code or a postal code, in text and in an object's fields.
 _CVC_CUE = re.compile(r"\b(cvc2?|cvv2?|csc|cvn|cid|security\s*code|card\s*code|verification\s*(code|number|value))\b", re.I)
 _ZIP_CUE = re.compile(r"\b(zip|postal|post\s*code|postcode)\b", re.I)
+_EXP_CUE = re.compile(r"\bexp(iry|iration|ires)?\b|\bmm\s*/\s*yy\b", re.I)
 # Field names (lower-cased, letters and digits only).
 _CVC_KEY = re.compile(r"(cvc|cvv|csc|cvn|securitycode|cardcode|verificationcode|verificationvalue)")
 _ZIP_KEY = re.compile(r"(zip|postal|postcode)")
 _EXP_KEY = re.compile(r"(expiry|expiration|^ccexp|^exp(month|year|mm|yy|yyyy|date)?$|expmonth|expyear)")
-# The fields of an object that hold its value (an accessibility node's, a form field's).
-_VALUE_KEYS = {"value", "text", "content", "current_value", "valuetext", "value_text"}
-_CUE_KEYS = {"name", "label", "title", "description", "placeholder", "aria_label", "arialabel", "role_description", "help", "id", "autocomplete"}
+# The parts a field or an object can name: in this order, a value gets the mask of the first whose shape it has.
+_KINDS = (("cvc", _CVC_KEY, _CVC_CUE), ("zip", _ZIP_KEY, _ZIP_CUE), ("exp", _EXP_KEY, _EXP_CUE))
+# The fields of an object that say what it is (secretmask's, and the ones a form's field has for a program to read).
+_CUE_KEYS = CUE_KEYS | {"id", "autocomplete"}
+_JOINT = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
+
+
+def _spaced(name):
+    """A name written for a program (card_cvc, billing-zip, cardCvc) as words, for the cues above."""
+    return _JOINT.sub(" ", name)
 
 
 def _zip_regex(shape, loose=False):
@@ -203,7 +216,7 @@ def _cue_spans(text, rx, cue):
     spans = []
     for m in rx.finditer(text):
         line_start = text.rfind("\n", 0, m.start()) + 1
-        if cue.search(text[max(line_start, m.start() - 40):m.start()]):
+        if cue.search(_spaced(text[max(line_start, m.start() - 40):m.start()])):
             spans.append(m.span())
     return spans
 
@@ -267,73 +280,37 @@ def mask(text, active=()):
     return text, total
 
 
-def _field_mask(kind, v, active):
-    """The mask for a scalar value of a field (or an object) named like a card part, when its shape fits; else None."""
+def _field_mask(kinds, v, active):
+    """The mask for a scalar value of a field (or an object) that names these card parts, by the first whose shape it has;
+    else None."""
     if isinstance(v, bool) or v is None:
         return None
     s = str(int(v)) if isinstance(v, float) and v.is_integer() else (str(v) if isinstance(v, (int, str)) else None)
     if s is None:
         return None
     s = s.strip()
-    for hint in active:
-        if kind == "cvc" and hint.get("cvc_len") in (3, 4) and re.fullmatch(r"[0-9]{%d}" % hint["cvc_len"], s):
-            return CVC_MASK
-        if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
-            if _zip_regex(hint["zip_shape"]).fullmatch(s):
-                return ZIP_MASK
-        if kind == "exp" and hint.get("exp") and (re.fullmatch(r"[0-9]{1,4}", s) or _EXP.fullmatch(s)):
-            return EXP_MASK
+    for kind in kinds:
+        for hint in active:
+            if kind == "cvc" and hint.get("cvc_len") in (3, 4) and re.fullmatch(r"[0-9]{%d}" % hint["cvc_len"], s):
+                return CVC_MASK
+            if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
+                if _zip_regex(hint["zip_shape"]).fullmatch(s):
+                    return ZIP_MASK
+            if kind == "exp" and hint.get("exp") and (re.fullmatch(r"[0-9]{1,4}", s) or _EXP.fullmatch(s)):
+                return EXP_MASK
     return None
 
 
-def _key_kind(key):
+def _key_kinds(key):
+    """Which card parts a field's name says it holds."""
     k = re.sub(r"[^a-z0-9]", "", str(key).lower())
-    if _CVC_KEY.search(k):
-        return "cvc"
-    if _ZIP_KEY.search(k):
-        return "zip"
-    if _EXP_KEY.search(k):
-        return "exp"
-    return None
+    return tuple(kind for kind, rx, _cue in _KINDS if rx.search(k))
 
 
 def _object_kinds(d):
     """Which card parts an object names in its descriptive fields ("Security code", "ZIP", "Expiry")."""
-    words = " ".join(str(v) for k, v in d.items() if isinstance(v, str) and len(v) <= 200
-                     and re.sub(r"[^a-z]", "", str(k).lower()) in _CUE_KEYS)
-    kinds = set()
-    if _CVC_CUE.search(words):
-        kinds.add("cvc")
-    if _ZIP_CUE.search(words):
-        kinds.add("zip")
-    if re.search(r"\bexp(iry|iration|ires)?\b|\bmm\s*/\s*yy\b", words, re.I):
-        kinds.add("exp")
-    return kinds
-
-
-_MEDIA = ("image/", "audio/", "video/")
-
-
-def _binary_fields(d):
-    """The fields of an object that hold encoded binary data, never masked: an MCP image's or audio's `data`, a
-    resource's `blob` (a text one is decoded, masked and encoded again instead), a field whose mime type is media."""
-    skip = set()
-    t = d.get("type")
-    mime = d.get("mimeType") or d.get("mime_type") or d.get("mimetype")
-    if t in ("image", "audio") and "data" in d:
-        skip.add("data")
-    if isinstance(mime, str) and mime.lower().startswith(_MEDIA):
-        for k in ("data", "blob", "base64", "bytes"):
-            if k in d:
-                skip.add(k)
-    if "blob" in d and not (isinstance(mime, str) and (mime.lower().startswith("text/") or "json" in mime.lower())):
-        skip.add("blob")
-    for k, v in d.items():
-        kl = str(k).lower()
-        if isinstance(v, str) and (kl in ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail")
-                                   or v[:11].lower() in ("data:image/", "data:audio/", "data:video/")):
-            skip.add(k)
-    return skip
+    words = _spaced(" ".join(v for k, v in d.items() if isinstance(v, str) and len(v) <= 200 and field_name(k) in _CUE_KEYS))
+    return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
 def _json_text(s, active):
@@ -352,21 +329,24 @@ def _json_text(s, active):
     return (json.dumps(obj), n) if n else (s, 0)
 
 
-def _text_blob(d, active, count):
-    """A resource's text `blob` (base64): decoded, masked (as JSON when it is JSON, so its fields' names count) and encoded
-    again when something in it was masked."""
-    b = d.get("blob")
+def _mask_string(s, active):
+    """(a string masked, how many): as JSON when it is JSON (its fields' names count), as text when it isn't or when that
+    found nothing."""
+    js = _json_text(s, active)
+    return js if js is not None and js[1] else mask(s, active)
+
+
+def _text_blob(b, active):
+    """A resource's `blob` (base64) that decodes to text with something to mask: (that text masked and encoded again, how
+    many). None for any other: it's masked as it stands, like any string."""
     if not isinstance(b, str):
-        return
+        return None
     try:
         raw = base64.b64decode(b, validate=True).decode("utf-8")
     except (ValueError, UnicodeDecodeError):
-        return
-    js = _json_text(raw, active)
-    out, n = js if js is not None else mask(raw, active)
-    if n:
-        d["blob"] = base64.b64encode(out.encode()).decode()
-        count[0] += n
+        return None
+    out, n = _mask_string(raw, active)
+    return (base64.b64encode(out.encode()).decode(), n) if n else None
 
 
 def mask_value(value, active=()):
@@ -375,20 +355,17 @@ def mask_value(value, active=()):
     count = [0]
     seen = [0]
 
-    def scalar(v, kind=None):
+    def scalar(v, kinds=()):
         seen[0] += 1
         if seen[0] > MAX_NODES:
             raise Unfinished("too many values to check")
-        if kind and active:
-            fm = _field_mask(kind, v, active)
+        if kinds and active:
+            fm = _field_mask(kinds, v, active)
             if fm:
                 count[0] += 1
                 return fm
         if isinstance(v, str):
-            js = _json_text(v, active)
-            out, n = js if js is not None else mask(v, active)
-            if js is not None and not n:
-                out, n = mask(v, active)
+            out, n = _mask_string(v, active)
             count[0] += n
             return out
         if isinstance(v, int) and not isinstance(v, bool) and is_card(str(abs(v))):
@@ -420,16 +397,19 @@ def mask_value(value, active=()):
         return set(idx)
 
     root = [value]
-    stack = [(root, 0, None)]
+    stack = [(root, 0, ())]             # (what holds a value, where, the card parts its field or its object names)
     while stack:
-        holder, k, kind = stack.pop()
+        holder, k, kinds = stack.pop()
         v = holder[k]
         if isinstance(v, dict):
-            skip = _binary_fields(v)
-            if "blob" in v and "blob" not in skip:
-                _text_blob(v, active, count)
+            skip = media_fields(v)
+            text = _text_blob(v["blob"], active) if "blob" in v and "blob" not in skip else None
+            if text is not None:
+                v["blob"] = text[0]
+                count[0] += text[1]
                 skip.add("blob")
-            kinds = _object_kinds(v) if active else set()
+            if active:                          # (its own first; each once, however many objects deep they were named)
+                kinds = tuple(dict.fromkeys(_object_kinds(v) + kinds))
             items = list(v.items())             # changed in place: whoever holds this object sees the masked keys
             v.clear()
             pairs = {}
@@ -445,9 +425,9 @@ def mask_value(value, active=()):
                     v[nk] = CARD_MASK
                     count[0] += 1
                     continue
-                ck = _key_kind(key) if active else None
-                if not ck and kinds and re.sub(r"[^a-z]", "", str(key).lower()) in _VALUE_KEYS and len(kinds) == 1:
-                    ck = next(iter(kinds))
+                ck = _key_kinds(key) if active else ()
+                if not ck and kinds and field_name(key) in VALUE_KEYS:
+                    ck = kinds
                 stack.append((v, nk, ck))
         elif isinstance(v, list):
             split = join_siblings(list(enumerate(v))) if active else set()
@@ -456,23 +436,24 @@ def mask_value(value, active=()):
                     v[i] = CARD_MASK
                     count[0] += 1
                 else:
-                    stack.append((v, i, kind if not isinstance(v[i], (dict, list)) else None))
+                    stack.append((v, i, kinds))
         else:
-            holder[k] = scalar(v, kind)
+            holder[k] = scalar(v, kinds)
     return root[0], count[0]
 
 
 def mask_message(msg, active=()):
     """A JSON-RPC message from the driver (an answer, an error or a notification), masked in place: every key and value
-    in it, the top level's keys too. Returns how many details were hidden; raises Unfinished (or anything else) when it
-    couldn't finish, and the caller then doesn't pass it on."""
+    in it, the top level's keys too, except its id (the hub's own: the client gets the id of its call). Returns how many
+    details were hidden; raises Unfinished (or anything else) when it couldn't finish, and the caller then doesn't pass
+    it on."""
     if not isinstance(msg, dict):
         raise Unfinished("not a message")
     total = 0
     items = list(msg.items())
     msg.clear()
     for k, v in items:
-        if k in ("jsonrpc", "id"):
+        if k == "id":
             msg[k] = v
             continue
         nk, n = mask(k, active) if isinstance(k, str) else (k, 0)

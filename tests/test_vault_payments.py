@@ -555,7 +555,66 @@ def offline_masks(td, cardmask, M):
     check("F6: structured forms are masked too: a float, a number split across a list's strings or numbers, a numeric security code "
           "and postal code, separate expiry month and year, a name with an initial, an accessibility node's value, and a top-level key",
           not left and "4242 4242 4242 4242" not in msg2, (left, msg2))
+    msg3, msg4 = {"jsonrpc": "2.0", "id": "c1.2", "result": {}}, {"jsonrpc": "4242 4242 4242 4242", "id": "c1.2", "result": {}}
+    check("...and a message's own version field when it holds one, while an ordinary envelope stays as it is",
+          cardmask.mask_message(msg3, act) == 0 and msg3 == {"jsonrpc": "2.0", "id": "c1.2", "result": {}}
+          and cardmask.mask_message(msg4, act) == 1 and "4242" not in json.dumps(msg4), (msg3, msg4))
+    # A field counts however its name is written, and an object that names two parts is tried as both.
+    fields = [({"label": "Security code", "current_value": "123"}, "123"), ({"label": "Security code", "currentValue": "123"}, "123"),
+              ({"role_description": "Security code", "value": "123"}, "123"), ({"roleDescription": "ZIP", "valueText": 94107}, "94107"),
+              ({"aria-label": "Security code", "value_text": "123"}, "123"), ({"id": "card_cvc", "value": "123"}, "123"),
+              ({"id": "cardCvc", "value": "123"}, "123"), ({"name": "billing_zip", "value": "94107"}, "94107"),
+              ({"id": "card_expiry", "value": "11"}, "11"), ({"t": "security_code: 123"}, "123"), ({"t": "billing_zip=94107"}, "94107")]
+    left = [v for v, part in fields if part in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
+    check("while a purchase is open, a part is masked whichever way its field, or the name in it, is written (current_value, "
+          "currentValue, role_description, card_cvc)", not left, left)
+    both = [({"name": "Security code", "description": "3 digits, next to the expiry date", "value": "123"}, "123"),
+            ({"name": "Card number, expiry, CVC", "value": "123"}, "123"), ({"label": "Expiry or ZIP", "value": "94107"}, "94107"),
+            ({"label": "Expiry or ZIP", "value": 11}, "11"), ({"cvc_or_zip": "94107"}, "94107")]
+    left = [v for v, part in both if part in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
+    check("...and in an object, or a field, that names two of them", not left, left)
+    under = [{"cvc": {"value": "123"}}, {"security_code": [{"text": 123}]}, {"name": "Security code", "value": {"text": "123"}}]
+    left = [v for v in under if "123" in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
+    check("...and one level below the field that names it", not left, left)
+    nested, tried, fit = {"text": ["123", "word"]}, [], cardmask._field_mask
+    for _ in range(80):
+        nested = {"name": "CVC, ZIP and expiry", "value": nested}
+    cardmask._field_mask = lambda kinds, v, active: tried.append(kinds) or fit(kinds, v, active)
+    try:
+        n = cardmask.mask_value(nested, act)[1]
+    finally:
+        cardmask._field_mask = fit
+    check("...and however many objects deep, a value is tried as each part once", n == 1 and len(tried) == 2
+          and all(sorted(k) == ["cvc", "exp", "zip"] for k in tried), (n, [len(k) for k in tried]))
+    others = [{"name": "Security code", "value": "", "element_index": 123, "x": 123}, {"name": "Quantity", "value": "123"},
+              {"description": "3 digits, next to the expiry date", "ref": "123"}]
+    check("...and the other fields of such an object, or an object that names none, keep their numbers",
+          cardmask.mask_value(json.loads(json.dumps(others)), act) == (others, 0), cardmask.mask_value(json.loads(json.dumps(others)), act))
     import base64 as b64
+    # Whether a field holds an image is told by its bytes: never by its name, or by a type beside it (the VM writes both).
+    CARD = "4242 4242 4242 4242"
+    media = [{"screenshot": CARD}, {"png": NUMBER}, {"thumbnail": f"card {CARD}"}, {"blob": CARD}, {"uri": "x", "blob": NUMBER},
+             {"type": "image", "data": CARD}, {"mimeType": "image/png", "data": CARD}, {"mimeType": "audio/wav", "bytes": NUMBER},
+             {"type": "image", "data": {"card_number": NUMBER}}, {"screenshot": {"deep": [CARD]}},
+             {"shot": f"data:image/svg+xml;utf8,<text>{CARD}</text>"}]
+    left = [v for v in media for a in ((), act) if "4242" in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), a)[0])]
+    check("a card number in a field named like a picture's, or beside a type or a MIME type that says so, is masked, with a purchase "
+          "open or not", not left, left)
+    coded = [{"type": "image", "data": {"cvc": "123"}}, {"screenshot": {"name": "Security code", "value": "123"}}]
+    left = [v for v in coded if "123" in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
+    check("...and a security code inside one while a purchase is open", not left, left)
+    texts = [{"blob": b64.b64encode(f"card {CARD}".encode()).decode(), **more}
+             for more in ({}, {"mimeType": "application/octet-stream"}, {"mimeType": "image/png"}, {"type": "resource"})]
+    texts.append({"mimeType": "application/json", "blob": b64.b64encode(json.dumps(
+        {"a": "4000", "between": {}, "b": "0566", "c": "5566", "d": "5556"}).encode()).decode()})
+    left = [v for v in texts if re.search("4242|5566", b64.b64decode(cardmask.mask_value(
+        json.loads(json.dumps(v)), act)[0]["blob"]).decode())]
+    check("...and a blob that decodes to text is masked as that text, whatever type is beside it (a number split across JSON "
+          "values too)", not left, left)
+    shot = "iVBORw0KGgoAAAANSUhEUgAA/" + NUMBER + "/" + "A" * 42      # a PNG's first bytes, then digits that would read as a card number
+    kept = [{"type": "image", "data": shot, "mimeType": "image/png"}, {"note": shot}, {"blob": shot}, {"u": "data:image/png;base64," + shot}]
+    check("...while an image's bytes stay as they are under any name", len(shot) % 4 == 0
+          and cardmask.mask_value(json.loads(json.dumps(kept)), act) == (kept, 0), cardmask.mask_value(json.loads(json.dumps(kept)), act))
     png = b64.b64encode(b"\x89PNG" + b"\x00" * 40 + b"123 4242424242424242 11/30 94107").decode()
     ordinary = {"url": "https://shop.example:443/checkout/123", "ref": '[123] button "Place order"', "word": "abc123xyz",
                 "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "pid": 45663, "price": "Total $12.34",

@@ -295,6 +295,15 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **Keys a site made are looked for in every field** (`lib/secretmask.py`; SECURITY.md "Keys a site makes (capture)").
+  One in a field named like an id, or written after two slashes, is masked like any other. Only the driver's own ids,
+  by their exact form, and the host of an address are left as they are.
+- **Card details are masked however a page names their field** (`lib/cardmask.py`; SECURITY.md "Paying for things"): with
+  hyphens, underscores or capitals in it, when it names two parts at once, and when the value is nested deeper in it.
+  A picture or a sound is told by its own bytes, so text that calls itself one is checked like any other.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

@@ -396,6 +396,7 @@ MUST_MASK = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLI
 # in: "normal" (a label nearby), "strong" (the hub's reads on a capture rule's site or in a --begin shield), "output"
 # (strong, in a command's output outside the hub: `sh` or `inspect` while a value is held or shown)).
 HEX40 = "da39a3ee5e6b4b0d" + "3255bfef95601890afd80709"
+LOWERNUM = "x7k2q9m4z8w1" + "v6t3r5p0n2b8h4c7"
 MIXED = "QwErTyUiOpAsDfGh" + "JkLzXcVbNmRaStUv"
 SHORT22 = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6U"
 LOWER = "xkqzvbnmwr" + "tplkjhgfdsq"
@@ -414,6 +415,8 @@ DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of 
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
 B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+SLASHES = "dQm7Zx2" + "//Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0"            # base64 with two slashes in a row
+SLASHES_FIRST = "//" + "Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0dQm7"       # ...that starts with them
 MUST_MASK_GUESSES = [
     ("a labelled value", f"Secret access key\n{SECRET}", SECRET, ("normal", "strong")),
     ("a labelled value written name=value: the value", f"Client secret\nclient_value={SECRET}", SECRET, ("normal", "strong")),
@@ -454,6 +457,15 @@ MUST_MASK_GUESSES = [
     ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
     ("a UUID", f"request {UUID} done", UUID, ("strong",)),
     ("base64", f"blob {B64}", B64, ("strong",)),
+    ("a labelled base64 key with two slashes in a row", f"Secret access key: {SLASHES}", SLASHES, ("normal", "strong", "output")),
+    ("...with no label", f"x {SLASHES} y", SLASHES, ("strong", "output")),
+    ("...that starts with them", f"Secret access key: {SLASHES_FIRST}", SLASHES_FIRST, ("normal", "strong", "output")),
+    ("...right after its label's colon (no address)", f"key:{SLASHES_FIRST}", SLASHES_FIRST, ("normal", "strong", "output")),
+    ("a key after the host of an address (a host with no dot)", f"open http://localhost/reset/{UNLABELLED}", UNLABELLED,
+     ("strong", "output")),
+    ("...with a label", f"Reset token: http://localhost/reset/{SHORT22}", SHORT22, ("normal", "strong", "output")),
+    ("...in a file's address", f"file:///srv/{UNLABELLED}", UNLABELLED, ("strong", "output")),
+    ("a key before an address's @ (a user's name)", "https://" + LOWERNUM + "@host.example.com/x", LOWERNUM, ("strong", "output")),
     ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
      ("strong", "output")),
     ("a code in groups", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", ("strong", "output")),
@@ -464,6 +476,10 @@ MUST_MASK_GUESSES = [
     ("a file's name in a read on a rule's site or in a shield (a run of words is masked there)",
      "erdos-504-FG-" + "TASK3-claude.zip", "erdos-504-FG-" + "TASK3-claude", ("strong",)),
 ]
+# The driver's own ids, as it writes them.
+DRIVER_IDS = {"snapshot_id": "s0000001a", "element_token": "s0000001a:24", "ref": "p12:345", "tab_id": f"tab-{UUID}",
+              "target_id": f"bt-{UUID}", "continuation": f"bc-{UUID}",
+              "capture_id": "capture_4ce86a3b9f664f668bfc78e0bf9796e5_000000000000001f"}
 # What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
 # names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
 MUST_NOT_MASK = [
@@ -501,7 +517,20 @@ MUST_NOT_MASK = [
     ("a sha256 prefix", "sha256:9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", ("normal",)),
     ("a hex id", f"commit {HEX40}", ("normal",)),
     ("a UUID", f"request {UUID} done", ("normal",)),
+    ("an address's host: a long name, a random one, one with no dot, an extension's, none at all",
+     f"API keys: https://preview-7f3a9c2e41-build-2026.example.com/x https://{UUID}.example.com/a http://localhost/iam/home "
+     f"chrome-extension://{UUID}/popup.html file:///tmp/a.txt", ("normal", "strong", "output")),
+    ("the driver's own ids: a snapshot, an element, a page's ref, a tab, its browser, a continuation, a capture",
+     DRIVER_IDS, ("normal", "strong", "output")),
+    ("...in its words, below a label", "Secret key\n" + " ".join(f"{k}={v}" for k, v in DRIVER_IDS.items() if "token" not in k),
+     ("normal", "strong", "output")),
+    ("...under any other name", {"note": list(DRIVER_IDS.values())}, ("normal", "strong", "output")),
 ]
+# The fields whose values are the driver's ids, modes and codes: judged by what's in them, never by these names (a
+# script's result and a page's fields can have any name).
+ID_FIELDS = ("id", "code", "status", "ref", "node", "session", "snapshot", "snapshot_id", "element_token", "tab_id", "target_id",
+             "capture_id", "continuation", "frame", "mode", "role", "type", "app_name", "bundle_id", "tree_format", "mimeType",
+             "invalidated_snapshot_ids")
 
 
 def false_positive_checks():
@@ -515,6 +544,11 @@ def false_positive_checks():
         for mode in modes:
             found = secretmask.find_values([msg], strong=mode != "normal", words_ok=mode == "output")
             check(f"must not mask ({mode}): {what}", not found, found)
+    missed = [k for k in ID_FIELDS if UNLABELLED not in secretmask.find_values({"result": {k: UNLABELLED}}, strong=True)]
+    check("a random string in a field named like the driver's ids is masked on a rule's site and in a shield (its shape says "
+          "whether it's an id, never its field's name)", not missed, missed)
+    missed = [k for k in ID_FIELDS if SHORT22 not in secretmask.find_values({k: f"API key: {SHORT22}"})]
+    check("...and a labelled key inside one, anywhere", not missed, missed)
     st0 = secretmask.CaptureState("t", None, None)
     box = ["-rw-r--r-- 1 u u 1024 erdos-504-FG-TASK3-claude.zip\n" + UNLABELLED]
     st0.mask_texts(box, strong=True)
@@ -762,10 +796,8 @@ def detector_checks():
              "CreateAccessKeyRequest, element s00000004:24, tab-4ce86a3b-9f66-4f66-8bfc-78e0bf9796e5")
     check("ordinary text, a URL, a word and the driver's own ids aren't masked, even strong",
           not secretmask.find_values([plain], strong=True), secretmask.find_values([plain], strong=True))
-    ids = {"tab_id": "tab-4ce86a3b-9f66-4f66-8bfc-78e0bf9796e5", "continuation": "c0ntinuati0nTokenXq9Zp2Wm7Lk4Jh8",
-           "element_token": "s00000004:24"}
-    check("the driver's own fields (a continuation token, a tab id) aren't masked by guesswork",
-          not secretmask.find_values(ids, strong=True))
+    check("the driver's own ids (a continuation, a tab) aren't masked by guesswork",
+          not secretmask.find_values(DRIVER_IDS, strong=True), secretmask.find_values(DRIVER_IDS, strong=True))
     box = ["a page says ⟦secret hfakeid: 40 chars⟧"]
     secretmask.replace_values(box, {}, lambda v: v)
     check("a page can't show something that reads as a handle (its brackets are taken out)", "⟦" not in box[0] and "⟧" not in box[0], box)

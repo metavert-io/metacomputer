@@ -16,6 +16,7 @@ When a row fails, the doc or the code changed without the other. Make them agree
 weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses its row in the same change.
 """
 import ast
+import base64
 import contextlib
 import json
 import os
@@ -349,6 +350,29 @@ def claude_escaped():
     c = raw(VC)
     return ("isatty" not in c and 'clean(out["screen"])' in c and 'clean(f.extra["screen"])' in c
             and vm_claude.clean("a\x1b]52;c;QQ==\x07‮b") == "a\\x1b]52;c;QQ==\\x07\\u202eb")
+
+
+def card_media_by_bytes():
+    """An image's bytes pass whatever stands beside them; words under an image's name, or in a blob of any type, don't."""
+    import cardmask
+    number, png = "4242 4242 4242 4242", base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(90)).decode()
+    words = base64.b64encode(f"card {number}".encode()).decode()
+    pic = {"type": "text", "data": png}
+    said = [{"type": "image", "mimeType": "image/png", "data": number}, {"screenshot": number},
+            {"mimeType": "application/octet-stream", "blob": words}]
+    return (cardmask.mask_value(dict(pic))[0] == pic and all(cardmask.mask_value(d)[1] for d in said)
+            and "skip = media_fields(v)" in raw("lib/cardmask.py"))
+
+
+def card_part_names():
+    """A security code is masked however its field's name is written, beside another part's name, and one level down."""
+    import cardmask
+    hints = [{"exp": True, "cvc_len": 3, "zip_shape": "99999"}]
+    return all("123" not in json.dumps(cardmask.mask_value(d, hints)[0]) for d in (
+        {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
+        {"name": "Security code, expiry", "value": "123"}, {"name": "Security code", "value": {"text": "123"}}))
+
+
 def python_311():
     """metacomputer needs Python 3.11 or later on the Mac: lib.sh picks one that passes the version check (or stops),
     and install.sh counts an older python3 as missing, so Homebrew adds python."""
@@ -4416,8 +4440,13 @@ CLAIMS = [
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
-    ("SECURITY.md", r"never touches\s+encoded binary data \(an image's or audio's base64, a resource's non-text blob, a media data: URL\)",
-     lambda m: 'if t in ("image", "audio") and "data" in d:' in raw("lib/cardmask.py") and "skip = _binary_fields(v)" in raw("lib/cardmask.py")),
+    ("SECURITY.md", r"never touches an\s+image's or a sound's bytes \(base64 or a data: URL\), told by those bytes and never by a "
+                    r"field's name or a type beside it;\s+a resource's blob that holds text, whatever type it says it is, is "
+                    r"decoded, masked and encoded again",
+     lambda m: card_media_by_bytes()),
+    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), a field or an "
+                    r"object that names two parts is tried as each, and a value nested in\s+such a field counts as its value",
+     lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')
      and "pu.counted = false" not in raw("vault/PaymentServer.swift")),
@@ -7079,6 +7108,15 @@ def guest_claims():
 CLAIMS += guest_claims()
 
 
+def address_judged():
+    """While every long random string is masked, an address keeps its host, and a key in its path or beside no scheme goes."""
+    import secretmask
+    key = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5Hd0Kf"
+    host = f"https://{key.lower()}.example/"
+    return (secretmask.mask_text(host, strong=True) == host and all(key not in secretmask.mask_text(t, strong=True) for t in (
+        f"{host}{key}", f"//{key}/x", f"https://{key}@a.example/")))
+
+
 def capture_claims():
     """Keys a site makes (SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md): lib/secretmask.py, the hub,
     lib/capture.py, lib/capture_gate.py, vault/Capture.swift, lib/recording.py blank, bin/metacomputer."""
@@ -7091,9 +7129,10 @@ def capture_claims():
         ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
          lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
          and "        s = neutral(s) if neutralize else s\n" in sm),
-        ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is",
+        ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is, and a guess is never made of a value with the exact shape of one\s+of the driver's own ids, whatever field it's in",
          lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
-         and '"blob"' not in sm.split("def _binary")[1].split("def ")[0]),
+         and '"blob"' not in sm.split("def media_fields")[1].split("def ")[0]
+         and "            if _DRIVER_ID.match(tok):\n                continue\n" in sm and "ID_KEYS" not in sm),
         ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds after it was found\)",
          lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
          and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm),
@@ -7441,9 +7480,8 @@ def capture_claims():
         ("SECURITY.md", r"a `name=` pair next to a label is still a labelled secret, a run of words or not",
          lambda m: "cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]" in sm
          and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)" in sm),
-        ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
-         lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
-         and '"element_index", "parent_index"' in sm),
+        ("SECURITY.md", r"A\s+guess is never made from the driver's own ids \(told by their exact shape\), from the host of an address\s+\(`https://host/\.\.\.`; the rest of the address is judged like any text\) or from the number in a `name=number`\s+pair it writes",
+         lambda m: "nv = _NAME_EQ.match(tok)" in sm and "return host.end()" in sm and address_judged()),
         ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone or a driver's id,\s+and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
          lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm and "for t, at, random_ok in cands:" in sm
          and "if any(covered(at, at + len(t)) for t, at, _r in cands):" in sm and "return i >= 0 and reach[i] >= b" in sm

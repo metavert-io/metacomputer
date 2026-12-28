@@ -4119,7 +4119,8 @@ What is out of scope, and isn't engineered around:
    later read in another form can't hand it back. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
    out of everything the VM sends, and looks for keys in the text as it is then (a key next to a `⟦` is found and
    masked like any other). No field is passed over for its name, its type or a MIME type beside it: only an
-   image or a sound whose bytes are one (checked) is. A handle never spells a secret: a site whose address looks like
+   image or a sound whose bytes are one (checked) is, and a guess is never made of a value with the exact shape of one
+   of the driver's own ids, whatever field it's in. A handle never spells a secret: a site whose address looks like
    one is shown as "a site not shown".
 2. **The hub keeps the value in memory only**, for 300 seconds after it was last seen in a read (at most 900 seconds
    after it was found), bound to the computer (each computer has its own hub, and handle ids are random), the window
@@ -4491,7 +4492,9 @@ no client connected, no call running, no recording, nothing held or shown.
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
-  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A guess is never made from the driver's own ids or the number in a `name=number`
+  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A
+  guess is never made from the driver's own ids (told by their exact shape), from the host of an address
+  (`https://host/...`; the rest of the address is judged like any text) or from the number in a `name=number`
   pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
   lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone or a driver's id,
   and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
@@ -4973,10 +4976,13 @@ timestamp is masked too while the purchase is open; that's the trade), a card nu
 neighbouring values of one object or list, anything shaped like an expiry (and the value of a field named like one), the security code and the postal code in
 a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
 after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
-words (initials and punctuation between them don't matter). Text that is JSON, and a resource's JSON blob, are masked as
-JSON, so their fields' names count. It leaves identifiers alone (element references, ports, words with digits in them) and never touches
-encoded binary data (an image's or audio's base64, a resource's non-text blob, a media data: URL); a resource's text blob
-is decoded, masked and encoded again. If a check can't finish, the message isn't passed on (an answer becomes an error
+words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
+`security_code`, `Security code`), a field or an object that names two parts is tried as each, and a value nested in
+such a field counts as its value. Text that is JSON, and a resource's JSON blob, are masked as JSON, so their fields'
+names count. It leaves identifiers alone (element references, ports, words with digits in them) and never touches an
+image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it;
+a resource's blob that holds text, whatever type it says it is, is decoded, masked and encoded again. If a check can't
+finish, the message isn't passed on (an answer becomes an error
 that says so), and a log record keeps only its type and timing. These are patterns and shapes: they keep details out of
 an honest agent's transcript in the forms a browser shows them; pixels aren't masked (a screenshot or a recording shows a
 filled field), and a VM that means to spell a number some other way can. The card's own limits are what hold against a
