@@ -3523,6 +3523,8 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/recording.py", "cmd_vm_gone"): (NAMED + ": this Mac's record of the recording, its notes and the empty file that "
                                           "kept its name (the listing only tells whether its folder can be read)",
                                           ["for f in private_files(said):", "os.unlink(a.state)"]),
+    ("lib/recording.py", "cmd_files"): (NAMED + ": the unfinished recording's own files (the listing only tells whether "
+                                        "its folder can be read)", ["for f in unfinished_files(said):"]),
     ("lib/storage.py", "acquire"): (NAMED + ": a new lock and the disk's sidecar",
                                     ['atomic_json(os.path.join(locks_dir(), name + ".json"), rec)']),
     ("lib/storage.py", "cmd_checkpoint"): (NAMED + ": a checkpoint's manifest", ["os.unlink(man_path)"]),

@@ -1570,11 +1570,13 @@ def guest_command_checks():
         return subprocess.run([mc, *args], env=dict(e, **kw), capture_output=True, text=True, timeout=90,
                               stdin=subprocess.DEVNULL)
 
-    def at_pty(*args):
+    def at_pty(*args, answer="", above=()):
+        """The command at the user's own terminal, where ANSWER is typed; ABOVE: a program that runs it there."""
         m, s = pty.openpty()
-        p = userterm.spawn([mc, *args], env=e, stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = userterm.spawn([*above, mc, *args], env=e, stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         os.close(s)
         try:
+            os.write(m, answer.encode())
             o, er = p.communicate(timeout=90)
         finally:
             os.close(m)
@@ -1961,6 +1963,28 @@ def guest_command_checks():
               "held either (here the stand-in stream isn't a video: it saves what came)", rc == 0 and streamed
               and rc2 != 4 and "desktop-record stop" in guest() and "the user has the computer" not in er2,
               (rc, er[-300:], rc2, er2[-300:], guest()))
+        # Giving a recording up (record stop --discard) deletes what the Mac has of it: only the user does, handoff or not.
+        part = os.path.join(recdir, ".rec7.1a2b3c4d.unfinished.mkv")
+        with open(part, "w") as f:
+            f.write("what came of it")
+        with open(state, "w") as f:
+            f.write(f"format=2\nid=1a2b3c4d\nname=rec7\nmode=host\ndir={recdir}\nstarted={now - 9:.2f}\n"
+                    f"stopping={now - 1:.2f}\nended={now - 1:.2f}\n")
+        was = (read(state), read(part))
+        open(sshlog, "w").close()
+        r, agent = cli("record", "stop", "--discard"), userterm.fake_agent("codex")
+        rc, o, er = at_pty("record", "stop", "--discard", answer="y\n", above=[agent])
+        check("record stop --discard from an agent session, at a terminal it gave the command too: refused, nothing is deleted",
+              r.returncode not in (0, 4) and "in your own terminal (not through an agent)" in r.stderr and rc not in (0, 4)
+              and "in your own terminal (not through an agent)" in er and (read(state), read(part)) == was,
+              (r.returncode, r.stderr[-300:], rc, o[-300:], er[-300:]))
+        rc, o, er = at_pty("record", "stop", "--discard", answer="n\n")
+        check("...at the user's own terminal it says what goes, and a no changes nothing", rc != 0 and f"deleted for good: {part}" in o
+              and "cancelled: nothing was changed" in er and (read(state), read(part)) == was, (rc, o[-500:], er[-300:]))
+        rc, o, er = at_pty("record", "stop", "--discard", answer="y\n")
+        check("...and with their yes it's given up, without a word to the VM", rc == 0 and "gave up the recording 'rec7'" in o
+              and os.listdir(recdir) == [] and not os.path.exists(state) and not guest(), (rc, o[-500:], er[-300:], guest()))
+        tidy()
     finally:
         clear()
 

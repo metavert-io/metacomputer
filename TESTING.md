@@ -1535,6 +1535,11 @@ VM, and checks:
   for a new baseline. With nothing of it here its record and its name go, and the command says so, or names the copy made
   just before; with some or all of it here `record stop` finishes it with that, never with what the new VM has by that
   name. A VM that isn't deleted, or doesn't delete its recordings, changes nothing, and asking twice says nothing twice;
+- a recording that's given up (`record stop --discard`): refused away from the user's own terminal (an agent's command, and
+  one an agent gave a terminal: test_handoff) and before a `record stop` was tried; anything but `y` and Return changes
+  nothing. Then its private files, its stream's log and its record are gone, after a stream that was still being saved has
+  ended, and nothing of another recording is. A video that has its name, the VM's own copy and a folder that isn't there
+  stay, each said, and a file that can't be deleted is named;
 - a `record stop` that's cut short, with real ffmpeg but for the step that never ends: Ctrl-C, a TERM, the terminal
   closing, the command killed, everything it runs killed and the Mac restarting, while it converts the stream, copies the
   VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is

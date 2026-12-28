@@ -41,6 +41,9 @@ The description file written beside each recording, the Mac's half of a streamed
                                          they were deleted in it): what's kept about them says so from then on.
                                          Prints what that means for one that wasn't finished (DIR: where
                                          recordings --sync copies to)
+  recording.py files STATE [--delete]    the files there are of the recording STATE describes, which isn't finished, a
+                                         line each; --delete: deletes them, and prints those that are still there.
+                                         Exit 3: their folder can't be read
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
                                          CMD's output (a VM's answer), at most N bytes within S
                                          seconds: past either, CMD is stopped and nothing is printed
@@ -1232,6 +1235,15 @@ def private_files(said):
     return [os.path.join(said.get("dir", ""), n) for n in names if PRIVATE.fullmatch(n)]
 
 
+def unfinished_files(said):
+    """The files that the recording SAID describes can have while it isn't finished: its private ones, and an earlier
+    version's under the recording's own name, which those had from the start (one with a description file is another
+    computer's)."""
+    own = os.path.join(said.get("dir", ""), said.get("name", ""))
+    early = not (said.get("format") or said.get("named") or os.path.exists(own + ".json"))
+    return private_files(said) + [f"{own}.{ext}" for ext in ("mkv", "mp4") if early]
+
+
 def holds(path):
     """Whether there's a file there with something in it."""
     with contextlib.suppress(OSError):
@@ -1246,15 +1258,31 @@ def video_here(said):
         os.listdir(folder)
     except OSError:
         return True
-    own = os.path.join(folder, said.get("name", ""))
-    # (An earlier version's has its own name from the start; one with a description file is another computer's.)
-    ends = [named] if named else ["mkv", "mp4"] if not said.get("format") and not os.path.exists(own + ".json") else []
-    return any(holds(f) for f in private_files(said) + [f"{own}.{ext}" for ext in ends])
+    own = [os.path.join(folder, f"{said.get('name', '')}.{named}")] if named else []
+    return any(holds(f) for f in unfinished_files(said) + own)
 
 
 def cmd_here(a):
     said = read_state(a.state)
     return 0 if said and video_here(said) else 1
+
+
+def cmd_files(a):
+    """The files there are of STATE's recording, which isn't finished, a line each (unfinished_files); with --delete, those
+    that are still there once they were deleted (`record stop --discard`). 3 when their folder isn't there, or can't be
+    read."""
+    said = read_state(a.state)
+    try:
+        os.listdir(said.get("dir", ""))
+    except OSError:
+        return 3
+    for f in unfinished_files(said):
+        if a.delete:
+            with contextlib.suppress(OSError):
+                os.unlink(f)
+        if os.path.lexists(f):
+            print(f)
+    return 0
 
 
 def cmd_vm_gone(a):
@@ -1568,6 +1596,9 @@ def main():
     vg = sub.add_parser("vm-gone")
     vg.add_argument("state")
     vg.add_argument("--copies", required=True)
+    un = sub.add_parser("files")
+    un.add_argument("state")
+    un.add_argument("--delete", action="store_true")
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)
@@ -1587,7 +1618,7 @@ def main():
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
             "starting": cmd_starting, "streaming": cmd_streaming, "end-stream": cmd_end_stream, "finalize": cmd_finalize,
             "blank": cmd_blank, "publish": cmd_publish, "note": cmd_note, "here": cmd_here, "vm-gone": cmd_vm_gone,
-            "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
+            "files": cmd_files, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
 
 
 if __name__ == "__main__":

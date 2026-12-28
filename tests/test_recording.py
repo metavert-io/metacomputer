@@ -248,9 +248,11 @@ def cli_script(td, funcs, body, defaults=True, cfg=""):
         STUBS, number, *(function(open(LIB_SH).read(), f) for f in LIB_FUNCS), *(function(src, f) for f in funcs), body])
 
 
-def run_bash(script, env=None, timeout=60):
+def run_bash(script, env=None, timeout=60, answer=None):
+    """SCRIPT's run, with ANSWER on its standard input, or nothing."""
     return subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=timeout,
-                          stdin=subprocess.DEVNULL, env=dict(os.environ, **(env or {})))
+                          env=dict(os.environ, **(env or {})),
+                          **({"stdin": subprocess.DEVNULL} if answer is None else {"input": answer}))
 
 
 def where_checks():
@@ -1596,12 +1598,12 @@ class Computer:
         self.env = {"PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
                     "MCOMP_RUN_DIR": self.run, "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 
-    def cli(self, body, cfg="", **more):
-        """bin/metacomputer's own functions, detached stream included, against that VM."""
+    def cli(self, body, cfg="", answer=None, **more):
+        """bin/metacomputer's own functions, detached stream included, against that VM (ANSWER: what's typed)."""
         return run_bash(cli_script(self.td, record_funcs() + ("do_recordings", "do_health"), STREAMING_VM
                                    + function(open(LIB_SH).read(), "daemonize") + body,
                                    cfg=f'RECORD_DIR="{self.rec}"; IMPORT_MIN_FREE_GB=0; {cfg}'), dict(self.env, **more),
-                        timeout=120)
+                        timeout=120, answer=answer)
 
 
 def quiet_copy(video):
@@ -2310,6 +2312,185 @@ def deleted_with_checks():
         check("...its folder wasn't there: nothing is given up until it is, and then record stop says that nothing had come",
               g["deleted"] == (True, None) and "stays unfinished" in g["said"] and "nothing arrived" in g["stop"][1]
               and "have it any more" in g["stop"][1] and g["after"] == (False, []), g)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def discard_checks():
+    """`record stop --discard`: a recording that can't be finished is given up, once its owner has said so. What goes, what
+    stays, what's said of each, and what it won't do."""
+    print("# a recording that's given up")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-discard-")
+    video = os.path.join(td, "white.mp4")
+    mine = "user_tty() { return 0; }\n"                       # (at the person's own terminal)
+
+    def case(kind, answer="y\n", body="", **more):
+        """A computer with a recording of KIND, `record stop --discard` answered with ANSWER, and what this Mac has then."""
+        name = f"r{len(os.listdir(td))}-{kind}"
+        c, t = Computer(os.path.join(td, name), os.path.join(td, name, "rec"), video), time.time()
+        mode = "guest" if kind in ("guest", "gone", "nothing") else "host"
+        said = {"format": 2, "id": RID, "name": "it", "mode": mode, "dir": c.rec, "started": f"{t - 6:.2f}", "unsure": 0,
+                "fps": 10, "quality": "standard", "stopping": f"{t - 1:.2f}", "ended": f"{t - 1:.2f}"}
+        c.file = lambda what, ext="mp4": os.path.join(c.rec, f".it.{RID}.{what}.{ext}")
+        open(c.file("unfinished"), "w").close()
+        if mode == "host":
+            shutil.copy(video, c.file("unfinished", "mkv"))
+            with open(os.path.join(c.rec, "it.stream.log"), "w") as f:
+                f.write("the recorder's words\n")
+        elif kind != "nothing":
+            shutil.copy(video, c.file("copying"))
+        if kind == "gone":
+            said["gone"] = 1
+        elif kind == "going":                                # (nobody has asked it to stop)
+            for k in ("stopping", "ended"):
+                del said[k]
+        elif kind in ("named", "taken"):                     # its name was next: it has it, or something else does
+            said["named"] = "mp4"
+            shutil.copy(video, os.path.join(c.rec, "it.mp4"))
+            if kind == "named":
+                for f in (c.file("unfinished"), c.file("unfinished", "mkv")):
+                    os.remove(f)
+        elif kind in ("earlier", "anothers"):                # an earlier version's, beside another's (json) or not
+            for f in (c.file("unfinished"), c.file("unfinished", "mkv")):
+                os.remove(f)
+            for k in ("format", "id"):
+                del said[k]
+            shutil.copy(video, os.path.join(c.rec, "it.mkv"))
+            if kind == "anothers":
+                open(os.path.join(c.rec, "it.json"), "w").close()
+        # What another computer records into that folder, by a name that begins alike, and by the same one.
+        for other in (".it.0badcafe.unfinished.mkv", ".it-2.1a2b3c4d.unfinished.mp4", "it-2.mp4"):
+            shutil.copy(video, os.path.join(c.rec, other))
+        if kind != "none":
+            with open(c.state, "w") as f:
+                f.writelines(f"{k}={v}\n" for k, v in said.items())
+        if kind == "away":
+            os.rename(c.rec, c.rec + "-away")
+        elif kind == "stuck":
+            os.chmod(c.rec, 0o500)
+        before = tree(c)
+        try:
+            r = c.cli((mine if answer is not None else "") + (body or "do_record stop --discard; echo RC=$?"),
+                      answer=answer or "", **more)
+        finally:
+            for d in (c.rec, c.rec + "-away"):
+                if os.path.isdir(d):
+                    os.chmod(d, 0o700)
+        noted = os.path.join(c.run, "recordings-in-vm")
+        calls = os.path.join(c.td, "calls")
+        return {"c": c, "rc": r.returncode, "out": r.stdout, "err": r.stderr, "same": tree(c) == before,
+                "state": os.path.exists(c.state), "left": left(c), "noted": open(noted).read() if os.path.exists(noted) else "",
+                "asked": open(calls).read() if os.path.exists(calls) else ""}
+
+    def tree(c):
+        """Every file of the computer's recordings and its record, with what's in each."""
+        out = {}
+        for d in (c.rec, c.rec + "-away", c.run):
+            for n in os.listdir(d) if os.path.isdir(d) else ():
+                if os.path.isfile(os.path.join(d, n)):
+                    out[os.path.join(d, n)] = open(os.path.join(d, n), "rb").read()
+        return out
+
+    def left(c):
+        """What's there of what was this computer's."""
+        d = c.rec if os.path.isdir(c.rec) else c.rec + "-away"
+        return sorted(n.replace(RID, "ID") for n in os.listdir(d) if n not in (
+            ".it.0badcafe.unfinished.mkv", ".it-2.1a2b3c4d.unfinished.mp4", "it-2.mp4"))
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+
+        # Who may, and when.
+        g = case("host", None)
+        check("record stop --discard not at the user's own terminal: refused, saying whose it is, and nothing changes",
+              g["rc"] == 9 and "in your own terminal (not through an agent)" in g["err"] and g["same"] and not g["asked"], g)
+        g = case("none")
+        check("...with no unfinished recording it says so, and asks nothing", g["rc"] == 0 and "nothing to give up" in g["out"]
+              and "[y/N]" not in g["out"] and g["same"], g)
+        g = case("going")
+        check("...one that's being recorded isn't given up: record stop comes first", g["rc"] == 9 and g["same"]
+              and "metacomputer record stop ends it and saves it" in g["err"] and "[y/N]" not in g["out"], g)
+        got = {a: case("host", a) for a in ("n\n", "\n", "", "y", "yes\n")}
+        got["env"] = case("host", "", ASSUME_YES="1")
+        check("...anything but y and Return (no, Return alone, a terminal that's gone, ASSUME_YES in the environment) changes nothing",
+              all(g["rc"] == 9 and "cancelled: nothing was changed" in g["err"] and g["same"] and "[y/N]" in g["out"]
+                  for g in got.values()), got)
+
+        # What goes, and what stays.
+        g = case("host")
+        check("a streamed one: it names the file and its size and asks; then its files, its log and its record are gone, and "
+              "no other recording's", g["rc"] == 0 and "RC=0" in g["out"] and not g["state"] and g["left"] == []
+              and f"deleted for good: {g['c'].file('unfinished', 'mkv')} (" in g["out"] and "gave up the recording 'it'" in g["out"]
+              and len(os.listdir(g["c"].rec)) == 3 and not g["noted"] and "the VM's own video" not in g["out"], g)
+        check("...the VM isn't asked for anything, and no event is sent", not g["asked"], g["asked"])
+        r = g["c"].cli("do_record start it-3", "RECORD_TO=guest")
+        check("...and the next recording can start", r.returncode == 0 and os.path.exists(g["c"].state), (r.returncode, r.stderr))
+        g = case("guest")
+        check("one the VM has: what came of it here goes, the VM's own video stays, and this Mac notes that only the VM has it",
+              g["rc"] == 0 and not g["state"] and g["left"] == [] and g["noted"] == "yes it\n" and not g["asked"]
+              and "the VM's own video of it, if it has one: /home/u/metacomputer-runs/manual/it.mp4" in g["out"], g)
+        g = case("gone")
+        check("...not once the VM doesn't have it any more", g["rc"] == 0 and not g["state"] and g["left"] == [] and not g["noted"]
+              and "the VM's own video" not in g["out"], g)
+        g = case("nothing")
+        check("...and with nothing of it here it says that", g["rc"] == 0 and not g["state"] and g["left"] == []
+              and "nothing of its video is on this Mac" in g["out"] and "deleted for good" not in g["out"], g)
+        g = case("named")
+        check("one that was checked and has its name keeps it: only this Mac's record goes", g["rc"] == 0 and not g["state"]
+              and g["left"] == ["it.mp4", "it.stream.log"] and f"stays: {g['c'].rec}/it.mp4, which was checked" in g["out"], g)
+        g = case("taken")
+        check("...and what else is called that when it couldn't have it stays, and isn't taken for it", g["rc"] == 0
+              and not g["state"] and g["left"] == ["it.mp4", "it.stream.log"] and "which was checked" not in g["out"]
+              and "deleted for good" in g["out"], g)
+        g, h = case("earlier"), case("anothers")
+        check("an earlier version's goes by its own name; one with a description file is another computer's, and stays",
+              g["rc"] == h["rc"] == 0 and not g["state"] and not h["state"] and g["left"] == [] and "it.mkv (" in g["out"]
+              and h["left"] == ["it.json", "it.mkv", "it.stream.log"] and "deleted for good" not in h["out"], (g, h))
+
+        # Its folder isn't there: the reason to have this.
+        g = case("away", body="do_record stop")
+        check("a recording whose folder isn't there: record stop says how to give it up", g["rc"] == 9 and g["same"]
+              and "metacomputer record stop --discard gives the recording up, in your own terminal" in g["err"], g)
+        g = case("away", body="do_record start next")
+        check("...and so does record start, which waits for it", g["rc"] == 9 and g["state"]
+              and "metacomputer record stop --discard gives it up, in your own terminal" in g["err"], g)
+        g = case("away")
+        c = g["c"]
+        check("...given up, its record goes and nothing in that folder does, and it says that what was on screen can't be "
+              "checked any more", g["rc"] == 0 and not g["state"] and g["left"] == [".it.ID.unfinished.mkv", ".it.ID.unfinished.mp4",
+                                                                                     "it.stream.log"]
+              and f"stays: what's in its folder, {c.rec}, which can't be read now" in g["out"]
+              and "can't be checked any more" in g["out"] and "deleted for good" not in g["out"]
+              and f"what's in {c.rec} stays as it is" in g["out"], g)
+        elsewhere = os.path.join(c.td, "elsewhere")
+        r = run_bash(cli_script(c.td, record_funcs(), STREAMING_VM + function(open(LIB_SH).read(), "daemonize")
+                                + f'mkdir -p "{elsewhere}"; do_record start it; do_record stop',
+                                cfg=f'RECORD_DIR="{elsewhere}"; RECORD_TO=guest; IMPORT_MIN_FREE_GB=0'), c.env, timeout=120)
+        check("...so the next one can be made in another folder", r.returncode == 0 and "it.mp4" in os.listdir(elsewhere),
+              (r.returncode, r.stderr))
+        os.rename(c.rec + "-away", c.rec)
+        r = c.cli("do_recordings")
+        check("...and once the folder is there again, recordings names the file nothing here has a record of",
+              f"{c.file('unfinished', 'mkv')}. No computer of this checkout has a record of it" in r.stdout, r.stdout)
+
+        # What can't be deleted; a stream that goes on.
+        g = case("stuck")
+        check("a file that can't be deleted is named, the recording is given up all the same, and the command fails",
+              g["rc"] == 9 and not g["state"] and "couldn't be deleted" in g["err"] and g["c"].file("unfinished", "mkv") in g["err"]
+              and g["left"] == [".it.ID.unfinished.mkv", ".it.ID.unfinished.mp4", "it.stream.log"], g)
+        # (The saver writes what it still has when it's asked to stop, as recording.py save does.)
+        with open(os.path.join(td, "saver.py"), "w") as f:
+            f.write("import fcntl, os, signal, sys, time\n"
+                    "def last(*_):\n    open(sys.argv[3], 'ab').write(b'its last bytes')\n    os._exit(0)\n"
+                    "signal.signal(signal.SIGTERM, last)\n"
+                    "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\nfcntl.flock(fd, fcntl.LOCK_EX)\n"
+                    "os.write(fd, str(os.getpid()).encode())\nopen(sys.argv[2], 'w').close()\n"
+                    "time.sleep(60)\n")
+        g = case("host", body=f'"$PY" "{td}/saver.py" "$RUN_DIR/manual-recording.stream" "$TD/on" "$RECORD_DIR/.it.{RID}.unfinished.mkv" >/dev/null 2>&1 &'
+                 ' saver=$!; until [ -e "$TD/on" ]; do sleep 0.05; kill -0 $saver || break; done; do_record stop --discard; echo RC=$?;'
+                 ' ! kill -0 $saver 2>/dev/null || echo STILL-SAVING')
+        check("a stream that's still being saved is ended first, and nothing it wrote last is left", "RC=0" in g["out"]
+              and "STILL-SAVING" not in g["out"] and not g["state"] and g["left"] == [], g)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -3254,6 +3435,7 @@ def main():
         only_in_vm_checks()
         deleted_with_checks()
         replaced_checks()
+        discard_checks()
         last_steps_checks()
         probe_checks()
         description_checks()

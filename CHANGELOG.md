@@ -376,9 +376,11 @@ All notable changes to metacomputer are recorded here. The format follows
   it again and it goes on where it was: `metacomputer recordings` and `record status` say when a recording is unfinished.
   The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`. With `RECORD_TO=guest`,
   a recording waits for a VM that can't be reached; if that VM is reset, restored, built again or cleared for a new baseline
-  first, `record stop` finishes it with what came to this Mac, and when nothing did, its name is free again. ffmpeg never
-  goes on by itself after the command is gone. When only the video says when such a recording ended, its description file
-  says so (`end_estimated`) and its event gives no length or number of key moments.
+  first, `record stop` finishes it with what came to this Mac, and when nothing did, its name is free again. One that can't
+  be finished at all, because its drive won't come back, say, is yours to give up: `metacomputer record stop --discard`,
+  in your own terminal only, says what it deletes and asks first. ffmpeg never goes on by itself after the command is
+  gone. When only the video says when such a recording ended, its description file says so (`end_estimated`) and its event
+  gives no length or number of key moments.
 - **`vm delete` stops when a desktop recording would be lost with the computer** (`scripts/vm-commands.sh`,
   `bin/metacomputer`): when it can't be finished, and when only the computer has its whole video (`RECORD_TO=guest`, and
   `record stop` couldn't bring it to this Mac). It says where the video is and how to copy it; `--force` deletes the

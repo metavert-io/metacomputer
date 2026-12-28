@@ -117,9 +117,10 @@
 #   get GUEST_PATH [HOST_DIR] [--task NAME]    copy files out of the VM
 #   shot [HOST_PATH] [--task NAME] screenshot of the whole VM desktop to the Mac
 #   contact-sheet MP4 [OUT.png]    12 frames of a recording in one image
-#   record start [NAME] [FPS] | stop | status | moments FILE
+#   record start [NAME] [FPS] | stop [--discard] | status | moments FILE
 #                                  desktop recording (RECORD_FPS, RECORD_QUALITY, RECORD_TO, RECORD_DIR);
-#                                  streamed to the Mac as it records unless RECORD_TO=guest
+#                                  streamed to the Mac as it records unless RECORD_TO=guest; --discard gives
+#                                  up one that can't be finished (your own terminal)
 #   recordings [--sync] [N]
 #   checkpoint NAME [--replace] [--with-volumes] | checkpoint --delete NAME [--yes] | checkpoints | restore NAME [--yes] [--discard-unsynced]
 #   volume create NAME --size 20G [--dir PATH] | create NAME --folder PATH | list [--json] | delete NAME [--yes]
@@ -583,9 +584,10 @@ mc_strict() { # CMD ARGS...
       sub="${1:-status}"; [ $# -gt 0 ] && shift
       case "$sub" in
         start)       mc_take "record start [NAME] [FPS]" 0 2 "" "" "$@" ;;
-        stop|status) mc_take "record $sub" 0 0 "" "" "$@" ;;
+        stop)        mc_take "record stop [--discard]" 0 0 "--discard" "" "$@" ;;
+        status)      mc_take "record status" 0 0 "" "" "$@" ;;
         moments)     mc_take "record moments FILE" 1 1 "" "" "$@" ;;
-        *)           mc_usage_error "usage: metacomputer record start [NAME] [FPS] | stop | status | moments FILE" ;;
+        *)           mc_usage_error "usage: metacomputer record start [NAME] [FPS] | stop [--discard] | status | moments FILE" ;;
       esac ;;
     task)
       sub="${1:-}"; [ $# -gt 0 ] && shift
@@ -2286,6 +2288,49 @@ record_sidecar() { # MP4 NAME STARTED ENDED FPS QUALITY MODE [--ended-early] [--
     >/dev/null || warn "could not write the description file for $mp4"
 }
 
+record_discard() { # record stop --discard: you give up a recording that can't be finished. What this Mac has of it goes once
+  # you've said so (lib/recording.py files), and so does this Mac's record of it, so that the next one can start. What stays
+  # is said: what's in a folder that can't be read, the VM's own video, a video that has its name already.
+  local state="$RUN_DIR/manual-recording" name mode dir named inside="" files f a="" shown="" rc=0
+  user_tty || die "metacomputer record stop --discard deletes what this Mac has of a recording, so it's yours to run: in your own terminal (not through an agent). Nothing was changed"
+  record_lock "record stop"
+  [ -s "$state" ] || { ok "no recording waits to be finished: there's nothing to give up"; return 0; }
+  name="$(record_state name)"; mode="$(record_state mode)"; dir="$(record_state dir)"; named="$(record_state named)"
+  [ -n "$(record_state stopping)" ] \
+    || die "the recording '$name' wasn't stopped yet: $(mc_cmd) record stop ends it and saves it (--discard is for one that can't be finished)"
+  if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside="$GUEST_RUN_DIR/manual/$name.mp4"; fi
+  files="$("$PY" "$LAB_ROOT/lib/recording.py" files "$state")" || rc=$?
+  case "$rc" in 0|3) ;; *) die "couldn't tell what this Mac has of the recording '$name'; nothing was changed" ;; esac
+  say "the recording '$name' isn't finished. Giving it up can't be undone:"
+  while IFS= read -r f; do
+    [ ! -s "$f" ] || { shown=1; echo "  deleted for good: $f ($(du -h "$f" | cut -f1))"; }
+  done <<< "$files"
+  if [ "$rc" = 3 ]; then
+    echo "  stays: what's in its folder, $dir, which can't be read now (is the drive connected?)$([ -n "$named" ] || echo ". What was on screen can't be checked any more then")"
+  elif [ -n "$named" ] && [ -z "$files" ] && [ -e "$dir/$name.$named" ]; then
+    echo "  stays: $dir/$name.$named, which was checked and has its name"
+  elif [ -z "$shown" ]; then
+    echo "  nothing of its video is on this Mac"
+  fi
+  [ -z "$inside" ] || echo "  stays: the VM's own video of it, if it has one: $inside ($(mc_cmd) recordings --sync copies it)"
+  # (Its own question, always: ASSUME_YES may come from the environment.)
+  printf "Give up the recording '%s'? [y/N] " "$name"; read -r a || a=""
+  [ "$a" = y ] || [ "$a" = Y ] || die "cancelled: nothing was changed"
+  if [ "$mode" = host ]; then
+    "$PY" "$LAB_ROOT/lib/recording.py" end-stream "$state" --caller $$ \
+      || die "its stream is still being saved, so nothing was deleted: try again in a moment"
+  fi
+  [ -z "$inside" ] || record_in_vm "$name" yes || true
+  if [ "$rc" = 0 ]; then
+    files="$("$PY" "$LAB_ROOT/lib/recording.py" files "$state" --delete)" || rc=$?
+    # (Its stream's log goes too, but beside a recording that has that name: its own, checked, or another's.)
+    [ "$mode" != host ] || [ -e "$dir/$name.mp4" ] || [ -e "$dir/$name.mkv" ] || rm -f "${dir:?}/${name:?}.stream.log" 2>/dev/null
+  fi
+  rm -f "$state" 2>/dev/null || die "couldn't remove this computer's record of its recording (in $RUN_DIR): it isn't given up yet"
+  [ -z "$files" ] || die "gave up the recording '$name', but this couldn't be deleted (what was on screen can't be checked any more, so it's yours to look at or delete): ${files//$'\n'/, }"
+  ok "gave up the recording '$name'$([ "$rc" = 0 ] || echo "; what's in $dir stays as it is")"
+}
+
 # What reaches the recorder's command line in the VM (a shell there): each value checked here, so none can carry more
 # than itself (a name by the name rule, a frame rate as a number, the rest from fixed sets).
 record_args_ok() { # NAME FPS QUALITY AUDIO
@@ -2318,7 +2363,7 @@ do_record() {
         if [ -n "$why" ]; then
           say "saving the earlier recording '$(record_state name)' first ($why)"
           ( do_record stop ) || true
-          [ ! -s "$state" ] || die "no new recording was started: the earlier one, '$(record_state name)', isn't finished (above)"
+          [ ! -s "$state" ] || die "no new recording was started: the earlier one, '$(record_state name)', isn't finished (above). If it can't be: $(mc_cmd) record stop --discard gives it up, in your own terminal"
         fi
       fi
       [ -s "$state" ] && die "already recording ($(record_state name)); metacomputer record stop first"
@@ -2373,6 +2418,7 @@ do_record() {
         ok "recording the guest desktop as '$name' (${fps} fps, $quality) — run your task, then: metacomputer record stop"
       fi ;;
     stop)
+      [ "${1:-}" != --discard ] || { record_discard; return; }
       handoff_hold_unless_user          # it stops the recorder in the guest
       record_lock "record stop"
       local name mode dir id started fps quality ended unsure late="" early="" cut="" why="" path="" rc=0
@@ -2391,8 +2437,8 @@ do_record() {
         record_in_vm "$name" yes || true
         die "the video stays in the VM: $1"
       }
-      rec_later() { # WHY: it can't be finished now; what there is of it stays as it is, under its private name
-        die "the recording '$name' isn't finished: $1. Nothing of it is lost: metacomputer record stop finishes it"
+      rec_later() { # WHY [MORE]: it can't be finished now; what there is of it stays as it is, under its private name
+        die "the recording '$name' isn't finished: $1. Nothing of it is lost: metacomputer record stop finishes it${2:+. $2}"
       }
       rec_waits() { # the same, for RECORD_TO=guest
         die "the recording '$name' isn't finished: its video is still in the VM, which can't be reached (metacomputer status says why). Once it can, metacomputer record stop finishes it"
@@ -2453,7 +2499,8 @@ do_record() {
         ended="$(record_now)"              # (now, not when the VM was asked: a stream may have gone on until here)
         record_note "ended=$ended" "late=$late" "cut=$cut"
       fi
-      [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)"
+      [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)" \
+        "If that folder won't come back: $(mc_cmd) record stop --discard gives the recording up, in your own terminal"
       if [ -z "$(record_state format)$(record_state named)" ]; then
         # An earlier version's: what it has under the recording's own name isn't checked either. (Not one with a description
         # file: that's finished, so it's another computer's. A version that kept no private names wrote it after this record
@@ -2558,7 +2605,7 @@ do_record() {
     moments)
       local f="${1:-}"; [ -n "$f" ] || die "usage: metacomputer record moments RECORDING.mp4|.json"
       f="${f%.json}"; "$PY" "$LAB_ROOT/lib/recording.py" moments "${f%.mp4}.json" ;;
-    *) die "usage: metacomputer record start [NAME] [FPS] | stop | status | moments FILE" ;;
+    *) die "usage: metacomputer record start [NAME] [FPS] | stop [--discard] | status | moments FILE" ;;
   esac
 }
 

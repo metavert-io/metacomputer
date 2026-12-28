@@ -1044,7 +1044,9 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    (`recording.py note`: the file replaced whole, on the disk), so one that was cut short is taken up
    where it was; one `record start` or `record stop` of a computer runs at a time. ffmpeg runs under a small
    program that holds a pipe to `recording.py` and kills it once that's gone, however it ended, and
-   `recording.py` ends when the command that runs it is gone.
+   `recording.py` ends when the command that runs it is gone. `record stop --discard` (`record_discard`,
+   at the user's own terminal only) gives up one that can't be finished: after its question it ends the
+   stream, `recording.py files --delete` deletes the recording's private files, and its record goes.
    `stream`, `stop` and `status` keep their state in `/run/user/UID/metacomputer`,
    not the home folder.
 

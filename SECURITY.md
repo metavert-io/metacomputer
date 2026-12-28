@@ -2130,6 +2130,12 @@ say which mode is.
   One that can't be finished then (`RECORD_TO=guest`) is finished by the next `record stop` with what came here, never with
   what the VM there is now has by that name. When nothing of it came, its record goes and its name is free again; the
   command says so, and names the file that `recordings --sync` has copied by that name.
+- **A recording that can't be finished is yours to give up.** When its drive won't come back, say, `metacomputer record
+  stop --discard` deletes what this Mac has of it, so that another can start. It works only in your own terminal, not
+  through an agent, and only after a `record stop` that didn't finish the recording. It names the videos it deletes and
+  what stays, and asks first. A video that was checked and has its name stays, and so do the VM's own copy and whatever is
+  in a folder that can't be read. What was on screen can't be checked any more in what stays in that folder, so it's yours
+  to look at or delete.
 - **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
   days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
   to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.

@@ -679,7 +679,7 @@ def forgets_what_went():
     return ('recording.py" vm-gone "$RUN_DIR/manual-recording"' in fn_src("scripts/lib.sh", "recordings_gone")
             and gone.index("here = bool(said) and video_here(said)") < gone.index("if here:") < gone.index('"gone": "1"')
             < gone.index("\n    else:\n") < gone.index("os.unlink(a.state)")
-            and "return any(holds(f) for f in private_files(said)" in here and "except OSError:\n        return True" in here
+            and "return any(holds(f) for f in unfinished_files(said)" in here and "except OSError:\n        return True" in here
             and 'if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1;' in rec
             and 'if [ -n "$inside" ]; then vm_copy_video "$guest" "$copying" || rc=$?; else rc=1; fi' in rec)
 
@@ -706,6 +706,22 @@ def gone_with_the_replaced_vm():
             and build.index('runner_delete "$vm"') < build.index('[ "$vm" != "$VM_NAME" ] || recordings_gone')
             and len(hooks) >= 3 and all(h.index("finish_recording") < h.index(' restore "$') < h.index("recordings_gone")
                                         for h in (*hooks, hosted)) and forgets_what_went())
+
+
+def given_up_by_its_owner():
+    """record stop --discard: at the user's own terminal, after a record stop that didn't finish it, and after a yes to its own
+    question (never confirm, which ASSUME_YES answers). Then the stream is ended, and only the recording's own private files
+    (recording.py files), its stream's log and its record go; the VM isn't asked for anything."""
+    import inspect
+    import recording
+    give, files = function_text("record_discard"), inspect.getsource(recording.cmd_files)
+    steps = ("user_tty || die", "record_lock", '[ -n "$(record_state stopping)" ]', "deleted for good: $f", "stays: what's in its folder",
+             "which was checked and has its name", "Give up the recording '%s'? [y/N]", '|| die "cancelled: nothing was changed"',
+             "end-stream", 'files "$state" --delete', 'rm -f "$state"')
+    at = [give.find(s) for s in steps]
+    return (-1 not in at and at == sorted(at) and "confirm" not in give and "gssh" not in give and give.count("rm -f") == 2
+            and give.count("--delete") == 1 and '[ "${1:-}" != --discard ] || { record_discard; return; }' in function_text("do_record")
+            and "for f in unfinished_files(said):" in files and files.count("os.unlink(") == 1)
 
 
 def asked_if_it_runs():
@@ -743,7 +759,7 @@ def nothing_goes_on():
             and all("--caller $$" in x for x in re.findall(
                 r'recording\.py" (?:finalize|blank|end-stream "\$state" --wait|save)(?:[^\n]*\\\n)*[^\n]*', rec)
                 if "--hold-fd 6" not in x)
-            and rec.count("--caller $$") == 5)
+            and rec.count("--caller $$") == 6)
 
 
 def shields_kept():
@@ -2752,6 +2768,13 @@ CLAIMS = [
     ("CHANGELOG.md", r"if that VM is reset, restored, built again or cleared for a new baseline first, `record stop` finishes it "
                      r"with what came to this Mac, and when nothing did, its name is free again",
      lambda m: gone_with_the_replaced_vm()),
+    ("SECURITY.md", r"`metacomputer record stop --discard` deletes what this Mac has of it, so that another can start\. It works "
+                    r"only in your own terminal, not through an agent, and only after a `record stop` that didn't finish the "
+                    r"recording\. It names the videos it deletes and what stays, and asks first\. A video that was checked and "
+                    r"has its name stays, and so do the VM's own copy and whatever is in a folder that can't be read",
+     lambda m: given_up_by_its_owner()),
+    *[(doc, r"`(?:metacomputer )?record stop --discard`,? in your own terminal(?: only,|:)(?: it)? says what it deletes and asks "
+            r"first", lambda m: given_up_by_its_owner()) for doc in ("docs/commands.md", "docs/guide.md", "CHANGELOG.md")],
     ("docs/commands.md", r"Finishes its desktop recording first, and refuses, unless `--force`, when it can't, or when only the VM "
                          r"has the whole video of one that `record stop` was to copy \(it says how to copy it\)",
      lambda m: delete_asks_for_recordings()),
@@ -8297,7 +8320,7 @@ def guest_commands_held():
             and ssh.index("handoff_hold_unless_user --hub-child") < ssh.index("hold_fd_until_exit 6")
             < ssh.index('exec ssh "${SSH_ARGS[@]}" "$@" ;;')
             and rec.index("handoff_hold_unless_user") < rec.index('record_stream_start "$name"')
-            and rec.index("    stop)\n      handoff_hold_unless_user") > 0
+            and rec.index("    stop)\n      [ \"${1:-}\" != --discard ] || { record_discard; return; }\n      handoff_hold_unless_user") > 0
             and "\nscript_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }" in raw("scripts/build-vm.sh")
             and "\nscript_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }" in raw("scripts/remote-build.sh")
             and '[ "$cmd" = volume ] && [ "${1:-}" = sync ] && handoff_hold_unless_user' in b)
