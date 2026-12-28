@@ -3463,7 +3463,7 @@ person would. It checks that:
 `MCOMP_VAULT_SKIP_RELEASE=1` skips the release build. When the test itself runs inside
 tmux or screen, its ordinary unlocks pass `--allow-multiplexer`.
 
-`python3 tests/test_vault_ops.py` (262 checks, about 3 minutes) reuses that stub and
+`python3 tests/test_vault_ops.py` (323 checks, about 3 minutes) reuses that stub and
 pseudo-terminal for the rest of the vault:
 - **declarations:** every form of every command, as the test build lists them (`_argspecs`), given an unknown
   option, another form's option, a word too many, a request for usage as an option's value (`--site --help`,
@@ -3748,7 +3748,7 @@ fixture pages and a cookie-echo page in the VM, then:
 
 It uses its own vault folder in /tmp and a TEST build, and never the installed vault.
 
-`python3 tests/test_vault_codes.py` (132 checks, about 3 minutes; no VM) covers one-time codes and sign-in
+`python3 tests/test_vault_codes.py` (167 checks, about 3 minutes; no VM) covers one-time codes and sign-in
 links and human-mode fills, with its own ssh stub (the fill account's check, fill, read and open, and the
 desktop account's human-mode script) and a stand-in for osascript (`MCOMP_VAULT_TEST_OSASCRIPT`, test builds
 only), so no dialog is ever shown:
