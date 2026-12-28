@@ -1249,14 +1249,15 @@ def sums_of_settings(src, names):
     """The sums in a shell file's text ($((...)), ((...)), $[...], let, declare -i) that a setting or an MCOMP_ variable is
     worked out in, by its name or through a variable given its value: [(line number, setting, whether it was checked
     before that)]. Checked is mc_number NAME, or a [[ "$NAME" =~ ^[0-9]... ]], earlier in the same function, or before it
-    outside any."""
+    outside any. let and declare count only where a command can begin: a message has the word too."""
+    sums = re.compile(r"\(\((.*?)\)\)|\$\[(.*?)\]|(?:^|[;&|({!]|\b(?:then|do|else)\b)\s*(?:let|(?:declare|local|typeset) -i) (.*)")
     setting = "(?:%s|MCOMP_[A-Z0-9_]+)" % "|".join(sorted(map(re.escape, names), key=len, reverse=True))
     out, top, here = [], "", None                    # the text so far outside functions, and in this one
     for i, line in enumerate(src.split("\n"), 1):
         if re.match(r"[A-Za-z_][A-Za-z0-9_]*\(\) \{", line):
             here = ""
         code = "" if re.match(r"\s*#", line) else re.sub(r'ENVIRON\["\w+"\]', "", line)      # (awk's own)
-        for m in re.finditer(r"\(\((.*?)\)\)|\$\[(.*?)\]|\b(?:let|declare -i|local -i|typeset -i) (.*)", code):
+        for m in sums.finditer(code):
             before = top + (here or "") + code[:m.start()]
             for v in sorted(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", next(g for g in m.groups() if g is not None)))):
                 given = re.findall(r"(?<![A-Za-z0-9_])%s=\"?\$\{?(%s)(?![A-Za-z0-9_])" % (v, setting), before)
@@ -1376,7 +1377,9 @@ def test_settings_checked_where_used():
               len(found) >= 8 and all(x[3] for x in found), [x for x in found if not x[3]])
         self_test = [('n=$((VM_CPU * 2))', [False]), ('mc_number VM_CPU "$VM_CPU"\nn=$((VM_CPU * 2))', [True]),
                      ('f() {\n  mc_number VM_CPU "$VM_CPU"\n}\nn=$((VM_CPU * 2))', [False]), ('f() { local t="${SSH_CERT_TTL:-5m}"; echo $(( ${t%m} * 60 )); }', [False]),
-                     ('[[ "${MCOMP_X:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_X * 2 ))', [True]), ('# $((VM_CPU))', []), ('i=$((i + 1))', [])]
+                     ('[[ "${MCOMP_X:-}" =~ ^[0-9]{1,3}$ ]] && n=$(( MCOMP_X * 2 ))', [True]), ('# $((VM_CPU))', []), ('i=$((i + 1))', []),
+                     ('  let n=VM_CPU*2', [False]), ('[ -z "$x" ] || declare -i n=VM_CPU', [False]), ('f() { local -i n="$VM_CPU"; }', [False]),
+                     ('say "the rules let $VM_CPU of them out"', [])]
         check("... (the search itself finds one that isn't)", [[y[2] for y in sums_of_settings(x, names)] for x, _ in self_test] == [y for _, y in self_test],
               [(x, sums_of_settings(x, names)) for x, _ in self_test])
     finally:
