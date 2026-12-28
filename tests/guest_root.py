@@ -854,7 +854,8 @@ def do_nft(d, a):
 def do_sshd(d, a):
     """sshd's own look at its settings is this Mac's sshd's, on the guest's settings; a server is only logged."""
     if "-t" in a or "-T" in a:
-        r = subprocess.run(["/usr/sbin/sshd", *a, "-f", os.path.join(d, "etc", "ssh", "sshd_config")], capture_output=True, text=True)
+        its = [] if "-f" in a else ["-f", os.path.join(d, "etc", "ssh", "sshd_config")]
+        r = subprocess.run(["/usr/sbin/sshd", *a, *its], capture_output=True, text=True)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode

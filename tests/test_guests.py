@@ -2502,6 +2502,11 @@ def first_look_checks(td):
             "/etc/ssh/sshd_config.d/50-mine.conf": "AllowUsers jon deploy\nAllowGroups staff\n"}),
             ["AllowUsers (jon, deploy)", "AllowGroups (staff)"]),
         "an sshd that lets in no account without a password, as metacomputer's are": (dict(prepare=no_pam), ["UsePAM (no)"]),
+        "passwords that a settings file sshd reads before the setup's keeps on": (dict(files={
+            "/etc/ssh/sshd_config.d/00-mine.conf": "PasswordAuthentication yes\n"}), ["(passwordauthentication)", "10-metacomputer.conf"]),
+        "...and ones that a Match block of the server's own keeps on": (dict(files={
+            "/etc/ssh/sshd_config.d/50-mine.conf": "Match User jon\n\tPasswordAuthentication yes\n\tKbdInteractiveAuthentication yes\n"}),
+            ["(passwordauthentication, kbdinteractiveauthentication)", "Match"]),
         "a network that something else runs": (dict(answers={f"systemctl is-enabled --quiet {u}.service": [1, ""] for u in (
             "systemd-networkd", "NetworkManager")}), ["systemd-networkd or NetworkManager"]),
         "sockets that can't be listed": (dict(answers={"ss -Hantup": [1, ""]}), ["couldn't"])}
@@ -2512,6 +2517,8 @@ def first_look_checks(td):
         "systemd-resolved asking the router, over TCP": dict(sockets=resolver),
         "Tailscale, serving nothing": dict(answers={"tailscale serve status --json": "{}\n"}),
         "root's own SSH keys (its SSH sign-in ends: the page says so)": dict(files={"/root/.ssh/authorized_keys": key}),
+        "passwords as Ubuntu's installer turns them on (sshd reads the setup's settings before that file)": dict(files={
+            "/etc/ssh/sshd_config.d/50-cloud-init.conf": "PasswordAuthentication yes\n"}),
         "metacomputer's own list of who signs in, from a setup that was cut off": dict(files={
             "/etc/ssh/sshd_config.d/10-metacomputer.conf": "AllowUsers cua cuaadmin mcfill mcproxy jon\n"}),
         "the desktop of a setup that was taken off": dict(prepare=link("/usr/lib/systemd/system/lightdm.service", unit),

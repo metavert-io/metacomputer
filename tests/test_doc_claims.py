@@ -3230,8 +3230,9 @@ CLAIMS = [
     ("docs/remote.md", r"What these changes would end, or the setup can't work with, it names, and stops\s+with nothing changed: programs "
                        r"that other computers can reach \(a website, a database, a VPN\), programs that talk to\s+private addresses, "
                        r"folders and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH\s+key, SSH "
-                       r"settings that keep metacomputer's accounts out \(`AllowUsers`, say\), a DNS server at a private address that\s+"
-                       r"programs ask without `systemd-resolved`", lambda m: owner_looked_first()),
+                       r"settings that keep metacomputer's accounts out \(`AllowUsers`, say\) or password sign-in on\s+"
+                       r"\(`PasswordAuthentication yes` in a file that sshd reads before `10-metacomputer\.conf`, or in a `Match` block\), "
+                       r"a DNS\s+server at a private address that programs ask without `systemd-resolved`", lambda m: owner_looked_first()),
     ("docs/remote.md", r"No other account, no\s+root, no passwords, and no forwarding",
      lambda m: all(re.search(rf"^{x}$", raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf"), re.M) for x in (
          "PermitRootLogin no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding no",
@@ -6982,18 +6983,21 @@ def owner_keeps():
 
 def owner_looked_first():
     """bootstrap.sh on your own server: the look (look_first) comes before its first change (/run/sshd aside, which
-    reading sshd's settings needs), and whatever it finds stops it there; the build then says that nothing was changed
+    reading sshd's settings needs, and the copy of them it asks sshd about, in the bootstrap's own folder), and whatever
+    it finds stops it there; the build then says that nothing was changed
     (tests/test_guests.py first_look_checks runs it on servers that do each of these)."""
     boot = raw("guests/ubuntu/remote/bootstrap.sh")
     before, mark, after = boot.partition("\nCHANGED=yes\n")
     changes = [ln for ln in before.splitlines() if re.match(
         r"\s*(?:install|rm|cp|mv|ln|mkdir|touch|useradd|usermod|passwd|gpasswd|apt-get|systemctl (?!is-)|sed -i)\b", ln)]
-    return (mark != "" and '\n[ -z "$OWNER" ] || look_first\n' in before and changes == ["install -d -m 0755 /run/sshd"]
+    return (mark != "" and '\n[ -z "$OWNER" ] || look_first\n' in before
+            and changes == ["install -d -m 0755 /run/sshd", '  mkdir -p "$w/sshd_config.d"'] and '\n  w="$DIR/look"\n' in before
             and '[ -z "$FOUND" ] || fail ' in fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
             and all(w in before for w in (
                 "programs that other computers can reach: ", "programs that talk to other computers: ", "folders of other computers: ",
                 "disks over the network", "what Tailscale serves", "a desktop of its own", "other accounts that sign in over SSH with a key: ",
-                "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: "))
+                "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: ",
+                "SSH sign-in with a password, which the server's own settings would keep on "))
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
 
 
