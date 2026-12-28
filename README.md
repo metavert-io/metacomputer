@@ -240,7 +240,7 @@ with your agent's normal tools.
 - **Web checks that need no model:** `web compare` (Firefox against Chrome),
   `web responsive` (several widths, with difference images against a past run, or
   phones and tablets with `--device`), `web a11y`, `web debug` (console errors,
-  failed and slow requests, timings), `web read` (a page's main text) and `web gpu`
+  failed and slow requests, timings), `web read` (a page's text) and `web gpu`
   (what WebGL and WebGPU a page gets).
 - **3D pages, honestly:** the browsers render on a real display, so what a canvas
   draws is what you'd see; but the VM has no GPU, so WebGL and WebGPU run in

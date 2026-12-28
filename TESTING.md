@@ -2000,7 +2000,23 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_page_guest.py`: the page helper's WebSocket client against a stand-in server (masking, long
   frames, ping, close, a wrong handshake key, loopback only), its cutting of page text and query strings, the Mac's
   reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder), and
-  `metacomputer each` (in parallel, the highest exit status, its refusals).
+  `metacomputer each` (in parallel, the highest exit status, its refusals). What `web page` keeps of a read and acts on: an
+  upload goes to the one element that has the ref, and to none when two or none have it, when the page's own look at it
+  says it changed, or when the page was opened by an earlier version and not read since. With a real Chromium
+  (`MCOMP_TEST_CHROME`, Google Chrome or Playwright's copy, headless, a throwaway profile, pages of its own; skipped when
+  there's none): a page read again after its banner went numbers what's shown from `e1` and a click and a fill reach that;
+  an action is refused, and nothing is clicked or filled, once its element was hidden, taken out, renamed, given other words
+  (a button or a link with a name of its own too), made another kind of field, or its mark copied or moved to another
+  element; an element the page puts back with an old mark isn't taken for the one with that number now; a filled field can
+  be filled again; a form whose fields have the names of an element's own properties is listed and clicked, and when fields and
+  pictures have every name a form and a document have of their own, each action and `web read` do the same (a look through the
+  page scripts' source finds nothing asked right off an element or the document). And `web read`'s
+  text, page by page: text right in a div, a section, a span, a definition list or an element of the page's own; a page
+  that's all in a form, or all in one div; inline tags and `<br>`; boxes read apart when there's a gap between them, letters in
+  boxes read as one word; text before, between and after blocks, in order and once; tables, in tables too; open shadow roots
+  and slots; several articles and what's beside them; hidden text (of size 0 and see-through dialogs too), a table's hidden
+  sections, menus, the page's own header, footer and side column, buttons and field values left out, in paragraphs, lists and
+  cells as well; and its limit, in many small pieces or one long one. No Firefox is run here: tests/test_web_vm.py does, in a VM.
 - `MCOMP_CONFIG=... python3 tests/test_web_vm.py` (a test VM started by this checkout): a one-minute allowlist
   enforced by the gateway (an allowed site loads, an unlisted one and PTR and escaped-name questions don't,
   widening without a terminal is refused, the list ends on time), web gpu in both browsers, debug, read,
@@ -4206,7 +4222,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (208 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (239 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -4254,6 +4270,24 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     a total below an `overflow-x:clip` box or in a sticky order summary hanging below one is shown, as is one in a
     sideways-scrolling table and a summary further down a page whose body has `overflow-x:hidden`, while one scrolled out
     of that table or below an `overflow-y:clip` box is hidden;
+  - looks at the total's digits themselves, on a page of small totals, a group at a time. Not shown: digits in a
+    see-through or filtered child, or under parents whose opacities and filters leave next to nothing together (through a
+    slot, or around a form, too); in a colour that's transparent or nearly, however it's written, or a first line's, a
+    selection's or a highlight's; in a gradient cut to the text that isn't there, is covered or leaves them out; in the
+    colour of what's behind them, or of the page where the dark box around them isn't drawn; tiny, flattened, scaled or
+    turned away; cut short by an ellipsis or a limit of lines; masked or clipped on the child that holds them; under a
+    cover (one that clicks go through, whatever its style says, an inert one or what's in it, their own `::after`, two that
+    leave a slit, one that draws an outline, a line between columns, a list's marker, wide scroll bars or through a filter),
+    or behind their own card; out of order, on top of each other or in blots; and in what this can't read (a blend, a mirror,
+    a drawing, a select). Shown: a total split into spans, one beside words for screen readers, in a form, in a gradient cut
+    to its text, once an animation has settled, a little faded, light on dark whatever makes it dark, in a box with a line of
+    its colour at the edge, in one whose ellipsis or limit of lines cuts nothing of it, between layers that let clicks through
+    and draw nothing there, on a background such a layer draws, and with a closed drawer, a folded menu or the next slide about;
+    on a page scrolled to it, whatever the page's root and body draw; and on 15 whole checkouts the way shops, themes and
+    component libraries build them (a dialog over an inert page, a drawer, a page that scrolls in a box, a bar along the bottom);
+  - reads the same, and puts the same scroll back, when a form's fields and the page's pictures have every name a form and a
+    document have of their own; and looks through the source of its reads by a selector (a total, a text, links, the field to
+    fill) for anything asked right off an element or the document instead of by its prototype;
   - says when a read cut an element's text at 8,192 UTF-16 units (an emoji-filled text, 4,096 characters after the cut,
     and one of many short lines: `cut: true`; a short one `cut: false`), for a total and a relay's text alike;
   - finds the profile from the browser's own command line, with no `/proc`;

@@ -5237,7 +5237,7 @@ CLAIMS = [
      and all(not re.search(r"\{(?!self\.(steps|pixels|skipped)\})[^}]*\}", l) for l in raw("lib/traces.py").splitlines()
              if re.match(r'\s*(f?")// ', l.strip()) or re.match(r'\s*"//', l))),
     ("docs/commands.md", r"refuses password and one-time-code fields",
-     lambda m: "el.type === 'password'" in raw("lib/page_guest.py") and "one-time-code" in raw("lib/page_guest.py")),
+     lambda m: "of(el, 'type') === 'password'" in raw("lib/page_guest.py") and "one-time-code" in raw("lib/page_guest.py")),
     ("CHANGELOG.md", r"the remote control on the VM's loopback only",
      lambda m: '"--remote-debugging-address=127.0.0.1"' in raw("lib/page_guest.py")
      and "--remote-allow-hosts" not in raw("lib/page_guest.py") and not re.search(r"[\"'=]0\.0\.0\.0", raw("lib/page_guest.py"))),
@@ -5249,6 +5249,24 @@ CLAIMS = [
      lambda m: 'timeout=60' in raw("lib/browser_tools.py") and 'if head != b"\\x89PNG\\r\\n\\x1a\\n":' in raw("lib/browser_tools.py")),
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
      lambda m: raw("lib/page_guest.py").count("secret()") >= 3 and "if (a || field(el)) return a;" in raw("lib/page_guest.py")),
+    ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
+     r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
+         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
+         'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
+         "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
+         "if len(node) != 1:"))),
+    ("docs/commands.md", r"all that shows, whatever holds it, forms and tables too\. Left out: hidden text, menus, the page's own header, footer and "
+     r"side columns, buttons, and what's in fields",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|NAV|BUTTON|SELECT|TEXTAREA|DATALIST)$/;",
+         "if (hidden(c, st)) continue;", "if (SKIP.test(t) || role === 'button') { run += ' '; continue; }",
+         "if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) ||", "walk(of(document, 'body') || of(document, 'documentElement'), false); flush();"))),
+    ("docs/commands.md", r"Hidden text includes text of size 0, and fully see-through text laid over the page \(`position: fixed` or `absolute`: a closed "
+     r"dialog, a tooltip\); see-through text in the page's own flow is read",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "(st.opacity === '0' && /^(fixed|absolute)$/.test(st.position));", "if (own.visibility !== 'visible' || own.fontSize === '0px' || !at.length) continue;"))),
     # Updates (lib/update.py, metacomputer update/version, install.sh's last step)
     ("docs/install.md", r"main moves forward only",
      lambda m: '"merge", "-q", "--ff-only", tcommit' in raw("lib/update.py") and '"reset", "--hard"' not in raw("lib/update.py")),
@@ -5546,7 +5564,8 @@ CLAIMS = [
      lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
-    ("SECURITY.md", r"not proof against a deceptive page, which can show any total it\s+likes\. Such a page can also keep its real "
+    ("SECURITY.md", r"not proof against a deceptive page, which can show any total it\s+likes, or show a person one amount and give the vault "
+                    r"another \(what's checked of a total's digits is for ordinary pages,\s+whose layout may hide or cover them\)\. Such a page can also keep its real "
                     r"total from the vault's reader while a person still sees it: letters that look\s+like Latin ones but aren't .*? "
                     r"a word split across elements or spaced out\s+letter by letter .*? or text drawn in an image or by CSS\. In human mode "
                     r"the\s+reader reads what a person sees, and an accessible name only where nothing visible stands .*? a page that "
@@ -5610,7 +5629,7 @@ CLAIMS = [
      and "guard place, let total = money else { continue }" in raw("vault/Payments.swift")
      and "if let w = payableLabelProblem(totalLabel) { return payFinish(" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"and only if a person would see it \(a box of at least\s+2x2 pixels, and what's left of it once every clip on the way up is applied together has an area",
-     lambda m: "for (let e = el; e && e.nodeType === 1; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     lambda m: "for (let e = el; e; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (r.width < 2 || r.height < 2) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and 'guard read.visible == true else { return (nil, "the element --total-selector names isn\'t shown on the page") }' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"if it can't all be\s+shown within what the dialog shows, nothing is asked and the purchase is refused\. So a purchase names at most (\w+)\s+payment-form sites, each address at most (\d+) characters",
@@ -5681,15 +5700,38 @@ CLAIMS = [
      and 'case " $* " in *" --done "*)' not in raw("bin/metacomputer")
      and 'let others = Set(a.values.keys).subtracting(["purchase", "vm"]).union(a.flags.subtracting(["done"]))' in raw("vault/Payments.swift")
      and 'if let vm = req["vm"] as? String, vm != pu.vm {' in raw("vault/PaymentServer.swift")),
-    ("SECURITY.md", r"the browser's own hit test must agree: with the total scrolled into view \(every\s+scroll put back after\), points inside each text that holds its digits and renders \(one hidden or invisible isn't in\s+the text read either\) must land on that text's own element or one of its ancestors within the total",
-     lambda m: "  return hit(); })();" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (!h || !h.contains(n) || !el.contains(h)) { ok = false; break; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "const pe = n.parentElement; if (!pe || getComputedStyle(pe).visibility !== 'visible') continue;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "   if (!tested) ok = false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+    ("SECURITY.md", r"each digit\s+and currency sign of the text read, with a number's points and commas, is looked at too, where the browser draws it, with\s+"
+     r"the total scrolled into view \(every scroll put back after\)",
+     lambda m: all(raw(FILL).count(x) == 1 for x in (
+         "  return hit(); })();", "   ok = digitsSeen();", "scrollIntoView(el, {block: 'center', inline: 'center', behavior: 'instant'});",
+         "put([e, shut(cs.overflowX) ? x : now[0], shut(cs.overflowY) ? y : now[1]]);", "for (const was of saved.reverse()) { try { put(was); }",
+         "const SIGNS = /[0-9.,\\p{Sc}]/gu", "matchAll(/[0-9\\p{Sc}]|(?<=[0-9]\\s?)[.,]|[.,](?=\\s?[0-9])/gu)", "said.join('') !== amount(text)) return false;"))),
+    ("SECURITY.md", r"It counts as seen when it's at least (\d+) pixels high and not\s+squeezed, piled up or cut short by an ellipsis; when at least a "
+     r"fifth of its strength is left after its colour's own\s+opacity and every opacity and filter around it",
+     lambda m: f"!(parseFloat(s.fontSize) * (currentCSSZoom(own) || 1) >= {m[1]})" in raw(FILL) and f"if (h < Math.max({m[1]}, w / 4) || w < Math.max(tight, " in raw(FILL)
+     and all(raw(FILL).count(x) == 1 for x in (
+         "|| cut(chain, n, q)) return false;", "const FAINT = 0.2;", "p.ink.every(c => c[3] * p.a * a >= FAINT && apart(c, p) * a >= SAME)",
+         "if (f && (beside(f, style(f), p) || !boxed(f, p.x, p.y, p.ink.cut)", "const up = (e) => assignedSlot(e) || parentElement(e) ||"))),
+    ("SECURITY.md", r"when it's clearly lighter or darker than what's drawn right behind it",
+     lambda m: all(raw(FILL).count(x) == 1 for x in (
+         "const SAME = 12;", "[[0.5, 0.5], [0.5, 0.76]] : [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]", "return !!page && spots.every(p => {",
+         "(at === null || (!part && beside(e, s, p)))) l.push(none);", "if (reaches(edge) &&", "if (!/inset/.test(v)) continue;", "|| !level(e) ? null : true; };"))),
+    ("SECURITY.md", r"when nothing is over it: the browser's own hit test lands on it, and a cover that lets clicks through counts by what\s+it draws",
+     lambda m: all(raw(FILL).count(x) == 1 for x in (
+         "yes = 'pointer-events: auto !important;", "look(yes, yes, yes,", "if (!p.whose.includes(p.top) &&", "object(e) || words(e, x, y) ? 1 : hides(s, e)",
+         "const hides = (s, e) => rim(s) ? 0 : bars(s, e) ||", "|| lines(s) || /list-item|table/", "if (q && q.width && q.height) unfound.push([e, part, q, !all]); }", "const a = open * uncovered(p);"))),
+    ("SECURITY.md", r"when digits are drawn in another order than they're\s+read in, when the total has `pointer-events: none`, or when something can't be told",
+     lambda m: all(raw(FILL).count(x) == 1 for x in (
+         "(b.q.bottom < p.q.top || (b.q.left < p.q.left + 0.5 && b.q.top < p.q.bottom - 2)); })) return false;", "if (style(el).pointerEvents === 'none') return false;",
+         "if (!ink || !(e instanceof HTMLElement)"))),
+    ("SECURITY.md", r"This is for ordinary pages, whose layout may hide, fade, cover, cut\s+off, shrink or recolour a total, or where the element named isn't "
+     r"the one on show; it isn't proof against a page built\s+to show a person one amount and give the vault another \(\"Accepted limits\" above\)",
+     lambda m: "it's no proof against one built to show a" in raw(FILL)),
+    ("docs/payments.md", r"its digits must be in sight: .*?, a check for ordinary pages\s+and not proof against one built to deceive",
+     lambda m: "it's no proof against one built to show a" in raw(FILL)),
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+     and "if (e !== el && cb && e !== HTML" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"Text that is JSON, and a resource's JSON blob,\s+are masked as JSON, so their fields' names count, and as "
                     r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
                     r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
@@ -6076,7 +6118,7 @@ CLAIMS = [
      lambda m: "the page's own claim" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"overflow on the axes it clips: `overflow-x` alone leaves the height alone",
      lambda m: "const cx = pc || cs.overflowX !== 'visible', cy = pc || cs.overflowY !== 'visible';" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
-     and "fromBody = !!bd && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
+     and "fromBody = !!BODY && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"keeps trying to find the vault folder if it starts before the vault is set up",
      lambda m: "if not vm or not self.ack_lock or not os.path.isdir(vd):" in hub_src() and "self._ack_stop.wait(0.5)" in hub_src()),
     ("SECURITY.md", r"fingerprints a result only after masking it, with an HMAC under a per-install secret beside\s+the log's signing key",

@@ -430,7 +430,7 @@ def offline_checks(td):
     sys.dont_write_bytecode = was
     js = sfm.read_js('#code"); alert(1); ("', "text")
     check("secret-fill read: the selector goes into its script as a JSON string (no way out of it), the text is bounded",
-          json.dumps('#code"); alert(1); ("') in js and str(sfm.READ_MAX) in js and "querySelectorAll(sel)" in js)
+          json.dumps('#code"); alert(1); ("') in js and str(sfm.READ_MAX) in js and "querySelectorAll(document, sel)" in js)
     for req, want in [({"mode": "open", "field": "text", "origins": [SITE], "value": "https://evil.example/x", "link_origin": SITE}, "the link isn't one"),
                       ({"mode": "open", "field": "text", "origins": [SITE], "value": "javascript:alert(1)", "link_origin": SITE}, "the link isn't one"),
                       ({"mode": "read", "field": "text", "origins": [SITE], "what": "html", "selector": "#x"}, "bad request")]:

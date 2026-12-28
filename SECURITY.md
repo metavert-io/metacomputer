@@ -1563,6 +1563,12 @@ that fails to open is closed at once).
   That's a guard against mistakes: the check runs in the page, which can disguise a field,
   so values from the vault go only through `metacomputer secrets fill --human` or
   `secrets code`, never through `web page`.
+- **A ref names one element, as the last read found it.** Each read takes every earlier mark
+  off the page and gives out its own. An action is refused, and says to read the page again,
+  when its ref isn't one of the last read's, when no element or more than one has it, or when
+  that element is hidden or isn't what was read any more (its kind, its name, the words a
+  button or a link shows). This check runs in the page too: it's for a page that changes
+  between a read and a click, not for one that sets out to pass one control off as another.
 - **Where it ends:** the remote-control port is unauthenticated, as these protocols are, so
   any program in the VM can reach it (the VM is one desktop user's, and nothing in it is
   trusted); these browsers are for checking and testing pages, never for signing in.
@@ -4969,10 +4975,11 @@ route to prefer where it's available. Virtual cards stay a recommendation, never
 **Accepted limits.** Three things the vault can't hold, by how payments work today: (1) the charge itself, once a card's
 details have gone to a site (above). The page's total is the page's own claim: the total check is a consistency check (the
 amount you approve is the one a person sees on that page), not proof against a deceptive page, which can show any total it
-likes. Such a page can also keep its real total from the vault's reader while a person still sees it: letters that look
-like Latin ones but aren't ("Total" with a Cyrillic letter for its "o"), a word split across elements or spaced out
-letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image or by CSS. In human mode the
-reader reads what a person sees, and an accessible name only where nothing visible stands (an icon button, an image):
+likes, or show a person one amount and give the vault another (what's checked of a total's digits is for ordinary pages,
+whose layout may hide or cover them). Such a page can also keep its real total from the vault's reader while a person
+still sees it: letters that look like Latin ones but aren't ("Total" with a Cyrillic letter for its "o"), a word split
+across elements or spaced out letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image
+or by CSS. In human mode the reader reads what a person sees, and an accessible name only where nothing visible stands (an icon button, an image):
 a page that puts its real amount or currency in an accessible name while showing something else (an `aria-label` on a
 button or on a select's option, which Firefox reports in place of the option's text) is such a page too. The reader
 refuses what it can tell is unclear, but it reads text, not pixels. Your approval of the amount shown and a single-use or merchant-locked card are
@@ -5054,14 +5061,20 @@ a purchase sends one.
    when it can be placed exactly: an inset (rounded corners taken as straight cuts inside them), a simple polygon (no edge
    crossing or running along another), a circle or ellipse (as a 16-sided polygon inside it), in px or %, and at most one
    polygon that isn't convex; any other shape, unit or box, or a transform other than a move on the way up (a scale,
-   rotation, zoom or motion path; with only overflow clips, a rotation or skew) counts as hidden. Neither it nor any
-   ancestor may be hidden or see-through, and its text not transparent or too small to read. And since those rules are
-   a list a page could fall outside of, the browser's own hit test must agree: with the total scrolled into view (every
-   scroll put back after), points inside each text that holds its digits and renders (one hidden or invisible isn't in
-   the text read either) must land on that text's own element or one of its ancestors within the total; covered by
-   anything (a box or frame inside the total too), clipped away by anything, out of view or `pointer-events: none`, and
-   it isn't shown). In human mode, the browser's showing text from the start of each line that says "total" or "due"
-   (at most 10 lines), with the 40 characters before it (the address bar names the site). Either way the text is read
+   rotation, zoom or motion path; with only overflow clips, a rotation or skew) counts as hidden, and neither it nor any
+   ancestor may be hidden). That's about the element's own box, and what's in it can be hidden in other ways. So each digit
+   and currency sign of the text read, with a number's points and commas, is looked at too, where the browser draws it, with
+   the total scrolled into view (every scroll put back after). It counts as seen when it's at least 6 pixels high and not
+   squeezed, piled up or cut short by an ellipsis; when at least a fifth of its strength is left after its colour's own
+   opacity and every opacity and filter around it; when it's clearly lighter or darker than what's drawn right behind it;
+   and when nothing is over it: the browser's own hit test lands on it, and a cover that lets clicks through counts by what
+   it draws. When one isn't seen (clipped away or out of view too), when digits are drawn in another order than they're
+   read in, when the total has `pointer-events: none`, or when something can't be told (a mask that does more than leave a
+   line at a box's edge, a blend, an SVG filter, a colour that can't be read), the total isn't shown. This is for ordinary pages, whose layout may hide, fade, cover, cut
+   off, shrink or recolour a total, or where the element named isn't the one on show; it isn't proof against a page built
+   to show a person one amount and give the vault another ("Accepted limits" above). In human mode, the browser's showing
+   text from the start of each line that says "total" or "due" (at most 10 lines), with the 40 characters before it (the
+   address bar names the site). Either way the text is read
    by whole lines, never around a match (a redesign after ten rounds of narrowing one): the label is one of a fixed set
    (`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total
    or Total payable; default Total; nothing else, so `Total: 1`, `Total US` before `$` or `Total VAT` can't take part of

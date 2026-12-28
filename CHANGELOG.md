@@ -365,6 +365,21 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **`web page` acts on the control its last read listed, or refuses** (`lib/page_guest.py`; SECURITY.md "Browsers of
+  their own"). After a page was read again, a ref such as `e1` could still reach the control that had it before (one the
+  page had hidden since, say) instead of the one listed now. Each read now takes the earlier marks off first, and a
+  click, fill, choice or upload is refused, with "read the page again", when the ref isn't one of the last read's, when
+  no element or more than one has it, or when that element is hidden or isn't what was read any more (its kind, its name,
+  the words a button or a link shows). A page kept open by an earlier version works on after one new read. Tests:
+  `tests/test_page_guest.py` (the page's side in a real headless Chromium, when one is found).
+- **`web read` gives all the text a page shows** (`lib/page_guest.py`; docs/commands.md). It read headings, paragraphs,
+  lists and tables only, in the page's main part: words right in a `div`, a section, a definition list or an element of
+  the page's own were left out, and so was everything in a form, and nothing said so. It now goes through the page as
+  it's shown, in reading order and each piece once, open shadow roots included, inside the same limits (`web page read
+  --text` too). Words in boxes with a gap between them are read apart ("12 $40"). Hidden text, menus, the page's own
+  header, footer and side columns, buttons and what's in fields stay out as before, and now in a paragraph, a list and a
+  table's cells too; an article's own header, notes and footer are read now, as is text beside the main part. Tests:
+  `tests/test_page_guest.py`.
 - **`SSH_CERT_TTL` is read as ssh-keygen reads it** (`scripts/lib.sh`). With `SSH_AUTH=cert`, `90` (seconds) counted as
   five minutes here, so a command's later connections could come with a certificate that had run out, and `1h30m` or
   `08m` ended a command at its second connection. For a lifetime this can't work out (`1h30m`, `1d`) each connection now
@@ -570,6 +585,17 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **A purchase's total counts as shown only when a person can see its digits** (the VM's `secret-fill`; SECURITY.md
+  "Paying for things", docs/payments.md). Each digit and currency sign of the total, with its points and commas, is now
+  looked at where the browser draws it: big enough, not cut short by an ellipsis, with enough left of it once every
+  colour, opacity and filter around it is taken together, clearly lighter or darker than what's behind it, in the order
+  it's read, and with nothing over it, a layer that lets clicks through included. What can't be told isn't shown (light
+  text on a picture with no colour of its own, say), and the purchase is refused, as before. This is for ordinary pages,
+  whose layout may hide, fade or cover a total; it isn't proof against a page built to deceive (SECURITY.md "Accepted
+  limits"). Ordinary totals read as they did (split into spans, beside words for screen readers, light on dark), and one
+  in a gradient cut to its own text is shown now too. It takes effect on a computer's next build: rebuild one you pay
+  from when you're ready (`metacomputer build --replace`, which replaces it and its clean snapshot). Tests:
+  `tests/test_secret_fill.py` (in a real headless Chromium, when one is found).
 - **The inner Claude's screens are masked like the output of `metacomputer sh`** (`lib/vm_claude.py`, `lib/vm_shell.py`;
   SECURITY.md "Claude inside the VM"). A key a site made is hidden on every screen `metacomputer claude` shows (`start`,
   `read`, `wait`, `send --wait`, a failed step's), and a line says how many were (`secrets_hidden` with `--json`). A
