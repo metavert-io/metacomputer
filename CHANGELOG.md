@@ -310,8 +310,8 @@ All notable changes to metacomputer are recorded here. The format follows
   then, and every start, sync, checkpoint, resize and delete refused what was on it ("it was replaced"). They're known by
   the drive's own UUID now. There's nothing to do: what an earlier version made is recognised by what's on it, and its
   record brought up to date at the next start (an S3 volume's at its next sync). Something nothing was ever saved on may
-  not be recognised; the refusal now says what to do then. A `volume delete` that refuses, or can't delete the image
-  (it's locked, say), no longer deletes the volume's checkpoint snapshots first.
+  not be recognised; the refusal now says what to do then. A `volume delete` that refuses, or can't delete one of the
+  volume's files (it's locked, say), no longer deletes the others first.
 - **`metacomputer start` on a computer that's already running no longer powers it off when it has a volume, a shared
   folder or a reference disk** (`bin/metacomputer`, `lib/storage.py`; docs/storage.md). `start` took what was mounted
   already for a failure and stopped the computer, with whatever was open in it. With everything attached as it started,

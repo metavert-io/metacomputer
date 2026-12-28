@@ -616,7 +616,7 @@ LOCKED = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
 def stays_put(st, dfd):
     """What shows, before it's tried, that a file (st, its stat) in the folder dfd can't be deleted; "" when nothing does."""
     if getattr(st, "st_flags", 0) & LOCKED:
-        return "it's locked. Unlock it (in the Finder: Get Info, Locked)"
+        return "it's locked. Unlock it (Get Info in the Finder, or chflags nouchg)"
     if getattr(os.fstat(dfd), "st_flags", 0) & LOCKED or not os.access(".", os.W_OK | os.X_OK, dir_fd=dfd):
         return "the folder it's in can't be written to. Make it writable again"
     return ""
@@ -652,7 +652,7 @@ def unlink_walked(path, rec=None, kind="volume", look=False):
         if look:
             why = stays_put(st, dfd)
             if why:
-                raise StorageError(f"{path} can't be deleted: {why}, then run this again")
+                raise StorageError(f"{path} can't be changed or deleted: {why}, then run this again")
             return
         if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
             os.chmod(leaf, 0o600, dir_fd=dfd, follow_symlinks=False)
@@ -2476,15 +2476,18 @@ def cmd_volume_delete(a):
 
 def delete_disk(a, rec, snaps):
     """With the volume and its checkpoints held (reserved). Everything is removed through walks (no link
-    followed), the image only while it's still the file that was made. Each file is looked at before anything is asked,
-    and one that shows it can't go refuses it whole; the image goes first, so while it can't, nothing does. Stopped after
-    that, running it again finishes it (a missing image is fine)."""
+    followed), the image only while it's still the file that was made. Each file it deletes or rewrites is looked at before
+    anything is asked, and one that shows it can't go refuses it whole; the image goes first, so while it can't, nothing
+    does. Stopped after that, running it again finishes it (a missing image is fine)."""
     keep = bool(getattr(a, "keep_image", False))
     extra = f" and its {len(snaps)} checkpoint snapshot(s)" if snaps else ""
     if not keep:
         unlink_walked(rec["path"], rec, look=True)
-    for snap in sorted({s for _, s in snaps if s}):
-        unlink_walked(snap, look=True)
+    for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:
+        unlink_walked(path, look=True)
+    # The checkpoints' lists and the volume's record are rewritten or removed too (a link may lead to their folder).
+    for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:
+        unlink_walked(os.path.realpath(path), look=True)
     if keep:
         confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']} (no longer a volume, no longer "
                 "protected)?", a.yes)
@@ -2498,7 +2501,7 @@ def delete_disk(a, rec, snaps):
                 unlink_walked(v["snapshot"])
         man["volumes"] = [v for v in man.get("volumes", []) if v.get("name") != a.name]
         atomic_json(m, man)
-    unlink_walked(rec["path"] + ".lock")
+    unlink_walked(sidecar_path(rec))
 
 
 def cmd_volume_resize(a):

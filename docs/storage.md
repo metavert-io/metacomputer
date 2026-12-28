@@ -86,11 +86,11 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   that way: it's refused, with what to do (move the file away, delete the volume, create it
   again).
 - **Deleting.** `volume delete NAME` deletes the image, its checkpoint snapshots and the
-  files on it (copy out what you need first). All of them are looked at before anything
-  goes: where one is locked, or the image can't be told to be the volume's, nothing is
-  deleted. With `--keep-image` the image file stays where
-  it is, no longer a volume and no longer protected; it can't be attached again (create a
-  new volume instead).
+  files on it (copy out what you need first). All of them, the lock file beside the image
+  and the records of them are looked at before anything goes: where one is locked, or the
+  image can't be told to be the volume's, nothing is deleted. With `--keep-image` the image
+  file stays where it is, no longer a volume and no longer protected; it can't be attached
+  again (create a new volume instead).
 - **Survives** `reset`, `restore`, `baseline` and `build --replace`.
 - **Checkpoints.** `metacomputer checkpoint NAME --with-volumes` also snapshots every
   disk volume in `VOLUMES` (an APFS clone when the image is on APFS, which is instant

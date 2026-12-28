@@ -5237,12 +5237,15 @@ CLAIMS = [
                     r"files keep their numbers for good \(APFS, HFS\+\): there, one with another number is another file\. There's no "
                     r"re-binding in place",
      lambda m: made_files_told()),
-    ("docs/storage.md", r"All of them are looked at before anything goes: where one is locked, or the image can't be told to be the "
-                        r"volume's, nothing is deleted",
+    ("docs/storage.md", r"All of them, the lock file beside the image and the records of them are looked at before anything goes: where "
+                        r"one is locked, or the image can't be told to be the volume's, nothing is deleted",
      lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
      and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
-     and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)') < f.find("unlink_walked(snap, look=True)")
-          < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n') < f.find('unlink_walked(v["snapshot"])'))(
+     and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
+          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
+          < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
+          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
          py_top_fn("lib/storage.py", "delete_disk"))),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "

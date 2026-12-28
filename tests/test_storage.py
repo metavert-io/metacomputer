@@ -3710,13 +3710,15 @@ def test_delete_refused_whole():
         return [os.path.lexists(rec["path"]), os.path.exists(snap), bool(storage.reg_load("volume", rec["name"])),
                 [s for _, s in storage.snapshots_of(rec["name"])] == [snap]]
 
-    def delete(rec):
-        return refusal(storage.cmd_volume_delete, Args(name=rec["name"], yes=True))
+    def delete(rec, **more):
+        return refusal(storage.cmd_volume_delete, Args(name=rec["name"], yes=True, **more))
 
-    def refused(what, rec, snap, *said):
-        e = delete(rec)
+    def refused(what, rec, snap, *said, **more):
+        lists = {m: open(m).read() for m, _ in storage.snapshots_of(rec["name"])}
+        e = delete(rec, **more)
         check(f"volume delete, {what}: refused, saying so, with all of it still there", e is not None and "CRASH" not in e
-              and all(w in e for w in said) and all(left(rec, snap)), (e, left(rec, snap)))
+              and all(w in e for w in said) and all(left(rec, snap)) and lists
+              and all(open(m).read() == was for m, was in lists.items()), (e, left(rec, snap)))
 
     rec, snap = volume("dwread")
     os.chmod(rec["path"], 0)
@@ -3734,14 +3736,25 @@ def test_delete_refused_whole():
     check("...and once it can be read, the volume's own filesystem in it tells, and it goes", e is None
           and not any(left(rec, snap)), (e, left(rec, snap)))
 
-    for what, name in (("its image", "dwimage"), ("its checkpoint's snapshot", "dwsnap")):
-        rec, snap = volume(name)
-        path = snap if name == "dwsnap" else rec["path"]
-        os.chflags(path, stat.UF_IMMUTABLE)
-        try:
-            refused(f"{what} locked (Finder's Locked)", rec, snap, path, "it's locked")
-        finally:
-            os.chflags(path, 0)
+    # Every file it deletes or rewrites, one at a time, locked before it begins.
+    for name, what, path_of in (
+            ("dwimage", "its image", lambda rec, snap: rec["path"]),
+            ("dwsnap", "its checkpoint's snapshot", lambda rec, snap: snap),
+            ("dwlock", "its lock file", lambda rec, snap: storage.sidecar_path(rec)),
+            ("dwlist", "its checkpoint's list", lambda rec, snap: storage.snapshots_of(rec["name"])[0][0]),
+            ("dwrecord", "its record", lambda rec, snap: storage.reg_path("volume", rec["name"]))):
+        for keep in (False, True) if name != "dwimage" else (False,):          # (an image that's kept isn't touched)
+            rec, snap = volume(name + "-kept" if keep else name)
+            path = path_of(rec, snap)
+            if name == "dwlock":                    # (left by a VM of this computer)
+                storage.atomic_json(path, {"host": storage.hostname(), "vm": "gone", "since": "before"}, mode=0o644)
+            os.chflags(path, stat.UF_IMMUTABLE)
+            try:
+                refused(f"{what} locked (Finder's Locked)" + (", the image to be kept" if keep else ""), rec, snap, path,
+                        "it's locked", keep_image=keep)
+            finally:
+                if os.path.exists(path):
+                    os.chflags(path, 0)
     rec, snap = volume("dwfolder")
     folder = os.path.dirname(rec["path"])
     mode = stat.S_IMODE(os.stat(folder).st_mode)
