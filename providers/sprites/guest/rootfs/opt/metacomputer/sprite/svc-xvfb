@@ -3,7 +3,7 @@
 # (Xvfb: there's no GPU, and Xorg's dummy driver would add nothing without /dev/uinput). As root, here: /dev/shm made
 # large enough for Firefox (64 MB on a Sprite). Then everything else (what a restored checkpoint brings back cleared, the
 # X cookie and the server) inside the session's namespaces (in-session, xvfb-inner): nothing of the desktop user's runs
-# outside, and what runs there is seen only from there.
+# outside, and the process number in an X server's lock is one of the session's own.
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
