@@ -12,7 +12,7 @@ What comes back is untrusted (the guest's word, from the account the agent's des
 and a deadline (lib/boundedrun.py), and only one marker line of it is taken.
 
     raw = run(transport, "snippet", code, timeout)    # {"ran", "rc", "timed_out", "seconds", "out", "err", "error"}
-    outcome(raw, "snippet")                           # ("passed" | "failed" | "inconclusive", exit, detail)
+    outcome(raw, "snippet", mask)                     # ("passed" | "failed" | "inconclusive", exit, detail)
     bench_result(raw)                                 # bench's own result dict, as its check_task always made it
 
 A transport is a function (remote_command, stdin_bytes, timeout_s) -> (rc, stdout_bytes, stderr_bytes), raising
@@ -90,7 +90,8 @@ for ln in reversed(out.splitlines() if p.get("kind") == "snippet" else []):
         break
 print("MCOMP-CHECK " + json.dumps({"rc": rc, "timed_out": timed, "seconds": round(time.time() - t0, 2),
                                    "out": out[-16384:].decode("utf-8", "replace"),
-                                   "err": err[-4096:].decode("utf-8", "replace"), "report": rep}))
+                                   "err": err[-4096:].decode("utf-8", "replace"), "report": rep,
+                                   "cut": {"out": len(out) > 16384, "err": len(err) > 4096}}))
 '''
 
 
@@ -126,7 +127,8 @@ def run(transport, kind, code, timeout=TIMEOUT_DEFAULT):
     """One check in the guest. kind: "snippet" (code: the snippet, run with bench's helpers) or "script" (code: the
     script's text). Returns the raw result: ran (the guest's bootstrap answered), rc (the check's exit status; None
     when it was ended at its deadline or never started), timed_out, seconds, out and err (the ends of what the check
-    printed: untrusted), error (why there's no answer from the guest, or None)."""
+    printed: untrusted), cut (whether each is only an end), error (why there's no answer from the guest, or None: err is
+    then what came back instead, whole)."""
     t = clamp_timeout(timeout)
     payload = {"kind": kind, "timeout": t,
                "program": snippet_program(code) if kind == "snippet" else code}
@@ -157,11 +159,11 @@ def run(transport, kind, code, timeout=TIMEOUT_DEFAULT):
                        timed_out=got.get("timed_out") is True,
                        seconds=got.get("seconds") if isinstance(got.get("seconds"), (int, float)) else None,
                        out=str(got.get("out") or ""), err=str(got.get("err") or ""),
+                       cut={k: not (isinstance(got.get("cut"), dict) and got["cut"].get(k) is False) for k in ("out", "err")},
                        report=got.get("report") if isinstance(got.get("report"), str) else None,
                        report_sent="report" in got)
             return raw
-    raw["error"] = (f"the guest gave no result (exit {rc}): " + (err or out).strip()[-300:]) if (err or out).strip() \
-        else f"the guest gave no result (exit {rc})"
+    raw.update(error=f"the guest gave no result (exit {rc})", err=(err or out).strip())
     return raw
 
 
@@ -197,7 +199,12 @@ def bench_result(raw):
         if raw.get("timed_out"):
             said = "the check didn't finish within its time in the guest" + (": " + said if said else "")
         return {"pass": False, "score": 0.0, "checks": [], "error": said[-400:]}
-    return {"pass": False, "score": 0.0, "checks": [], "error": (raw.get("error") or "")[-400:]}
+    return {"pass": False, "score": 0.0, "checks": [], "error": no_answer(raw, raw.get("err") or "")[-400:]}
+
+
+def no_answer(raw, said):
+    """Why there's no answer from the guest, with the end of what came back instead (said)."""
+    return (raw.get("error") or "no answer from the guest") + (": " + said[-300:] if said else "")
 
 
 def clean_detail(text, limit=DETAIL_MAX):
@@ -209,24 +216,30 @@ def clean_detail(text, limit=DETAIL_MAX):
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-def outcome(raw, kind):
+def outcome(raw, kind, mask=None):
     """(result, exit, detail) of one check: passed, failed or inconclusive (exit: the check's status, or None).
     A script: exit 0 passed, 1 failed, anything else inconclusive. A snippet: its report passed or failed, when it then
     ended with exit 0; no report (an error), one with no items, or an exit other than 0 inconclusive. A deadline
-    passed, an error or no answer from the guest: inconclusive."""
+    passed, an error or no answer from the guest: inconclusive.
+    mask(text, cut), for a detail that's kept: the guest's words with the secrets in them hidden (cut: their start was cut
+    off in the guest). It gets all of them, before one line is taken and cut to DETAIL_MAX, so that what says a value is a
+    secret can stand on another line and no half of one is left. The result and the exit never depend on it."""
+    def said(name):
+        text = raw.get(name) or ""
+        return mask(text, (raw.get("cut") or {}).get(name, False)) if mask and text else text
     if not raw.get("ran"):
-        return "inconclusive", None, clean_detail(raw.get("error") or "no answer from the guest")
+        return "inconclusive", None, clean_detail(no_answer(raw, said("err")))
     rc = raw.get("rc")
     if raw.get("timed_out"):
-        return "inconclusive", rc, clean_detail("timed out in the guest" + (": " + raw["out"].strip().splitlines()[-1]
-                                                                             if raw.get("out", "").strip() else ""))
+        tail = said("out").strip().splitlines()
+        return "inconclusive", rc, clean_detail("timed out in the guest" + (": " + tail[-1] if tail else ""))
     if kind == "snippet":
         r = report_in(raw)
         if r is None:
-            tail = (raw.get("err") or raw.get("out") or "").strip().splitlines()
+            tail = said("err" if raw.get("err") else "out").strip().splitlines()
             return "inconclusive", rc, clean_detail("no report: " + (tail[-1] if tail else f"exit {rc}"))
         if rc != 0:                     # a report, then an error (or a report-shaped line the snippet printed): unsure
-            tail = (raw.get("err") or "").strip().splitlines()
+            tail = said("err").strip().splitlines()
             return "inconclusive", rc, clean_detail(f"the snippet ended with exit {rc} after its report"
                                                     + (": " + tail[-1] if tail else ""))
         listed = r.get("checks")
@@ -238,8 +251,9 @@ def outcome(raw, kind):
             return "inconclusive", rc, "the snippet added no items (C.add), so it checked nothing"
         detail = "; ".join(f"{i.get('name')}: {'ok' if i.get('ok') else 'no'}"
                            + (f" ({i.get('detail')})" if str(i.get("detail") or "") else "") for i in items)
-        return ("passed" if r.get("pass") is True else "failed"), rc, clean_detail(detail or f"score {r.get('score')}")
-    lines = (raw.get("out") or "").strip().splitlines() or (raw.get("err") or "").strip().splitlines()
+        detail = clean_detail((mask(detail, False) if mask else detail) or f"score {r.get('score')}")
+        return ("passed" if r.get("pass") is True else "failed"), rc, detail
+    lines = said("out").strip().splitlines() or said("err").strip().splitlines()
     detail = clean_detail(lines[-1] if lines else f"exit {rc}")
     if rc == 0:
         return "passed", rc, detail

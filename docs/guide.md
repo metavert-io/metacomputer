@@ -468,7 +468,7 @@ metacomputer secrets unlock --for 2h     # keep this terminal open
 ```bash
 metacomputer claude --token claude-sub --show      # install if needed, a 1-hour token, start it in tmux
 metacomputer claude send "Write a CSV parser in ~/claude-work/parse.py, with tests" --wait
-metacomputer claude read --lines 80                # its screen and history, escaped
+metacomputer claude read --lines 80                # its screen and history, escaped, keys a site made masked
 metacomputer claude keys 1                         # answer a question it asks (or Enter, Escape, BTab, y, n)
 metacomputer claude status                         # running? the token's time left
 metacomputer claude renew --ttl 1h                 # the same token lives longer; Claude Code keeps running

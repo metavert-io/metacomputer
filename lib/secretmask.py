@@ -18,9 +18,9 @@ What counts as a credential is data (lib/secret_formats.json), never code:
 - a long, high-entropy string next to a label that names a key, secret, token or password (the same line or the two
   lines before it, an accessibility node whose name says so, or one of the two rows before it);
 - on a capture rule's site (the vault's capture-sites.json) and inside a `secrets capture --begin` shield: every long,
-  high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`: words_ok) while
-  a value is held or shown, the same but a run of words, short numbers and file extensions joined by hyphens,
-  underscores, dots or slashes (a file's name, a slug, a version: wordy());
+  high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`, `claude`, `task
+  verify`: words_ok) while a value is held or shown, the same but a run of words, short numbers and file extensions
+  joined by hyphens, underscores, dots or slashes (a file's name, a slug, a version: wordy());
 and never by a guess (a label nearby) in the driver's own ids (told by their shape: _DRIVER_ID), the host of an address
 (https://host/...) or the number in a `name=number` pair the driver writes (window_id=12345678): a `name=value` token
 whose name is lowercase words is passed over only when its value is digits alone or a driver id, and otherwise masked

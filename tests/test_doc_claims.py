@@ -18,6 +18,7 @@ weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses
 import ast
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -350,6 +351,26 @@ def claude_escaped():
     c = raw(VC)
     return ("isatty" not in c and 'clean(out["screen"])' in c and 'clean(f.extra["screen"])' in c
             and vm_claude.clean("a\x1b]52;c;QQ==\x07‮b") == "a\\x1b]52;c;QQ==\\x07\\u202eb")
+
+
+def claude_masked():
+    """Every screen comes from run_step, which has it masked by `metacomputer sh`'s own step (one that can't be checked is
+    its withheld note) before anything returns, prints or keeps it; the keeper's look takes the fields alone."""
+    return ('screen, res["_secrets_hidden"] = masked_screen(st)' in vc_fn("run_step")
+            and 'vm_shell.masked_streams(None, {"stdout": st})' in vc_fn("masked_screen")
+            and re.findall(r"(?<!def )\bparse_output\((.*)", raw(VC)) == [
+                "out)", "text)[1] or text.strip(), hid", 'vm_shell.shown_bytes(st, "stdout"))[0], True']
+            and '" ({hint})\\n".encode() if hint else WITHHELD) for k in names}, 1' in raw("lib/vm_shell.py"))
+
+
+def token_on_a_screen():
+    """The proxy's token is masked beside its name and may not be alone; the Mac keeps its id, not the token."""
+    import secretmask
+    made_up = "mct_" + base64.urlsafe_b64encode(hashlib.sha256(b"a made-up token").digest()[:24]).decode()
+    return (all(made_up not in secretmask.mask_text(f"{n}={made_up}") for n in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"))
+            and secretmask.mask_text(made_up) == made_up and '"token_id": tok["token_id"]' in vc_fn("do_start"))
+
+
 
 
 def card_media_by_bytes():
@@ -2031,12 +2052,21 @@ CLAIMS = [
      lambda m: claude_acting()),
     ("SECURITY.md", r"it's refused while `VM_SHELL=off`, or under the bounded driver with `VM_SHELL=auto`, before any token is "
                     r"asked for", lambda m: claude_refused_first()),
-    ("SECURITY.md", r"with `ACTION_LOG=on`, each step is a signed `vm_claude` record\. The prompt text and the screens read "
-                    r"back are kept only with `ACTION_LOG_TEXT=keep`",
+    ("SECURITY.md", r"with `ACTION_LOG=on`, each step is a signed `vm_claude` record\. The prompt text, the\s+screens read "
+                    r"back \(masked, as below\) and keys that spell something out \(`claude keys 4 7 1`\)\s+are kept only with "
+                    r"`ACTION_LOG_TEXT=keep`",
      lambda m: vm_claude.TOOL == "vm_claude" and 'rec[k] = v["text"] if keep else {"redacted": True' in vc_fn("run_step")
+     and 'elif k == "keys" and not keep and sum(len(x) == 1 for x in v) > 1:' in vc_fn("run_step")
      and re.search(r"if keep_text:\s+out\[k\]\[\"text\"\]", raw("lib/vm_shell.py")) is not None),
     ("SECURITY.md", r"what comes back from the VM \(its screen, its fields\) is parsed strictly and escaped before it is "
                     r"printed, on a terminal or not", lambda m: claude_escaped()),
+    ("SECURITY.md", r"A key a site made is masked on every screen\s+shown \(`start`, `read`, `wait`, `send --wait`, a failed "
+                    r"step's\), as in the output of\s+`metacomputer sh` \(\"Keys a site makes \(capture\)\"\)\. A screen that "
+                    r"can't be checked is\s+withheld: a note stands in its place, and what the step did still counts",
+     lambda m: claude_masked()),
+    ("SECURITY.md", r"If the inner Claude prints it beside its name, as in its\s+environment, it's masked like any key with a "
+                    r"label\. Printed alone it may not be: the Mac\s+doesn't hold the token after `start`, so it can't look for it",
+     lambda m: token_on_a_screen()),
     ("SECURITY.md", r"It's made only for a session that still runs, and only from the Mac: nothing in the VM can ask for "
                     r"one\. The vault's limits for renewals apply \(\"API keys\" above\)\. A refused or failed renewal is "
                     r"reported with the token's id", lambda m: claude_renew()),
@@ -5276,6 +5306,14 @@ CLAIMS = [
      and "--author" not in raw("lib/tasks.py")),
     ("SECURITY.md", r"At most (\d+) characters per check, on one line,\s+control characters shown as `\?`",
      lambda m: int(m[1]) == 200 and "DETAIL_MAX = 200" in raw("lib/check.py")),
+    ("SECURITY.md", r"in all a check printed, before one line of it is\s+taken, cut and saved, and again when `task show` shows "
+                    r"one an older version saved\.\s+When that can't be checked, a fixed note takes the detail's place, and the "
+                    r"check's\s+result still counts",
+     lambda m: 'check.outcome(raw, c["kind"], mask)' in function_src("lib/tasks.py", "run_checks")
+     and "return capture_gate.mask_text([text])[0][0]" in function_src("lib/tasks.py", "masker")
+     and function_src("lib/tasks.py", "masker").count("return DETAIL_WITHHELD") == 2
+     and "return mask(text, (raw.get(\"cut\") or {}).get(name, False)) if mask and text else text" in raw("lib/check.py")
+     and 'ch["detail_untrusted"] = mask(str(ch["detail_untrusted"]))' in function_src("lib/tasks.py", "cmd_show")),
     ("SECURITY.md", r"Each run writes a new verdict file\s+\(created, never opened over one\)\. `results/` and every task "
                     r"folder are 0700 and\s+the task's own records in them \(task.json, the contract, verdicts,\s+"
                     r"artifacts.json\) 0600",
@@ -7350,6 +7388,8 @@ def capture_claims():
         ("SECURITY.md", r"`metacomputer sh` and `inspect` mask their output with what the hub holds",
          lambda m: "texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)" in vsh
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
+        ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints",
+         lambda m: claude_masked() and "return capture_gate.mask_text([text])[0][0]" in function_src("lib/tasks.py", "masker")),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
         ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a bind read any of whose\s+tabs is on one, or that lists more than 256 while any rule exists; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, or aims at one by an element token \(even beside a window id\), a pid, an app or a name,\s+while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one\s+its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and\s+only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it\s+knows of a window's site; a tab's snapshot is held, and changes none, as are the clipboard's, a script's,\s+`parse_visual_regions`' and the desktop's results\), masks every long random string and keeps none\s+of the VM's free text",
@@ -7488,7 +7528,7 @@ def capture_claims():
          and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
          and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
          and "not tok.isdigit() and entropic(tok, lmin, lbits))" in sm),
-        ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`\) while a value is held or shown, every long random string leaves out a run of words, short numbers and\s+extensions joined by `-`, `_`, `\.` or `/`",
+        ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`, `claude`, `task verify`\) while a value is held or shown, every long random string leaves out a run of\s+words, short numbers and extensions joined by `-`, `_`, `\.` or `/`",
          lambda m: "RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
          and "_v, n = secretmask.mask_value(box, strong=strong, words_ok=True)" in gate

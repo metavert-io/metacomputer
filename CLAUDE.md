@@ -118,12 +118,12 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   screenshots of a window from the read that showed a key until a whole read of it shows none (any route: batch steps,
   scripts, files, the desktop), stops and quarantines the driver's recording, and hands a value only to the vault's
   socket. No field is passed over for its name. Commands that reach the computer outside the hub (`sh`, `inspect`,
-  `shot`, `get`, `task finish`, `record stop`, the copies) ask the hub through `lib/capture_gate.py` and fail closed.
-  Detectors are data: a new format is an entry in `lib/secret_formats.json` with a case, never a code path or a vendor's
-  name. Only the user runs `rule add capture`, `rule remove` of a capture rule, `dest add|remove`, `capture-policy`,
-  `capture rollback` and `secrets held|release` (the hub checks the asking process too: `owner_terminal_peer`), at their
-  own terminal; a destination's program runs only in the vault (pinned, from `/`, a fixed
-  environment, the value on its stdin as one value, its output dropped), never in the VM or a shell, and every
+  `claude`, `task verify`, `shot`, `get`, `task finish`, `record stop`, the copies) ask the hub through
+  `lib/capture_gate.py` and fail closed. Detectors are data: a new format is an entry in `lib/secret_formats.json` with
+  a case, never a code path or a vendor's name. Only the user runs `rule add capture`, `rule remove` of a capture rule,
+  `dest add|remove`, `capture-policy`, `capture rollback` and `secrets held|release` (the hub checks the asking process
+  too: `owner_terminal_peer`), at their own terminal; a destination's program runs only in the vault (pinned, from `/`,
+  a fixed environment, the value on its stdin as one value, its output dropped), never in the VM or a shell, and every
   destination is checked before the first gets anything. No value in an answer, a log, an audit record or an event; a
   site that isn't a rule's stays out of what may leave the Mac; only a stored value has a fingerprint. Tests: `python3
   tests/test_secret_capture.py` (no VM).

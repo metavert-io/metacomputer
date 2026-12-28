@@ -2151,6 +2151,11 @@ done; `task verify` runs them and keeps each verdict
 - **Check details are untrusted.** At most 200 characters per check, on one line,
   control characters shown as `?`; `task show` labels them as the guest's words,
   and escapes them on a terminal.
+- **A secret a site made is masked in them**, as in the output of `metacomputer sh`
+  ("Keys a site makes (capture)"): in all a check printed, before one line of it is
+  taken, cut and saved, and again when `task show` shows one an older version saved.
+  When that can't be checked, a fixed note takes the detail's place, and the check's
+  result still counts.
 - **Kept, never rewritten, not sealed.** Each run writes a new verdict file
   (created, never opened over one). `results/` and every task folder are 0700 and
   the task's own records in them (task.json, the contract, verdicts,
@@ -4029,10 +4034,14 @@ what that user can:
 - `stop --revoke` revokes the token from the Mac even when the VM can't be reached or
   refuses, and keeps the session's record (and exits non-zero) until both are done, so
   running it again finishes the job;
-- with `ACTION_LOG=on`, each step is a signed `vm_claude` record. The prompt text and the
-  screens read back are kept only with `ACTION_LOG_TEXT=keep`;
+- with `ACTION_LOG=on`, each step is a signed `vm_claude` record. The prompt text, the
+  screens read back (masked, as below) and keys that spell something out (`claude keys 4 7 1`)
+  are kept only with `ACTION_LOG_TEXT=keep`;
 - what comes back from the VM (its screen, its fields) is parsed strictly and escaped
-  before it is printed, on a terminal or not.
+  before it is printed, on a terminal or not. A key a site made is masked on every screen
+  shown (`start`, `read`, `wait`, `send --wait`, a failed step's), as in the output of
+  `metacomputer sh` ("Keys a site makes (capture)"). A screen that can't be checked is
+  withheld: a note stands in its place, and what the step did still counts.
 
 **Where it ends:**
 - **The guards cover what goes through metacomputer, not what the inner Claude does.**
@@ -4049,9 +4058,11 @@ what that user can:
   ends. Prompt injection in what the inner Claude reads could lead it to misuse the token
   or the VM, within that API and that VM. Keep `--ttl` short, renew it only while you
   want it working, and stop with `--revoke`.
-- **A screen can show the token.** If the inner Claude prints its own environment, `read`
-  shows it, and with `ACTION_LOG_TEXT=keep` the action log keeps that screen. The Mac
-  doesn't hold the token after `start`, so it can't blank it.
+- **A screen can show the token.** If the inner Claude prints it beside its name, as in its
+  environment, it's masked like any key with a label. Printed alone it may not be: the Mac
+  doesn't hold the token after `start`, so it can't look for it. Then `read` shows it, and
+  with `ACTION_LOG_TEXT=keep` the action log keeps that screen. A key that the screen breaks
+  over two lines is masked only as far as each part still looks like one.
 - **Claude Code comes from Anthropic's installer** (https://claude.ai/install.sh, over
   HTTPS, as the desktop user, saved whole before it runs). Its integrity is the installer's
   and Anthropic's. In a VM that is already compromised it's just another program the VM
@@ -4077,7 +4088,8 @@ there until a live run passes.
 
 **The threat model, plainly.** What must hold:
 - **(a) No accidental exposure in normal use.** A value never reaches an agent that means no harm through a
-  metacomputer tool's output, an error or a hub note; the CLI's output (`sh`, `inspect`, `get`, the `--json` fields);
+  metacomputer tool's output, an error or a hub note; the CLI's output (`sh`, `inspect`, `claude`, `task verify`,
+  `get`, the `--json` fields);
   the action log, `hub.log`, an audit record or an event; a screenshot or a recording.
 - **(b) Hostile pages and VM content** can't fake a site's provenance, plant a value under a name or site outside a
   rule, overwrite a value without `--rotate`, make masking fail open (odd encodings, bytes that aren't UTF-8, a cut in a
@@ -4429,7 +4441,8 @@ any other. Destinations and rules are recorded when they're made (`dest_add`, `r
 **Outside the hub.** `metacomputer sh` and `inspect` mask their output with what the hub holds (each value as its
 handle) and the detectors, every byte of it (output that isn't UTF-8 is checked all the same), the run of key-like
 characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side), and
-every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
+every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld.
+`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
 value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose
@@ -4500,8 +4513,8 @@ no client connected, no call running, no recording, nothing held or shown.
   and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
   known format that covers only the start of the value leaves the rest to be judged too); digits alone are never a
   labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
-  `inspect`) while a value is held or shown, every long random string leaves out a run of words, short numbers and
-  extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
+  `inspect`, `claude`, `task verify`) while a value is held or shown, every long random string leaves out a run of
+  words, short numbers and extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
   pieces: a hex id, a hash, base64, a code in groups or of several long numbers (or of more than three numbers, or
   more than ten digits in its numbers), words each with a number and a key's
   shape are still masked (and a `name=` pair next to a label is still a labelled secret, a run of words or not),

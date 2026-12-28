@@ -297,6 +297,15 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **The inner Claude's screens are masked like the output of `metacomputer sh`** (`lib/vm_claude.py`, `lib/vm_shell.py`;
+  SECURITY.md "Claude inside the VM"). A key a site made is hidden on every screen `metacomputer claude` shows (`start`,
+  `read`, `wait`, `send --wait`, a failed step's), and a line says how many were (`secrets_hidden` with `--json`). A
+  screen that can't be checked is withheld and a note says why; what the step did still counts. With `ACTION_LOG=on`,
+  `claude keys` that spell something out are recorded as how many they were.
+- **`metacomputer task verify` masks keys a site made in what its checks print** (`lib/check.py`, `lib/tasks.py`;
+  SECURITY.md "Verified task outcomes") before a line of it is cut and saved. Details that can't be checked are replaced
+  by a note, and the result still counts. `task show` masks the ones saved before; their files keep what they had, so if
+  a check of yours printed a key, delete that task's folder in `results/`.
 - **Keys a site made are looked for in every field** (`lib/secretmask.py`; SECURITY.md "Keys a site makes (capture)").
   One in a field named like an id, or written after two slashes, is masked like any other. Only the driver's own ids,
   by their exact form, and the host of an address are left as they are.

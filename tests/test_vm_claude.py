@@ -7,7 +7,7 @@ No VM, no vault, no Claude Code, no network. Stand-ins:
 - the vault: a fake `metacomputer` (MCOMP_SELF) that answers `secrets list|token|tokens|revoke`
   with a dummy token and records its arguments;
 - Claude Code: a fake `claude` that records its arguments and environment (hashes only), turns
-  on bracketed paste, and writes down every prompt it gets;
+  on bracketed paste, writes down every prompt it gets, and can show a made-up key;
 - curl (Anthropic's installer, which installs the fake), xfce4-terminal (records its arguments).
 tmux is the real one when this Mac has it (Homebrew's), on a private socket folder; without it the
 checks that need a running session are skipped and say so.
@@ -15,7 +15,10 @@ checks that need a running session are skipped and say so.
 Run:
     python3 tests/test_vm_claude.py
 """
+import contextlib
+import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -36,6 +39,7 @@ SSH_PORT = runports.port()
 CLAUDE_PY = os.path.join(LAB, "lib", "vm_claude.py")
 GUEST = os.path.join(LAB, "lib", "vm_claude_guest.sh")
 TOKEN = "mct_" + "Q" * 6 + "dummyTokenValue0123456789"   # 35 characters after mct_, like the vault's 32
+KEY = "gh" + "p_" + "DummyTokenForTests0123456789abcdefABCD"      # a key a site made: made up, joined from pieces
 results = []
 skipped = []
 
@@ -150,13 +154,14 @@ rec = {"argv": sys.argv[1:], "cwd": os.getcwd(), "oauth_sha": sha(os.environ.get
        "umask": oct(os.umask(0o022))}
 json.dump(rec, open(os.path.join(home, "fake-claude.json"), "w"))
 mode = open(os.path.join(home, "fake-claude-mode")).read().strip() if os.path.exists(os.path.join(home, "fake-claude-mode")) else ""
+key = open(os.path.join(home, "fake-claude-key")).read() if os.path.exists(os.path.join(home, "fake-claude-key")) else ""
 out = sys.stdout
 if mode == "die":
-    out.write("Invalid API key \x1b]0;evil-title\x07 Please run /login\n")
+    out.write("Invalid API key \x1b]0;evil-title\x07 Please run /login\n" + (key and "the page shows %s now\n" % key))
     out.flush()
     sys.exit(1)
 tty.setraw(0)
-out.write("\x1b[?2004hfake claude ready\r\n> ")
+out.write("\x1b[?2004hfake claude ready\r\n" + (key and "the page shows %s now\r\n" % key) + "> ")
 out.flush()
 buf, paste, data = "", False, b""
 inbox = os.path.join(home, "fake-claude-inbox.jsonl")
@@ -164,6 +169,8 @@ def submit(text):
     with open(inbox, "a") as f:
         f.write(json.dumps(text) + "\n")
     out.write("\r\nGOT[%d]: %s\r\n" % (len(text), text.replace("\n", " | ")))
+    if text == "show the key":
+        out.write("the page shows %s now\r\n" % key)
     if text == "hostile":
         out.write("look \x1b]52;c;SGVsbG8=\x07 here \u202eevil\u202c\r\n")
     if text == "slow":
@@ -279,11 +286,15 @@ def mc(td, *args, stdin=None, timeout=120, **env):
                           capture_output=True, text=True, timeout=timeout, env=env_for(td, **env))
 
 
-def js(r):
+def js_text(text):
     try:
-        return json.loads(r.stdout)
+        return json.loads(text)
     except ValueError:
         return {}
+
+
+def js(r):
+    return js_text(r.stdout)
 
 
 def vault_calls(td):
@@ -393,7 +404,6 @@ def unit_checks():
     o = p(["keys", "Escape", "C-c", "1", "BTab", "Enter", "y"])
     check("keys: named keys, C-x and single characters", o["keys"] == ["Escape", "C-c", "1", "BTab", "Enter", "y"])
     o = p(["send", "-"])
-    import io
     check("send - reads the text from stdin", vc.read_text(o, io.BytesIO("from stdin\n".encode())) == "from stdin\n")
     try:
         vc.read_text(p(["send", "-"]), io.BytesIO(b"x" * (vc.MAX_TEXT + 1)))
@@ -447,6 +457,158 @@ def unit_checks():
           f == {"claude": "2.1.327 (Claude Code)", "exit": "0"} and TOKEN not in json.dumps(f), f)
     check("escaping: control characters, OSC 52 and bidi overrides are shown as escapes",
           vc.clean("a\x1b]52;c;QQ==\x07b\u202ec") == "a\\x1b]52;c;QQ==\\x07b\\u202ec")
+
+
+# --- keys on its screen -------------------------------------------------------------------------------------
+def leaked(text):
+    """Any 8 characters in a row of KEY."""
+    return [KEY[i:i + 8] for i in range(len(KEY) - 7) if KEY[i:i + 8] in text]
+
+
+def mask_checks():
+    """Every screen goes through the step `sh`'s output goes through before it's printed. The VM's answer and the hub's
+    are stand-ins here; masked_group has a real session."""
+    vs = vc.vm_shell
+    gate, kept = vs.capture_gate, "correct horse battery"          # (kept: a value only the hub knows is one)
+    saved = vs.run_guarded, gate.mask_text, gate.stale_hint, os.environ.get("MCOMP_RUN_DIR")
+    asked, records = [], []
+
+    def run(*argv, screen=f"● The page shows {KEY} now, and {kept}\n> \n", code=0, cut=None):
+        """(exit code, stdout, stderr) of `metacomputer claude ARGV` when the VM shows that screen."""
+        raw = ("@mc state running\n@mc sent yes\n@mc claude 2.1.327 (Claude Code)\n"
+               + (f"@mc screen-begin\n{screen}@mc screen-end\n" if screen else "")).encode()
+        st = {"bytes": len(raw), "sha256": "", "truncated": False, "head": raw, "tail": b""}
+        if cut:                                                     # an answer over the limit, cut there
+            at = raw.index(KEY.encode()) + cut
+            st.update(bytes=len(raw) + 900000, truncated=True, head=raw[:at], tail=raw[at:])
+
+        def guarded(*_a, log_args=None, **_k):
+            records.append((log_args(False), log_args(True)))
+            return {"status": "exited", "exit_code": code, "_streams": {"stdout": st}}, code
+        vs.run_guarded = guarded
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = vc.main(["--transport", "1", "true", *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def hub(texts, env=None, info=None):
+        """The hub's answer: what it holds as a handle, every long random string masked while it holds one."""
+        asked.append(len(texts))
+        info.update(strong=True, why="What holds it: a value from a page.")
+        n = sum(t.count(kept) for t in texts)
+        return [t.replace(kept, "⟦secret habc234: a value from a page⟧") for t in texts], n
+
+    def silent(*_a, **_k):
+        asked.append(0)
+        raise gate.Unknown("no answer from the metacomputer hub")
+
+    showing = (["read"], ["wait"], ["send", "hello", "--wait"])
+    with tempfile.TemporaryDirectory(prefix="mcc-", dir="/tmp") as td:
+        os.environ["MCOMP_RUN_DIR"] = os.path.join(td, "run")        # no hub there: the detectors alone
+        try:
+            got = [run(*a) for a in showing]
+            gotj = [run(*a, "--json") for a in showing]
+            check("a key on its screen is masked in read, wait and send --wait, plain and --json; the words around it stay",
+                  all(rc == 0 and not leaked(out + err) and "The page shows " in out and " now, and " in out
+                      for rc, out, err in got + gotj), [x for x in got + gotj if leaked(x[1] + x[2])][:1])
+            check("...and each says that one was hidden: a line on standard error, secrets_hidden with --json",
+                  all("hid 1 secret" in err for _rc, _o, err in got)
+                  and all(js_text(out).get("secrets_hidden") == 1 for _rc, out, _e in gotj), (got[0][2], gotj[0][1][-300:]))
+            quiet = run("read", screen="● Done.\n> \n"), run("read", "--json", screen="● Done.\n> \n")
+            check("...while a screen with none says nothing of it", "● Done." in quiet[0][1] and not quiet[0][2]
+                  and "secrets_hidden" not in quiet[1][1], quiet)
+            got = [run("read", cut=n) for n in (6, 20, len(KEY) - 5)]
+            check("a screen cut by the output's limit inside a key: neither side of the cut shows its part",
+                  all(rc == 0 and not leaked(out + err) and "left out here" in out for rc, out, err in got), got)
+            gate.mask_text = hub
+            got = [run(*a) for a in showing] + [run(*a, "--json") for a in showing]
+            check("what the hub holds is masked as its handle, whatever the value looks like", len(asked) == 6
+                  and all(rc == 0 and kept not in out + err and "habc234" in out for rc, out, err in got), got[0])
+            check("...and the reason every long random string is masked with it is said, as after `sh`'s output",
+                  all("What holds it: a value from a page." in err for _rc, _o, err in got[:3]), got[0][2])
+            del asked[:]
+            got = [run(*a, screen="") for a in (["status"], ["keys", "Enter"], ["show"])]
+            check("a step that shows no screen has nothing to ask the hub", not asked and all(rc == 0 for rc, _o, _e in got),
+                  (asked, got))
+            gate.mask_text, gate.stale_hint = silent, lambda env=None: "run `metacomputer hub stop`"
+            got = [run(*a) for a in showing]
+            gotj = [run(*a, "--json") for a in showing]
+            check("a screen that can't be checked is withheld whole, saying so and what to run, plain and --json",
+                  all("output withheld" in out and "metacomputer hub stop" in out and not leaked(out + err)
+                      and "The page shows" not in out + err for _rc, out, err in got + gotj), (got[0], gotj[0]))
+            check("...and the step still counts: exit 0, the session's state, the text sent",
+                  all(rc == 0 for rc, _o, _e in got + gotj) and all(js_text(out).get("state") == "running" and js_text(out)["ok"]
+                                                                    for _rc, out, _e in gotj)
+                  and "sent 5 characters" in got[2][1] and js_text(gotj[2][1]).get("settled") is True, (got[2], gotj[2]))
+            rc, out, err = run("send", "hello", "--wait", code=124)
+            check("...a wait that timed out still says so (124)", rc == 124 and "still changing" in err and "output withheld" in out,
+                  (rc, out, err))
+            # What `claude keys` leaves in the action log.
+            del records[:]
+            for keys in (["4", "0", "7", "1", "9", "3", "Enter"], ["Down", "Down", "Enter"], ["C-c", "C-c"], ["1"], ["y", "Enter"]):
+                run("keys", *keys, screen="")
+            logged = [json.dumps(r["keys"]) for r, _k in records]
+            check("keys that spell something out (more than one letter or digit) are recorded like typed text: how many, not "
+                  "which", not re.search(r'"[0-9a-z]"', logged[0]) and '"count": 7' in logged[0], logged[0])
+            check("...named keys and a prompt's one-letter answer as they are", logged[1:] == [
+                json.dumps(x) for x in (["Down", "Down", "Enter"], ["C-c", "C-c"], ["1"], ["y", "Enter"])], logged)
+            check("...and with ACTION_LOG_TEXT=keep, all of them", records[0][1]["keys"] == ["4", "0", "7", "1", "9", "3", "Enter"],
+                  records[0][1])
+        finally:
+            vs.run_guarded, gate.mask_text, gate.stale_hint = saved[:3]
+            os.environ.pop("MCOMP_RUN_DIR") if saved[3] is None else os.environ.__setitem__("MCOMP_RUN_DIR", saved[3])
+
+
+def masked_group(td):
+    """A session whose Claude Code shows a key: as it starts, when asked, and as it ends at once. Then the same with a
+    hub that runs and doesn't answer."""
+    home = setup(td)
+    set_mode(td, "oauth")
+    with open(os.path.join(home, "fake-claude-key"), "w") as f:
+        f.write(KEY)
+    fake_mode = os.path.join(home, "fake-claude-mode")
+
+    def dies(*args):
+        open(fake_mode, "w").write("die")
+        try:
+            return mc(td, *args)
+        finally:
+            os.remove(fake_mode)
+
+    r = mc(td, "--session", "k")
+    pane = subprocess.run([tmux_real(), "-L", "metacomputer-claude", "capture-pane", "-p", "-J", "-t", "=k:"], timeout=30,
+                          env=dict(os.environ, TMUX_TMPDIR=os.path.join(td, "tmux")), capture_output=True, text=True).stdout
+    check("start: a key on the screen it answers with is masked", KEY in pane and r.returncode == 0
+          and "fake claude ready" in r.stdout and "the page shows " in r.stdout and not leaked(r.stdout + r.stderr),
+          (pane[-300:], r.stdout[-400:], r.stderr))
+    r = mc(td, "send", "show the key", "--session", "k", "--wait", "--quiet", "1")
+    rj = mc(td, "read", "--session", "k", "--json")
+    check("...and in send --wait's and read's", r.returncode == 0 and "GOT[12]: show the key" in r.stdout and rj.returncode == 0
+          and js(rj).get("secrets_hidden", 0) >= 2 and not leaked(r.stdout + r.stderr + rj.stdout + rj.stderr),
+          (r.stdout[-400:], rj.stdout[-400:]))
+    r, rj = dies("--session", "k2"), dies("--session", "k3", "--json")
+    check("Claude Code ending at once: its last screen is masked too, plain and --json", r.returncode == rj.returncode == 6
+          and "the page shows " in r.stderr and "the page shows " in js(rj).get("screen", "") and js(rj).get("secrets_hidden") == 1
+          and not leaked(r.stdout + r.stderr + rj.stdout + rj.stderr), (r.stderr[-500:], rj.stdout[-500:]))
+    os.makedirs(os.path.join(td, "run", "hub"), mode=0o700, exist_ok=True)
+    with open(os.path.join(td, "run", "hub", "hub.pid"), "w") as f:      # its lock held, other code in its record, no socket
+        f.write(json.dumps({"pid": os.getpid(), "code": "0" * 64}))
+        f.flush()
+        fcntl.flock(f, fcntl.LOCK_EX)
+        r = mc(td, "--session", "k4", "--json")
+        s = mc(td, "send", "are you there", "--session", "k4", "--wait", "--quiet", "1")
+        d = dies("--session", "k5")
+    st = mc(td, "status", "--session", "k4", "--json")
+    check("a hub that runs and doesn't answer: start withholds the screen and says why; the session runs, its token live",
+          r.returncode == 0 and js(r).get("state") == "running" and "output withheld" in js(r).get("screen", "")
+          and "metacomputer hub stop" in js(r)["screen"] and not leaked(r.stdout + r.stderr)
+          and js(st).get("state") == "running" and (js(st).get("token") or {}).get("live") is True, (r.stdout, r.stderr, st.stdout))
+    check("...so does send --wait, and the text arrived", s.returncode == 0 and "output withheld" in s.stdout
+          and not leaked(s.stdout + s.stderr) and "GOT" not in s.stdout and inbox(td)[-1:] == ["are you there"], (s.stdout, s.stderr))
+    check("...and a start whose Claude Code ended at once, which still exits 6 with its token revoked", d.returncode == 6
+          and "its token was revoked" in d.stderr and "output withheld" in d.stderr and not leaked(d.stdout + d.stderr), d.stderr)
+    for s in ("k", "k4"):
+        mc(td, "stop", "--session", s, "--revoke")
 
 
 # --- the keeper ---------------------------------------------------------------------------------------------
@@ -980,10 +1142,11 @@ def guest_checks(td):
 
 def main():
     unit_checks()
+    mask_checks()
     with tempfile.TemporaryDirectory(prefix="mcc-", dir="/tmp") as td:
         guest_checks(td)
     if tmux_real():
-        for fn in (session_checks, refusal_checks, install_checks, keeper_group, handoff_group):
+        for fn in (session_checks, masked_group, refusal_checks, install_checks, keeper_group, handoff_group):
             td = tempfile.mkdtemp(prefix="mcc-", dir="/tmp")
             try:
                 fn(td)
