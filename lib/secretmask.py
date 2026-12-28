@@ -169,12 +169,13 @@ _AUTHORITY_MAX = 256                      # (a host has at most 253 characters)
 _AUTHORITY = re.compile(r"[^\s/?#\"'<>\\]{0,%d}" % _AUTHORITY_MAX)
 # A character written as a code, whose letters and digits aren't the text's: a terminal's colour code; \n, \u201c or \x9c, as
 # JSON text and a program's own printing have them; %3D, as an address has it. A word ends before one, and one starts right
-# after it. Each with what stands in for it, as long as it is (a character that is no letter, digit or space).
+# after it. Each with what stands in for it, as long as it is (a character that is no letter, digit or space). Only the
+# backslash next to the letters is looked at, however many come before it: a pattern that took them all would need the
+# square of their number in steps.
 _BLANK = "\ufdd0"
-_CODES = [(re.compile(r"((?:\x1b|\\+(?:u001[bB]|x1[bB]|033|e))\[[0-9;]*)[A-Za-z]"), r"\1" + _BLANK),
-          (re.compile(r"(\\+)u[0-9A-Fa-f]{4}"), r"\1" + _BLANK * 5), (re.compile(r"(\\+)x[0-9A-Fa-f]{2}"), r"\1" + _BLANK * 3),
-          (re.compile(r"(\\+)[bfnrt]"), r"\1" + _BLANK)]
-_LINE_CODE = re.compile(r"(\\+)n")
+_CODES = [(re.compile(r"((?:\x1b|\\(?:u001[bB]|x1[bB]|033|e))\[[0-9;]*)[A-Za-z]"), r"\1" + _BLANK),
+          (re.compile(r"\\u[0-9A-Fa-f]{4}"), r"\\" + _BLANK * 5), (re.compile(r"\\x[0-9A-Fa-f]{2}"), r"\\" + _BLANK * 3),
+          (re.compile(r"\\[bfnrt]"), r"\\" + _BLANK)]
 _ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
@@ -255,7 +256,7 @@ class Detector:
             return memo[w]
         out = bool(self.labels.search(_last_lines(w)))
         if not out:                                     # (JSON text's \n is a line's end here, too)
-            look = _apart_too(_LINE_CODE.sub("\\1\n", w))
+            look = _apart_too(w.replace("\\n", "\\\n"))
             out = look != w and bool(self.labels.search(_last_lines(look)))
         if memo is not None and len(memo) < MEMO_MAX:
             memo[w] = out

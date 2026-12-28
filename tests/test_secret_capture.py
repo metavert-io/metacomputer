@@ -610,6 +610,10 @@ def false_positive_checks():
             wrong.append((found, box[0]))
     check("in JSON sent as text, what's found is the key itself (no letter of a line break or of an address's %3D before it, "
           "no backslash of a quote after it), and the masked text is still JSON", not wrong, wrong)
+    began = time.process_time()
+    secretmask.mask_value(["\\" * 8000 + "n"], strong=True)
+    took = time.process_time() - began
+    check("a long run of backslashes costs what its length does, not its square (a page can send one)", took < 1, f"{took:.2f} s")
     missed = [k for k in ID_FIELDS if UNLABELLED not in secretmask.find_values({"result": {k: UNLABELLED}}, strong=True)]
     check("a random string in a field named like the driver's ids is masked on a rule's site and in a shield (its shape says "
           "whether it's an id, never its field's name)", not missed, missed)
