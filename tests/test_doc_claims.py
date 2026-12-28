@@ -7716,6 +7716,7 @@ def mint_claims():
     setup, remove, revoke, resolve = (mt[mt.index(a):mt.index(b)] for a, b in (
         ("func cmdMintSetup(", "func cmdMintRemove("), ("func cmdMintRemove(", "func cmdMintRevoke("),
         ("func cmdMintRevoke(", "func cmdMintResolve("), ("func cmdMintResolve(", "func cmdMintRuleAdd(")))
+    same = mt[mt.index("func sameForMint("):mt.index("func mintTemplate(")]
 
     def fn(name):
         i = mt.index(name)
@@ -7747,8 +7748,11 @@ def mint_claims():
          and "guard let python = found else { throw" in setup and "adapter_sha256: sha256Hex(bytes), python: python," in setup),
         ("SECURITY.md", r"neither is macOS's own `/usr/bin/python3`, which only starts another Python",
          lambda m: 'guard real.hasPrefix(pre + "/") else { return (nil, "\\(real) only starts another Python' in fn("func mintPython(")),
-        ("SECURITY.md", r"A kind whose Python doesn't pass is refused until you set it up again",
-         lambda m: "mintKindPython(kind, k).why ?? mintAdapterSource(kind, k).1" in fn("func mintAdapterProblem")
+        ("SECURITY.md", r"A kind whose Python doesn't pass, or whose setup doesn't say where that Python is installed, is refused until you set it "
+                        r"up again",
+         lambda m: "if let pre = k.prefix { (run, why) = mintPython(k.python, prefix: pre) }" in fn("func mintKindPython(")
+         and mt.count("prefix: nil)") == setup.count("prefix: nil)") == 1
+         and "mintKindPython(kind, k).why ?? mintAdapterSource(kind, k).1" in fn("func mintAdapterProblem")
          and "if let why = mintAdapterProblem(r.kind, k) { return .refuse(" in mt),
         ("SECURITY.md", r"An adapter changed\s+since setup is refused until you set the kind up again",
          lambda m: "if let why = mintAdapterProblem(r.kind, k) { return .refuse(" in mt),
@@ -7769,8 +7773,8 @@ def mint_claims():
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",
-         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(p, kind: entry.kind, target: entry.old_target")
-         and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(p, kind: entry.kind, target: entry.old_target")
+         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
+         and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
          lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
@@ -7800,9 +7804,10 @@ def mint_claims():
                         r"delivered",
          lambda m: 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {' in fn("func opMint(")
          and fn("func opMint(").index("if otherTarget {") < fn("func opMint(").index('entry.state = "delivering"')),
-        ("SECURITY.md", r"Each deletion is written down as it's done, so a revoke that stops halfway goes on when you run it again, and nothing delivers "
-                        r"a deleted key meanwhile",
+        ("SECURITY.md", r"Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway goes on when you "
+                        r"run it again, and nothing delivers a deleted key or lists one nobody made meanwhile",
          lambda m: re.search(r"change\(&e\)\s+write\(\)", revoke) and revoke.count("mintDeleteKey(") == 1
+         and "if noKey && left.isEmpty { revoked(&x) }" in revoke
          and 'case "revoked":' in fn("func opMintRetry") and 'if o.stateKnown == "revoked" && o.old_key_id != nil {' in fn("func planMint")),
         ("SECURITY.md", r"stays listed with the revoked record in `mint --rules`: what it was for, its name at the vendor and when; `secrets status` "
                         r"says there is one while the vault is unlocked",
@@ -7825,8 +7830,18 @@ def mint_claims():
                         r"while its kind is still set up as the mint read it",
          lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+before = p\.mint_kinds\?\[kind\]\s+try mayReplace\(before\)", setup)
          and re.search(r"try updateVault\(paths, key\) \{ p in\s+guard p\.mint_kinds\?\[kind\] != nil else", remove)
-         and "when: { q in q.mint_kinds?[kind].map { $0.gen == k.gen } == true })" in fn("func opMint(")
+         and "q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true" in fn("func opMint(")
          and "guard when(q) else { return }" in mt),
+        ("SECURITY.md", r"Setting the kind up again with its credential kept \(another adapter, Python or template\) counts too, and the adapter that "
+                        r"deletes a key is the one its kind is set up with by then",
+         # (every field of a setup is compared but the four named there: test_secret_mint walks them)
+         lambda m: "return used(a) == used(b)" in same
+         and set(re.findall(r"\bk\.(\w+) = ", same)) == {"created", "confirmed", "retired", "templates"}
+         and fn("func mintDeleteKey(").index("guard let p = (try? ctx.load()) ?? made else {") < fn("func mintDeleteKey(").index("runMintAdapter(")
+         and mt.count('op: "delete"') == 1),
+        ("SECURITY.md", r"While the vault can't be read \(after a `rekey`, until you unlock it again\) nothing is deleted there, but for a key a mint "
+                        r"has only just made and can't write down: that one goes again, with what made it",
+         lambda m: "made: Payload? = nil)" in fn("func mintDeleteKey(") and fn("func opMint(").count(", made: p)") == mt.count(", made: p)") == 3),
         ("SECURITY.md", r"refuses without a terminal or under an agent session, the unlock process checks the same before its\s+dialog",
          lambda m: 'try requireTTY("rule add mint")' in mt and 'try requireTTY("mint setup")' in mt
          and 'try requireTTY("mint revoke")' in mt and 'try requireTTY("mint remove")' in mt and 'try requireTTY("mint resolve")' in mt),
@@ -7841,7 +7856,8 @@ def mint_claims():
          and 'guard !replacing && !r.rotate else { return .refuse(miss + "; a rotation deletes a key at the vendor' in mt),
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
-        ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked",
+        ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked, and only while the kind's setup is still the one that was "
+                        r"read",
          lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),

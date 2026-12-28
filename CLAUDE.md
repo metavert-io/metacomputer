@@ -147,7 +147,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   exist at the vendor (an unknown create, a mint cut off before its answer: `possibleKeys`) is kept until the owner's
   `mint resolve`, whatever else changes the record, a revoke included; a retry is allowed like a mint (a covering rule,
   requesterOK, the required-sink gate) or only at the owner's terminal. Mint, retry, revoke and resolve of a name hold
-  its `MintLock` for the whole operation and write with the revision they read (`MintCtx.save`); each key keeps its
+  its `MintLock` for the whole operation and write with the revision they read (`MintCtx.save`); a mint reserves its
+  record only while its kind is set up as it read it (`sameForMint`: a new `MintKind` field counts); each key keeps its
   kind's generation (`kind_gen`, the retired setups kept while their keys live). Shared code names no vendor. Only the
   user runs `mint setup|remove|revoke|resolve`, `rule add mint` and `rule remove` of a mint rule, at their own terminal
   (the unlock process checks `ownerTerminalPeer` before a rule's dialog and refuses a mint rule's removal). Tests:

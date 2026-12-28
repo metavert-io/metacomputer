@@ -3888,7 +3888,7 @@ in the test, so no file holds one whole.
   a hub on older code: the refusal and `sh`'s withheld output say to run `hub stop`, then `hub start`; `update` leaves
   a hub that holds or shows a key alone.
 
-`python3 tests/test_secret_mint.py` (about 250 checks, about 2 minutes; no VM, no real key or account, no network but
+`python3 tests/test_secret_mint.py` (about 260 checks, about 2 minutes; no VM, no real key or account, no network but
 this Mac's loopback) covers keys made on the Mac (`secrets mint`; SECURITY.md "Keys made on the Mac (mint)"): a TEST
 build of the vault in a folder of its own, every passphrase and credential typed into a pseudo-terminal, a stand-in of
 IAM's Query API (each request's Signature Version 4 checked with `providers/aws/ec2.py`), Cloudflare's token API and
@@ -3914,12 +3914,15 @@ run time.
 - **a key the vendor may have made is never forgotten:** a first mint and a rotation cut off while the vendor makes the
   key (the unlock process ended there), and records another version left, each revoked and then resolved: the possible
   key listed until then in `mint --rules` and `secrets status`, no mint, retry, second revoke or `mint remove` past it; a
-  revoke that stops halfway and is run again; an answer naming another target; a kind set up again, or removed, while a
-  key of it is being checked or made;
+  revoke that stops halfway and is run again, and one stopped right after each of its writes in turn
+  (MCOMP_VAULT_TEST_MINT_STOP_AFTER); an answer naming another target; the vault unreadable once the vendor has made the
+  key, which is deleted there again;
+- **a kind changed meanwhile:** removed, or set up again with another credential, adapter or template, while a key of it is
+  being checked, made or sent; what a mint compares, field by field, as `MintKind` declares them;
 - **the Python an adapter runs with,** checked as a person's build does (where the Command Line Tools are installed): one
   reached through a link or a folder of this account's, and macOS's own `/usr/bin/python3`, refused before the
   passphrase; the Command Line Tools' stored, and run, as the program its links lead to; a setup stored under the path it
-  was named by, going on or refused by the same check;
+  was named by, going on or refused by the same check; one that doesn't say where its Python is installed, refused;
 - **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
   on its standard input; an adapter changed since setup is refused; a locked vault is exit 3; a create the vault's
   locking stops before the adapter runs (MCOMP_VAULT_TEST_LOCK_BEFORE_MINT) is not made, leaves no record, and the same

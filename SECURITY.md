@@ -4625,8 +4625,9 @@ end of that way, and the whole installation it's a part of (`sys.prefix`'s tree)
 other account, checked at setup and again at every run. That program is what's kept and what runs, never the name it was
 given by. Apple's Command Line Tools' Python is one (`metacomputer secrets mint setup` uses it); Homebrew's, writable by
 your account, isn't, and neither is macOS's own `/usr/bin/python3`, which only starts another Python, one that files of
-your account can choose. A kind whose Python doesn't pass is refused until you set it up again. At each run the vault
-reads the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no
+your account can choose. A kind whose Python doesn't pass, or whose setup doesn't say where that Python is installed, is
+refused until you set it up again. At each run the vault reads the adapter once, checks those bytes against the pin and
+runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no
 file is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
 with the vault's fixed environment (`PATH`, `HOME`, the C locale), in its own process group, within 90 seconds, its
 output read up to 1 MiB and its error output dropped; the request (the admin credential among it) goes on its standard
@@ -4645,7 +4646,10 @@ inside the vault, for as long as a key made with it is still live: a rotation or
 setup that made it, so a vendor's "no such key" is proof it's gone. `mint remove KIND` is refused while a key made with
 it is still live, or may be. Both go by the vault as it is when they write it, not as it was when you started typing,
 and a mint's record is reserved only while its kind is still set up as the mint read it: a key made at the same moment
-never loses what it's deleted with.
+never loses what it's deleted with. Setting the kind up again with its credential kept (another adapter, Python or
+template) counts too, and the adapter that deletes a key is the one its kind is set up with by then. While the vault can't
+be read (after a `rekey`, until you unlock it again) nothing is deleted there, but for a key a mint has only just made and
+can't write down: that one goes again, with what made it.
 
 **Mint rules are yours, made only at your own terminal.** `metacomputer secrets rule add mint --kind KIND --targets
 PATTERN ... --names NS/PATTERN ... --to DEST ... [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]
@@ -4713,8 +4717,9 @@ command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAM
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
 holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. Each deletion is written down as it's done, so a revoke that stops halfway goes on when you run it again, and
-nothing delivers a deleted key meanwhile. A key that may exist and has no id to delete it by (a mint cut off before its
+`--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
+goes on when you run it again, and nothing delivers a deleted key or lists one nobody made meanwhile. A key that may exist
+and has no id to delete it by (a mint cut off before its
 answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
 its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
 mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable

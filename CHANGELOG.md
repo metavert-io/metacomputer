@@ -330,9 +330,9 @@ All notable changes to metacomputer are recorded here. The format follows
   with what it was for, its name at the vendor and when, in `mint --rules`, and `secrets status` says so too, until you've
   looked there and run `mint resolve`. A revoke writes down each key it deletes, so one that stops halfway goes on when you
   run it again. `mint setup --replace` and `mint remove` count a key minted while they waited for you, a mint makes nothing
-  once its kind was changed under it, and a key the vendor made for another target than the one asked for is kept as
-  unknown, never delivered. If you revoked a mint that got no answer before this version, look at the vendor for a key
-  named "metacomputer NS/NAME" and the time.
+  once its kind was changed under it (its adapter, Python or template too), and a key the vendor made for another target than
+  the one asked for is kept as unknown, never delivered. If you revoked a mint that got no answer before this version, look at
+  the vendor for a key named "metacomputer NS/NAME" and the time.
 
 ## [0.10.0] - 2026-12-23
 
