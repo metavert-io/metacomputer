@@ -2237,9 +2237,9 @@ def fix4_checks():
         for w in list(cap.displays):
             cap.displays.pop(w)
 
-        def with_register(value, strong=False, words_ok=False):
+        def with_register(value, **how):
             cap.register("plainvault" + "pass-42-y", W_RB, 61, None, "a value from the field")
-            return real_find(value, strong=strong, words_ok=words_ok)
+            return real_find(value, **how)
         secretmask.find_values = with_register
         try:
             n1, newly1, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n1", "result": {"content": [
@@ -2251,10 +2251,10 @@ def fix4_checks():
         r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n2", "result": {"content": [{"type": "text",
                                                                                         "text": f"key {AKID}"}]}})
 
-        def with_list(value, strong=False, words_ok=False):
+        def with_list(value, **how):
             with cap.lock:                      # (every window's display ended meanwhile: the owner, a list)
                 cap.displays.pop(None, None)
-            return real_find(value, strong=strong, words_ok=words_ok)
+            return real_find(value, **how)
         secretmask.find_values = with_list
         try:
             n3, newly3, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n3", "result": {"content": [
