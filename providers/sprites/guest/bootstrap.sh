@@ -33,6 +33,8 @@ fail() { echo "bootstrap: $*" >&2; exit 1; }
 [ "$(dpkg --print-architecture)" = amd64 ] || fail "$(dpkg --print-architecture) isn't amd64 (Sprites are x86_64)"
 for f in keys-guest keys-admin rootfs/opt/metacomputer/sprite/svc-sshd; do [ -s "$DIR/$f" ] || fail "no $f in $DIR"; done
 [ -e /.sprite/api.sock ] || fail "this isn't a Sprite (no /.sprite/api.sock)"
+# Never again once the setup has finished: what follows opens the maintenance account's sudo for one.
+[ ! -e /var/lib/metacomputer/finalized ] || fail "this computer is set up already: nothing was changed"
 export DEBIAN_FRONTEND=noninteractive
 
 # The SSH server (Fly's image has none) and what the service scripts use (tini: the session's init).

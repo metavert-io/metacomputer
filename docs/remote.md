@@ -328,7 +328,9 @@ nothing that's already right:
    On a provider's computer, `bootstrap.sh` also points apt at Ubuntu's own archive when the image's mirror is on the
    provider's private network (DigitalOcean's is, inside DigitalOcean), which the firewalls refuse. A provider's computer is set up
    once (delete it and make a new one to start over); your own server can be set up again with `build`, which runs
-   `bootstrap.sh` with your sudo again.
+   `bootstrap.sh` with your sudo again. `build` of a provider's computer that's set up says so and changes nothing: one
+   that runs keeps running, and one the build had to start to look is stopped again. When the computer or its provider
+   gives no answer, the build says it couldn't tell, and changes nothing either.
 
 ## What keeps it apart
 

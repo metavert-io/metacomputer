@@ -3869,7 +3869,7 @@ def review_resumed_failure(c):
             "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
             "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
             "elif cmd == 'status':",
-            "    print(json.dumps({'provider_state': 'STOPPED'}))",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
             "elif cmd == 'egress':",
             "    print('off')",
             ""]))
@@ -3884,9 +3884,10 @@ def review_resumed_failure(c):
                        env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="1"))
     ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
     check("a build that set up again an instance it found stopped, and failed: the provider's rules back to EGRESS=off "
-          "and the instance stopped again; nothing deleted or aborted (found by review: resumed instances kept the "
-          "setup's egress)", r.returncode != 0 and "wake --vm arm1" in ops and "egress --vm arm1 --set off" in ops
-          and "sleep --vm arm1 --force" in ops and ops.index("egress --vm arm1 --set off") < ops.index("sleep --vm arm1 --force")
+          "and the instance stopped again (shut down, not cut off: it never said whether it's set up); nothing deleted or "
+          "aborted (found by review: resumed instances kept the setup's egress)",
+          r.returncode != 0 and "wake --vm arm1" in ops and "egress --vm arm1 --set off" in ops
+          and "sleep --vm arm1" in ops and ops.index("egress --vm arm1 --set off") < ops.index("sleep --vm arm1")
           and not any(o.startswith(("abort", "delete")) for o in ops), (ops, r.stdout[-400:]))
     os.remove(os.path.join(rd, "remote.json"))
 
@@ -3908,7 +3909,7 @@ def review_resume_setup(c):
             "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
             "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
             "elif cmd == 'status':",
-            "    print(json.dumps({'provider_state': 'STOPPED'}))",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
             "elif cmd == 'egress':",
             "    print(sys.argv[-1] if '--set' in sys.argv else 'off')",
             ""]))
@@ -3917,7 +3918,7 @@ def review_resume_setup(c):
     os.makedirs(fakessh, exist_ok=True)
     with open(os.path.join(fakessh, "ssh"), "w") as f:      # it boots; it isn't finalized; nothing else answers
         f.write('#!/bin/sh\nfor a in "$@"; do last="$a"; done\ncase "$last" in true) exit 0 ;; '
-                '"test -f /var/lib/metacomputer/finalized") exit 1 ;; *) exit 255 ;; esac\n')
+                '*metacomputer/finalized*) echo unfinished ;; *) exit 255 ;; esac\n')
     os.chmod(os.path.join(fakessh, "ssh"), 0o755)
     rd = os.path.join(b.co, ".run-vms", "arm1")
     os.makedirs(rd, exist_ok=True)
@@ -4083,6 +4084,209 @@ def remote_helpers():
     finally:
         remote_mod.transport.check_host = orig
         srv.close()
+
+
+# lib/remote.py's stand-in for a build of a computer that's there already. The computer is a folder (FAKE_COMPUTER):
+# computer.json (its state, its plan, the questions that get no answer), var/ (its /var/lib/metacomputer) and ops.log
+# (each command asked of it, exec's marked with what it ran). exec and SSH really run what they're given, in there.
+STANDIN_REMOTE = r'''
+import json, os, subprocess, sys
+D = os.environ["FAKE_COMPUTER"]
+cmd, rest = sys.argv[1], sys.argv[2:]
+c = json.load(open(D + "/computer.json"))
+def log(what):
+    with open(D + "/ops.log", "a") as f:
+        f.write(what + "\n")
+def no_answer(what):
+    if what in c["fails"]:
+        sys.exit("metacomputer: the provider didn't answer")
+def state(word):
+    c["state"] = word
+    with open(D + "/computer.json", "w") as f:
+        json.dump(c, f)
+if cmd == "target":
+    sys.stdout.write("\0".join(["-p", "22", rest[rest.index("--user") + 1] + "@192.0.2.1"]) + "\0")
+elif cmd == "plan":
+    print(c["plan"])
+elif cmd == "exec":
+    argv = rest[rest.index("--") + 1:]
+    first = any("bootstrap.sh" in a for a in argv)
+    log("exec bootstrap" if first else "exec look")
+    if first:
+        sys.stdin.read()
+        sys.exit("metacomputer: the bootstrap failed, as this test wants")
+    if c["state"] != "awake":
+        sys.exit("metacomputer: it doesn't run")
+    no_answer("look")
+    sys.exit(subprocess.run([a.replace("/var/lib/metacomputer", D + "/var") for a in argv]).returncode)
+else:
+    log(" ".join([cmd] + rest[2:]))         # without --vm NAME
+    if cmd in ("status", "state"):
+        no_answer("status")
+        print(json.dumps({"state": c["state"], "provider_state": {"awake": "RUNNING"}.get(c["state"], "STOPPED")})
+              if cmd == "status" else c["state"])
+    elif cmd == "wake":
+        state("awake")
+        no_answer("wake")                    # started, but the answer was lost
+    elif cmd == "sleep":
+        state("stopped")
+    elif cmd == "egress":
+        print(rest[-1] if "--set" in rest else "off")
+    elif cmd == "after-first-boot":
+        print("nothing")
+    elif cmd == "key-lists":
+        for k in ("keys-guest", "keys-admin"):
+            open(os.path.join(rest[-1], k), "w").close()
+'''
+STANDIN_SSH = r'''#!/bin/sh
+D="$FAKE_COMPUTER"
+for a in "$@"; do last="$a"; done
+grep -q '"state": "awake"' "$D/computer.json" || exit 255
+case "$last" in
+  true) exit 0 ;;
+  *poweroff*) echo "ssh poweroff" >> "$D/ops.log"; exit 0 ;;
+  *metacomputer/finalized*) echo "ssh look" >> "$D/ops.log"
+    ! grep -q '"look"' "$D/computer.json" || exit 255
+    exec /bin/sh -c "$(printf '%s' "$last" | sed "s|/var/lib/metacomputer|$D/var|g")" ;;
+esac
+exit 1
+'''
+
+
+def build_again(td):
+    """`build` of a computer that's there already, at each kind of provider: whether it's set up is its own answer, and
+    no answer stops the build with nothing changed; and only a computer this build started is stopped again."""
+    import test_multi_vm as tmv
+    print("\nbuilding a computer that's there already")
+    b = tmv.Box(td, "again")
+    try:
+        bind = os.path.join(td, "again-bin")
+        os.makedirs(bind)
+        for name, text in (("ssh", STANDIN_SSH), ("sprite", "#!/bin/sh\nexit 1\n")):
+            with open(os.path.join(bind, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(bind, name), 0o755)
+        path = f"{bind}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        own_steps = "kind=provider arch=x86_64 systemd=no cloud_init=no guest_firewall=no keep_awake=yes".split()
+        makes_vm = "kind=made arch=arm64 systemd=yes cloud_init=yes guest_firewall=yes keep_awake=no target=remote".split()
+        kinds = {
+            "vercel": (["--on", "vercel"], own_steps + ["target=vercel"],
+                       {"VERCEL_TOKEN": "t", "VERCEL_TEAM_ID": "t", "VERCEL_PROJECT_ID": "p"}),
+            "cloudflare": (["--on", "cloudflare"], own_steps + ["target=cloudflare"],
+                           {"CLOUDFLARE_API_TOKEN": "t", "CLOUDFLARE_ACCOUNT_ID": "a"}),
+            "sprites": (["--on", "sprites", "--org", "my-org"], own_steps + ["target=sprite"], {}),
+            "oci": (["--on", "oci", "--size", "arm-1x6"], makes_vm, {"OCI_USER": "u", "OCI_API_KEY_PEM": "k"})}
+        for kind, (args, _plan, _env) in kinds.items():
+            r = b.run("vm", "create", kind + "1", *args, "--no-build", "--yes", env=b.env(PATH=path))
+            check(f"(a computer's settings at {kind})", r.returncode == 0, r.stderr[-300:])
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(STANDIN_REMOTE)
+
+        def build(kind, state, set_up, fails=(), record=None, soft_stop="api"):
+            """One build: what it said, what it asked for, and the state it left the computer in."""
+            _args, plan, env = kinds[kind]
+            d = tempfile.mkdtemp(prefix=kind + "-", dir=td)
+            os.makedirs(os.path.join(d, "var"))
+            if set_up:
+                open(os.path.join(d, "var", "finalized"), "w").close()
+            with open(os.path.join(d, "computer.json"), "w") as f:
+                json.dump({"state": state, "fails": list(fails), "plan": "\n".join(
+                    plan + [f"label={kind}", "idle_stop=15", "egress=off", "outside=yes", "billing_stopped=storage",
+                            f"soft_stop={soft_stop}", f"provider={kind}", "resolvers=no"])}, f)
+            rd = os.path.join(b.co, ".run-vms", kind + "1")
+            os.makedirs(rd, exist_ok=True)
+            with open(os.path.join(rd, "remote.json"), "w") as f:
+                json.dump(dict({"instance": "i-there", "host": "192.0.2.1", "provider": kind}, **(record or {})), f)
+            r = b.run("--vm", kind + "1", "build", timeout=300,
+                      env=b.env(PATH=path, FAKE_COMPUTER=d, MCOMP_REMOTE_SSH_WAIT="1", **env))
+            log = os.path.join(d, "ops.log")
+            ops = open(log).read().splitlines() if os.path.exists(log) else []
+            after = json.load(open(os.path.join(d, "computer.json")))["state"]
+            out = r.stdout + r.stderr
+            return {"rc": r.returncode, "out": out, "ops": ops, "after": after,
+                    # what it changed: its egress, its accounts (the bootstrap), its record, or deleting it
+                    "changed": [o for o in ops if o.split()[0] in ("egress", "identity", "abort", "delete", "create",
+                                                                  "setup-done", "key-lists") or o == "exec bootstrap"],
+                    "slept": [o for o in ops if o.startswith("sleep")],
+                    "said_set_up": f"{kind}1 is set up already (" in out and "To set it up from scratch" in out,
+                    "couldnt_tell": "couldn't tell whether " in out, "seen": (r.returncode, ops, after, out[-500:])}
+
+        def sandbox(kind):
+            """One kind's builds, one after the other (one computer of each kind; the kinds side by side)."""
+            got = {}
+            got["set up, runs"] = build(kind, "awake", True)
+            got["no answer, runs"] = build(kind, "awake", True, fails=["look"])
+            got["not set up, runs"] = build(kind, "awake", False)
+            if kind != "sprites":            # a Sprite sleeps and wakes by itself: a build neither starts nor stops it
+                got["set up, stopped"] = build(kind, "stopped", True)
+                got["no answer, stopped"] = build(kind, "stopped", True, fails=["look"])
+                got["not set up, stopped"] = build(kind, "stopped", False)
+                got["no state"] = build(kind, "awake", False, fails=["status"])
+                got["start's answer lost"] = build(kind, "stopped", False, fails=["wake"])
+            if kind == "oci":
+                got["set up, stopped, no shutdown call"] = build(kind, "stopped", True, soft_stop="guest")
+            else:
+                got["recorded"] = build(kind, "stopped", True, fails=["look"], record={"setup_done": "2026-12-01"})
+            return got
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(len(kinds)) as pool:
+            done = dict(zip(kinds, pool.map(sandbox, kinds)))
+        for kind, got in done.items():
+            g = got["set up, runs"]
+            check(f"{kind}: a computer that's set up and runs: the build says so, and it keeps running, nothing changed",
+                  g["rc"] != 0 and g["said_set_up"] and g["after"] == "awake" and not g["slept"] and not g["changed"], g["seen"])
+            g = got["no answer, runs"]
+            check(f"{kind}: whether it's set up gets no answer: the build says it couldn't tell (neither set up nor not), "
+                  "changes nothing, and a computer that ran keeps running", g["rc"] != 0 and g["couldnt_tell"]
+                  and not g["said_set_up"] and g["after"] == "awake" and not g["slept"] and not g["changed"], g["seen"])
+            g = got["not set up, runs"]
+            check(f"{kind}: one that ran before the build and isn't set up: a setup that fails leaves it running, its "
+                  "egress closed again", g["rc"] != 0 and not g["said_set_up"] and not g["couldnt_tell"]
+                  and g["after"] == "awake" and not g["slept"] and any(o.startswith("egress --set internet") for o in g["ops"])
+                  and [o for o in g["ops"] if o.startswith("egress")][-1] == "egress --set off", g["seen"])
+            if kind != "sprites":
+                g = got["set up, stopped"]
+                check(f"{kind}: a computer that's set up and stopped: the build says so, and it's stopped after, shut down "
+                      "rather than cut off", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped"
+                      and g["slept"] == ["sleep"] and not g["changed"], g["seen"])
+                g = got["no answer, stopped"]
+                check(f"{kind}: one the build started gives no answer: it says it couldn't tell, changes nothing, and it's "
+                      "stopped again, shut down rather than cut off", g["rc"] != 0 and g["couldnt_tell"]
+                      and not g["said_set_up"] and g["after"] == "stopped" and g["slept"] == ["sleep"] and not g["changed"],
+                      g["seen"])
+                g = got["not set up, stopped"]
+                check(f"{kind}: one the build started to set it up, and the setup fails: stopped again, once",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] == ["sleep --force"]
+                      and "this build started it" in g["out"], g["seen"])
+                g = got["no state"]
+                check(f"{kind}: whether it runs gets no answer: nothing is started, stopped or changed, and it says so",
+                      g["rc"] != 0 and g["couldnt_tell"] and g["ops"] == ["status --json"], g["seen"])
+                g = got["start's answer lost"]
+                check(f"{kind}: a start whose answer is lost: the computer is stopped again (it may be running)",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] and not any(
+                          o.startswith("egress --set internet") for o in g["ops"]), g["seen"])
+            if kind == "oci":
+                g = got["set up, stopped, no shutdown call"]
+                check("a provider with no call that asks a computer to shut down: one the build only looked at is asked over "
+                      "SSH, never cut off", g["said_set_up"] and g["slept"] == ["sleep --asked"]
+                      and "ssh poweroff" in g["ops"] and g["ops"].index("ssh poweroff") < g["ops"].index("sleep --asked"),
+                      g["seen"])
+            else:
+                g = got["recorded"]
+                check(f"{kind}: a finished setup in this Mac's own record: it says set up already without starting or asking "
+                      "the computer", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped" and g["ops"] == [],
+                      g["seen"])
+    finally:
+        b.close()
+    # One place asks whether a computer is set up, and it takes only the computer's own two answers.
+    build_src = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
+    steps = {n: open(os.path.join(LAB, "providers", n, "build.sh")).read() for n in sorted(os.listdir(os.path.join(LAB, "providers")))
+             if os.path.exists(os.path.join(LAB, "providers", n, "build.sh"))}
+    check("every provider with its own build steps asks whether its computer is set up through the build's one question",
+          set(steps) == {"cloudflare", "sprites", "vercel"} and not [n for n, t in steps.items() if "finalized" in t]
+          and all("check_unfinished exec" in t and "check_unfinished ssh" in t for t in steps.values())
+          and build_src.count("FINISHED_ASK=") == 1, sorted(steps))
 
 
 def cli(td):
@@ -4620,6 +4824,11 @@ def main():
     td = tempfile.mkdtemp(prefix="mcreview-")
     try:
         review(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    td = tempfile.mkdtemp(prefix="mcagain-")
+    try:
+        build_again(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     td = tempfile.mkdtemp(prefix="mcown-", dir="/tmp")     # short: ssh's control socket paths are limited

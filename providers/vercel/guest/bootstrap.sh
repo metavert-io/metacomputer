@@ -34,6 +34,8 @@ for f in keys-guest keys-admin rootfs/opt/metacomputer/vercel/boot rootfs/opt/me
   [ -s "$DIR/$f" ] || fail "no $f in $DIR"
 done
 [ -S /run/vercel/share/init.sock ] || fail "this isn't a Vercel sandbox (no /run/vercel/share/init.sock)"
+# Never again once the setup has finished: what follows opens the maintenance account's sudo for one.
+[ ! -e /var/lib/metacomputer/finalized ] || fail "this computer is set up already: nothing was changed"
 export DEBIAN_FRONTEND=noninteractive
 
 # The SSH server, Python for the relay, and nftables for the agent port's block (Vercel's image has none of them).

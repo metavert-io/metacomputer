@@ -12,6 +12,8 @@
   LINT_ALLOW, each for its reason).
 - macOS's own steps that no VM test reaches yet (macos_checks, macos_root_checks): their order and their
   commands' shape.
+- What the Ubuntu guest's scripts do as root (root_checks): run whole on this Mac, in a folder that stands in for the
+  computer's root (tests/guest_root.py).
 
   python3 tests/test_guests.py
 """
@@ -30,6 +32,8 @@ import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
+sys.path.insert(0, os.path.join(LAB, "tests"))
+import guest_root  # noqa: E402
 from guestkit import manifests, registry  # noqa: E402
 FAILS = []
 
@@ -1991,6 +1995,28 @@ def payload_archive_checks():
           listing)
 
 
+# --- what a guest's own scripts do there as root (run whole on this Mac: tests/guest_root.py) -----------------------
+def finished_checks(td):
+    """A sandbox's bootstrap opens the maintenance account's sudo for a setup: never again once the setup has finished."""
+    print("\na sandbox's bootstrap, run again on a computer that's set up")
+    for name in guest_root.SANDBOXES:
+        g = guest_root.GuestRoot(td, arch="amd64")
+        folder = g.provider(name)
+        g.write("/var/lib/metacomputer/finalized", "2026-12-28\n")
+        rc, said = g.run(f"providers/{name}/guest/bootstrap.sh", folder)
+        check(f"{name}: it says the computer is set up already, and changes nothing",
+              rc != 0 and "set up already: nothing was changed" in said and {c.split()[1] for c in g.calls()} <= {"id", "dpkg"}
+              and g.read("/etc/sudoers.d/89-metacomputer-setup") is None and not g.by_root(), (rc, said, g.calls()))
+
+
+def root_checks():
+    td = tempfile.mkdtemp(prefix="mcroot-")
+    try:
+        finished_checks(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def main():
     packages()
     bash_hooks()
@@ -2010,6 +2036,7 @@ def main():
     read_only_confine_checks()
     live_view_reset_checks()
     payload_archive_checks()
+    root_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

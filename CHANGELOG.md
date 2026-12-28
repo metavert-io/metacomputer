@@ -61,6 +61,12 @@ All notable changes to metacomputer are recorded here. The format follows
   you're done (`metacomputer claude stop`). A computer you already have keeps its old idle stop: delete it and make it
   again to get this one, or turn the old one off while Claude works in it (`metacomputer --vm NAME ssh admin 'sudo
   metacomputer-admin idle off'`; `idle 15` turns it back on).
+- **`build` of a computer that's set up leaves it as it was** (`scripts/remote-build.sh`, the providers' `build.sh`;
+  docs/remote.md). Building a Vercel or Cloudflare computer again, one that was set up and running, said it was set up
+  already and then stopped it at once, with whatever ran in it; on Cloudflare a network error on the way was enough. Now
+  a build stops only a computer it started itself, and shuts it down as `stop` does when it's one of yours, set up. When
+  nothing answers whether a computer is set up or runs, at any provider, the build says it couldn't tell and changes
+  nothing. A computer whose finished setup is in this Mac's record isn't started to look.
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell

@@ -36,6 +36,8 @@ for f in keys-guest keys-admin rootfs/opt/metacomputer/cloudflare/boot rootfs/et
   [ -s "$DIR/$f" ] || fail "no $f in $DIR"
 done
 [ -d /run/cloudchamber ] || fail "this isn't a Cloudflare container (no /run/cloudchamber)"
+# Never again once the setup has finished: what follows opens the maintenance account's sudo for one.
+[ ! -e /var/lib/metacomputer/finalized ] || fail "this computer is set up already: nothing was changed"
 export DEBIAN_FRONTEND=noninteractive
 
 # The SSH server, and what the boot script uses (Ubuntu's container image has none of them).

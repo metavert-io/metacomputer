@@ -3185,6 +3185,13 @@ CLAIMS = [
      lambda m: (lambda f: "'tmux.*|ffmpeg'" in f and f.count("return 0; }") == 2 and "ss -Htn state established" in f)(
          fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/idle-stop", "in_use"))
      and '"$TMUX_BIN" -L "$SOCK"' in raw("lib/vm_claude_guest.sh")),
+    ("docs/remote.md", r"one\s+that runs keeps running, and one the build had to start to look is stopped again\. When the computer or its provider\s+"
+                       r"gives no answer, the build says it couldn't tell, and changes nothing either",
+     lambda m: (lambda s: s.count("WOKEN=1") == 1 and '[ "$WOKEN" != 1 ] || stop_again' in s and s.count("unfinished) SET_UP=no") == 1
+                and s.count("*) die \"couldn't tell whether") + s.count("die \"couldn't tell whether $VM_NAME is set up already") == 2)(
+         raw("scripts/remote-build.sh"))
+     and all("WOKEN" not in raw(f"providers/{n}/build.sh") and "check_unfinished exec" in raw(f"providers/{n}/build.sh")
+             for n in ("vercel", "cloudflare", "sprites"))),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
     ("SECURITY.md", r"Vultr's firewall filters only\s+what comes in \(SSH only\): nothing outside a Vultr computer limits what it sends",
      lambda m: cloud_provider("vultr").MANIFEST["outside_egress"] == {"enforced": False, "private_ranges": False,
