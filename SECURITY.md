@@ -4785,10 +4785,12 @@ a purchase sends one.
    contact line is "can't tell"; an empty file reads as before). A sentence or heading asked as a question ("Agents may
    buy?") is never a permission. One parse decides all of it: the bans and the
    handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
-   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
-   can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
-   Anything else (a larger file, a web
-   page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
+   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). The unlock process does
+   nothing else while it reads a file (a `lock` waits too), so the work is bounded: 2,000 lines and 2,000 sentences are
+   read, and a sentence past 300 characters is never a permission. A file with more is "can't tell", and a ban or a
+   handoff found before that still counts. So rules the vault can't read in full are "can't tell" for an agent card,
+   which then hands payment to you. Only a 404 or 410 counts as none. Anything else (a larger file, a web page, another
+   type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
    counts only when it's served as JSON. Only fixed rule names, payment-handler ids of a fixed shape and yes/no answers
    come out of what's read.

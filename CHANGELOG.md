@@ -303,6 +303,11 @@ All notable changes to metacomputer are recorded here. The format follows
 - **The vault never takes an agent for you at your terminal** (`vault/Mint.swift`, `vault/Server.swift`; SECURITY.md,
   "Keys made on the Mac (mint)"). Who may ask for a mint or capture rule, or renew another requester's token without a
   question, goes by the program that asks as well as by what's above it.
+- **A store's rules file or a long page text no longer holds up the unlocked vault**
+  (`payments/merchant-rules/vault/MerchantRules.swift`, `vault/Payments.swift`; docs/payments.md, "Merchants' rules for
+  agents"). What a purchase reads of either is bounded now, and so is the time `secrets lock` and the unlock's end may
+  have to wait for it. A rules file of more than 2,000 lines or 2,000 sentences is "can't tell", like one past 256 KiB,
+  and a sentence past 300 characters is never a permission.
 
 ## [0.10.0] - 2026-12-23
 

@@ -212,6 +212,14 @@ func amountTextScalar(_ c: Unicode.Scalar) -> Bool {
 let amountCurrencySymbols: Set<Unicode.Scalar> = ["$", "€", "£", "¥", "₹"]
 /// The spaces an amount's line may hold (a line break ends the line: amountLineBreaks).
 let amountSpaces: Set<Unicode.Scalar> = [" ", "\t", "\u{00A0}", "\u{202F}", "\u{2009}"]
+/// A line without the spaces at its ends. Not by a pattern: one for the spaces at the end is tried from every space of a
+/// run in the middle too, and a page can fill a line with them.
+func trimmedSpaces(_ line: String) -> String {
+    let u = line.unicodeScalars
+    guard let a = u.firstIndex(where: { !amountSpaces.contains($0) }), let b = u.lastIndex(where: { !amountSpaces.contains($0) }) else { return "" }
+    return String(u[a...b])
+}
+
 /// Where a line ends, before anything is matched: no pattern ever reads across one.
 let amountLineBreaks: Set<Unicode.Scalar> = ["\n", "\r", "\u{2028}", "\u{2029}", "\u{0085}", "\u{000B}", "\u{000C}"]
 
@@ -250,8 +258,7 @@ func amountLine(_ line: String, cardCurrency: String?, allowZero: Bool = false) 
         return (nil, "its amount can't be read one way only (its line has a character this doesn't read)")
     }
     let sp = "[ \\t\\u00A0\\u202F\\u2009]"
-    var t = line.replacingOccurrences(of: "^(?:\(sp)|[:=-])+", with: "", options: .regularExpression)
-    t = t.replacingOccurrences(of: "\(sp)+$", with: "", options: .regularExpression)
+    let t = trimmedSpaces(line).replacingOccurrences(of: "^(?:\(sp)|[:=-])+", with: "", options: .regularExpression)
     let symbols = "US\\$|CA\\$|C\\$|A\\$|AU\\$|NZ\\$|HK\\$|S\\$|\\$|€|£|¥|₹"
     if !matches(t, "[0-9]") { return (nil, "its amount can't be read one way only (no amount is on its line)") }
     if !matches(t, "^(?:\(symbols)|[0-9])") {
@@ -469,7 +476,7 @@ enum TotalLineShape { case place(Money?), part(Money?), other(String) }
 
 func totalLineShape(_ line: String, label: String, cardCurrency: String?) -> TotalLineShape {
     let sp = "[ \\t\\u00A0\\u202F\\u2009]"
-    let t = line.replacingOccurrences(of: "^\(sp)+|\(sp)+$", with: "", options: .regularExpression)
+    let t = trimmedSpaces(line)
     let unknown = "a line says total in a way this doesn't recognise"
     guard plainTotalLine(t) else { return .other(unknown) }
     // What follows the words: nothing, or a space or one ":" and then nothing or exactly an amount.
@@ -509,7 +516,9 @@ func amountOnlyLine(_ line: String, cardCurrency: String?, allowZero: Bool = fal
 func endsInAmount(_ line: String, cardCurrency: String?) -> Bool {
     guard plainTotalLine(line) else { return false }
     let words = line.split(whereSeparator: { $0.unicodeScalars.allSatisfy { amountSpaces.contains($0) } }).map(String.init)
-    for k in words.indices {
+    // (A "-", a currency, up to four groups of digits and a currency: an amount is never more words than that, and the
+    // line may be as long as a page makes it.)
+    for k in words.indices.suffix(8) {
         var tail = words[k...].joined(separator: " ")
         if tail.hasPrefix("-") { tail.removeFirst() }
         // A bare amount: no phrase after it ("Subtotal $10.00 incl. VAT" may name a part of the price, not end in one).
@@ -1084,6 +1093,14 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
           && parsePageTotal(["Total $12.34 \n Place order \n " + pad(80, "x")], cardCurrency: nil, cuts: [true]).0?.minor == 1234
           && parsePageTotal(["Total $12.34"], cardCurrency: nil, cuts: [false]).0?.minor == 1234
           && parsePageTotal(Array(repeating: "Total $1.00", count: 21), befores: Array(repeating: "", count: 21), cardCurrency: nil).1?.contains("too many") == true)
+    // In this thread's own processor time, so a busy Mac doesn't change the answer.
+    let spaces = pad(8100, " "), t0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    let filled = ["Total" + spaces + "x", "Total $1" + spaces + "x", "Total\n$1" + spaces + "x", pad(4060, "1 ") + "x\nTotal $1.00", pad(4060, "a ") + "1\nTotal $1.00"]
+    let unread = filled.allSatisfy { parsePageTotal([$0], cardCurrency: nil).0 == nil }
+    check("page totals: a text a page fills with thousands of spaces or words is refused at once (the unlocked vault waits for the "
+          + "answer), and an amount after as many words still ends its line",
+          unread && clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - t0 < 2_000_000_000
+          && parsePageTotal([pad(3000, "a ") + "- $1 234 567.00 USD\nTotal $1.00"], cardCurrency: nil).0?.minor == 100)
     let badLabels = ["Total: 1", "Total 10", "Total USD", "Total ", " Total", "Order  Total", "Order\u{00A0}Total", "Total-due", "Total usd",
                      "Total US", "Total CA", "Total R", "Total BTC", "Due today", "Total VAT", "Total NT", "Total MX", "Due now", "Subtotal",
                      "Total savings", "Total Fr", "Total Kr", "Total ETH", "Total USDT"]

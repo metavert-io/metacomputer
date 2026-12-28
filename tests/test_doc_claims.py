@@ -968,16 +968,18 @@ def rules_understood():
     sent = m[m.index("func rulesBlocks("):m.index("let permissiveClauses")]
     clauses = m[m.index("let permissiveClauses"):m.index("let rulesTitleWords")]
     return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
-            and "for block in rulesBlocks(text) {" not in m and "let blocks = rulesBlocks(text)" in m
-            and "func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }" in m
+            and "for block in rulesBlocks(text) {" not in m and "let (blocks, whole) = rulesBlocks(text)" in m
+            and "func any(_ ps: [String]) -> Bool { ps.contains { matches(x, $0) } }" in m
+            and all(f"blocks.contains(where: {{ $0.sentences.contains {{ kind($0).{k} }} }})" in m for k in ("scripted", "cardEntry"))
+            and "return (forbids, blocks.contains { $0.sentences.contains { kind($0).handoff } }," in m
             and "    for block in blocks {\n        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
             and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" not in m
             and "return cat == .format || c.properties.isDefaultIgnorableCodePoint" in m
             and "if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
             and 'if bare.hasSuffix(";") && k < parts.count - 1 {' in m
             and '} else if (bare.hasSuffix(".") && !bare.hasSuffix("..")) || bare.hasSuffix("!") {' in m
-            and 'let one = "(?:\\(verb)\\(thing)|check ?out|checkout)"' in clauses and "|check ?out|checkout|complete" not in clauses
-            and "if text.utf8.count > 256 << 10 { understood = false }" in m
+            and 'let one = "(?:\\(verb)\\(thing)|check ?out)"' in clauses and "|check ?out|checkout|complete" not in clauses
+            and rules_bounded()
             and "if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
             and "matches(t, $0)" not in m
             and "if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }" in m
@@ -994,6 +996,18 @@ def rules_understood():
             and 'if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }' in m
             and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*"))
             and "if !rules.known && agent {" in core and 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in core)
+
+
+def rules_bounded():
+    """How much of an /agents.md is read (the unlock process waits for its patterns): 256 KiB, 2,000 lines, 2,000
+    sentences; a file with more isn't understood, a longer sentence than 300 characters is never a permission, and the
+    list of verbs holds no two ways to read one word."""
+    m = raw("payments/merchant-rules/vault/MerchantRules.swift")
+    return ("let rulesMaxLines = 2000\nlet rulesMaxSentences = 2000\n" in m and "let rulesMaxPermission = 300\n" in m
+            and "for raw in lines.prefix(rulesMaxLines) {" in m and "parts.enumerated().prefix(max(0, left)).compactMap {" in m
+            and "return (out, lines.count <= rulesMaxLines && left >= 0)" in m
+            and "if text.utf8.count > 256 << 10 || !whole { understood = false }" in m
+            and "x.utf8.count <= rulesMaxPermission && any(permissiveClauses))" in m and "|checkout)" not in m)
 
 
 def amount_runs_on():
@@ -4667,8 +4681,12 @@ CLAIMS = [
      and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
-                         r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",
+                         r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too, "
+                         r"and\s+so is one of more than 2,000 lines or 2,000 sentences, or a permission longer than 300 characters",
      lambda m: rules_understood()),
+    ("SECURITY.md", r"so the work is bounded: 2,000 lines and 2,000 sentences are\s+read, and a sentence past 300 characters is never "
+                    r"a permission\. A file with more is \"can't tell\", and a ban or a\s+handoff found before that still counts",
+     lambda m: rules_bounded()),
     ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
                          r"whole line must\s+match",
      lambda m: amount_runs_on()),
