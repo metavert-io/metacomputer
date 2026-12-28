@@ -2490,6 +2490,11 @@ CLAIMS = [
                     r"The hub's idle time starts when the hold ends", lambda m: one_question()),
     ("architecture.md", r"with something using the hub by then, the restart is off \(never kept for later\)",
      lambda m: one_question()),
+    ("architecture.md", r"The client asks again every second while it waits, so it's told then what uses the hub\. A hub that closes "
+                        r"the connection before it answers is going too, and the client waits for the next one the same way; after "
+                        r"three such ends it says so",
+     lambda m: all(x in raw("lib/mcomp_sdk.py") for x in ("RESTART_ASK_S = 1.0 ", "HELLO_TRIES = 3 ", "if cut >= HELLO_TRIES or "))
+     and "return mcp_hub.connect_or_start(env, start=False)" in py_top_fn("lib/mcomp_sdk.py", "after_restart")),
     ("architecture.md", r"What uses it \(`in_use`, the same for idle exit, a restart for other settings and `hub stop "
                         r"--if-idle`\): a client, a call in flight or left running, a driver recording \(it asks the driver "
                         r"before exiting while one was started through it; one the driver gives no word on counts until "
