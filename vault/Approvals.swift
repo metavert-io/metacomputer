@@ -113,7 +113,7 @@ struct UnattendedRule: Codable {
     var targets: [String]? = nil    //   unchecked as a capture rule's), for these targets (patterns), each key with
     var lifetime_s: Int? = nil      //   this lifetime
 
-    var live: Bool { Date().timeIntervalSince1970 < expires_unix }
+    var live: Bool { dateNotSetBack().timeIntervalSince1970 < expires_unix }
 
     func covers(use u: String, name: String, site s: String?, who: Requester) -> Bool {
         guard use == u, live, let p = who.project, who.claudePID != nil, insideAny(p, [project]) else { return false }
@@ -187,7 +187,7 @@ struct UnattendedRule: Codable {
         var d = record
         d["id"] = id
         d["created"] = created
-        d["expires_in_s"] = max(0, Int(expires_unix - Date().timeIntervalSince1970))
+        d["expires_in_s"] = max(0, Int(expires_unix - dateNotSetBack().timeIntervalSince1970))
         d["what"] = what
         return d
     }

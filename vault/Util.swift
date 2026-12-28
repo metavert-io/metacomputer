@@ -198,7 +198,7 @@ func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
 
 /// writeAll that gives up at an absolute deadline, however slowly the other side reads: each write waits at most a
 /// second (and never past the deadline), and one that times out is tried again only while time is left.
-func writeAllBefore(_ fd: Int32, _ bytes: [UInt8], _ deadline: Date) -> Bool {
+func writeAllBefore(_ fd: Int32, _ bytes: [UInt8], _ deadline: Moment) -> Bool {
     var off = 0
     while off < bytes.count {
         let left = deadline.timeIntervalSinceNow
@@ -288,6 +288,31 @@ func auditTime() -> String {
                   Int(g.tm_hour), Int(g.tm_min), Int(g.tm_sec), Int(tv.tv_usec))
 }
 
+/// A moment on the clock that only goes forward: setting the Mac's date doesn't move it, and it goes on while the Mac sleeps.
+/// Whatever ends after a time is measured on it: the unlock, tokens, requests, purchases, every wait. A Date is for people to
+/// read, and for what's kept with one in a file. Its functions are named as Date's.
+struct Moment: Comparable, Sendable {
+    private let at: TimeInterval        // seconds since this Mac started
+
+    /// Now.
+    init() { at = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+    private init(at: TimeInterval) { self.at = at }
+    static let distantPast = Moment(at: -.infinity), distantFuture = Moment(at: .infinity)
+
+    static func < (a: Moment, b: Moment) -> Bool { a.at < b.at }
+    func addingTimeInterval(_ s: TimeInterval) -> Moment { Moment(at: at + s) }
+    func timeIntervalSince(_ m: Moment) -> TimeInterval { at - m.at }
+    var timeIntervalSinceNow: TimeInterval { timeIntervalSince(Moment()) }
+    /// When that is by the Mac's date.
+    var date: Date { Date().addingTimeInterval(timeIntervalSinceNow) }
+}
+
+/// The Mac's date, but never earlier than when this process first asked plus the time since: what's kept with a date and ends
+/// by it (an unattended rule) gets no more time from a date set back meanwhile.
+func dateNotSetBack() -> Date { max(Date(), firstDate.addingTimeInterval(-firstMoment.timeIntervalSinceNow)) }
+private let firstMoment = Moment(), firstDate = Date()
+
+func isoTime(_ m: Moment) -> String { isoTime(m.date) }
 func isoTime(_ d: Date = Date()) -> String {
     let f = ISO8601DateFormatter()
     f.timeZone = TimeZone.current
@@ -295,6 +320,7 @@ func isoTime(_ d: Date = Date()) -> String {
     return f.string(from: d)
 }
 
+func clockTime(_ m: Moment) -> String { clockTime(m.date) }
 func clockTime(_ d: Date = Date()) -> String {
     let f = DateFormatter()
     f.dateFormat = "HH:mm:ss"

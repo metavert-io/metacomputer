@@ -34,9 +34,9 @@ struct APIToken {
     let name: String
     let vm: String
     let issued: Date
-    var expires: Date           // later with each renewal, never past `limit`
+    var expires: Moment         // later with each renewal, never past `limit`
     let ttl: Int                // the lifetime it was issued for: a renewal's step unless it names another
-    let limit: Date             // issued + the longest lifetime: the latest it may ever expire
+    let limit: Moment           // issued + the longest lifetime: the latest it may ever expire
     var renewals: Int
     let requester: [String: Any]
     // Who it was made for, to tell its own Claude Code session (same pid and start time) from another requester when
@@ -126,7 +126,7 @@ final class ProxyHub: @unchecked Sendable {
     let upstreamScheme: String
     var tokens: [String: APIToken] = [:]        // by token hash
     var listeners: [String: ProxyListener] = [:]
-    var providerChecked: [String: Date] = [:]   // VM -> when its provider last named the bound computer
+    var providerChecked: [String: Moment] = [:]   // VM -> when its provider last named the bound computer
     var closed = false
     /// Connections at once from one VM (each VM's listener has its own count, so one VM holding
     /// all of its slots never slows another). A connection over the limit waits up to slotWait
@@ -193,10 +193,10 @@ final class ProxyHub: @unchecked Sendable {
 
     func issue(name: String, vm: String, ttl: Int, requester who: Requester, secret s: Secret, computer: String?) -> (APIToken, String) {
         let raw = "mct_" + base64url(randomBytes(24))
-        let now = Date()
+        let now = Moment()
         let limit = now.addingTimeInterval(maxLifetime)
         let t = APIToken(id: randomBytes(4).map { String(format: "%02x", $0) }.joined(), hash: sha256Hex(Array(raw.utf8)), name: name, vm: vm,
-                         issued: now, expires: min(now.addingTimeInterval(TimeInterval(ttl)), limit), ttl: ttl, limit: limit, renewals: 0,
+                         issued: Date(), expires: min(now.addingTimeInterval(TimeInterval(ttl)), limit), ttl: ttl, limit: limit, renewals: 0,
                          requester: who.record, ownerClaudePID: who.claudePID, ownerClaudeStart: who.claudeStart,
                          ownerDescribe: who.describe, requests: 0,
                          gen: secretGen(s), host: s.api_host ?? "", header: s.api_header ?? "", prefix: s.api_path_prefix,
@@ -208,13 +208,13 @@ final class ProxyHub: @unchecked Sendable {
     /// Move a live token's expiry to `until` (never past its limit, never earlier than it is). It must still be
     /// there and unexpired at this moment, on that VM: a revoke, an expiry or a lock that came first wins.
     /// Returns the token as it is now and whether its expiry moved, or nil and why not.
-    func renew(id: String, vm: String, until: Date) -> (APIToken?, Bool, String) {
+    func renew(id: String, vm: String, until: Moment) -> (APIToken?, Bool, String) {
         withLock {
             if closed { return (nil, false, "the vault is locking") }
             guard var t = tokens.values.first(where: { $0.id == id }), t.vm == vm else {
                 return (nil, false, "was revoked before it could be renewed")
             }
-            guard t.expires > Date() else {
+            guard t.expires > Moment() else {
                 tokens[t.hash] = nil
                 return (nil, false, "expired before it could be renewed")
             }
@@ -229,7 +229,7 @@ final class ProxyHub: @unchecked Sendable {
 
     /// Is this token still live: present, unexpired, and the proxy not shutting down?
     func stillLive(_ t: APIToken) -> Bool {
-        withLock { !closed && tokens[t.hash].map { $0.expires > Date() } == true }
+        withLock { !closed && tokens[t.hash].map { $0.expires > Moment() } == true }
     }
 
     /// The vault is locking (`lock` accepted, its time up, a signal): every token ends now, before the unlock process
@@ -297,7 +297,7 @@ final class ProxyHub: @unchecked Sendable {
 
     func live() -> [APIToken] {
         withLock {
-            let now = Date()
+            let now = Moment()
             tokens = tokens.filter { $0.value.expires > now }
             return tokens.values.sorted { $0.issued < $1.issued }
         }
@@ -314,7 +314,7 @@ final class ProxyHub: @unchecked Sendable {
     /// The live token this request presents for NAME on this VM, or nil.
     func check(_ raw: String, name: String, vm: String) -> APIToken? {
         withLock {
-            guard !closed, var t = tokens[sha256Hex(Array(raw.utf8))], t.name == name, t.vm == vm, t.expires > Date() else { return nil }
+            guard !closed, var t = tokens[sha256Hex(Array(raw.utf8))], t.name == name, t.vm == vm, t.expires > Moment() else { return nil }
             t.requests += 1
             tokens[t.hash] = t
             return t
@@ -323,11 +323,11 @@ final class ProxyHub: @unchecked Sendable {
 
     /// nil while the provider still names the bound computer (checked at most once a minute per VM), else why not.
     func providerStill(_ vm: String, _ b: VMBinding) -> String? {
-        if let at = withLock({ providerChecked[vm] }), Date().timeIntervalSince(at) < 60 { return nil }
+        if let at = withLock({ providerChecked[vm] }), Moment().timeIntervalSince(at) < 60 { return nil }
         if let (why, denied) = providerProblem(b) {
             return denied ? why : "the provider couldn't be asked about VM \(vm) (\(why)): nothing was sent"
         }
-        withLock { providerChecked[vm] = Date() }
+        withLock { providerChecked[vm] = Moment() }
         return nil
     }
 
@@ -524,7 +524,7 @@ final class ProxyHub: @unchecked Sendable {
         respond(c, 503, "too many connections from this VM at once; try again shortly")
         Darwin.shutdown(c, SHUT_WR)
         var buf = [UInt8](repeating: 0, count: 4096)
-        let until = Date().addingTimeInterval(0.3)
+        let until = Moment().addingTimeInterval(0.3)
         var total = 0
         while total < 65536 {
             let n = readBefore(c, &buf, until)
@@ -544,7 +544,7 @@ final class ProxyHub: @unchecked Sendable {
         setTimeouts(c, seconds: 30)
         // The head, within an absolute deadline; the token is checked before any body is read.
         let req: HTTPHead
-        switch readHTTPHead(c, deadline: Date().addingTimeInterval(headDeadline)) {
+        switch readHTTPHead(c, deadline: Moment().addingTimeInterval(headDeadline)) {
         case .ok(let r): req = r
         case .bad(let code, let why): respond(c, code, why); return
         }
@@ -641,7 +641,7 @@ final class ProxyHub: @unchecked Sendable {
         }
         // Only now, with a live token for this VM, the body (within its own deadline).
         let body: [UInt8]
-        switch readHTTPBody(c, req, deadline: Date().addingTimeInterval(bodyDeadline)) {
+        switch readHTTPBody(c, req, deadline: Moment().addingTimeInterval(bodyDeadline)) {
         case .ok(let b): body = b
         case .bad(let code, let why):
             respond(c, code, why)
@@ -698,17 +698,17 @@ final class ProxyHub: @unchecked Sendable {
         cfg.timeoutIntervalForResource = limit + 30
         let session = URLSession(configuration: cfg, delegate: stream, delegateQueue: nil)
         // Writes to the VM's connection give up at the answer's deadline too: a VM that reads slowly can't stretch it.
-        let deadline = Date().addingTimeInterval(limit)
+        let deadline = Moment().addingTimeInterval(limit)
         stream.writeDeadline = deadline
         session.dataTask(with: u).resume()
         // Wait for the answer in short steps: it ends with its token (revoked, expired without a renewal, its secret
         // replaced or deleted, the vault locking) or at its time limit, whichever comes first.
         var cut: (code: Int, why: String)? = nil
-        var idChecked = Date()
+        var idChecked = Moment()
         while stream.done.wait(timeout: .now() + 0.25) == .timedOut {
             refreshIfVaultChanged()
-            if let idp = idPath, Date().timeIntervalSince(idChecked) >= 1 {
-                idChecked = Date()
+            if let idp = idPath, Moment().timeIntervalSince(idChecked) >= 1 {
+                idChecked = Moment()
                 if readComputerID(idp) != token.computer {
                     _ = revoke(token.id)
                     closeTunnel(l)
@@ -721,7 +721,7 @@ final class ProxyHub: @unchecked Sendable {
                     : (401, "the token ended during the answer (revoked, expired without a renewal, or its secret changed); cancelled")
                 break
             }
-            if Date() >= deadline {
+            if Moment() >= deadline {
                 cut = (504, "the answer took over \(Int(limit)) s; cancelled")
                 break
             }
@@ -796,7 +796,7 @@ let requestBodyLimit = 32 << 20
 
 /// read(2) that gives up at an absolute deadline however slowly bytes trickle in: each read
 /// waits at most until the deadline (and at most 30 s). -1 once the deadline has passed.
-func readBefore(_ c: Int32, _ buf: inout [UInt8], _ deadline: Date) -> Int {
+func readBefore(_ c: Int32, _ buf: inout [UInt8], _ deadline: Moment) -> Int {
     let left = deadline.timeIntervalSinceNow
     guard left > 0 else { return -1 }
     let wait = min(left, 30)
@@ -814,7 +814,7 @@ func readBefore(_ c: Int32, _ buf: inout [UInt8], _ deadline: Date) -> Int {
 /// or TRACE), CRLF line ends only, no folded or control-character headers, Content-Length or
 /// chunked but never both, at most 64 KB, all of it before the deadline (408 after). Every size
 /// is bounded before it's added, so no arithmetic can overflow.
-func readHTTPHead(_ c: Int32, deadline: Date) -> Parsed<HTTPHead> {
+func readHTTPHead(_ c: Int32, deadline: Moment) -> Parsed<HTTPHead> {
     var buf = [UInt8]()
     var chunk = [UInt8](repeating: 0, count: 16384)
     var headEnd: Int?
@@ -870,7 +870,7 @@ func readHTTPHead(_ c: Int32, deadline: Date) -> Parsed<HTTPHead> {
 
 /// The body that follows a head: Content-Length or chunked, at most 32 MB, all of it before the
 /// deadline (408 after).
-func readHTTPBody(_ c: Int32, _ h: HTTPHead, deadline: Date) -> Parsed<[UInt8]> {
+func readHTTPBody(_ c: Int32, _ h: HTTPHead, deadline: Moment) -> Parsed<[UInt8]> {
     var rest = h.early
     var chunk = [UInt8](repeating: 0, count: 16384)
     var late = false
@@ -969,7 +969,7 @@ final class StreamBack: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     let writeLock = NSLock()
     var outputClosed = false
     /// Writes give up here (the answer's deadline), however slowly the VM reads.
-    var writeDeadline = Date.distantFuture
+    var writeDeadline = Moment.distantFuture
 
     init(fd: Int32, upstreamHost: String, scheme: String, proxyBase: String, secret: [UInt8]) {
         self.fd = fd
@@ -1000,7 +1000,7 @@ final class StreamBack: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 headSent = true
                 let body = Array((jsonLine(["error": message]) + "\n").utf8)
                 _ = writeAllBefore(fd, Array("HTTP/1.1 \(code) \(reason(code))\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8) + body,
-                                   Date().addingTimeInterval(1))
+                                   Moment().addingTimeInterval(1))
             }
             outputClosed = true
             writeLock.unlock()

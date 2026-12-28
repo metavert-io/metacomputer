@@ -561,7 +561,7 @@ struct Delivery {
 /// Send what's pending for one sink, starting after `from` (the unlock process's own place in
 /// memory) or, without it, after the sink's saved place (MAC-checked).
 func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [UInt8], from: Int?, known: [Int: String],
-                 legacyThrough: Int = 0, deadline: Date = .distantFuture) -> Delivery {
+                 legacyThrough: Int = 0, deadline: Moment = .distantFuture) -> Delivery {
     try? ensurePrivateDir(sinkDir(paths))
     let res: Delivery? = try? withFileLock(sinkDir(paths) + "/\(name).lock") { () -> Delivery in
         let loaded = loadSinkState(paths, name, sink, key: auditKey)
@@ -574,7 +574,7 @@ func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [U
         var d = Delivery(problem: savedSinkProblem(name, sink), delivered: state.delivered)
         d.stateTrusted = from != nil || trusted
         while d.problem == nil {
-            if Date() >= deadline { d.incomplete = true; break }   // the rest goes on the next round
+            if Moment() >= deadline { d.incomplete = true; break }   // the rest goes on the next round
             // otlp and syslog send what's read in one request (one connection): their manifests' batch; the others
             // send one event a request, read 100 at a time.
             let batched = ["otlp", "syslog"].contains(sink.kind)

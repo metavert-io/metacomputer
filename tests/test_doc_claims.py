@@ -806,8 +806,8 @@ def shop_ends_with_the_unlock():
     before_auth = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: "-") }'
     before_res = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }'
     return ("func lockingProblem() -> String? {\n        stopping ?" in core
-            and "var lockDeadline: Date { expires }" in core
-            and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }" in raw("vault/Server.swift")
+            and "var lockDeadline: Moment { expires }" in core
+            and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Moment() >= expires }" in raw("vault/Server.swift")
             and run.index("if let why = lockingProblem() { return (-1, nil, why, true) }") < run.index("let r = runProcess(")
             and "stdin: stdin, timeout: timeout, deadline: lockDeadline, maxStdout: 1 << 20, cwd: run, release: rel,\n                           stop: { [self] in lockingProblem() })" in run
             and "let unsent = !r.spawned || (r.refused != nil && r.written == 0)" in run
@@ -828,13 +828,13 @@ def runner_watches_the_child():
     g = raw("vault/Guest.swift")
     f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
     return ("let end = min(deadline ?? .distantFuture, (Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture," in f
-            and f.index("if Date() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
+            and f.index("if Moment() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
             and f.index("if let why = halt?() { res.refused = why; return res }") < f.index("let rc = posix_spawn(")
             and "let w = waitpid(pid, &status, WNOHANG)" in f and "while outOpen || errOpen || !reaped() {" in f
-            and "if let why = halt?() { res.refused = why; break }" in f and "if Date() > end { res.timedOut = true; break }" in f
+            and "if let why = halt?() { res.refused = why; break }" in f and "if Moment() > end { res.timedOut = true; break }" in f
             and "if r < 0 { if errno == EINTR { continue }; res.interrupted = true; break }" in f
             and "if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {" in f
-            and "while !reaped() && Date() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
+            and "while !reaped() && Moment() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
 
 
 def nothing_after_lock():
@@ -849,7 +849,7 @@ def nothing_after_lock():
             and "(Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture" in f
             and "if let why = halt?() ?? release?() { res.refused = why; break }" in f
             and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
-            and sv.count("guard !stopping else {") >= 3 and "Date() < expires, receivedSignal == 0" not in sv + ps + cd
+            and sv.count("guard !stopping else {") >= 3 and "() < expires, receivedSignal == 0" not in sv + ps + cd
             and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
             and "guard !stopping else {" in cd
             and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
@@ -864,8 +864,8 @@ def lock_during_steps():
             and "guard let uid = peerUID(c), uid == getuid() else { return .other }" in f
             and 'stopReason = "locked with `lock` (from \\(who.describe))"' in f and "hub.lockdown()" in f
             and "while heldConnections.count + controlOnly.count < 32, poll(&pfd, 1, 0) > 0" in f
-            and "if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Date())) }" in f
-            and "if seen == .other || Date().timeIntervalSince(since) > 2 {" in f
+            and "if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Moment())) }" in f
+            and "if seen == .other || Moment().timeIntervalSince(since) > 2 {" in f
             and "for c in heldConnections where controlDuringStep(c) == .answered {" in f
             and "if !heldConnections.isEmpty {\n                let c = heldConnections.removeFirst()\n                handle(c)" in sv)
 
@@ -1156,6 +1156,42 @@ def replace_keeps_settings():
             and all(f'setting("{o}"' in w for o in ("approval", "project", "username", "origin", "api-host", "header", "api-path-prefix", "answer-timeout",
                                                    "label", "pay", "single-use", "merchant-locked", "allow-frame"))
             and all(x in w for x in ('out.append("Kept from before:', 'out.append("Changed:', 'out.append("Allows more than before:', "$0.loosened(to: now.caps)")))
+
+
+DATE_AS_CLOCK = re.compile(r"\bDate\(\)\s*(?:\.addingTimeInterval\(|\.timeIntervalSince\(|[<>]=?)|[<>]=?\s*Date\(\)|\b(?:deadline|until|limit|by)\w*: Date\b")
+DATE_ALLOWED = (                                                          # why each may be a date
+    ('expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")', "vault/Server.swift", 4),  # a rule is kept with one
+    ("let exp = Date().addingTimeInterval(TimeInterval(seconds))", "vault/Approvals.swift", 2),
+    ("let exp = Date().addingTimeInterval(TimeInterval(seconds))", "vault/Capture.swift", 1),
+    ("let exp = Date().addingTimeInterval(TimeInterval(seconds))", "vault/Mint.swift", 1),
+    ("sinkLock.lock(before: Date().addingTimeInterval(", "vault/Server.swift", 4),              # Apple's NSLock takes nothing else
+    ('"age_s": Int(Date().timeIntervalSince(created))', "vault/Approvals.swift", 1),            # shown
+    ('"age_s": Int(Date().timeIntervalSince(created))', "vault/Codes.swift", 1),
+    ("let days = Int(Date().timeIntervalSince(d) / 86400)", "vault/Commands.swift", 1),
+    ('t < Date() { d["rotation_due"] = true }', "vault/Mint.swift", 1),
+    ('fields["expires"] = isoTime(Date().addingTimeInterval(TimeInterval(ttl)))', "payments/ap2/vault/AP2Rail.swift", 1),  # in what it signed: others read it
+    ("var date: Date { Date().addingTimeInterval(timeIntervalSinceNow) }", "vault/Util.swift", 1))
+
+
+def ends_by_steady_clock():
+    """The vault's ends and waits are Moments (CLOCK_MONOTONIC_RAW: it counts sleep, and no date moves it); a Date() measures none,
+    in the vault or a rail, but where DATE_ALLOWED says; a rule's end, kept as a date, goes by dateNotSetBack."""
+    import glob
+    left = {f: raw(f) for f in sorted(os.path.relpath(p, LAB) for p in glob.glob(LAB + "/vault/*.swift") + glob.glob(LAB + "/payments/*/vault/*.swift"))}
+    for piece, f, n in DATE_ALLOWED:
+        if left[f].count(piece) != n:
+            return False
+        left[f] = left[f].replace(piece, "")
+    u, sv = raw("vault/Util.swift"), raw("vault/Server.swift")
+    return (not any(DATE_AS_CLOCK.search(text) for text in left.values())
+            and "init() { at = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }" in u
+            and "self.expires = Moment().addingTimeInterval(TimeInterval(seconds))" in sv and 'if Moment() >= expires { why = "time is up"; break }' in sv
+            and all("let expires: Moment\n" in raw(f) for f in ("vault/Server.swift", "vault/Codes.swift", "vault/PaymentServer.swift"))
+            and "var expires: Moment " in raw("vault/Proxy.swift") and "let limit: Moment " in raw("vault/Proxy.swift")
+            and "let limit = now.addingTimeInterval(maxLifetime)" in raw("vault/Proxy.swift")
+            and "var live: Bool { dateNotSetBack().timeIntervalSince1970 < expires_unix }" in raw("vault/Approvals.swift")
+            and "func dateNotSetBack() -> Date { max(Date(), firstDate.addingTimeInterval(-firstMoment.timeIntervalSinceNow)) }" in u
+            and "_ = dateNotSetBack()" in sv and "guard let seconds = parseDuration(dur), seconds <= 12 * 3600 else {" in raw("vault/Commands.swift"))
 
 
 def same_account_keeps_id():
@@ -4498,7 +4534,7 @@ CLAIMS = [
     ("SECURITY.md", r"Both the hub and the action log read the open purchases fresh for every result \(nothing\s+cached\)",
      lambda m: "_CARD_HINTS" not in raw("lib/actionlog.py") and "return cardmask.hints_for(os.environ)" in raw("lib/actionlog.py")),
     ("SECURITY.md", r"whose lock is held now and\s+names that same process; it waits up to 5 s for it and otherwise sends nothing",
-     lambda m: "let deadline = Date().addingTimeInterval(5)" in raw("vault/PaymentServer.swift")
+     lambda m: "let deadline = Moment().addingTimeInterval(5)" in raw("vault/PaymentServer.swift")
      and 'guard privatePath(dir, folder: true) else { return "its ack folder isn\'t a private folder of this user\'s" }' in raw("vault/PaymentServer.swift")
      and "guard let p = procStartUID(pid), p.uid == getuid(), p.sec == s0, p.usec == s1 else {" in raw("vault/PaymentServer.swift")
      and "if flock(fd, LOCK_SH | LOCK_NB) == 0 {" in raw("vault/PaymentServer.swift")
@@ -4839,6 +4875,12 @@ CLAIMS = [
                     r"before it needs a later number and a later time, both covered by its\s+MAC\. \(Written after this Mac's clock was "
                     r"set back, its time is earlier: then the chain\s+has to hold from the log's first line to it\.\)",
      lambda m: presence_history_chained()),
+    ("SECURITY.md", r"\*\*An unlock ends on time\*\*, at most 12 hours after it began\. That time, like a token's, a\s+code request's and a purchase's, "
+                    r"goes by a clock that no change of the Mac's date moves\s+and that runs on while the Mac sleeps",
+     lambda m: ends_by_steady_clock()),
+    ("SECURITY.md", r"An unattended rule is kept with the date it ends on\. A date set back while the vault\s+is unlocked gives it no more time; "
+                    r"one set back before you unlock does\.",
+     lambda m: ends_by_steady_clock()),
     ("SECURITY.md", r"`--replace` keeps every setting you don't type again: the approval, the projects and\s+the username; an API secret's header, path "
                     r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
                     r"and what changed, and names apart whatever allows more than before\.",
@@ -4876,7 +4918,7 @@ CLAIMS = [
      lambda m: "self.known = (self.known + [tid])[-3:]" in raw("lib/wirelimits.py") and "said = [refusal_text(t, pin) for t in known]" in raw("lib/wirelimits.py")
      and "err = tail.text(pin=self.pin) if tail is not None else \"\"" in hub_src()),
     ("SECURITY.md", r"Each fill gets a masking window of its\s+own, written for the hub with a new ack id before anything leaves: the ack wait, the fill's time limit and a settle\s+margin of a minute",
-     lambda m: "pu.maskUntil = max(pu.maskUntil, Date().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))" in raw("vault/PaymentServer.swift")
+     lambda m: "pu.maskUntil = max(pu.maskUntil, Moment().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))" in raw("vault/PaymentServer.swift")
      and "let purchaseSettleSeconds = 60" in raw("vault/Payments.swift") and "pu.ackID = newAckID()" in raw("vault/PaymentServer.swift")
      and "endedPurchases.append(pu)" in raw("vault/PaymentServer.swift")
      and raw("vault/PaymentServer.swift").index("pu.ackID = newAckID()") < raw("vault/PaymentServer.swift").index("if let why = hubAckProblem(pu) {")
@@ -7902,7 +7944,7 @@ def mint_claims():
          lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
         ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\), with their own 180 seconds from the\s+vendor's answer",
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
-         and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Date().addingTimeInterval(captureDeliveryBudget)")),
+         and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Moment().addingTimeInterval(captureDeliveryBudget)")),
         ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
          lambda m: "var holders = e.dests + (e.reached ?? [:]).keys.sorted()" in mt and "if heldOld { holders += (e.old_dests ?? [])" in mt),
         ("SECURITY.md", r"whatever else it\s+sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",

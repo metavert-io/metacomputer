@@ -2369,6 +2369,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
+- `tests/clockshift.py` gives one program under test clocks of its own: its date changed, or its
+  clocks as they are after the Mac slept. A small library, built with `cc`, stands in front of the
+  clock calls of a copy of the program, signed again without the hardened runtime (with it, macOS
+  loads no such library). The Mac's own clocks are never touched.
 - `python3 tests/test_bench_workdir.py` (70 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
@@ -3594,6 +3598,8 @@ runs the test:
 - **limits:** the longest life after issue (8 s in this test build,
   `MCOMP_VAULT_TEST_TOKEN_MAX_LIFETIME`; 12 hours otherwise) and the unlock's end are
   never passed, and a renewal with nothing left to give says which;
+- **on time:** the unlock and a token end after the time they were given when the Mac's date
+  is set back or ahead, and when it sleeps (`tests/clockshift.py`);
 - **answers in flight:** a revoke cuts a streaming answer at once, a token that expires
   without a renewal cuts it there, and one renewed in time streams on to the end; an answer
   the VM stops reading ends within seconds of a revoke; `set --replace` cuts an answer
@@ -3628,8 +3634,9 @@ person at it, and without it there is none. It covers:
   checked site; a client-chosen request id, never reused;
 - **unattended rules:** `--for` required (at most 30 days), none for identity providers,
   covering only sessions in the project (never a request that only claims one with
-  `--on-behalf-pid`, which is recorded as unverified), site rules, removal, expiry,
-  `--passphrase` with and without the right passphrase;
+  `--on-behalf-pid`, which is recorded as unverified), site rules, removal, expiry (on time
+  too when the Mac's date is set back meanwhile), `--passphrase` with and without the right
+  passphrase;
 - **binding:** a use covered by a grant or a rule is still checked in the VM and the
   value goes only to the site checked, including a site rule on the secret's second
   site;

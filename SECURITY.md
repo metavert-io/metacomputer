@@ -3140,6 +3140,13 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
   - There, uses that need a confirmation are refused, and `--confirm each` won't
     start, unless you add `--allow-multiplexer`.
   - The list isn't complete; see "What doesn't hold".
+- **An unlock ends on time**, at most 12 hours after it began. That time, like a token's, a
+  code request's and a purchase's, goes by a clock that no change of the Mac's date moves
+  and that runs on while the Mac sleeps: a Mac that slept past the end locks the vault as
+  soon as it wakes. The times you're shown are dates, worked out when they're shown.
+  - An unattended rule is kept with the date it ends on. A date set back while the vault
+    is unlocked gives it no more time; one set back before you unlock does.
+  - A card's caps count what it spent by the Mac's date.
 
 ### How a fill works
 

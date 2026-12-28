@@ -346,6 +346,10 @@ All notable changes to metacomputer are recorded here. The format follows
   secret's `--api-path-prefix` and `--answer-timeout`, and a card's single use, merchant lock and payment forms. If you've
   replaced a secret, look at it with `secrets list`. The command lists what it kept and what changed now, and names apart
   whatever allows more than before. A change made in another terminal while you type the value isn't undone.
+- **Changing the Mac's date doesn't move the end of an unlock** (`vault/Util.swift`; SECURITY.md, "Setting it up"). The
+  unlock, API tokens, one-time code requests, purchases and the vault's waits went by the Mac's date. They go by the time
+  that has passed now, sleep included, so a Mac that slept past the end still locks the vault when it wakes. An unattended
+  rule gets no more time when the date is set back while the vault is unlocked.
 
 ## [0.10.0] - 2026-12-23
 

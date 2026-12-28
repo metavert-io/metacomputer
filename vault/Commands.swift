@@ -1002,8 +1002,8 @@ func request(_ paths: Paths, _ req: [String: Any], timeout: Int, cancellable: Bo
     #if MCOMP_VAULT_TESTING
     if cancellable, let s = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CLIENT_TIMEOUT"], let n = Int(s), n > 0 { limit = n }
     #endif
-    let deadline = Date().addingTimeInterval(TimeInterval(limit))
-    var withdrawn: Date? = nil
+    let deadline = Moment().addingTimeInterval(TimeInterval(limit))
+    var withdrawn: Moment? = nil
     var signalsSeen: Int32 = 0
     while cancellable {
         var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -1011,7 +1011,7 @@ func request(_ paths: Paths, _ req: [String: Any], timeout: Int, cancellable: Bo
         if r < 0 && errno != EINTR { break }
         if r > 0 { break }                       // the answer (or the end of the connection): read below
         if let w = withdrawn {
-            if Date().timeIntervalSince(w) >= withdrawAckSeconds || cancelSignals > signalsSeen {
+            if Moment().timeIntervalSince(w) >= withdrawAckSeconds || cancelSignals > signalsSeen {
                 throw VaultError("withdrew the request, but the unlock process didn't confirm that it stopped (`mcomp-vault settle` waits until it has)",
                                  code: Exit.unconfirmed)
             }
@@ -1020,10 +1020,10 @@ func request(_ paths: Paths, _ req: [String: Any], timeout: Int, cancellable: Bo
         var why: String? = nil
         if cancelSignals > 0 { why = "stopped by a signal" }
         else if getppid() != parent { why = "the program that ran it ended" }
-        else if Date() >= deadline { why = "no answer in \(limit) s" }
+        else if Moment() >= deadline { why = "no answer in \(limit) s" }
         if let why {
             signalsSeen = cancelSignals
-            withdrawn = Date()
+            withdrawn = Moment()
             _ = shutdown(fd, SHUT_WR)
             eprint("mcomp-vault: withdrawing the request (\(why)); waiting for the unlock process to confirm that it stopped")
         }
@@ -1658,8 +1658,8 @@ func localAuthSelftest() -> Int32 {
     }
     #endif
     let a = startLocalAuth("check that nothing is approved here")
-    let deadline = Date().addingTimeInterval(20)
-    while !a.done && Date() < deadline { usleep(50_000) }
+    let deadline = Moment().addingTimeInterval(20)
+    while !a.done && Moment() < deadline { usleep(50_000) }
     if !a.done { a.cancel() }
     oprint(a.ok ? "local-auth: allowed" : "local-auth: not allowed (\(a.why))")
     return a.ok ? Exit.ok : Exit.failed

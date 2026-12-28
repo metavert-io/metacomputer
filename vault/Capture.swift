@@ -332,7 +332,7 @@ func destProblem(_ p: Payload, _ t: String, name: String, value: [UInt8]) -> Str
 
 /// Where NAME already exists among targets: a vault destination's secret, a command destination's own check. (names,
 /// unclear): unclear names a destination whose check couldn't say.
-func captureExists(_ p: Payload, name: String, targets: [String], deadline: Date) -> ([String], String?) {
+func captureExists(_ p: Payload, name: String, targets: [String], deadline: Moment) -> ([String], String?) {
     var found: [String] = []
     for t in targets {
         guard let d = p.capture_dests?[t] else { continue }
@@ -475,7 +475,7 @@ extension UnlockServer {
         rec["dests"] = targets
         rec["approval"] = how
         if let r = rule { rec["rule_id"] = r.id }
-        let deadline = Date().addingTimeInterval(captureDeliveryBudget)
+        let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]

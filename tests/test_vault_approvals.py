@@ -34,6 +34,7 @@ import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS)
+import clockshift  # noqa: E402
 import test_secrets as ts  # noqa: E402
 import test_vault_ops as tvo  # noqa: E402
 
@@ -269,8 +270,8 @@ def run(td, procs):
     def audit_recs():
         return [json.loads(l) for l in open(alog)] if os.path.exists(alog) else []
 
-    def start_unlock(args=(), extra=None):
-        p = ts.Pty([BIN, "unlock", *args], dict(env, **(extra or {})))
+    def start_unlock(args=(), extra=None, program=BIN):
+        p = ts.Pty([program, "unlock", *args], dict(env, **(extra or {})))
         procs.append(p)
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
@@ -790,6 +791,27 @@ def run(td, procs):
           all(w[:2] == ([0], 2) and "ask again" in (w[2] or "") and not w[3] for w in waits), waits)
     lock(u)
 
+    # --- 4c. a rule is kept with the date it ends on: setting the Mac's date back while the vault is unlocked adds nothing ----
+    clocks = clockshift.Clocks(os.path.join(td, "clocks"), BIN)
+    u = start_unlock(["--for", "2h", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60",
+                                                   **clocks.env), clocks.program)
+    web_rule = add_rule("--secret", "web-each", "--project", proj1)
+
+    def ruled_use():
+        """The use the rule is for: whether it asks (denied then), and its exit code."""
+        p, outs = as_claude(proj1, fill)
+        return asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    clocks.set(date=-7200)
+    covered = ruled_use()
+    left = [x.get("expires_in_s") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    clocks.set(date=-7200, asleep=3700)
+    ended = ruled_use()
+    check("the Mac's date set back two hours: an unattended rule for 1 h covers its use until that hour has passed, and not after",
+          covered == (False, 0) and len(left) == 1 and 0 < left[0] <= 3600 and ended == (True, 2), (web_rule, covered, left, ended))
+    client("rule", "remove", web_rule)
+    clocks.set()
+    lock(u)
+
     # --- 5. the person says no at the dialog; no dialog at all -----------------------------------------------
     u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="deny"))
     proc = background(*fill)
@@ -1139,6 +1161,22 @@ def run(td, procs):
     check("a `presence on` counts as the log's first record, and after a very long one", on_i is True and "older copy" in text_i
           and len(recs) == 2 and recs[1]["prev"] == long["hash"] and on_j is True and "older copy" in text_j,
           (on_i, text_i[-300:], len(recs), on_j, text_j[-300:]))
+    # With the Mac's date set back between two settings, the later one has the earlier time.
+    os.remove(log2)
+    v2_set("off")
+    v2_set("on")
+    clocks.set(date=-86400)
+    tty([clocks.program, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=dict(X, **clocks.env))
+    clocks.set()
+    log_back = open(log2).read()
+    times = [json.loads(l_)["ts"] for l_ in log_back.splitlines()]
+    on_l, text_l = v2_with(log_back)
+    on_m, text_m = v2_with(log_back.replace('"result":"ok"', '"result":"no"', 1))
+    check("a real `presence off` made after the Mac's date was set back counts: the log's chain, from its first line, shows it's "
+          "the later one; with that line changed nothing shows it, and presence mode stays on", len(times) == 3
+          and times[2] < times[0] and on_l is False and "older copy" not in text_l and on_m is True and "older copy" in text_m,
+          (times, on_l, text_l[-300:], on_m, text_m[-300:]))
+    v2_set("on")
     with open(log2, "a") as f:
         f.write('{"hash":"x","op":"fill","pad":[' + "0," * (16 << 20) + '0],"seq":3}\n')
     shutil.copy(v2_off, os.path.join(v2, "vault.json"))

@@ -45,17 +45,17 @@ final class Purchase {
     var totalSelector: String?      // where the page shows the total (page mode), read again before each part
     var totalLabel = "Total"        // the words right before it
     let created = Date()
-    let expires: Date
+    let expires: Moment
     var filled: [String] = []
     var tries: [String: Int] = [:]
     var counted = false             // in the spending record: from before the first part left the vault
     var masks: [String: Any] = [:]  // what the hub masks while it's open (shapes and a fingerprint, never a value)
     var ackID = newAckID()          // what the hub says it has seen (hubAckProblem): a new one for each fill's masks
-    var maskUntil = Date.distantPast  // the hub masks it until then even after it ends: each fill and a settle margin after
+    var maskUntil = Moment.distantPast  // the hub masks it until then even after it ends: each fill and a settle margin after
     var reservation: String?        // a completion's own reservation id (settled afterwards): what settles it, and nothing else
 
     init(name: String, s: Secret, vm: String, origin: String, frameOrigins: [String], human: Bool, profile: String?,
-         browserPID: Int?, windowID: Int?, money: Money?, approval: String, requestID: String?, who: Requester, route: String, expires: Date) {
+         browserPID: Int?, windowID: Int?, money: Money?, approval: String, requestID: String?, who: Requester, route: String, expires: Moment) {
         key = randomBytes(16).map { String(format: "%02x", $0) }.joined()
         id = String(sha256Hex(Array(key.utf8)).prefix(8))
         self.name = name
@@ -423,9 +423,9 @@ extension UnlockServer {
     /// their window (none is dropped to make room).
     func activeFileCapacityProblem() -> String? {
         if let why = activeFileProblem { return why }
-        let now = Date()
-        let n = inheritedMasks.filter { (($0["until"] as? NSNumber)?.doubleValue ?? 0) > now.timeIntervalSince1970 }.count
-            + endedPurchases.filter { $0.maskUntil > now }.count + purchases.values.filter { $0.route == "card" }.count
+        let now = Date().timeIntervalSince1970
+        let n = inheritedMasks.filter { (($0["until"] as? NSNumber)?.doubleValue ?? 0) > now }.count
+            + endedPurchases.filter { $0.maskUntil > Moment() }.count + purchases.values.filter { $0.route == "card" }.count
         guard n < activePurchasesMax else {
             return "the hub's masking file already holds \(n) purchases still in their window (at most \(activePurchasesMax)): "
                 + "start this one once the oldest have passed (a minute after their last fill)"
@@ -437,9 +437,9 @@ extension UnlockServer {
     func writeActivePurchases() -> Bool {
         if activeFileProblem != nil { return false }           // never over what can't be read
         let path = paths.dir + "/purchases-active.json"
-        let now = Date()
+        let now = Moment(), date = Date().timeIntervalSince1970      // (the file's times are dates: the hub is another program)
         endedPurchases.removeAll { $0.maskUntil <= now }
-        inheritedMasks.removeAll { (($0["until"] as? NSNumber)?.doubleValue ?? 0) <= now.timeIntervalSince1970 }
+        inheritedMasks.removeAll { (($0["until"] as? NSNumber)?.doubleValue ?? 0) <= date }
         let open = purchases.values.filter { $0.route == "card" && now < max($0.expires, $0.maskUntil) }
         let all = open.map { ($0, max($0.expires, $0.maskUntil)) } + endedPurchases.map { ($0, $0.maskUntil) }
         guard !all.isEmpty || !inheritedMasks.isEmpty else { unlink(path); return true }
@@ -447,7 +447,7 @@ extension UnlockServer {
             var d = pu.masks
             d["vm"] = pu.vm
             d["ack"] = pu.ackID
-            d["until"] = Int(until.timeIntervalSince1970.rounded(.up))
+            d["until"] = Int(until.date.timeIntervalSince1970.rounded(.up))
             d["filled"] = pu.filled
             return d
         }
@@ -525,7 +525,7 @@ extension UnlockServer {
     /// The end every program a purchase's step runs is held to, at the latest: the unlock's own, an absolute time
     /// (runProcess's deadline, fixed before the program starts: never time left, counted again after the spawn), and
     /// lockingProblem watched on every turn of its wait: nothing a purchase runs outlives the unlock or a lock.
-    var lockDeadline: Date { expires }
+    var lockDeadline: Moment { expires }
 
     /// A checkout's mandates are signed once: refused when the spending record holds its tag already (the rail's id for
     /// what the checkout is: its merchant, its site, its id), else nil.
@@ -785,7 +785,7 @@ extension UnlockServer {
         }
         let pu = Purchase(name: name, s: s2, vm: vm, origin: origin, frameOrigins: frames, human: human, profile: profile, browserPID: browserPID,
                           windowID: windowID, money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "card",
-                          expires: min(Date().addingTimeInterval(TimeInterval(purchaseLifetime())), expires))
+                          expires: min(Moment().addingTimeInterval(TimeInterval(purchaseLifetime())), expires))
         pu.totalSelector = human ? nil : totalSel
         pu.totalLabel = totalLabel
         pu.masks = maskHints(card)
@@ -835,7 +835,7 @@ extension UnlockServer {
     func payPartFill(_ pu: Purchase, part: String, selector: String?, _ who: Requester) -> [String: Any] {
         var fields: [String: Any] = ["purchase": pu.id, "name": pu.name, "label": pu.label, "vm": pu.vm, "field": part]
         if pu.human { fields["mode"] = "human" }
-        guard Date() < pu.expires else { return payFinish("pay_fill", fields, denied("purchase \(pu.id) has expired: start another (it asks again)"), who, approval: pu.approval) }
+        guard Moment() < pu.expires else { return payFinish("pay_fill", fields, denied("purchase \(pu.id) has expired: start another (it asks again)"), who, approval: pu.approval) }
         guard !pu.filled.contains(part) else {
             return payFinish("pay_fill", fields, denied("\(part) was filled already in this purchase (each part goes in once; start another purchase to fill it again)"), who, approval: pu.approval)
         }
@@ -871,7 +871,7 @@ extension UnlockServer {
         // A part's bytes go to ssh only while the purchase is still open: checked last, after every slow step on the way
         // (the provider's check of a computer elsewhere included), right before they're written (Guest.ssh's release).
         let release: () -> String? = { [self] in
-            if Date() >= pu.expires { return "purchase \(pu.id) expired before its part was sent: nothing was typed; start another (it asks again)" }
+            if Moment() >= pu.expires { return "purchase \(pu.id) expired before its part was sent: nothing was typed; start another (it asks again)" }
             if stopping { return "the vault locked before the value was sent: nothing was typed" }
             return nil
         }
@@ -898,21 +898,21 @@ extension UnlockServer {
         // The hub's masks cover the whole fill and a settle margin after it, whenever the purchase ends meanwhile: the ack
         // wait, the fill's own time limit and the margin. A new ack id for this window: the hub for that VM must say it
         // has seen it (so its masks are on, for this long) before anything of the card leaves.
-        pu.maskUntil = max(pu.maskUntil, Date().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))
+        pu.maskUntil = max(pu.maskUntil, Moment().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))
         pu.ackID = newAckID()
         guard writeActivePurchases() else {
             return payFinish("pay_fill", fields, denied("the hub's masks for this fill couldn't be written (purchases-active.json in the vault folder): nothing was typed"), who, approval: pu.approval)
         }
         // However this attempt ends (sent, refused, failed), the window then runs a settle margin from that moment.
         defer {
-            pu.maskUntil = Date().addingTimeInterval(TimeInterval(purchaseSettleSeconds))
+            pu.maskUntil = Moment().addingTimeInterval(TimeInterval(purchaseSettleSeconds))
             writeActivePurchases()
         }
         if let why = hubAckProblem(pu) {
             return payFinish("pay_fill", fields, denied(why), who, approval: pu.approval)
         }
         // The purchase's own time again, right before anything leaves (the checks above take a while).
-        guard Date() < pu.expires else {
+        guard Moment() < pu.expires else {
             return payFinish("pay_fill", fields, denied("purchase \(pu.id) expired while its page was checked: nothing was typed; start another (it asks again)"), who, approval: pu.approval)
         }
         // Counted before anything leaves the vault, and never undone: a fill that fails may still have handed it over.
@@ -945,12 +945,12 @@ extension UnlockServer {
     func hubAckProblem(_ pu: Purchase) -> String? {
         let safeVM = String(pu.vm.map { $0.isLetter || $0.isNumber || "._-".contains($0) ? $0 : "_" })
         let dir = paths.dir + "/hub-acks"
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Moment().addingTimeInterval(5)
         var why = "no word from it"
         while true {
             guard let w = hubAckCheck(dir: dir, path: dir + "/" + safeVM + ".json", pu) else { return nil }
             why = w
-            if Date() >= deadline || requesterGone() { break }
+            if Moment() >= deadline || requesterGone() { break }
             usleep(50_000)
         }
         return "the hub for VM \(pu.vm) hasn't confirmed it hides card details for this purchase (\(why); payments need the hub: MCP_HUB=on, and it running): nothing was typed"
@@ -1041,7 +1041,7 @@ extension UnlockServer {
         purchases[pu.key] = nil
         // A card purchase that tried any part stays masked a settle margin longer (and through any fill's window).
         if pu.route == "card" && (pu.counted || !pu.tries.isEmpty) && !endedPurchases.contains(where: { $0 === pu }) {
-            pu.maskUntil = max(pu.maskUntil, Date().addingTimeInterval(TimeInterval(purchaseSettleSeconds)))
+            pu.maskUntil = max(pu.maskUntil, Moment().addingTimeInterval(TimeInterval(purchaseSettleSeconds)))
             endedPurchases.append(pu)
         }
         writeActivePurchases()
@@ -1084,10 +1084,10 @@ extension UnlockServer {
 
     /// Purchases past their time end (from the main loop and while a question waits).
     func purchaseSweep() {
-        for pu in purchases.values where Date() >= pu.expires { endPurchase(pu, outcome: "expired", nil) }
-        let now = Date()
-        if endedPurchases.contains(where: { $0.maskUntil <= now })
-            || inheritedMasks.contains(where: { (($0["until"] as? NSNumber)?.doubleValue ?? 0) <= now.timeIntervalSince1970 }) {
+        for pu in purchases.values where Moment() >= pu.expires { endPurchase(pu, outcome: "expired", nil) }
+        let now = Date().timeIntervalSince1970
+        if endedPurchases.contains(where: { $0.maskUntil <= Moment() })
+            || inheritedMasks.contains(where: { (($0["until"] as? NSNumber)?.doubleValue ?? 0) <= now }) {
             writeActivePurchases()
         }
     }

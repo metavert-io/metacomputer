@@ -149,8 +149,8 @@ func withDatabaseCopy<T>(_ src: String, _ body: (OpaquePointer) throws -> T) thr
     // The file may not be Chrome's: a schema can make a small file produce endless rows or huge values, so no
     // single value may pass 16 MB, and reading stops after importMaxSeconds.
     sqlite3_limit(h, SQLITE_LIMIT_LENGTH, 16 << 20)
-    importDeadline = Date().timeIntervalSince1970 + importMaxSeconds
-    sqlite3_progress_handler(h, 10_000, { _ in Date().timeIntervalSince1970 > importDeadline ? 1 : 0 }, nil)
+    importDeadline = Moment().addingTimeInterval(importMaxSeconds)
+    sqlite3_progress_handler(h, 10_000, { _ in Moment() > importDeadline ? 1 : 0 }, nil)
     return try body(h)
 }
 
@@ -158,7 +158,7 @@ func withDatabaseCopy<T>(_ src: String, _ body: (OpaquePointer) throws -> T) thr
 let importMaxRows = 200_000
 let importMaxBytes = 256 << 20
 let importMaxSeconds: TimeInterval = 60
-nonisolated(unsafe) var importDeadline: TimeInterval = 0
+nonisolated(unsafe) var importDeadline = Moment.distantPast
 
 /// Refuse unless each name is an ordinary table: a view or a virtual table runs code of the file's choosing
 /// (a recursive query, a join without end) each time it's read, and Chrome's databases have neither there.
