@@ -1113,14 +1113,16 @@ def audit_start_and_end():
 
 def presence_history_chained():
     """auditPresenceHistory: a setting counts only with a right creation MAC, on a line exactly as written; one no stricter than
-    the last only with a later number, and a later time too unless the chain holds from the log's first line to it."""
+    the last only with a later time than all before it, or a higher number than theirs where the chain holds from the log's first
+    line to it; and no setting lowers either mark."""
     a = raw("vault/Approvals.swift")
     f, g = a[a.index("func auditPresenceHistory("):a.index("func auditChainHolds(")], a[a.index("func auditChainHolds("):a.index("/// How strict a presence setting is")]
     return ("let mac = o[\"mac\"] as? String, mac == auditRecordMAC(k, o)," in f
             and "let seq = auditSeq(o, macKey: k), auditLineAsWritten(line, o), o[\"hash\"] as? String == eventHash(o) else { continue }" in f
-            and "if let l = last, presenceRank(mode) <= presenceRank(l.mode) {" in f
-            and "if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }" in f
-            and "if seq <= l.seq || (at <= l.at && broken) { continue }" in f and f.count("continue") == 4
+            and "if let l = last, presenceRank(mode) <= presenceRank(l), at <= latest {" in f
+            and "if seq > top && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }" in f
+            and "if seq <= top || broken { continue }" in f and f.count("continue") == 4
+            and "(last, top, latest) = (mode, max(top, seq), max(latest, at))" in f
             and "var before = 0, link = zeroHash" in g
             and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
 
@@ -4883,9 +4885,10 @@ CLAIMS = [
      and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (s.convex) wins.push(s.pts); else { if (concave) return false; concave = s.pts; } }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "for (const w of wins) { V = clipBy(V, w); if (!V.length) return false; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
-    ("SECURITY.md", r"A genuine old\s+record copied to the end doesn't count, whatever line stands before it: one that would\s+loosen the setting "
-                    r"before it needs a later number and a later time, both covered by its\s+MAC\. \(Written after this Mac's clock was "
-                    r"set back, its time is earlier: then the chain\s+has to hold from the log's first line to it\.\)",
+    ("SECURITY.md", r"Genuine old\s+records copied to the end never loosen it, whatever lines stand before them: a setting\s+looser than the one "
+                    r"before it needs a later time, covered by its MAC, than every setting\s+before it\. \(Written after this Mac's clock was "
+                    r"set back, its time is earlier: then its\s+number has to be higher than all of theirs, and the chain has to hold from the "
+                    r"log's first\s+line to it\.\) A stricter one always counts, copied or not\.",
      lambda m: presence_history_chained()),
     ("SECURITY.md", r"\*\*An unlock ends on time\*\*, at most 12 hours after it began\. That time, like a token's, a\s+code request's and a purchase's, "
                     r"goes by a clock that no change of the Mac's date moves\s+and that runs on while the Mac sleeps",

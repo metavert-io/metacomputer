@@ -1184,6 +1184,36 @@ def run(td, procs):
           "the later one; with that line changed nothing shows it, and presence mode stays on", len(times) == 3
           and times[2] < times[0] and on_l is False and "older copy" not in text_l and on_m is True and "older copy" in text_m,
           (times, on_l, text_l[-300:], on_m, text_m[-300:]))
+    # Old settings copied to the log's end, the strict one first: it counts (it's stricter), and must not make the looser one after
+    # it a later one.
+    def v2_settings(*modes):
+        """A log with only these settings, made one after another; its lines."""
+        os.remove(log2)
+        for m_ in modes:
+            v2_set(m_)
+        return open(log2).read().splitlines()
+    rows = v2_settings("on", "off", "auto")
+    on_n, text_n = v2_with("".join(l_ + "\n" for l_ in [*rows, rows[0], rows[1]]))
+    check("an old `presence on` and the `presence off` after it, both copied to the log's end: the copied off relaxes nothing",
+          len(rows) == 3 and on_n is True and "older copy" in text_n, (len(rows), on_n, text_n[-300:]))
+    rows = v2_settings("on", "auto", "on")
+    with open(log2, "a") as f:
+        f.write(rows[0] + "\n")
+    v2_set("off")
+    numbers = [json.loads(l_)["seq"] for l_ in open(log2)]
+    on_o, text_o = v2_unlocked_presence()
+    check("...and a real `presence off` made after such a copy counts, whatever number it got", on_o is False and "older copy" not in text_o,
+          (numbers, on_o, text_o[-300:]))
+    got = {}
+    for n_ in (2 ** 53 + 1, 2 ** 53, 2 ** 52):
+        v2_settings("off")
+        with open(log2, "a") as f:
+            f.write(canon({"hash": "x", "seq": n_}) + "\n")
+        v2_set("off")
+        v2_set("on")
+        got[n_] = v2_with(open(log2).read())
+    check("a real `presence on` counts whatever number a made-up line before it has", all(on is True and "older copy" in text for on, text in got.values()),
+          {k: (on, text[-200:]) for k, (on, text) in got.items()})
     # A line that would be slow to read: a presence record's fields, and so many more that putting them in order takes seconds.
     v2_set("on")
     with open(log2, "a") as f:

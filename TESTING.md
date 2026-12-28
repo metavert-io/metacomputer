@@ -3659,8 +3659,9 @@ person at it, and without it there is none. It covers:
   the dialog to show whole refused there; a vault file put back to a copy from before
   Touch ID was seen enrolled, caught through the audit log (presence mode stays on); on a
   second vault, a file put back to a copy saying auto or off from before an audited
-  `presence on`, with a `presence off` record appended without the vault's MAC, still
-  keeping presence mode on, while a real `presence off` turns it off; a VM spelling the
+  `presence on`, with a `presence off` record appended without the vault's MAC, or genuine
+  old settings copied to the log's end, still keeping presence mode on, while a real
+  `presence off` turns it off, also after such copies; a VM spelling the
   value in every field it can answer with, for a fill and a sign-in, failed or "worked",
   with nothing of it in the results, the audit log, `audit --json`, the unified log or the
   sinks;

@@ -546,8 +546,9 @@ func resolvePresence(flag: Bool?, setting: String?, biometry b: Biometry, detail
 /// setting that is authenticated: its line is exactly as the vault wrote it and its creation MAC checks out under the
 /// vault's audit key (only a command that opened the vault with the passphrase can make one). A genuine old record can be
 /// copied to the end, so the last line isn't always the last setting: one that would loosen the setting before it counts
-/// only with a later number and a later time, both under its MAC. (Written after the Mac's clock was set back, its time is
-/// earlier: then the chain has to hold from the log's first line to it.) A stricter one always counts. A vault file put back
+/// only when its time, under its MAC, is later than that of every setting before it. (One made after the Mac's clock was set
+/// back has an earlier time: it counts when its number is higher than theirs and the chain holds from the log's first line to
+/// it.) A stricter one always counts, and never lowers the highest number or the latest time. A vault file put back
 /// to an older copy (any program running as you can do that) loses both from inside the vault; the log, appended to
 /// separately, still has them. The caller only ever makes presence mode stricter with this: a Touch ID record, real or not,
 /// can only keep it on, and a setting counts only when it's authenticated. `unreadable`: the log is there but can't be read
@@ -557,7 +558,8 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
     let lines = bytes.split(separator: 0x0A)
     let marker = Array("\"op\":\"presence\"".utf8)
     var seen = false, broken = false
-    var last: (mode: String, seq: Int, at: Int64)?
+    var last: String?
+    var top = 0, latest: Int64 = 0                  // the highest number and the latest time of the settings so far
     for (i, raw) in lines.enumerated() where raw.count <= auditLineMax && raw.firstRange(of: marker) != nil {
         let line = Array(raw)
         guard let o = parseJSONObject(line), o["op"] as? String == "presence", let mode = o["mode"] as? String else { continue }
@@ -565,13 +567,13 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
         guard ["on", "off", "auto"].contains(mode), let k = macKey, let mac = o["mac"] as? String, mac == auditRecordMAC(k, o),
               let seq = auditSeq(o, macKey: k), auditLineAsWritten(line, o), o["hash"] as? String == eventHash(o) else { continue }
         let at = Int64(epochNanos(o["ts"] as? String ?? "")) ?? 0
-        if let l = last, presenceRank(mode) <= presenceRank(l.mode) {
-            if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }
-            if seq <= l.seq || (at <= l.at && broken) { continue }
+        if let l = last, presenceRank(mode) <= presenceRank(l), at <= latest {
+            if seq > top && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }
+            if seq <= top || broken { continue }
         }
-        last = (mode, seq, at)
+        (last, top, latest) = (mode, max(top, seq), max(latest, at))
     }
-    return (seen, last?.mode, false)
+    return (seen, last, false)
 }
 
 /// Whether the audit log's chain holds through these lines, its first ones: every record exactly as the vault wrote it, with
