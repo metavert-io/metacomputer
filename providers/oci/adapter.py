@@ -2,7 +2,8 @@
 everything else is the generic Ubuntu VM's (lib/cloud/ubuntu_vm.py).
 
 Credentials come only from the environment, so a secrets manager can hand them over for one command (most can run a
-command with secrets in its environment); nothing is written to disk and no value is printed:
+command with secrets in its environment); none is written to disk or printed, but for the region, the tenancy and the
+compartment, which aren't secret: a computer's record keeps the ones it was made with, and a refusal may name them:
     OCI_USER, OCI_TENANCY, OCI_FINGERPRINT, OCI_REGION   the API user, its tenancy, its key's fingerprint, the region
     OCI_API_KEY_PEM                                      that API key's private key, as PEM text (not a path)
     OCI_COMPARTMENT                                      the compartment metacomputer works in, and only in
@@ -692,8 +693,10 @@ class OCI(RemoteVM):
 
     def delete(self, name):
         st = self._state(name)
-        if self.api.instance(st["instance"]) is not None:
+        cur = self.api.instance(st["instance"])      # (OCI shows one that ended for a while: nothing to end then)
+        if cur is not None and cur["state"] not in ("TERMINATING", "TERMINATED"):
             self.api.terminate(st["instance"])
+        if cur is not None:
             self.api.wait_state(st["instance"], "TERMINATED", timeout=900)
         self.delete_groups(name, st)
 
@@ -736,8 +739,8 @@ class OCI(RemoteVM):
                                "changed (delete it and make it again)")
         who = self.api.nsg_owner(gid)
         if who is None:
-            raise AdapterError(f"{name}'s security group {gid} is gone from Oracle Cloud: no rule was changed (delete it "
-                               "and make it again)")
+            raise AdapterError(f"{name}'s security group {gid} isn't found at Oracle Cloud with these credentials: no rule "
+                               "was changed (if it was deleted there, delete the computer and make it again)")
         if who[0] == name and who[1] is None:
             raise AdapterError(f"{name}'s security group at Oracle Cloud was made by an earlier version of metacomputer "
                                "and carries no operation, so nothing here can tell it's still this computer's: no rule "

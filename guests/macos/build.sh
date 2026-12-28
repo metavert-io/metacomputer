@@ -23,9 +23,9 @@
 #                    what the offline setup wrote), then the setup's sudo for the rest of the build
 #   lume_provision   scripts/build-vm.sh: the payload over SSH, and provision.sh started as root
 #   lume_progress    scripts/build-vm.sh: how far that got (DONE, FAILED, its last step, or "(ssh unavailable)")
-#   lume_done        scripts/build-vm.sh, last: the setup admin's password into the login Keychain (metacomputer's own
-#                    convention: item metacomputer-macos-admin, account VM_NAME, as the live-view password's), its
-#                    file removed once it's there
+#   lume_done        scripts/build-vm.sh, once the VM is finished: the setup admin's password into the login Keychain
+#                    (metacomputer's own convention: item metacomputer-macos-admin, account VM_NAME, as the live-view
+#                    password's), its file removed once it's there
 
 # The restore image's file: MACOS_IPSW=pinned (MACOS_IPSW_FILE in the folder), or the newest this Mac supports.
 gs_macos_ipsw_dir() { printf '%s' "${MACOS_IPSW_DIR:-$MC_SYS_HOME/.local/share/metacomputer/ipsw}"; }
@@ -56,7 +56,7 @@ case "${MACOS_IPSW:-pinned}" in
 esac
 case "$url" in https://updates.cdn-apple.com/*.ipsw) ;; *) die "the restore image's address isn't Apple's (${url:-none})" ;; esac
 [[ "$name" =~ ^[A-Za-z0-9._-]+\.ipsw$ ]] || die "the restore image's file name isn't one ($name)"
-size_gb="${MACOS_IPSW_GB:-26}"
+size_gb="${MACOS_IPSW_GB:-26}"; mc_number MACOS_IPSW_GB "$size_gb"
 if [ ! -s "$dir/$name" ]; then
   say "downloading macOS's restore image $name: about $size_gb GB, about $(( size_gb * 1000 / 20 / 60 )) minutes at 20 MB/s (kept in $(mc_tilde "$dir") for later builds)"
   curl -fL --retry 3 -C - --progress-bar -o "$dir/$name.part" "$url" \
@@ -108,6 +108,7 @@ ok "mcomp-mark built ($(stat -f %z "$M/mcomp-mark") bytes)"
 # The VM, installed from the restore image with no network device; it's stored with network "none".
 gs_macos_lume_create() {
 local ipsw
+mc_number VM_DISK_BYTES "$VM_DISK_BYTES"
 "$LUME" create --help 2>&1 | grep -q -- --isolated-install \
   || die "$LUME can't install macOS without a network ($($LUME --version 2>/dev/null)): metacomputer needs mcomp-vm 0.7.2-mcomp.3 or later (./install.sh)"
 ipsw="$(gs_macos_ipsw_file)" && [ -s "$ipsw" ] || die "no restore image to install from (scripts/fetch-artifacts.sh)"
@@ -135,10 +136,8 @@ done
 case "$lease" in *"$NET_GUEST_IP"*) ok "the installer's first boot has its address ($NET_GUEST_IP)" ;;
   *) warn "no DHCP lease seen yet ($lease); waiting a little longer" ;; esac
 sleep 45
-vm_force_stop "$VM_NAME"
-i=0; while vm_running "$VM_NAME" && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
-netgw_stop
-vm_running "$VM_NAME" && die "$VM_NAME didn't stop after its first boot"
+vm_stop "$VM_NAME" --force
+vm_stopped_or_die "$VM_NAME" "setting it up after its first boot" "The build stops here"
 ok "first boot done"
 }
 # mcomp-vm's offline setup: the admin's typeable password (letters, digits and hyphens: four short words and two
@@ -197,7 +196,7 @@ ok "offline setup done"
 gs_macos_lume_first_login() {
 local pw="$SSH_DIR/admin-password" done_line
 { cat "$pw"; echo; cat "$RUN_DIR/first-login.sh"; } | gssh admin 'sudo -S -p "" /bin/sh -s' >/dev/null \
-  || die "the first-login script failed in the VM (metacomputer ssh admin; /var/db/mcomp-vm/first-login.done)"
+  || die "the first-login script failed in the VM ($(mc_cmd) ssh admin; /var/db/mcomp-vm/first-login.done)"
 rm -f "$RUN_DIR/first-login.sh"
 { cat "$pw"; echo; printf '%s\n' \
   "printf '%s ALL=(ALL) NOPASSWD: ALL\n' '$ADMIN_USER' > /etc/sudoers.d/89-metacomputer-setup" \
@@ -219,10 +218,11 @@ cp -R "$LAB_ROOT/$(mc_guest payload)/." "$P/"
 cp "$CACHE_DIR/cua-driver-$CUA_DRIVER_VERSION/$MACOS_CUA_DRIVER_TARBALL" "$P/"
 cp "$CACHE_DIR/macos/python/$MACOS_PYTHON_TARBALL" "$P/"
 cp "$CACHE_DIR/macos/mark/mcomp-mark" "$P/mcomp-mark"
-{ echo "GUEST_USER=$GUEST_USER"; echo "ADMIN_USER=$ADMIN_USER"; echo "VM_NAME=$VM_NAME"
-  echo "NET_GATEWAY_IP=$NET_GATEWAY_IP"; echo "CUA_DRIVER_VERSION=$CUA_DRIVER_VERSION"
-  echo "MACOS_CUA_DRIVER_TARBALL=$MACOS_CUA_DRIVER_TARBALL"; echo "MACOS_PYTHON_TARBALL=$MACOS_PYTHON_TARBALL"
-  echo "BUILD_ID=$TS"; } > "$P/versions.env"
+# provision.sh reads this one as shell, as root: plain characters only (scripts/lib.sh mc_env_line).
+{ mc_env_line GUEST_USER "$GUEST_USER"; mc_env_line ADMIN_USER "$ADMIN_USER"; mc_env_line VM_NAME "$VM_NAME"
+  mc_env_line NET_GATEWAY_IP "$NET_GATEWAY_IP"; mc_env_line CUA_DRIVER_VERSION "$CUA_DRIVER_VERSION"
+  mc_env_line MACOS_CUA_DRIVER_TARBALL "$MACOS_CUA_DRIVER_TARBALL"; mc_env_line MACOS_PYTHON_TARBALL "$MACOS_PYTHON_TARBALL"
+  mc_env_line BUILD_ID "$TS"; } > "$P/versions.env"
 say "the payload into the VM, then its setup ($(mc_guest setup_time))"
 (cd "$P" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ --uid 0 --gid 0 -czf - .) \
   | gssh admin 'sudo -n /bin/sh -c "rm -rf /opt/metacomputer-payload && mkdir -p -m 700 /opt/metacomputer-payload && tar -xzf - -C /opt/metacomputer-payload"' \

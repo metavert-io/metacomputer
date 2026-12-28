@@ -40,6 +40,8 @@ protocol PaymentRail {
     static func serve(_ server: UnlockServer, _ op: String, _ req: [String: Any], _ who: Requester) -> [String: Any]?
     /// Its requests a requester may withdraw while they run (Server.swift's withdrawableOps): some of its ops.
     static var withdrawableOps: Set<String> { get }
+    /// Its requests whose refusal its commands record while the vault is locked (Sinks.swift's lockedUses): some of its ops.
+    static var lockedUses: Set<String> { get }
     /// The audit event a request of its records when it succeeds (PaymentServer.swift payFinish), by the request's op.
     static var successEvents: [String: String] { get }
     /// Its lines in `mcomp-vault help`.
@@ -55,6 +57,7 @@ extension PaymentRail {
     static var ops: Set<String> { [] }
     static func serve(_ server: UnlockServer, _ op: String, _ req: [String: Any], _ who: Requester) -> [String: Any]? { nil }
     static var withdrawableOps: Set<String> { [] }
+    static var lockedUses: Set<String> { [] }
     static var successEvents: [String: String] { [:] }
     static var help: [RailHelp] { [] }
     static var selftests: [(order: Int, run: (RailCheck) -> Void)] { [] }
@@ -112,6 +115,15 @@ func railWithdrawableOps(in rails: [any PaymentRail.Type] = paymentRails) -> Set
     return out
 }
 
+/// The rails' requests whose refusal a locked client may record: each rail's own, as above.
+func railLockedUses(in rails: [any PaymentRail.Type] = paymentRails) -> Set<String> {
+    var out = Set<String>()
+    for r in rails {
+        out.formUnion(r.lockedUses.filter { railWithOp($0, in: rails).map(ObjectIdentifier.init) == ObjectIdentifier(r) })
+    }
+    return out
+}
+
 /// The audit event a successful request records, from the rail that serves it; nil for any other, and always for a
 /// core request (its event is the core's: payFinish).
 func railSuccessEvent(_ op: String, in rails: [any PaymentRail.Type] = paymentRails) -> String? {
@@ -152,34 +164,39 @@ private enum CoreOpsProbeTestRail: PaymentRail {
     static func run(_ cmd: String, _ paths: Paths, _ argv: [String]) throws -> Int32? { nil }
     static var ops: Set<String> { ["lock", "pay", "status", "probe_op"] }
     static var withdrawableOps: Set<String> { ["lock", "pay", "status", "probe_op"] }
+    static var lockedUses: Set<String> { ["lock", "pay", "status", "probe_op"] }
     static var successEvents: [String: String] { ["lock": "probe.lock", "pay": "probe.pay", "status": "probe.status", "probe_op": "probe.op"] }
 }
 
 /// `mcomp-vault _payment_rails` (test builds only; tests/test_payments.py): the rails' declarations as the vault
 /// evaluates them, and what the dispatch makes of them. The core's requests and command words; each rail's commands,
-/// requests, withdrawable requests and success events; for every request any rail names, the rail that serves it ("":
-/// none) and its success event (""); the requests a requester may withdraw. "probe": the same with a rail appended that
-/// declares core requests (lock, pay, status) as its own, which the core keeps.
+/// requests, withdrawable requests, locked uses and success events; for every request any rail names, the rail that
+/// serves it ("": none) and its success event (""); the requests a requester may withdraw; the uses whose refusal a
+/// locked client may record. "probe": the same with a rail appended that declares core requests (lock, pay, status) as
+/// its own, which the core keeps.
 func cmdPaymentRails() -> Int32 {
     func evaluated(_ rails: [any PaymentRail.Type]) -> [String: Any] {
         var each: [[String: Any]] = []
         var served: [String: Any] = [:], events: [String: Any] = [:]
         for r in rails {
             each.append(["name": r.name, "type": String(describing: r), "ops": r.ops.sorted(), "withdrawable": r.withdrawableOps.sorted(),
-                         "success_events": r.successEvents,
+                         "locked": r.lockedUses.sorted(), "success_events": r.successEvents,
                          "commands": Set(r.argSpecs.keys.map { String($0.split(separator: " ")[0]) }).sorted()])
-            for op in r.ops.union(r.withdrawableOps).union(r.successEvents.keys) {
+            for op in r.ops.union(r.withdrawableOps).union(r.lockedUses).union(r.successEvents.keys) {
                 served[op] = railWithOp(op, in: rails)?.name ?? ""
                 events[op] = railSuccessEvent(op, in: rails) ?? ""
             }
         }
-        return ["rails": each, "served": served, "success_events": events, "rail_withdrawable": railWithdrawableOps(in: rails).sorted()]
+        return ["rails": each, "served": served, "success_events": events, "rail_withdrawable": railWithdrawableOps(in: rails).sorted(),
+                "rail_locked": railLockedUses(in: rails).sorted()]
     }
     var out = evaluated(paymentRails)
     out["core_ops"] = coreOps.sorted()
     out["core_commands"] = coreCommandWords().sorted()
     out["core_withdrawable"] = coreWithdrawableOps.sorted()
     out["withdrawable"] = withdrawableOps.sorted()
+    out["core_locked"] = coreLockedUses.sorted()
+    out["locked"] = lockedUses.sorted()
     out["rail_commands"] = Set(railArgSpecs().keys.map { String($0.split(separator: " ")[0]) }).sorted()
     out["probe"] = evaluated(paymentRails + [CoreOpsProbeTestRail.self])
     oprint(jsonLine(out))

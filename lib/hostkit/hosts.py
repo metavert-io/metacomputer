@@ -149,6 +149,12 @@ def read_host(name):
         W.agent_argv(out["HOST_PYTHON"], out["HOST_CHECKOUT"], out["HOST_CONTROLLER"])
     except W.Refused as e:
         raise Refused(f"config/hosts/{name}.env: HOST_CONTROLLER, HOST_PYTHON or HOST_CHECKOUT isn't one ({e})") from None
+    if "HOST_PROVIDER" not in out:
+        # A `host add` run again on a host a provider made used to drop this line: its record still names the provider
+        # (for the same controller id: your own host under a name one had before isn't that provider's).
+        p = record_provider(name, out["HOST_CONTROLLER"])
+        if p:
+            out["HOST_PROVIDER"] = p
     return out
 
 
@@ -245,6 +251,10 @@ def fingerprint(key):
 # host add's and host status's hello: the probe variable (an sshd that takes it takes BASH_ENV and the like too) and
 # ssh's "Authenticated to" line (this Mac's key got in, so what answered ran with it).
 CHECK_OPTS = (f"-oSetEnv={W.ENV_PROBE}=1", "-oLogLevel=VERBOSE")
+GOT_IN = "Authenticated to "
+SSH_LINES = (GOT_IN, "Transferred: ", "Bytes per second")       # ssh's own, at that LogLevel, when all goes well
+CHECK_S = 60                                                   # that hello's whole time
+AGENT_SAYS = "metacomputer host: "                             # how the agent starts whatever it says on stderr
 
 
 def ssh_argv(h, line, program=None, extra=()):
@@ -295,8 +305,7 @@ def run_request(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
                       f"{h['HOST_SSH']} pins it")
     if not os.path.isfile(os.path.join(key_dir(h["name"]), "controller")):
         raise Refused(f"this Mac has no key for the host {h['name']} (deleted when its line wasn't safe: REMOVE THE LINE "
-                      f"NOW): once the host is safe again, metacomputer host add {h['name']} --ssh {h['HOST_SSH']} makes "
-                      "a new key and line")
+                      f"NOW). {without_key(h, computers_seen(h['name']))}")
     argv = ssh_argv(h, W.command(op, *words), extra=extra)
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
     deadline = time.monotonic() + timeout
@@ -320,7 +329,8 @@ def run_request(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
         for ln in whole:
             t = ln.decode("utf-8", "replace") + "\n"
             err.append(t)
-            del err[:-40]
+            if len(err) > 40:           # the last ones, and ssh's own word that the key got in, whatever came after it
+                del err[1 if err[0].startswith(GOT_IN) else 0]
             if stream is not None:
                 try:
                     stream.write(termsafe.escape_for_terminal(t).encode())
@@ -406,49 +416,121 @@ def why(rc, err, name):
     return f"the host {name}'s agent failed (exit {rc})"
 
 
+# The request, in what something that isn't the agent says: a shell that took it for a program to run ("no such file or
+# directory: mchost/1"), or a program for one other thing ("unrecognized command 'mchost/1 hello'").
+REQUEST = re.compile(r"(?<![A-Za-z0-9/._-])" + re.escape(W.PROTOCOL) + r"(?![A-Za-z0-9])")
+AN_AGENT = re.compile(re.escape(W.PROTOCOL.partition("/")[0]) + r"/[0-9]{1,4}")      # any version's protocol
+
+
 def check_agent(h):
-    """Whether what answers this Mac's key on host H is its agent, as the line says, and safe: {"verdict": "ok" |
-    "pending" (the key isn't taken yet, or the host can't be reached: nothing ran with it) | "remove" (the key got in
-    and something else answered, or the host's sshd takes this Mac's variables), "why": words, "answer": hello's}."""
+    """What answers this Mac's key on host H, and what that means here: {"verdict", "why": words, "answer": hello's}. The
+    whole table is in docs/hosts.md, and tests/test_hosts.py checks each row of it. The verdicts:
+
+        ok       the agent the line names, for this Mac's id, and its own check found nothing in the line's way
+        pending  nothing ran with the key: it isn't taken yet, or the host can't be reached
+        again    the key got in, and what came back proves nothing: the connection dropped, no answer in time, the
+                 agent's own refusal, its Python or checkout not there, its check of sshd's settings not made. The host
+                 isn't taken as set up, the key stays, and it's asked again
+        remove   proof that the line isn't safe there (the host's own check found what lets code run before it or
+                 instead of it, or this Mac's variables get through), or that something else answered: only then is
+                 this Mac's key deleted"""
+    import termsafe
     try:
-        rc, out, err = run_request(h, "hello", timeout=60, extra=CHECK_OPTS)
+        rc, out, err = run_request(h, "hello", timeout=CHECK_S, extra=CHECK_OPTS)
     except TimedOut as e:
         rc, out, err = None, e.out, e.err
-    try:
-        ans = json.loads(out.decode("utf-8").strip().splitlines()[-1]) if out.strip() else None
-    except (UnicodeDecodeError, ValueError, IndexError):
-        ans = None
-    ans = ans if isinstance(ans, dict) else None
-    authed = any(ln.startswith("Authenticated to ") for ln in err.splitlines())
-    lines = [ln for ln in err.splitlines() if ln.strip() and not ln.startswith(("Authenticated to ", "Transferred: ",
-                                                                                  "Bytes per second"))]
-    if rc == 0 and ans is not None and ans.get("protocol") == W.PROTOCOL and ans.get("controller") == h["HOST_CONTROLLER"]:
-        import termsafe
-        stops = [str(c.get("what"))[:400] for c in ans.get("checks") or [] if isinstance(c, dict) and c.get("level") == "stop"]
-        if stops or not isinstance(ans.get("checks"), list) or not ans["checks"]:
-            return {"verdict": "remove", "answer": ans, "why": (
-                "the host's own check (host doctor, in its agent's answer) finds what lets code run in that account's "
-                "login shell before the line's command, or runs instead of it: "
-                + termsafe.escape_for_terminal("; ".join(stops[:4]) or "no checks in its answer"))}
+    name = h["name"]
+    said = [ln for ln in out.decode("utf-8", "replace").splitlines() if ln.strip()]
+    lines = err.splitlines()
+    got_in = next((i for i, ln in enumerate(lines) if ln.startswith(GOT_IN)), None)
+    lines = [ln for ln in lines[0 if got_in is None else got_in + 1:] if ln.strip() and not ln.startswith(SSH_LINES)]
+    ans = hello_in(said)
+    ours = ans is not None and ans.get("controller") == h["HOST_CONTROLLER"] and bool(
+        AN_AGENT.fullmatch(str(ans.get("protocol"))))
+
+    def found(verdict, why, answer=None):
+        return {"verdict": verdict, "answer": answer, "why": why}
+
+    def shown(lns):
+        return termsafe.escape_for_terminal(" | ".join(lns)[:300]) or "nothing"
+    if ours and ans["protocol"] == W.PROTOCOL:
+        checks = [c for c in ans["checks"] if isinstance(c, dict)] if isinstance(ans.get("checks"), list) else []
+        stops = [c for c in checks if c.get("level") == "stop"]
+        proof = [str(c.get("what"))[:400] for c in stops if not not_made(c)]
+        if proof:
+            return found("remove", "the host's own check (host doctor, in its agent's answer) finds what lets code run in "
+                         "that account's login shell before the line's command, or runs instead of it: "
+                         + termsafe.escape_for_terminal("; ".join(proof[:4])), ans)
         if ans.get("env_from_client"):
-            return {"verdict": "remove", "answer": ans, "why": (
-                "the host's sshd takes variables from the connecting computer (its AcceptEnv: this Mac's probe "
-                f"variable {W.ENV_PROBE} got through), and they reach that account's login shell before the line's "
-                "command: BASH_ENV (bash), ZDOTDIR or HOME (zsh) would let this key run code there. Its owner keeps "
-                "AcceptEnv to LANG LC_* (macOS's own) first")}
-        return {"verdict": "ok", "answer": ans, "why": ""}
-    if rc in (255, None) and not authed:
-        return {"verdict": "pending", "answer": None,
-                "why": why(255, "\n".join(lines), h["name"]) if rc == 255 else f"the host {h['name']} didn't answer in time"}
-    import termsafe
-    said = [ln for ln in out.decode("utf-8", "replace").splitlines() if ln.strip()][:2] + lines[-2:]
-    said = termsafe.escape_for_terminal(" | ".join(said)[:300]) if said else "nothing"
-    return {"verdict": "remove", "answer": None, "why": (
-        "this Mac's key got in, but what answered isn't the host agent the line names ("
-        + (f"exit {rc}" if rc is not None else "no answer in 60 s") + f"; it said: {said}). Something in that Mac's "
-        "SSH runs instead of the line's command (a ForceCommand, a Match block, a ChrootDirectory, an "
-        "AuthorizedKeysCommand, another line for this key, Tailscale SSH), or the line's paths aren't there "
-        "(--checkout, --python); whatever answers may give this key more than the agent's fixed operations")}
+            return found("remove", "the host's sshd takes variables from the connecting computer (its AcceptEnv: this Mac's "
+                         f"probe variable {W.ENV_PROBE} got through), and they reach that account's login shell before the "
+                         "line's command: BASH_ENV (bash), ZDOTDIR or HOME (zsh) would let this key run code there. Its "
+                         "owner keeps AcceptEnv to LANG LC_* (macOS's own) first", ans)
+        # It's the agent, and nothing shows the line unsafe. Taken as set up only when its own check says so.
+        if stops:
+            return found("again", f"the host {name}'s own check (host doctor, in its agent's answer) couldn't tell whether "
+                         "its line is safe there: "
+                         + termsafe.escape_for_terminal("; ".join(str(c.get("what"))[:400] for c in stops[:4])), ans)
+        if not checks:
+            return found("again", f"the host {name}'s agent answered without its own check of that Mac's SSH settings, so "
+                         "nothing says its line is safe there: update metacomputer on the host", ans)
+        if rc == 0 and hello_in(said[-1:]) is None:
+            return found("again", f"something on the host {name} printed after its agent's answer: {shown(said[-1:])}", ans)
+        if rc == 0:
+            return found("ok", "", ans)
+    elif ours:
+        return found("again", f"the host {name}'s agent speaks {ans['protocol']}, and this Mac {W.PROTOCOL}: update "
+                     "metacomputer on the older of the two")
+    elif got_in is None and rc in (255, None):
+        return found("pending", why(255, "\n".join(lines), name) if rc == 255 else f"the host {name} didn't answer in time")
+    else:
+        # Something else answered: another line's agent; what ended well without the agent's answer, or said words on its
+        # standard output and nothing else (the agent says there only its answer); what took the request for a program.
+        theirs = [ln for ln in lines if not ln.startswith(AGENT_SAYS)] + [ln for ln in said if not ln.startswith("{")]
+        if ans is not None or rc == 0 or (said and not lines and rc is not None and rc <= 128) \
+                or any(REQUEST.search(ln) for ln in theirs):
+            return found("remove", "this Mac's key got in, but what answered isn't the host agent the line names ("
+                         + (f"exit {rc}" if rc is not None else f"no end in {CHECK_S} s")
+                         + f"; it said: {shown(said[:2] + lines[-2:])}). Something in that Mac's SSH runs instead of the "
+                         "line's command (a ForceCommand, a Match block, a ChrootDirectory, an AuthorizedKeysCommand, "
+                         "another line for this key, Tailscale SSH); whatever answers may give this key more than the "
+                         "agent's fixed operations")
+    if rc is None:
+        return found("again", f"this Mac's key got in, but the host {name}'s agent didn't answer in {CHECK_S} s")
+    if rc == 255:
+        return found("again", f"this Mac's key got in, but the connection to the host {name} ended before its agent was "
+                     f"done: {shown(lines[-1:])}")
+    if any(ln.startswith(AGENT_SAYS) for ln in lines):
+        return found("again", f"this Mac's key got in, but the host {name}'s agent couldn't answer: {why(rc, err, name)}")
+    return found("again", f"this Mac's key got in, but the host {name}'s line didn't run its agent to the end (exit {rc}; it "
+                 f"said: {shown(([] if ours else said[:2]) + lines[-2:])}): its Python or its metacomputer checkout may not "
+                 "be where the line names them (--python, --checkout), or is being updated")
+
+
+def hello_in(said):
+    """The last of these lines of a request's output that is an agent's answer (a JSON object naming its protocol), or
+    None."""
+    for ln in reversed(said):
+        try:
+            d = json.loads(ln) if ln.lstrip().startswith("{") else None
+        except ValueError:
+            continue
+        if isinstance(d, dict) and "protocol" in d:
+            return d
+    return None
+
+
+def not_made(c):
+    """Whether a "stop" of the host's own check says only that it couldn't be made (doctor.py's Unknown): marked so, or,
+    from a host whose metacomputer is older, by the words that one ended with."""
+    return bool(c.get("unsure")) or str(c.get("what")).endswith(": the host isn't taken")
+
+
+def try_again(h):
+    """What to do about a verdict "again"."""
+    return (f"Nothing in that shows the line is unsafe, so this Mac's key for it stays. Try again: metacomputer host status "
+            f"{h['name']}. If it keeps saying this, metacomputer host doctor on the host says what's in the way "
+            "(docs/hosts.md)")
 
 
 def remove_now(h, reason):
@@ -472,10 +554,25 @@ def drop_key(name):
 
 def key_gone(h, computers):
     """What deleting this Mac's key for host H means for this checkout's COMPUTERS there."""
-    there = (f"This checkout's computers there ({', '.join(computers)}) can't be reached until the host is safe again and "
-             if computers else "Once the host is safe again, ")
-    return (f"This Mac's key for {h['name']} was deleted, so that line can't be used from here any more. {there}"
-            f"metacomputer host add {h['name']} --ssh {h['HOST_SSH']} --port {h['port']} --checkout {h['HOST_CHECKOUT']} "
+    return (f"This Mac's key for {h['name']} was deleted, so that line can't be used from here any more. "
+            + without_key(h, computers))
+
+
+def without_key(h, computers):
+    """The way on from having no key for host H, with this checkout's COMPUTERS there (None: they couldn't be read)."""
+    name, those = h["name"], ""
+    if computers:
+        those = f"This checkout's computers there ({', '.join(computers)}) can't be reached until "
+    elif computers is None:
+        those = "This checkout's computers there, if any (their settings couldn't be read), can't be reached until "
+    p = h.get("HOST_PROVIDER")
+    if p:
+        # Nobody can add a line there any more (the key its setup used is gone): what's left is to end the host.
+        return (f"{made_label(p)} made that host for this Mac and bills it until it's ended, so it stays listed here. End "
+                "it: " + ("metacomputer vm delete NAME --forget for each computer on it, in your own terminal, then "
+                          if computers != [] else "") + f"metacomputer host remove {name}")
+    return (f"{those + 'the host is safe again and ' if those else 'Once the host is safe again, '}"
+            f"metacomputer host add {name} --ssh {h['HOST_SSH']} --port {h['port']} --checkout {h['HOST_CHECKOUT']} "
             f"--python {h['HOST_PYTHON']} makes a new key and line (the same controller id, {h['HOST_CONTROLLER']}, so they "
             "are its computers again once its owner adds it)")
 
@@ -515,6 +612,14 @@ def computers_on(name):
         raise Refused(f"couldn't read this checkout's computers' settings ({e})") from None
 
 
+def computers_seen(name):
+    """The same for a message, which is said either way: None when their settings can't be read."""
+    try:
+        return computers_on(name)
+    except Refused:
+        return None
+
+
 # --- the commands ----------------------------------------------------------------------------------------------------
 def cmd_add(a):
     name = check_name(a.name)
@@ -539,12 +644,14 @@ def cmd_add(a):
     if placement.place_name(name, providers=placement.PROVIDERS, hosts={}):
         raise Refused(f"{name} is a place's name already (local, mac, cloud, server or a provider's): choose another")
     target = f"{acct}@{addr}"
+    keep = {}
     if os.path.exists(host_file(name)):
         h = read_host(name)
         if (h["HOST_SSH"], h["HOST_PORT"], h["HOST_PYTHON"], h["HOST_CHECKOUT"]) != (target, str(port), python, checkout):
             raise Refused(f"the host {name} is {h['HOST_SSH']} port {h['HOST_PORT']} (checkout {h['HOST_CHECKOUT']}, "
                           f"Python {h['HOST_PYTHON']}) already: metacomputer host remove {name} first to change it")
         cid = h["HOST_CONTROLLER"]
+        keep = {k: h[k] for k in OPTIONAL if k in h}        # (who made it: what ends it, and what says it bills)
     else:
         if name in computers_any():
             raise Refused(f"{name} is a computer's name here: a host's name is a place (--on {name}), so choose another")
@@ -555,7 +662,7 @@ def cmd_add(a):
     own_dir(key_dir(name))
     key = os.path.join(key_dir(name), "controller")
     make_key(key, f"metacomputer-controller-{cid}")
-    write_host(name, {"HOST_SSH": target, "HOST_PORT": str(port), "HOST_CONTROLLER": cid, "HOST_PYTHON": python,
+    write_host(name, {**keep, "HOST_SSH": target, "HOST_PORT": str(port), "HOST_CONTROLLER": cid, "HOST_PYTHON": python,
                       "HOST_CHECKOUT": checkout})
     h = read_host(name)
     line = W.key_line(python, checkout, cid, public_key(key + ".pub"))
@@ -577,16 +684,20 @@ def cmd_add(a):
             f"Once the line is there: metacomputer host status {name} (or this again).")
         return 3
     if v["verdict"] == "remove":
-        on = computers_on(name)
+        # The warning and the key first, whatever else here can't be read.
         print(f"metacomputer: {remove_now(h, v['why'])}.", file=sys.stderr)
-        if on:
-            drop_key(name)
-            print(f"metacomputer: {key_gone(h, on)}", file=sys.stderr)
-        else:
+        drop_key(name)
+        on = computers_seen(name)
+        if on == [] and not h.get("HOST_PROVIDER"):
             forget_host(name)
             print(f"metacomputer: this Mac's key for {name} was deleted and the host wasn't saved, so that line can't be "
                   "used from here any more. Once the host is fixed: host add again (a new key and line)", file=sys.stderr)
+        else:
+            print(f"metacomputer: {key_gone(h, on)}", file=sys.stderr)
         return 1
+    if v["verdict"] != "ok":
+        say("", f"Not working yet: {v['why']}.", try_again(h) + ".")
+        return 3
     ans = v["answer"]
     say("", f"The host's agent answers: {describe(ans)}.")
     show_checks(ans)
@@ -689,8 +800,7 @@ def cmd_status(a):
            "pinned": fingerprint(hk) if hk else None, "computers": computers_on(h["name"])}
     ok = False
     if hk and not os.path.isfile(os.path.join(key_dir(h["name"]), "controller")):
-        out["problem"] = (f"this Mac has no key for it (deleted when its line wasn't safe): once the host is safe again, "
-                          f"metacomputer host add {h['name']} --ssh {h['HOST_SSH']} makes a new key and line")
+        out["problem"] = f"this Mac has no key for it (deleted when its line wasn't safe). {without_key(h, out['computers'])}"
     elif hk:
         v = check_agent(h)
         if v["verdict"] == "ok":
@@ -702,7 +812,7 @@ def cmd_status(a):
             out["problem"] = f"{remove_now(h, v['why'])}. {key_gone(h, out['computers'])}"
             out["key_deleted"] = True
         else:
-            out["problem"] = v["why"]
+            out["problem"] = v["why"] + (f". {try_again(h)}" if v["verdict"] == "again" else "")
     else:
         out["problem"] = f"its host key isn't pinned yet: metacomputer host add {h['name']} --ssh {h['HOST_SSH']}"
     if a.json:
@@ -744,17 +854,19 @@ def made_by(name):
         raise
 
 
-def record_provider(name):
+def record_provider(name, controller=None):
     """The registered provider a provider-made host's record names (RECORDS_DIR/NAME/remote.json, read without following
-    a link), or None."""
-    import json
-    from cloud import registry
+    a link), or None. CONTROLLER: only a record of the host with this controller id counts."""
     try:
         fd = os.open(os.path.join(RECORDS_DIR, check_name(name), "remote.json"), os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd) as f:
-            p = json.loads(f.read(65536)).get("provider")
+            rec = json.loads(f.read(65536))
+        p = rec.get("provider")
     except (OSError, ValueError, AttributeError):
         return None
+    if controller is not None and rec.get("controller") != controller:
+        return None
+    from cloud import registry
     return p if isinstance(p, str) and PROVIDER_WORD.fullmatch(p) and p in registry.PROVIDERS else None
 
 

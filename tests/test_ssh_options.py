@@ -126,6 +126,51 @@ def sshd_effective(td, user, cert=False):
     return out, r.stderr
 
 
+def cert_life_checks(td):
+    """SSH_AUTH=cert: a certificate is used again within a command for half its life, so its life has to be told from
+    SSH_CERT_TTL: matched first, never worked out as it is (bash runs a command in what it works out). One that can't be
+    told isn't used twice."""
+    ran = os.path.join(td, "ran")
+
+    def life(ttl, then="cert_ttl_s"):
+        cfg = config(td, "cert")
+        with open(cfg, "a") as f:
+            f.write(f"SSH_CERT_TTL='{ttl}'\n")
+        r = subprocess.run(["/bin/bash", "-c", f'. "{LAB}/scripts/lib.sh" && {then}'], capture_output=True, text=True,
+                           env=dict(os.environ, MCOMP_CONFIG=cfg), stdin=subprocess.DEVNULL)
+        return r.stdout.split(), r.stderr
+    want = {"5m": "300", "90s": "90", "90": "90", "1h": "3600", "08m": "480", "2H": "7200", "": "300",
+            "1h30m": "0", "1d": "0", "soon": "0", f"a[$(touch {ran})]m": "0", f"a[$(touch {ran})]": "0"}
+    got = {ttl: life(ttl) for ttl in want}
+    check("a certificate's life in seconds, from what ssh-keygen takes (5m, 90s, 90, 1h); 0 for one it can't tell",
+          all(got[t] == ([want[t]], "") for t in want), {t: g for t, g in got.items() if g != ([want[t]], "")})
+    check("...and nothing in the setting runs", not os.path.exists(ran))
+    twice = 'cert_for ops && a="$CERT_KEY" && cert_for ops && { [ "$a" = "$CERT_KEY" ] && echo again || echo new; }'
+    got = {ttl: life(ttl, twice) for ttl in ("5m", "1h30m")}
+    check("one connection after another: the same certificate while its life is known and half of it is left, else a new one",
+          got == {"5m": (["again"], ""), "1h30m": (["new"], "")}, got)
+
+
+def driver_mode_checks(td):
+    """The driver's mode reaches the VM on a command line its maintenance account's shell reads: only the two words there are."""
+    calls, got = os.path.join(td, "asked"), {}
+    for mode in ("bounded", "standard", f"bounded; touch {td}/ran", "bound"):
+        cfg = config(td, "key")
+        with open(cfg, "a") as f:
+            f.write(f"DRIVER_MODE='{mode}'\n")
+        open(calls, "w").close()
+        r = subprocess.run(["/bin/bash", "-c", f'''. "{LAB}/scripts/lib.sh"
+gssh() {{ printf '%s\\n' "$2" >> "{calls}"; case "$2" in *"ssh-auth status") echo key ;; *"driver-policy status") echo standard ;; esac; }}
+sync_guest_options all'''], capture_output=True, text=True, env=dict(os.environ, MCOMP_CONFIG=cfg), stdin=subprocess.DEVNULL)
+        asked = [c.split("metacomputer-admin ", 1)[-1] for c in open(calls).read().splitlines()]
+        got[mode] = (r.returncode, [a for a in asked if not a.endswith(" status")], r.stderr)
+    check("the driver's mode: bounded is set in the VM, and standard is what it already has",
+          [got[m][:2] for m in ("bounded", "standard")] == [(0, ["driver-policy bounded"]), (0, [])], got)
+    check("...anything else (a command after the word too) is refused by name and never reaches the VM's shell",
+          all(rc == 1 and not sent and "DRIVER_MODE must be standard or bounded" in err and "touch" not in err
+              for m, (rc, sent, err) in got.items() if m not in ("bounded", "standard")), got)
+
+
 def guest_key_checks(td):
     """The VM's key lists: root-owned files outside every home, so a VM that wipes or edits ~/.ssh can neither
     add a key nor cut the Mac off; SSH_AUTH=cert still turns the desktop user's static keys off."""
@@ -224,6 +269,8 @@ def main():
                   transport[:6])
         else:
             check("metacomputer sh: its transport is ssh -T with the same safe arguments", False, argv[:5])
+        cert_life_checks(td)
+        driver_mode_checks(td)
         guest_key_checks(os.path.join(td, "sshd"))
     finally:
         shutil.rmtree(td, ignore_errors=True)

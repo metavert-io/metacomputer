@@ -744,19 +744,17 @@ def status(agent, root, link, env):
 def main(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs           # its command line, by metacomputer's rules, before anything is done
-    strictargs.expect(argv, ["link-ours PATH --root CHECKOUT", "install|uninstall|status AGENT --root CHECKOUT --link LINK"],
-                      prog="agent_setup.py")
-    if argv[:1] == ["link-ours"]:          # an agent's own setup.sh steps: the same ownership rule for their skill links
-        if len(argv) != 4 or argv[2] != "--root":
-            print("usage: agent_setup.py link-ours PATH --root CHECKOUT", file=sys.stderr)
-            return 2
-        return 0 if os.path.islink(argv[1]) and ours_link(argv[1], argv[3]) else 1
-    if len(argv) != 6 or argv[0] not in ("install", "uninstall", "status") or argv[1] not in _agents() \
-            or argv[2] != "--root" or argv[4] != "--link":
+    p = strictargs.expect(argv, ["link-ours PATH --root CHECKOUT", "install|uninstall|status AGENT --root CHECKOUT --link LINK"],
+                          prog="agent_setup.py")
+    what, name = p.words
+    root = p.opts["--root"]
+    if what == "link-ours":                # an agent's own setup.sh steps: the same ownership rule for their skill links
+        return 0 if os.path.islink(name) and ours_link(name, root) else 1
+    if name not in _agents():
         print(f"usage: agent_setup.py install|uninstall|status {'|'.join(_agents())} --root CHECKOUT --link "
               "~/.local/bin/metacomputer\n       agent_setup.py link-ours PATH --root CHECKOUT", file=sys.stderr)
         return 2
-    what, agent, root, link = argv[0], _agents()[argv[1]], argv[3], argv[5]
+    agent, link = _agents()[name], p.opts["--link"]
     env = dict(os.environ)
     if what == "status":
         print(json.dumps(status(agent, root, link, env), indent=2))

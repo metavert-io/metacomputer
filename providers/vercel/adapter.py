@@ -227,6 +227,7 @@ class Vercel(RemoteVM):
     name = "vercel"
     manifest = MANIFEST
     SOFT_STOP = "api"
+    thing = "sandbox"
 
     def __init__(self, computers=None, states=None, api=None):
         super().__init__(computers, states)
@@ -276,8 +277,9 @@ class Vercel(RemoteVM):
                                "done")
         cur = self.api.sandbox(sandbox)
         if cur is None:
-            raise AdapterError(f"{name}'s sandbox ({sandbox}) is gone from Vercel: nothing was done (metacomputer vm "
-                               f"delete {name} forgets it)")
+            raise AdapterError(f"{name}'s sandbox ({sandbox}) isn't found at Vercel with these credentials: nothing was "
+                               f"done. If they're the ones {name} was made with, the sandbox was deleted there: "
+                               f"metacomputer vm delete {name}")
         if not self.owns(name, cur["sandbox"], st):
             raise AdapterError(f"the sandbox named {sandbox} isn't the one {name} was made as (made at another time, or "
                                "not by its build): metacomputer leaves it alone, and nothing was done")
@@ -314,6 +316,11 @@ class Vercel(RemoteVM):
         if cap:
             return f"this Vercel team is on {p.capitalize()}: a session ends 24 hours after it starts, at the latest"
         return "the Vercel team's plan couldn't be read: on Hobby every session ends after 45 minutes, on Pro after 24 hours"
+
+    def witness(self, name, st):
+        """Nothing Vercel keeps of a computer shows the project it was made in once its sandbox isn't found: its record
+        says it (lib/remote.py made_in), or it can't be told."""
+        return False
 
     # lifecycle
     def create(self, name, region=None, size=None, persist="auto", op=None):
@@ -464,7 +471,7 @@ class Vercel(RemoteVM):
         return self.api.run(sid, list(argv), sudo=sudo, stdin=input,
                             timeout_ms=int((timeout or 3600) * 1000), max_output=max_output or (1 << 20))
 
-    def delete(self, name, journal=None):
+    def delete(self, name, journal=None, ended=None):
         """The sandbox, its sessions and every snapshot of it (its checkpoints too): nothing is left at Vercel. Never a
         sandbox of that name this computer didn't make (owns: the same check as every other operation's).
 
@@ -472,7 +479,8 @@ class Vercel(RemoteVM):
         and those Vercel lists for it: its listing by name shows none once the sandbox is gone, found live), and handed
         to `journal` (lib/remote.py's hook writes them into the computer's record, durably) before the sandbox goes. A
         try that's cut off is tried again from that journal: each snapshot is deleted and read again by its ID until
-        Vercel says it's deleted. {"deleted", "snapshots_deleted", "snapshots_left"}: left is what's still there."""
+        Vercel says it's deleted. `ended` is called once the sandbox is deleted, before its snapshots go. {"deleted",
+        "snapshots_deleted", "snapshots_left"}: left is what's still there."""
         sandbox = self._sandbox(name)
         st = self._state(name)
         rec_sb, _created = parse_instance(st["instance"])
@@ -485,15 +493,18 @@ class Vercel(RemoteVM):
                                "not by its build): metacomputer leaves it alone, and nothing was deleted")
         ids = set(self.kept_snapshots(name)) | {i for i in st.get("snapshots_to_delete") or [] if isinstance(i, str)}
         if cur is not None:
-            ids |= {x.get("id") for x in self.api.snapshots(sandbox) if x.get("status") == "created" and x.get("id")}
-        ids = sorted(i for i in ids if isinstance(i, str))
+            ids |= {x.get("id") for x in self.api.snapshots(sandbox) if x.get("status") not in self.SNAPSHOT_ENDED}
+        ids = sorted(i for i in ids if isinstance(i, str) and i)
         if journal is not None:
             journal(ids)                # in the record before anything is deleted
         if cur is not None:
             self.api.delete(sandbox)
+            if ended is not None:
+                ended()
         return dict(self.delete_snapshots(ids), deleted=cur is not None)
 
     SNAPSHOT_GONE_S = 60
+    SNAPSHOT_ENDED = ("deleted", "failed")      # in any other state it's taken to be there still
 
     def delete_snapshots(self, ids):
         """Each snapshot of `ids` deleted, then read again by its ID until Vercel says it's deleted (one it was deleting
@@ -502,8 +513,7 @@ class Vercel(RemoteVM):
         from .api import VercelError
         gone = []
         for sid in ids:
-            snap = self.api.get_snapshot(sid)
-            if snap is None or snap.get("status") != "created":
+            if not self.snapshot_there(sid):
                 continue
             try:
                 if self.api.delete_snapshot(sid):
@@ -514,11 +524,16 @@ class Vercel(RemoteVM):
                 gone.append(sid)
         t0 = time.monotonic()
         while True:
-            left = [i for i in ids if (self.api.get_snapshot(i) or {}).get("status") == "created"]
+            left = [i for i in ids if self.snapshot_there(i)]
             if not left or time.monotonic() - t0 > self.SNAPSHOT_GONE_S:
                 break
             time.sleep(2)
         return {"snapshots_deleted": gone, "snapshots_left": left}
+
+    def snapshot_there(self, sid):
+        """Whether a snapshot is still at Vercel: one it has, in any state but those it ends in."""
+        snap = self.api.get_snapshot(sid)
+        return snap is not None and snap.get("status") not in self.SNAPSHOT_ENDED
 
     def status(self, name):
         check_name(name)

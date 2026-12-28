@@ -198,7 +198,7 @@ func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
 
 /// writeAll that gives up at an absolute deadline, however slowly the other side reads: each write waits at most a
 /// second (and never past the deadline), and one that times out is tried again only while time is left.
-func writeAllBefore(_ fd: Int32, _ bytes: [UInt8], _ deadline: Date) -> Bool {
+func writeAllBefore(_ fd: Int32, _ bytes: [UInt8], _ deadline: Moment) -> Bool {
     var off = 0
     while off < bytes.count {
         let left = deadline.timeIntervalSinceNow
@@ -288,6 +288,26 @@ func auditTime() -> String {
                   Int(g.tm_hour), Int(g.tm_min), Int(g.tm_sec), Int(tv.tv_usec))
 }
 
+/// A moment on the clock that only goes forward: setting the Mac's date doesn't move it, and it goes on while the Mac sleeps.
+/// Whatever ends after a time is measured on it: the unlock, tokens, requests, purchases, every wait. A Date is for people to
+/// read, and for what's kept with one in a file. Its functions are named as Date's.
+struct Moment: Comparable, Sendable {
+    private let at: TimeInterval        // seconds since this Mac started
+
+    /// Now.
+    init() { at = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+    private init(at: TimeInterval) { self.at = at }
+    static let distantPast = Moment(at: -.infinity), distantFuture = Moment(at: .infinity)
+
+    static func < (a: Moment, b: Moment) -> Bool { a.at < b.at }
+    func addingTimeInterval(_ s: TimeInterval) -> Moment { Moment(at: at + s) }
+    func timeIntervalSince(_ m: Moment) -> TimeInterval { at - m.at }
+    var timeIntervalSinceNow: TimeInterval { timeIntervalSince(Moment()) }
+    /// When that is by the Mac's date.
+    var date: Date { Date().addingTimeInterval(timeIntervalSinceNow) }
+}
+
+func isoTime(_ m: Moment) -> String { isoTime(m.date) }
 func isoTime(_ d: Date = Date()) -> String {
     let f = ISO8601DateFormatter()
     f.timeZone = TimeZone.current
@@ -295,6 +315,7 @@ func isoTime(_ d: Date = Date()) -> String {
     return f.string(from: d)
 }
 
+func clockTime(_ m: Moment) -> String { clockTime(m.date) }
 func clockTime(_ d: Date = Date()) -> String {
     let f = DateFormatter()
     f.dateFormat = "HH:mm:ss"
@@ -534,6 +555,27 @@ func eventHash(_ e: [String: Any]) -> String {
     return sha256Hex(Array(canonicalJSON(x).utf8))
 }
 
+/// A record's number, from 1 to 2^53 (above it, a program that reads JSON numbers as doubles can't tell two apart). nil for
+/// anything else, which no record of the vault's has: a made-up number never overflows a count. Any program of yours can add a
+/// line to the log, so a number past 2^52 counts only in a record with the vault's own creation MAC (`macKey`: its audit key,
+/// nil where it isn't at hand), or when it's one more than the number before it in the log (`following`): made-up lines get past
+/// 2^52 only one by one, and the vault's records after them always have numbers left, those written while it's locked too. A
+/// fraction is left out: auditLineAsWritten shows it.
+func auditSeq(_ e: [String: Any], macKey: [UInt8]?, following: Int = 0) -> Int? {
+    guard let n = e["seq"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 1, n.doubleValue <= 9007199254740992 else { return nil }
+    let seq = n.intValue                    // (compared as it is from here on: as a double, 2^53 + 1 is 2^53)
+    if seq <= 1 << 52 { return seq }
+    guard seq <= 1 << 53 else { return nil }
+    if seq == following + 1 { return seq }
+    guard let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }
+    return seq
+}
+
+/// Whether a log line's bytes are exactly the record it reads as, in the form audit() writes: another program that reads
+/// the line (a sink's, say) then sees the same record. A key given twice, a space, a number written another way (16.9 for
+/// 16) read here as if they weren't there.
+func auditLineAsWritten(_ line: [UInt8], _ e: [String: Any]) -> Bool { line == Array(canonicalJSON(e).utf8) }
+
 /// A record stays small whatever a caller puts in it: a list keeps its first 32 items (how many more there
 /// were goes in `<key>_more`), and a record still over 64 KiB keeps only the fields that say what it was.
 func boundAuditRecord(_ r: [String: Any]) -> [String: Any] {
@@ -552,38 +594,40 @@ func boundAuditRecord(_ r: [String: Any]) -> [String: Any] {
     return small
 }
 
-/// The last event in the audit log: (seq, hash). A line from an earlier build without a
-/// chain counts by the hash of its bytes, so the chain still links to it.
-func lastAuditEvent(_ path: String) -> (Int, String) {
-    // Read back far enough to hold the whole last line: a record longer than what was read is read
-    // further back, never taken for a line from an earlier build.
+/// The last event in the audit log: (seq, hash). A last line that isn't a record (from an earlier build without a chain, or
+/// from another program) counts by the hash of its bytes, so the chain still links to it, and the number is the last record's
+/// before it. `macKey`: see auditSeq.
+func lastAuditEvent(_ path: String, macKey: [UInt8]?) -> (Int, String) {
+    // Read further back until a record is found: one longer than what was read, or with that much after it that isn't one, is
+    // never taken for none.
     var size = 1 << 18
-    var bytes: [UInt8] = []
     while true {
-        guard let b = readTail(path, size), !b.isEmpty else { return (0, zeroHash) }
-        bytes = b
-        var end = bytes.count
-        while end > 0 && bytes[end - 1] == 0x0A { end -= 1 }
-        if bytes.count < size || bytes[0..<end].contains(0x0A) || size >= 1 << 30 { break }
+        guard let bytes = readTail(path, size), !bytes.isEmpty else { return (0, zeroHash) }
+        let further = bytes.count == size && size < 1 << 30
+        var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
+        if further && !lines.isEmpty { lines.removeFirst() }         // a partial first line
+        // Back to the last number that counts by itself, then forward again: a later one counts only by the number before it.
+        for i in lines.indices.reversed() {
+            guard let e = parseJSONObject(Array(lines[i])), var seq = auditSeq(e, macKey: macKey) else { continue }
+            var hash = e["hash"] as? String         // the last line's; nil when that isn't a record
+            for l in lines[(i + 1)...] {
+                let e = parseJSONObject(Array(l)) ?? [:], n = auditSeq(e, macKey: macKey, following: seq)
+                (seq, hash) = (n ?? seq, n == nil ? nil : e["hash"] as? String)
+            }
+            return (seq, hash ?? sha256Hex(Array(lines[lines.count - 1])))
+        }
+        if !further { return (0, lines.last.map { sha256Hex(Array($0)) } ?? zeroHash) }
         size *= 4
     }
-    var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
-    if bytes.count == size, lines.count > 1 { lines.removeFirst() }  // a partial first line
-    guard let last = lines.last else { return (0, zeroHash) }
-    if let e = parseJSONObject(Array(last)), let seq = (e["seq"] as? NSNumber)?.intValue, let h = e["hash"] as? String {
-        return (seq, h)
-    }
-    var seq = 0
-    for l in lines.reversed() {
-        if let e = parseJSONObject(Array(l)), let s = (e["seq"] as? NSNumber)?.intValue { seq = s; break }
-    }
-    return (seq, sha256Hex(Array(last)))
 }
 
 /// The audit log is read whole (its chain checked) only up to this size.
 let auditReadMax = 1 << 30
 /// What everything that reads it says when it can't.
 let auditUnreadable = "audit.jsonl here can't be read, or is over 1 GiB"
+/// Longer than any record of the vault's: boundAuditRecord keeps one within 64 KiB, and the chain's own fields add a few
+/// hundred bytes.
+let auditLineMax = 128 << 10
 
 /// Whether the audit log is there and can be read (one over auditReadMax isn't).
 func auditReadable(_ path: String) -> Bool {
@@ -592,8 +636,8 @@ func auditReadable(_ path: String) -> Bool {
 }
 
 /// The audit log's last seq; nil when the log can't be read or isn't there: never taken for one with nothing in it.
-func lastAuditSeq(_ path: String) -> Int? {
-    auditReadable(path) ? lastAuditEvent(path).0 : nil
+func lastAuditSeq(_ path: String, macKey: [UInt8]?) -> Int? {
+    auditReadable(path) ? lastAuditEvent(path, macKey: macKey).0 : nil
 }
 
 /// Append one event (metadata only, never a value) to audit.jsonl (0600) and the unified log.
@@ -611,7 +655,7 @@ func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil) -> [
     var stored: [String: Any]?
     var why = "can't lock the audit log"
     _ = try? withFileLock(paths.dir + "/audit.lock") {
-        let (seq, prev) = lastAuditEvent(paths.audit)
+        let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)
         r["seq"] = seq + 1
         r["prev"] = prev
         if let k = macKey { r["mac"] = auditRecordMAC(k, r) }
@@ -622,7 +666,10 @@ func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil) -> [
         defer { close(fd) }
         var st = stat()
         let before = fstat(fd, &st) == 0 ? st.st_size : -1
-        guard writeAll(fd, Array((line + "\n").utf8)), fullSync(fd) else {
+        // A line left half written (the power went, or the writer was killed) is ended first, so it doesn't take this
+        // record with it.
+        let ended = readTail(paths.audit, 1).map { $0.isEmpty || $0 == [0x0A] } ?? true
+        guard writeAll(fd, Array(((ended ? "" : "\n") + line + "\n").utf8)), fullSync(fd) else {
             why = "can't write audit.jsonl: \(String(cString: strerror(errno)))"
             if before >= 0 { _ = ftruncate(fd, before) }   // no half line for the chain to trip over
             return

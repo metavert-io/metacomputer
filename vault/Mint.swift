@@ -5,8 +5,9 @@
 // which alone decides:
 //  - a kind is made by an adapter the owner set up at their own terminal (`mint setup KIND`, the passphrase): one file
 //    in its provider's folder, pinned by its real path and its SHA-256, run with a Python that only root can change
-//    (owned by root, writable by no other account, its folders and its whole installation too), in isolated mode
-//    (-I -S -B), from /, with the vault's fixed environment, the pinned bytes themselves as its program (-c: no file is
+//    (owned by root, writable by no other account, every folder and link on the way to it and its whole installation
+//    too: what they lead to is the program that's checked, kept and run), in isolated mode (-I -S -B), from /, with the
+//    vault's fixed environment, the pinned bytes themselves as its program (-c: no file is
 //    opened again after the check), the request (the admin credential among it) on its standard input and one answer
 //    on its standard output. The admin credential lives inside the vault (mint_kinds, never a secret that fills or
 //    makes tokens), reaches only that program, and is never in an answer, a record, an argument or the environment;
@@ -33,14 +34,14 @@ import Foundation
 
 /// A field an adapter declares (a part of the admin credential, or a setting): its name, words, and the pattern a value
 /// must match.
-struct MintField: Codable {
+struct MintField: Codable, Equatable {
     var name: String
     var label: String
     var pattern: String
 }
 
 /// What an adapter says one kind is (its describe answer, checked and kept when the owner sets the kind up).
-struct MintSpec: Codable {
+struct MintSpec: Codable, Equatable {
     var label: String
     var target: String              // what a target is, in words ("a user's name", "an app's name")
     var target_pattern: String
@@ -55,18 +56,18 @@ struct MintSpec: Codable {
 
 /// An earlier setup of a kind (another credential or settings) that keys still in use were made with: kept to delete
 /// them with until none is left.
-struct MintRetired: Codable {
+struct MintRetired: Codable, Equatable {
     var credential: [String: String]
     var settings: [String: String]
     var retired: String
 }
 
 /// A kind the owner set up: its adapter (pinned), the Python that runs it, and the admin credential, inside the vault.
-struct MintKind: Codable {
+struct MintKind: Codable, Equatable {
     var spec: MintSpec
     var adapter: String             // its real path when set up
     var adapter_sha256: String      // ...and its contents then: a changed adapter is refused until it's set up again
-    var python: String              // the interpreter, as named (an absolute path)
+    var python: String              // the program that runs it (mintPython's; an earlier version kept its path as named)
     var credential: [String: String]
     var settings: [String: String]
     var templates: [String: String]? = nil   // name -> the owner's template, as JSON text
@@ -86,6 +87,12 @@ struct MintUnknown: Codable {
     var vendor_name: String
     var key_id: String? = nil
     var kind_gen: String? = nil
+
+    var listing: [String: Any] {
+        var m: [String: Any] = ["at": at, "target": target, "vendor_name": vendor_name]
+        if let i = key_id { m["key_id"] = i }
+        return m
+    }
 }
 
 /// A key the vault minted, by the NS/NAME its value is stored as.
@@ -131,6 +138,22 @@ extension MintedEntry {
     var hasUnknowns: Bool { !(unknowns ?? []).isEmpty || interrupted != nil || !mintStates.contains(state) }
     /// No key id, and a mint that got no usable answer (or was cut off before its answer was recorded).
     var orphan: Bool { key_id == nil && (stateKnown == "pending" || stateKnown == "unknown") }
+    /// Every key the vendor may hold that this record can't account for, with where to look: the ones it lists, and the one
+    /// its state speaks of when none of those is it: a mint cut off before its answer was recorded, or a record the code
+    /// can't read whole (another version's words for it).
+    func possibleKeys(_ name: String) -> [MintUnknown] {
+        let listed = unknowns ?? []
+        guard interrupted != nil || !mintStates.contains(state) || (orphan && listed.isEmpty) else { return listed }
+        let u = MintUnknown(at: created, target: target, vendor_name: clean(interrupted ?? vendor_name ?? "metacomputer \(name)", max: 120), kind_gen: kind_gen)
+        return listed.contains { $0.at == u.at && $0.vendor_name == u.vendor_name } ? listed : listed + [u]
+    }
+}
+
+/// Every such key in the vault, by the name it was to be stored as (`status`).
+func mintPossibleKeys(_ p: Payload) -> [[String: Any]] {
+    (p.minted ?? [:]).sorted { $0.key < $1.key }.flatMap { name, e in
+        e.possibleKeys(name).map { $0.listing.merging(["name": name, "kind": e.kind]) { _, new in new } }
+    }
 }
 
 let defaultMintLifetime = 90 * 86400
@@ -206,19 +229,39 @@ func mintMaxLifetime(_ s: MintSpec) -> Int { min(maxMintLifetime, s.max_lifetime
 
 // MARK: - the Python and the adapter's bytes
 
-/// Why PATH, or a folder above it, could be changed by an account other than root: each must be owned by root and
-/// writable by no group (but wheel) and no other account. nil when only root can change any of it.
-func rootOnlyPathProblem(_ path: String) -> String? {
-    var p = path
-    while true {
-        var st = stat()
-        guard lstat(p, &st) == 0 else { return "\(p) can't be read" }
-        guard st.st_uid == 0 else { return "\(p) isn't owned by root" }
-        if st.st_mode & 0o002 != 0 || (st.st_mode & 0o020 != 0 && st.st_gid != 0) { return "\(p) can be changed by others" }
-        if p == "/" { return nil }
-        p = (p as NSString).deletingLastPathComponent
-        if p.isEmpty { p = "/" }
+/// Why what's at PATH (ST: its lstat) could be changed by an account other than root: it must be owned by root and writable
+/// by no group (but wheel) and no other account. A link's own mode says nothing (it changes only with its folder).
+func rootOnlyProblem(_ path: String, _ st: stat) -> String? {
+    guard st.st_uid == 0 else { return "\(path) isn't owned by root" }
+    if (st.st_mode & S_IFMT) != S_IFLNK && (st.st_mode & 0o002 != 0 || (st.st_mode & 0o020 != 0 && st.st_gid != 0)) {
+        return "\(path) can be changed by others"
     }
+    return nil
+}
+
+/// Where PATH leads, once only root can change any of the way there: every folder it names, every link it goes through
+/// and every folder on the way to that link's target, and what's at the end; else why not. The names and links are
+/// followed here one at a time, so what's returned holds no link and is what was checked.
+func rootOnlyPath(_ path: String) -> (real: String?, why: String?) {
+    var real = "/", links = 0
+    var left = path.split(separator: "/").map(String.init)
+    var st = stat()
+    guard path.hasPrefix("/"), lstat("/", &st) == 0 else { return (nil, "\(path) can't be read") }
+    if let w = rootOnlyProblem("/", st) { return (nil, w) }
+    while !left.isEmpty {
+        let name = left.removeFirst()
+        if name == "." { continue }
+        if name == ".." { real = (real as NSString).deletingLastPathComponent; continue }
+        let next = (real == "/" ? "" : real) + "/" + name
+        guard lstat(next, &st) == 0 else { return (nil, "\(next) can't be read") }
+        if let w = rootOnlyProblem(next, st) { return (nil, w) }
+        guard (st.st_mode & S_IFMT) == S_IFLNK else { real = next; continue }
+        links += 1
+        guard links <= 32, let to = try? FileManager.default.destinationOfSymbolicLink(atPath: next) else { return (nil, "\(next) can't be followed") }
+        if to.hasPrefix("/") { real = "/" }
+        left = to.split(separator: "/").map(String.init) + left
+    }
+    return (real, nil)
 }
 
 /// Why something in DIR's tree (links not followed) could be changed by an account other than root, or nil.
@@ -231,27 +274,40 @@ func rootOnlyTreeProblem(_ dir: String, limit: Int = 50_000) -> String? {
         var st = stat()
         let full = dir + "/" + rel
         guard lstat(full, &st) == 0 else { return "\(full) can't be read" }
-        guard st.st_uid == 0 else { return "\(full) isn't owned by root" }
-        if (st.st_mode & S_IFMT) != S_IFLNK && (st.st_mode & 0o002 != 0 || (st.st_mode & 0o020 != 0 && st.st_gid != 0)) {
-            return "\(full) can be changed by others"
-        }
+        if let w = rootOnlyProblem(full, st) { return w }
     }
     return nil
 }
 
-/// Why a Python can't run an adapter: unless only root can change it (the program, its folders and its installation),
-/// a program running as this account could change what holds the admin credential. nil when it may.
-func mintPythonProblem(_ python: String, prefix: String?) -> String? {
-    guard python.hasPrefix("/"), let real = realPath(python), access(real, X_OK) == 0 else { return "\(python) can't be run" }
+/// The program an adapter runs with, from the Python named, or why there's none: unless only root can change it, the way
+/// to it and its installation (PREFIX; nil before setup has asked it), a program running as this account could change
+/// what gets the admin credential. It must be a part of that installation: one that isn't (macOS's own /usr/bin/python3)
+/// only starts another Python, and which one is this account's to change. What's returned is what was checked, so it's
+/// what runs, never the name given.
+func mintPython(_ python: String, prefix: String?) -> (run: String?, why: String?) {
+    guard python.hasPrefix("/"), access(python, X_OK) == 0 else { return (nil, "\(python) can't be run") }
     #if MCOMP_VAULT_TESTING
     // Test builds only: the test suites' own Python (a user's), as the capture destinations run theirs.
-    if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_MINT_ANY_PYTHON"] == "1" { return runPathProblem(real) }
-    #endif
-    if let w = rootOnlyPathProblem(real) { return "the Python must be one only root can change: \(w)" }
-    if let pre = prefix {
-        if let w = rootOnlyPathProblem(pre) ?? rootOnlyTreeProblem(pre) { return "the Python's installation must be one only root can change: \(w)" }
+    if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_MINT_ANY_PYTHON"] == "1", let real = realPath(python) {
+        let w = runPathProblem(real)
+        return (w == nil ? real : nil, w)
     }
-    return nil
+    #endif
+    let (found, why) = rootOnlyPath(python)
+    guard let real = found else { return (nil, "the Python must be one only root can change: \(why ?? python)") }
+    if let pre = prefix {
+        guard real.hasPrefix(pre + "/") else { return (nil, "\(real) only starts another Python, which could be changed (now it's the one in \(pre))") }
+        if let w = rootOnlyPath(pre).why ?? rootOnlyTreeProblem(pre) { return (nil, "the Python's installation must be one only root can change: \(w)") }
+    }
+    return (real, nil)
+}
+
+/// The program KIND's adapter runs with, checked again as setup checked it, or why it can't run: a setup that doesn't say
+/// where its Python is installed can't be checked.
+func mintKindPython(_ kind: String, _ k: MintKind) -> (run: String?, why: String?) {
+    var (run, why): (String?, String?) = (nil, "\(kind)'s setup doesn't say where its Python is installed")
+    if let pre = k.prefix { (run, why) = mintPython(k.python, prefix: pre) }
+    return (run, why.map { "\($0): set the kind up again (`metacomputer secrets mint setup \(kind) --replace --keep-credential`, your own terminal)" })
 }
 
 /// The adapter's bytes, read once and checked against the pin (and its folders: owned by this account or root, writable
@@ -269,8 +325,21 @@ func mintAdapterSource(_ kind: String, _ k: MintKind) -> (String?, String?) {
 
 /// Why a kind's adapter can't run (its Python, its pin), or nil.
 func mintAdapterProblem(_ kind: String, _ k: MintKind) -> String? {
-    if let w = mintPythonProblem(k.python, prefix: k.prefix) { return w }
-    return mintAdapterSource(kind, k).1
+    mintKindPython(kind, k).why ?? mintAdapterSource(kind, k).1
+}
+
+/// Whether A and B are one setup to a mint for TARGET. Every field counts, a new one too, but when and how the kind was set up,
+/// the setups it replaced and other targets' templates: the mint uses none of those.
+func sameForMint(_ a: MintKind, _ b: MintKind, target: String) -> Bool {
+    func used(_ k: MintKind) -> MintKind {
+        var k = k
+        k.created = ""
+        k.confirmed = ""
+        k.retired = nil
+        k.templates = k.templates?.filter { $0.key == target }
+        return k
+    }
+    return used(a) == used(b)
 }
 
 /// The template a kind with templates sends for TARGET, as JSON.
@@ -335,7 +404,8 @@ func runMintAdapter(_ kind: String, _ k: MintKind, op: String, _ extra: [String:
                     timeout: TimeInterval = mintAdapterTimeout) -> MintAnswer {
     let acting = op == "create" || op == "delete"
     let refusedOutcome = op == "create" ? "not_created" : (op == "delete" ? "failed" : "error")
-    if let w = mintPythonProblem(k.python, prefix: k.prefix) { return MintAnswer(outcome: refusedOutcome, why: w) }
+    let (py, whyPy) = mintKindPython(kind, k)
+    guard let python = py else { return MintAnswer(outcome: refusedOutcome, why: whyPy) }
     let (srcOpt, why) = mintAdapterSource(kind, k)
     guard let src = srcOpt else { return MintAnswer(outcome: refusedOutcome, why: why) }
     guard let cfg = mintConfig(k, gen: gen) else {
@@ -357,7 +427,7 @@ func runMintAdapter(_ kind: String, _ k: MintKind, op: String, _ extra: [String:
     // A stand-in for the vault starting to lock right before the adapter runs (a lock answered during an earlier step).
     if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_LOCK_BEFORE_MINT"], fileExists(f) { testLockNow?() }
     #endif
-    var r = runProcess(k.python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,
+    var r = runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,
                        maxStdout: 1 << 20, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
     let lost = acting ? "unknown" : "error"
@@ -522,18 +592,7 @@ func mintedListing(_ name: String, _ e: MintedEntry) -> [String: Any] {
     if let v = e.rule { d["rule"] = v }
     if let v = e.old_key_id { d["old_key_id"] = v; d["old_dests"] = e.old_dests ?? [] }
     if let v = e.revoked { d["revoked"] = v }
-    var unk: [[String: Any]] = (e.unknowns ?? []).map { x -> [String: Any] in
-        var m: [String: Any] = ["at": x.at, "target": x.target, "vendor_name": x.vendor_name]
-        if let i = x.key_id { m["key_id"] = i }
-        return m
-    }
-    if e.hasUnknowns && unk.isEmpty {
-        // A record the code can't read whole (another version's): its own words for what the vendor may hold.
-        unk = [["at": e.created, "target": e.target, "vendor_name": clean(e.interrupted ?? e.vendor_name ?? "metacomputer \(name)", max: 120)]]
-    }
-    if e.stateKnown == "pending" && e.key_id == nil && unk.isEmpty {
-        unk = [["at": e.created, "target": e.target, "vendor_name": e.vendor_name ?? "metacomputer \(name)"]]
-    }
+    let unk = e.possibleKeys(name).map(\.listing)
     if !unk.isEmpty { d["unknowns"] = unk }
     let missing = e.targets.filter { !e.dests.contains($0) }
     if e.stateKnown == "delivering" && !missing.isEmpty { d["missing"] = missing }
@@ -557,9 +616,9 @@ final class MintLock {
         let file = dir + "/" + String(sha256Hex(Array(name.utf8)).prefix(32)) + ".lock"
         let fd = open(file, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { return nil }
-        let deadline = Date().addingTimeInterval(wait)
+        let deadline = Moment().addingTimeInterval(wait)
         while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            if errno != EWOULDBLOCK && errno != EINTR || Date() >= deadline || receivedSignal != 0 { close(fd); return nil }
+            if errno != EWOULDBLOCK && errno != EINTR || Moment() >= deadline || receivedSignal != 0 { close(fd); return nil }
             usleep(200_000)
         }
         return MintLock(fd)
@@ -572,6 +631,11 @@ final class MintLock {
 }
 
 // MARK: - the lifecycle (the unlock process's, and the owner's terminal's)
+
+#if MCOMP_VAULT_TESTING
+/// Test builds: how many records this process has written (MintCtx.save).
+nonisolated(unsafe) var testMintWrites = 0
+#endif
 
 /// Where one operation's lifecycle writes: the vault, its records, its words, its events and the required-sink gate.
 /// The unlock process makes one per request; the owner's terminal (revoke, resolve, a retry no rule covers) its own.
@@ -587,9 +651,9 @@ struct MintCtx {
     func load() throws -> Payload { try loadPayload(paths, key) }
 
     /// Writes NAME's entry (nil: removes it) only when the vault still holds revision EXPECT (nil: no entry, or one
-    /// with no revision): another revision means something else changed it, and nothing is written. The written entry's
-    /// revision is the next one.
-    func save(_ name: String, _ e: inout MintedEntry?, expect: Int?) -> Bool {
+    /// with no revision): another revision means something else changed it, and nothing is written. Nor is it when WHEN
+    /// says no to the vault as it is then. The written entry's revision is the next one.
+    func save(_ name: String, _ e: inout MintedEntry?, expect: Int?, when: (Payload) -> Bool = { _ in true }) -> Bool {
         var ok = false
         let next = (expect ?? 0) + 1
         if e != nil { e!.rev = next }
@@ -598,24 +662,36 @@ struct MintCtx {
             try updateVault(paths, key) { q in
                 var m = q.minted ?? [:]
                 guard m[name]?.rev == expect else { return }
+                guard when(q) else { return }
                 m[name] = toWrite
                 q.minted = m
                 ok = true
             }
         } catch { return false }
+        #if MCOMP_VAULT_TESTING
+        // A stand-in for the process being stopped right after its Nth write of a record.
+        if ok, let n = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_MINT_STOP_AFTER"].flatMap({ Int($0) }) {
+            testMintWrites += 1
+            if testMintWrites == n { kill(getpid(), SIGKILL) }
+        }
+        #endif
         return ok
     }
 
-    func save(_ name: String, _ e: inout MintedEntry, expect: Int?) -> Bool {
+    func save(_ name: String, _ e: inout MintedEntry, expect: Int?, when: (Payload) -> Bool = { _ in true }) -> Bool {
         var o: MintedEntry? = e
-        let ok = save(name, &o, expect: expect)
+        let ok = save(name, &o, expect: expect, when: when)
         if ok, let n = o { e = n }
         return ok
     }
 }
 
-/// What deleting one key at the vendor came to: done (deleted, or gone where that's proof), or why not.
-func mintDeleteKey(_ p: Payload, kind: String, target: String, keyID: String, gen: String?) -> (Bool, String) {
+/// What deleting one key at the vendor came to: done (deleted, or gone where that's proof), or why not. The kind is read again
+/// for it: the vendor and the destinations can take minutes, and what gets the admin credential is what it's set up with now.
+/// When the vault can't be read (after a rekey, say), nothing is deleted but a key a mint has only just made and hasn't
+/// written down: it goes again with what made it (MADE: the vault as that mint read it).
+func mintDeleteKey(_ ctx: MintCtx, kind: String, target: String, keyID: String, gen: String?, made: Payload? = nil) -> (Bool, String) {
+    guard let p = (try? ctx.load()) ?? made else { return (false, "the vault couldn't be read, so key \(keyID) wasn't deleted") }
     guard let k = p.mint_kinds?[kind] else {
         return (false, "\(kind) isn't set up any more, so the vault can't reach the vendor (delete key \(keyID) there yourself)")
     }
@@ -633,7 +709,7 @@ func mintDeleteKey(_ p: Payload, kind: String, target: String, keyID: String, ge
 
 /// Each destination in order gets each part it lacks; the first one must have every part before any other gets
 /// anything (the source of truth first). Updates the entry's dests and reached; returns each destination's result.
-func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(String, [UInt8])], deadline: Date) -> [[String: Any]] {
+func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(String, [UInt8])], deadline: Moment) -> [[String: Any]] {
     var results: [[String: Any]] = []
     var reached = e.reached ?? [:]
     for (i, t) in e.targets.enumerated() {
@@ -647,10 +723,11 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
                 var ok = false
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
-                    let (sec, problem) = captureVaultSecret(d, value: v, old: (try? ctx.load())?.secrets[vname])
-                    if let sec {
-                        do { try updateVault(ctx.paths, ctx.key) { q in q.secrets[vname] = sec }; ok = true } catch { why = "the vault couldn't be written" }
-                    } else { why = problem }
+                    var rules: [String] = []
+                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v) } } catch { (why, rules) = ("the vault couldn't be written", []) }
+                    ok = why == nil
+                    let ruled = recordRulesOfAnother(vname, rules, ctx.record)
+                    if !ruled.isEmpty { ctx.say(ruled) }
                 } else {
                     (ok, why) = runCaptureDest(d, name: n, value: v, rotate: e.rotate == true, timeout: min(destTimeout, left))
                 }
@@ -675,7 +752,7 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
 /// or none did on a first mint (the new key deleted at the vendor again, the earlier record back). The entry is
 /// already saved (delivering) at revision start.rev.
 func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(String, [UInt8])], rec: [String: Any],
-                deadline: Date, how: String, old: MintedEntry?, retry: Bool) -> [String: Any] {
+                deadline: Moment, how: String, old: MintedEntry?, retry: Bool) -> [String: Any] {
     var entry = start
     var rec = rec
     guard let p = try? ctx.load() else { return ["ok": false, "status": "error", "reason": "cannot read the vault"] }
@@ -694,7 +771,7 @@ func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(S
             success = false
             note = "every destination has it, but the vault's record couldn't be written: `metacomputer secrets mint retry \(name)` finishes it"
         } else if let oldID = entry.old_key_id {
-            let (done, said) = mintDeleteKey(p, kind: entry.kind, target: entry.old_target ?? entry.target, keyID: oldID, gen: entry.old_kind_gen)
+            let (done, said) = mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target ?? entry.target, keyID: oldID, gen: entry.old_kind_gen)
             if done {
                 let r = entry.rev
                 entry.old_key_id = nil
@@ -709,7 +786,7 @@ func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(S
         }
     } else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {
         // Nothing reached anywhere: the new key goes again, so no destination can hold one the vendor deleted.
-        let (done, said) = mintDeleteKey(p, kind: entry.kind, target: entry.target, keyID: kid, gen: entry.kind_gen)
+        let (done, said) = mintDeleteKey(ctx, kind: entry.kind, target: entry.target, keyID: kid, gen: entry.kind_gen)
         if done {
             var back: MintedEntry? = old
             _ = ctx.save(name, &back, expect: entry.rev)
@@ -764,7 +841,7 @@ func mintRetryCore(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: MintedEntr
     if e.stateKnown == "active" {
         var entry = e
         guard let oldID = e.old_key_id else { return ["ok": true, "status": "ok", "name": name, "note": "nothing to finish: every destination has it"] }
-        let (done, said) = mintDeleteKey(p, kind: e.kind, target: e.old_target ?? e.target, keyID: oldID, gen: e.old_kind_gen)
+        let (done, said) = mintDeleteKey(ctx, kind: e.kind, target: e.old_target ?? e.target, keyID: oldID, gen: e.old_kind_gen)
         var saved = true
         if done {
             entry.old_key_id = nil
@@ -797,7 +874,7 @@ func mintRetryCore(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: MintedEntr
         ctx.record(rec)
         return ["ok": false, "status": "denied", "name": name, "reason": why + ": nothing was sent"]
     }
-    return mintFinish(ctx, name, e, items: items, rec: rec, deadline: Date().addingTimeInterval(captureDeliveryBudget), how: how,
+    return mintFinish(ctx, name, e, items: items, rec: rec, deadline: Moment().addingTimeInterval(captureDeliveryBudget), how: how,
                       old: nil, retry: true)
 }
 
@@ -860,6 +937,9 @@ func planMint(_ p: Payload, _ r: MintRequest, who: Requester, approved: String?,
         if o.hasUnknowns {
             return .refuse("a mint of \(r.name) got no usable answer, so the vendor may hold a key the vault can't name: the owner looks there and runs `metacomputer secrets mint resolve \(r.name)` first")
         }
+        if o.stateKnown == "revoked" && o.old_key_id != nil {
+            return .refuse("\(r.name) was revoked, but its old key isn't deleted yet: the owner runs `metacomputer secrets mint revoke \(r.name)` again first")
+        }
         if o.stateKnown == "delivering" || o.old_key_id != nil {
             return .refuse("\(r.name)'s last mint isn't finished (\(o.stateKnown == "delivering" ? "a destination still lacks it" : "its old key isn't deleted yet")): `metacomputer secrets mint retry \(r.name)` first")
         }
@@ -919,7 +999,7 @@ func planMint(_ p: Payload, _ r: MintRequest, who: Requester, approved: String?,
     if let why = mintAdapterProblem(r.kind, k) { return .refuse("the \(r.kind) adapter can't run: \(why): nothing was made") }
     if !replacing {
         // New names only: not in this vault's records (minted or captured, checked above), nor where a destination says.
-        let deadline = Date().addingTimeInterval(existenceBudget)
+        let deadline = Moment().addingTimeInterval(existenceBudget)
         var exists: [String] = []
         for n in names {
             if minted[n] != nil { exists.append("\(n) in this vault's minted keys") }
@@ -1035,7 +1115,9 @@ extension UnlockServer {
         }
         let k = plan.k
         if let prob = ctx.sinkProblem(["name": name, "kind": kind, "mint_id": mid]) { return refuse(prob) }
-        // The record, reserved before the vendor is asked (pending: a key may exist at the vendor once it's asked).
+        // The record, reserved before the vendor is asked (pending: a key may exist at the vendor once it's asked), and only
+        // while the kind is still set up as it was read: the checks since took minutes at most, and nothing is made with an
+        // adapter, a credential or a template you've replaced.
         let now = Date()
         let old = plan.old
         var entry = MintedEntry(kind: kind, target: target, state: "pending", id_name: idName, targets: plan.targets, created: isoTime(now))
@@ -1054,8 +1136,8 @@ extension UnlockServer {
         // A rotation's reservation keeps the entry it replaces whole: if the vault stops before the vendor's answer is
         // recorded, resolving the name puts that key (and its destinations) back, never loses it.
         if plan.replacing, let o = old, let data = try? JSONEncoder().encode(o) { entry.previous = String(decoding: data, as: UTF8.self) }
-        guard ctx.save(name, &entry, expect: old?.rev) else {
-            return refuse("the vault's record of \(name) couldn't be written (or changed meanwhile), so nothing was made")
+        guard ctx.save(name, &entry, expect: old?.rev, when: { q in q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true }) else {
+            return refuse("the vault's record of \(name) couldn't be written (or it, or \(kind)'s setup, changed meanwhile), so nothing was made")
         }
         rec["dests"] = plan.targets
         rec["approval"] = plan.how
@@ -1090,7 +1172,7 @@ extension UnlockServer {
                 saved = ctx.save(name, &e2, expect: entry.rev)
             }
             return failure("no usable answer from the vendor, so a key may exist there" + (old != nil ? " (\(name) is still the key it was)" : "")
-                           + ": the owner looks for it (\(keyID.map { "key \($0), " } ?? "")for \(target), made at \(entry.created); `mint --rules` names it) and runs `metacomputer secrets mint resolve \(name)`. (\(why))"
+                           + ": the owner looks for it (\(keyID.map { "key \($0), " } ?? "")for \(at ?? target), made at \(entry.created); `mint --rules` names it) and runs `metacomputer secrets mint resolve \(name)`. (\(why))"
                            + (saved ? "" : " The vault's record couldn't be written: tell the owner"))
         }
         // The vendor makes it.
@@ -1106,9 +1188,11 @@ extension UnlockServer {
         // kind's form): never deleted, or called gone, against a target it isn't under.
         let elsewhere = (made.fields["target"] as? String).flatMap { matches($0, k.spec.target_pattern) && $0 != target && mintIDIsSafe($0, secrets: answerSecrets) ? $0 : nil }
         let otherTarget = made.fields["target"] != nil && (made.fields["target"] as? String) != target
-        if made.outcome == "not_created" {
+        // (With no word that the adapter deleted it there again, whatever it calls the outcome, a key may be there.)
+        let deletedThere = made.fields["deleted"] as? Bool == true
+        if made.outcome == "not_created" && (!otherTarget || deletedThere) {
             _ = restoreOld()
-            if let other = elsewhere, made.fields["deleted"] as? Bool == true {
+            if let other = elsewhere {
                 return failure("the vendor made it for another target (\(other)), so the adapter deleted it there again: \(made.words)")
             }
             return failure("the vendor didn't make it: \(made.words)")
@@ -1116,18 +1200,19 @@ extension UnlockServer {
         // An id is recorded only when it's the kind's form and holds nothing of a secret.
         let idCandidate = (made.fields["key_id"] as? String).flatMap { matches($0, k.spec.key_id_pattern) ? $0 : nil }
         let safeID = idCandidate.flatMap { mintIDIsSafe($0, secrets: answerSecrets) ? $0 : nil }
-        if made.outcome == "unknown", let other = elsewhere {
-            return unknown(made.words + " (the vendor names another target for it: \(other))", keyID: safeID, at: other)
+        let madeWords = made.outcome == "created" ? "the vendor made a key" : made.words
+        if let other = elsewhere {
+            return unknown(madeWords + " (the vendor names another target for it: \(other))", keyID: safeID, at: other)
         }
-        if made.outcome == "unknown" && otherTarget {
+        if otherTarget {
             // Another target the vault can't record (not the kind's form, or holding a secret): where the key is isn't
             // known, so nothing is deleted by its id, and the record keeps no id that would be deleted in the wrong place.
-            return unknown(made.words + " (the vendor named another target for it, one the vault can't record)"
+            return unknown(madeWords + " (the vendor named another target for it, one the vault can't record)"
                            + (safeID.map { "; the key's id is \($0)" } ?? ""), keyID: nil)
         }
         if made.outcome == "unknown" {
             if let kid = safeID {
-                let (done, _) = mintDeleteKey(p, kind: kind, target: target, keyID: kid, gen: k.gen)
+                let (done, _) = mintDeleteKey(ctx, kind: kind, target: target, keyID: kid, gen: k.gen, made: p)
                 if done { _ = restoreOld(); return failure("the vendor's answer wasn't a usable key (\(made.words)), so it was deleted at the vendor again") }
             }
             return unknown(made.words, keyID: safeID)
@@ -1138,7 +1223,7 @@ extension UnlockServer {
         var value = Array(raw.utf8)
         defer { wipe(&value) }
         guard !value.isEmpty, value.count <= maxMintValueBytes, !value.contains(0), !creds.contains(raw) else {
-            let (done, said) = mintDeleteKey(p, kind: kind, target: target, keyID: kid, gen: k.gen)
+            let (done, said) = mintDeleteKey(ctx, kind: kind, target: target, keyID: kid, gen: k.gen, made: p)
             if done { _ = restoreOld(); return failure("the vendor's key wasn't one the vault keeps (1 to \(maxMintValueBytes) bytes), so it was deleted at the vendor again") }
             return unknown("the vendor's key wasn't one the vault keeps, and deleting it failed: \(said)", keyID: kid)
         }
@@ -1154,17 +1239,17 @@ extension UnlockServer {
         rec["fingerprint"] = fp
         let reservedRev = entry.rev
         guard ctx.save(name, &entry, expect: reservedRev) else {
-            let (done, said) = mintDeleteKey(p, kind: kind, target: target, keyID: kid, gen: k.gen)
+            let (done, said) = mintDeleteKey(ctx, kind: kind, target: target, keyID: kid, gen: k.gen, made: p)
             if done { return failure("the new key couldn't be recorded, so it was deleted at the vendor again") }
             return failure("the new key couldn't be recorded, and deleting it failed: delete key \(kid) for \(target) at the vendor yourself (\(said))")
         }
         // The deliveries' own time starts now that the vendor has answered.
-        let deadline = Date().addingTimeInterval(captureDeliveryBudget)
+        let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
         // Every destination takes each part in its form, now that the value is known (else the new key goes again).
         let items: [(String, [UInt8])] = [(name, value)] + (idName.map { [($0, Array(kid.utf8))] } ?? [])
         let fresh = (try? load()) ?? p
         if let why = plan.targets.lazy.compactMap({ t in items.lazy.compactMap { destProblem(fresh, t, name: $0.0, value: $0.1) }.first }).first {
-            let (done, said) = mintDeleteKey(fresh, kind: kind, target: target, keyID: kid, gen: k.gen)
+            let (done, said) = mintDeleteKey(ctx, kind: kind, target: target, keyID: kid, gen: k.gen)
             if done { _ = restoreOld(); return failure("nothing was sent, and the new key was deleted at the vendor again: \(why)") }
             return failure("nothing was sent, and deleting the new key failed: `metacomputer secrets mint retry \(name)` tries again, or the owner's `mint revoke \(name)` deletes it (\(said); \(why))")
         }
@@ -1205,6 +1290,8 @@ extension UnlockServer {
             return refuse("\(name)'s mint got no usable answer from the vendor: the owner runs `metacomputer secrets mint resolve \(name)` in their own terminal, after looking at the vendor for a key for \(e.target) made at \(e.created) (`mint --rules` names it)")
         case "revoked" where e.old_key_id == nil:
             return refuse("\(name) was revoked: mint a new one (with --rotate under a rule that allows it)")
+        case "revoked":
+            return refuse("\(name) was revoked, but its old key isn't deleted yet: the owner runs `metacomputer secrets mint revoke \(name)` again, in their own terminal")
         case "active" where e.old_key_id == nil:
             return ["ok": true, "status": "ok", "name": name, "note": "nothing to finish: every destination has it"]
         default: break
@@ -1356,8 +1443,10 @@ func cmdMintInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if let r = m["rotate_by"] { line += ", rotate by \(r)" + ((m["rotation_due"] as? Bool) == true ? " (DUE)" : "") }
         line += ", in \((m["dests"] as? [String] ?? []).joined(separator: ", "))"
         if let miss = m["missing"] as? [String] { line += "; not yet in \(miss.joined(separator: ", ")) (mint retry)" }
-        if let o = m["old_key_id"] { line += "; old key \(o) still active, in \((m["old_dests"] as? [String] ?? []).joined(separator: ", ")) (mint retry deletes it)" }
-        if m["state"] as? String == "revoked" { line += "; revoked \(m["revoked"] ?? ""): its destinations still hold the deleted key's value" }
+        if let o = m["old_key_id"] { line += "; old key \(o) still active, in \((m["old_dests"] as? [String] ?? []).joined(separator: ", ")) (mint \(m["state"] as? String == "revoked" ? "revoke" : "retry") deletes it)" }
+        if m["state"] as? String == "revoked" {
+            line += "; revoked \(m["revoked"] ?? "")" + ((m["dests"] as? [String] ?? []).isEmpty ? "" : ": its destinations still hold the deleted key's value")
+        }
         for u in m["unknowns"] as? [[String: Any]] ?? [] {
             line += "; a mint got no usable answer at \(u["at"] ?? "?"): the vendor may hold a key for \(u["target"] ?? "?")"
                 + ((u["key_id"] as? String).map { " (id \($0))" } ?? "") + " named \"\(u["vendor_name"] ?? "?")\" where the vendor names keys: look there, then mint resolve"
@@ -1427,22 +1516,23 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     if let w = runPathProblem(adapter) { throw VaultError("not set up: the adapter: \(w)") }
     guard clean(pyGiven, max: 4096) == pyGiven else { throw VaultError("--python \(pyGiven): not a program that runs") }
-    // The Python: only root may change it (the program and its folders), checked before it runs at all; then its
-    // installation (its whole tree), from where it says it is.
-    if let w = mintPythonProblem(pyGiven, prefix: nil) { throw VaultError("not set up: \(w) (the Command Line Tools' Python is one: xcode-select --install)") }
-    var probe = runProcess(pyGiven, ["-I", "-S", "-B", "-c", "import sys,json;print(json.dumps({'prefix': sys.prefix, 'v': list(sys.version_info[:2])}))"],
+    // The Python: only root may change it (the program it leads to, and every folder and link on the way), checked before
+    // it runs at all; then its installation (its whole tree), from where it says it is. That program is what's kept.
+    let (found, whyNot) = mintPython(pyGiven, prefix: nil)
+    guard let python = found else { throw VaultError("not set up: \(whyNot ?? pyGiven) (the Command Line Tools' Python is one: xcode-select --install)") }
+    var probe = runProcess(python, ["-I", "-S", "-B", "-c", "import sys,json;print(json.dumps({'prefix': sys.prefix, 'v': list(sys.version_info[:2])}))"],
                            env: helperEnv(), stdin: [], timeout: 30, maxStdout: 4096, cwd: "/")
     defer { wipe(&probe.stdout); wipe(&probe.stderr) }
     guard probe.status == 0, let info = parseJSONObject(probe.stdout), let pre = info["prefix"] as? String, let prefix = realPath(pre),
           let v = info["v"] as? [NSNumber], v.count == 2, (v[0].intValue, v[1].intValue) >= (3, 9) else {
         throw VaultError("not set up: \(pyGiven) isn't a Python 3.9 or later that says where it's installed")
     }
-    if let w = mintPythonProblem(pyGiven, prefix: prefix) { throw VaultError("not set up: \(w)") }
+    if let w = mintPython(python, prefix: prefix).why { throw VaultError("not set up: \(w) (without --python, the Command Line Tools' Python runs it)") }
     let bytes = try readFileBytes(adapter, max: maxAdapterBytes + 1)
     guard bytes.count <= maxAdapterBytes else { throw VaultError("not set up: the adapter is larger than \(maxAdapterBytes) bytes") }
     var k = MintKind(spec: MintSpec(label: "", target: "", target_pattern: "^$", key_id_pattern: "^$", credential: [], settings: [],
                                     templates: false, expiry: false, id_is_credential: false, max_lifetime_s: nil),
-                     adapter: adapter, adapter_sha256: sha256Hex(bytes), python: pyGiven, credential: [:], settings: [:], created: isoTime())
+                     adapter: adapter, adapter_sha256: sha256Hex(bytes), python: python, credential: [:], settings: [:], created: isoTime())
     k.prefix = prefix
     // What it makes, as it says itself (the pinned bytes, run the way the vault will run them).
     let desc = runMintAdapter(kind, k, op: "describe", [:], timeout: 30)
@@ -1484,19 +1574,21 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         }
         k.templates = out
     }
-    oprint(clean("Set up \(kind): \(spec.label). Targets: \(spec.target). The adapter \(adapter) (SHA-256 \(String(k.adapter_sha256.prefix(16)))…), run with \(pyGiven)"
+    oprint(clean("Set up \(kind): \(spec.label). Targets: \(spec.target). The adapter \(adapter) (SHA-256 \(String(k.adapter_sha256.prefix(16)))…), run with \(python)"
                  + (k.settings.isEmpty ? "" : "; settings " + k.settings.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
                  + ((k.templates?.keys.sorted()).map { "; templates \($0.joined(separator: ", "))" } ?? "")
                  + ". Your vault passphrase confirms it.", max: 2000))
     let (key, existing) = try unlockKey(paths)
     defer { key.wipeKey() }
-    let before = existing.mint_kinds?[kind]
-    if before != nil && !a.has("replace") { throw VaultError("\(kind) is set up already: add --replace to change it (--keep-credential keeps its admin credential)") }
-    if a.has("keep-credential") {
+    /// Whether what's set up (BEFORE) may be changed as asked: looked at before anything is typed, and again when it's written.
+    func mayReplace(_ before: MintKind?) throws {
+        if before != nil && !a.has("replace") { throw VaultError("\(kind) is set up already: add --replace to change it (--keep-credential keeps its admin credential)") }
+        guard a.has("keep-credential") else { return }
         guard let b = before else { throw VaultError("\(kind) isn't set up yet, so there's no credential to keep") }
         guard Set(b.credential.keys) == Set(spec.credential.map(\.name)) else { throw VaultError("the adapter now asks for other credential fields: set it up without --keep-credential") }
-        k.credential = b.credential
-    } else {
+    }
+    try mayReplace(existing.mint_kinds?[kind])
+    if !a.has("keep-credential") {
         oprint(clean("The admin credential (each part typed hidden; it stays inside the vault and goes only to this adapter):", max: 300))
         for f in spec.credential {
             var v = try readHiddenLong("  \(f.label): ")
@@ -1507,26 +1599,36 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         }
     }
     // This setup's generation: the same credential and settings keep it; another starts a new one, and keys made with
-    // the earlier one keep its credential and settings (retired) to be deleted with, until none is left.
-    let live = (existing.minted ?? [:]).filter { $0.value.kind == kind && mintEntryLive($0.value) }
-    if let b = before, b.credential == k.credential, b.settings == k.settings {
-        k.gen = b.gen
-        k.retired = b.retired
-    } else {
-        k.gen = newMintGen()
-        var retired = before?.retired ?? [:]
-        if let b = before, let g = b.gen, !live.isEmpty { retired[g] = MintRetired(credential: b.credential, settings: b.settings, retired: isoTime()) }
-        let usedGens = Set(live.values.flatMap { e in [e.kind_gen, e.old_kind_gen].compactMap { $0 } + (e.unknowns ?? []).compactMap(\.kind_gen) })
-        retired = retired.filter { usedGens.contains($0.key) }
-        k.retired = retired.isEmpty ? nil : retired
-        if before != nil && !live.isEmpty {
-            oprint(clean("Keys made with the earlier setup (\(live.keys.sorted().joined(separator: ", "))) keep its credential and settings, inside the vault, to be rotated or revoked with.", max: 800))
+    // the earlier one keep its credential and settings (retired) to be deleted with, until none is left. Worked out on the
+    // vault as it is when it's written: a key may have been minted while the credential was typed.
+    var before: MintKind? = nil
+    var live: [String: MintedEntry] = [:]
+    try updateVault(paths, key) { p in
+        before = p.mint_kinds?[kind]
+        try mayReplace(before)
+        if a.has("keep-credential"), let b = before { k.credential = b.credential }
+        live = (p.minted ?? [:]).filter { $0.value.kind == kind && mintEntryLive($0.value) }
+        if let b = before, b.credential == k.credential, b.settings == k.settings {
+            k.gen = b.gen
+            k.retired = b.retired
+        } else {
+            k.gen = newMintGen()
+            var retired = before?.retired ?? [:]
+            if let b = before, let g = b.gen, !live.isEmpty { retired[g] = MintRetired(credential: b.credential, settings: b.settings, retired: isoTime()) }
+            let usedGens = Set(live.values.flatMap { e in [e.kind_gen, e.old_kind_gen].compactMap { $0 } + (e.unknowns ?? []).compactMap(\.kind_gen) })
+            retired = retired.filter { usedGens.contains($0.key) }
+            k.retired = retired.isEmpty ? nil : retired
         }
+        k.created = isoTime()
+        var m = p.mint_kinds ?? [:]
+        m[kind] = k
+        p.mint_kinds = m
     }
-    k.created = isoTime()
-    try updateVault(paths, key) { p in var m = p.mint_kinds ?? [:]; m[kind] = k; p.mint_kinds = m }
+    if before != nil && k.gen != before?.gen && !live.isEmpty {
+        oprint(clean("Keys made with the earlier setup (\(live.keys.sorted().joined(separator: ", "))) keep its credential and settings, inside the vault, to be rotated or revoked with.", max: 800))
+    }
     var rec: [String: Any] = ["op": before == nil ? "mint_setup" : "mint_replace", "result": "ok", "kind": kind, "adapter": adapter,
-                              "adapter_sha256": k.adapter_sha256, "python": pyGiven, "settings": k.settings,
+                              "adapter_sha256": k.adapter_sha256, "python": python, "settings": k.settings,
                               "credential_kept": a.has("keep-credential"), "new_generation": k.gen != before?.gen]
     if let t = k.templates { rec["templates"] = t.keys.sorted() }
     audit(paths, rec, macKey: vaultAuditKey(paths, key))
@@ -1543,23 +1645,26 @@ func cmdMintRemove(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     try requireTTY("mint remove")
     installPromptSignalHandlers()
     oprint("Remove \(kind): its admin credential leaves the vault, and its rules refuse until you set it up again. Your vault passphrase confirms it.")
-    let (key, existing) = try unlockKey(paths)
+    let (key, _) = try unlockKey(paths)
     defer { key.wipeKey() }
-    guard existing.mint_kinds?[kind] != nil else { throw VaultError("\(kind) isn't set up") }
-    let live = (existing.minted ?? [:]).filter { $0.value.kind == kind && mintEntryLive($0.value) }.keys.sorted()
-    guard live.isEmpty else {
-        throw VaultError("keys made with \(kind) are still live (\(live.joined(separator: ", "))): revoke them first (`metacomputer secrets mint revoke NS/NAME`), or resolve the unknown ones (`mint resolve`), then remove it")
+    // (Looked at in the write itself: a key may have been minted since the vault was opened.)
+    try updateVault(paths, key) { p in
+        guard p.mint_kinds?[kind] != nil else { throw VaultError("\(kind) isn't set up") }
+        let live = (p.minted ?? [:]).filter { $0.value.kind == kind && mintEntryLive($0.value) }.keys.sorted()
+        guard live.isEmpty else {
+            throw VaultError("keys made with \(kind) are still live (\(live.joined(separator: ", "))): revoke them first (`metacomputer secrets mint revoke NS/NAME`), or resolve the unknown ones (`mint resolve`), then remove it")
+        }
+        p.mint_kinds?[kind] = nil
     }
-    try updateVault(paths, key) { p in p.mint_kinds?[kind] = nil }
     audit(paths, ["op": "mint_remove", "result": "ok", "kind": kind], macKey: vaultAuditKey(paths, key))
     oprint("Removed \(kind).")
     return Exit.ok
 }
 
 /// `mint-revoke NS/NAME` (your own terminal, the passphrase): the key deleted at the vendor (a rotation's old one, and
-/// an unknown one whose id is known, too), each with the setup that made it; the record kept as revoked, and every
-/// destination that still holds a deleted key's value named. It waits for a mint of the name in progress, and never
-/// writes over a newer record.
+/// an unknown one whose id is known, too), each with the setup that made it and written down as it's done; the record
+/// kept as revoked, with any key the vendor may still hold listed until `mint resolve`, and every destination that still
+/// holds a deleted key's value named. It waits for a mint of the name in progress, and never writes over a newer record.
 func cmdMintRevoke(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let a = try parseArgs(argv, command: "mint-revoke")
     guard a.positional.count == 1, validCaptureName(a.positional[0]) else { throw usageError("usage: mint-revoke NS/NAME") }
@@ -1573,64 +1678,90 @@ func cmdMintRevoke(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     defer { _ = lock }
     let p = try loadPayload(paths, key)
     guard var e = p.minted?[name] else { throw VaultError("nothing was minted as \(name)") }
-    let withIDs = (e.unknowns ?? []).filter { $0.key_id != nil }
-    guard e.stateKnown != "revoked" || e.old_key_id != nil || !withIDs.isEmpty else {
-        throw VaultError("\(name) was revoked already (\(e.revoked ?? "?"))" + ((e.unknowns ?? []).isEmpty ? "" : "; its unknown keys are cleared with `mint resolve \(name)`"))
+    guard e.stateKnown != "revoked" || e.old_key_id != nil || (e.unknowns ?? []).contains(where: { $0.key_id != nil }) else {
+        throw VaultError("\(name) was revoked already (\(e.revoked ?? "?"))" + (e.hasUnknowns ? "; its unknown keys are cleared with `mint resolve \(name)`" : ""))
     }
+    let ctx = ownerMintCtx(paths, key)
+    let noKey = e.orphan
+    // A key the vendor may hold (a mint cut off before its answer was recorded, another version's record) is written into the
+    // list before the state that said so goes: only its deletion here, by its id, or `mint resolve` takes it off.
+    let possible = e.possibleKeys(name)
+    e.unknowns = possible.isEmpty ? nil : possible
     var said: [String] = []
     var failedWhy: [String] = []
-    var heldOld = false
-    if let kid = e.key_id, e.stateKnown != "revoked" {
-        let (done, w) = mintDeleteKey(p, kind: e.kind, target: e.target, keyID: kid, gen: e.kind_gen)
-        if done { said.append(w) } else { failedWhy.append(w) }
-    }
-    if let kid = e.old_key_id {
-        let (done, w) = mintDeleteKey(p, kind: e.kind, target: e.old_target ?? e.target, keyID: kid, gen: e.old_kind_gen)
-        if done { said.append("the old " + w); heldOld = true } else { failedWhy.append(w) }
-    }
-    var leftUnknowns: [MintUnknown] = []
-    for u in e.unknowns ?? [] {
-        guard let kid = u.key_id else { leftUnknowns.append(u); continue }
-        let (done, w) = mintDeleteKey(p, kind: e.kind, target: u.target, keyID: kid, gen: u.kind_gen)
-        if done { said.append(w) } else { failedWhy.append(w); leftUnknowns.append(u) }
-    }
-    var holders = e.dests + (e.reached ?? [:]).keys.sorted()
-    if heldOld { holders += (e.old_dests ?? []).filter { !holders.contains($0) } }
-    if failedWhy.isEmpty {
-        if e.orphan && (!leftUnknowns.isEmpty || (e.unknowns ?? []).isEmpty) {
-            said.append("its mint got no usable answer, so the vault has no key id: look at the vendor for a key for \(e.target) made at \(e.created) (named \"\(e.vendor_name ?? "metacomputer \(name)")\" where the vendor names keys)")
-        }
+    var unwritten = false
+    /// Writes the entry; one that couldn't be written goes with the next write, or is said at the end.
+    func write() {
         let r = e.rev
-        e.state = "revoked"
-        e.revoked = isoTime()
-        e.value = nil
-        e.old_key_id = nil
-        e.old_target = nil
-        e.old_kind_gen = nil
-        e.old_dests = nil
-        e.previous = nil
-        e.unknowns = leftUnknowns.isEmpty ? nil : leftUnknowns
-        let ctx = ownerMintCtx(paths, key)
-        guard ctx.save(name, &e, expect: r) else { throw VaultError("\(name)'s record changed meanwhile: nothing was written (run it again)") }
+        unwritten = !ctx.save(name, &e, expect: r)
     }
+    /// Deletes one key at the vendor and writes that down at once (CHANGE), so a revoke that stops halfway leaves no
+    /// deleted key recorded as one to deliver, and the next one goes on from there.
+    func delete(_ keyID: String, target: String, gen: String?, old: String = "", _ change: (inout MintedEntry) -> Void) -> Bool {
+        let (done, w) = mintDeleteKey(ctx, kind: e.kind, target: target, keyID: keyID, gen: gen)
+        guard done else { failedWhy.append(w); return false }
+        said.append(old + w)
+        change(&e)
+        write()
+        return true
+    }
+    func revoked(_ x: inout MintedEntry) {
+        x.state = "revoked"
+        x.revoked = isoTime()
+        x.value = nil
+        x.previous = nil
+    }
+    if let kid = e.key_id, e.stateKnown != "revoked" { _ = delete(kid, target: e.target, gen: e.kind_gen, revoked) }
+    var heldOld: [String] = []
+    if let kid = e.old_key_id {
+        let held = e.old_dests ?? []
+        if delete(kid, target: e.old_target ?? e.target, gen: e.old_kind_gen, old: "the old ", { x in
+            x.old_key_id = nil
+            x.old_target = nil
+            x.old_kind_gen = nil
+            x.old_dests = nil
+            x.previous = nil
+        }) { heldOld = held }
+    }
+    for u in possible {
+        guard let kid = u.key_id else { continue }
+        _ = delete(kid, target: u.target, gen: u.kind_gen) { x in
+            let left = (x.unknowns ?? []).filter { !($0.key_id == kid && $0.target == u.target) }
+            x.unknowns = left.isEmpty ? nil : left
+            // The last one a record with no key of its own spoke of: its state goes in the same write, or it would speak of another.
+            if noKey && left.isEmpty { revoked(&x) }
+        }
+    }
+    if failedWhy.isEmpty && noKey && e.stateKnown != "revoked" {
+        for u in possible where u.key_id == nil {
+            said.append("its mint got no usable answer, so the vault has no key id: look at the vendor for a key for \(u.target) made at \(u.at) (named \"\(u.vendor_name)\" where the vendor names keys)")
+        }
+        revoked(&e)
+        write()
+    }
+    if unwritten { failedWhy.append("the vault's record couldn't be written (or changed meanwhile)") }
+    // Who holds a deleted key's value: the current key's destinations, once it's deleted, and those the old one was still in.
+    var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []
+    holders += heldOld.filter { !holders.contains($0) && !e.dests.contains($0) }
     audit(paths, ["op": "mint_revoke", "result": failedWhy.isEmpty ? "ok" : "error", "name": name, "kind": e.kind, "target": e.target,
                   "key_id": e.key_id ?? "", "holders": holders, "failed": failedWhy], macKey: vaultAuditKey(paths, key))
-    if !failedWhy.isEmpty {
-        eprint(clean("mcomp-vault: revoke of \(name) didn't finish: \(failedWhy.joined(separator: "; ")); nothing was changed in the vault's record (run it again)", max: 1500))
-        return Exit.error
-    }
     let parts = [name] + (e.id_name.map { [$0] } ?? [])
-    oprint(clean("Revoked \(name): \(said.joined(separator: "; ")).", max: 1500))
+    if failedWhy.isEmpty {
+        oprint(clean("Revoked \(name): \(said.joined(separator: "; ")).", max: 1500))
+    } else {
+        eprint(clean("mcomp-vault: revoke of \(name) didn't finish: \(failedWhy.joined(separator: "; "))."
+                     + (said.isEmpty ? "" : " Done so far: \(said.joined(separator: "; ")).") + " Run it again.", max: 1500))
+    }
     if !holders.isEmpty {
         oprint(clean("These destinations still hold \(parts.joined(separator: " and ")) from a key that's deleted now, which no longer works: \(holders.joined(separator: ", ")). "
-                     + "Remove it from each with that store's own command (its value is dead, but a program reading it will fail), "
-                     + "or mint a new one into the same name: `metacomputer secrets mint \(e.kind) --for \(e.target) --as \(name)"
-                     + (e.id_name.map { " --id-as \($0)" } ?? "") + " --rotate` (a rule with --rotate).", max: 1500))
+                     + "Remove it from each with that store's own command (its value is dead, but a program reading it will fail)"
+                     + (failedWhy.isEmpty ? ", or mint a new one into the same name: `metacomputer secrets mint \(e.kind) --for \(e.target) --as \(name)"
+                        + (e.id_name.map { " --id-as \($0)" } ?? "") + " --rotate` (a rule with --rotate)." : "."), max: 1500))
     }
-    if !leftUnknowns.isEmpty {
+    if e.hasUnknowns {
         oprint(clean("A mint of \(name) got no usable answer, so the vendor may still hold a key the vault can't name: look there, then `metacomputer secrets mint resolve \(name)`.", max: 600))
     }
-    return Exit.ok
+    return failedWhy.isEmpty ? Exit.ok : Exit.error
 }
 
 /// `mint-resolve NS/NAME` (your own terminal, the passphrase): after you've looked at the vendor for the keys a mint that
@@ -1648,15 +1779,12 @@ func cmdMintResolve(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     defer { _ = lock }
     let p = try loadPayload(paths, key)
     guard let e = p.minted?[name] else { throw VaultError("nothing was minted as \(name)") }
-    let unknowns = e.unknowns ?? []
+    let unknowns = e.possibleKeys(name)
     let orphanRecord = e.orphan
-    guard e.hasUnknowns || orphanRecord else { throw VaultError("\(name) has nothing to resolve") }
+    guard !unknowns.isEmpty else { throw VaultError("\(name) has nothing to resolve") }
     for u in unknowns {
-        oprint(clean("  a mint at \(u.at) for \(u.target)" + (u.key_id.map { ", key \($0)" } ?? "") + ": the vendor may hold a key named \"\(u.vendor_name)\" where it names keys", max: 600))
-    }
-    if unknowns.isEmpty {
-        oprint(clean("  a mint at \(e.created) for \(e.target)" + (mintStates.contains(e.state) ? "" : " (a record this version doesn't know)")
-                     + ": the vendor may hold a key named \"\(e.interrupted ?? e.vendor_name ?? "metacomputer \(name)")\" where it names keys", max: 600))
+        oprint(clean("  a mint at \(u.at) for \(u.target)" + (u.key_id.map { ", key \($0)" } ?? "") + (mintStates.contains(e.state) ? "" : " (a record this version doesn't know)")
+                     + ": the vendor may hold a key named \"\(u.vendor_name)\" where it names keys", max: 600))
     }
     // A rotation cut off before the vendor's answer was recorded: the key it would have replaced is put back as it was,
     // with its destinations (it's still live, and they still hold it).
@@ -1782,12 +1910,14 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
 }
 
 /// Whether the program at the other end of a request is at the owner's own terminal: the foreground of a terminal, with
-/// no agent session above it. The unlock process checks this before it asks macOS about a capture or mint rule, as the
-/// command line itself does (requireTTY): an agent's script reaching the socket directly is refused before any dialog.
+/// no agent session above it, and not one itself. The unlock process checks this before it asks macOS about a capture or
+/// mint rule, as the command line itself does (requireTTY): an agent's script reaching the socket directly is refused
+/// before any dialog, and so is an agent that opens the socket itself (agentAbove looks only above the pid it's given).
 func ownerTerminalPeer(_ pid: pid_t) -> Bool {
     guard inTerminalForeground(pid) else { return false }
     #if MCOMP_VAULT_TESTING
     if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_IGNORE_AGENT"] == "1" { return true }
     #endif
+    guard let e = procEntry(pid), agentKind(pid, e) == nil else { return false }
     return agentAbove(pid) == false
 }

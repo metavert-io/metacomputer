@@ -67,19 +67,27 @@ func normalizeRulesText(_ s: String) -> String {
     return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
+/// How much of an /agents.md is read. A store writes it, and the unlock process does nothing else while its patterns run:
+/// what's past these is unread, so the file is "can't tell" (a ban or a handoff found before them still counts).
+let rulesMaxLines = 2000
+let rulesMaxSentences = 2000
+/// The longest sentence read as a permission: its forms take any number of verbs ("browse, compare, buy, ...").
+let rulesMaxPermission = 300
+
 /// The blocks of an /agents.md and their sentences, as the understood check reads them: lower-cased, emphasis and code
 /// marks dropped, a web address as the word "url". A block ends at a blank line, and a heading or a list item is a block
 /// of its own (its marker taken off); the lines of a paragraph or a list item wrapped onto the next line are joined
 /// first, so a sentence carried over a line break stays one sentence ("Agents may complete checkout" then "only if a
 /// human confirms."). Within a block, sentences end at a . ! ? or ; followed by a space or the end (never inside a web
-/// address, a domain or "e.g."); spaces folded, the closing mark taken off.
-func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
+/// address, a domain or "e.g."); spaces folded, the closing mark taken off. `whole`: there was no more than is read.
+func rulesBlocks(_ s: String) -> (blocks: [(heading: Bool, sentences: [String])], whole: Bool) {
     var t = String(s.prefix(256 << 10)).lowercased().replacingOccurrences(of: "\r\n", with: "\n")
     t = t.replacingOccurrences(of: "\\bhttps?://[^\\s<>()\\[\\]]+", with: "url", options: .regularExpression)
     t = t.replacingOccurrences(of: "\\b(e\\.g|i\\.e)\\.", with: "$1", options: .regularExpression)
     var blocks: [(heading: Bool, text: String)] = []
     var open = false                    // a paragraph or a list item that the next plain line carries on
-    for raw in t.components(separatedBy: CharacterSet.newlines) {
+    let lines = t.components(separatedBy: CharacterSet.newlines)
+    for raw in lines.prefix(rulesMaxLines) {
         var line = raw.replacingOccurrences(of: "^\\s*(?:>\\s?)*", with: "", options: .regularExpression)
         if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }
         let heading = matches(line, "^#{1,6}(?:\\s|$)")
@@ -95,13 +103,14 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
             blocks[blocks.count - 1].text += " " + line
         }
     }
-    return blocks.map { b in
+    var left = rulesMaxSentences
+    let out = blocks.map { b -> (heading: Bool, sentences: [String]) in
         var x = b.text
         for ch in ["*", "`", "_", "\u{2019}"] { x = x.replacingOccurrences(of: ch, with: ch == "\u{2019}" ? "'" : "") }
         x = x.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
         let parts = x.split(separator: "\n").map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
             .filter { !$0.isEmpty }
-        let sentences = parts.enumerated().compactMap { k, words -> String? in
+        let sentences = parts.enumerated().prefix(max(0, left)).compactMap { k, words -> String? in
             // One closing full stop or exclamation mark goes, and a ";" only where the block went on after it (it split the
             // block). Everything else stays, so the sentence is never a permission (permissiveClauses are anchored), nor
             // any other rule this recognises as a whole: a question's "?", a lead-in's ":" or ",", an ellipsis ("..." or
@@ -118,8 +127,10 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
             if bare.isEmpty || !bare.contains(where: { $0.isLetter || $0.isNumber }) { return words }
             return bare
         }
+        left -= parts.count
         return (b.heading, sentences)
     }
+    return (out, lines.count <= rulesMaxLines && left >= 0)
 }
 
 /// What agents.md's understood check takes as plainly permissive: a whole sentence (anchored, nothing after it) in one of
@@ -135,7 +146,9 @@ let permissiveClauses: [String] = {
     let verb = "(?:browse|compare|search|shop|buy|purchase|order|pay|complete (?:the |a |your )?(?:checkout|purchases?|orders?)"
         + "|place (?:an? |your )?orders?|make (?:a )?purchases?|add (?:items|products) to (?:the |a |your )?cart|use (?:the |our )?checkout)"
     let thing = "(?: (?:(?:the|our|this) )?(?:products?|items?|catalog(?:ue)?|store|shop|site|prices?))?"
-    let one = "(?:\(verb)\(thing)|check ?out|checkout)"          // "check out" takes no thing: "check out our catalog" is looking
+    // "check out" takes no thing: "check out our catalog" is looking. Nothing here may read the same words two ways: each
+    // of the many verbs a sentence may hold would double the time a sentence that isn't a permission takes.
+    let one = "(?:\(verb)\(thing)|check ?out)"
     let verbs = "\(one)(?:(?:,| and|, and| or|, or) \(one))*"
     let buyer = "(?:a|the|your|their) (?:buyer|user|customer|shopper|person)"
     let forWhom = "(?: (?:for|on behalf of) \(buyer)(?: who (?:asked|asks) (?:you|them|it)(?: to)?)?)?"
@@ -195,11 +208,19 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     ]
     // One parse decides everything: bans and handoffs are found in the same blocks and sentences the understood check
     // reads (rulesBlocks: blockquote markers stripped, wrapped lines joined), so a rule it recognises is always enforced.
-    let blocks = rulesBlocks(text)
-    func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }
+    let (blocks, whole) = rulesBlocks(text)
+    // What each sentence is, found once however often the checks below ask.
+    var seen: [String: (scripted: Bool, cardEntry: Bool, handoff: Bool, permissive: Bool)] = [:]
+    func kind(_ x: String) -> (scripted: Bool, cardEntry: Bool, handoff: Bool, permissive: Bool) {
+        if let k = seen[x] { return k }
+        func any(_ ps: [String]) -> Bool { ps.contains { matches(x, $0) } }
+        let k = (any(scripted), any(cardEntry), any(handoff), x.utf8.count <= rulesMaxPermission && any(permissiveClauses))
+        seen[x] = k
+        return k
+    }
     var forbids: [String] = []
-    if any(scripted) { forbids.append("no-scripted-checkout") }
-    if any(cardEntry) { forbids.append("no-card-entry") }
+    if blocks.contains(where: { $0.sentences.contains { kind($0).scripted } }) { forbids.append("no-scripted-checkout") }
+    if blocks.contains(where: { $0.sentences.contains { kind($0).cardEntry } }) { forbids.append("no-card-entry") }
     // Understood: every sentence that speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation
     // is one of the rules above (a ban, a handoff: those decide first), a heading or label that only names the topic, or
     // plainly permissive as a whole (permissiveClauses); and a permissive sentence counts only when nothing in its block
@@ -211,8 +232,8 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     // ("## Automated checkout" then "Disabled.").
     let topic = "\\b(?:check[- ]?outs?|checking out|purchas\\w*|buy\\w*|pay\\w*|cards?|(?<!in )orders?|carts?|transactions?|billing|forms?|"
         + "agents?|ai|llms?|bots?|robots?|script\\w*|automat\\w*|headless|programmatic\\w*)\\b"
-    func rule(_ x: String) -> Bool { (scripted + cardEntry + handoff).contains(where: { matches(x, $0) }) }
-    func permissive(_ x: String) -> Bool { permissiveClauses.contains(where: { matches(x, $0) }) }
+    func rule(_ x: String) -> Bool { let k = kind(x); return k.scripted || k.cardEntry || k.handoff }
+    func permissive(_ x: String) -> Bool { kind(x).permissive }
     var understood = true, titled = false
     for block in blocks {
         let onTopic = block.sentences.contains { matches($0, topic) }
@@ -261,9 +282,10 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     // (A ban or a handoff decides first; an empty file reads as before.)
     let empty = text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
     if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
-    // Only what's read: past 256 KiB (what the patterns read) the rest is unread, so the file is "can't tell".
-    if text.utf8.count > 256 << 10 { understood = false }
-    return (forbids, any(handoff), t.contains("shopify"), understood)
+    // Only what's read: past 256 KiB (what the patterns read), or rulesBlocks' limits, the rest is unread, so the file is
+    // "can't tell".
+    if text.utf8.count > 256 << 10 || !whole { understood = false }
+    return (forbids, blocks.contains { $0.sentences.contains { kind($0).handoff } }, t.contains("shopify"), understood)
 }
 
 /// A UCP profile's payment handler ids (reverse-DNS names, at most 16) and whether it names AP2 anywhere.

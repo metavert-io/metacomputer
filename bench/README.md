@@ -47,14 +47,20 @@ Checks never trust what the agent says. They read the VM's real state:
 
 ## Before you run it
 
-- **Use a test VM, never your main one.** Each task resets the VM to its
-  baseline first. The runner refuses to start without `MCOMP_CONFIG`, and it
-  refuses the VM named `metacomputer` unless you pass `--allow-main-vm`.
+- **Use a test VM, never one you work in.** Each task resets the VM to its
+  baseline first. The runner refuses to start without `MCOMP_CONFIG`, the test
+  VM's settings file. Unless you pass `--allow-main-vm`, it also refuses the VMs
+  you use:
+  - your main VM: the one your own `config/local.env` names, whichever computer
+    is the default, and the one named `metacomputer`;
+  - your default computer, and an operating system's (`metacomputer default`).
+
+  When it can't tell which VMs those are (settings it can't read, say), it
+  refuses every VM and says why.
 - **Make sure nobody else is using that VM** (`metacomputer who`). The runner
   checks before every task and stops if another session is active.
-- **The VM is checked again before every reset.** The runner refuses the VM your
-  own `config/local.env` names, as well as `metacomputer`, unless you pass
-  `--allow-main-vm`. It sets `MCOMP_EXPECT_VM` to the VM it found, so every
+- **The VM is checked again before every reset**, by the same rules. The runner
+  also sets `MCOMP_EXPECT_VM` to the VM it found, so every
   `metacomputer` command it starts refuses if the settings later name another VM.
   `metacomputer learn bench` also passes what you confirmed (`BENCH_EXPECT_VM`,
   `BENCH_EXPECT_BASELINE`, `BENCH_EXPECT_CONFIG_SHA`), and any change to them stops
@@ -114,6 +120,15 @@ bench/bench.py export lx-1 > bench/runs/lx-1.json          # a run's public summ
 `--tasks` takes task ids and set names, mixed (`--tasks ff-form,lessons`).
 
 `run` stops the VM at the end unless you pass `--keep-running`.
+
+You can stop a run at any time, with Ctrl-C, `kill` or by closing the terminal.
+It ends the agent's session first, with the programs that session started (its
+process group), puts back what the agent's launcher changed in your settings (for
+Codex, the trust it saved for the run's folder), and then stops the VM. A
+`metacomputer` command under way, such as a reset, is waited for, and the run says
+so: Ctrl-C doesn't reach that command. The task it was in stays counted at its
+budget, and the same `--run-id` goes on from there. A session that ends by itself,
+or at its time limit, is cleaned up the same way before its task is checked.
 
 A task whose VM didn't start or whose setup failed is retried once, then
 recorded as an infrastructure failure. A session that ends on an API error

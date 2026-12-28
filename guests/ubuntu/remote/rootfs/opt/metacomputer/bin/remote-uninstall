@@ -3,10 +3,13 @@
 #   remote-uninstall rollback   what a setup that would lock its owner out is undone with: its SSH settings (the
 #                               server's own, saved before the setup changed them, put back), its firewall (the
 #                               service off and disabled, the network's dependency on it removed, its one nftables
-#                               table deleted), then sshd checked and reloaded
+#                               table deleted), then sshd checked and reloaded. The bootstrap's lines for cuaadmin
+#                               stay (09-metacomputer-bootstrap.conf): the Mac reads what went wrong as that account
 #   remote-uninstall all        rollback, then the idle stop off, metacomputer's sudo rules removed, and its accounts
 #                               (cua, cuaadmin, mcfill, mcproxy) locked with their key lists removed. Their home
-#                               folders and the desktop's packages stay (remove them yourself if you want)
+#                               folders and the desktop's packages stay (remove them yourself if you want), and so do
+#                               the copies of the settings files the setup wrote over, in a folder named by the date
+#                               (a setup after this one keeps its own)
 # Run with your own account's sudo over your own SSH connection (metacomputer vm delete NAME --remove-from-server
 # does), then check that a new connection of yours still signs in.
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
@@ -20,6 +23,7 @@ case "$#:${1:-}" in 1:rollback|1:all) ;; *) echo "remote-uninstall: usage: $mc_u
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 BACKUP=/var/lib/metacomputer/rollback
+REPLACED=/var/lib/metacomputer/replaced
 [ "$(id -u)" = 0 ] || { echo "remote-uninstall: run it as root" >&2; exit 1; }
 
 ssh_back() {
@@ -55,6 +59,7 @@ firewall_off() {
 case "${1:-}" in
   rollback) firewall_off; ssh_back ;;
   all)
+    rm -f /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf
     firewall_off; ssh_back
     systemctl disable --now metacomputer-idle.timer 2>/dev/null || true
     rm -f /etc/sudoers.d/89-metacomputer-setup /etc/sudoers.d/90-metacomputer
@@ -64,6 +69,12 @@ case "${1:-}" in
     done
     rm -f /etc/ssh/metacomputer-keys/cua /etc/ssh/metacomputer-keys/cuaadmin \
           /etc/ssh/metacomputer-fill/authorized_keys /etc/ssh/metacomputer-proxy/authorized_keys
+    if [ -d "$REPLACED" ]; then
+      to="$REPLACED-$(date +%Y%m%d-%H%M%S)"
+      mv "$REPLACED" "$to"
+      echo "remote-uninstall: the settings files of yours that the setup wrote over are in $to, to copy back"
+    fi
+    rm -f /etc/metacomputer/remote           # no setup is in force any more: the next one keeps copies again
     echo "remote-uninstall: metacomputer's accounts are locked and can't sign in; their homes and the packages stay" ;;
   *) echo "usage: remote-uninstall rollback | all" >&2; exit 2 ;;
 esac

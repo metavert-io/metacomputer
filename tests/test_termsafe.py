@@ -5,6 +5,7 @@ commands that print such text: `inspect`, `browser`, `web`, `record moments`). N
     python3 tests/test_termsafe.py
 """
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -82,6 +83,19 @@ def main():
                        capture_output=True, text=True)
     check("inspect: a snapshot of the wrong shape is a fixed message, exit 1, no traceback", r.returncode == 1
           and "expected shape" in r.stderr and "Traceback" not in r.stderr, r.stderr)
+
+    # A key a site made is masked in inspect's answer on the Mac, so the VM's program leaves no piece of one at its cut.
+    spec = importlib.util.spec_from_file_location("guest_inspect", INSPECT)
+    guest = importlib.util.module_from_spec(spec)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(guest)
+    finally:
+        sys.dont_write_bytecode = keep
+    word, fill = "Zq9Xw2Lp7Mn4Bv8Cr3Ty", "run " * 47       # (a word its own masking leaves: the 200 end inside it)
+    check("inspect: a command line cut at 200 characters ends before the word it's cut in; a shorter one is whole",
+          guest.command_line(fill + word + " more") == fill + "…" and guest.command_line(fill + word[:12]) == fill + word[:12],
+          (guest.command_line(fill + word + " more"), guest.command_line(fill + word[:12])))
 
     # web: the report, progress messages and errors
     import browser_tools

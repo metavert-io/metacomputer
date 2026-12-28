@@ -244,9 +244,9 @@ final class ShopProxy {
         // The request: one CONNECT line and its headers, within 8 KiB and 10 s.
         var head = [UInt8]()
         var buf = [UInt8](repeating: 0, count: 4096)
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Moment().addingTimeInterval(10)
         var end: Int? = nil
-        while end == nil, head.count < 8192, Date() < deadline, !isStopped {
+        while end == nil, head.count < 8192, Moment() < deadline, !isStopped {
             var pfd = pollfd(fd: c, events: Int16(POLLIN), revents: 0)
             guard poll(&pfd, 1, 500) >= 0 else { return }
             if pfd.revents == 0 { continue }

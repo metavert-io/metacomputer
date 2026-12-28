@@ -2,8 +2,10 @@
 """The page helper and the commands around it, no VM: lib/page_guest.py's WebSocket client against a stand-in
 server (masking, long frames, ping, close, the handshake check), its cutting of page text and query strings, the
 Mac's reading of its answer through `metacomputer sh` (lib/browser_tools.py: refusals, a cut-short answer, a
-malformed one, screenshots only from the VM's own folder), and `metacomputer each` (lib/each.py). The browsers
-themselves are tried in tests/test_web_vm.py (a test VM)."""
+malformed one, screenshots only from the VM's own folder), and `metacomputer each` (lib/each.py). What its scripts
+do in a page (`web read`'s text, `web page`'s numbering, clicks and fills) is tried in a real headless Chromium when one
+is found (MCOMP_TEST_CHROME=/path/to/chrome, Google Chrome, or Playwright's copy), on pages of its own; skipped
+otherwise. The VM's browsers are tried in tests/test_web_vm.py (a test VM)."""
 import base64
 import hashlib
 import json
@@ -186,9 +188,340 @@ out = subprocess.run([sys.executable, os.path.join(LAB, "lib", "page_guest.py"),
 check("a kept page's name can't be a path", json.loads(out.stdout)["ok"] is False and "page name" in out.stdout, out.stdout)
 src = open(os.path.join(LAB, "lib", "page_guest.py")).read()
 check("the helper refuses filling passwords and one-time codes in the page itself",
-      "el.type === 'password'" in src and "one-time-code" in src and "secrets fill --human" in src)
+      "of(el, 'type') === 'password'" in src and "one-time-code" in src and "secrets fill --human" in src)
 check("its browsers' remote-control port is the VM's loopback", '"--remote-debugging-address=127.0.0.1"' in src
       and 'r"^ws://(127\\.0\\.0\\.1|localhost):(\\d+)(/.*)?$"' in src)
+
+# --- a kept page's elements: what the record holds, and uploads (a stand-in for the browser) ------------------------
+pg.STATE_DIR = os.path.join(TD, "pages")
+os.makedirs(pg.STATE_DIR)
+
+
+def attempt(action, **a):
+    """The action's answer, or the words it was refused with."""
+    try:
+        return pg.run(action, dict({"browser": "chrome", "wait": 0}, **a))
+    except pg.Fail as e:
+        return str(e)
+
+
+class FakeKept:
+    """Stands in for a kept Firefox: what the page's script answers, which nodes carry the mark, and what was sent."""
+    engine, ctx = "firefox", "ctx"
+    found, answer, sent, asked = [], {"ok": True}, [], []
+
+    def __init__(self, rec):
+        self.sess = self.ws = self
+
+    def evaluate(self, expr, timeout=30):
+        FakeKept.asked.append(expr)
+        return json.loads(json.dumps(FakeKept.answer))
+
+    def send(self, method, params=None, timeout=30):
+        FakeKept.sent.append((method, params))
+        return {"nodes": [{"sharedId": n} for n in FakeKept.found]} if method == "browsingContext.locateNodes" else {}
+
+    def pump(self, seconds):
+        pass
+
+    def close(self):
+        pass
+
+
+upload = os.path.join(TD, "notes.txt")
+open(upload, "w").write("dummy\n")
+record = {"name": "up", "engine": "firefox", "port": 1, "pid": 2 ** 30, "profile": "", "ctx": "ctx", "started": 1}
+json.dump(record, open(pg.state_path("up"), "w"))
+real_kept, pg.Kept = pg.Kept, FakeKept
+FakeKept.found = ["node-1"]
+said = attempt("page-upload", name="up", ref="e1", path=upload)
+check("a page opened by an earlier version (its record names no elements): an action on it says to read it again, and "
+      "nothing is sent to the page", isinstance(said, str) and "read the page again" in said
+      and not [m for m, _ in FakeKept.sent if m == "input.setFiles"], (said, FakeKept.sent))
+FakeKept.answer = {"title": "t", "url": "u", "elements": [{"ref": "e1", "tag": "input", "type": "file", "role": "",
+                                                           "name": "Attachment", "value": "", "was": ["input", "file", "", "Attachment", ""]}]}
+out = attempt("page-read", name="up")
+FakeKept.answer, FakeKept.sent = {"ok": True}, []
+sent = lambda: [p for m, p in FakeKept.sent if m == "input.setFiles"]     # noqa: E731
+up = attempt("page-upload", name="up", ref="e1", path=upload)
+check("...reading it gives its elements their refs, and then an upload goes to the one element that has it",
+      isinstance(out, dict) and [e["ref"] for e in out["elements"]] == ["e1"] and isinstance(up, dict) and up["uploaded"] == "notes.txt"
+      and [p["element"] for p in sent()] == [{"sharedId": "node-1"}], (out, up, FakeKept.sent))
+for why, found, answer in (("two elements carry the ref", ["node-1", "node-2"], {"ok": True}), ("none does", [], {"ok": True}),
+                           ("the page's own look at it says it's another one now", ["node-1"], {"ok": False, "why": "e1 has changed (read the page again: web page read)"})):
+    FakeKept.found, FakeKept.answer, FakeKept.sent = found, answer, []
+    said = attempt("page-upload", name="up", ref="e1", path=upload)
+    said = said if isinstance(said, str) else str(said.get("why"))
+    check(f"an upload is refused when {why}, and says to read the page again", "read the page again" in said and not sent(),
+          (said, FakeKept.sent))
+check("a kept page's record stays readable by its user only", os.stat(pg.state_path("up")).st_mode & 0o777 == 0o600
+      or "refs" not in json.load(open(pg.state_path("up"))), oct(os.stat(pg.state_path("up")).st_mode))
+pg.Kept = real_kept
+os.unlink(pg.state_path("up"))
+
+# --- the page's own side, in a real headless browser ------------------------------------------------------------
+BANNER = """<!doctype html><meta charset="utf-8"><title>Shop</title>
+<div id="banner"><button id="accept">Accept</button> <input id="news" aria-label="Email for news"></div>
+<button id="next">Next</button> <button id="delete">Delete account</button> <input id="email" aria-label="Email">
+<input id="pw" type="password" aria-label="Password"> <input id="go" type="submit" value="Pay now">
+<select id="size" aria-label="Size"><option>Small</option><option>Large</option></select>
+<button id="pay" name="action">Pay $5</button> <a id="more" href="#more" title="About it">Read on</a>
+<script>window.clicked = []; for (const b of document.querySelectorAll('button, a, #go')) b.onclick = () => { clicked.push(b.id); return false; };</script>"""
+AGAIN = "read the page again"
+ODD_NAMES = ["tagName", "hidden", "childNodes", "children", "parentNode", "shadowRoot", "innerText", "getAttribute", "setAttribute", "removeAttribute",
+             "querySelectorAll", "getBoundingClientRect", "scrollIntoView", "focus", "click", "type", "value", "labels", "autocomplete", "isContentEditable"]
+
+
+def page_checks(k):
+    """Refs: k is a connection of our own to the kept page (what the page itself does between a read and an action)."""
+    def refs(out):
+        return {e["name"] or e["value"]: e["ref"] for e in out["elements"]}
+
+    def fresh():
+        """The page as it opens, read once."""
+        k.sess.events.clear()
+        k.navigate(k.evaluate("location.href"), 0)
+        return refs(attempt("page-read", name="t"))
+    first = fresh()
+    check("a page's elements are numbered from e1, and its answer holds no more than before", first["Accept"] == "e1"
+          and set(attempt("page-read", name="t")["elements"][0]) <= {"ref", "tag", "type", "role", "name", "value", "checked", "disabled", "options"},
+          first)
+    k.evaluate("void (document.getElementById('banner').style.display = 'none')")
+    second = refs(attempt("page-read", name="t"))
+    out = attempt("page-click", name="t", ref="e1")
+    check("read again once a banner is gone, e1 is the first element shown now, and a click on it reaches that one, not the "
+          "hidden button that was e1 before", second.get("Next") == "e1" and "Accept" not in second and isinstance(out, dict)
+          and out.get("ok") is True and k.evaluate("clicked") == ["next"], (second, out, k.evaluate("clicked")))
+    out = attempt("page-fill", name="t", ref=second["Email"], value="ada@example.com")
+    check("...and so does a fill: the hidden field keeps its own value", isinstance(out, dict) and out.get("ok") is True
+          and k.evaluate("[document.getElementById('email').value, document.getElementById('news').value]") == ["ada@example.com", ""], out)
+    out = attempt("page-fill", name="t", ref=second["Email"], value="ada@example.org")
+    check("a field that was filled is still the same field: it can be filled again without a new read",
+          isinstance(out, dict) and out.get("ok") is True and k.evaluate("document.getElementById('email').value") == "ada@example.org", out)
+    check("...as is one whose value or tick changed (a choice, a password field stays refused)",
+          (attempt("page-select", name="t", ref=second["Size"], value="Large") or {}).get("ok") is True
+          and (attempt("page-select", name="t", ref=second["Size"], value="Small") or {}).get("ok") is True
+          and "password" in str(attempt("page-fill", name="t", ref=second["Password"], value="x")))
+    check("every mark in the page is one of the last read's", k.evaluate("document.querySelectorAll('[data-mcomp-ref]').length")
+          == len(attempt("page-read", name="t")["elements"]))
+
+    def refused(what, js, ref="Next", action="page-click", **a):
+        """The page does js after the read; the action is refused, says to read again, and nothing was clicked or filled."""
+        r = fresh()
+        k.evaluate("(() => { " + js + " })()")
+        out = attempt(action, name="t", ref=r[ref], **a)
+        why = out if isinstance(out, str) else str(out.get("why"))
+        left = k.evaluate("[clicked, Array.from(document.querySelectorAll('input:not([type=submit])')).map(i => i.value).filter(v => v)]")
+        check(f"an action is refused, and says to read the page again, when {what}", AGAIN in why and left == [[], []]
+              and not (isinstance(out, dict) and out.get("ok")), (out, left))
+    refused("its element was hidden since the read", "document.getElementById('next').style.visibility = 'hidden'")
+    refused("its element was taken out of the page", "document.getElementById('next').remove()")
+    refused("the page put the same mark on a second element",
+            "const n = document.getElementById('next'), d = document.getElementById('delete'); for (const a of n.attributes) if (a.name.startsWith('data-')) d.setAttribute(a.name, a.value)")
+    refused("the page moved the mark to another element", "const n = document.getElementById('next'), d = document.getElementById('delete');"
+            " for (const a of Array.from(n.attributes)) if (a.name.startsWith('data-')) { d.setAttribute(a.name, a.value); n.removeAttribute(a.name); }")
+    refused("the button says something else now", "document.getElementById('next').textContent = 'Buy now'")
+    refused("...a submit button too, whose words are its value", "document.getElementById('go').value = 'Pay later'", ref="Pay now")
+    refused("a button's words changed, though it keeps the name it's listed by", "document.getElementById('pay').textContent = 'Pay $500'", ref="action")
+    refused("...a link's too, though it keeps its title", "document.getElementById('more').textContent = 'Close the account'", ref="About it")
+    refused("the field became another kind", "document.getElementById('email').type = 'search'", ref="Email", action="page-fill", value="x")
+    refused("the mark moved to the field for something else (a fill)", "const n = document.getElementById('email'), d = document.getElementById('news');"
+            " for (const a of Array.from(n.attributes)) if (a.name.startsWith('data-')) { d.setAttribute(a.name, a.value); n.removeAttribute(a.name); }",
+            ref="Email", action="page-fill", value="x")
+    r = fresh()
+    out = [attempt("page-click", name="t", ref=r[x]) for x in ("action", "About it")]
+    check("...and one that says what it said is clicked", all(isinstance(o, dict) and o.get("ok") is True for o in out)
+          and k.evaluate("clicked") == ["pay", "more"], (out, k.evaluate("clicked")))
+    fresh()
+    k.evaluate("void document.body.insertAdjacentHTML('beforeend', '<form role=button aria-label=\"The whole card\" onclick=\"clicked.push(1)\">' +"
+               " %s.map(n => '<input aria-label=\"' + n + '\" name=\"' + n + '\">').join('') + '</form>')" % json.dumps(ODD_NAMES))
+    out = [attempt("page-read", name="t") for _ in range(2)]              # (the second takes the first one's marks away)
+    r = refs(out[1]) if isinstance(out[1], dict) else {}
+    out = [attempt("page-" + what, name="t", ref=r.get("The whole card", "e1"), value="x") for what in ("click", "fill")]
+    check("a form whose fields are named like what the page scripts ask an element for is listed, numbered again and clicked, and isn't "
+          "taken for a field", all(n in r for n in ODD_NAMES) and isinstance(out[0], dict) and out[0].get("ok") is True and k.evaluate("clicked") == [1]
+          and isinstance(out[1], str) and k.evaluate("document.querySelectorAll('form input').length") == len(ODD_NAMES), (r, out))
+    fresh()
+    k.evaluate("void (window.left = ['email', 'size'].map(id => document.getElementById(id)), document.body.insertAdjacentHTML('beforeend',"
+               " '<form role=button aria-label=\"The whole card\" onclick=\"clicked.push(1)\">Tea</form><form contenteditable=true aria-label=Note>Old</form>'),"
+               " left.push(document.forms[1]))")
+    k.evaluate(TAKE_NAMES)
+    r = refs(attempt("page-read", name="t"))
+    out = [attempt("page-" + what, name="t", ref=r.get(x, "e1"), value=v) for what, x, v in (("click", "The whole card", ""), ("fill", "Email", "ada@example.com"),
+                                                                                            ("select", "Size", "Large"), ("fill", "Note", "New"))]
+    done = k.evaluate("[clicked, left[0].value, left[1].value, left[2].innerText]")
+    check("...and with every name a form and the document have taken by a field and a picture, each action still does what it should",
+          all(isinstance(o, dict) and o.get("ok") is True for o in out) and [o["value_now"] for o in out[1:]] == ["ada@example.com", "Large", "New"]
+          and done == [[1], "ada@example.com", "Large", "New"], (out, done))
+    fresh()
+    k.evaluate("void (window.kept = document.getElementById('accept'), kept.remove())")
+    now = refs(attempt("page-read", name="t"))
+    k.evaluate("void document.body.prepend(kept)")
+    out = attempt("page-click", name="t", ref="e1")
+    check("an element from an earlier read that the page puts back with its old mark isn't taken for the new e1",
+          now["Email for news"] == "e1" and isinstance(out, dict) and out.get("ok") is True and k.evaluate("clicked") == []
+          and k.evaluate("document.activeElement.id") == "news", (now, out, k.evaluate("[clicked, document.activeElement.id]")))
+    out = attempt("page-click", name="t", ref="e9999")
+    check("a ref the last read didn't give is refused, and says to read the page again", AGAIN in (out if isinstance(out, str) else str(out)), out)
+    fresh()
+    k.evaluate("void (document.getElementById('next').textContent = 'Half \\ud83d of an emoji')")
+    r = refs(attempt("page-read", name="t"))
+    odd = next((v for n, v in r.items() if n.startswith("Half")), "")
+    out = attempt("page-click", name="t", ref=odd)
+    check("a name that isn't whole text (half an emoji) still names its element", isinstance(out, dict) and out.get("ok") is True
+          and k.evaluate("clicked") == ["next"], (r, out))
+    fresh()
+    rec = json.load(open(pg.state_path("t")))
+    old = {x: rec[x] for x in ("name", "engine", "port", "pid", "profile", "ctx", "started")}
+    json.dump(old, open(pg.state_path("t"), "w"))
+    out = attempt("page-click", name="t", ref="e1")
+    r = refs(attempt("page-read", name="t"))
+    after = attempt("page-click", name="t", ref=r["Delete account"])
+    check("a page kept open by an earlier version goes on working: a click says to read it again, and after that read it clicks",
+          AGAIN in (out if isinstance(out, str) else str(out)) and isinstance(after, dict) and after.get("ok") is True
+          and k.evaluate("clicked") == ["delete"], (out, after))
+
+
+SHADOW = """<script>const shadow = (name, html) => customElements.define(name, class extends HTMLElement {
+  constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = html; } });
+shadow('x-card', '<style>p{margin:0}</style><h2>Card</h2><slot></slot><div>Its own text</div><slot name="end">No footer</slot>');
+shadow('x-price', '<span>$4</span>');</script>"""
+LONG = "The article's own words, long enough to be the page's main part. " * 6
+WHOLE = ("<header>Logo <a href='#'>Sign in</a></header><div><a href='#'>Home</a> <a href='#'>Shop</a> <a href='#'>Help</a></div><aside>Side ad</aside>"
+         f"<div><p>{LONG}</p><ul><li><a href='#'>One</a></li><li><a href='#'>Two</a></li><li><a href='#'>Three</a></li></ul></div><footer>Legal</footer>")
+BOX, GAP = "display:inline-block", "display:inline-block;margin-left:8px"
+READS = {   # what's tried: (the page's body, the text web read gives)
+    "text placed right in a div": ("<main><div>Your order ships Monday.</div></main>", ["Your order ships Monday."]),
+    "...in a section, a span, a definition list and a custom element":
+        ("<main><section>In a section</section><span>In a span</span><dl><dt>Size</dt><dd>Large</dd></dl><x-note>In an element of its own</x-note></main>",
+         ["In a section", "In a span", "Size", "Large", "In an element of its own"]),
+    "a page whose content is all in a form, with its table; what's typed or chosen in the fields and the buttons stay out":
+        ("<form><h1>Checkout</h1><div>Ship to <b>Ada</b><br>12 High St</div><label>Email <input value='typed@example.com'></label>"
+         "<textarea>typed note</textarea><select><option>Red</option></select><table><tr><th>Item</th><th>Price</th></tr>"
+         "<tr><td>Tea</td><td>$4</td></tr></table><button>Pay</button><div role='button'>Pay later</div><input type='submit' value='Send'></form>",
+         ["# Checkout", "Ship to Ada\n12 High St", "Email", "| Item | Price |", "| Tea | $4 |"]),
+    "a page of one giant div: inline tags stay in their line, a <br> ends it":
+        ("<div>One <b>two</b> <i><a href='#'>three</a></i>, four.<br>Five<br><br>\n  Six <!-- not this --> and<span> seven</span></div>",
+         ["One two three, four.\nFive", "Six and seven"]),
+    "text before, between and after blocks, in reading order, each once":
+        ("<main>First <p>second</p> third <b>and more</b><div>fourth<div>fifth</div>sixth</div>last</main>",
+         ["First", "second", "third and more", "fourth", "fifth", "sixth", "last"]),
+    "what's hidden stays out, wherever it is":
+        ("<main><div>Shown<span hidden> H1</span><span aria-hidden='true'> H2</span><span style='display:none'> H3</span>"
+         "<span style='visibility:hidden'> H4</span></div><div hidden>H5</div>"
+         "<p style='display:none'>H6</p><details><summary>More</summary>H7<p>H8</p></details><form hidden>H9</form><template>H10</template></main>",
+         ["Shown", "More"]),
+    "a menu, a header, a footer, a side column, a button and a script stay out":
+        ("<header>Site <p>banner</p></header><nav>Menu</nav><aside>Side</aside><main>Text<button>Buy</button><nav>On this page</nav>"
+         "<svg><text>drawn</text></svg><script>var x = 'code'</script><style>p{}</style></main><footer>Legal <p>small print</p></footer>", ["Text"]),
+    "...but an article's own header, note and footer are its text":
+        ("<article><header><h1>Tea</h1><p>By Ada</p></header><p>Boil it.</p><aside>Careful: hot.</aside><footer>More next week</footer></article>",
+         ["# Tea", "By Ada", "Boil it.", "Careful: hot.", "More next week"]),
+    "tables in tables: a layout's cells are read in turn, a table of data by rows, its caption too, hidden rows not, nothing twice":
+        ("<form><table><tr><td><h2>Order</h2><table><caption>Items</caption><tr><td>Tea</td><td>$4</td></tr>"
+         "<tr style='display:none'><td>gone</td></tr><tr><td hidden>x</td><td>Cup</td><td>$9</td></tr></table></td><td>Thanks!</td></tr></table></form>",
+         ["## Order", "Items", "| Tea | $4 |", "| Cup | $9 |", "Thanks!"]),
+    "several articles, and the text beside them":
+        ("<div>Latest news</div><article><p>One</p></article><article><p>Two</p></article><div>That's all.</div>",
+         ["Latest news", "One", "Two", "That's all."]),
+    "a page all in one div that marks no main part: its header, menu, side column and footer stay out as well (a list of links there is text)":
+        (f"<div id='root'>{WHOLE}</div>", [LONG.strip(), "- One", "- Two", "- Three"]),
+    "...and one all in a div in a div": (f"<div id='root'><div class='app'>{WHOLE}</div></div>", [LONG.strip(), "- One", "- Two", "- Three"]),
+    "text beside the part with the most paragraphs": (f"<div><p>{LONG}</p></div><div>Your order ships Monday.</div>",
+                                                       [LONG.strip(), "Your order ships Monday."]),
+    "...but a row of links beside it is a menu":
+        (f"<div><a href='#'>Home</a> <a href='#'>Shop</a> | <a href='#'>Help</a></div><main><p>{LONG}</p><ul><li><a href='#'>One</a></li>"
+         "<li><a href='#'>Two</a></li><li><a href='#'>Three</a></li></ul></main><div>Prices include tax. <a href='#'>How</a></div>",
+         [LONG.strip(), "- One", "- Two", "- Three", "Prices include tax. How"]),
+    "boxes side by side with a gap between them are read apart, wherever they are; letters in boxes of their own make one word, and so does "
+    "a name broken over two lines":
+        (f"<main><div><div style='{BOX}'>12</div><div style='{GAP}'>$40</div></div><h2><span style='{BOX}'>T</span><span style='{BOX}'>e</span>"
+         f"<span style='{BOX}'>a</span></h2><ul><li><b style='{BOX}'>Cups</b><i style='{GAP}'>2</i></li></ul><div style='display:flex'><span>$</span>\n<span>12</span>"
+         "<span>.34</span><span style='margin-left:1em'>each</span></div><div style='width:7em'><code>a_name_that_</code><wbr><code>is_long</code></div>"
+         f"<div style='width:50px'><div style='{BOX};width:40px'>Up</div><div style='{BOX};width:40px'>Down</div></div></main>",
+         ["12 $40", "## Tea", "- Cups 2", "$12.34 each", "a_name_that_is_long", "Up Down"]),
+    "a paragraph, a list and a table's cells leave out what's left out elsewhere":
+        ("<form><p>Card ending 4242 <span aria-hidden='true'>decorative</span> <button>Delete</button></p><ul><li>Colour <select><option>Red</option>"
+         "<option>Blue</option></select><ul><li>dark</li></ul></li></ul><table><tr><td>Tea<svg><text>drawn</text></svg></td><td><select><option>Small</option>"
+         "<option>Large</option></select></td><td>$4</td><td><div role='button'>Buy</div></td></tr></table></form>",
+         ["Card ending 4242", "- Colour dark", "| Tea |  | $4 |  |"]),
+    "a form whose fields have the names of an element's own properties":
+        ("<form><input type='hidden' name='hidden'><h2>Order</h2>Two cups" + "".join(f"<input name='{n}'>" for n in ODD_NAMES[2:]) + "</form>"
+         "<form><input name='tagName'><p>To Ada</p></form><img name='body'><img name='title'>", ["## Order", "Two cups", "To Ada"]),
+    "a table's hidden sections stay out, however they're hidden, and so does a hidden table in it, which leaves the rows as they are":
+        ("<table><thead hidden><tr><th>Item</th></tr></thead><tbody><tr><td>Tea<table style='display:none'><tr><td>x</td></tr></table></td><td>$1</td></tr></tbody>"
+         "<tbody style='display:none'><tr><td>Hidden<script>var x = 1</script></td><td>$9</td></tr></tbody><tbody style='visibility:collapse'><tr><td>Off</td></tr></tbody>"
+         "<tbody style='content-visibility:hidden'><tr><td>Later</td></tr></tbody><tfoot aria-hidden='true'><tr><td>Sum</td></tr></tfoot></table>", ["| Tea | $1 |"]),
+    "text of no size stays out, and so does a see-through dialog or tooltip laid over the page; see-through text in the page's flow is read: it "
+    "fades in once it's scrolled to":
+        ("<main>Your order<span style='font-size:0'> no size</span><div style='opacity:0'>Ships Monday</div><p>Tea<span style='position:absolute;opacity:0'>tooltip</span></p>"
+         "</main><div style='position:fixed;inset:0;opacity:0;pointer-events:none'>Delete your account?</div>", ["Your order", "Ships Monday", "Tea"]),
+    "open shadow roots, with what's put in their slots where it shows":
+        ("<main><x-card>Put in it<b slot='end'>The end</b></x-card><p>It costs <x-price></x-price> now</p></main>" + SHADOW,
+         ["## Card", "Put in it", "Its own text", "The end", "It costs $4 now"]),
+}
+
+
+def read_checks(k, site_dir, base):
+    """web read's text, page by page."""
+    pages = []
+
+    def read(body, limit=20000, first=""):
+        open(os.path.join(site_dir, "read.html"), "w").write('<!doctype html><meta charset="utf-8"><title>Read</title>\n' + body)
+        k.sess.events.clear()
+        pages.append(body)
+        k.navigate(f"{base}/read.html?{len(pages)}", 0)         # a page of its own, never the browser's copy of the last one
+        k.evaluate(first)
+        return k.evaluate(f"({pg.READ_JS})({limit})")
+    for what, (body, want) in READS.items():
+        got = read(body)
+        check(f"web read: {what}", got["text"] == "\n\n".join(want) and got["chars"] == len(got["text"]), got["text"])
+    names = k.evaluate(f"[document, document.createElement('form')].flatMap({EVERY_NAME})")
+    body = ("<form><h2>Order</h2><p>Total cost: <b>$40</b></p><details><summary>More</summary>Folded</details><table><caption>Items</caption><tr><td>Tea</td><td>$4</td></tr></table>"
+            "Two cups <a href='#'>and a pot</a></form><form><p>To Ada</p></form>")
+    got = [{**read(body, first=first), "url": "", "title": k.evaluate(pg.PERF_JS)["title"]} for first in ("", TAKE_NAMES)]
+    check("web read: ...or of anything else a form or the document has, taken by its fields and the page's pictures", got[0] == got[1] and got[1]["text"]
+          == "\n\n".join(["## Order", "Total cost: $40", "More", "Items", "| Tea | $4 |", "Two cups and a pot", "To Ada"]) and got[1]["title"] == "Read", got)
+    direct = {n: read_directly(js, names) for n, js in vars(pg).items() if isinstance(js, str) and "=>" in js}
+    check("the page scripts ask elements and the document for everything by their prototypes, never right off them",
+          len(names) > 300 and {"PERF_JS", "READ_JS", "ELEMENTS_JS", "SET_JS"} <= set(direct) and not any(direct.values()), direct)
+    got = read("<main>" + "<div>A line of text on its own.</div>" * 3000 + "</main>", 1000)
+    one = read("<div>" + "word " * 60000 + "</div>", 1000)
+    check("web read stays inside its limit, in many small pieces of text or one long one", len(got["text"]) == 1000 == len(one["text"])
+          and got["text"].startswith("A line of text on its own.\n\nA line") and one["text"].startswith("word word"),
+          (len(got["text"]), len(one["text"]), got["text"][:60]))
+    got = attempt("read", url=base + "/read.html", max_chars=300)
+    check("...and the command itself opens the page, reads it and closes its browser", isinstance(got, dict) and len(got.get("text") or "") == 300
+          and got.get("title") == "Read" and got.get("engine") == "chrome", str(got)[:200])
+
+
+from test_secret_fill import EVERY_NAME, TAKE_NAMES, find_chrome, read_directly, serve  # noqa: E402
+chrome = find_chrome()
+if chrome:
+    print(f"(real Chromium: {chrome})")
+    site_dir = os.path.join(TD, "site")
+    os.makedirs(site_dir)
+    open(os.path.join(site_dir, "shop.html"), "w").write(BANNER)
+    web = serve(site_dir)
+    site = f"http://127.0.0.1:{web.server_address[1]}"
+    pg.CHROME = os.path.join(TD, "headless")                # the helper's own flags, and never a window on this Mac
+    with open(pg.CHROME, "w") as f:
+        f.write(f"#!/bin/sh\nexec '{chrome}' --headless --disable-gpu \"$@\"\n")
+    os.chmod(pg.CHROME, 0o755)
+    try:
+        out = attempt("page-open", url=site + "/shop.html", name="t")
+        check("web page open: its elements, and a record of the page", isinstance(out, dict) and out.get("session") == "t"
+              and [e["name"] for e in out["elements"]][:2] == ["Accept", "Email for news"], out)
+        k = pg.Kept(pg.load_page("t"))
+        page_checks(k)
+        read_checks(k, site_dir, site)
+        pg.end_session(k)
+    finally:
+        if os.path.exists(pg.state_path("t")):
+            pg.page_action("page-close", {"name": "t"})
+        web.shutdown()
+else:
+    print("SKIP  real Chromium checks (set MCOMP_TEST_CHROME=/path/to/chrome to run them)")
 
 # --- the Mac's side: lib/browser_tools.py page_guest() ---------------------------------------------------------
 stub = os.path.join(TD, "metacomputer")

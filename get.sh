@@ -48,7 +48,7 @@ Options:
   --repo URL    clone from another URL or path: a fork, a mirror, a local clone
   --no-chrome   Firefox only in the VM (by default Google Chrome is added too, which means
                 accepting Google's terms: https://www.google.com/chrome/terms/)
-  --no-build    set everything up but don't build the VM yet (later: metacomputer build)
+  --no-build    set everything up but don't build the VM yet (it ends by saying how to, later)
   --no-claude   leave Claude Code alone; --no-codex  leave Codex alone; --no-openclaw, --no-hermes, --no-gemini,
                 --no-antigravity, --no-cursor likewise for OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI and
                 Cursor (by default metacomputer is set up for each one installed; remembered for later updates:
@@ -100,8 +100,12 @@ ask() { # QUESTION DEFAULT(Y|N) -> 0 = yes. --yes answers yes; with no terminal,
   case "${a:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
-# git on a checkout never runs its hooks or a file-system monitor (a checkout's own settings could name them).
-git_local() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# git reads the settings of the folder it's run from, and this is run from anywhere, an unpacked project included, whose
+# settings could name a command or send a question elsewhere. So git runs from / (a checkout is named with -C), without
+# the caller's GIT_* variables; and on a checkout it never runs the hooks or a file-system monitor its settings could name,
+# nor goes into another repository inside it, which has settings of its own.
+unset ${!GIT_@}
+git_local() { git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false -c submodule.recurse=false "$@"; }
 # git that also works for a private fork or mirror: when plain git can't reach it, retry
 # with the GitHub CLI's credentials (gh auth login), if gh is installed and logged in.
 git_net() {
@@ -222,7 +226,7 @@ vm_storage_dir() {
 }
 tildify() { case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
 check_space() {
-  local vm_store line path gb what dev free devs="" dv sum names min_free=""
+  local vm_store line path gb what dev free room devs="" dv sum names min_free=""
   local -a need=() rows=()
   pick_dir
   if is_checkout "$DIR" || [ "$NO_BUILD" = 1 ]; then
@@ -231,22 +235,24 @@ check_space() {
   fi
   vm_store="$(vm_storage_dir)" || die "couldn't tell where Lume will keep the VM (its settings didn't say, or couldn't be read)." \
       "Check 'mcomp-vm config get' (or ~/.config/lume/config.yaml), then run this again (or use --no-build for now)."
-  need=("$vm_store|$VM_FS_GB|the VM, where Lume keeps VMs" "$DIR|$CHECKOUT_FS_GB|the checkout and its downloads"
-        "$HOME|1|build caches and tools, in your home folder" "${TMPDIR:-/tmp}|1|temporary files" "/tmp|1|mcomp-vm's build")
+  # "GB FOLDER|WHAT": the number first, so nothing in a folder's name is ever read as one.
+  need=("$VM_FS_GB $vm_store|the VM, where Lume keeps VMs" "$CHECKOUT_FS_GB $DIR|the checkout and its downloads"
+        "1 $HOME|build caches and tools, in your home folder" "1 ${TMPDIR:-/tmp}|temporary files" "1 /tmp|mcomp-vm's build")
   command -v go >/dev/null 2>&1 && command -v gpg >/dev/null 2>&1 && command -v ffmpeg >/dev/null 2>&1 \
-    || need+=("$( (command -v brew >/dev/null 2>&1 && brew --prefix) 2>/dev/null || echo /opt/homebrew)|2|Homebrew's packages")
+    || need+=("2 $( (command -v brew >/dev/null 2>&1 && brew --prefix) 2>/dev/null || echo /opt/homebrew)|Homebrew's packages")
   for line in "${need[@]}"; do
-    path="${line%%|*}"; line="${line#*|}"; gb="${line%%|*}"; what="${line#*|}"
+    gb="${line%% *}"; line="${line#* }"; path="${line%|*}"; what="${line##*|}"
     read -r dev free <<<"$(fs_of "$path")"
     [ -n "${free:-}" ] || die "couldn't read the free space for $what ($(tildify "$path"))"
-    rows+=("$dev|$free|$gb|$what ($(tildify "$path"))")
+    rows+=("$gb $free $dev $what ($(tildify "$path"))")
     case " $devs " in *" $dev "*) ;; *) devs="$devs $dev" ;; esac
   done
   for dv in $devs; do
     sum=0; names=""; free=0
     for line in "${rows[@]}"; do
-      [ "${line%%|*}" = "$dv" ] || continue
-      line="${line#*|}"; free="${line%%|*}"; line="${line#*|}"; sum=$(( sum + ${line%%|*} )); names="${names:+$names, }${line#*|}"
+      read -r gb room dev what <<<"$line"
+      [ "$dev" = "$dv" ] || continue
+      free="$room"; sum=$(( sum + gb )); names="${names:+$names, }$what"
     done
     [ "$free" -ge "$sum" ] || die "only $free GB free on the disk that holds $names; metacomputer needs at least $sum GB there." \
         "The install uses about 6 GB (the VM and its clean snapshot share most of it), up to 4 GB more for Apple's" \
@@ -351,34 +357,51 @@ origin_is_project() {
   case "$u" in "https://$gh/$MC_SLUG"|"git@$gh:$MC_SLUG"|"ssh://git@$gh/$MC_SLUG") return 0 ;; esac
   return 1
 }
-# --confirm (the plugin's setup) runs only the project's own code, with settings that only set values. An
-# existing checkout is accepted only as a clean checkout of the project's repository on its default branch
-# that holds nothing else that could run code or that the installer would replace: git settings beyond a
-# plain clone's (read from the file, so reading them runs nothing), git hooks, files git doesn't know, build
-# outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), anything else in .cache but the verified
-# downloads, a Lume storage location inside the checkout, or a config/local.env (or a VM's config/vms/NAME.env)
-# with settings that choose a command, a source or a pin. Nothing is ever deleted: such a checkout is refused, and its owner runs its
-# ./install.sh or picks a fresh --dir. Prints the problems found, nothing if there are none.
-env_is_data() { # FILE: blank lines, comments and NAME=value lines that only set values (see confirm_problems)
-  awk '
-    function plain(v) { return v ~ /^("[^"$`\\]*"|'\''[^'\'']*'\''|[A-Za-z0-9_.\/:@%+,=-]*|"\$HOME\/[^"$`\\]*")$/ }
-    /^[[:space:]]*(#.*)?$/ { next }
+# --confirm (the plugin's setup) runs only the project's own code, with settings that only set values. An existing
+# checkout is accepted only when it's a plain clone of the project's repository on its default branch, and every file in it
+# is the project's or data (data_problems). It's looked at twice, each time before anything in it could run:
+# - as it's found, before anything in it changes (confirm_problems): its .git has a plain clone's settings and nothing that
+#   makes git run or read something else, and it has no other files, nor one of Lume's storage locations inside it;
+# - at the version being installed (copy_problems): which files are the project's was its own .git's word until then, and
+#   a .git can call another file the project's. So every file is compared with a new copy of the repository.
+# Nothing is ever deleted: any other checkout is refused, and its owner runs its ./install.sh or picks a fresh --dir. These
+# functions print the problems they find, nothing if there are none.
+# Whether a settings file only sets values, told as bash will read it: every line is blank, a comment or one
+# [export ]NAME=value (one bare word or one quoted string; a comment after it only after a space or a tab, the only
+# blanks bash knows), and no other control character is in it anywhere. A number, a port, a size or a time must look like
+# one, quoted or not: bash works out a setting's text as arithmetic later, and runs a command written in it. The rest are
+# one word, or text with nothing in it that means something to bash between double quotes. What it can't tell, it refuses.
+env_is_data() { # FILE: status 1 unless it does, and says what's wrong with which line, never what's on it
+  [ -f "$1" ] && [ -r "$1" ] || { printf "can't be read"; return 1; }
+  LC_ALL=C tr '\000-\010\013-\037\177' '\001' < "$1" | LC_ALL=C awk '
+    function no(why) { printf "%s (line %d)", why, NR; bad = 1; exit }
+    function must(form, most, what) { if (v !~ form || length(v) > most) no("sets " k " to something that isn\047t " what) }
+    /\001/ { no("has a control character") }
+    /^[ \t]*(#.*)?$/ { next }
+    !/^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=([A-Za-z0-9_.\/:@%+,=-]*|"(\$HOME\/)?[^"$`\\]*"|\047[^\047"$`\\]*\047)([ \t]+(#.*)?)?$/ {
+      no("has a line that isn\047t a comment or one plain NAME=value") }
     {
-      line = $0; sub(/[[:space:]]+#.*$/, "", line)
-      i = index(line, "="); if (i < 2) { bad = 1; exit }
-      k = substr(line, 1, i - 1); v = substr(line, i + 1)
-      if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || !plain(v)) { bad = 1; exit }
-      # Settings that are only values. Not here (and so refused): anything naming a command (*_GET, *_SET,
-      # PY), a source or a pin (*_REPO, *_TAG, *_COMMIT, *_URL, *_SHA256, *_FPR, *_VERSION, ...), keys,
-      # manifests, guest accounts and the network.
-      # Storage (docs/storage.md): where images go, what to attach, sync timing. The rclone pins (RCLONE_*) are refused.
-      if (k ~ /^(VM_NAME|BASELINE_NAME|VM_HOSTNAME|VM_CPU|VM_MEMORY|VM_DISK_BYTES|VM_DISPLAY|IMPORT_MIN_FREE_GB|BROWSERS|EXTRA_PACKAGES|VIRTUAL_AUDIO|SHARE_CLIPBOARD|SHARE_AUDIO|SHARE_ROSETTA|SSH_DIR|SSH_PORT|VNC_PORT|SECRETS_PROXY_PORT|RUN_DIR|LOG_DIR|RECORD_FPS|RECORD_QUALITY|RECORD_TO|RECORD_DIR|RECORD_AUDIO|TASK_SYNC_INTERVAL|BROWSER|MODE|VM_SHELL|SHELL_LOG|MCP_HUB|HUB_IDLE|COORD_GUARD|KEY_GUARD|ACTION_LOG|ACTION_LOG_TEXT|SSH_AUTH|SSH_CERT_TTL|DRIVER_MODE|DRIVER_PROFILE|DRIVER_ORIGINS|DRIVER_EXPIRES|DRIVER_IDLE|STORAGE_DIR|VOLUMES|REFDISKS|S3_SYNC_INTERVAL|S3_BACKUP_MAX_GB|VIEW_CLIPBOARD_S|VIEW_REMEMBER|INTERACTIVE_PROMPTS|VAULT_DIR|EVENTS_SPOOL)$/) next
-      gsub(/"/, "", v)
-      if (k == "LUME" && (v == "$HOME/.local/bin/mcomp-vm" || v == "$HOME/.local/bin/lume" || v == "$HOME/.local/bin/lume-secure")) next
-      if (k == "VNC_PASSWORD_STORE" && (v == "file" || v == "keychain")) next
-      bad = 1; exit
+      sub(/^[ \t]*(export[ \t]+)?/, ""); k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2); q = substr(v, 1, 1)
+      if (q == "\"" || q == "\047") { v = substr(v, 2); v = substr(v, 1, index(v, q) - 1) } else sub(/[ \t].*/, "", v)
+      # Settings that are only values, by the form each must have. Not here (and so refused): anything naming a command
+      # (*_GET, *_SET, PY), a source or a pin (*_REPO, *_TAG, *_COMMIT, *_URL, *_SHA256, *_FPR, *_VERSION, RCLONE_*, ...),
+      # keys, manifests, lessons, guest accounts, places and the network.
+      if (k ~ /^(VM_CPU|VM_DISK_BYTES|IMPORT_MIN_FREE_GB|RECORD_FPS|TASK_SYNC_INTERVAL|S3_SYNC_INTERVAL|S3_BACKUP_MAX_GB|VIEW_CLIPBOARD_S)$/)
+        must("^(0|[1-9][0-9]*)$", 15, "a whole number")
+      else if (k ~ /^(SSH_PORT|VNC_PORT|SECRETS_PROXY_PORT)$/) must(v + 0 > 65535 ? "^$" : "^[1-9][0-9]*$", 5, "a port number")
+      else if (k == "VM_MEMORY") must("^[1-9][0-9]*([KkMmGgTt][Bb]?)?$", 15, "a size like 8GB")
+      else if (k == "VM_DISPLAY") must("^[1-9][0-9]*x[1-9][0-9]*$", 15, "a size like 1920x1080")
+      else if (k ~ /^(HUB_IDLE|SSH_CERT_TTL|DRIVER_EXPIRES|DRIVER_IDLE)$/) must("^([0-9]+([.][0-9]+)?[SsMmHhDdWw]?)+$", 20, "a time like 10m")
+      else if (k ~ /^(VM_NAME|BASELINE_NAME|VM_HOSTNAME|VM_STORAGE|VIRTUAL_AUDIO|SHARE_CLIPBOARD|SHARE_AUDIO|SHARE_ROSETTA|RECORD_QUALITY|RECORD_TO|RECORD_AUDIO|BROWSER|MODE|BROWSER_PACING|VM_SHELL|SHELL_LOG|MCP_HUB|COORD_GUARD|KEY_GUARD|REPLAY_GUARD|HIDDEN_TEXT|BOT_CHECK|ACTION_LOG|ACTION_LOG_TEXT|SSH_AUTH|DRIVER_MODE|DRIVER_PROFILE|VIEW_REMEMBER|INTERACTIVE_PROMPTS|HANDBACK_PANEL|UPDATE_CHECK|LESSONS|CODES_VIA)$/)
+        must("^([A-Za-z0-9][A-Za-z0-9._-]*)?$", 255, "one word")
+      # Lists and folders; storage (docs/storage.md): where images go, what to attach.
+      else if (k ~ /^(BROWSERS|EXTRA_PACKAGES|BROWSER_EXTENSIONS|DRIVER_ORIGINS|SSH_DIR|RUN_DIR|LOG_DIR|RECORD_DIR|STORAGE_DIR|VOLUMES|REFDISKS|VAULT_DIR|EVENTS_SPOOL)$/) next
+      else if (k == "LUME" && v ~ /^\$HOME\/\.local\/bin\/(mcomp-vm|lume|lume-secure)$/) next
+      else if (k == "VNC_PASSWORD_STORE" && v ~ /^(file|keychain)$/) next
+      else no("has settings that choose a command, a source or a pin, or that setup doesn\047t know")
     }
-    END { exit bad }' "$1"
+    END { exit bad }'
+  [ "${PIPESTATUS[*]}" = "0 0" ]
 }
 # A file in .cache/rclone-vVERSION/ (scripts/fetch-artifacts.sh rclone, for S3 volumes) that is checked again
 # before every use: SHA256SUMS (downloaded again, then its signature by the pinned key), the key files (used
@@ -410,43 +433,117 @@ lume_locations() {
     case "$l" in "~") printf '%s\n' "$h" ;; "~/"*) printf '%s\n' "$h/${l#\~/}" ;; /*) printf '%s\n' "$l" ;; esac
   done
 }
-confirm_problems() {
-  local d="$1" p="" bad hooks others e real loc
-  if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
-  bad="$(git config --file "$d/.git/config" --name-only --list 2>/dev/null \
-    | grep -Ev '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)|remote\.origin\.(url|fetch)|branch\.[^.]+\.(remote|merge))$' \
-    | grep -v '^$' | head -3 | paste -sd, - || true)"
-  [ -z "$bad" ] || p="${p:+$p; }git settings beyond a plain clone's ($bad)"
-  hooks="$(find "$d/.git/hooks" -type f ! -name '*.sample' 2>/dev/null | head -3 | sed "s|^$d/||" | paste -sd, - || true)"
-  if [ -n "$hooks" ] || [ -L "$d/.git/hooks" ]; then p="${p:+$p; }git hooks (${hooks:-.git/hooks is a link})"; fi
-  others="$(git_local -C "$d" ls-files --others --exclude-standard 2>/dev/null | head -3 | paste -sd, - || true)"
-  [ -z "$others" ] || p="${p:+$p; }files git doesn't know ($others)"
-  real="$(cd "$d" && pwd -P)"
-  while IFS= read -r loc; do
-    [ -n "$loc" ] || continue
-    case "$(cd "$loc" 2>/dev/null && pwd -P || printf '%s' "$loc")/" in
-      "$real"/*) p="${p:+$p; }a Lume storage location inside it ($loc)" ;;
-    esac
-  done <<<"$(lume_locations)"
-  bad=""
+# File names, each with a zero byte after it (-z, -print0), as lines: a line break in a name is a \001 from here on.
+lines() { LC_ALL=C tr '\n\000' '\001\n'; }
+# The names on stdin for a message: each once, the first three, and only characters that are safe to show.
+few() {
+  LC_ALL=C tr -c ' -~\n' '?' | LC_ALL=C sort -u \
+    | LC_ALL=C awk 'length($0) { if (++n <= 3) l = l (n > 1 ? ", " : "") $0 } END { printf "%s", l (n > 3 ? " and " n - 3 " more" : "") }'
+}
+# The names on stdin are files in DIR that git ignores. Data is accepted: logs, recordings and notes, run state, verified
+# downloads, and settings that only set values (env_is_data). Anything else is something the installer could run or would
+# replace: build outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), or a file it doesn't know.
+data_problems() { # DIR
+  local d="$1" p="" bad="" e why
   while IFS= read -r e; do
     case "$e" in
       ''|logs/*|results/*|recordings/*|screenshots/*|.run/*|local/*|.run-vms/*|logs-vms/*) ;;
       .cache/ubuntu-*/*|.cache/cua-driver-*/*|.cache/mozilla/*|.cache/google/*) ;;
       .cache/rclone-v*/*) rclone_download "${e#.cache/rclone-v*/}" || bad="$bad$e"$'\n' ;;
-      .DS_Store|*/.DS_Store|*.pem|*vnc-pass*|CLAUDE.local.md) ;;
-      config/local.env|config/*.local.env|config/vms/*.env) env_is_data "$d/$e" || p="${p:+$p; }$e has settings that choose a command, a source or a pin" ;;
+      config/local.env|config/*.local.env|config/vms/*.env) why="$(env_is_data "$d/$e")" || p="${p:+$p; }$(few <<<"$e") $why" ;;
+      .DS_Store|*/.DS_Store|*.pem|CLAUDE.local.md) ;;
       *) case "$e" in
            .cache/*) e=".cache/$(printf '%s' "${e#.cache/}" | cut -d/ -f1)" ;;
            */__pycache__/*) e="${e%%/__pycache__/*}/__pycache__" ;;
            */*) e="${e%%/*}/" ;;
+           *vnc-pass*) continue ;;
          esac
          bad="$bad$e"$'\n' ;;
     esac
-  done <<<"$(git_local -C "$d" ls-files --others --ignored --exclude-standard 2>/dev/null)"
-  [ -z "$bad" ] || p="${p:+$p; }build outputs or other files the installer would use or replace ($(printf '%s' "$bad" | sort -u | grep -v '^$' | head -5 | paste -sd, -))"
+  done
+  [ -z "$bad" ] || p="${p:+$p; }build outputs or other files the installer would use or replace ($(few <<<"$bad"))"
   printf '%s' "$p"
 }
+# Whether PATH is the folder DIR or something in it. The disk is asked about each folder from PATH up (from its nearest one,
+# when it isn't there yet), since a path can go through a link, or have a name in another case. A link to what isn't there
+# counts by where it leads. Can't tell counts as in it, and so does what's there but can't be entered.
+inside() ( # PATH DIR
+  links=0
+  while ! cd -P "$1" 2>/dev/null; do
+    set -- "${1%"${1##*[!/]}"}" "$2"            # (with a slash after its name, a link or a closed folder isn't seen)
+    if [ -L "$1" ] && [ ! -e "$1" ] && [ "$((links += 1))" -le 40 ]; then
+      to="$(readlink "$1")" && [ -n "$to" ] || exit 0
+      case "$to" in /*) ;; *) cd -P "$(dirname "$1")" 2>/dev/null || exit 0; to="./$to" ;; esac     # (from the link's own folder)
+      set -- "$to" "$2"
+    elif [ -e "$1" ] || [ -L "$1" ]; then exit 0
+    else set -- "$(dirname "$1")" "$2"; fi
+  done
+  while [ ! . -ef / ]; do [ ! . -ef "$2" ] && cd -P .. || exit 0; done
+  [ . -ef "$2" ]
+)
+confirm_problems() { # DIR
+  local d="$1" p="" bad real loc
+  if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
+  # First its .git, read as files: what's in there decides what git would read and run when it's asked about the rest. Each
+  # is looked up by the path git opens, so a name the disk takes for it, one in another case say, counts too. And every
+  # folder has to be one that can be entered: find says nothing of one it can only list.
+  bad="$(cd "$d/.git" && find . -type d -exec /bin/bash -c 'for f; do [ -x "$f" ] || exit 1; done' _ {} + 2>/dev/null \
+      && find . -type l -print0 2>/dev/null | lines \
+      && for f in commondir info/attributes info/grafts objects/info/{,http-}alternates refs/replace remotes branches; do
+        [ ! -e "$f" ] || find "./$f" ! -type d -print0 2>/dev/null | lines || exit 1
+      done && { ! LC_ALL=C grep -qs refs/replace/ packed-refs || echo ./packed-refs; })" || p="its .git can't all be read"
+  [ -z "$bad" ] || p="${p:+$p; }its .git has more in it than a plain clone's ($(LC_ALL=C sed 's|^\.|.git|' <<<"$bad" | few))"
+  bad="$(git_local config --file "$d/.git/config" --name-only --list 2>/dev/null)" || p="${p:+$p; }its git settings can't be read"
+  # (What it fetches as well: branches and tags, each under its own name.)
+  bad="$(LC_ALL=C grep -Ev '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)|remote\.origin\.(url|fetch)|branch\.[^.]+\.(remote|merge))$' <<<"$bad"
+    git_local config --file "$d/.git/config" --get-all remote.origin.fetch 2>/dev/null | LC_ALL=C grep -Ev \
+      '^\+?refs/(heads/([^:]*):refs/remotes/origin/\2|tags/([^:]*):refs/tags/\3)$' | LC_ALL=C sed 's/^/remote.origin.fetch = /')"
+  [ -z "$bad" ] || p="${p:+$p; }git settings beyond a plain clone's ($(few <<<"$bad"))"
+  bad="$(cd "$d/.git" && find hooks -type f ! -name '*.sample' -print0 2>/dev/null | lines | LC_ALL=C sed 's|^|.git/|')"
+  [ -z "$bad" ] || p="${p:+$p; }git hooks ($(few <<<"$bad"))"
+  if [ -n "$p" ]; then printf '%s' "$p"; return 0; fi
+  # (A .git that git doesn't take for one makes it go by a repository in a folder above, and that one's settings.)
+  real="$(git_local -C "$d" rev-parse --absolute-git-dir 2>/dev/null)"
+  if [ -z "$real" ] || ! [ "$real" -ef "$d/.git" ]; then printf '%s' "its .git isn't a repository git can read"; return 0; fi
+  bad="$(git_local -C "$d" ls-files -z --others --exclude-standard 2>/dev/null | lines)" || p="git can't tell which files are its own"
+  [ -z "$bad" ] || p="${p:+$p; }files git doesn't know ($(few <<<"$bad"))"
+  # With what git ignores, what it never mentions: a repository inside this one, and pipes and other things that aren't files.
+  bad="$(git_local -C "$d" ls-files -z --others --ignored --exclude-standard 2>/dev/null | lines && cd "$d" \
+    && find . -path ./.git -prune -o \( -iname .git -o ! -type f ! -type d ! -type l \) -print0 2>/dev/null | lines | LC_ALL=C sed 's|^\./||')" \
+    || p="${p:+$p; }it can't all be read"
+  bad="$(data_problems "$d" <<<"$bad")" || bad="it can't all be read"
+  [ -z "$bad" ] || p="${p:+$p; }$bad"
+  while IFS= read -r loc; do
+    [ -z "$loc" ] || ! inside "$loc" "$d" || p="${p:+$p; }a Lume storage location inside it ($loc)"
+  done <<<"$(lume_locations)"
+  # Last, since it takes a few seconds: git checks that an object is what its name says when it downloads it, not later.
+  [ -n "$p" ] || git_local -C "$d" fsck --no-dangling --no-reflogs --no-progress >/dev/null 2>&1 \
+    || p="its git objects aren't all in order (git fsck says which)"
+  printf '%s' "$p"
+}
+# DIR is at REF_COMMIT, by its own .git's word. A new copy of the repository, in a private folder of its own, says whether
+# each file is: byte for byte, without the line ends and filters that attributes or this Mac's git settings could name.
+# Status 1 when it can't tell.
+copy_problems() ( # DIR
+  p=""; tmp="$(mktemp -d -t mcomp-copy)" || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  copy() { git_local --git-dir="$tmp/copy/.git" --work-tree="$1" -c core.fileMode=false -c core.ignoreCase=false "${@:2}"; }
+  git_net clone -q --no-checkout --no-local --template= --depth 1 --branch "$REF" "$REPO" "$tmp/copy" || exit 1
+  [ "$(copy / rev-parse HEAD)" = "$REF_COMMIT" ] || { echo "  its $REF is another commit now" >&2; exit 1; }
+  mkdir -p "$tmp/copy/.git/info" && echo '* -text -ident -filter !working-tree-encoding' > "$tmp/copy/.git/info/attributes" \
+    && copy / read-tree HEAD || exit 1
+  copy "$1" status --porcelain -z --no-renames --untracked-files=all --ignored 2> "$tmp/said" | lines > "$tmp/files" && [ ! -s "$tmp/said" ] \
+    || { LC_ALL=C tr -c ' -~\n' '?' < "$tmp/said" | sed 's/^/  /' >&2; exit 1; }
+  add() { # WORDS SED-SCRIPT COMMAND...: what COMMAND says of the names that script picks
+    local it; it="$(LC_ALL=C sed -n "$2" "$tmp/files" | "${@:3}")" || exit 1
+    [ -z "$it" ] || p="${p:+$p; }$1$it"
+  }
+  add "changed: " '/^ D /d; /^?? /d; /^!! /d; s/^...//p' few
+  add "missing: " 's/^ D //p' few
+  add "not the project's: " 's/^?? //p' few
+  add "" 's/^!! //p' data_problems "$1"
+  printf '%s' "$p"
+)
 # What to install, decided from the repository before anything is downloaded: REF and REF_KIND (given,
 # release or default), and REF_COMMIT, the commit it names there, which the checkout must then be. A failed
 # query stops here: it never looks like "no releases".
@@ -484,6 +581,12 @@ pick_ref() {
   [ -n "$branch" ] && [ -n "$REF_COMMIT" ] || die "$REPO didn't say what its default branch is"
   REF_BRANCH="$branch"; REF="$branch"
 }
+# A checkout --confirm doesn't take, and what to do instead.
+refuse() { # WHY WHAT-IT-DID
+  die "$DIR isn't a plain checkout of the project: $1. $2" \
+      "metacomputer setup runs only the project's own code, with settings that only set values. Either run that" \
+      "checkout's installer yourself if you trust it ($DIR/install.sh), or set up a fresh copy: setup --dir <a new folder>"
+}
 checkout() {
   step "Getting metacomputer" "under a minute"
   pick_dir
@@ -491,29 +594,42 @@ checkout() {
   if is_checkout "$DIR"; then
     ok "already here: $DIR${DIR_FROM:+ ($DIR_FROM)}"
     # From the plugin (--confirm), only the project's own code runs: a checkout from elsewhere, with local
-    # changes or on a branch of its own is refused. Run directly, get.sh runs such a checkout as it is: that
-    # is trusting the code in DIR, and it says so.
-    [ "$CONFIRM" = 0 ] || why="$(confirm_problems "$DIR")"
+    # changes, other files or on a branch of its own is refused. Run directly, get.sh runs such a checkout as it is:
+    # that is trusting the code in DIR, and it says so.
+    [ "$CONFIRM" = 0 ] || why="$(confirm_problems "$DIR")" || why="it can't be looked at"
     origin_is_project "$DIR" || [ "$REPO" != "$MC_REPO" ] \
       || why="${why:+$why; }its origin isn't github.com/$MC_SLUG ($(git_local -C "$DIR" remote get-url origin 2>/dev/null || echo none))"
-    [ -z "$(git_local -C "$DIR" status --porcelain --untracked-files=no 2>/dev/null)" ] || why="${why:+$why; }it has local changes"
+    # (Not asked of one --confirm refuses already: to tell what changed, git runs the filters a checkout's settings name.)
+    if [ "$CONFIRM" = 0 ] || [ -z "$why" ]; then
+      cur="$(git_local -C "$DIR" status --porcelain --untracked-files=no --ignore-submodules=all 2>/dev/null)" \
+        || [ "$CONFIRM" = 0 ] || why="git can't tell what's changed in it"
+      [ -z "$cur" ] || why="${why:+$why; }it has local changes"
+    fi
     cur="$(git_local -C "$DIR" symbolic-ref -q --short HEAD 2>/dev/null || true)"
     if [ -n "$cur" ] && [ -z "$REF" ]; then
       local def; def="$(git_local -C "$DIR" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
       [ "$cur" = "${def:-main}" ] || why="${why:+$why; }it's on the branch $cur"
     fi
     if [ -n "$why" ]; then
-      [ "$CONFIRM" = 0 ] || die "$DIR isn't a plain checkout of the project: $why. Nothing in it was changed." \
-          "metacomputer setup runs only the project's own code, with settings that only set values. Either run that" \
-          "checkout's installer yourself if you trust it ($DIR/install.sh), or set up a fresh copy: setup --dir <a new folder>"
+      [ "$CONFIRM" = 0 ] || refuse "$why" "Nothing in it was changed."
       warn "$why: it isn't updated or checked against the repository; install.sh runs the code in $DIR as it is (you chose it)"
       return 0
     fi
     pick_ref
     act git_net -C "$DIR" fetch -q --tags --prune origin || die "couldn't update $DIR from its origin." \
         "Check the network (and, for a private fork, that 'gh auth status' is logged in), then run this again."
-    if [ "$DRY" = 1 ]; then note "would switch it to $(ref_desc)"; return 0; fi
+    if [ "$DRY" = 1 ]; then
+      note "would switch it to $(ref_desc)$([ "$CONFIRM" = 0 ] || echo ", and compare every file in it with a new copy of the repository")"
+      return 0
+    fi
     switch_ref "$DIR"
+    [ "$CONFIRM" = 1 ] || return 0
+    why="$(copy_problems "$DIR")" || die "couldn't compare $DIR with a new copy of $REPO (above), so nothing in it was run." \
+        "Check the network (and, for a private fork, that 'gh auth status' is logged in), then run this again."
+    [ -z "$why" ] || refuse "$why" "It's at $REF now, and nothing in it was run."
+    # And its index is made anew: the old one can hold marks by which git, a later update's too, leaves a file as it is.
+    git_local -C "$DIR" read-tree "$REF_COMMIT" || die "couldn't write $DIR's git index (above), so nothing in it was run."
+    ok "compared with a new copy of the repository: every file in it is the project's, or data"
     return 0
   fi
   if [ -e "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
@@ -594,16 +710,30 @@ install() {
 }
 
 # --- 5. health check -----------------------------------------------------------------------------
+# The computer this run set up, by the name its settings give it: every command below is told it's for that one
+# (MCOMP_EXPECT_VM), so it neither lands on another nor is stopped because an agent's session holds another. ON is what
+# you'd add to a command to reach it: " --vm NAME" while config/default-vm makes another computer your default.
+own_vm() {
+  local vm
+  ON=""
+  [ "$DRY" = 0 ] || return 0
+  vm="$("$DIR/bin/metacomputer" where 2>/dev/null | sed -n 's/^vm  *\([A-Za-z0-9_][A-Za-z0-9._-]*\) (.*/\1/p' | head -1)"
+  [ -n "$vm" ] || return 0
+  export MCOMP_EXPECT_VM="$vm"
+  [ -n "${MCOMP_CONFIG:-}" ] || [ ! -f "$DIR/config/default-vm" ] \
+    || [ "$(cat "$DIR/config/default-vm" 2>/dev/null)" = "$vm" ] || ON=" --vm $vm"
+}
 health() {
   local mc="$DIR/bin/metacomputer"
+  own_vm
   if [ "$NO_BUILD" = 1 ]; then
     step "Checking it" "skipped: --no-build"
-    note "build the VM when you're ready: $mc build  (about 1.5 GB of downloads, then a few minutes)"
+    note "build the VM when you're ready: $mc$ON build  (about 1.5 GB of downloads, then a few minutes)"
     return 0
   fi
   if [ "$DRY" = 1 ]; then
     step "Checking it" "under half a minute"
-    note "on a VM this run builds: start it, metacomputer status, and a quick self-test (test A opens and closes a window)"
+    note "on a VM this run builds: start it, check it, and a quick self-test (test A opens and closes a window)"
     act "$mc" start; act "$mc" status; act "$mc" test A
     note "on a VM it keeps: only reads (start only if it's stopped), so nothing in it is closed or typed into"
     act "$mc" status; act "$mc" call list_windows '{}'
@@ -612,29 +742,29 @@ health() {
   HEALTH=ok
   if [ "$VM_NEW" = 1 ]; then
     # A VM this run built holds nothing of the user's yet: the self-test may open and close windows in it.
-    step "Checking it: start the VM, metacomputer status, a quick self-test" "under half a minute"
-    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc start, then $mc status"; return 0; }
-    if "$mc" status; then ok "metacomputer status: ready"
-    else HEALTH=failed; warn "metacomputer status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
+    step "Checking it: start the VM, metacomputer$ON status, a quick self-test" "under half a minute"
+    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc$ON start, then $mc$ON status"; return 0; }
+    if "$mc" status; then ok "metacomputer$ON status: ready"
+    else HEALTH=failed; warn "metacomputer$ON status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
     if "$mc" test A >/dev/null 2>&1; then ok "self-test passed: Claude's tools read the VM's desktop (test A)"
-    else HEALTH=partial; warn "the self-test (metacomputer test A) didn't pass; run it again to see why"; fi
+    else HEALTH=partial; warn "the self-test (metacomputer$ON test A) didn't pass; run it again to see why"; fi
     return 0
   fi
   # A VM this run kept may hold the user's work: only reads. No self-test (test A closes an editor and
   # answers No to its recovery prompt), and start only for a stopped VM: on a running one it can restart
   # the VM (when its network gateway is gone), which would lose what's open in it.
-  step "Checking it: metacomputer status and a read-only look at the desktop" "under half a minute"
+  step "Checking it: metacomputer$ON status and a read-only look at the desktop" "under half a minute"
   note "this run kept your VM, so nothing in it is closed, restarted or typed into"
   local st
   st="$("$mc" status --json 2>/dev/null)"
   if grep -qx '  "vm": "stopped",' <<<"$st"; then
-    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc start, then $mc status"; return 0; }
+    "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc$ON start, then $mc$ON status"; return 0; }
   fi
-  if "$mc" status; then ok "metacomputer status: ready"
-  else HEALTH=failed; warn "metacomputer status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
+  if "$mc" status; then ok "metacomputer$ON status: ready"
+  else HEALTH=failed; warn "metacomputer$ON status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
   # list_windows is one of the hub's read-only tools: it claims nothing, and its answer (the VM's text) isn't shown.
   if "$mc" call list_windows '{}' >/dev/null 2>&1; then ok "Claude's tools read the VM's desktop (a read-only check)"
-  else HEALTH=partial; warn "the read-only check (metacomputer call list_windows) didn't answer; run it again to see why"; fi
+  else HEALTH=partial; warn "the read-only check (metacomputer$ON call list_windows) didn't answer; run it again to see why"; fi
 }
 
 finish() {
@@ -652,8 +782,9 @@ EOF
     say "or type ~/.local/bin/metacomputer. Claude Code and Codex always use the full path." ;;
   esac
   if [ "$NO_BUILD" = 0 ] && [ "${HEALTH:-}" != failed ]; then
+    if [ -z "$ON" ]; then say "The VM is running (metacomputer$ON stop to stop it; Claude starts it again when it needs it)."
+    else say "The VM is running (metacomputer$ON stop to stop it). Coding agents use your default computer, which is another one (metacomputer default says which)."; fi
     cat <<EOF
-The VM is running (metacomputer stop to stop it; Claude starts it again when it needs it).
 
 Open Claude Code or Codex (start a new session: an open Claude Code one needs a restart, or /mcp, to load the tools) and try:
   "Get yourself a virtual computer and tell me what's on its screen."
@@ -685,7 +816,8 @@ ${b}metacomputer setup${o} will:
   2. offer to install Homebrew if it's needed and missing (its installer asks for your password
      itself), and Apple's Command Line Tools if they're missing (a dialog: click Install);
   3. download metacomputer into $DIR (git clone, about 3 MB), or update a clean checkout of
-     github.com/$MC_SLUG there (any other checkout, or one with changes, is refused);
+     github.com/$MC_SLUG there and compare every file in it with a new copy (any other
+     checkout, or one with changes, is refused);
   4. run its ./install.sh: Go, GnuPG and ffmpeg from Homebrew if missing, mcomp-vm (the VM runner)
      and the secrets vault built from source, this Mac's settings, $(agents_found), and
      $([ "$NO_BUILD" = 1 ] && echo "NOT the VM (--no-build)" || echo "the VM: an Ubuntu desktop with Firefox$([ "$NO_CHROME" = 1 ] || echo " and Google Chrome"), about 1.5 GB of downloads");
@@ -754,6 +886,10 @@ main() {
     exit 99                                       # (never 0)
   fi
   case "$DIR" in '') ;; /*) ;; *) DIR="$PWD/$DIR" ;; esac
+  case "${REPO%%/*}" in ''|*:*) ;; *) REPO="$PWD/$REPO" ;; esac   # a folder, not a URL or host:path: from here too
+  # Everything below is about this checkout's own computer (config/local.env's), whichever one config/default-vm makes
+  # the default for other commands: the installer's steps, and the check at the end, which starts it and tests it.
+  export MCOMP_NO_DEFAULT_VM=1
   # When piped into bash, stdin is the rest of this script: nothing below may read it.
   [ -t 0 ] || exec </dev/null
 

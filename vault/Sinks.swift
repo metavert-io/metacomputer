@@ -475,9 +475,16 @@ struct OutEvent {
     let tamper: Bool
 }
 
+/// The uses whose refusal a command records while the vault is locked, by the record's op: the core's, and each payment
+/// rail's own (PaymentRails.swift lockedUses). tests/test_vault_codes.py finds every place that writes a record without
+/// the vault key and holds it to this list.
+let coreLockedUses: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_request", "code_relay",
+                                   "pay", "pay_fill"]
+let lockedUses: Set<String> = coreLockedUses.union(railLockedUses())
+
 /// Uses a locked client may record without the vault key (it has none): refusals while locked.
 func clientMayWrite(_ e: [String: Any]) -> Bool {
-    (e["result"] as? String) == "locked" && ["fill", "login", "session_save", "session_load", "token", "renew"].contains(e["op"] as? String ?? "")
+    (e["result"] as? String) == "locked" && lockedUses.contains(e["op"] as? String ?? "")
 }
 
 /// A notice that stands in for a record that failed its checks. Its id is fixed by the seq and
@@ -491,17 +498,19 @@ func tamperEvent(_ seq: Int, _ reason: String, seen: String?) -> OutEvent {
     return OutEvent(seq: seq, raw: canonicalJSON(e), e: e, verified: true, tamper: true)
 }
 
-/// The events after `after`, in order, each checked: its hash, its place in the chain, the
-/// hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be read (over
-/// 1 GiB, say): never taken for a log with nothing left to send.
+/// The events after `after`, in order, each checked: its line (exactly as the vault writes it), its hash, its place in
+/// the chain, the hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be
+/// read (over 1 GiB, say): never taken for a log with nothing left to send.
 func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
     var prevHash: String?
     var last = after
+    var before = 0          // the number before this line's in the log (auditSeq)
     var linkOK = true
     var out: [OutEvent] = []
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
-        guard let e = parseJSONObject(Array(l)), let seq = (e["seq"] as? NSNumber)?.intValue else { continue }
+        guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey, following: before) else { continue }
+        before = seq
         if seq <= after {
             if seq == after { prevHash = e["hash"] as? String }
             continue
@@ -519,7 +528,9 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
         let raw = String(decoding: l, as: UTF8.self)
         var problem: String?
         var verified = false
-        if h != eventHash(e) {
+        if !auditLineAsWritten(Array(l), e) {
+            problem = "record \(seq) isn't as the vault writes it (changed after it was written); not sent"
+        } else if h != eventHash(e) {
             problem = "record \(seq) doesn't match its own hash (changed after it was written); not sent"
         } else if let k = known[seq], k != h {
             problem = "record \(seq) isn't the one the unlock process wrote; not sent"
@@ -559,7 +570,7 @@ struct Delivery {
 /// Send what's pending for one sink, starting after `from` (the unlock process's own place in
 /// memory) or, without it, after the sink's saved place (MAC-checked).
 func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [UInt8], from: Int?, known: [Int: String],
-                 legacyThrough: Int = 0, deadline: Date = .distantFuture) -> Delivery {
+                 legacyThrough: Int = 0, deadline: Moment = .distantFuture) -> Delivery {
     try? ensurePrivateDir(sinkDir(paths))
     let res: Delivery? = try? withFileLock(sinkDir(paths) + "/\(name).lock") { () -> Delivery in
         let loaded = loadSinkState(paths, name, sink, key: auditKey)
@@ -572,7 +583,7 @@ func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [U
         var d = Delivery(problem: savedSinkProblem(name, sink), delivered: state.delivered)
         d.stateTrusted = from != nil || trusted
         while d.problem == nil {
-            if Date() >= deadline { d.incomplete = true; break }   // the rest goes on the next round
+            if Moment() >= deadline { d.incomplete = true; break }   // the rest goes on the next round
             // otlp and syslog send what's read in one request (one connection): their manifests' batch; the others
             // send one event a request, read 100 at a time.
             let batched = ["otlp", "syslog"].contains(sink.kind)
@@ -667,6 +678,6 @@ func otlpLogsURL(_ s: String) -> String {
 }
 
 /// The events not yet delivered to a sink, from the place it got to (for display); nil when the audit log can't be read.
-func sinkBacklog(_ paths: Paths, from: Int) -> Int? {
-    lastAuditSeq(paths.audit).map { max(0, $0 - from) }
+func sinkBacklog(_ paths: Paths, from: Int, macKey: [UInt8]?) -> Int? {
+    lastAuditSeq(paths.audit, macKey: macKey).map { max(0, $0 - from) }
 }
