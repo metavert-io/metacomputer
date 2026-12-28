@@ -20,7 +20,8 @@ sa_parsed build-vm.sh
 set -Eeuo pipefail
 MC_SCRIPT_SAID="${MCOMP_VM:-}${MCOMP_CONFIG:-}${MCOMP_EXPECT_VM:-}"   # the VM named, before lib.sh reads the settings
 . "$(dirname "$0")/lib.sh"
-trap 'die "failed at ${BASH_SOURCE[0]##*/} line $LINENO: $BASH_COMMAND"' ERR
+BUILD_NEXT="" BUILD_LEFT=""     # what to run after an interruption or a failure, once the VM itself is built (section 7)
+trap 'die "failed at ${BASH_SOURCE[0]##*/} line $LINENO: $BASH_COMMAND${BUILD_LEFT:+. $BUILD_LEFT}"' ERR
 mc_gs_load        # the guest's own steps (guests/OS/build.sh): only functions, nothing runs
 vm_target_check   # which VM: never the defaults' VM on a guess (scripts/lib.sh)
 vm_notice
@@ -30,7 +31,7 @@ script_session_guard "$MC_SCRIPT_SAID" build "$@" || exit 1
 # Refusing to overwrite an existing VM sends nothing; an interrupted build (Ctrl-C) is info.
 BUILD_QUIET_EXIT=0
 trap 'rc=$?; if [ $rc = 0 ]; then emit_event lifecycle build_done info "The virtual computer $VM_NAME was built" "$(mc_cmd) start";
-      elif [ $rc = 130 ] || [ $rc = 143 ]; then emit_event lifecycle build_failed info "Building the virtual computer $VM_NAME was interrupted" "$(mc_cmd) build --replace to start again" "exit=$rc";
+      elif [ $rc = 130 ] || [ $rc = 143 ]; then emit_event lifecycle build_failed info "Building the virtual computer $VM_NAME was interrupted" "$(mc_cmd) ${BUILD_NEXT:-build --replace to start again}" "exit=$rc";
       elif [ "$BUILD_QUIET_EXIT" = 0 ]; then emit_event lifecycle build_failed error "Building the virtual computer $VM_NAME failed (exit $rc)" "see ${BUILD_LOG:-the newest logs/build-*.log}" "exit=$rc"; fi' EXIT
 # The handoff check, held for the whole build (scripts/lib.sh script_handoff_hold): --replace stops and deletes the VM
 # the user may have, and every build sets the guest up, finalizes it, clears its run files and stops it, so no
@@ -75,8 +76,10 @@ build_identity_check
 # the create and the baseline's copy.
 mc_storage_need "not building $VM_NAME"
 # This marker says that $VM_NAME is a build in progress (install.sh reads it: only then is a VM without its baseline an
-# interrupted build, and even then it's replaced only on an explicit --replace-vm). It goes when the baseline exists.
+# interrupted build, and even then it's replaced only on an explicit --replace-vm). It goes when the baseline exists; with
+# a line built= the VM is finished, and its baseline is all that's missing.
 BUILD_MARKER="$RUN_DIR/build-unfinished-$VM_NAME"
+was_marked="$(cat "$BUILD_MARKER" 2>/dev/null || true)"
 # A listing that fails is never "absent": nothing is created or deleted on a guess.
 found=" " vm_state=""       # which of the two are there, and whether the VM runs
 for vm in "$VM_NAME" "$BASELINE_NAME"; do
@@ -97,7 +100,7 @@ if [ "$found" != " " ] && [ $YES = 0 ]; then
   if was_found "$VM_NAME"; then
     q="Delete the VM '$VM_NAME'"
     if was_found "$BASELINE_NAME"; then q="$q and its baseline '$BASELINE_NAME'"
-    elif [ -f "$BUILD_MARKER" ]; then q="$q (a build that didn't finish)"; fi
+    elif [ -n "$was_marked" ] && [ "${was_marked#*built=}" = "$was_marked" ]; then q="$q (a build that didn't finish)"; fi
     q="$q, then build again from scratch? Everything in the VM is lost: files, apps and sign-ins (volumes, and the recordings and results on this Mac, are kept"
     if [ "$vm_state" = running ]; then q="$q; recordings still in the VM are copied here first)"
     else q="$q; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them)"; fi
@@ -141,13 +144,13 @@ for vm in ${old[@]+"${old[@]}"}; do
   vm_stopped_or_die "$vm" "deleting it (--replace)" "Nothing was deleted"
 done
 # The build goes ahead: from here on, $VM_NAME is a build in progress.
-marked=0; [ -f "$BUILD_MARKER" ] || marked=1
 printf 'started=%s\nvm=%s\n' "$TS" "$VM_NAME" > "$BUILD_MARKER"
 for vm in ${old[@]+"${old[@]}"}; do
   say "--replace: deleting $vm"
   if ! runner_delete "$vm"; then
     if [ "$vm" = "${old[0]}" ]; then
-      [ $marked = 0 ] || rm -f "$BUILD_MARKER"       # nothing was: the VM isn't a build in progress
+      # Nothing was: the VM isn't a build in progress, or it's the one it was before.
+      if [ -n "$was_marked" ]; then printf '%s\n' "$was_marked" > "$BUILD_MARKER"; else rm -f "$BUILD_MARKER"; fi
       die "$vm wasn't deleted (above); nothing was replaced"
     fi
     die "$vm wasn't deleted (above), but $VM_NAME was: $(mc_cmd) reset makes it again from that baseline, and $(mc_cmd) build --replace tries this again"
@@ -161,8 +164,8 @@ for k in admin ops mcp fill proxy hostkey; do   # fill, proxy: the secrets accou
 done
 echo "[127.0.0.1]:$SSH_PORT $(cut -d' ' -f1,2 "$SSH_DIR/hostkey.pub")" > "$KNOWN_HOSTS"
 # What the VM being built can do that older builds can't (bin/metacomputer checks it before attaching
-# storage). Gone until this build finishes, so a failed build never claims support.
-rm -f "$SSH_DIR/guest-features"
+# storage), and which version built it. Gone until the VM is finished (section 7), so a failed build claims neither.
+rm -f "$SSH_DIR/guest-features" "$RUN_DIR/vm-build.json"
 
 # --- 1. VM shell --------------------------------------------------------------
 # Storage the old VM had attached (docs/storage.md): stop its watcher, sync S3 volumes once more, let go of
@@ -261,28 +264,36 @@ gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -
   || die "finalize did not take effect"
 ok "finalized"
 
-# --- 7. baseline -------------------------------------------------------------
-say "stopping and cloning the clean baseline"
-gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'
-vm_stop "$VM_NAME"
-# A copy of a VM that still runs, or may (vm_stopped_or_die), is no baseline.
-vm_stopped_or_die "$VM_NAME" "copying it to the baseline" "The VM is built, but its baseline wasn't made: once it has stopped, run $(mc_cmd) baseline"
-mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now
-"$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"}
-rm -f "$RUN_DIR/seed.iso"
-ok "baseline $BASELINE_NAME created"
+# --- 7. the VM is built --------------------------------------------------------
+# What this Mac keeps of it comes before its baseline: a VM that doesn't stop, or can't be copied, is a finished one all
+# the same, and `metacomputer baseline` makes its baseline and ends this build (bin/metacomputer build_over).
 # Which version and guest files built this VM (metacomputer version, update: whether a rebuild would add something),
 # and which operating system it runs, as its guest-status said it (metacomputer list: no VM is asked).
 guest_env "$PY" "$LAB_ROOT/lib/update.py" _record-build "$RUN_DIR" "$GUEST_DIGEST" "$LOG_DIR/guest-status-$TS.json" \
   || warn "couldn't record which version built the VM (metacomputer version)"
-rm -f "$BUILD_MARKER"
 # The VM's private host key now lives only in its disk and the baseline (reset restores
-# it from there). On the Mac only the public half is needed (known_hosts, the secrets
-# vault's pin); anything able to read the private half could pose as the VM.
+# it from there), and in the seed disk until the VM has stopped (below). On the Mac only
+# the public half is needed (known_hosts, the secrets vault's pin); anything able to read
+# the private half could pose as the VM.
 rm -f "$SSH_DIR/hostkey"
 # storage=1: storage-helper and `metacomputer-admin storage` (volumes, Mac folders, reference disks), for a guest that
 # has them (its manifest's features).
 if mc_guest_has storage; then printf 'storage=1\nbuild=%s\n' "$TS"; else printf 'build=%s\n' "$TS"; fi > "$SSH_DIR/guest-features"
 ok "removed the VM's private host key from $SSH_DIR (the VM keeps it; a rebuild makes a new one)"
 mc_gs_opt lume_done           # the guest's last step (guests/OS/build.sh)
+printf 'built=%s\n' "$TS" >> "$BUILD_MARKER"
+BUILD_NEXT="baseline to finish it: the VM is built"
+BUILD_LEFT="The VM is built, but its baseline wasn't made: once it has stopped, run $(mc_cmd) baseline"
+
+# --- 8. baseline -------------------------------------------------------------
+say "stopping and cloning the clean baseline"
+gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'
+vm_stop "$VM_NAME"
+# A copy of a VM that still runs, or may (vm_stopped_or_die), is no baseline.
+vm_stopped_or_die "$VM_NAME" "copying it to the baseline" "$BUILD_LEFT"
+rm -f "$RUN_DIR/seed.iso"                   # the VM had it until it stopped
+mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now
+"$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"}
+ok "baseline $BASELINE_NAME created"
+rm -f "$BUILD_MARKER"
 say "build complete. Start it with: $(mc_cmd) start"

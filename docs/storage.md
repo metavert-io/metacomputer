@@ -543,8 +543,8 @@ only a build installs. With `VOLUMES` or `REFDISKS` set, a VM built before it re
 to start, before it boots, and says to rebuild it (`metacomputer build --replace`:
 volumes and reference disks are outside the VM and are kept) or to start it with
 `--no-volumes`. `metacomputer status` says so too. The Mac knows from
-`SSH_DIR/guest-features`, which a build writes when it finishes, and the VM's helper
-is asked again before anything is mounted.
+`SSH_DIR/guest-features`, which a build writes once the VM is finished, and the VM's
+helper is asked again before anything is mounted.
 
 ## Seeing what's attached
 

@@ -1357,8 +1357,9 @@ def vm_box(vms="", marker=False, ls="ok"):
           f'  config) printf "Configured VM storage locations:\\n  - home: {vms_dir} (default)\\n" ;;\n'
           '  *) exit 1 ;;\nesac\n', 0o755)
     write(b.env["MCOMP_CONFIG"], 'VM_NAME=mctest\nBASELINE_NAME=mctest-baseline\nBROWSERS="firefox"\nLUME="$HOME/.local/bin/mcomp-vm"\n')
-    if marker:
-        write(os.path.join(root, ".run", "build-unfinished-mctest"), "started=20261118-090000\nvm=mctest\n")
+    if marker:       # "built": of a build whose VM is finished, but has no snapshot yet
+        write(os.path.join(root, ".run", "build-unfinished-mctest"), "started=20261118-090000\nvm=mctest\n"
+              + ("built=20261118-090300\n" if marker == "built" else ""))
     b.env.update(STUB_VMS=vms, STUB_LS=ls)
     return b, root
 
@@ -1412,6 +1413,16 @@ def test_install_vm_decisions():
     check("...the plan says that everything in it goes, and that its recordings are copied first",
           "with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first)"
           in p.stdout, p.stdout[-900:])
+    p, log, _ = go("mctest", marker="built")
+    check("a VM whose build only couldn't take its snapshot: left alone, exit 1, says that it's built and what takes it",
+          p.returncode == 1 and not log and "mctest is built" in p.stderr and "metacomputer baseline" in p.stderr
+          and "didn't finish" not in p.stderr, (log, p.stderr[-500:]))
+    p, log, _ = go("mctest", marker="built", extra=("--no-build",))
+    check("...with --no-build: left as it is, saying the same", p.returncode == 0 and not log and "metacomputer baseline"
+          in p.stdout + p.stderr and "didn't finish" not in p.stdout + p.stderr, (log, (p.stdout + p.stderr)[-500:]))
+    p, log, _ = go("mctest", marker="built", extra=("--replace-vm",))
+    check("...with --replace-vm: replaced, but not without recordings that can't be copied (it may have been used since)",
+          p.returncode == 0 and log == ["build --replace --yes"], (log, p.stderr[-300:]))
     check("a VM replaced this run is reported to get.sh (vm_built=1)", seen["report"] == "vm_built=1\n", seen)
     p, log, _ = go("mctest-baseline")
     check("the snapshot without its VM: left alone, exit 1, says metacomputer reset restores it",
@@ -2354,17 +2365,22 @@ def test_quiet_builds():
 def test_vm_build_footer():
     """The VM build's advice: --replace-vm and the VM left to look at only when the build began (its marker is there);
     a build that stopped before it began (a refusal, such as settings whose folders are another VM's) made and deleted
-    no VM, so its advice says that instead."""
-    for began in (False, True):
+    no VM, so its advice says that instead; one that made its VM and couldn't take its snapshot says how to take it."""
+    for began in (False, True, "built"):
         b, root = vm_box("")
         try:
             marker = os.path.join(root, ".run", "build-unfinished-mctest")
             write(os.path.join(root, "bin", "metacomputer"),
                   '#!/bin/bash\necho "not building mctest: refused by the test" >&2\n'
-                  + (f'mkdir -p "{os.path.dirname(marker)}"; echo started=1 > "{marker}"\n' if began else "") + "exit 1\n", 0o755)
+                  + (f'mkdir -p "{os.path.dirname(marker)}"; echo started=1 > "{marker}"\n' if began else "")
+                  + (f'echo built=1 >> "{marker}"\n' if began == "built" else "") + "exit 1\n", 0o755)
             p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude"])
             err = p.stderr
-            if began:
+            if began == "built":
+                check("a VM build that made its VM but couldn't take its snapshot: the advice is metacomputer baseline, not to delete it",
+                      p.returncode == 1 and "metacomputer baseline" in err and "--replace-vm" not in err and "provisioning" not in err,
+                      err[-500:])
+            elif began:
                 check("a VM build that began and failed: the advice names --replace-vm and the VM left running to look at",
                       p.returncode == 1 and "--replace-vm" in err and "metacomputer ssh admin" in err, err[-500:])
             else:

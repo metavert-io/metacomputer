@@ -5587,7 +5587,9 @@ something waits for you:
   - **Pose as the VM.** The gateway pin can't tell a copy of the real gateway,
     started by the agent on the VM's port, from the VM's own. Only the pinned host key
     then stops a fill, and the private half of that key exists only in the VM:
-    - builds delete the Mac's copy, `$SSH_DIR/hostkey`;
+    - builds delete the Mac's copy, `$SSH_DIR/hostkey`, and, once the VM has stopped, the seed disk that gave it to the
+      VM (`RUN_DIR/seed.iso`, 0600). A build that ends saying the VM's baseline wasn't made leaves that disk, and
+      `metacomputer baseline` deletes it;
     - for a VM built earlier, delete it yourself (`metacomputer secrets bind` reminds
       you);
     - an agent that reads the key out of the VM's disk image can still pose as the VM,

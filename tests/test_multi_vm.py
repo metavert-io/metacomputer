@@ -73,6 +73,8 @@ elif a[:1] == ["stop"]:
     save(d)
 elif a[:1] == ["run"]:
     print("--no-host-sharing")
+elif a[:1] == ["clone"] and os.environ.get("FAKE_NO_CLONE"):
+    sys.exit(1)
 elif a[:1] == ["clone"] and any(v["name"] == a[1] for v in load()) and not any(v["name"] == a[2] for v in load()):
     save(load() + [{"name": a[2], "status": "stopped", "locationName": "home"}])
     if os.path.isdir(os.path.join(storage, a[1])):

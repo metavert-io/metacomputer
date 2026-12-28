@@ -1330,7 +1330,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (278 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (284 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -1397,7 +1397,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   built one is left alone, a missing one is built; one without its snapshot (an
   interrupted build or not) or a snapshot without its VM stops the run, and is
   replaced only with `--replace-vm`; with `--no-build`, any of these is reported and
-  the run succeeds.
+  the run succeeds. One whose build only couldn't take its snapshot isn't called
+  interrupted: the run, like that build's own advice, says `metacomputer baseline`.
 - `scripts/lib.sh` `vm_dir` and `vm_dir_is`: the folder comes from the storage location
   of a `lume get` that succeeded and described this VM, matched literally in `lume
   config get` exactly once, absolute and existing; a VM's folder needs a real
@@ -2051,7 +2052,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (40 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (55 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
   with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
@@ -2060,7 +2061,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   VM's recordings are copied, and it's shut down; when they can't be copied (`--discard-unsynced`, or `discard` typed
   at the terminal, goes on), when it doesn't stop, and when the runner doesn't delete it, the VM, its keys,
   `known_hosts` and features file are as they were. A baseline that appears during the downloads, which nobody was
-  asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM.
+  asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM. The build's end, with a
+  VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
+  and what makes it, but what the Mac keeps of a finished VM is there (its features file, which version built it) and its
+  private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
+  fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it.
 - `python3 tests/test_handoff.py` (433 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit

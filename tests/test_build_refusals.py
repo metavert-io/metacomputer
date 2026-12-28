@@ -14,6 +14,11 @@ that keeps its VMs in a file and never makes one (so each build ends right after
 over SSH. It must name the VM and say what's lost, ask (or take --yes, and refuse without a terminal), and before it
 deletes anything finish a running recording, copy the VM's recordings whole and see both VMs stopped. When it can't, the
 VM, its keys, known_hosts and its features file are as they were.
+
+The build's last steps (last_steps) run in the same kind of copy, with a VM that is made, set up and ready at once. One
+that doesn't stop gets no baseline, but what this Mac keeps of a VM that's built is there (what it can do, which version
+built it, no private host key), and `metacomputer baseline` finishes the build. A build that fails before its VM is
+finalized claims none of that.
 """
 import hashlib
 import json
@@ -37,9 +42,11 @@ FAILS = []
 
 # The VM over SSH. Only what `build --replace` needs of it is answered: the copy of its recordings and their listing run on
 # this Mac with HOME at FAKE_HOME, and its power-off stops it, as the guest's own does; anything else is refused, and
-# everything is with FAKE_SSH=down (a VM that doesn't answer). Each is logged beside the runner's calls, in order.
+# everything is with FAKE_SSH=down (a VM that doesn't answer). With FAKE_GUEST (its guest-status) it's the VM a build is
+# making: whatever the build asks of it works, without running, but for the check that it's finalized with FAKE_FINALIZE=no.
+# Each is logged beside the runner's calls, in order.
 VM_SSH = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 cmd, state = sys.argv[-1], os.environ["FAKE_STATE"]
 what = ("poweroff" if "metacomputer-admin poweroff" in cmd
         else "recorder-stop" if sys.argv[-2:] == ["/opt/metacomputer/bin/desktop-record", "stop"]
@@ -57,7 +64,30 @@ if what == "poweroff" and not os.environ.get("FAKE_STAYS"):
     os.replace(state + ".new", state)
 if what in ("copy", "list"):
     os.execve("/bin/bash", ["bash", "-c", cmd], dict(os.environ, HOME=os.environ["FAKE_HOME"], COPYFILE_DISABLE="1"))
+if os.environ.get("FAKE_GUEST"):
+    if "boot_id" in cmd:
+        print(time.time_ns())                            # it has restarted since the last time it was asked
+    elif cmd.endswith("/guest-status"):
+        print(os.environ["FAKE_GUEST"])
+    sys.exit(1 if "/finalized" in cmd and os.environ.get("FAKE_FINALIZE") == "no" else 0)
 sys.exit(0 if what == "poweroff" else 255)
+'''
+
+
+# What a build does to a real VM on this Mac, replaced in the copy of the checkout: its disk, its seed, its start.
+GUEST_STEPS = r'''
+gs_ubuntu_lume_disk() { :; }
+gs_ubuntu_lume_seed() { echo "a seed disk" > "$RUN_DIR/seed.iso"; }
+gs_ubuntu_lume_progress() { echo DONE; }
+gs_ubuntu_lume_done() { echo done >> "$RUN_DIR/lume-done"; }
+'''
+VM_STEPS = r'''
+netgw_start() { :; }; netgw_stop() { :; }
+vm_start() {
+  "$PY" -c 'import json, os, sys
+p = os.environ["FAKE_STATE"]; d = json.load(open(p))
+json.dump([dict(v, status="running") if v["name"] == sys.argv[1] else v for v in d], open(p, "w"))' "$1"
+}
 '''
 
 
@@ -76,6 +106,7 @@ def main():
     try:
         run(td)
         replace_checks(td)
+        last_steps(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
@@ -333,6 +364,105 @@ def replace_checks(td):
         rc, out, asked = old.build("--replace", "--yes", FAKE_NO_DELETE="second-baseline")
         check("its baseline isn't deleted", rc != 0 and "metacomputer --vm second reset" in out and not bare(out),
               (rc, bare(out), out[-700:]))
+    finally:
+        old.close()
+
+
+def last_steps(td):
+    print("\nthe build's last steps")
+    old = Old(td, "last", name="second", main=False)
+    b = old.b
+    with open(os.path.join(b.co, "guests", "ubuntu", "build.sh"), "a") as f:
+        f.write(GUEST_STEPS)
+    with open(os.path.join(b.co, "scripts", "lib.sh"), "a") as f:
+        f.write(VM_STEPS)
+    for args in (("init", "-q"), ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty",
+                                  "-m", "a version")):
+        subprocess.run(["git", "-C", b.co, *args], check=True, capture_output=True)      # which version built a VM is its commit
+    checks = json.load(open(os.path.join(LAB, "guests", "ubuntu", "manifest.json")))["health"]["build"]
+    guest = {"FAKE_NO_CREATE": None, "FAKE_GUEST": json.dumps({"ready": True, **{k: True for k in checks}})}
+    seed, kept = os.path.join(old.run_dir, "seed.iso"), ("vm-build.json", "lume-done")
+
+    def new_build(earlier=False, **extra):
+        """A build of the VM where there is none: of an earlier one only its keys are there (and, with EARLIER, the record of
+        the version that built it)."""
+        old.set(vms=())
+        shutil.rmtree(b.storage)
+        os.makedirs(b.storage)
+        for n in (*kept, "seed.iso"):
+            if os.path.exists(os.path.join(old.run_dir, n)):
+                os.remove(os.path.join(old.run_dir, n))
+        if earlier:
+            write(os.path.join(old.run_dir, "vm-build.json"), '{"version": "v0.1.0"}')
+        return old.build(**guest, **extra)
+
+    def told():
+        """What this Mac has of a VM that's built: which are true of (what it can do, the version that built it, its guest's own
+        last step, no private host key left here)."""
+        features = os.path.join(old.ssh, "guest-features")
+        return (os.path.exists(features) and "storage=1\n" in open(features).read(),
+                *(os.path.exists(os.path.join(old.run_dir, n)) for n in kept), not os.path.exists(os.path.join(old.ssh, "hostkey")))
+
+    def baseline(**extra):
+        r = subprocess.run(old.cmd("baseline", "--yes"), env=old.env(**guest, **extra), capture_output=True, text=True, timeout=300,
+                           stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout + r.stderr
+
+    def marker():
+        return open(old.marker).read() if os.path.exists(old.marker) else None
+
+    try:
+        rc, out, asked = new_build()
+        check("a build that works: its baseline is made, and nothing of the build is left", rc == 0 and "build complete" in out
+              and sorted(b.vms()) == ["second", "second-baseline"] and told() == (True,) * 4 and marker() is None
+              and not os.path.exists(seed), (rc, out[-700:], told(), marker()))
+        rc, out, asked = new_build(FAKE_STAYS="1")
+        check("a VM that doesn't stop at the build's end: no baseline, and the build says that the VM is built and what makes its "
+              "baseline", rc != 0 and "The VM is built, but its baseline wasn't made: once it has stopped, run metacomputer --vm "
+              "second baseline" in out and b.vms() == ["second"] and "ssh poweroff" in asked, (rc, out[-700:], b.vms()))
+        check("...and it is: what it can do and the version that built it are on record, its guest's last step is done, and its "
+              "private host key is off this Mac", told() == (True,) * 4, (told(), out[-900:]))
+        check("...while the build isn't over: its marker is there, and the seed disk the VM still has", marker() is not None
+              and os.path.exists(seed), marker())
+        rc, out, asked = old.build("--replace", **guest)
+        check("...build --replace doesn't call it a build that didn't finish", rc != 0 and "Delete the VM 'second'" in out
+              and "didn't finish" not in out, out[-600:])
+        was = marker()
+        rc, out, asked = old.build("--replace", "--yes", **guest, FAKE_NO_DELETE="second")
+        check("...and one that can't delete it leaves that as it was", rc != 0 and "wasn't deleted" in out
+              and marker() == was and told() == (True,) * 4, (rc, out[-500:], was, marker()))
+        b.set_vms([vm("second", "running")])
+        rc, out = baseline(FAKE_STAYS="1")
+        check("`baseline` while it still doesn't stop: refused, and the build isn't over", rc != 0 and b.vms() == ["second"]
+              and marker() == was and os.path.exists(seed), (rc, out[-500:], marker()))
+        b.set_vms([vm("second", "stopped")])
+        rc, out = baseline(FAKE_NO_CLONE="1")
+        check("...nor when its copy fails", rc != 0 and marker() == was and os.path.exists(seed), (rc, out[-500:], marker()))
+        rc, out = baseline()
+        check("`baseline` once it has stopped: it's made, and with it the build is complete (no marker, no seed disk)", rc == 0
+              and sorted(b.vms()) == ["second", "second-baseline"] and marker() is None and not os.path.exists(seed)
+              and told() == (True,) * 4 and "build" in out, (rc, out[-500:], marker(), os.path.exists(seed)))
+        write(seed, "someone's")
+        rc, out = baseline()
+        check("...and the next `baseline` is the usual one", rc == 0 and "second-baseline-prev" in b.vms() and os.path.exists(seed)
+              and "build" not in out, (rc, out[-500:], b.vms()))
+        rc, out, asked = new_build(FAKE_NO_CLONE="1")
+        check("a baseline whose copy fails: the same, saying the same", rc != 0 and "once it has stopped, run metacomputer --vm "
+              "second baseline" in out and told() == (True,) * 4 and marker() is not None, (rc, out[-700:], told(), marker()))
+        rc, out = baseline()
+        check("...and `baseline` completes it", rc == 0 and marker() is None and "second-baseline" in b.vms(), (rc, out[-500:]))
+
+        rc, out, asked = new_build(earlier=True, FAKE_FINALIZE="no")
+        check("a build that fails before its VM is finalized claims nothing: no features, no version, no last step; its private "
+              "host key and its marker stay", rc != 0 and "finalize" in out and told() == (False,) * 4 and marker() is not None
+              and "is built" not in out, (rc, out[-700:], told(), marker()))
+        was = marker()
+        rc, out, asked = old.build("--replace", **guest)
+        check("...build --replace calls it one that didn't finish", rc != 0 and "didn't finish" in out, out[-600:])
+        b.set_vms([vm("second", "stopped")])
+        rc, out = baseline()
+        check("...and a `baseline` of it doesn't make it complete", rc == 0 and marker() == was and os.path.exists(seed)
+              and told() == (False,) * 4, (rc, out[-500:], marker(), told()))
     finally:
         old.close()
 

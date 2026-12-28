@@ -686,7 +686,9 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   with `install.sh --replace-vm` (never implied by `--yes`; it runs `build --replace --yes`, since its own plan said
   what goes). `build --replace` asks, naming the VM, and deletes only after what `reset` does first (bin/metacomputer
   `save_and_stop`, through `_build-save`); the VM's keys and `known_hosts` change only after that. What says to rebuild a
-  VM names it (`mc_cmd`, `handoff.cli_words()`), never a bare `metacomputer build --replace`. Lookups that fail (the VM
+  VM names it (`mc_cmd`, `handoff.cli_words()`), never a bare `metacomputer build --replace`. What the Mac keeps of a
+  finished VM is written before the build stops it for its baseline (scripts/build-vm.sh section 7): a VM that doesn't
+  stop is a finished one, and `metacomputer baseline` ends that build (`build_over`). Lookups that fail (the VM
   listing, `vm_dir`, release tags, where Lume keeps VMs) stop instead of guessing. One
   install per user and one change per VM run at a time: every command that deletes,
   replaces, restores or snapshots a VM, its baseline or checkpoints calls

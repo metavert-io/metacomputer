@@ -524,6 +524,20 @@ def stopped_twice():
             and stop.count("MC_ONE_LOOK") == 2 and 'if vm_run_pid "$name" >/dev/null; then MC_ONE_LOOK=' in stop)
 
 
+def built_before_baseline():
+    """The build's end (scripts/build-vm.sh): what the Mac keeps of a finished VM is settled, and its marker says so (built=),
+    before the VM is stopped for its baseline; the seed disk goes once it has stopped, the marker once the baseline is there.
+    `baseline` does those two for a build that ended in between (tests/test_build_refusals.py)."""
+    b, base, over = raw("scripts/build-vm.sh"), fn_src("bin/metacomputer", "do_baseline"), fn_src("bin/metacomputer", "build_over")
+    clone = '"$LUME" clone "$VM_NAME" "$BASELINE_NAME"'
+    order = [b.find(x) for x in ('|| die "finalize did not take effect"', "_record-build", 'rm -f "$SSH_DIR/hostkey"',
+                                 '> "$SSH_DIR/guest-features"', "printf 'built=%s", '\nvm_stop "$VM_NAME"\n',
+                                 '\nvm_stopped_or_die "$VM_NAME" "copying it to the baseline" "$BUILD_LEFT"',
+                                 '\nrm -f "$RUN_DIR/seed.iso"', clone, '\nrm -f "$BUILD_MARKER"\n')]
+    return (-1 not in order and order == sorted(order) and "grep -q '^built=' \"$marker\"" in over
+            and 'rm -f "$RUN_DIR/seed.iso" "$marker"' in over and 0 < base.find(clone) < base.find("\n  build_over\n"))
+
+
 def two_files_stay_two():
     """A file whose name another has on the Mac's disk is left out, named and never counted as copied: in a stream, onto
     what the Mac had, in the harness's copy, and in what `reset` asks before it deletes (tests/test_guest_import.py)."""
@@ -2643,6 +2657,12 @@ CLAIMS = [
      < raw("scripts/build-vm.sh").find('/build-tools.sh"\nbuild_identity_check') < raw("scripts/build-vm.sh").find('/fetch-artifacts.sh"\nbuild_identity_check')
      < raw("scripts/build-vm.sh").find('> "$BUILD_MARKER"') < raw("scripts/build-vm.sh").find('runner_delete "$vm"') < raw("scripts/build-vm.sh").find("\nmc_gs_run lume_seed\n")
      and 'safe-rmtree.sh" "$SEED"' in fn_src("guests/ubuntu/build.sh", "gs_ubuntu_lume_seed")),
+    ("docs/commands.md", r"A VM that doesn't stop at the build's end, or can't be copied, is built all the same, only without its baseline: the build ends with an error that says so, and `baseline` finishes it once the VM has stopped",
+     lambda m: built_before_baseline()),
+    ("docs/commands.md", r"After a `build` that finished the VM but couldn't make its baseline, it makes it and finishes the build",
+     lambda m: built_before_baseline()),
+    ("SECURITY.md", r"builds delete the Mac's copy, `\$SSH_DIR/hostkey`, and, once the VM has stopped, the seed disk that gave it to the VM \(`RUN_DIR/seed\.iso`, 0600\)\. A build that ends saying the VM's baseline wasn't made leaves that disk, and `metacomputer baseline` deletes it",
+     lambda m: built_before_baseline() and 'chmod 600 "$RUN_DIR/seed.iso"' in fn_src("guests/ubuntu/build.sh", "gs_ubuntu_lume_seed")),
     ("docs/commands.md", r"once you type its name \(no terminal: `--confirm NAME`; `--yes` never counts\)",
      lambda m: "ASSUME_YES" not in vm_delete_src() and "confirm \"" not in vm_delete_src()
      and '[ "$v" = "$VM_NAME" ] || die' in vm_delete_src() and 'vm_lock_or_die "metacomputer vm delete' in vm_delete_src()),

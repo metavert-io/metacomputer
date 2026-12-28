@@ -787,9 +787,11 @@ lume_have=0; lume_ready && lume_have=1
 # The VM, through the first runner that's installed (they all see the same VMs). A listing that fails is
 # "unknown", never "none". A VM without its clean snapshot is an interrupted build only when this checkout's
 # marker says a build of it was under way (scripts/build-vm.sh writes it at the start and removes it at the
-# end); otherwise it may hold work. Neither is ever replaced without --replace-vm (--yes doesn't imply it).
+# end) and hadn't finished the VM (built=: only its snapshot is missing); otherwise it may hold work. Neither is
+# ever replaced without --replace-vm (--yes doesn't imply it).
 # States: none | built | interrupted | nobaseline | snapshotonly (the baseline, no VM) | unknown
 VM_MARKER="${RUN_DIR:-$ROOT/.run}/build-unfinished-$VM_NAME"
+vm_only_snapshot() { grep -q '^built=' "$VM_MARKER" 2>/dev/null; }    # its build finished the VM, not its snapshot
 vm_lookup() { # RUNNER -> the state of VM_NAME and BASELINE_NAME (in its storage location, VM_STORAGE, when it has one:
   # one that can't be told, or whose drive isn't connected, is unknown, never "none")
   local out
@@ -812,7 +814,7 @@ for lb in "$LUME_BIN" "$HOME/.local/bin/mcomp-vm" "$HOME/.local/bin/lume-secure"
   break
 done
 if [ "$vm_state" = vmonly ]; then
-  if [ -f "$VM_MARKER" ]; then vm_state=interrupted; else vm_state=nobaseline; fi
+  if [ -f "$VM_MARKER" ] && ! vm_only_snapshot; then vm_state=interrupted; else vm_state=nobaseline; fi
 fi
 vault_ok=0
 if [ "$major" -ge 15 ] && clt_ok && tool_ok swiftc; then vault_ok=1; fi
@@ -1031,14 +1033,18 @@ FAIL_HINT=("The VM build stopped; its log is the newest build-*.log in ${LOG_DIR
            "If provisioning failed inside the VM, the VM is left running so you can look: metacomputer ssh admin")
 # metacomputer build [--replace]. A build that stops before it begins (no build marker: a refusal, such as settings whose
 # folders are another VM's, or a failed download) makes and deletes no VM, so --replace-vm and the VM to look at aren't
-# offered; its own message says why it stopped.
+# offered; its own message says why it stopped. Nor are they when only the snapshot of the VM it made is missing.
 vm_build() {
   local rc=0
   # config/local.env's VM, whichever computer config/default-vm makes the default for other commands.
   MCOMP_NO_DEFAULT_VM=1 "$ROOT/bin/metacomputer" build "$@" || rc=$?
   [ "$rc" != 0 ] || return 0
-  [ -e "${RUN_DIR:-$ROOT/.run}/build-unfinished-$VM_NAME" ] \
-    || FAIL_HINT=("The VM build stopped before it began, so no VM was made or deleted; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs}).")
+  if [ ! -e "$VM_MARKER" ]; then
+    FAIL_HINT=("The VM build stopped before it began, so no VM was made or deleted; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs}).")
+  elif vm_only_snapshot; then
+    FAIL_HINT=("$VM_NAME is built, but its clean snapshot wasn't made; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs})."
+               "To make it, once the VM has stopped: metacomputer baseline")
+  fi
   return "$rc"
 }
 if [ "$BUILD" = no ]; then
@@ -1047,7 +1053,7 @@ if [ "$BUILD" = no ]; then
     built) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;
     none) echo "  Build it later with: metacomputer build" ;;
     interrupted) warn "left as it is (--no-build): an earlier build of $VM_NAME didn't finish; when you're ready: ./install.sh --replace-vm" ;;
-    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it with metacomputer baseline" ;;
+    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it, and make one, with metacomputer baseline" ;;
     snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with metacomputer reset" ;;
     *) warn "left as it is (--no-build): Lume couldn't list the VMs" ;;
   esac
@@ -1071,6 +1077,9 @@ else
           "To delete it and build it again: ./install.sh --replace-vm" \
           "Everything else is set up." ;;
     nobaseline:*)
+      ! vm_only_snapshot || die "$VM_NAME is built, but its clean snapshot ($BASELINE_NAME) wasn't made; it was left as it is." \
+          "To make it from the VM as it is now, once it has stopped: metacomputer baseline" \
+          "To delete the VM and build a new one: ./install.sh --replace-vm"
       die "$VM_NAME exists without its clean snapshot ($BASELINE_NAME), and nothing says a build of it was under way," \
           "so it may hold your work: it was left as it is." \
           "To keep it and make its current state the clean snapshot: metacomputer baseline" \

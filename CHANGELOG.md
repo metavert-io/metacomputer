@@ -323,6 +323,13 @@ All notable changes to metacomputer are recorded here. The format follows
   finishes a desktop recording, copies the recordings to this Mac and shuts the VM down, and it stops with nothing
   deleted when that copy isn't whole (`--discard-unsynced` goes on without what's missing). `./install.sh --replace-vm`
   copies them too. A VM that couldn't be saved, stopped or deleted keeps its keys and is reached as before.
+- **A `build` that couldn't make the baseline leaves a finished VM, and `metacomputer baseline` finishes the build**
+  (`scripts/build-vm.sh`, `bin/metacomputer`, `install.sh`; docs/commands.md). When the VM didn't stop at the build's end,
+  or couldn't be copied, the VM was fine, but `start` refused its volumes and reference disks ("built before storage
+  support"), `version` and `list` couldn't tell what built it, its private host key stayed on the Mac, and the installer
+  took it for an interrupted build. Now what the Mac keeps of a VM is settled as soon as the VM is finished, the build
+  says that only the baseline is missing, and `metacomputer baseline` makes it once the VM has stopped. A build that
+  fails before that claims nothing of the VM, nor keeps an earlier VM's record.
 - **What says to rebuild a VM names that VM** (`status`, `start`, `volume create`, `secrets bind`, `claude`, `update`,
   the event for an interrupted build). Beside other VMs, some said `metacomputer build --replace`, which is the main or
   default VM's; now it's `metacomputer --vm NAME build --replace`.

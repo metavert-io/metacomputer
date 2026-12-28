@@ -1983,6 +1983,15 @@ do_restore() { # NAME [--yes] [--override]
   RESTORE_VOLUMES="${vols:+$name}" restore_from "$CKPT_PREFIX$name" "checkpoint '$name'" restored
 }
 
+# A build that finished its VM, but couldn't make its baseline (scripts/build-vm.sh: its marker says built=), is over once
+# there is one: the marker goes, and the seed disk the VM had until it stopped.
+build_over() {
+  local marker="$RUN_DIR/build-unfinished-$VM_NAME"
+  grep -q '^built=' "$marker" 2>/dev/null || return 0
+  rm -f "$RUN_DIR/seed.iso" "$marker"
+  ok "the build of $VM_NAME is complete"
+}
+
 do_baseline() {
   parse_flags "$@"
   vm_change_lock "metacomputer baseline"
@@ -2018,6 +2027,7 @@ do_baseline() {
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "clone failed"
   emit_event lifecycle baseline info "The baseline $BASELINE_NAME was replaced by the current state of $VM_NAME" ""
   ok "baseline updated"
+  build_over
   if [ $was_running = 1 ]; then do_start; fi    # (an if, so a baseline of a stopped VM ends with 0)
 }
 

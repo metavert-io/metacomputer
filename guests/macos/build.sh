@@ -23,9 +23,9 @@
 #                    what the offline setup wrote), then the setup's sudo for the rest of the build
 #   lume_provision   scripts/build-vm.sh: the payload over SSH, and provision.sh started as root
 #   lume_progress    scripts/build-vm.sh: how far that got (DONE, FAILED, its last step, or "(ssh unavailable)")
-#   lume_done        scripts/build-vm.sh, last: the setup admin's password into the login Keychain (metacomputer's own
-#                    convention: item metacomputer-macos-admin, account VM_NAME, as the live-view password's), its
-#                    file removed once it's there
+#   lume_done        scripts/build-vm.sh, once the VM is finished: the setup admin's password into the login Keychain
+#                    (metacomputer's own convention: item metacomputer-macos-admin, account VM_NAME, as the live-view
+#                    password's), its file removed once it's there
 
 # The restore image's file: MACOS_IPSW=pinned (MACOS_IPSW_FILE in the folder), or the newest this Mac supports.
 gs_macos_ipsw_dir() { printf '%s' "${MACOS_IPSW_DIR:-$MC_SYS_HOME/.local/share/metacomputer/ipsw}"; }
