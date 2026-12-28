@@ -525,7 +525,9 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
 `metacomputer put HOST_PATH... [--to GUEST_DIR] [--overwrite]` copies files and
 folders into the VM (default `~/Inbox`) over the same tar-over-SSH transport as
 before (no Mac metadata or extended attributes; files owned by the desktop user):
-- each item lands first in a hidden folder inside `GUEST_DIR`;
+- each item lands under the name it has in its own folder. `put .`, `put ..` and a path
+  that ends in `/` copy the folder they reach, under that folder's own name;
+- it lands first in a hidden folder inside `GUEST_DIR`;
 - every regular file is hashed (SHA-256) on the Mac before it's sent and again in the
   VM; any difference, missing file or extra file, and nothing is put in place;
 - a name that's already taken is never overwritten: the copy lands as `name (1).ext`,

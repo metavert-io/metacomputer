@@ -308,6 +308,10 @@ All notable changes to metacomputer are recorded here. The format follows
   one, so `get`, `task finish` and `recordings --sync` kept the later file in place of the first and counted both. Now
   the first stays, the other is left out and named, and the copy says it isn't whole (`get` and `recordings --sync`
   exit with an error; `reset` stops before it deletes anything): copy that file on its own into another folder.
+- **`put .` copies the folder you're in, under its name, and `put` takes names that start with `-` or `@`**
+  (`lib/guest_put.py`; docs/storage.md). `put .` and `put ..` sent everything and then failed the check, and with
+  `--overwrite`, from a folder with no files in it, could empty the folder in the VM instead. Each item now has one name,
+  used for the check, the copy and the move, and the VM's half moves nothing else.
 
 ## [0.10.0] - 2026-12-23
 

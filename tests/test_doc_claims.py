@@ -490,6 +490,16 @@ def two_files_stay_two():
             and '[ "$irc" = 0 ] || die "could not copy' in function_text("do_get"))
 
 
+def put_one_name():
+    """put works out one name for each item (source: a folder's own, for `.`, `..` and a path ending in /) and uses it for
+    the hashes, tar and the move, which refuses any other kind of name (tests/test_storage.py)."""
+    gp, src = raw("lib/guest_put.py"), py_top_fn("lib/guest_put.py", "source")
+    put = gp[gp.index("\ndef put(ssh, files"):gp.index("\ndef main(")]
+    return ('if last in ("", ".", ".."):\n        folder, name = os.path.split(os.path.realpath(path))' in src
+            and "items = [source(f) for f in files]" in put and "os.path.basename(f)" not in put
+            and 'if name in ("", ".", "..") or "/" in name:\n            raise OSError' in gp)
+
+
 def recording_events_fixed():
     """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration and a
     size bound; task.finished: count classes. A sidecar spelling a value in its numbers doesn't reach the event."""
@@ -1568,6 +1578,9 @@ CLAIMS = [
     ("SECURITY.md", r"that one stays \(the first to come, or one the Mac had before\), and the later one is left out, named, and "
                     r"never counted as copied: the copy isn't whole", lambda m: two_files_stay_two()),
     ("SECURITY.md", r"names no file this Mac doesn't have under that name, at that size", lambda m: two_files_stay_two()),
+    ("docs/storage.md", r"`put \.`, `put \.\.` and a path that ends in `/` copy the folder they reach, under that folder's own "
+                        r"name", lambda m: put_one_name()),
+    ("docs/commands.md", r"`put \.` copies the folder you're in, under its name", lambda m: put_one_name()),
     ("docs/commands.md", r"the first is copied, the other is named and the command fails: copy that one on its own into another "
                          r"folder", lambda m: two_files_stay_two()),
     ("SECURITY.md", r"and go on only with `--discard-unsynced`, or when you type `discard` at the prompt that names the "
