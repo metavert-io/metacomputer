@@ -297,6 +297,9 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A human-mode fill works on a page whose address holds another address** (`vault/Human.swift`). A sign-in page like
   `example.com/login?next=https://...` was refused in Firefox and in a normally started Chrome, as if the address bar
   didn't name the page's site.
+- **A single-use card's new number can be used at once** (`vault/PaymentServer.swift`; docs/payments.md, "Add a card, in
+  your own terminal"). After `set --replace` it has a purchase of its own, also while one with the old number is still
+  open, and that one's end leaves it in the vault.
 
 ### Security
 

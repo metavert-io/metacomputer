@@ -63,7 +63,8 @@ Claude Code or Codex. For a reusable card it prints the warning above.
 - `--project DIR` limits it to Claude Code sessions in that folder, as for other secrets.
 - For a new number, run it again with `--replace`. The card keeps its label, sites, limits and caps unless you type one
   again, and what it spent goes on counting; the command says what stayed and what allows more now. An agent card given
-  a site it didn't have asks about every purchase again, until you add `--pay agent`.
+  a site it didn't have asks about every purchase again, until you add `--pay agent`. A single-use card's new number has
+  its own one purchase, and can start it while one with the old number is still open: that one's end leaves it in the vault.
 
 `metacomputer secrets list` shows each card's label, policy, caps and what it spent in its period; never its number, not
 even the last digits.

@@ -716,7 +716,7 @@ extension UnlockServer {
             return payFinish("pay", fields, denied("\(name) is a \(s.kind) secret, not a card" + (s.kind == "shop" ? ": purchases through your Shop account go through `metacomputer shop complete`" : "")), who, approval: "-")
         }
         fields["label"] = s.card_label ?? name
-        if s.single_use == true && (s.spent == true || purchases.values.contains { $0.cardID == (s.id ?? name) }) {
+        if s.single_use == true && (s.spent == true || purchases.values.contains { $0.cardID == (s.id ?? name) && $0.gen == secretGen(s) }) {
             return payFinish("pay", fields, denied("\(name) is a single-use card and its one purchase has started already"), who, approval: "-")
         }
         if !s.origins.isEmpty && !s.origins.contains(origin) {
@@ -1035,7 +1035,8 @@ extension UnlockServer {
     // MARK: ending one
 
     /// The purchase ends: its record (the parts it filled, whether it counts against the caps); a single-use card that
-    /// gave out any part is deleted from the vault.
+    /// gave out any part is deleted from the vault, unless it has a new number by then (one that's unused, or that another
+    /// purchase holds).
     @discardableResult
     func endPurchase(_ pu: Purchase, outcome: String, _ who: Requester?) -> [String: Any] {
         purchases[pu.key] = nil
@@ -1051,10 +1052,14 @@ extension UnlockServer {
         if let w = who { rec["requester"] = w.record }
         if pu.singleUse && pu.counted {
             do {
+                var deleted = false
                 try updateVault(paths, key) { p in
-                    if let s = p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID { p.secrets[pu.name] = nil }
+                    guard let s = p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID, s.spent == true,
+                          !purchases.values.contains(where: { $0.cardID == pu.cardID && $0.gen == secretGen(s) }) else { return }
+                    p.secrets[pu.name] = nil
+                    deleted = true
                 }
-                rec["single_use_deleted"] = true
+                if deleted { rec["single_use_deleted"] = true }
             } catch { say("          (couldn't delete the single-use card \(pu.name))") }
         }
         record(rec)

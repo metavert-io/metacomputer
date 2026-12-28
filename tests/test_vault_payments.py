@@ -2061,6 +2061,36 @@ def run(td, procs):
         check("what the card spent before goes on counting toward its caps after a new number", rc == rc2 == 0 and before == "USD 3.00"
               and spent("countcard") == before, (before, spent("countcard"), out[-400:]))
 
+        # A single-use card's number, given to a shop that declines it, and a new one put in while that purchase is still open
+        def names():
+            return [x["name"] for x in json.loads(client("list", "--json").stdout or "{}").get("secrets", [])]
+
+        def buy(name, *fill):
+            r_ = client("pay", name, "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", *fill)
+            return js(r_.stdout).get("purchase_id"), js(r_.stdout).get("filled"), js(r_.stdout).get("reason")
+
+        def done(key):
+            """Ends a purchase; for each of the card's that has ended, whether the card was deleted with it, as the log has it."""
+            client("pay", "--purchase", key or "0" * 32, "--done")
+            return [x.get("single_use_deleted") is True for x in audit_recs() if x.get("op") == "pay_end" and x.get("name") == "oncecard"]
+        number = ("--fill", "number=#cc")
+        rc, _ = card_tty("oncecard", ["--label", "Once Card", "--pay", "agent", "--single-use", "--currency", "USD", "--max-purchase", "20"],
+                         number=NUMBER2)
+        old_, used, _ = buy("oncecard", *number)
+        again = buy("oncecard", *number)[2]
+        rc2, _ = card_tty("oncecard", ["--replace"], number=NUMBER2)
+        new_, used2, why = buy("oncecard")
+        end = done(old_)
+        left = names()
+        check("a single-use card's new number buys at once, also while a purchase with the old one is open, and that one's end leaves it in "
+              "the vault", rc == rc2 == 0 and used == ["number"] and "its one purchase has started already" in (again or "") and new_ and not why
+              and end == [False] and "oncecard" in left, (used, again, new_, why, end, left))
+        r = client("pay", "--purchase", new_ or "0" * 32, "--vm", "pvm", "--field", "number", "--selector", "#cc")
+        rc3, _ = tty([BIN, "policy", "oncecard", "--max-purchase", "50"], [("Vault passphrase", PASS + "\n")])
+        end = done(new_)
+        check("...the new number's own purchase is still its only one: its end deletes the card, also when the card's caps have changed meanwhile",
+              r.returncode == rc3 == 0 and end == [False, True] and "oncecard" not in names(), (rc3, end, names(), r.stdout[-300:]))
+
     # --- 8. human mode: the total after its label, then the focused field ------------------------------------------------------
     with section('8. human mode: the total after its label, then the focused f'):
         sflag("human-totals", json.dumps(["total $9.99 Shipping $1.00"]))

@@ -1074,6 +1074,17 @@ def caps_currency_kept():
             and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap)
 
 
+def single_use_per_number():
+    """A single-use card's one purchase is the one of the number it has now: opPay refuses a second one for that alone, and a
+    purchase's end deletes the card only when it's spent and no other open purchase holds its number."""
+    ps = raw("vault/PaymentServer.swift")
+    f = ps[ps.index("    func endPurchase("):]
+    return ("purchases.values.contains { $0.cardID == (s.id ?? name) && $0.gen == secretGen(s) }) {" in ps
+            and "(s.id ?? pu.name) == pu.cardID, s.spent == true," in f
+            and "!purchases.values.contains(where: { $0.cardID == pu.cardID && $0.gen == secretGen(s) }) else { return }" in f
+            and f.index("purchases[pu.key] = nil") < f.index("s.spent == true,"))
+
+
 def audit_numbers():
     """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only under a right creation MAC; lastAuditEvent goes
     back through the log to the last record that counts, and audit() asks it with the key it writes with."""
@@ -4842,6 +4853,9 @@ CLAIMS = [
                          r"caps are in \(USD unless you say\)\. To change it, give every cap again in the new one:\s+`policy` names any "
                          r"you left out, and changes nothing",
      lambda m: caps_currency_kept()),
+    ("docs/payments.md", r"A single-use card's new number has\s+its own one purchase, and can start it while one with the old number is "
+                         r"still open: that one's end leaves it in the vault\.",
+     lambda m: single_use_per_number()),
     ("docs/payments.md", r"Spending the caps can't count .*? stops that card's or entry's purchases until it ages out of the caps' "
                          r"period; `policy` says so\s+when you set them, and a cap on each purchase alone \(`--max-purchase`\) isn't held up",
      lambda m: caps_currency_kept()),
