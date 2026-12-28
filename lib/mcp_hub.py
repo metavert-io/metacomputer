@@ -98,6 +98,8 @@ WRITE_TIMEOUT_S = 30                # a driver that doesn't take a message withi
 LOG_MAX = 5 << 20                   # hub.log is rotated (one old copy) past this, at start and while it runs
 NOTE_REPEAT_MAX = 5                 # the same kind of note at most this often per NOTE_WINDOW_S, then one summary
 NOTE_WINDOW_S = 60.0
+RECORDING_ASK_S = 60                # the driver is asked whether a recording still runs at most this often, and one it gives no
+RECORDING_ASKS = 10                 # word on this many times in a row (about ten minutes) doesn't count as running any more
 BAD_UPSTREAM_MAX = 50               # unusable messages from the driver within BAD_UPSTREAM_WINDOW_S: the hub hangs up
 BAD_UPSTREAM_WINDOW_S = 60.0
 LEASE_TICK_S = 1.0                  # how often the lease keeper looks
@@ -988,6 +990,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.zooms = collections.OrderedDict()       # (session, window_id) -> the last zoom region (screenshot pixels)
         self.recordings = {}        # driver session label ("" = the default) -> when it started recording
         self._rec_checked = 0.0
+        self._rec_unsure = {}       # (label, when it started) -> asks in a row with no word on it (recording_active)
         self.progress = {}          # upstream progress token -> (client, the client's token)
         self.act_seq = 0            # acting calls passed on (a cached list_windows is valid only within one)
         self._live = (0.0, -1, None)
@@ -2832,24 +2835,47 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     # --- state ---------------------------------------------------------------------------
     def recording_active(self):
-        """Is a driver recording running? Checked against the driver at most once a minute."""
+        """Is a driver recording running? The driver is asked, at most once in RECORDING_ASK_S, and one it says has ended
+        doesn't count any more. One it gives no word on may still run, so it counts, but only until the driver has been
+        asked RECORDING_ASKS times in a row: a look that fails doesn't end a recording, and a lost one doesn't keep the
+        hub for good."""
         if not self.recordings:
             return False
         if not self.connected():
             self.recordings.clear()
             return False
-        if time.time() - self._rec_checked < 60:
+        if time.time() - self._rec_checked < RECORDING_ASK_S:
             return True
         self._rec_checked = time.time()
-        for label in list(self.recordings):
-            r = self.ask_up("tools/call", {"name": "get_recording_state",
-                                           "arguments": {"session": label} if label else {}}, timeout=10)
-            res = (r or {}).get("result") or {}
-            sc = res.get("structuredContent")
-            # Only an answer that says so ends it: with none in time, an error, or one with no state, it may still run.
-            if isinstance(sc, dict) and not res.get("isError") and not sc.get("recording") and not sc.get("video_active"):
-                self.recordings.pop(label, None)
+        before, self._rec_unsure = self._rec_unsure, {}
+        for label, began in list(self.recordings.items()):
+            on, asks = self.still_recording(label), before.get((label, began), 0) + 1
+            if on or self.recordings.get(label) != began:    # (or it has ended, or another begun, in the meantime)
+                continue
+            if on is None and asks < RECORDING_ASKS:
+                self._rec_unsure[label, began] = asks
+                continue
+            self.recordings.pop(label, None)
+            if on is None:
+                self.note(f"the driver has said nothing about a recording {asks} times in a row: it doesn't count as "
+                          "running any more", kind="recording")
         return bool(self.recordings)
+
+    def still_recording(self, label):
+        """What the driver says of a recording that this driver session started: True, False, or None when that can't be
+        told (no answer in time, an error, no state). It's asked in that session first, which keeps the session, and the
+        recording with it, from ending unused. It has one recorder, whatever session asks, so when it refuses to answer
+        there (it has ended the session, say) it's asked once more without one."""
+        for args in ([{"session": label}] if label else []) + [{}]:
+            r = self.ask_up("tools/call", {"name": "get_recording_state", "arguments": args}, timeout=10)
+            if not r:
+                return None                          # (another question would wait as long again)
+            res = r.get("result")
+            if isinstance(res, dict) and not res.get("isError"):
+                sc = res.get("structuredContent")
+                on = sc.get("recording") if isinstance(sc, dict) else None
+                return on or sc.get("video_active") is True if isinstance(on, bool) else None
+        return None
 
     def busy(self):
         return bool(self.active_clients()) or bool(self.pending)
@@ -2864,10 +2890,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 "recordings": len(self.recordings)}
 
     def idle_for(self):
-        if self.busy() or self.recording_active() or in_use(self.use_report()):
-            return 0.0
-        if self.held_for_handoff():
-            self.last_activity = time.time()     # the idle time starts again once the handoff has ended
+        """How long nothing has used the hub. What uses it now counts up to now: the idle time starts when that ends (a
+        client leaves, a recording stops, a key is let go, a handoff ends), never before."""
+        if self.busy() or self.recording_active() or in_use(self.use_report()) or self.held_for_handoff():
+            self.last_activity = time.time()
             return 0.0
         return time.time() - self.last_activity
 

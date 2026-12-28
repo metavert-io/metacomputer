@@ -2766,11 +2766,14 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   restarting for it when it's alone; the driver dropping fails the pending
   request clearly and the next call reconnects;
 - the stops the hub decides on itself: idle exit waits for a key a site made that's held, for a window that shows one
-  and for a `secrets capture --begin` shield, and a client with other settings is told that one of these, or a driver
-  recording, keeps the hub; an odd answer of the driver's about a recording, an error or one that says nothing leaves
-  it counted as running; a restart decided on while nothing used the hub is off, not put off, once a client has
-  connected, while a call still runs or when the dispatch lock can't be had; and a look at whether it's idle that
-  fails doesn't end the hub;
+  and for a `secrets capture --begin` shield, its idle time starts when that ends (the hub still knows a released
+  value then), and a client with other settings is told that one of these, or a driver recording, keeps the hub; a
+  restart decided on while nothing used the hub is off, not put off, once a client has connected, while a call still
+  runs or when the dispatch lock can't be had; and a look at whether it's idle that fails doesn't end the hub;
+- a driver recording the driver can't be asked about: refused in the session that started it (one the driver ended),
+  it's asked without a session, and the hub goes by that; an odd answer, an error, one that says nothing or none
+  leaves the recording counted as running nine asks in a row, any answer that says it runs starts the count again, and
+  the tenth ends it for idle exit, a restart for other settings and `hub stop --if-idle`, with a line in `hub.log`;
 - limits: a client message over the limit gets an error and its connection
   closes while the others carry on; a driver message over the limit, and a driver
   line that never ends, fail the request and drop the driver connection (memory

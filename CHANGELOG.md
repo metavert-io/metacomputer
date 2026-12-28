@@ -322,8 +322,9 @@ All notable changes to metacomputer are recorded here. The format follows
   prompt lists are checked before the hub uses or saves them: one of the wrong shape isn't used and the one from before
   stays, and a saved copy that's damaged or of the wrong shape, from an earlier version too, is passed over and replaced
   at the next connection, with nothing to delete by hand. An answer whose structured part isn't an object is malformed
-  like the others the hub passes on to no one. A driver recording counts as running until an answer says it isn't: a
-  look at it that gets no answer in time, or an error, no longer lets the hub exit in the middle of it.
+  like the others the hub passes on to no one. A driver recording counts as running until the driver says it isn't, or
+  has given no word on it ten times in a row, a minute apart: a look at it that gets no answer in time, or an error,
+  doesn't end the hub in the middle of it.
 - **Nothing in the driver's lists speaks in the hub's name** (`lib/hub_notes.py` reserve, `lib/mcp_hub.py`; SECURITY.md
   "Hidden page text"). Words that open like the hub's notes and keys named like its own are marked as the virtual
   computer's in tool, resource and prompt lists and in the handshake too, as in every other answer: fresh from the
@@ -333,8 +334,8 @@ All notable changes to metacomputer are recorded here. The format follows
   "What holds the computer, and ending a hold"). Its exit when idle (`HUB_IDLE`) and its restart for a client with other
   settings look at the same things as `metacomputer hub stop --if-idle` now, so neither drops the key or ends the
   window's shield. That client is told what keeps the hub; `metacomputer secrets held` lists it, and `metacomputer secrets
-  release` ends it. On a cloud computer that pauses when nothing is connected, the hub's connection keeps it running
-  until then.
+  release` ends it. The hub's idle time starts then, so what you released stays released for the next client. On a cloud
+  computer that pauses when nothing is connected, the hub's connection keeps it running until then.
 - **A very long answer is checked for hidden text as far as the check reads** (`lib/hidden_text.py`; SECURITY.md "Hidden
   page text"). More rows, windows or blocks of text than its limit no longer end the check early: what's inside the limit
   is looked at and marked, and so is what follows the list, until the check's totals or its time are used up. The note

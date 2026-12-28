@@ -248,9 +248,9 @@ for line in sys.stdin:
     elif name == "stop_recording":
         recording.pop(sess, None)
         ok(mid, "stopped", {"recording": False})
-    elif name == "get_recording_state":
-        if not said("recording", mid):
-            ok(mid, "state", {"recording": bool(recording.get(sess)), "video_active": bool(recording.get(sess))})
+    elif name == "get_recording_state":  # (one recorder, whatever session started it or asks)
+        if not (sess and said("recording_in", mid)) and not said("recording", mid):
+            ok(mid, "state", {"recording": bool(recording), "video_active": bool(recording)})
     elif name == "end_session":
         recording.pop(sess, None)
         ok(mid, f"ended {sess}", {"active": False})
@@ -377,7 +377,8 @@ def set_windows(ws):
 
 def say(what, **answer):
     """What the stand-in driver answers from now on, whatever its shape, to initialize, tools (tools/list), resources,
-    prompts or recording (get_recording_state): the answer's fields. None given: its own answers again."""
+    prompts, recording (get_recording_state) or recording_in (one that names a session): the answer's fields. None given:
+    its own answers again."""
     p = os.path.join(STATE, f"say_{what}.json")
     if answer:
         with open(p + ".tmp", "w") as f:
@@ -645,6 +646,19 @@ def session_checks():
     r.stop()
 
 
+def stays(r, long_idle=False):
+    """Is the hub still up after its loop has looked three more times whether it's idle? long_idle: when its last use was
+    long ago."""
+    real, seen = r.hub.idle_for, []
+    if long_idle:
+        r.hub.last_activity = time.time() - 9999
+    r.hub.idle_for = lambda: seen.append(real()) or seen[-1]
+    try:
+        return wait_until(lambda: len(seen) >= 3 or not r.t.is_alive(), 20) and r.t.is_alive()
+    finally:
+        r.hub.idle_for = real
+
+
 def lifecycle_checks():
     print("idle exit, recordings, settings, the driver dropping")
     r = Running(idle_s=1)
@@ -666,8 +680,8 @@ def lifecycle_checks():
     r.t.join(5)
     check("…but not while a driver recording runs; it exits once the recording stops", alive and not r.t.is_alive())
 
-    # The hub asks the driver whether the recording still runs. Only an answer that says it doesn't ends it for the hub:
-    # an odd one, an error or none changes nothing, and none of them ends the hub.
+    # The hub asks the driver whether the recording still runs. An answer that says it doesn't ends it for the hub; an odd
+    # one, an error or none doesn't, unless the driver goes on like that (below), and none of them ends the hub.
     r = Running(idle_s=1)
     h = client(r, session="rec")
     h.call("start_recording", {})
@@ -696,6 +710,88 @@ def lifecycle_checks():
         r.t.join(20)
     check("…and once it has stopped, the hub exits", not r.t.is_alive() and (r.server.why or "").startswith("idle"),
           r.server.why)
+
+    # Asked in the session that started the recording, the driver can refuse (it has ended that session, say). That says
+    # nothing about the recording: it has one recorder, so the hub asks again without a session.
+    def recording_hub():
+        r = Running(idle_s=1)
+        h = client(r, session="rec")
+        h.call("start_recording", {})
+        h.close()
+        wait_until(lambda: not r.hub.active_clients(), 10)
+        return r
+    ended = "session 'rec' has ended; call start_session with session 'rec' to start it again, or use a new session label"
+    stopped = dict(text, structuredContent={"recording": False, "video_active": False})
+    r = recording_hub()
+    say("recording_in", result={"content": [{"type": "text", "text": ended}], "isError": True, "structuredContent": {
+        "status": "refused", "refusal": {"code": "session_ended", "message": ended}}})
+    n0, r.hub._rec_checked = len(tool_calls("get_recording_state")), 0.0
+    asked = wait_until(lambda: len(tool_calls("get_recording_state")) > n0, 20)
+    kept = (stays(r), len(r.hub.recordings))
+    named = [(c["msg"]["params"].get("arguments") or {}).get("session") for c in tool_calls("get_recording_state")[n0:]]
+    check("the driver refuses to say it for the session that started the recording: the hub asks once more without a "
+          "session, and stays while something is being recorded", asked and named == ["rec", None] and kept == (True, 1),
+          (asked, named, kept))
+    say("recording", result=stopped)
+    r.hub._rec_checked = 0.0
+    r.t.join(20)
+    check("…and it exits once that answer says nothing is", not r.t.is_alive() and (r.server.why or "").startswith("idle"),
+          (r.t.is_alive(), r.server.why))
+    say("recording_in")
+    say("recording")
+    r.stop()
+
+    # A driver that goes on giving no word on it: the recording counts for RECORDING_ASKS asks in a row, then no more.
+    r = recording_hub()
+    idle_for, r.hub.idle_for = r.hub.idle_for, lambda: 0.0        # (only this test asks)
+    ask_up, most = r.hub.ask_up, mcp_hub.RECORDING_ASKS
+    n0 = os.path.getsize(mcp_hub.paths(r.env)["log"])
+
+    def looks(n):
+        """What recording_active says, asked n times, each as if a minute had passed."""
+        said = set()
+        for _ in range(n):
+            r.hub._rec_checked = 0.0
+            said.add(r.hub.recording_active())
+        return said
+
+    def lines():
+        with open(mcp_hub.paths(r.env)["log"]) as f:
+            f.seek(n0)
+            return [x for x in f if "about a recording" in x]
+    say("recording", **odd["no state"])
+    first = looks(most - 1)
+    say("recording")                                              # (it says that it's recording)
+    word = looks(1)
+    say("recording", **odd["an error"])
+    then = looks(most - 2)
+    r.hub.ask_up = lambda *_a, **_k: None                         # (no answer in time)
+    then |= looks(1)
+    use, before = mcp_hub.in_use(r.hub.use_report()), lines()
+    check(f"with no word on it a recording counts as running, up to {most - 1} asks in a row; one answer that says it runs, "
+          "and the count starts again", (first, word, then, use, before) == ({True}, {True}, {True}, "a recording is running", []),
+          (first, word, then, use, before))
+    last, use, after = looks(1), mcp_hub.in_use(r.hub.use_report()), lines()
+    check(f"…after {most} it doesn't any more, for idle exit, a restart for other settings and `hub stop --if-idle` alike, "
+          "and hub.log says so once", last == {False} and use is None and len(after) == 1, (last, use, after))
+    r.hub.ask_up, r.hub.idle_for = ask_up, idle_for
+    say("recording")
+    r.t.join(20)
+    check("…and the hub exits", not r.t.is_alive() and (r.server.why or "").startswith("idle"), (r.t.is_alive(), r.server.why))
+    r.stop()
+
+    r = recording_hub()
+    idle_for, r.hub.idle_for, ask_up = r.hub.idle_for, lambda: 0.0, r.hub.ask_up
+
+    def restarted(*_a, **_k):                                     # (stopped, and another begun, while the driver answers)
+        r.hub.recordings["rec"] = time.time()
+        return {"result": stopped}
+    r.hub.ask_up, r.hub._rec_checked = restarted, 0.0
+    on = r.hub.recording_active()
+    check("an answer about a recording that has ended says nothing about one begun meanwhile", on and len(r.hub.recordings) == 1,
+          (on, r.hub.recordings))
+    r.hub.ask_up, r.hub.idle_for = ask_up, idle_for
+    r.stop()
 
     r = Running(idle_s=1)
     real, seen = r.hub.idle_for, []
@@ -762,18 +858,6 @@ def own_stop_checks():
             f.seek(n0)
             return words in f.read()
 
-    def stays(r, long_idle=False):
-        """Is the hub still up after its loop has looked three more times whether it's idle? long_idle: when its last use
-        was long ago."""
-        real, seen = r.hub.idle_for, []
-        if long_idle:
-            r.hub.last_activity = time.time() - 9999
-        r.hub.idle_for = lambda: seen.append(real()) or seen[-1]
-        try:
-            return wait_until(lambda: len(seen) >= 3 or not r.t.is_alive(), 20) and r.t.is_alive()
-        finally:
-            r.hub.idle_for = real
-
     def refused(r):
         """What a client with other settings is told; None when it's let in."""
         try:
@@ -790,8 +874,8 @@ def own_stop_checks():
         cap.ttl = 0                                      # (past its time, but its window still shows it)
 
     def let_go(cap):
-        cap.ttl = 0
         cap.release()
+        cap.ttl = 0
         cap.end()
     kinds = {"a held value": hold, "a window that shows one": show,
              "a `secrets capture --begin` shield": lambda cap: cap.begin(W, None, 60)}
@@ -801,9 +885,16 @@ def own_stop_checks():
         kept = stays(r, long_idle=True)
         still = bool(r.hub.capture.held_values() or r.hub.capture.any_shield())
         let_go(r.hub.capture)
+        after = stays(r)
+        known = {w for w, _digest in r.hub.capture.released}
+        check(f"idle exit waits for {name}, however long; its idle time starts when that ends"
+              + (", so the hub still knows what the owner released" if begin is hold else ""),
+              kept and still and after and known == ({W} if begin is hold else set()), (kept, still, after, known, r.server.why))
+        r.server.idle_s = 0.2
         r.t.join(20)
-        check(f"idle exit waits for {name}; the hub exits once that's over", kept and still and not r.t.is_alive()
-              and (r.server.why or "").startswith("idle"), (kept, still, r.server.why))
+        check("…and the hub exits once it has passed", not r.t.is_alive() and (r.server.why or "").startswith("idle"),
+              r.server.why)
+        r.stop()
 
     r = Running()
     told, wrong = {}, []

@@ -2472,13 +2472,16 @@ CLAIMS = [
                         r"file and still that connection's, and without waiting", lambda m: read_keeps_own_claim()),
     ("SECURITY.md", r"The hub's own exit when idle \(`HUB_IDLE`\) and its restart for a client with other settings ask the "
                     r"same, so a key isn't dropped, nor a window's display ended while it still shows one, because nobody was "
-                    r"connected: the hub stays until the hold has ended, and that client is refused and told what keeps it",
-     lambda m: one_question()),
+                    r"connected: the hub stays until the hold has ended, and that client is refused and told what keeps it\. "
+                    r"The hub's idle time starts when the hold ends", lambda m: one_question()),
     ("architecture.md", r"with something using the hub by then, the restart is off \(never kept for later\)",
      lambda m: one_question()),
     ("architecture.md", r"What uses it \(`in_use`, the same for idle exit, a restart for other settings and `hub stop "
-                        r"--if-idle`\): a client, a call in flight or left running, a driver recording",
-     lambda m: one_question()),
+                        r"--if-idle`\): a client, a call in flight or left running, a driver recording \(it asks the driver "
+                        r"before exiting while one was started through it; one the driver gives no word on counts until "
+                        r"it has been asked (\d+) times in a row, once a minute\)",
+     lambda m: one_question() and mcp_hub.RECORDING_ASK_S == 60 and mcp_hub.RECORDING_ASKS == int(m[1])
+     and "if on is None and asks < RECORDING_ASKS:" in hub_src()),
     ("docs/commands.md", r"The hub exits after this long with nothing using it: no client, no call or driver recording "
                          r"running, no key a site made held or on display", lambda m: one_question()),
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
@@ -6947,7 +6950,8 @@ def one_question():
     return (mcp_hub.in_use(free) is mcp_hub.idle_reason(free) is None
             and all(mcp_hub.in_use(dict(free, **u)) and mcp_hub.idle_reason(dict(free, **u)) == mcp_hub.in_use(dict(free, **u))
                     for u in uses)
-            and "or in_use(self.use_report()):\n            return 0.0" in fn("idle_for")
+            and "or in_use(self.use_report()) or self.held_for_handoff():\n            self.last_activity = time.time()\n"
+            "            return 0.0" in fn("idle_for")
             and "why = in_use(use)" in fn("on_hello") and "if self.server and not why:" in fn("on_hello")
             and "used = in_use(self.hub.use_report())" in fn("_gated_stop")
             and fn("_gated_stop").index("owners.acting()") < fn("_gated_stop").index("in_use(")

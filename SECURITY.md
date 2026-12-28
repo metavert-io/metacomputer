@@ -4516,8 +4516,9 @@ code than this install (started before an update or a pull) and can't answer, th
 no client connected, no call running, no recording, nothing held or shown. The hub's own exit when idle (`HUB_IDLE`) and
 its restart for a client with other settings ask the same, so a key isn't dropped, nor a window's display ended while it
 still shows one, because nobody was connected: the hub stays until the hold has ended, and that client is refused and
-told what keeps it. (On a cloud computer that pauses when nothing is connected, the hub's connection keeps it running
-meanwhile.)
+told what keeps it. The hub's idle time starts when the hold ends, so it still knows what you released for a client that
+comes back within `HUB_IDLE`. (On a cloud computer that pauses when nothing is connected, the hub's connection keeps it
+running meanwhile.)
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in

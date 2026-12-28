@@ -194,9 +194,11 @@ marker), and at a call's result after the bot check's marks.
   `metacomputer stop`, or on `metacomputer hub stop`. What uses it (`in_use`, the
   same for idle exit, a restart for other settings and `hub stop --if-idle`): a
   client, a call in flight or left running, a driver recording (it asks the driver
-  before exiting while one was started through it), and a key a site made that's
-  held or on display in a window (`metacomputer secrets held` lists them), which
-  would be dropped and its window's shield ended with the hub.
+  before exiting while one was started through it; one the driver gives no word on
+  counts until it has been asked 10 times in a row, once a minute), and a key a
+  site made that's held or on display in a window (`metacomputer secrets held`
+  lists them), which would be dropped and its window's shield ended with the hub.
+  The idle time starts when the last of these ends.
 - **Multiplexing.** Each client's JSON-RPC ids are rewritten on the way to the
   driver (`c<client>.<n>`) and restored on the way back, so each answer reaches
   only its client. `initialize`, `tools/list`, `ping` and `logging/setLevel` are
