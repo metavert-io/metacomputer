@@ -803,17 +803,26 @@ def refuses_over_limit():
 
 
 def modes_read():
-    """A delivery mode as lib/batch_steps.py reads it in a call, in a batch and in a step of it."""
+    """A delivery mode as lib/batch_steps.py reads it in a call and for a batch, and what it makes of a step's own."""
     b, takes = normaliser(), {"properties": {"delivery_mode": {}}}
     schemas = {"click": takes, "run_steps": takes}
 
     def read(given):
-        batch = b.normalize_call("run_steps", dict(given, steps=[{"click": dict(given)}]), schemas)
         return {(a.get("delivery_mode"), "dispatch" in a) for a in
-                (b.normalize_call("click", dict(given), schemas), batch, batch["steps"][0]["args"])}
+                (b.normalize_call("click", dict(given), schemas),
+                 b.normalize_call("run_steps", dict(given, steps=[{"click": {}}]), schemas))}
+
+    def step(given):
+        try:
+            return b.normalize_call("run_steps", {"steps": [{"click": {}}, {"click": dict(given)}]}, schemas)["steps"][1]["args"]
+        except b.Refused as e:
+            return str(e)[:7]
     return (read({"delivery_mode": "FOREGROUND"}) == read({"dispatch": "foreground"}) == {("foreground", False)}
             and read({"delivery_mode": "auto"}) == read({"delivery_mode": None, "dispatch": "foreground"})
-            == {("background", False)})
+            == {("background", False)} and step({"delivery_mode": None}) == {}
+            and all(step({"delivery_mode": m}) == {"delivery_mode": m} for m in ("foreground", "background"))
+            and all(step(g) == "step 2:" for g in ({"delivery_mode": "FOREGROUND"}, {"delivery_mode": "auto"},
+                                                   {"dispatch": "foreground"})))
 
 
 def normalised_first():
@@ -1439,9 +1448,11 @@ CLAIMS = [
                     r"pinned version \(`lib/batch_steps\.py`\), before any guard",
      lambda m: normalised_first()),
     ("SECURITY.md", r"A call the hub can't normalise isn't passed on", lambda m: normalised_first()),
-    ("SECURITY.md", r"A delivery mode is read the driver's way as well, for a call, a batch and each of its steps: "
-                    r"`foreground` in any case, anything else `background`, and `dispatch`, its old name, only where there's "
-                    r"no `delivery_mode`",
+    ("SECURITY.md", r"A delivery mode is read the driver's way as well: in a call, and for a batch, `foreground` in any case, "
+                    r"anything else `background`, and `dispatch`, its old name, only where there's no `delivery_mode`\. A "
+                    r"batch's step has a mode of its own only as `foreground` or `background`: one that's null counts as left "
+                    r"out, so the batch's mode counts, and for any other, or `dispatch`, the hub refuses the batch as the "
+                    r"driver does, and says which step it is",
      lambda m: modes_read()),
     # Human mode and human pacing (lib/pacing.py, the hub's BROWSER_PACING)
     ("SECURITY.md", r"\*\*Human pacing \(`BROWSER_PACING=human`, the default\)\.\*\*",

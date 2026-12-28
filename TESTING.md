@@ -2855,9 +2855,10 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   `type_text_chars` and `run_actions` are guarded as type_text and run_steps, typing pauses written as `{type: ...}`
   or a string count in pacing's budget, a mixed batch of shorthand forms is paced and guarded step by step, and
   `triple_click` and pixels sent as strings reach the coordinate guard. (Against the hub of dba0af9 these fail.)
-  A `delivery_mode` is read as the driver's dispatch reads it, in a call, a batch and each of its steps (`foreground` in
-  any case, anything else as background, its old name `dispatch` only without one), so a step in the background of a
-  foreground batch counts as one that may use the driver's own devices, however its mode is written.
+  A `delivery_mode` is read as the driver's dispatch reads it, in a call and for a batch (`foreground` in any case,
+  anything else as background, its old name `dispatch` only without one). A step's own is `foreground` or `background`,
+  in every form of a step; null, like none, takes the batch's, and the device guard judges the step by that; any other
+  mode, or `dispatch`, is refused with the step's number and nothing is sent.
   Rewrites chain to a fixed point (a key name, hotkey or press alias with a symbol key ends as type_text: 1,007
   cases); 200,000-digit near-numbers are read in linear time and strings over 64 characters aren't tried; a batch over
   64 items is refused on the list as sent, before folding, by the normaliser and by the hub.

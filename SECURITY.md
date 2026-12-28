@@ -451,9 +451,11 @@ skipped the coordinate guard). So the hub normalises each call once, as it arriv
 rules for the pinned version (`lib/batch_steps.py`), before any guard; every guard and human pacing read that
 normalised call, and it's what the hub sends the driver. The canonical forms are a fixed point of the driver's own
 normalisation, so what the guards checked is what runs (rewrites are applied until nothing changes, as the driver's
-own second pass would). A delivery mode is read the driver's way as well, for a call, a batch and each of its steps:
-`foreground` in any case, anything else `background`, and `dispatch`, its old name, only where there's no
-`delivery_mode`. A step the driver would refuse is left as it came (the driver then refuses the whole batch
+own second pass would). A delivery mode is read the driver's way as well: in a call, and for a batch, `foreground` in any
+case, anything else `background`, and `dispatch`, its old name, only where there's no `delivery_mode`. A batch's step has
+a mode of its own only as `foreground` or `background`: one that's null counts as left out, so the batch's mode counts,
+and for any other, or `dispatch`, the hub refuses the batch as the driver does, and says which step it is. Any other step
+the driver would refuse is left as it came (the driver then refuses the whole batch
 before running any of it), and argument spellings no guard reads (key names, scroll deltas) are left to the driver.
 A batch over the driver's 64 items is refused on the list as sent, before trailing reads are folded, as the driver
 does. Numbers in strings are read in one linear pass, and a number field holding a string over 64 characters is

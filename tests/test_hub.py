@@ -3423,7 +3423,7 @@ def normalize_checks():
     check("a batch: its own scalars coerced, the latest trailing read folded into observe (explicit fields win), a "
           "trailing zoom kept last", b["pid"] == 88 and b["delay_ms"] == 150 and b["observe"] == {"query": "q"}
           and b["steps"] == [{"tool": "type_text", "args": {"text": "x"}}, {"zoom": {"x1": 0}}], b)
-    # (what's given, the mode the driver's dispatch makes of it)
+    # (what a call or a batch is given, the mode the driver's dispatch makes of it)
     modes = [({"delivery_mode": "foreground"}, "foreground"), ({"delivery_mode": "Foreground"}, "foreground"),
              ({"delivery_mode": "background"}, "background"), ({"delivery_mode": "BACKGROUND"}, "background"),
              ({"delivery_mode": "auto"}, "background"), ({"delivery_mode": " foreground "}, "background"),
@@ -3433,28 +3433,48 @@ def normalize_checks():
              ({"dispatch": "background", "delivery_mode": "FOREGROUND"}, "foreground"), ({}, None)]
 
     def read_as(given):
-        """The mode of a call, of a batch, and of a step (in a foreground batch) that is given this."""
-        at = dict(given, x=1, y=1)
-        got = [batch_steps.normalize_call("click", dict(at), sch),
-               batch_steps.normalize_call("run_steps", dict(given, steps=[{"wait_for": {"text": "x"}}]), sch),
-               batch_steps.normalize_call("run_steps", {"delivery_mode": "foreground", "steps": [{"click": at}]},
-                                          sch)["steps"][0]["args"]]
+        """The mode of a call and of a batch that is given this."""
+        got = [batch_steps.normalize_call("click", dict(given, x=1, y=1), sch),
+               batch_steps.normalize_call("run_steps", dict(given, steps=[{"wait_for": {"text": "x"}}]), sch)]
         return [a.get("delivery_mode") for a in got if "dispatch" not in a]
-    wrong = [(g, want, read_as(g)) for g, want in modes if read_as(g) != [want] * 3]
-    check("a delivery mode is read as the driver's dispatch reads it, in a call, a batch and each of its steps: foreground "
-          "in any case, anything else background, `dispatch` (its old name) only without a delivery_mode", not wrong, wrong[:3])
-    moves = {"tool": "move_cursor", "args": {"x": 1, "y": 1, "dispatch": "auto"}}
-    check("…and a tool that takes no mode keeps what it was given", N(moves, sch) == moves, N(moves, sch))
+    wrong = [(g, want, read_as(g)) for g, want in modes if read_as(g) != [want] * 2]
+    check("a delivery mode is read as the driver's dispatch reads it, in a call and for a batch: foreground in any case, "
+          "anything else background, `dispatch` (its old name) only without a delivery_mode", not wrong, wrong[:3])
+    # A step's mode isn't read like a call's: the driver takes it by the step's schema, foreground or background, and null
+    # sets none. Read like a call's, null and a misspelled mode made a step of a foreground batch a background one, which
+    # nobody had asked for: its input went where the app may not take any.
+    forms = {"flat": lambda g: dict(g, tool="click", x=1, y=1), "with args": lambda g: {"tool": "click", "args": dict(g, x=1, y=1)},
+             "shorthand": lambda g: {"click": dict(g, x=1, y=1)}}
+
+    def step_of(form, given, **batch):
+        """The batch as the hub reads it, its second step in this form and given this; the refusal's words when it's refused."""
+        try:
+            return batch_steps.normalize_call("run_steps", dict(batch, steps=[{"wait_for": {"text": "x"}}, forms[form](given)]), sch)
+        except batch_steps.Refused as e:
+            return str(e)
     wrong = []
-    for given, want in modes:
-        a = batch_steps.normalize_call("run_steps", {"delivery_mode": "foreground", "steps": [
-            {"click": dict(given, x=1, y=1)}]}, sch)
-        got = [devices.may_use_devices("run_steps", a), bool(devices.foreground_only("run_steps", a)),
-               (a["steps"][0]["args"].get("delivery_mode") or a["delivery_mode"])]
-        if got != [want == "background", want == "background", "foreground"]:
-            wrong.append((given, got))
-    check("…so a step in the background of a foreground batch counts as one that may use the driver's own devices, and goes "
-          "in the foreground on a computer without background input, however its mode is written", not wrong, wrong[:3])
+    for form in forms:
+        for given, own in (({}, None), ({"delivery_mode": None}, None), ({"delivery_mode": "foreground"}, "foreground"),
+                           ({"delivery_mode": "background"}, "background")):
+            for top in ("foreground", "background"):
+                b = step_of(form, given, delivery_mode=top)
+                a, goes = b["steps"][1]["args"], own or top
+                got = (a, devices.may_use_devices("run_steps", b), bool(devices.foreground_only("run_steps", b)))
+                if got != (dict({"delivery_mode": "foreground"} if goes == "background" else {} if own is None else given,
+                                x=1, y=1), goes == "background", goes == "background"):
+                    wrong.append((form, given, top, got))
+    check("a step's own mode is foreground or background; a step that sets none, null included, takes its batch's, and is "
+          "judged by it: one that goes in the background may use the driver's own devices, and goes in the foreground on a "
+          "computer without background input", not wrong, wrong[:3])
+    odd = [{"delivery_mode": m} for m in ("Foreground", "BACKGROUND", "auto", " foreground ", "", ["foreground"], True)]
+    odd += [{"dispatch": "foreground"}, {"dispatch": "background"}, {"dispatch": "background", "delivery_mode": "foreground"}]
+    wrong = [(form, given, said) for form in forms for given in odd for said in [step_of(form, given, delivery_mode="foreground")]
+             if not (isinstance(said, str) and said.startswith("step 2: ") and "`delivery_mode`" in said)]
+    check("…any other mode in a step, or `dispatch`, is refused with the step's number, in every form of a step (the driver "
+          "refuses the whole batch for it before it runs anything)", not wrong, wrong[:3])
+    moves = {"tool": "move_cursor", "args": {"x": 1, "y": 1, "dispatch": "auto"}}
+    check("…and a tool that takes no mode keeps what it was given (the driver refuses that too)", N(moves, sch) == moves,
+          N(moves, sch))
 
     clear_claims()
     set_windows(BASE_WINDOWS + [win(FIREFOX, 88, "firefox", 200, 150, 1280, 900, "Sign in - Mozilla Firefox")])
@@ -3480,16 +3500,32 @@ def normalize_checks():
     check("each shorthand form and alias aimed at Chrome (nested target, no default window) goes in the foreground, "
           "with the input reset before keys", not missed, missed[:3])
     missed = []
-    for given in ({"delivery_mode": "BACKGROUND"}, {"delivery_mode": "auto"}, {"delivery_mode": None},
-                  {"delivery_mode": " foreground "}, {"dispatch": "background"}):
-        for batch in ({"delivery_mode": "foreground"}, {"dispatch": "foreground"}, {}):
+    for given in ({"delivery_mode": "background"}, {"delivery_mode": None}, {}):
+        for batch in ({"delivery_mode": "foreground"}, {"dispatch": "foreground"}, {"delivery_mode": None}, {}):
             n0 = len(calls())
             res = h.call("run_steps", dict(batch, steps=[{"type_text": dict(given, target=dict(tg), text="abc")}]))
             fwd = (sent_args("run_steps", n0) or [{}])[-1]
             a = ((fwd.get("steps") or [{}])[0].get("args") or {})
-            if res.is_error or a.get("delivery_mode") != "foreground" or "dispatch" in a or "dispatch" in fwd:
+            if res.is_error or a.get("delivery_mode", fwd.get("delivery_mode")) != "foreground" or "dispatch" in fwd:
                 missed.append((given, batch, fwd))
-    check("…and so does a step whose own mode is background, in any spelling, in a foreground batch or not", not missed,
+    check("…and so does a step whose own mode is background, or none, in a foreground batch or not", not missed, missed[:2])
+    n0 = len(calls())
+    res = h.call("run_steps", {"pid": 50, "window_id": W, "delivery_mode": "foreground", "steps": [
+        {"tool": "type_text", "args": {"text": "x", "delivery_mode": None}}]})
+    fwd = (sent_args("run_steps", n0) or [{}])[-1]
+    check("a step with a null mode in a foreground batch, aimed at another app: sent without a mode of its own, so in the "
+          "foreground", not res.is_error and fwd.get("delivery_mode") == "foreground"
+          and fwd.get("steps") == [{"tool": "type_text", "args": {"text": "x"}}], (res.text[:200], fwd))
+    missed = []
+    for given in ({"delivery_mode": "BACKGROUND"}, {"delivery_mode": "auto"}, {"delivery_mode": " foreground "},
+                  {"dispatch": "background"}):
+        for aim in ({"target": dict(tg)}, {"target": {"kind": "window", "pid": 50, "window_id": W}}):
+            n0 = len(calls())
+            res = h.call("run_steps", {"delivery_mode": "foreground", "steps": [
+                {"press_key": {"target": dict(tg), "key": "Tab"}}, {"type_text": dict(given, text="abc", **aim)}]})
+            if not (res.is_error and "step 2" in res.text and "Nothing was sent" in res.text) or sent_args("run_steps", n0):
+                missed.append((given, aim, res.text[:200]))
+    check("…and a step with a mode that isn't one: the batch is refused, saying which step, and nothing is sent", not missed,
           missed[:2])
     n0 = len(calls())
     res = h.call("run_steps", {"steps": [{"set": {"target": dict(tg), "value": "x"}}]})
