@@ -1077,15 +1077,47 @@ def logs_of_one_name(n):
 
 
 def list_events_elsewhere():
-    """Every provider whose `net allow` changes a list of names there tells its change right after making it, and so does
-    `net egress`, which ends one (what each sends: tests/list_events.py)."""
+    """Every provider whose `net allow` changes a list of names there reads and changes it through lib/netpolicy.py's
+    Elsewhere, which tells each change, and so does `net egress`, which ends one (what each sends: tests/list_events.py)."""
     import cloud
     lists = [p for p in cloud.registry.PROVIDERS if os.path.exists(os.path.join(LAB, "providers", p, "remote.py"))
              and "def cmd_allow(" in raw(f"providers/{p}/remote.py")]
-    told = "    if not args.show:\n        netpolicy.emit_elsewhere(name, cur, out, cleared=args.clear)\n"
-    egress = raw("lib/remote.py").split("def cmd_egress(", 1)[1].split("\ndef ", 1)[0]
-    return (len(lists) >= 3 and all(raw(f"providers/{p}/remote.py").count(told) == 1 for p in lists)
-            and 0 < egress.find("out = a.apply_egress(") < egress.find("netpolicy.emit_elsewhere("))
+
+    def through(src, change, times):      # (each change in it follows one of these words)
+        return (src.count("= netpolicy.Elsewhere(") == 1 and src.count("net.read(") == 1 and src.count("net.change(") == times
+                and set(re.findall(r"(\S+) a\.(?:set_policy|set_egress|apply_egress)\(", src)) <= change)
+    allow = [function_src(f"providers/{p}/remote.py", "cmd_allow") for p in lists]
+    return (len(allow) >= 3 and all(through(src, {"net.change(lambda:", "else"}, 2) for src in allow)
+            and through(function_src("lib/remote.py", "cmd_egress"), {"return"}, 1)
+            and "net.change(change, ended=True, setup=args.setup) if net else change()" in raw("lib/remote.py"))
+
+
+def list_changes_told_late():
+    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    import tempfile
+    import netpolicy
+    told, real, there = [], netpolicy.emit, {"outside": "internet"}
+    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+    adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
+
+    def taken():
+        there.update(outside="allowlist", allow=["a.example.com"])
+        raise TimeoutError("no answer")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            for make in (taken, None, None):
+                told.append([])
+                net = netpolicy.Elsewhere(td, "box", "id", adapter)
+                net.read()
+                if make:
+                    try:
+                        net.change(make)
+                    except TimeoutError:
+                        there["allow"].append("b.example.com")
+    finally:
+        netpolicy.emit = real
+    return told == [[("net_allowlist_started", "info", {"names": 1})],
+                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
 
 
 def one_public_key():
@@ -3615,12 +3647,13 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
-    ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes",
-     lambda m: list_events_elsewhere()),
-    ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\)\. "
-                       r"A command that leaves the list as it was sends none",
-     lambda m: list_events_elsewhere() and "    if before == after:\n        return\n"
-     in raw("lib/netpolicy.py").split("def emit_elsewhere(", 1)[1].split("\ndef ", 1)[0]),
+    ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
+                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
+    ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
+                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
+                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+     lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
      lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"

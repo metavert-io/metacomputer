@@ -2,6 +2,8 @@
 """Network allowlists (lib/netpolicy.py, `metacomputer net`), no VM: names, narrowing and widening, the terminal
 rule, the rules file the gateway reads (checked with the real cua-netgw when it's built here, else a stand-in that
 reads it the same way), the end of a list, files it can't read, and the start path's wiring."""
+import contextlib
+import fcntl
 import json
 import os
 import hashlib
@@ -272,31 +274,162 @@ def event_checks():
                      (net, ("remove", "--exact", "a.example.com")), (net, ("remove", "--exact", "b.example.com")), (net_tty, ("clear",))):
         do(run, *args, MCOMP_LOG_DIR=logs)
 
-    def sent(folder):       # how long it lasts aside: a provider's list has no end
-        with open(os.path.join(folder, "events.jsonl")) as f:
-            return [(e["type"], e["severity"], e["origin"], re.sub(r" until .*", "", e["message"]),
-                     {k: v for k, v in e["data"].items() if k not in ("minutes", "longer")}) for e in map(json.loads, f)]
     here = sent(logs)
     check("each change of a list is one event with its counts, never a name; a warning when it lets out more, and nothing "
           "when the list stays as it was", [(t, s, d) for t, s, _o, _m, d in here] == [
               ("net_allowlist_started", "info", {"names": 2}), ("net_allowlist_changed", "warn", {"names": 3, "added": 1}),
               ("net_allowlist_changed", "info", {"names": 1, "removed": 2}), ("net_allowlist_changed", "info", {"names": 0, "removed": 1}),
               ("net_allowlist_lifted", "warn", {"why": "cleared"})] and "example.com" not in open(os.path.join(logs, "events.jsonl")).read(), here)
-    # The same list, held by the provider of a computer elsewhere: what its adapter reads before and after each change.
-    a, b, c, there = "a.example.com", "b.example.com", "c.example.com", os.path.join(TD, "v-there")
-    seen = [{"outside": "internet"}, [a, b], [a, b], [a, b, c], [b], [b], {"outside": "off"}, {"outside": "internet"}]
-    seen = [dict({"setting": "internet"}, **(x if isinstance(x, dict) else {"outside": "allowlist", "allow": x})) for x in seen]
-    own = {"MCOMP_EVENTS_DIR": os.path.join(TD, "events"), "MCOMP_EVENTS_SPOOL": os.path.join(TD, "spool"), "MCOMP_LOG_DIR": there}
+    # The same list, held by the provider of a computer elsewhere: each change as a command makes it.
+    a, b, c, there, logs = "a.example.com", "b.example.com", "c.example.com", There(), os.path.join(TD, "v-there")
+    with events_in(logs):
+        for new in ([a, b], [a, b], [a, b, c], [b], [b], "off", "internet"):
+            tell(run, there, new, ended=new == "internet")
+    check("...the same events, in the same words, for a list that a computer elsewhere has at its provider", sent(logs) == here,
+          (sent(logs), here))
+
+
+def sent(folder):
+    """The events in a log: type, severity, origin, words and data (how long a list lasts aside: a provider's has no end)."""
+    if not os.path.exists(os.path.join(folder, "events.jsonl")):
+        return []
+    with open(os.path.join(folder, "events.jsonl")) as f:
+        return [(e["type"], e["severity"], e["origin"], re.sub(r" until .*", "", e["message"]),
+                 {k: v for k, v in e["data"].items() if k not in ("minutes", "longer")}) for e in map(json.loads, f)]
+
+
+@contextlib.contextmanager
+def events_in(folder):
+    """This process's events, in a log of their own."""
+    own = {"MCOMP_EVENTS_DIR": os.path.join(TD, "events"), "MCOMP_EVENTS_SPOOL": os.path.join(TD, "spool"),
+           "MCOMP_LOG_DIR": folder}
     kept = {k: os.environ.get(k) for k in own}
     os.environ.update(own)
     try:
-        for i, (was, now) in enumerate(zip(seen, seen[1:])):
-            netpolicy.emit_elsewhere("box", was, now, cleared=i == len(seen) - 2)
+        yield
     finally:
         for k, v in kept.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
-    check("...the same events, in the same words, for a list that a computer elsewhere has at its provider", sent(there) == here,
-          (sent(there), here))
+
+
+class There:
+    """A provider with one computer: what's in force there, as an adapter reads it. meanwhile: what another command does
+    between this one's next reading and its answer."""
+
+    def __init__(self, *allow):
+        self.now, self.meanwhile = {"setting": "internet"}, None
+        self.put(list(allow) or "internet")
+
+    def egress(self, _vm):
+        now, other, self.meanwhile = dict(self.now), self.meanwhile, None
+        if other:
+            other()
+        return now
+
+    def put(self, new):
+        self.now.update(outside="allowlist" if isinstance(new, list) else new, allow=new if isinstance(new, list) else [])
+        return dict(self.now)
+
+
+def tell(run, there, new, ended=False, instance="id-1"):
+    """One command that changes what's in force there."""
+    e = netpolicy.Elsewhere(run, "box", instance, there)
+    e.read()
+    return e.change(lambda: there.put(new), ended=ended)
+
+
+def told_checks():
+    print("what the event stream was told of a list elsewhere")
+    a, b, c, wide = "a.example.com", "b.example.com", "c.example.com", "network allowlist widened at the terminal: 2 names"
+    run, there, logs = run_dir("t"), There(), os.path.join(TD, "t-logs")
+    told = os.path.join(run, "net-told.json")
+    with events_in(logs):
+        tell(run, there, [a])
+        mode, had = os.stat(told).st_mode & 0o777, open(told).read()
+        tell(run, There(), [b], instance="id-2")
+    check("it's kept with the computer's other records, for this account alone, and for this instance of the computer: another "
+          "one made under its name starts anew", (mode, a in had) == (0o600, True)
+          and [x[:2] for x in sent(logs)] == [("net_allowlist_started", "info")] * 2, (oct(mode), sent(logs)))
+
+    wrong, elsewhere = [], os.path.join(TD, "elsewhere-told.json")
+    with open(elsewhere, "w") as f:
+        f.write(had)
+    for i, bad in enumerate((b"", b"{", b"\xff", b"[]", b"null", b'{"instance": "id-1"}', None,
+                             b'{"instance": "id-1", "outside": "off", "names": [[1]]}',
+                             b'{"instance": "id-1", "outside": "off", "names": 1}')):
+        run, logs = run_dir(f"t{i}"), os.path.join(TD, f"t{i}-logs")
+        told = os.path.join(run, "net-told.json")
+        if bad is None:
+            os.symlink(elsewhere, told)
+        else:
+            with open(told, "wb") as f:
+                f.write(bad)
+        ok = False
+        with contextlib.suppress(Exception), events_in(logs):       # (no record is a reason for the command to fail)
+            out = tell(run, There(a), [a, b])
+            ok = ([x[3] for x in sent(logs)] == [wide] and out["allow"] == [a, b] and not os.path.islink(told)
+                  and json.load(open(told))["names"] == [a, b])
+        if not ok:
+            wrong.append((bad, sent(logs)))
+    check("a record of it that can't be read counts as none (then a change is told from what was in force before it), and is "
+          "written anew", not wrong and open(elsewhere).read() == had, wrong)
+
+    run, logs = run_dir("t-shut"), os.path.join(TD, "t-shut-logs")
+    os.chmod(run, 0o500)
+    try:
+        with events_in(logs):
+            out = tell(run, There(a), [a, b])
+    finally:
+        os.chmod(run, 0o700)
+    check("...and so does one that can't be written: the change is made and told", out["allow"] == [a, b] and not os.listdir(run)
+          and [x[3] for x in sent(logs)] == [wide], sent(logs))
+
+    run, there, logs = run_dir("t-two"), There(), os.path.join(TD, "t-two-logs")
+
+    def after_the_other():
+        tell(run, there, [a, b, c])
+        return there.put([a])
+    with events_in(logs):
+        tell(run, there, [a])
+        there.meanwhile = lambda: tell(run, there, [a, b])
+        late = netpolicy.Elsewhere(run, "box", "id-1", there)
+        late.read()
+        late.change(after_the_other)
+    check("two commands at once: a change the other one made and told isn't told again, nor taken back, and each one's own is "
+          "told from what was in force by then", [x[4] for x in sent(logs)] == [
+              {"names": 1}, {"names": 2, "added": 1}, {"names": 3, "added": 1}, {"names": 1, "removed": 2}], sent(logs))
+
+    run, there, said, kept = run_dir("t-same"), There(), [], (netpolicy.emit, netpolicy.TELL_WAIT_S)
+    other = threading.Thread(target=lambda: netpolicy.Elsewhere(run, "box", "id-1", there).read())
+
+    def slow_emit(type_, *_):
+        said.append(type_)
+        if len(said) == 1:                # the other command reads the list before this one is done telling it
+            other.start()
+            other.join(0.5)
+    netpolicy.emit, netpolicy.TELL_WAIT_S = slow_emit, 120
+    try:
+        tell(run, there, "off")           # (no list before or after it)
+        there.put([a])                    # (at the provider itself)
+        netpolicy.Elsewhere(run, "box", "id-1", there).read()
+        if said:
+            other.join()
+    finally:
+        netpolicy.emit, netpolicy.TELL_WAIT_S = kept
+    check("...and when both find the same change, one of them tells it", said == ["net_allowlist_started"], said)
+
+    run, logs, kept = run_dir("t-held"), os.path.join(TD, "t-held-logs"), netpolicy.TELL_WAIT_S
+    held = os.open(os.path.join(run, "net-told.json.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    netpolicy.TELL_WAIT_S, t0 = 0.2, time.monotonic()
+    try:
+        with events_in(logs):
+            out = tell(run, There(a), [a, b])
+    finally:
+        netpolicy.TELL_WAIT_S, took = kept, time.monotonic() - t0
+        os.close(held)
+    check("...and one that holds it for long keeps no command from its change, or from telling it", out["allow"] == [a, b]
+          and [x[3] for x in sent(logs)] == [wide] and took < 20 and 0 < kept <= 10, (took, sent(logs)))
 
 
 def end_checks():
@@ -459,6 +592,7 @@ if __name__ == "__main__":
     names_checks()
     allow_checks()
     event_checks()
+    told_checks()
     failure_checks()
     end_checks()
     confirm_checks()

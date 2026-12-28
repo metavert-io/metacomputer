@@ -86,7 +86,9 @@ All notable changes to metacomputer are recorded here. The format follows
   `lib/remote.py`; docs/events.md). `net allow`, `net remove` and `net clear` sent none on Vercel Sandbox, Cloudflare
   Containers and Fly Sprites: the one they tried was refused, and nothing said so. They send what a VM on this Mac
   sends (`security.net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted`: counts, never the names; a
-  warning when more is let out), only when the list changed, and `net egress` sends the last one when it ends a list.
+  warning when more is let out), only when the list changed, and `net egress` sends the last one when it ends a list. A
+  change whose answer from the provider got lost, or that was made at the provider, is sent too, at the latest with the
+  next `net` command that reads the list (`net status`, say).
 - **A stopped Fly Sprites computer that something still keeps awake, and billing, sends its warning** (`lifecycle.stopped`).
   That event was refused too. An event that a command couldn't send is now a line of `metacomputer events status`.
 - **`metacomputer learn`: a session format that fails leaves nothing behind in another agent's session**

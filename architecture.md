@@ -1136,7 +1136,9 @@ otherwise).
   the computer's record (`RUN_DIR/remote.json`, 0600: the instance and the address it was
   given, and a launch in progress, by its operation tag, so a lost one is found again, and what that operation
   found there, so a failed build's `abort --op` deletes only what it made) and
-  identity (`computer-id`, which the vault's binding names);
+  identity (`computer-id`, which the vault's binding names). Where the provider holds a network
+  allowlist, `RUN_DIR/net-told.json` (0600) is what the event stream was last told of it
+  (`lib/netpolicy.py` Elsewhere);
   `scripts/remote-build.sh` sets it up the same way wherever it is: a provider's computer
   boots with cloud-init user-data (`guests/ubuntu/guest.py`: the host key made here, no default
   account, `guests/ubuntu/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over

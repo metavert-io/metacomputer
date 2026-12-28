@@ -1962,9 +1962,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   force (with the real mcomp-netgw when `vendor/bin` has it), list files that can't be read or are links stopping
   `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring;
   the events of a list's changes (counts, no name, none for a change that changes nothing), and the same events, in the
-  same words, for a list that a computer elsewhere has at its provider. The suites of the providers that hold one run
-  `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends (tests/list_events.py:
-  a warning exactly when the adapter says the change lets out more; nothing for a refused one).
+  same words, for a list that a computer elsewhere has at its provider; the record of what was told of that one (0600, for
+  one instance of the computer, unreadable or not writable, two commands at once). The suites of the providers that hold
+  one run `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends
+  (tests/list_events.py: a warning exactly when the adapter says the change lets out more; what's in force and not what
+  EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
+  list; nothing for a refused one).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few seconds). The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
   of them), each with its manifest and page; every manifest is sound and the parts it names are in its folder (its
