@@ -1031,6 +1031,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
     [ "$v" = "$VM_NAME" ] || die "that isn't $VM_NAME; nothing was deleted"
   fi
   expect_guard
+  vm_delete_recording
   # Its owners lock from here to the end, so no session can claim it; then everything is checked again, before
   # anything stops: whatever changed while you were confirming refuses, and leaves what runs for it running.
   ( umask 077; mkdir -p "$RUN_DIR/owners" ) 2>/dev/null
@@ -1055,9 +1056,11 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   local gone=() a
   for v in "$VM_NAME" "$BASELINE_NAME" "$BASELINE_NAME-prev"; do
     a="$(vm_lookup "$v")" || die "couldn't list the VMs with $LUME before deleting $v; deleted so far: ${gone[*]:-nothing}"
-    [ "$a" = present ] || continue
-    runner_delete "$v" >/dev/null || die "couldn't delete $v (above); deleted so far: ${gone[*]:-nothing}"
-    gone+=("$v")
+    if [ "$a" = present ]; then
+      runner_delete "$v" >/dev/null || die "couldn't delete $v (above); deleted so far: ${gone[*]:-nothing}"
+      gone+=("$v")
+    fi
+    [ "$v" != "$VM_NAME" ] || vm_deleted_recording
   done
   if [ -n "$settings_file" ]; then
     rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
@@ -1095,6 +1098,72 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   for v in $DP_VOLS; do
     say "volume $v:"
     storage_py volume delete "$v" || warn "volume $v was kept (above)"
+  done
+  return 0
+}
+# Its desktop recording, if one is under way or was left unfinished (bin/metacomputer do_record), is finished before
+# anything of the computer goes: what was on screen is known only from its runtime folder, so without that the video
+# could never be checked, and would keep its private name. With --force, one that can't be finished is left at that.
+vm_delete_recording() {
+  local name names at="" asked=1
+  if [ -s "$RUN_DIR/manual-recording" ]; then
+    say "finishing the desktop recording first"
+    ( do_record stop ) || true      # (a subshell: one that can't be saved ends with die)
+  fi
+  if [ -s "$RUN_DIR/manual-recording" ]; then
+    [ "$force" = 1 ] || die "not deleting $VM_NAME: its recording isn't finished (above). Finish it first (metacomputer --vm $VM_NAME record stop), or add --force to delete the computer anyway. Nothing was deleted"
+    name="$(record_state name)"
+    if record_here; then warn "the recording '$name' stays unfinished: metacomputer recordings says where its file is"
+    else warn "nothing of the recording '$name' has come to this Mac: it goes with the computer"; fi
+  fi
+  # One that record stop couldn't bring here whole, now or before, has nothing left to finish: only the computer has it.
+  [ "${DP_VM:-}" != absent ] || return 0        # (there's none any more)
+  names="$(vm_recordings_left)" || asked=0
+  [ -n "$names" ] || return 0
+  for name in $names; do at="${at:+$at, }$GUEST_RUN_DIR/manual/$name.mp4"; done
+  if [ "$asked" = 0 ]; then
+    [ "$force" = 1 ] || die "not deleting $VM_NAME: it may have the only whole video of a recording ($at), and it can't be asked. Start it and run this again, or add --force to delete it anyway. Nothing was deleted"
+    warn "$VM_NAME can't be asked: the only whole video of a recording may go with it: $at"
+    return 0
+  fi
+  [ "$force" != 1 ] || { warn "the only whole video of a recording goes with $VM_NAME: $at"; return 0; }
+  die "not deleting $VM_NAME: only it has the whole video of a recording ($at). Copy it first (metacomputer --vm $VM_NAME recordings --sync; in your own terminal when a secret was on screen), or add --force to delete it too. Nothing was deleted"
+}
+# Once the computer is deleted, and not before (until then a refusal leaves everything as it was): what only it had is gone, so
+# this Mac's notes of that go, and so do the record and the name of a desktop recording nothing of which is here. Of one that
+# is here, in part or whole, both stay, and record stop finishes it with that.
+vm_deleted_recording() {
+  local dir name id now
+  rm -f "$RUN_DIR/recordings-in-vm"
+  [ -s "$RUN_DIR/manual-recording" ] || return 0
+  if record_here; then
+    [ "$(record_state mode)" = guest ] || return 0
+    now="$(record_now)"                   # (it ended with the computer, if it hadn't before; in a subshell: a note may die)
+    ( [ -n "$(record_state ended)" ] || record_note "stopping=$now" "ended=$now" late=1; record_note gone=1 ) || true
+  else
+    dir="$(record_state dir)"; name="$(record_state name)"; id="$(record_state id)"       # (its files are empty: record_here)
+    rm -f "$(record_private "$dir" "$name" "$id" unfinished mp4)" "$(record_private "$dir" "$name" "$id" unfinished mkv)" \
+      "$(record_private "$dir" "$name" "$id" copying mp4)" "$RUN_DIR/manual-recording"
+  fi
+}
+# The recordings whose whole video only the computer has, a name a line: those that record stop left there (bin/metacomputer
+# record_in_vm) and that are there still, unless a file of that size is here, from recordings --sync or as the recording.
+# When the computer can't be asked: 1, and all that were left there.
+vm_recordings_left() {
+  local names n f size said
+  names="$(awk '{said[$2 ""] = $1} END {for (n in said) if (said[n] == "yes") print n}' "$RUN_DIR/recordings-in-vm" 2>/dev/null \
+    | grep -xE '[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}' | sort)"
+  [ -n "$names" ] || return 0
+  # (Names of plain characters only, so they're words here and in the computer's shell.)
+  said="$(vm_answer 65536 60 "cd '$GUEST_RUN_DIR/manual' 2>/dev/null || exit 0; for n in $(printf '%s ' $names); do [ ! -s \"\$n.mp4\" ] || echo \$(wc -c < \"\$n.mp4\") \"\$n\"; done" 2>/dev/null)" \
+    || { printf '%s\n' "$names"; return 1; }
+  for n in $names; do
+    size="$(printf '%s\n' "$said" | awk -v n="$n" '$2 "" == n "" && $1 ~ /^[0-9]+$/ {print $1; exit}')"
+    [ -n "$size" ] || continue
+    for f in "$LAB_ROOT/recordings/guest-runs/manual/$n.mp4" "${RECORD_DIR:-$LAB_ROOT/recordings/manual}/$n.mp4"; do
+      [ "$(record_size "$f")" != "$size" ] || continue 2
+    done
+    printf '%s\n' "$n"
   done
   return 0
 }
@@ -1163,6 +1232,7 @@ vm_delete_remote() {
     [ "$v" = "$VM_NAME" ] || die "that isn't $VM_NAME; nothing was deleted"
   fi
   expect_guard
+  vm_delete_recording
   ( umask 077; mkdir -p "$RUN_DIR/owners" ) 2>/dev/null
   exec 6>>"$RUN_DIR/owners/.lock" || die "can't open $VM_NAME's owners lock; nothing was deleted"
   lock_fd_take 6 "${MCOMP_LOCK_WAIT:-10}" || die "a session holds $VM_NAME's owners lock; nothing was deleted (metacomputer --vm $VM_NAME who)"
@@ -1218,6 +1288,7 @@ vm_delete_remote() {
     MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 && gone+=("its vault's live tokens and tunnel (the vault is locked)")
   fi
   rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
+  vm_deleted_recording
   if [ "$run" = 1 ]; then a="$(vm_rmtree "$lab_p" ".run-vms/$VM_NAME")" || warn "kept its runtime folder: $a"; fi
   if [ "$del_vault" = 1 ]; then
     [ ! -S "$own_vault/vault.sock" ] || [ ! -x "$VAULT_BIN" ] || MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 || true

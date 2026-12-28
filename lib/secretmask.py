@@ -89,6 +89,11 @@ MAX_VALUE = 8192                          # a value longer than this is never a 
                                           # bytes, what the vault stores at most (vault/Capture.swift maxCaptureBytes)
 MIN_REGISTERED = 8                        # a --from capture takes a value at least this long (it is masked from then on)
 SHIELDS_FILE = "capture-shields.jsonl"    # in the computer's RUN_DIR: when screenshots were withheld (recordings)
+SHIELDS_KEEP_S = 2 * 86400                # what's older leaves that record once it's long (SHIELDS_PRUNE bytes)...
+SHIELDS_KEEP_MAX_S = 30 * 86400           # ...but what a recording that isn't finished yet needs stays this long
+SHIELDS_PRUNE = 256 << 10
+NOT_WHOLE = 0                             # its time (mtime) once a write to it failed, until the next one that doesn't
+RECORDING_STATE = "manual-recording"      # in RUN_DIR: the desktop recording under way, or not finished yet
 QUARANTINE_FILE = "capture-quarantine.jsonl"   # in RUN_DIR: driver recordings a shield stopped (never copied out)
 SITES_FILE = "capture-sites.json"         # in the vault folder: the capture rules' sites (the vault writes it)
 LIVE_KEY = "values"                       # the shields' record: a span while any value is held (no window's)
@@ -1316,6 +1321,9 @@ class CaptureState:
         self.open_shields = {}                       # key (a window, None, LIVE_KEY) -> shield id, in SHIELDS_FILE
         self.spans = collections.deque(maxlen=4096)  # [id, key, from, to|None]: the hub's own record (recordings)
         self.record_ok = True                        # False once the shields' record couldn't be written
+        self._record_gap = False                     # it couldn't be, and what's in it since doesn't say so yet
+        self._record_seen = False                    # this hub has written it (it was there)
+        self._prune_at = SHIELDS_PRUNE               # the size it's looked through at for what's old
         self.quarantined = []                        # the driver recordings a shield stopped (QUARANTINE_FILE too)
         self._last_beat = 0.0
         self._sites = (None, frozenset())            # (the sites file's mtime and size, its sites)
@@ -1347,48 +1355,94 @@ class CaptureState:
         if not self.run_dir:
             return True
         path = os.path.join(self.run_dir, SHIELDS_FILE)
+        # Since when it's whole ("whole" lines, recorded_since): from the start in a new one; from now on after a write
+        # that failed (an earlier hub's too: NOT_WHOLE), or when the one this hub wrote is gone (the shields open now are
+        # begun in it again then).
+        whole = self.clock() if self._record_gap else None
         try:
             os.makedirs(self.run_dir, exist_ok=True)
             try:
                 st = os.lstat(path)
                 if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
                     raise OSError("the shields' record isn't a file of this user's")
-                if st.st_size > (256 << 10):
+                if whole is None and st.st_mtime == NOT_WHOLE:
+                    whole = self.clock()
+                if st.st_size > self._prune_at:
                     self._prune_shields(path)
             except FileNotFoundError:
-                pass
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+                if whole is None:
+                    whole = self.clock() if self._record_seen else 0.0
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "a") as f:
+                size = os.fstat(fd).st_size
+                if size and os.pread(fd, 1, size - 1) != b"\n":
+                    f.write("\n")                 # a line cut short (the Mac went down): never the start of this one
+                if whole is not None:
+                    f.write(json.dumps({"event": "whole", "t": round(whole, 3)}) + "\n")
+                    for sid, key, since, to in self.spans:
+                        if to is None and sid != rec.get("id"):
+                            f.write(json.dumps(self._shield_line("start", sid, since, key)) + "\n")
                 f.write(json.dumps(rec) + "\n")
+                f.flush()
+                if rec.get("event") != "beat":
+                    # On the disk now: a recording that's finished after the Mac went down is blanked by this record.
+                    on_disk(f.fileno())
+            self._record_gap, self._record_seen = False, True
             return True
         except OSError:
             self.record_ok = False
+            self._record_gap = True
+            with contextlib.suppress(OSError):       # (this hub may end before it can say so in a line)
+                os.utime(path, (NOT_WHOLE, NOT_WHOLE), follow_symlinks=False)
             return False
 
-    def _log_shield(self, event, sid, when, key):
+    @staticmethod
+    def _shield_line(event, sid, when, key):
         rec = {"event": event, "id": sid, "t": round(when, 3), "pid": os.getpid(),
                "window_id": key if isinstance(key, int) and not isinstance(key, bool) else None}
         if key == LIVE_KEY:
             rec["kind"] = LIVE_KEY
-        self._write(rec)
+        return rec
+
+    def _log_shield(self, event, sid, when, key):
+        self._write(self._shield_line(event, sid, when, key))
 
     def _prune_shields(self, path):
-        """Keep the last two days' records and every open shield's (the file is a record of the hub's own, rewritten
-        whole)."""
-        cut = self.clock() - 2 * 86400
-        keep, opened = [], set(self.open_shields.values())
+        """Keep the last two days' records, what a recording that isn't finished needs (at most 30 days back), and every
+        open shield's: all the lines of a shield that was open at any time since, or that counts as open then (one whose
+        hub never closed it: intervals). The file is a record of the hub's own, rewritten whole; what went is said in it
+        (a "whole" line: recorded_since)."""
+        now = self.clock()
+        cut = max(now - SHIELDS_KEEP_MAX_S, min(now - SHIELDS_KEEP_S, recording_since(self.run_dir, now)))
+        since, lines, last, ended = min(now, recorded_since(path)), [], {}, set()
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     r = json.loads(line)
-                    if float(r.get("t", 0)) >= cut or r.get("id") in opened:
-                        keep.append(line)
+                    t, ids = float(r.get("t", 0)), r.get("ids") if r.get("event") == "beat" else [r.get("id")]
+                    if r.get("event") == "whole" or not isinstance(ids, list):
+                        continue
+                    ids = [i for i in ids if isinstance(i, str)]
                 except (ValueError, AttributeError, TypeError):
                     continue
+                lines.append((t, ids, line))
+                for i in ids:
+                    last[i] = max(t, last.get(i, t))
+                if r.get("event") == "end":
+                    ended.update(ids)
+        opened = set(self.open_shields.values())
+        until = {i: t if i in ended else t + BEAT_GRACE_S + PREROLL_S for i, t in last.items()}
+        keep = [line for t, ids, line in lines if t >= cut or any(i in opened or until[i] >= cut for i in ids)]
+        if len(keep) < len(lines):
+            since = max(since, cut)
         tmp = path + f".tmp-{os.getpid()}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
+            f.write(json.dumps({"event": "whole", "t": round(since, 3)}) + "\n")
             f.writelines(keep)
+            f.flush()
+            on_disk(f.fileno())
+            self._prune_at = os.fstat(f.fileno()).st_size + SHIELDS_PRUNE
         os.replace(tmp, path)
 
     def _wanted(self):
@@ -2523,6 +2577,79 @@ class CaptureState:
             ended = [w if w is not None else "every window" for w in before if w not in self.displays]
             self._sync_shields()
             return out, ended, None
+
+
+def on_disk(fd):
+    """What was written to fd is on the disk when this returns (F_FULLFSYNC: macOS's plain fsync can leave it in the
+    drive's own memory), as far as its file system can say."""
+    import fcntl
+    try:
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    except (AttributeError, OSError):
+        os.fsync(fd)
+
+
+def recording_since(run_dir, now):
+    """Since when the shields' record is still needed for the desktop recording under way, or one that isn't finished
+    yet (RUN_DIR's record of it, which bin/metacomputer's record start and stop write): now with none. One whose start
+    this Mac doesn't know (started=auto) needs a day before its end (lib/recording.py blank)."""
+    said = {}
+    try:
+        with open(os.path.join(run_dir or "", RECORDING_STATE), encoding="utf-8", errors="replace") as f:
+            for line in f.read(65536).splitlines():
+                k, _, v = line.partition("=")
+                said.setdefault(k, v)
+    except OSError:
+        return now
+    for key, before in (("started", 0), ("ended", 86400)):
+        try:
+            t = float(said.get(key, ""))
+        except ValueError:
+            continue
+        if math.isfinite(t):
+            return t - before - 300          # (the margins, and an end that's off by a little)
+    return now
+
+
+def recorded_since(path):
+    """Since when the shields' record holds every shield (a time; 0: since it was begun). Its hub says so in it ("whole"
+    lines: at its start, after a write that failed, and when old records leave it). A record of an earlier version has no
+    such line, and kept two days whenever it was cut: at least the two days before it was last written, and further back
+    as far as it holds an end or a word that a shield was still open (what's cut keeps only the starts of open ones); less
+    the time a shield that was never closed counts after its last word, which was cut with the rest. 0 with no record;
+    never (inf) while a write that failed is all there is to say. OSError when it can't be read (the caller fails
+    closed)."""
+    said, oldest, started, orphan = None, None, set(), None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    t, ev = float(r.get("t")), r.get("event")
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                ids = r.get("ids") if ev == "beat" else [r.get("id")]
+                ids = {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
+                if ev == "whole":
+                    said = t if said is None else max(said, t)
+                elif ev == "start":
+                    started |= ids
+                elif ev in ("end", "beat"):
+                    oldest = t if oldest is None else min(oldest, t)
+                    if ids - started:                  # its start was cut away
+                        orphan = t if orphan is None else max(orphan, t)
+            written = os.fstat(f.fileno()).st_mtime
+    except FileNotFoundError:
+        return 0.0
+    if written == NOT_WHOLE:
+        return math.inf
+    if said is not None:
+        return said
+    since = written - SHIELDS_KEEP_S
+    if oldest is not None:
+        since = min(since, oldest)
+    since += BEAT_GRACE_S + PREROLL_S
+    return since if orphan is None else max(since, orphan)
 
 
 def _read_shields(path, tail=None):

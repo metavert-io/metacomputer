@@ -177,7 +177,9 @@ PROGRAMS = {
                                        "check": NONE},      # the computer's identity, asked of the broker
     # save starts the guest's recorder stream: it checks a --hold-fd it's handed is a hold, else looks for itself
     "lib/recording.py": {"sidecar": NONE, "finalize": NONE, "moments": NONE, "probe": NONE, "unsynced": NONE, "blank": NONE,
+                         "publish": NONE, "note": NONE, "starting": NONE, "streaming": NONE, "end-stream": NONE,   # (this Mac's half)
                          "save": ACTS, "capture": THROUGH},      # capture: the caller's command, a read of the guest
+    "lib/shot.py": THROUGH,                                 # the caller's command after `--` (a read of the guest)
     "lib/remote.py": {
         "target": NONE, "tunnel": NONE, "probe": NONE, "missing": NONE, "status": NONE, "state": NONE, "rates": NONE,
         "user-data": NONE, "plan": NONE, "key-lists": NONE, "setup-done": NONE, "identity": NONE,   # this Mac's records

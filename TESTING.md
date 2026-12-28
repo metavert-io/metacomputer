@@ -1511,7 +1511,35 @@ VM, and checks:
   through once it's gone;
 - a recording whose VM went away: `restore_from` and `stop` with the VM already off
   still save what was streamed, and `record start` saves a stale streamed recording
-  first instead of refusing.
+  first instead of refusing;
+- a `record stop` that's cut short, with real ffmpeg but for the step that never ends: Ctrl-C, a TERM, the terminal
+  closing, the command killed, everything it runs killed and the Mac restarting, while it converts the stream, copies the
+  VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is
+  there under a private name (0600), `recordings` says how to finish it, and `record stop` again does, black where a
+  secret was and whole otherwise. A `record start` that was killed, a stream that goes on after the VM was asked to stop,
+  and a video still in a VM that can't be reached, or that says nothing, are checked with a stand-in recorder;
+- two computers that record into one folder: a name is taken on both from `record start` on, in the VM or on the Mac; two
+  unfinished recordings by one name (one of them an earlier version's) wait side by side, and each is finished with its own
+  video, black where its own screen showed a secret. A start that fails, and a `vm delete --force` before anything came,
+  leave nothing;
+- `vm delete` when only the computer has a recording's whole video (its copy was cut short or never came, its recorder said
+  something else, it couldn't be blanked, its name was taken here): it stops and says how to copy the video, the second time
+  too, and while the computer can't be asked. It goes on once that video is here whole, or not in the computer any more,
+  and with `--force`;
+- what ffprobe and ffmpeg are asked about a video, with stand-ins that write it down: its format and that file only, for a
+  length, a contact sheet, the MP4 and the blanking, and nothing about a file that isn't a video by its first bytes; a
+  length that isn't a number above 0, or that comes with an error, is none; one time limit for the lengths of a listing;
+- a health check and the listing while `record start` still waits for the VM's recorder: no recording is expected yet, and
+  none is unfinished; one whose start was killed shows up;
+- an ffmpeg or an ffprobe that's here and doesn't run, or that takes too long: the recording waits, with what to do; one that
+  runs and fails on the recording: it's removed where a secret was on screen;
+- description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
+  UTF-8, a link, a pipe, a folder): each recording is listed, without a description, `record moments` says it in a line,
+  and the copy before a reset goes on;
+- `metacomputer shot` with a stand-in `ssh`: what isn't one whole PNG, a VM that sends without end or goes quiet, no room
+  above the reserve, the command stopped each way, and a secret that comes on screen meanwhile leave the picture that was
+  there as it was and nothing else; a link's target gets the picture, a pipe, a folder and a read-only file are refused
+  before the VM is asked, and a killed one's private file goes with the next.
 
 `tests/test_guest_import.py` checks `--keep-existing`, which `task finish` and the copier
 use: a turn file already on the Mac is kept, one the VM has changed since is named and
@@ -4118,6 +4146,13 @@ in the test, so no file holds one whole.
   loses its own), `zoom`, the desktop and a screenshot file are refused, other windows' screenshots stay, `--begin`
   shields a window and `--end` gives it back; the driver's recording is stopped and can't start; the shields' record,
   and `recording.py blank` with a real ffmpeg (the stretch black, the rest untouched; a file it can't blank removed);
+- **copies from the computer:** a real video of five kinds left out when a window showed a secret while it was being
+  recorded, though it ended well after, and kept when that was before or after; one whose length can't be read left out
+  when a window had shown one before it ended; ffprobe asked only about videos by their bytes, with a time limit, never
+  about a file that only has a video's name; without it, or once the time for all of them is up, a new copy leaves the
+  video out, alone, and one the Mac already had stays, named, the check failing, while what a window did show goes; `task
+  finish` makes no contact sheet then; each file left out named with why; a folder that can't be read is never "nothing
+  found"; a copy from the VM that failed part-way blanked or removed, the VM's own quarantined;
 - **captures:** by handle (fan-out to two destinations, the value only on their standard input, their environment
   free of it and of the agent's variables), `--to` one of the rule's, by field, clipboard (cleared) and selection (the
   copy key in the foreground), the vault as a destination; a field's value with quotes, a backslash and a line break

@@ -592,15 +592,211 @@ def stream_keeps_reserve():
 
 def finalize_keeps_reserve():
     """recording.py finalize claims its space (lib/storage.py's claims) before ffmpeg starts and watches the free space
-    and the MP4's size while it runs; every copy from the VM and the stream count claims against the reserve."""
+    and the MP4's size while it runs (run_ffmpeg, which blanks too); every copy from the VM and the stream count claims
+    against the reserve."""
     import recording
     import inspect
-    fin, save = inspect.getsource(recording.cmd_finalize), inspect.getsource(recording.cmd_save)
-    gi = raw("lib/guest_import.py")
+    fin, run = inspect.getsource(recording.finalize), inspect.getsource(recording.run_ffmpeg)
     return (recording.FINALIZE_GUARD == 512 << 20 and recording.FINALIZE_POLL == 0.2
-            and "space_claim(folder, limit + 2 * FINALIZE_GUARD, min_free" in fin
-            and "free_bytes(folder) < min_free + FINALIZE_GUARD" in fin and "os.killpg(proc.pid, signal.SIGKILL)" in fin
-            and "os.unlink(a.mp4)" in fin and chunks_claimed())
+            and "space_claim(folder, limit + 2 * FINALIZE_GUARD, min_free" in fin and "run_ffmpeg([" in fin
+            and "mp4, min_free, stop, limit=limit)" in fin
+            and "return None if free_bytes(folder) >= min_free + FINALIZE_GUARD else \"space\"" in run
+            and "proc.wait(timeout=FINALIZE_POLL)" in run and "os.killpg(proc.pid, signal.SIGKILL)" in run
+            and "os.unlink(out)" in run and chunks_claimed())
+
+
+def blank_keeps_reserve():
+    """recording.py blank: its space claimed as finalize's is, ffmpeg watched the same way."""
+    import recording
+    import inspect
+    room, into = inspect.getsource(recording.blank_room), inspect.getsource(recording.blank_into)
+    return ("need = size + 2 * FINALIZE_GUARD" in room and 'space_claim(folder, need, min_free, "recording-blank")' in room
+            and "why = run_ffmpeg(args, out, min_free, stop" in into and finalize_keeps_reserve())
+
+
+def private_until_checked():
+    """Every file of a recording has a private name until record_blank has looked at it; publish, the one step that gives
+    it its own, comes after that; nothing lists or copies a private name; a stop that was cut short is taken up again."""
+    import recording
+    import inspect
+    rec, start = function_text("do_record"), function_text("record_stream_start")
+    names = [recording.PRIVATE.fullmatch(f".x.0123abcd.{what}.{ext}") for what in ("unfinished", "copying", "blanking")
+             for ext in ("mkv", "mp4")]
+    save, pub = inspect.getsource(recording.cmd_save), inspect.getsource(recording.cmd_publish)
+    return (all(names) and "'%s/.%s.%s.%s.%s'" in function_text("record_private")
+            and rec.count('$(record_private "$dir" "$name" "$id" ') == 5
+            and 'vm_copy_video "$guest" "$copying"' in rec and 'finalize "$stream" "$file"' in rec
+            and rec.index('blanked="$(record_blank "$file" "$started" "$ended" "$unsure")"')
+            < rec.index('publish "$file" "$out"') and rec.count("publish ") == 2
+            and "os.O_EXCL | os.O_NOFOLLOW" in save and ", 0o600)" in save
+            and "storage.rename_excl(dfd, os.path.basename(a.file), dfd, new)" in pub
+            and "not recording.is_private(f)" in function_text("do_recordings")
+            and "recording.unfinished(run_dir" in function_text("do_recordings")
+            and '[ -z "$(record_state stopping)" ] || late=1' in rec and 'rec_later "it was interrupted"' in rec
+            and '( do_record stop ) || true' in rec and '"$5"' in start)
+
+
+def recordings_kept_apart():
+    """A recording's name is taken before anything records, by a private file of its own (made only if it isn't there, then
+    looked for beside every other computer's), and all its private files have its id."""
+    start, stop = function_text("do_record").split("\n    stop)\n", 1)
+    reserve, mine = function_text("record_reserve"), 'record_reserve "$dir" "$name" "$id"'
+    return (private_until_checked() and mine in stop and start.index('record_taken "$dir" "$name" && die "$taken"')
+            < start.index(mine) < min(start.index("record_stream_start"), start.index("desktop-record start"))
+            and reserve.index('set -C; : > "$f"') < reserve.index('record_taken "$1" "$2" "$3" || return 0')
+            and '"$1/.$2."????????.{unfinished,copying,blanking}.{mkv,mp4}' in function_text("record_taken"))
+
+
+def delete_asks_for_recordings():
+    """vm delete finishes the computer's recording before anything is stopped or deleted, and asks the computer for those that
+    record stop left there whole (noted before its own record of one goes); each stops it without --force."""
+    rec, sh = function_text("do_record"), lambda f: fn_src("scripts/vm-commands.sh", f)
+    one, left, vd = sh("vm_delete_recording"), sh("vm_recordings_left"), sh("vm_delete")
+    return ('if [ -z "$inside" ] || record_in_vm "$name" yes; then rm -f "$state"; fi' in rec and rec.count("|| rec_stays ") == 3
+            and rec.count("&& rec_stays ") == 1 and one.index("( do_record stop ) || true") < one.index("vm_recordings_left")
+            and one.count('[ "$force" = 1 ] || die') == 2 and one.index('[ "$force" != 1 ] || { warn') < one.index("recordings --sync")
+            and one.count("Nothing was deleted") == 3 and "return 1; }" in left
+            and '[ "$(record_size "$f")" != "$size" ] || continue 2' in left
+            and all(f.index("vm_delete_recording") < f.index("lock_fd_take 6") for f in (vd, sh("vm_delete_remote")))
+            and gone_with_the_computer())
+
+
+def gone_with_the_computer():
+    """What vm delete forgets of a computer's recordings goes once the computer is deleted, before its runtime folder does, and
+    the unfinished one's record only when nothing of it is here; record stop finishes what is without asking the computer."""
+    rec, sh = function_text("do_record"), lambda f: fn_src("scripts/vm-commands.sh", f)
+    vd, far, forgets = sh("vm_delete"), sh("vm_delete_remote"), sh("vm_deleted_recording")
+    return (vd.index('runner_delete "$v"') < vd.index('[ "$v" != "$VM_NAME" ] || vm_deleted_recording') < vd.index("vm_rmtree")
+            and far.rindex("remote_py delete") < far.index("vm_deleted_recording") < far.index('vm_rmtree "$lab_p"')
+            and not re.search(r"\brm\b", sh("vm_delete_recording"))
+            and forgets.index("if record_here; then") < forgets.index("record_note gone=1") < forgets.index("\n  else\n")
+            < forgets.index('"$RUN_DIR/manual-recording"\n  fi') and '[ ! -s "$f" ] || return 0' in function_text("record_here")
+            and 'if [ "$mode" != host ] && [ -z "$(record_state gone)" ]; then inside=1;' in rec
+            and 'if [ -n "$inside" ]; then vm_copy_video "$guest" "$copying" || rc=$?; else rc=1; fi' in rec)
+
+
+def asked_if_it_runs():
+    """A failed ffmpeg or ffprobe is asked whether it runs at all (capture_gate.runs) before the file is what failed."""
+    import capture_gate
+    import recording
+    import inspect
+    run, bl = inspect.getsource(recording.run_ffmpeg), inspect.getsource(recording.blank)
+    return ('"missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else' in run
+            and "if not runs(exe," in inspect.getsource(capture_gate.ask_ffprobe)
+            and '"missing": no_ffmpeg()}' in bl and bl.index("if why not in later:") < bl.index("os.unlink(a.file)"))
+
+
+def waits_for_its_drive():
+    """A recording is given up only once it has been removed: what can't be read, put in place or removed waits, and so does
+    one that's gone together with what was made of it."""
+    import recording
+    import inspect
+    bl, un = inspect.getsource(recording.blank), inspect.getsource(recording.unusable)
+    waits = 'except OSError:\n        why = "unread"\n'
+    return (waits in un and 'if why == "failed" and not os.path.exists(source):\n        why = "unread"\n' in un
+            and "why = unusable(out, a.file, stop)" in inspect.getsource(recording.blank_into)
+            and bl.index("os.replace(out, a.file)") < bl.index(waits) < bl.index('"unread": "it can\'t be read or changed')
+            < bl.index("os.unlink(a.file)\n        except OSError:") < bl.index("if why in later:") < bl.index("return 5")
+            and "[ -s" not in function_text("record_blank"))
+
+
+def nothing_goes_on():
+    """ffmpeg runs under LEASH, which ends it once recording.py is gone; each step ends when record stop is gone."""
+    import recording
+    import inspect
+    rec, run = raw("bin/metacomputer"), inspect.getsource(recording.run_ffmpeg)
+    return ("LEASH, str(held)" in run and "os.killpg(0, signal.SIGKILL)" in recording.LEASH
+            and all("--caller $$" in x for x in re.findall(
+                r'recording\.py" (?:finalize|blank|end-stream "\$state" --wait|save)(?:[^\n]*\\\n)*[^\n]*', rec)
+                if "--hold-fd 6" not in x)
+            and rec.count("--caller $$") == 5)
+
+
+def shields_kept():
+    """The shields' record: what's younger than two days, or than an unfinished recording needs (30 days at most), stays;
+    one that doesn't reach back to a recording's start, or can't be read, blanks all of it."""
+    import secretmask
+    import recording
+    import inspect
+    cov = inspect.getsource(recording.covered)
+    return (secretmask.SHIELDS_KEEP_S == 2 * 86400 and secretmask.SHIELDS_KEEP_MAX_S == 30 * 86400
+            and "cut = max(now - SHIELDS_KEEP_MAX_S, min(now - SHIELDS_KEEP_S, recording_since(self.run_dir, now)))"
+            in inspect.getsource(secretmask.CaptureState._prune_shields)
+            and "whole = secretmask.recorded_since(a.shields) > a.started - margin" in cov
+            and "except OSError:     # a record that exists and can't be read\n        return [], True" in cov)
+
+
+def description_bounded():
+    """A recording's description file is read one way everywhere (recording.read_description)."""
+    import recording
+    import inspect
+    rd = inspect.getsource(recording.read_description)
+    return (recording.DESCRIPTION_MAX == 4 << 20 and "os.O_NOFOLLOW | os.O_NONBLOCK" in rd
+            and "stat.S_ISREG(st.st_mode)" in rd and "f.read(DESCRIPTION_MAX + 1)" in rd
+            and "except (OSError, ValueError, RecursionError, MemoryError):" in rd
+            and "read_description(a.json)" in inspect.getsource(recording.cmd_moments)
+            and "recording.read_description(p[:-4]" in function_text("do_recordings")
+            and "json.load(" not in function_text("do_recordings"))
+
+
+def shot_whole():
+    """metacomputer shot goes through lib/shot.py: its limits, the reserve, a whole PNG, the second look, one rename."""
+    src, rec = raw("lib/shot.py"), function_text("do_shot")
+    shoot = src[src.index("def shoot("):src.index("\ndef main(")]
+    return ('"$LAB_ROOT/lib/shot.py" "$out" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}"' in rec
+            and '--timeout "${MCOMP_SHOT_WAIT:-120}" --caller $$' in rec and " > " not in rec.replace(">&2", "")
+            and '"--max-bytes", type=int, default=128 << 20' in src and '"--timeout", type=float, default=120.0' in src
+            and "claim.take(a.max_bytes, int(max(0.0, a.min_free_gb) * recording.GIB)" in src
+            and shoot.index("whole_png(f, size)") < shoot.index('capture_gate.check("metacomputer shot", since=began)')
+            < shoot.index("os.replace(private, real)"))
+
+
+def videos_opened_alone():
+    """Every ffprobe and ffmpeg a video from the VM goes to gets its format (its first bytes) and that file only
+    (capture_gate.only_file), within a time limit; its length is a number above 0 or none."""
+    import capture_gate
+    import recording
+    import inspect
+    ask, rec = inspect.getsource(capture_gate.ask_ffprobe), raw("lib/recording.py")
+    sheet = function_text("do_contact_sheet")
+    return (capture_gate.only_file("/x/a.mp4", "mov") == ["-protocol_whitelist", "file", "-f", "mov", "-i", "file:/x/a.mp4"]
+            and "if not fmt or fmt == PICTURE:\n        return None" in ask
+            and "left = min(left, until - time.monotonic())" in ask and "max_out=4096, timeout=left)" in ask
+            and '["ffprobe"' not in rec and rec.count("run_ffmpeg([") == 1 and '*capture_gate.only_file(mkv, "matroska")' in rec
+            and "*capture_gate.only_file(a.file, capture_gate.media_kind(a.file))" in inspect.getsource(recording.blank_into)
+            and "0 < seconds < float(\"inf\")" in inspect.getsource(capture_gate.video_length)
+            and "ffprobe" not in sheet and 'recording.py" probe "$in") || die "unreadable video' in sheet
+            and 'ffmpeg -v error -y -protocol_whitelist file -f "$fmt" -i "file:$in"' in sheet
+            and recording.LENGTHS_S == 60 and raw("bin/metacomputer").count("length = recording.lengths()") == 2)
+
+
+def media_by_whole_time():
+    """A copied video is judged from its end back by its length; one whose length can't be read by any stretch that began
+    before it ended, alone (never the rest of a copy with it); each one left out is named with why."""
+    import capture_gate
+    import inspect
+    ms = inspect.getsource(capture_gate.media_in_spans)
+    return ("begun = [(a, b) for a, b in sp if a - margin <= end]" in ms
+            and "started = end - length - st.st_size / LAST_WRITE" in ms
+            and "if not any(started <= b + margin for _a, b in begun):" in ms and "if length is not None:" in ms
+            and videos_opened_alone()
+            and "capture_gate.media_in_spans(stage, why=why)" in raw("lib/guest_import.py")
+            and "capture_gate.left_out(" in raw("lib/guest_import.py") and "named = left_out(" in raw("lib/capture_gate.py"))
+
+
+def untold_videos_stay():
+    """On this Mac already, and ffprobe can't tell: a video is never among those to remove (media-sweep --remove), it's named
+    and the check fails; the copy that has one gets no contact sheets. task finish checks after its copy, whatever that did."""
+    import capture_gate
+    import inspect
+    ms, main, fin = inspect.getsource(capture_gate.media_in_spans), inspect.getsource(capture_gate.main), function_text("do_task")
+    sweep = '\n      capture_sweep "$host/guest" --all-if-unknown || { unchecked=1; [ "$copied" = off ] || copied=no; }\n'
+    return ("if untold is not None:\n                    untold[p] = str(e)\n                    continue\n" in ms
+            and "hits = media_in_spans(a.dir, why=why, untold=untold if a.remove else None)" in main
+            and main.count("return stay()") == 2 and "return UNKNOWN if untold else 0" in main
+            and fin.count("capture_sweep ") == 1 and fin.index("copied=off\n      fi\n") < fin.index(sweep)
+            and '[ -z "$unchecked" ] || case "$v" in "$host/guest/"*) continue ;; esac\n        [ -n "$v" ] && ( do_contact_sheet'
+            in fin)
 
 
 def chunks_claimed():
@@ -808,8 +1004,9 @@ def sh_stops():
 
 
 def recording_events_fixed():
-    """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration and a
-    size bound; task.finished: count classes. A sidecar spelling a value in its numbers doesn't reach the event."""
+    """task.recording_failed: a reason from a fixed list, no detail; task.recording_stopped: the Mac's duration (none when
+    only the video says it) and a size bound; task.finished: count classes. A sidecar spelling a value in its numbers
+    doesn't reach the event."""
     rec = raw("bin/metacomputer")
     fail = re.search(r"^      rec_fail\(\) \{.*?^      \}$", rec, re.M | re.S).group(0)
     import tempfile
@@ -817,10 +1014,14 @@ def recording_events_fixed():
     try:
         mp4 = os.path.join(td, "r.mp4")
         open(mp4, "wb").close()
+        side = {"name": "r", "mode": "host", "duration_s": 4242.0, "bytes": 123456789, "moments": [{}] * 7,
+                "started_at": "2026-11-18T20:00:00-0500", "ended_at": "2026-11-18T20:00:30-0500"}
         with open(os.path.join(td, "r.json"), "w") as f:
-            json.dump({"name": "r", "mode": "host", "duration_s": 4242.0, "bytes": 123456789,
-                       "started_at": "2026-11-18T20:00:00-0500", "ended_at": "2026-11-18T20:00:30-0500"}, f)
+            json.dump(side, f)
         ev = events.recording_event(mp4)
+        with open(os.path.join(td, "r.json"), "w") as f:      # (record stop was cut short: its end is the video's word)
+            json.dump({**side, "end_estimated": "..."}, f)
+        late = events.recording_event(mp4)
     finally:
         import shutil
         shutil.rmtree(td, ignore_errors=True)
@@ -828,6 +1029,8 @@ def recording_events_fixed():
     return ("detail=" not in fail and '"reason=$reason"' in fail and "reason=other" in fail
             and ev["data"]["duration_s"] == 30 and ev["data"]["size_bound"] == 1 << 28
             and "4242" not in flat and "123456789" not in flat
+            and late["data"]["duration_s"] is None and late["data"]["key_moments"] is None and "30" not in late["message"]
+            and '"end_estimated": ' in raw("lib/recording.py").split("if a.ended_late else {}")[0]
             and 'cc(items["recording_turns"])' in rec and '"seconds": v["seconds"]' not in rec), ev["data"]
 
 
@@ -2354,7 +2557,7 @@ CLAIMS = [
     ("SECURITY.md", r"the stream stops before the Mac's free space falls below `IMPORT_MIN_FREE_GB` \((\d+) GB by "
                     r"default\), and the MP4 is made from it only if that copy fits above the reserve too",
      lambda m: m[1] == D["IMPORT_MIN_FREE_GB"] and stream_keeps_reserve()
-     and 'recording.py" finalize "$dir/$name.mkv"' in function_text("do_record")),
+     and 'recording.py" finalize "$stream" "$file" --min-free-gb "${IMPORT_MIN_FREE_GB:-' in function_text("do_record")),
     ("SECURITY.md", r"Fill your disk at `record stop`: the copy is held to the reserve and to what the VM's disk can hold",
      lambda m: '--max-bytes "${VM_DISK_BYTES:-0}"' in function_text("vm_copy_video")
      and '--min-free-gb "${IMPORT_MIN_FREE_GB:-' in function_text("vm_copy_video")),
@@ -2451,7 +2654,64 @@ CLAIMS = [
     ("SECURITY.md", r"`record start` warns while `RECORD_TO=guest` is in force",
      lambda m: 'warn "RECORD_TO=guest:' in function_text("do_record")),
     ("SECURITY.md", r"`record stop` then cuts the stream on the Mac at once, saves what arrived and says why",
-     lambda m: '[ "$path" = "(VM unreachable)" ] && waits=2' in function_text("do_record")),
+     lambda m: '[ "$path" != "(VM unreachable)" ] || cut=1' in function_text("do_record")
+     and '--wait "$([ -n "$cut" ] && echo 1 || echo 30)"' in function_text("do_record")),
+    # A recording until it's finished (do_record; lib/recording.py), what's read of one that came from the VM, a screenshot.
+    ("SECURITY.md", r"\*\*A recording gets its own name only once it's checked\.\*\* Until then what there is of it has a private "
+                    r"name in the recordings' folder \(`\.NAME\.ID\.unfinished\.mkv` and the like, readable by you alone\): the "
+                    r"stream as it arrives, the MP4 made from it, the copy from the VM, whole or cut short, and the blanked "
+                    r"video\. metacomputer lists, copies and describes none of these as a recording\. Its own name is the last "
+                    r"step of `record stop`: one rename, never in place of another file",
+     lambda m: private_until_checked()),
+    ("SECURITY.md", r"no ffmpeg goes on by itself and nothing is lost: `metacomputer recordings` and `record status` say the "
+                    r"recording is unfinished, `record stop` run again finishes it, and so do the next `record start`, a "
+                    r"stop and a reset",
+     lambda m: nothing_goes_on() and private_until_checked()
+     and "unfinished recording $(record_state name)" in function_text("do_record")),
+    ("SECURITY.md", r"One that there's no room \(or no ffmpeg that runs\) to blank yet, or whose drive went away, waits the same "
+                    r"way, and so does one whose video is still in a VM that can't be reached \(`RECORD_TO=guest`\)",
+     lambda m: """*) rec_later "it can't be blanked yet""" in function_text("do_record") and asked_if_it_runs()
+     and waits_for_its_drive()
+     and 'elif [ -n "$cut" ]; then\n          rec_waits\n' in function_text("do_record")
+     and 'case "$rc" in 255|5|6) rec_waits ;; 0) rc=1 ;; esac' in function_text("do_record")),
+    ("SECURITY.md", r"A name is one recording's from `record start` on: another start by that name, on whichever computer, is "
+                    r"refused until the first one's files are moved or deleted\. Its private files carry an `ID` of their own, "
+                    r"so `record stop` on one computer never changes, names or deletes what another recorded",
+     lambda m: recordings_kept_apart()),
+    ("SECURITY.md", r"`vm delete` finishes the computer's desktop recording first\.\*\* Without `--force` it stops, and deletes "
+                    r"nothing, when that can't be done, and when only the computer has the whole video of one that `record stop` "
+                    r"was to copy, then or earlier \(.*?\)\. It says where the video is and how to copy it, and stops too when it "
+                    r"can't ask the computer about one",
+     lambda m: delete_asks_for_recordings()),
+    ("SECURITY.md", r"With `--force`, a recording that can't be finished then goes with the computer, once that's deleted, when "
+                    r"nothing of it is here\. What's here of one stays under its private name: `record stop` finishes the main "
+                    r"VM's without the computer; the record of what was on another computer's screen goes with its runtime folder",
+     lambda m: gone_with_the_computer()),
+    ("docs/commands.md", r"Finishes its desktop recording first, and refuses, unless `--force`, when it can't, or when only the VM "
+                         r"has the whole video of one that `record stop` was to copy \(it says how to copy it\)",
+     lambda m: delete_asks_for_recordings()),
+    ("SECURITY.md", r"The hub's record of the shielded stretches keeps at least the last two days, and as much as a recording "
+                    r"that isn't finished needs, up to 30 days\. When it can't be read, or doesn't reach back to a recording's "
+                    r"start \(.*?\), the whole recording is blanked",
+     lambda m: shields_kept()),
+    ("SECURITY.md", r"Blanking claims and keeps the same reserve", lambda m: blank_keeps_reserve()),
+    ("SECURITY.md", r"One is read only up to (\d+) MB, never through a link and never from a pipe or a device; one that's bigger, "
+                    r"nested too deep or isn't a JSON object counts as no description",
+     lambda m: m[1] == "4" and description_bounded()),
+    ("SECURITY.md", r"ffprobe and ffmpeg are told what kind of video it is, from its first bytes, and may open that file only: no "
+                    r"other file and no address, whatever it says\. A `\.mp4` that isn't a video goes to neither: it has no length "
+                    r"and no contact sheet\. A length that isn't a number above 0 counts as unknown, and so do those that "
+                    r"`metacomputer recordings` or `task finish` can't read within a minute for all their videos together",
+     lambda m: videos_opened_alone()),
+    ("SECURITY.md", r"`metacomputer shot` takes at most (\d+) MiB from the VM, within two minutes, and only while that leaves "
+                    r"this Mac its reserve\. It goes into a private file and takes its place only once it's a whole PNG; "
+                    r"whatever goes wrong, a file that was there before is as it was and nothing partial is left",
+     lambda m: m[1] == "128" and shot_whole()),
+    ("architecture.md", r"at most (\d+) MiB within (\d+) s \(`MCOMP_SHOT_WAIT`\), above the Mac's reserve",
+     lambda m: (m[1], m[2]) == ("128", "120") and shot_whole()),
+    ("docs/guide.md", r"If `record stop` is interrupted, nothing is lost: run it again\. `metacomputer recordings` says when one "
+                      r"is unfinished",
+     lambda m: private_until_checked() and nothing_goes_on()),
     ("README.md", r"streamed to your Mac as it records so a run that wipes the VM can't take it back",
      lambda m: record_to_host()),
     ("README.md", r"it streams to your Mac as it records \(`RECORD_TO=host`, the default\)", lambda m: record_to_host()),
@@ -2463,8 +2723,13 @@ CLAIMS = [
     ("SECURITY.md", r"`task.recording_failed` gives a fixed reason category, never what the recorder said",
      lambda m: recording_events_fixed()),
     ("docs/events.md", r"Nothing the VM's recorder said is sent", lambda m: recording_events_fixed()),
+    ("SECURITY.md", r"gives the length this Mac's clock measured \(record start to stop; none when an interrupted `record "
+                    r"stop` left only the video to say when it ended\) and the size only as one of eight bounds",
+     lambda m: recording_events_fixed()),
     ("docs/events.md", r"duration \(this Mac's clock, record start to record stop, never the video's own\)",
      lambda m: recording_events_fixed()),
+    ("docs/events.md", r"key-moment count \(this and the duration are `null` when `record stop` had been interrupted and only "
+                       r"the video says when the recording ended\)", lambda m: recording_events_fixed()),
     # The VM's SSH key lists: root-owned, outside every home (guests/ubuntu/provision; tests/test_ssh_options.py
     # resolves the config with sshd -T)
     ("SECURITY.md", r"the VM reads its SSH keys from root-owned files, so nothing running as the desktop user can add "
@@ -7981,7 +8246,7 @@ def internal_commands_rules():
     save = py_top_fn("lib/recording.py", "cmd_save")
     return ("_record-pipe" not in b and "do_record_pipe" not in b
             and rp.index('record_args_ok "$1" "$2" "$3" "$4" || return 1') < rp.index("desktop-record stream")
-            and 'daemonize --keep-fd 6 "$6"' in rp and "--hold-fd 6 --" in rp and "2> >(exec 6>&-;" in rp
+            and 'daemonize --keep-fd 6 "$6"' in rp and '--hold-fd 6 --running "$running" -- "$@"' in rp and "2> >(exec 6>&-;" in rp
             and '[ "${HANDOFF_HELD:-}" = 1 ] || die' in rp
             and save.index("let_go()                       # the stream is up") > save.index("subprocess.Popen(cmd")
             and save.index("end_stream(proc)\n                let_go()") > 0 and recording_hold_s() == 20
@@ -7993,7 +8258,7 @@ def internal_commands_rules():
             and bs.index("internal-caller") < bs.index("handoff_hold_unless_user") < bs.index("save_and_stop")
             and 'owners.py" internal-caller --user \\' in vp and vp.index("internal-caller") < vp.index("vnc_push \"$pw\"")
             and '[[ "$2" =~ ^[0-9]{1,2}$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 60 ]' in ok
-            and '[[ "$1" =~ ^[A-Za-z0-9._-]{1,128}$ ]]' in ok
+            and '[[ "$1" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$ ]]' in ok
             and rec.index('record_args_ok "$name" "$fps" "$quality" "$audio"') < rec.index("desktop-record start"))
 
 
@@ -8867,7 +9132,7 @@ def capture_claims():
          lambda m: "return secretmask.SHIELD_REFUSAL.format(what=what, where=where) + extra + \" \" + self.capture.why()" in hub
          and "return secretmask.SHIELD_NOTE + \" \" + self.capture.why()" in hub
          and "hub_notes.add(msg[\"result\"], hub.shield_note(), front=True)" in hub
-         and "held, shielded, words = live_why()" in gate and 'out["why"] = self.capture.why()' in hub
+         and "held, shielded, why = live_why()" in gate and 'out["why"] = self.capture.why()' in hub
          and 'if MASK_INFO.get("strong"):' in vsh),
         ("SECURITY.md", r"Both are\s+yours, at your own terminal: the command refuses without one or under an agent session \(`owners.at_user_terminal`, as\s+`handoff done`\)",
          lambda m: "if not owners.at_user_terminal((0,)):" in raw("lib/capture.py")
@@ -8887,13 +9152,15 @@ def capture_claims():
          and "if kind != \"status\" and isinstance(p.get(\"settings\"), dict):" in raw("lib/mcp_hub.py")),
         ("SECURITY.md", r"\(`secrets_release`: the handle, its kind, the rule, the window; never the value\), with each window it took\s+off display, and so is a refusal\s+outside the hub \(`capture_refused`: what was refused and what held it, or why that couldn't be told; not the task\s+watcher's own repeated look\)",
          lambda m: 'actionlog.record_events("secrets_release", events)' in raw("lib/capture.py")
-         and 'actionlog.record_event("capture_refused", {' in gate and "if not a.no_record:\n                    record_refusal(a.what, held, shielded, words)" in gate
-         and 'if a.cmd == "check" and not a.no_record:\n        record_refusal(a.what, False, False, why)' in gate
+         and 'actionlog.record_event("capture_refused", {' in gate
+         and "    if record:\n        record_refusal(what, held, shielded, why)\n    return rc\n" in gate
+         and "rc, why = UNKNOWN, cant_tell(e)" in gate and "return check(a.what, record=not a.no_record)" in gate
          and '( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )' in cli
          and cli.count("capture_gate check --no-record") == 1 and 'for w in res.get("ended") or []:' in raw("lib/capture.py")
          and '"found_by", "window_id", "what",' in alog),
         ("SECURITY.md", r"\*\*What stays as it was:\*\* while a value is held,\s+`get` still refuses for the whole computer",
-         lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli and "if held or shielded:" in gate),
+         lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
+         and "if not (held or shielded):\n            return 0\n        rc, shows = REFUSED, (" in gate),
         ("SECURITY.md", r"hold now: the value dropped and taken, in every form it can stand in, from what its window's display saw, from every\s+window's, and from another window's where only a call about several windows showed it \(what a read of that window alone\s+showed stays\)\. A handle read in the same place that holds the same secret in another form \(escaped, or with its line\s+breaks as spaces, say\) goes with it, said so",
          lambda m: "gone = [dg for dg in dgs if dg in d[\"saw\"] and (own or not d[\"saw\"][dg])]" in sm
          and "for w in list(self.displays):\n                        self._saw_no_more(w, known_as(h)[2], own=w == h.window)" in sm
@@ -9043,22 +9310,42 @@ def capture_claims():
          lambda m: '"seq": self.capture.next_seq()}' in hub and '"seq": self.capture.next_seq()' in hub
          and 'fresh = dw is not None and seq > dw.get("seq", 0)' in sm and 'if every is not None and seq > every["seq"]:' in sm
          and 'if d is not None and seq is not None and seq > d["seq"]:' in sm and 'self.displays[w]["seq"] = mark' in sm),
-        ("SECURITY.md", r"each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
+        ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
+        ("SECURITY.md", r"What's on this Mac is then checked again, by `task finish` also when it copied nothing \(the computer is "
+                        r"off, or the task's folder quarantined\): when the hub or its record can't be asked, every picture and "
+                        r"video of a task's copies is withheld\. A "
+                        r"video there whose length ffprobe can't read now \(it's slow, or doesn't run\) stays, as it may be all "
+                        r"that's left of it: it's named with why, the command says not everything could be checked, and `task "
+                        r"finish` makes no contact sheet from that copy",
+         lambda m: untold_videos_stay() and "couldn't check all of $1" in cli
+         and "hits, untold = [p for p, _st, _kind in media_files(a.dir, lambda _e: None)], {}" in raw("lib/capture_gate.py")
+         and cli.count('capture_sweep "$host" --all-if-unknown') == 2),
+        ("SECURITY.md", r"each named with why\. A picture goes by its time in the computer; a video by the whole time it was being recorded, from that time back by its length \(read with a time limit\), and one whose length can't be read is left out when a window went on display at any time before it ended",
+         lambda m: media_by_whole_time()),
         ("SECURITY.md", r"its end taken when the recorder stopped and the margin widened by how long\s+that took",
-         lambda m: 'said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")"' in cli
-         and "margin=2.0 + max(0.0, a.uncertain)" in rec),
+         lambda m: 'started=auto "stopping=$stop0" "ended=$stop1"' in cli and '"unsure=$(record_between "$stop0" "$stop1")"' in cli
+         and 'blanked="$(record_blank "$file" "$started" "$ended" "$unsure")"' in cli and '--uncertain "${4:-0}"' in cli
+         and "margin = 2.0 + max(0.0, a.uncertain)" in rec),
+        ("SECURITY.md", r"with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked, or quarantined when it can't be or when the copy was cut short",
+         lambda m: 'if [ -z "$why" ]; then guest_drop_recording "$guest"; else capture_gate quarantine "$guest" || true; fi' in cli
+         and cli.index('5) if [ -n "$inside" ]; then\n               capture_gate quarantine "$guest" || true')
+         < cli.index('rec_fail "a secret was on screen and it couldn\'t be blanked, so the copy was removed')),
         ("SECURITY.md", r"only then is it the current one, and until then no\s+capture of that name goes ahead",
          lambda m: "if let r = old?.rolled, !r.isEmpty {" in cap),
         ("SECURITY.md", r"starting 15 seconds before the read that found the key .*? the whole frame black and the sound silent with\s+(\d+) seconds' margin",
          lambda m: secretmask.PREROLL_S == 15 and f"def intervals(path, started, ended, margin={m[1]}.0, extra=()):" in sm
-         and "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill" in rec and "volume=enable='{expr}':volume=0" in rec),
+         and f"margin = {m[1]}.0 + max(0.0, a.uncertain)" in rec
+         and 'f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill{when}"' in rec and 'f"volume=volume=0{when}"' in rec),
+        ("SECURITY.md", r"margin and as much more as the VM's recorder took to start \(a minute when `record start` was cut short before it had answered\), before the recording gets its own name, is described or announced",
+         lambda m: cli.count('"unsure=$(record_between "$started" "$(record_now)")"') == 2 and private_until_checked()
+         and 'record_note --new format=2 "id=$id" "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 ' in cli),
         ("SECURITY.md", r"A shield whose hub went away without closing it ends at most (\d+) seconds after the\s+hub last said it was open \(it says so every minute\)",
          lambda m: secretmask.BEAT_GRACE_S + secretmask.PREROLL_S == int(m[1]) and secretmask.BEAT_S == 60),
         ("SECURITY.md", r"One that can't be blanked is removed, and\s+`record stop` says so",
-         lambda m: "return 5" in rec and 'blanked="$(record_blank "$out" "$started" "$ended")"' in cli
-         and 'record_blank "$dir/$name.mkv" "$started" "$ended" >/dev/null; then' in cli),
+         lambda m: "return 5" in rec and 'blanked="$(record_blank "$file" "$started" "$ended" "$unsure")"' in cli
+         and "couldn't be blanked, so the recording was removed\" not_blanked ;;" in cli),
         ("SECURITY.md", r"until `--end` \(the controller's alone: not\s+another session's, not during a handoff\), the page navigates away, or the time passes \(at most (\d+) minutes\)",
          lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60
          and hub.index("why = self.capture_owner_problem(client)") < hub.index('if action == "end":')),
@@ -9071,6 +9358,8 @@ def capture_claims():
          lambda m: 'if tool in ("get_desktop_state", "parse_visual_regions"):' in hub and 'if tool == "run_script":' in hub
          and 'calls += [(t, a, a.get("window_id", args.get("window_id"))) for t, a in steps_of(args)]' in hub
          and 'capture_gate check --what "metacomputer shot" || gate=$?' in cli),
+        ("SECURITY.md", r"`shot` looks again once its picture is here, and doesn't keep one taken while a window went on display",
+         lambda m: shot_whole() and "if since is not None and not shielded and any(b >= since for _a, b in all_spans()):" in gate),
         ("SECURITY.md", r"A required audit sink must take the record before anything is stored, and\s+that record's site is the same as the final one's",
          lambda m: cap.index('if let prob = requiredSinkProblem("capture", ["name": name, "site": recSite')
          < cap.index("for (i, t) in targets.enumerated() {")),

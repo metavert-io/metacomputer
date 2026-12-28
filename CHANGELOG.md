@@ -365,6 +365,28 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **An interrupted `record stop` loses nothing** (`bin/metacomputer`, `lib/recording.py`; SECURITY.md "Recordings"). Run
+  it again and it goes on where it was: `metacomputer recordings` and `record status` say when a recording is unfinished.
+  The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`. With `RECORD_TO=guest`,
+  a recording waits for a VM that can't be reached. ffmpeg never goes on by itself after the command is gone. When only the
+  video says when such a recording ended, its description file says so (`end_estimated`) and its event gives no length or
+  number of key moments.
+- **`vm delete` stops when a desktop recording would be lost with the computer** (`scripts/vm-commands.sh`,
+  `bin/metacomputer`): when it can't be finished, and when only the computer has its whole video (`RECORD_TO=guest`, and
+  `record stop` couldn't bring it to this Mac). It says where the video is and how to copy it; `--force` deletes the
+  computer anyway. What this Mac has of an unfinished recording stays then, and `record stop` finishes the main VM's
+  without the computer.
+- **Computers that record into one folder keep their recordings apart** (`bin/metacomputer`, `lib/recording.py`,
+  `scripts/vm-commands.sh`; SECURITY.md "Recordings"). A name is one recording's from `record start` on, with
+  `RECORD_TO=guest` too: a second start by that name says so, on whichever computer. What there is of an unfinished
+  recording is its own computer's, and `metacomputer recordings` names every file that no computer here has a record of.
+- **`metacomputer shot` saves a whole picture or changes nothing** (`lib/shot.py`). A picture that was there is replaced
+  only once the new one has come whole; one that's cut short, too big (128 MiB), too slow (two minutes) or without room
+  above `IMPORT_MIN_FREE_GB` is given up on, with the reason. A folder, a pipe or a device is refused as its destination,
+  and a link's own target gets the picture.
+- **A description file from the VM can't stop a listing** (`lib/recording.py`). `metacomputer recordings`, `record moments`,
+  `task finish` and the copy before a reset, a restore or a baseline read at most 4 MB of one, and a recording whose
+  description is bigger, nested too deep or damaged shows without one. `record moments` takes the description file too.
 - **`web page` acts on the control its last read listed, or refuses** (`lib/page_guest.py`; SECURITY.md "Browsers of
   their own"). After a page was read again, a ref such as `e1` could still reach the control that had it before (one the
   page had hidden since, say) instead of the one listed now. Each read now takes the earlier marks off first, and a
@@ -585,6 +607,29 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **A recording gets its own name only once it's checked for keys a site made** (`bin/metacomputer`, `lib/recording.py`,
+  `lib/secretmask.py`; SECURITY.md "Recordings"). Until then its files have private names in the recordings' folder,
+  readable by you alone, and metacomputer lists, copies and describes none of them. When the check can't be made yet (no
+  room, or no ffmpeg that runs, to blank a stretch, or the drive went away), the recording waits there until `record stop`
+  can finish it, and it says what to do. The hub's record of when a key was on screen now lasts as long as an unfinished
+  recording needs it (30 days at most); where it doesn't reach back to a recording's start, the whole recording is
+  blanked. So recordings' names no longer start with a dot.
+- **A recording whose copy from the VM stops part-way is checked too** (`RECORD_TO=guest`). What arrived is blanked where a
+  key was on screen, or removed when it can't be, and the VM's own copy is quarantined.
+- **A video copied from a computer is judged by the whole time it was being recorded** (`lib/capture_gate.py`,
+  `lib/guest_import.py`; SECURITY.md "Keys a site makes (capture)"). `recordings --sync`, `task finish` and the copies made
+  while a task runs leave out a video when a window showed a key at any time while it was being recorded, or when its
+  length can't be read and a window had shown one before it ended. More kinds of video are recognised, and what's left out
+  is named, with why. The length is read with ffprobe, which comes with ffmpeg. When ffprobe is missing or too slow, a video
+  this Mac has already isn't deleted: it's named, and the command says it couldn't check everything.
+- **`task finish` checks the pictures and videos this Mac already has of a task** (`bin/metacomputer`), also with the
+  computer off, or with the task's folder quarantined there. A video it can't check gets no contact sheet.
+- **`metacomputer shot` checks again once its picture is here**: one taken while a window came to show a key isn't kept.
+- **ffprobe and ffmpeg open a video from the VM as that one file** (`lib/capture_gate.py`, `lib/recording.py`; SECURITY.md
+  "Recordings"). They're told its format, from its first bytes, and may open no other file or address: for its length in
+  `metacomputer recordings` and `task finish`, a contact sheet, the MP4 made at `record stop` and the blanking. A `.mp4`
+  that isn't a video shows no length and gets no contact sheet, and `metacomputer recordings` and `task finish` take at most
+  a minute to read the lengths of all their videos.
 - **A purchase's total counts as shown only when a person can see its digits** (the VM's `secret-fill`; SECURITY.md
   "Paying for things", docs/payments.md). Each digit and currency sign of the total, with its points and commas, is now
   looked at where the browser draws it: big enough, not cut short by an ellipsis, with enough left of it once every

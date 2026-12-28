@@ -1019,7 +1019,7 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    saves to `recordings/manual/` (or `RECORD_DIR`). With `RECORD_TO=host`, the
    default, `desktop-record stream` writes Matroska to stdout over SSH, and the
    Mac's half (started detached by `record start` itself) is `lib/recording.py save`: it runs that
-   ssh, writes what arrives to a new `.mkv` (exclusive, no-follow), and stops the
+   ssh, writes what arrives to a new `.NAME.ID.unfinished.mkv` (exclusive, no-follow, 0600), and stops the
    stream before the Mac's free space falls below `IMPORT_MIN_FREE_GB`. `record
    stop` asks the VM's recorder to stop (its answer through `vm_answer`: at most 4 KB
    within 60 s), waits up to 30 s for the stream to end (none if the VM can't be
@@ -1031,18 +1031,35 @@ that turns hostile mid-run can erase it (SECURITY.md, "Recordings"):
    space within 512 MiB of the reserve, an MP4 past its limit (`-fs` is only advice),
    a failure or a signal stops it, deletes the partial MP4 and keeps the `.mkv`. A
    stream whose Mac side ended before `record stop` is marked `stream_ended_early` in
-   the description file. With `RECORD_TO=guest` the MP4 is written in
+   the description file, and one whose end only the video says (`record stop` was cut short)
+   `end_estimated`. With `RECORD_TO=guest` the MP4 is written in
    `~/metacomputer-runs/manual/` and copied at stop (`vm_copy_video`: `recording.py
    save` with the reserve, `VM_DISK_BYTES` and deadlines: 60 s without a byte, an hour
    in all); `record start` and `record status` in that mode run under `run_until` (60
    s, `MCOMP_RECORD_WAIT`).
+   Either way the file keeps a private name (`recording.py` PRIVATE) while `recording.py blank`
+   blacks out what the shields' record covers, and `recording.py publish` gives it its own, by one
+   rename that never replaces a file. What's known of a recording is in `RUN_DIR/manual-recording` from
+   before anything records until it's finished, and `record stop` notes there how far it got
+   (`recording.py note`: the file replaced whole, on the disk), so one that was cut short is taken up
+   where it was; one `record start` or `record stop` of a computer runs at a time. ffmpeg runs under a small
+   program that holds a pipe to `recording.py` and kills it once that's gone, however it ended, and
+   `recording.py` ends when the command that runs it is gone.
    `stream`, `stop` and `status` keep their state in `/run/user/UID/metacomputer`,
    not the home folder.
 
 `metacomputer reset` (and `restore`, `baseline` and `build --replace`) finishes a desktop recording, whether
 or not the VM is still running, then syncs `~/metacomputer-runs` from the guest, before
-replacing the VM (or its baseline); `stop` does the same with a VM that's already off, and
-`record start` saves a streamed recording whose stream had ended before it starts a new one.
+replacing the VM (or its baseline); `stop` does the same with a VM that's already off, `vm delete` finishes it too (and
+stops, without `--force`, if it can't, or if the VM still has the only whole video of a recording that
+`record stop` left there, noted in `RUN_DIR/recordings-in-vm`), and `record start` finishes a
+streamed recording whose stream had ended, or one whose `record stop` was cut short, before it
+starts a new one.
+
+`metacomputer shot` runs `import` in the VM's session over SSH and saves what comes through
+`lib/shot.py`: at most 128 MiB within 120 s (`MCOMP_SHOT_WAIT`), above the Mac's reserve, into a
+private file in the destination's folder that's renamed into place once it's a whole PNG and
+`lib/capture_gate.py` has been asked a second time.
 
 ## Lifecycle
 

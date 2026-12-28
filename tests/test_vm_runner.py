@@ -360,7 +360,9 @@ def lifecycle_cases(td):
     # A checkout of its own for what looks there (the recordings' copies; whether this Mac's screen can show a window).
     lab = os.path.join(home, "lab")
     write(os.path.join(lab, "lib", "liveview.py"), "")
-    shutil.copy(os.path.join(LAB, "lib", "termsafe.py"), os.path.join(lab, "lib"))
+    for f in glob.glob(os.path.join(LAB, "lib", "*.py")):                # (lib/recording.py, and what it reads)
+        if os.path.basename(f) != "liveview.py":
+            shutil.copy(f, os.path.join(lab, "lib"))
     vm = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "run", "life-vm", "--display", "none"])
 
     def run(body, status, pid, **extra):
