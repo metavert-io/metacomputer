@@ -1570,7 +1570,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (264 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (268 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
