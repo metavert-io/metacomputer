@@ -3890,9 +3890,9 @@ it expires.
      like an `each` secret, even for a `session` secret. The question says whose token it
      is. The token's own requester is the Claude Code session it was made for (the same
      pid and start time, "Who is asking" below). You are a `token renew` run at a terminal:
-     no Claude Code process among its parents, its input and error output a terminal, and
-     the kernel putting it in that terminal's foreground. Anyone else (another Claude Code
-     session, a script, a program in the background) is another requester, and so is
+     no agent session among its parents and not one itself, its input and error output a
+     terminal, and the kernel putting it in that terminal's foreground. Anyone else (another
+     Claude Code session, a script, a program in the background) is another requester, and so is
      everyone for a token that wasn't made for a Claude Code session, except you at your
      terminal. A `NAME session` or `NAME unlock` answer, or an unattended rule for that
      secret's tokens, covers a renewal as it covers a new token. Each renewal records who
@@ -4564,8 +4564,8 @@ AWS, Cloudflare or Fly.io themselves.
   command line or straight at the vault's socket. These are checked where they're done: setup, revoke, resolve and an
   owner's retry need your own terminal and the passphrase (they have no socket operation at all); a mint rule's removal
   is refused at the socket and done at your terminal with the passphrase; and the unlock process refuses a mint or
-  capture rule asked for by anything but your own terminal (its foreground, no agent session above it) before it asks
-  macOS anything.
+  capture rule asked for by anything but your own terminal (its foreground, no agent session above the program that
+  asks, and that program not one itself) before it asks macOS anything.
 - **(c) An agent can't widen what a rule allows.** It names a kind, a target, names and destinations; whatever else it
   sends (a template, permissions, a lifetime, a credential, an endpoint, a program) is never read, and what a key may do
   comes from the kind (fixed by its adapter) and, for a kind with templates, from the template you wrote. Your rule

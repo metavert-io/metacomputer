@@ -10,7 +10,8 @@ pseudo-terminal, every value a dummy. Covered:
   - an expired, revoked or unknown token isn't renewed; a shorter --ttl never shortens a token;
   - who renews: the token's own Claude Code session and you at a terminal (the client in a pseudo-terminal of its
     own, started by an orphaned helper, so no Claude Code process is among its parents whoever runs this test)
-    follow the secret's policy; another session or a background program is asked about, even for `session`;
+    follow the secret's policy; another session or a background program is asked about, even for `session`, and so
+    is an agent that sends the renewal to the socket itself;
   - approval: an `each` secret's renewal asks again (no -> unchanged, yes -> renewed), `NAME session` covers
     the next renewal from that Claude Code session; a `session` secret doesn't ask, unless the unlock says
     --confirm each; --project applies to whoever renews; a required audit sink gets the renewal's record first;
@@ -46,6 +47,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TESTS)
 import test_secrets as ts  # noqa: E402
 import test_vault_ops as tvo  # noqa: E402
+import userterm  # noqa: E402
 
 LAB = ts.LAB
 check = ts.check
@@ -758,6 +760,39 @@ def run(td, procs):
           "the unlock's end, and a renewal with nothing left to give is refused, naming the unlock", q and rc == 0
           and res.get("expires_in_s", 99) <= 15 and rc2 == 2 and "unlock ends" in res2.get("reason", ""), (q, out, text2))
     lock(u)
+
+    # A program that sends the renewal to the socket itself, at a terminal of its own with nothing above it but launchd, to
+    # an unlock that checks for agents (as a real one always does: no MCOMP_VAULT_TEST_IGNORE_AGENT).
+    u = ts.Pty(userterm.on_terminal([BIN, "unlock", "--for", "20m", *allow]),
+               dict({k: x for k, x in env.items() if k != "MCOMP_VAULT_TEST_IGNORE_AGENT"}, **T))
+    procs.append(u)
+    unlocks.append(u)
+    u.expect("Vault passphrase: ")
+    u.send(PASS + "\n")
+    u.expect("unlocked until")
+    tvo.wait_for(lambda: os.path.exists(sock), 5, 0.05)
+    tokK = js(client("token", "api1", "--vm", "opsvm", "--ttl", "5m").stdout)
+
+    def renew_itself(program):
+        """The vault's answer to a renewal of tokK by a program named `program` that says it's at a terminal (as it is)."""
+        q, a = (os.path.join(td, f"{program}.{x}") for x in ("request", "answer"))
+        with open(q, "w") as f:
+            f.write(json.dumps({"op": "renew", "vm": "opsvm", "id": tokK.get("token_id"), "ttl_s": 1200, "interactive": True}) + "\n")
+        p = ts.Pty(userterm.on_terminal([userterm.socket_client(program), sock, q, a]), env)
+        procs.append(p)
+        tvo.wait_for(lambda: os.path.exists(a), 30, 0.1)
+        return js(open(a).read()) if os.path.exists(a) else {}
+
+    agents = renew_itself("codex")
+    n_keep = u.text().count("Keep token")
+    yours = renew_itself("asker")
+    check("an agent that sends the renewal to the socket itself isn't you at a terminal, though nothing above it is one: it's "
+          "asked about (no answer refuses it); any other program there is you, and isn't",
+          tokK.get("token_id") and agents.get("ok") is False and n_keep == 1 and yours.get("extended") is True
+          and u.text().count("Keep token") == 1 and last_renew().get("renewer") == "terminal", (tokK.get("token_id"), agents, yours, n_keep))
+    client("lock")
+    tvo.wait_for(lambda: not os.path.exists(sock), 15, 0.1)
+    os.kill(u.pid, signal.SIGKILL)                    # (the shell that held its terminal)
 
     # --- 6b. a computer elsewhere: a token is for the computer it was made for, not the name --------------------------
     # Its binding names its identity (lib/remote.py identity: beside its keys); deleted, or made again under the same

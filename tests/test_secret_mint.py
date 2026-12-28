@@ -23,6 +23,7 @@ made at run time (no file in the repository holds one). Covered:
     destinations (the old key kept, `mint retry` finishing it); a first destination that fails (the new key deleted
     again); a vendor that can't delete the old key (said, and retried); revoke (the destinations named);
   - asking once outside the rules (capture-policy --outside-rules ask), never for a rotation; a locked vault;
+  - a program that opens the socket itself: at your terminal it may ask for a rule, unless it's an agent;
   - the admin credential and the minted values in no output, no log, no audit record, no event and no file the run
     made (but the owner's stores, which hold the minted values by design).
 
@@ -1502,6 +1503,57 @@ def locked_checks(v):
     check("a mint while the vault is locked: exit 3, saying to ask the owner to unlock", r.returncode == 3 and "unlock" in j.get("reason", ""), j)
 
 
+def terminal_checks(v):
+    """The owner's-terminal check, asked of the program that connects (the unlock here checks for agents, as a real one
+    always does: no MCOMP_VAULT_TEST_IGNORE_AGENT), started by launchd so that nothing above it is one."""
+    print("# a program that opens the vault's socket itself, at a terminal with no agent above it")
+    env = dict({k: x for k, x in v.env.items() if k != "MCOMP_VAULT_TEST_IGNORE_AGENT"}, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="20")
+    ptys = []
+
+    def terminal(*argv):
+        ptys.append(ts.Pty(userterm.on_terminal(argv), env))
+        return ptys[-1]
+
+    def ask(program, name):
+        """A mint rule for name, asked for by a program named `program` at a terminal of its own: the vault's answer."""
+        req, ans = (os.path.join(TD, f"{program}.{x}") for x in ("request", "answer"))
+        with open(req, "w") as f:
+            f.write(json.dumps({"op": "rule_add", "use": "mint", "mint_kind": "cloudflare-token", "targets": ["dns"], "names": [name],
+                                "dests": ["keys"], "rotate": False, "unchecked": False, "for_s": 86400, "project": ""}) + "\n")
+        terminal(userterm.socket_client(program), os.path.join(VDIR, "vault.sock"), req, ans)
+        for _ in range(600):
+            if os.path.exists(ans):
+                break
+            time.sleep(0.1)
+        text = open(ans).read() if os.path.exists(ans) else "{}"
+        outputs.append(text)
+        return json.loads(text)
+
+    try:
+        u = terminal(v.bin, "unlock", "--for", "10m", "--allow-multiplexer")
+        u.expect("Vault passphrase: ")
+        u.send(PASS + "\n")
+        u.expect("unlocked until")
+        yours, agents = ask("asker", "peer/*"), ask("codex", "agent/*")
+        rules = json.loads(v.run("rule", "list", "--json").stdout or "{}").get("rules", [])
+        names = [n for x in rules for n in x.get("names") or []]
+        check("a program of yours at your terminal may bring up macOS's dialog for a mint rule", yours.get("ok") is True and "peer/*" in names, yours)
+        check("...an agent that opens the socket itself may not, though nothing above it is one: refused, no dialog, no rule",
+              agents.get("ok") is False and "own terminal" in agents.get("reason", "") and u.text().count("rule asked for") == 1
+              and "agent/*" not in names, agents)
+        v.run("lock")
+        for _ in range(300):
+            if not os.path.exists(os.path.join(VDIR, "vault.sock")):
+                break
+            time.sleep(0.05)
+        outputs.append(u.text())
+    finally:
+        for p in ptys:
+            os.kill(p.pid, signal.SIGKILL)
+            os.waitpid(p.pid, 0)
+            p.close()
+
+
 def scan_checks(store, deploy):
     print("# the values, nowhere they shouldn't be")
     minted = [x[1] for x in V.aws.values()] + [t["value"] for t in V.cf.values()] + [t["value"] for t in V.fly.values()]
@@ -1577,6 +1629,7 @@ def main():
             safe("minting under the rules", lambda: mint_checks(v, store, deploy, flaky_flag, paths))
             fix_checks(v, store, deploy, flaky_flag, paths)
             locked_checks(v)
+            safe("a program that opens the socket itself", lambda: terminal_checks(v))
             scan_checks(store, deploy)
         except Exception as e:      # a vault without these commands: counted as a failure, never a stop without one
             check("the vault's part ran to its end", False, f"{type(e).__name__}: {str(e)[-300:]}")

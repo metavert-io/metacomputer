@@ -298,6 +298,12 @@ All notable changes to metacomputer are recorded here. The format follows
   `example.com/login?next=https://...` was refused in Firefox and in a normally started Chrome, as if the address bar
   didn't name the page's site.
 
+### Security
+
+- **The vault never takes an agent for you at your terminal** (`vault/Mint.swift`, `vault/Server.swift`; SECURITY.md,
+  "Keys made on the Mac (mint)"). Who may ask for a mint or capture rule, or renew another requester's token without a
+  question, goes by the program that asks as well as by what's above it.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

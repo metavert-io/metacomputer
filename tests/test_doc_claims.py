@@ -1479,7 +1479,12 @@ CLAIMS = [
                     r"`session` secret",
      lambda m: 'let otherRequester = by == "other"' in raw(SERVER)
      and "if confirmEach || s.approval == \"each\" || idp || otherRequester {" in raw(SERVER)
-     and 'return "same"' in raw(SERVER) and 'who.claudePID == nil && interactive && inTerminalForeground(who.clientPID)' in raw(SERVER)
+     and 'return "same"' in raw(SERVER)),
+    ("SECURITY.md", r"You are a `token renew` run at a terminal: no agent session among its parents and not one itself, its input "
+                    r"and error output a terminal, and the kernel putting it in that terminal's foreground",
+     lambda m: 'if who.claudePID == nil && interactive && ownerTerminalPeer(who.clientPID) { return "terminal" }' in raw(SERVER)
+     and '"interactive": isatty(0) == 1 && isatty(2) == 1 && atUserTerminal()]' in raw("vault/Commands.swift")
+     and "guard inTerminalForeground(pid) else { return false }" in raw("vault/Mint.swift")
      and "func inTerminalForeground" in raw("vault/Util.swift")),
     ("SECURITY.md", r"A renewal that was asked about gets the expiry its question named, never a later one",
      lambda m: "hub.renew(id: t.id, vm: t.vm, until: first)" in raw(SERVER)),
@@ -7691,9 +7696,11 @@ def mint_claims():
          and 'mintIDIsSafe(e, secrets: answerSecrets) { entry.expires = e }' in mt
          and "if other and isinstance(other, str) and overlaps(other, secrets):" in raw("providers/aws/mint.py")
          and "or overlaps(kid, secrets):" in raw("providers/aws/mint.py")),
-        ("SECURITY.md", r"the unlock process refuses a mint or\s+capture rule asked for by anything but your own terminal \(its foreground, no agent session above it\) before it asks\s+macOS anything",
+        ("SECURITY.md", r"the unlock process refuses a mint or\s+capture rule asked for by anything but your own terminal \(its foreground, no agent session above the program that\s+asks, and that program not one itself\) before it asks macOS anything",
          lambda m: srv.index("if (isCapture || isMint) && !ownerTerminalPeer(who.clientPID) {") < srv.index("let la = startLocalAuth(text)")
-         and "guard inTerminalForeground(pid) else { return false }" in fn("func ownerTerminalPeer")),
+         and "guard inTerminalForeground(pid) else { return false }" in fn("func ownerTerminalPeer")
+         and "agentKind(pid, e) == nil else { return false }" in fn("func ownerTerminalPeer")
+         and "return agentAbove(pid) == false" in fn("func ownerTerminalPeer")),
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",

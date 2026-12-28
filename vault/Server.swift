@@ -2078,13 +2078,14 @@ final class UnlockServer {
     }
 
     /// Who renews a token, in the vault's own words: `same`, the Claude Code session it was made for (same pid and start
-    /// time); `terminal`, you at a terminal (no Claude Code process among the client's parents, the client says its stdin
-    /// and stderr are a terminal, and the kernel puts it in a terminal's foreground); `other`, anyone else. The client's
-    /// --on-behalf-pid claim never counts. Attribution, not isolation: a program of yours can pose as either.
+    /// time); `terminal`, you at a terminal (no agent session among the client's parents, the client isn't one itself, it
+    /// says its stdin and stderr are a terminal, and the kernel puts it in a terminal's foreground: ownerTerminalPeer);
+    /// `other`, anyone else. The client's --on-behalf-pid claim never counts. Attribution, not isolation: a program of
+    /// yours can pose as either.
     func renewer(_ t: APIToken, _ who: Requester, interactive: Bool) -> String {
         if let mine = t.ownerClaudePID, let ms = t.ownerClaudeStart, who.claudePID == mine,
            let s = who.claudeStart, abs(s - ms) < 0.001 { return "same" }
-        if who.claudePID == nil && interactive && inTerminalForeground(who.clientPID) { return "terminal" }
+        if who.claudePID == nil && interactive && ownerTerminalPeer(who.clientPID) { return "terminal" }
         return "other"
     }
 

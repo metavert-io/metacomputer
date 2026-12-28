@@ -1782,12 +1782,14 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
 }
 
 /// Whether the program at the other end of a request is at the owner's own terminal: the foreground of a terminal, with
-/// no agent session above it. The unlock process checks this before it asks macOS about a capture or mint rule, as the
-/// command line itself does (requireTTY): an agent's script reaching the socket directly is refused before any dialog.
+/// no agent session above it, and not one itself. The unlock process checks this before it asks macOS about a capture or
+/// mint rule, as the command line itself does (requireTTY): an agent's script reaching the socket directly is refused
+/// before any dialog, and so is an agent that opens the socket itself (agentAbove looks only above the pid it's given).
 func ownerTerminalPeer(_ pid: pid_t) -> Bool {
     guard inTerminalForeground(pid) else { return false }
     #if MCOMP_VAULT_TESTING
     if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_IGNORE_AGENT"] == "1" { return true }
     #endif
+    guard let e = procEntry(pid), agentKind(pid, e) == nil else { return false }
     return agentAbove(pid) == false
 }
