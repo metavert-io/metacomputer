@@ -181,11 +181,11 @@ extension UnlockServer {
                 .reduce(0) { $0 + ($1.money?.minor ?? 0) }
             return past + open
         }
-        // Spending this vault knows of but couldn't count in the caps' currency (charged in another): the caps can't
-        // be checked until it ages out of the longest period.
-        let longest = max(caps.period_s ?? 0, (caps.merchants ?? []).map { $0.period_s }.max() ?? 0)
-        if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true && $0.t >= now - Double(longest) }) {
-            return "\(label) has spending in \(odd.currency) its caps (in \(caps.currency)) can't count: no purchase until it ages out of the caps' period"
+        // Spending this vault knows of but the caps can't count, in another currency than theirs: they can't be checked
+        // until it's older than they look back.
+        if let odd = caps.uncounted(p.spend ?? [], card: id, at: origin, now: now).first?.entry {
+            return "\(label) has spending \(odd.currency == "-" ? "with no currency" : "in \(odd.currency)") its caps (in \(caps.currency)) can't count: "
+                + "no purchase until it ages out of the caps' period"
         }
         if let per = caps.per_period, let ps = caps.period_s {
             let u = used(ps, nil)

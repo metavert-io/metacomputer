@@ -1061,6 +1061,19 @@ def shared_signs_not_guessed():
             and all(f'("Total {t}", {c}, nil, nil)' in p for t, c in (("¥1,200", '"JPY"'), ("$7.50", '"CAD"'), ("$400", '"HKD"'))))
 
 
+def caps_currency_kept():
+    """Changing the caps' currency refuses unless every cap is given again; one store's cap changes that store's alone; and what was
+    spent in another currency is never counted as nothing: capsProblem asks CardCaps.uncounted, and policy says what it holds up."""
+    p, ps, ap = raw("vault/Payments.swift"), raw("vault/PaymentServer.swift"), raw("vault/Approvals.swift")
+    f = p[p.index("if let ex = existing, ex.currency != cur {"):p.index("var caps = (existing?.currency == cur ? existing : nil)")]
+    return (all(x in f for x in ('missing.append("--max-purchase (now', 'missing.append("--max-per (now', 'missing.append("--merchant-max for',
+                                 "guard missing.isEmpty else {"))
+            and "var merchants = caps.merchants ?? []\n" in p
+            and "guard e.card == card, e.unaccounted == true || e.currency != currency else { return nil }" in p
+            and "caps.uncounted(p.spend ?? [], card: id, at: origin, now: now).first?.entry" in ps
+            and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap)
+
+
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
     counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
@@ -4533,7 +4546,8 @@ CLAIMS = [
      lambda m: 'outcome = "completed_with_a_higher_total"' in raw("payments/shop/vault/ShopServer.swift")
      and 'extra(a - money.minor, c, ":extra", unaccounted: false)' in raw("payments/shop/vault/ShopServer.swift")
      and 'outcome = "completed_in_another_currency"' in raw("payments/shop/vault/ShopServer.swift")
-     and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
+     and "if let odd = caps.uncounted(p.spend ?? [], card: id, at: origin, now: now).first?.entry {" in raw("vault/PaymentServer.swift")
+     and "guard e.card == card, e.unaccounted == true || e.currency != currency else { return nil }" in raw("vault/Payments.swift")),
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
@@ -4667,6 +4681,18 @@ CLAIMS = [
                     r"`¥` alone, yen or yuan, refuses the total, and\s+`\$` alone is read as US dollars, worth more than any other "
                     r"dollar the vault supports, except for a card whose caps\s+are in another dollar currency, where it refuses the total too",
      lambda m: shared_signs_not_guessed()),
+    ("SECURITY.md", r"Spending the caps can't count \(Shop charging in another currency than theirs, or what was spent in another\s+"
+                    r"one before the caps were in it\) refuses further purchases with that card or entry until it ages out of the "
+                    r"caps'\s+period\. Changing the caps' currency needs every cap again in the new one: the change is refused, naming "
+                    r"each one left\s+out",
+     lambda m: caps_currency_kept()),
+    ("docs/payments.md", r"Given again, it changes\s+that merchant's cap and leaves the others\.\s+- `--currency CODE`: the currency the "
+                         r"caps are in \(USD unless you say\)\. To change it, give every cap again in the new one:\s+`policy` names any "
+                         r"you left out, and changes nothing",
+     lambda m: caps_currency_kept()),
+    ("docs/payments.md", r"Spending the caps can't count .*? stops that card's or entry's purchases until it ages out of the caps' "
+                         r"period; `policy` says so\s+when you set them, and a cap on each purchase alone \(`--max-purchase`\) isn't held up",
+     lambda m: caps_currency_kept()),
     ("docs/payments.md", r"`¥1,200` is refused unless the page says which it means\s+beside it \(`¥1,200 JPY`\), and a plain `\$` is "
                          r"read as US dollars, or refused for a card whose caps are in another dollar\s+currency \(there `\$7\.50 CAD` "
                          r"or `CA\$7\.50` reads\)",

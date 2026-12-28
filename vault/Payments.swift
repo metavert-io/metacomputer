@@ -571,6 +571,21 @@ struct CardCaps: Codable {
 
     var isEmpty: Bool { per_purchase == nil && per_period == nil && (merchants ?? []).isEmpty }
 
+    /// The spending of this card (its id) that these caps can't count, each entry with when it's older than they look back:
+    /// what Shop charged in another currency than was approved (`unaccounted`: it holds up every cap), and what was spent
+    /// in another currency before the caps were in this one (it holds up the caps whose period, and store, it's in). At
+    /// `origin`, or at any store (nil). A cap on each purchase looks back at nothing.
+    func uncounted(_ spend: [SpendEntry], card: String, at origin: String?, now: Double) -> [(entry: SpendEntry, until: Double)] {
+        var looks: [(period: Int, site: String?)] = (merchants ?? []).filter { origin == nil || $0.origin == origin }.map { ($0.period_s, $0.origin) }
+        if per_period != nil, let p = period_s { looks.append((p, nil)) }
+        let longest = max(period_s ?? 0, (merchants ?? []).map { $0.period_s }.max() ?? 0)
+        return spend.compactMap { e in
+            guard e.card == card, e.unaccounted == true || e.currency != currency else { return nil }
+            let back = e.unaccounted == true ? longest : looks.filter { $0.site == nil || $0.site == e.origin }.map { $0.period }.max() ?? 0
+            return back > 0 && e.t + Double(back) >= now ? (e, e.t + Double(back)) : nil
+        }
+    }
+
     /// One line, as list and the approval show it.
     var words: String {
         var w: [String] = []
@@ -688,8 +703,21 @@ func parseCardOptions(_ a: Args, existing: CardCaps?) throws -> CardOptions {
         guard !o.clearCaps else { throw usageError("--no-caps clears the caps: leave out --currency, --max-purchase, --max-per and --merchant-max") }
         let cur = (a.last("currency") ?? existing?.currency ?? "USD").uppercased()
         guard validCurrency(cur) else { throw usageError("--currency: a three-letter code like USD or EUR") }
-        if let ex = existing, ex.currency != cur, capFlags.count < 1 {
-            throw usageError("changing the caps' currency needs the caps again in it (--max-purchase, --max-per, --merchant-max)")
+        if let ex = existing, ex.currency != cur {
+            // None of the caps can stay as it is in another currency: every one of them has to be given again.
+            let sites = a.all("merchant-max").compactMap { mm in mm.firstIndex(of: "=").flatMap { canonicalOrigin(String(mm[..<$0])) } }
+            var missing: [String] = []
+            if let v = ex.per_purchase, a.last("max-purchase") == nil { missing.append("--max-purchase (now \(formatMoney(v, ex.currency)))") }
+            if let v = ex.per_period, a.last("max-per") == nil {
+                missing.append("--max-per (now \(formatMoney(v, ex.currency)) per \(periodWords(ex.period_s ?? 0)))")
+            }
+            for m in ex.merchants ?? [] where !sites.contains(m.origin) {
+                missing.append("--merchant-max for \(m.origin) (now \(formatMoney(m.amount, ex.currency)) per \(periodWords(m.period_s)))")
+            }
+            guard missing.isEmpty else {
+                throw usageError("changing the caps from \(ex.currency) to \(cur) needs each of them again in \(cur): also give "
+                                 + missing.joined(separator: ", ") + ". To go without them, clear the caps first (--no-caps)")
+            }
         }
         var caps = (existing?.currency == cur ? existing : nil) ?? CardCaps(currency: cur)
         if let m = a.last("max-purchase") {
@@ -703,7 +731,8 @@ func parseCardOptions(_ a: Args, existing: CardCaps?) throws -> CardOptions {
             caps.per_period = v
             caps.period_s = d
         }
-        var merchants = a.all("merchant-max").isEmpty ? (caps.merchants ?? []) : []
+        // A store's cap given here takes the place of that store's; the others stay (--no-caps clears them).
+        var merchants = caps.merchants ?? []
         for mm in a.all("merchant-max") {
             guard let eq = mm.firstIndex(of: "="), let o = canonicalOrigin(String(mm[..<eq])),
                   let (v, d) = parseCapPeriod(String(mm[mm.index(after: eq)...]), currency: cur) else {
@@ -893,6 +922,18 @@ func payPolicyWords(_ name: String, _ s: Secret?, saving: String) -> String {
         ? "an agent card: purchases within its caps don't ask you" + ((s.caps?.isEmpty ?? true) ? " (it has no caps: its own limit at your bank is the only one)" : "")
         : "every purchase asks you first (Touch ID or your typed confirmation)"
     return "\(saving) \(name), \(what)\(where_): \(policy); caps: \(s.caps?.words ?? "none")."
+}
+
+/// What to say, where a card's caps were just set, when they can't count some of what it spent before (CardCaps.uncounted).
+func uncountedWords(_ name: String, _ s: Secret, _ p: Payload) -> String? {
+    guard let caps = s.caps else { return nil }
+    let left = caps.uncounted(p.spend ?? [], card: s.id ?? name, at: nil, now: Date().timeIntervalSince1970)
+    guard let until = left.map({ $0.until }).max() else { return nil }
+    let by = Dictionary(grouping: left.map { $0.entry }, by: { $0.currency })
+    let spent = by.keys.sorted().map { c in formatMoney(by[c]!.reduce(0) { $0 + $1.amount }, c == "-" ? nil : c) }.joined(separator: " and ")
+    return "\(s.card_label ?? name) spent \(spent) before, which caps in \(caps.currency) can't count: the purchases they cover are refused "
+        + "until that's older than the caps' period (\(isoTime(Date(timeIntervalSince1970: until)).prefix(10))). A cap on each purchase alone "
+        + "(--no-caps, then --max-purchase) isn't held up."
 }
 
 let virtualCardAdvice = """

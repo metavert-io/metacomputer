@@ -1982,6 +1982,51 @@ def run(td, procs):
               and got["Total $400.00 USD"][0] == 2 and "the total is in USD" in got["Total $400.00 USD"][1]
               and got["Total $400.00 HKD"] == (0, "", "HKD 400.00"), (out[-300:], out2[-300:], got))
 
+    # --- 7a. the caps' currency: changing it never loses a cap, nor what was spent ------------------------------------------
+    with section("7a. the caps' currency: changing it never loses a cap"):
+        def caps_of(name):
+            r_ = client("list", "--json")
+            return {x["name"]: x for x in json.loads(r_.stdout or "{}").get("secrets", [])}.get(name, {}).get("caps")
+
+        def policy(*args):
+            return tty([BIN, "policy", "capcard", *args], [("Vault passphrase", PASS + "\n")])
+        rc0, out0 = card_tty("capcard", ["--label", "Cap Card", "--pay", "agent", "--currency", "USD", "--max-purchase", "50", "--max-per", "200/30d",
+                                         "--merchant-max", f"{SITE}=100/30d"], number=NUMBER2)
+        was = caps_of("capcard")
+        rc, out = policy("--currency", "EUR", "--max-purchase", "40")
+        flat = " ".join(out.split())
+        check("policy --currency with only one of the caps given again changes nothing and names every other one, with what it is now",
+              rc0 == 0 and rc != 0 and "--max-per" in flat and "USD 200.00 per 30 days" in flat and f"--merchant-max for {SITE}" in flat
+              and "USD 100.00 per 30 days" in flat and "--no-caps" in flat and "--max-purchase (now" not in flat and was and caps_of("capcard") == was,
+              (out0[-200:], out[-600:], was, caps_of("capcard")))
+        rc, out = policy("--merchant-max", f"{SITE2}=10/1d")
+        got = caps_of("capcard") or ""
+        check("policy --merchant-max sets that store's cap and leaves another store's as it was", rc == 0
+              and f"USD 100.00 per 30 days at {SITE}" in got and f"USD 10.00 per day at {SITE2}" in got and "USD 200.00 per 30 days" in got, (out[-300:], got))
+        sflag("read-text", "Total $3.00")
+        r = client("pay", "capcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--fill", "number=#cc")
+        client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+        rc, out = policy("--currency", "EUR", "--max-purchase", "40", "--max-per", "150/30d", "--merchant-max", f"{SITE}=80/30d",
+                         "--merchant-max", f"{SITE2}=9/1d")
+        flat = " ".join(out.split())
+        got = caps_of("capcard") or ""
+        check("policy --currency with every cap given again changes them all, and says that what was spent in the old currency can't be "
+              "counted, so nothing is bought until it's older than the caps' period",
+              r.returncode == 0 and js(r.stdout).get("filled") == ["number"] and rc == 0 and got == "at most EUR 40.00 a purchase, EUR 150.00 per 30 days, "
+              f"EUR 80.00 per 30 days at {SITE}, EUR 9.00 per day at {SITE2}" and "spent USD 3.00" in flat and "can't count" in flat,
+              (r.stdout[-300:], out[-600:], got))
+        sflag("read-text", "Total \u20ac5.00")
+        r = client("pay", "capcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("a purchase within the new caps is refused while they can't count what was spent before (never as if nothing had been)",
+              r.returncode == 2 and "spending in USD its caps (in EUR) can't count" in js(r.stdout).get("reason", ""), r.stdout[-400:])
+        rc, out = policy("--no-caps")
+        rc2, out2 = policy("--currency", "EUR", "--max-purchase", "40")
+        r = client("pay", "capcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("a cap on each purchase alone counts nothing, so it isn't held up", rc == 0 and rc2 == 0 and "can't count" not in out2
+              and r.returncode == 0 and js(r.stdout).get("total") == "EUR 5.00", (out[-200:], out2[-300:], r.stdout[-300:]))
+
     # --- 8. human mode: the total after its label, then the focused field ------------------------------------------------------
     with section('8. human mode: the total after its label, then the focused f'):
         sflag("human-totals", json.dumps(["total $9.99 Shipping $1.00"]))

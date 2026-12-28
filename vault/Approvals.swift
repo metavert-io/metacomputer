@@ -992,10 +992,12 @@ func cmdCardPolicy(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
         if let fr = o.allowFrames { p.secrets[name]?.allowed_frames = fr.isEmpty ? nil : fr }
         p.secrets[name]?.gen = randomBytes(8).map { String(format: "%02x", $0) }.joined()
     }
-    let saved = (try? loadPayload(paths, key))?.secrets[name]
+    let after = try? loadPayload(paths, key)
+    let saved = after?.secrets[name]
     audit(paths, ["op": "policy", "result": "ok", "name": name, "label": saved?.card_label ?? name, "pay": saved?.pay ?? "ask",
                   "caps": saved?.caps?.words ?? "no caps"], macKey: vaultAuditKey(paths, key))
     oprint(payPolicyWords(name, saved, saving: "Changed"))
+    if let after, let saved, let w = uncountedWords(name, saved, after) { oprint(w) }
     if saved?.pay == "agent" && s.kind == "card" {
         if let w = reusableCardWarning(saved) { oprint(w) }
         oprint(virtualCardAdvice)

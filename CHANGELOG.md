@@ -313,6 +313,12 @@ All notable changes to metacomputer are recorded here. The format follows
   longer settles what a page means. `¥1,200` is refused, and so is a plain `$` for a card whose caps are in another
   dollar currency than USD, unless the page says which it is beside the amount: `¥1,200 JPY` and `$7.50 CAD` read now.
   Any other plain `$` still reads as US dollars.
+- **Changing the currency of a card's caps keeps every cap** (`vault/Payments.swift`; docs/payments.md, "Approvals, agent
+  cards and caps"). `secrets policy CARD --currency` needs each cap again in the new currency and names the ones you left
+  out, which were dropped without a word before: if you've changed a card's currency, check its caps with `secrets list`.
+  `--merchant-max` for one store leaves the other stores' caps as they were. And what a card spent in another currency than
+  its caps no longer counts as nothing: the purchases those caps cover are refused until it's older than the caps' period,
+  and `policy` says so when you set them.
 
 ## [0.10.0] - 2026-12-23
 

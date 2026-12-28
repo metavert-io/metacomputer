@@ -4892,8 +4892,10 @@ a purchase sends one.
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total
    in another currency than the caps' is refused before anything is asked. The spending record keeps everything inside
    the longest period a cap can have (366 days); at its limit (20000 entries) purchases are refused, never older ones
-   forgotten. Spending the caps' currency can't count (Shop charging in another currency) refuses further purchases with
-   that card or entry until it ages out of the caps' period.
+   forgotten. Spending the caps can't count (Shop charging in another currency than theirs, or what was spent in another
+   one before the caps were in it) refuses further purchases with that card or entry until it ages out of the caps'
+   period. Changing the caps' currency needs every cap again in the new one: the change is refused, naming each one left
+   out.
 4. **The approval.** An `ask` card asks you, for this one purchase: typed at the unlock terminal, macOS's Touch ID or
    login-password dialog, `secrets approve ID`, or the passphrase, as for any approval (presence mode included). The
    question names every site that will get a card part (the shop, and each payment form's site `--frame-origin` named),

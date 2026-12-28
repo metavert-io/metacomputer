@@ -165,7 +165,10 @@ metacomputer secrets policy agentvisa --pay agent --currency USD --max-purchase 
 
 - `--max-purchase AMOUNT`: the most one purchase may be.
 - `--max-per AMOUNT/PERIOD`: the most in any rolling period (1h to 366d), across merchants.
-- `--merchant-max https://site=AMOUNT/PERIOD` (repeatable): the most at one merchant in a period.
+- `--merchant-max https://site=AMOUNT/PERIOD` (repeatable): the most at one merchant in a period. Given again, it changes
+  that merchant's cap and leaves the others.
+- `--currency CODE`: the currency the caps are in (USD unless you say). To change it, give every cap again in the new one:
+  `policy` names any you left out, and changes nothing.
 - `--allow-frame https://pay.example` (repeatable): a payment form's site the agent card may give parts to; with no
   question asked, it refuses any other. `--no-frames` clears them.
 - `--no-caps` clears the caps; `--pay ask` makes it ask again. `policy` needs your own terminal, prints the warning
@@ -176,9 +179,10 @@ asked. A purchase counts against them from before its first part leaves the vaul
 then fails (the part may have reached the page); a Shop checkout counts once it's approved, an AP2 mandate before it's
 signed. Purchases still open hold their amount meanwhile. If the spending record can't be written, nothing is sent. A
 total in another currency than the caps', with no currency, or one the vault can't read, is refused for a card with
-caps. Spending the caps can't count (Shop charging in another currency than the caps') stops that card's or entry's
-purchases until it ages out of the caps' period. `unlock --confirm each` makes agent cards ask too. An agent card also
-refuses a store whose rules it can't read whole.
+caps. Spending the caps can't count (Shop charging in another currency than the caps', or what the card spent in another
+one before you set them) stops that card's or entry's purchases until it ages out of the caps' period; `policy` says so
+when you set them, and a cap on each purchase alone (`--max-purchase`) isn't held up. `unlock --confirm each` makes
+agent cards ask too. An agent card also refuses a store whose rules it can't read whole.
 
 The caps check the total the page shows. A dishonest page can show a smaller total than it charges, and a site that has
 a reusable card can charge it again later: that's why the card's own limits, at your bank, are the ones that hold
