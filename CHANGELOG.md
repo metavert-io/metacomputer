@@ -294,12 +294,24 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **An interrupted `record stop` loses nothing** (`bin/metacomputer`, `lib/recording.py`; SECURITY.md "Recordings"). Run
+  it again and it goes on where it was: `metacomputer recordings` and `record status` say when a recording is unfinished.
+  The next `record start`, `stop`, `reset` and `restore` finish it first, and so does `vm delete`, which stops when it
+  can't be finished (`--force` deletes the computer anyway). ffmpeg never goes on by itself after the command is gone.
 - **A description file from the VM can't stop a listing** (`lib/recording.py`). `metacomputer recordings`, `record moments`,
   `task finish` and the copy before a reset, a restore or a baseline read at most 4 MB of one, and a recording whose
   description is bigger, nested too deep or damaged shows without one. `record moments` takes the description file too.
 
 ### Security
 
+- **A recording gets its own name only once it's checked for keys a site made** (`bin/metacomputer`, `lib/recording.py`,
+  `lib/secretmask.py`; SECURITY.md "Recordings"). Until then its files have private names in the recordings' folder,
+  readable by you alone, and metacomputer lists, copies and describes none of them. When the check can't be made yet (no
+  room or no ffmpeg to blank a stretch), the recording waits there until `record stop` can finish it. The hub's record of
+  when a key was on screen now lasts as long as an unfinished recording needs it (30 days at most); where it doesn't
+  reach back to a recording's start, the whole recording is blanked. So recordings' names no longer start with a dot.
+- **A recording whose copy from the VM stops part-way is checked too** (`RECORD_TO=guest`). What arrived is blanked where a
+  key was on screen, or removed when it can't be, and the VM's own copy is quarantined.
 - **A video copied from a computer is judged by the whole time it was being recorded** (`lib/capture_gate.py`,
   `lib/guest_import.py`; SECURITY.md "Keys a site makes (capture)"). `recordings --sync`, `task finish` and the copies made
   while a task runs leave out a video when a window showed a key at any time while it was being recorded, or when its

@@ -867,6 +867,7 @@ def misc_checks():
     os.makedirs(os.path.dirname(sf))
     with open(sf, "w") as f:
         f.write(json.dumps({"event": "start", "id": "x", "t": 102.5}) + "\n" + json.dumps({"event": "end", "id": "x", "t": 102.6}) + "\n")
+    os.utime(sf, (110, 110))        # (written while the recording ran, as an earlier version writes it: no word on since when)
     r = subprocess.run([PY, os.path.join(LAB, "lib", "recording.py"), "blank", mp4, "--shields", sf, "--started", "100",
                         "--ended", "106"], capture_output=True, text=True)
 
@@ -6892,13 +6893,11 @@ def unit_fix_checks():
         check("a record that can't be written: the hub knows (record_ok false) and keeps its own spans, which the commands "
               "outside it ask for", s1["record_ok"] is False and s1["spans"] and s1["shielded"] and s1["held"], s1)
         check("...and a record that can't be read counts as a shield open", secretmask.open_shields(bad))
-        try:
-            secretmask.intervals(os.path.join(bad, secretmask.SHIELDS_FILE), 0, 10)
-            unreadable = False
-        except OSError:
-            unreadable = True
-        check("...and as a stretch to blank: recording.py blank blanks it all", unreadable
-              and "ranges = secretmask.intervals(os.devnull, a.started, a.ended, extra=whole)" in open(os.path.join(LAB, "lib", "recording.py")).read())
+        import argparse
+        import recording
+        got = recording.covered(argparse.Namespace(file=os.path.join(bad, "r.mp4"), started=100.0, ended=110.0, uncertain=0.0,
+                                                   shields=os.path.join(bad, secretmask.SHIELDS_FILE), from_duration=False))
+        check("...and as a stretch to blank: recording.py blank blanks it all", got == ([], True), got)
     safe("the shields' record that can't be written (audit 25)", _s11)
 
     def _s12():
@@ -7498,11 +7497,16 @@ def rec_script(td, body, cfg=""):
     for sub in os.listdir(LAB):          # the checkout's own files (lib/ reads config/, browsers/, guests/ ... beside it)
         if sub not in ("recordings", "results", ".run", "logs", ".git") and not os.path.exists(os.path.join(lab, sub)):
             os.symlink(os.path.join(LAB, sub), os.path.join(lab, sub))
-    funcs = ("record_dir", "record_sidecar", "record_blank", "capture_gate", "guest_drop_recording", "proc_tree",
-             "run_until", "record_args_ok", "record_stream_start", "do_record")
+    # Every recording function the command has, whatever they are, and the lock one record start or stop holds (real, in
+    # this test's own folder).
+    funcs = (*re.findall(r"^(record_\w+)\(\) \{", src, re.M), "capture_gate", "guest_drop_recording", "proc_tree",
+             "run_until", "do_record")
+    locks = open(os.path.join(LAB, "scripts", "lib.sh")).read()
     return "\n".join([f'TD="{td}"', f'. "{LAB}/config/defaults.env"', cfg,
                       f'LAB_ROOT="{lab}"; RUN_DIR="{td}/run"; LOG_DIR="{td}/logs"; VM_NAME=t; PY="{PY}"; SELF=/bin/true',
-                      'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"', REC_STUBS,
+                      f'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"; MCOMP_LOCK_DIR="{td}/locks"',
+                      REC_STUBS, *(rec_function(locks, f) for f in ("mc_lock_dir", "lock_fd_held", "lock_fd_take", "lock_hold",
+                                                                    "vm_lock_name")),
                       *(rec_function(src, f) for f in funcs), body])
 
 
@@ -7542,7 +7546,7 @@ def record_cli_fix_checks():
         env = dict(os.environ, MCOMP_RUN_DIR=run, MCOMP_EVENTS_DIR=os.path.join(td, "events"), FAKE_VIDEO=video)
         env.pop("MCOMP_CONFIG", None)
 
-        def run_stop(state_text, extra=None, cfg=""):
+        def run_stop(state_text, extra=None, cfg="", body="do_record stop"):
             calls = os.path.join(td, "calls")
             if os.path.exists(calls):
                 os.remove(calls)
@@ -7552,7 +7556,7 @@ def record_cli_fix_checks():
                     os.remove(st)
             else:
                 open(st, "w").write(state_text)
-            r = subprocess.run(["/bin/bash", "-c", rec_script(td, "do_record stop", cfg)], capture_output=True, text=True,
+            r = subprocess.run(["/bin/bash", "-c", rec_script(td, body, cfg)], capture_output=True, text=True,
                                timeout=300, stdin=subprocess.DEVNULL, env=dict(env, **(extra or {})))
             return r, (open(calls).read() if os.path.exists(calls) else "")
 
@@ -7588,6 +7592,54 @@ def record_cli_fix_checks():
         check("a recording with no state file and a slow copy: the stretch is blanked where it was, not shifted by the "
               "copy's time (re-check R3)", r.returncode == 0 and found and luma(found[0], 2.0) < 40,
               (r.stderr[-300:], found and luma(found[0], 2.0)))
+        # RECORD_TO=guest and a copy from the VM that failed part-way: checked and blanked like a whole one before it's
+        # kept, whether this Mac started the recording or not. The VM's own copy, which has all of it, is quarantined.
+        def cut_copy(name, sent, tracked, covered=True):
+            """`record stop` of a recording whose copy ended with an error after SENT (bytes) had arrived: what's kept."""
+            for old in (secretmask.QUARANTINE_FILE, "manual-recording"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(run, old))
+            part = os.path.join(td, "part.mp4")
+            with open(part, "wb") as fh:
+                fh.write(sent)
+            t = time.time()
+            shields(*((t - 11, t - 10.5) if covered else (t - 90, t - 80)))
+            st = f"name={name}\nmode=guest\ndir={rec}\nstarted={t - 12:.2f}\nfps=5\nquality=standard\n" if tracked else None
+            res, said_ = run_stop(st, {"REC_NAME": name, "FAKE_STOP": "guest", "FAKE_VIDEO": part}, cfg=f'RECORD_DIR="{rec}"',
+                                  body='vm_copy_video() { echo "COPY $*" >> "$TD/calls"; cp "$FAKE_VIDEO" "$2"; return 1; }\n'
+                                       "do_record stop")
+            kept = os.path.join(rec, name + ".mp4")
+            q = os.path.join(run, secretmask.QUARANTINE_FILE)
+            return {"rc": res.returncode, "said": res.stderr[-500:], "calls": said_[-700:],
+                    "luma": [luma(kept, x) for x in (1.2, 7)] if os.path.exists(kept) else None,
+                    "left": sorted(n for n in os.listdir(rec) if name in n), "state": os.path.exists(os.path.join(run, "manual-recording")),
+                    "quarantined": f"/home/u/metacomputer-runs/manual/{name}.mp4" in (open(q).read() if os.path.exists(q) else "")}
+
+        fast = os.path.join(td, "fast.mp4")      # (as the VM's recorder makes them, its index first; noise: as much each second)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=white:s=64x64:d=12:r=5,noise=alls=20:allf=t", "-c:v", "libx264", "-g", "5", "-pix_fmt", "yuv420p",
+                        "-movflags", "+faststart", fast], check=True, stdin=subprocess.DEVNULL)
+        whole = open(fast, "rb").read()
+        for tracked in (True, False):
+            mine = "one this Mac started" if tracked else "one it has no record of"
+            t = "a" if tracked else "b"
+            for what, sent, n in (("most of it", whole[:len(whole) * 3 // 4], "most"), ("all of it", whole, "all")):
+                g = cut_copy(f"cut{n}{t}", sent, tracked)
+                check(f"RECORD_TO=guest, {mine}, a copy that failed after {what} had arrived: what's kept is blanked where a "
+                      "secret was on screen, and it still says the copy failed", g["rc"] != 0 and g["luma"] and g["luma"][0] < 40
+                      and g["luma"][1] > 200 and "copy failed" in g["said"] and "reason=copy_failed" in g["calls"]
+                      and not g["state"], g)
+                check("...the VM's own copy, the only whole one, is quarantined there, not deleted", g["quarantined"]
+                      and "rm -f --" not in g["calls"], g)
+            g = cut_copy(f"cutfew{t}", whole[:600], tracked)
+            check(f"...{mine}, too little arrived to blank: removed here, the VM's copy quarantined, and both are said",
+                  g["rc"] != 0 and g["left"] == [] and g["quarantined"] and "was removed" in g["said"]
+                  and "quarantined" in g["said"] and "is kept" not in g["said"] and "reason=not_blanked" in g["calls"]
+                  and not g["state"], g)
+            g = cut_copy(f"cutfree{t}", whole[:len(whole) * 3 // 4], tracked, covered=False)
+            check(f"...{mine}, no secret was on screen: what arrived is kept as it is, and the VM's copy isn't quarantined",
+                  g["rc"] != 0 and g["left"] == [f"cutfree{t}.mp4"] and g["luma"][0] > 200 and not g["quarantined"]
+                  and "copy failed" in g["said"], g)
         # Host mode, no room to convert, and the .mkv can't be blanked: it's removed, and said so (never "kept").
         mkv = os.path.join(rec, "h1.mkv")
         open(mkv, "w").write("not a video")
@@ -7631,6 +7683,166 @@ def record_cli_fix_checks():
               r.returncode == 0 and "blanked" in r.stdout and sum(b) / max(1, len(b)) < 40, (r.stderr[-300:], r.stdout))
     finally:
         rc_hub.stop()
+
+
+def shields_record_checks():
+    """The hub's record of when a window showed a secret (RUN_DIR/capture-shields.jsonl): it says since when it's whole,
+    and keeps what a recording that isn't finished needs (lib/secretmask.py; lib/recording.py covered)."""
+    print("# the record of what was on screen: since when it's whole, and how long it's kept")
+    import argparse
+    import recording
+    day, start = 86400.0, 1_700_000_000.0
+    t = [start]
+    runs = []
+
+    def hub(run=None):
+        """A hub's state, with a record of its own (or another's: RUN)."""
+        if run is None:
+            run = os.path.join(TD, f"run-record{len(runs)}")
+            runs.append(run)
+        st = secretmask.CaptureState("t", run, None, clock=lambda: t[0])
+        return st, os.path.join(run, secretmask.SHIELDS_FILE)
+
+    def on(st, window=7):
+        st.displays[window] = {"since": t[0]}
+        st._sync_shields()
+
+    def off(st, window=7):
+        st.displays.pop(window)
+        st._sync_shields()
+
+    def shown(st, at, seconds=10, window=7):
+        t[0] = at
+        on(st, window)
+        t[0] = at + seconds
+        off(st, window)
+
+    def read(path):
+        with open(path) as f:
+            return [json.loads(line) for line in f]
+
+    def starts(path):
+        return [r["t"] for r in read(path) if r["event"] == "start"]
+
+    def recorded(path, started, ended):
+        """What recording.py blank would make black of a recording between these two."""
+        return recording.covered(argparse.Namespace(file="", started=started, ended=ended, uncertain=0.0, shields=path,
+                                                    from_duration=False))
+
+    saved = os.environ.get("MCOMP_RUN_DIR")
+    os.environ["MCOMP_RUN_DIR"] = os.path.join(TD, "run-record-none")      # (no hub to ask: the record alone)
+    try:
+        st, path = hub()
+        none = secretmask.recorded_since(path), recorded(path, start, start + 60)
+        shown(st, start + 20)
+        check("a record says since when it's whole: a new one from the start", none == (0.0, ([], False))
+              and [r["event"] for r in read(path)] == ["whole", "start", "end"] and secretmask.recorded_since(path) == 0
+              and recorded(path, start, start + 60) == ([(18.0, 32.0)], False) and os.stat(path).st_mode & 0o777 == 0o600,
+              (none, read(path), recorded(path, start, start + 60)))
+
+        # It can't be written for a while (something else is in its place), and a window shows a secret meanwhile.
+        os.rename(path, path + ".kept")
+        os.mkdir(path)
+        shown(st, start + 100)
+        t[0] = start + 200
+        on(st, 8)
+        failed = st.record_ok
+        os.rmdir(path)
+        os.rename(path + ".kept", path)
+        shown(st, start + 300, window=9)
+        got = recorded(path, start + 90, start + 400), recorded(path, start + 305, start + 330)
+        check("after a write that failed it's whole only from the next one on: a recording begun before that is covered "
+              "whole, one begun since goes by it, and a window still on display is in it", failed is False
+              and secretmask.recorded_since(path) == start + 300 and got[0][1] is True and got[1][1] is False
+              and start + 200 in starts(path) and start + 100 not in starts(path), (got, read(path)))
+
+        # ...and that hub ends before it can write again: the file says so itself.
+        st, path = hub()
+        shown(st, start)
+        os.chmod(path, 0o400)
+        shown(st, start + 100)
+        os.chmod(path, 0o600)
+        del st
+        unsaid = recorded(path, start + 90, start + 200)
+        shown(hub(os.path.dirname(path))[0], start + 300, window=9)
+        check("...also when that hub ended first: until another writes it nothing is known of it, and since then it's whole "
+              "from there on", unsaid == ([], True) and secretmask.recorded_since(path) == start + 300
+              and recorded(path, start + 250, start + 400)[1] is True and recorded(path, start + 303, start + 400)[1] is False,
+              (unsaid, read(path)))
+
+        st, path = hub()
+        shown(st, start)
+        t[0] = start + 50
+        on(st, 8)
+        os.remove(path)
+        shown(st, start + 60, window=9)
+        check("one that's gone while its hub runs is begun again: whole from then on, with what's on display now",
+              secretmask.recorded_since(path) == start + 60 and starts(path) == [start + 50, start + 60], read(path))
+
+        st, path = hub()
+        shown(st, start)
+        with open(path, "a") as f:
+            f.write('{"event": "end", "id": "x')                           # (the Mac went down in the middle of a line)
+        shown(hub(os.path.dirname(path))[0], start + 60, window=9)
+        lines = open(path).read().splitlines()
+        check("a line that was cut short takes nothing with it: the next one starts its own", len(lines) == 6
+              and [json.loads(x)["event"] for x in lines[4:]] == ["start", "end"]
+              and recorded(path, start, start + 100) == ([(0.0, 12.0), (58.0, 72.0)], False), lines)
+
+        # Once it's long, what's old leaves it, and it says so; never what a recording that isn't finished needs.
+        got = {}
+        for name, state, kept, since in (
+                ("no recording", None, [3 * day - 5, 5 * day], 3 * day),
+                ("one started two days earlier", f"name=r\nmode=host\nstarted={start + 1.5 * day:.2f}\n",
+                 [2 * day, 3 * day - 5, 5 * day], 1.5 * day - 300),
+                ("one whose start isn't known", f"name=r\nmode=guest\nstarted=auto\nstopping={start + 2.5 * day}\n"
+                 f"ended={start + 2.5 * day:.2f}\n", [2 * day, 3 * day - 5, 5 * day], 1.5 * day - 300)):
+            st, path = hub()
+            shown(st, start)
+            shown(st, start + 2 * day)
+            shown(st, start + 3 * day - 5)                                 # (open when two days ago began: all of it stays)
+            if state:
+                with open(os.path.join(os.path.dirname(path), secretmask.RECORDING_STATE), "w") as f:
+                    f.write(state)
+            st._prune_at = 1
+            shown(st, start + 5 * day)
+            got[name] = ([x - start for x in starts(path)], secretmask.recorded_since(path) - start)
+            if got[name] != (kept, since):
+                got[name] += ("expected", kept, since)
+        check("what's older than two days leaves it, unless a recording that isn't finished needs it, and it says since when "
+              "it's whole then", all(len(v) == 2 for v in got.values()), got)
+        st, path = hub()
+        shown(st, start)
+        shown(st, start + 15 * day)
+        with open(os.path.join(os.path.dirname(path), secretmask.RECORDING_STATE), "w") as f:
+            f.write(f"name=r\nmode=host\nstarted={start - day}\n")
+        st._prune_at = 1
+        shown(st, start + 40 * day)
+        check("...thirty days at the most: a recording older than that is covered whole", secretmask.recorded_since(path)
+              == start + 10 * day and starts(path) == [start + 15 * day, start + 40 * day]
+              and recorded(path, start - day, start + 60) == ([], True), read(path))
+        size = os.path.getsize(path)
+        shown(st, start + 40 * day + 60)
+        check("...and it's looked through again only once it has grown", os.path.getsize(path) > size
+              and st._prune_at > 200_000, (size, st._prune_at))
+
+        # An earlier version's says nothing of since when: at least the two days before it was last written.
+        old = os.path.join(TD, "run-record-old.jsonl")
+
+        def earlier(*lines):
+            with open(old, "w") as f:
+                f.writelines(json.dumps(dict(zip(("event", "id", "t"), x))) + "\n" for x in lines)
+            os.utime(old, (start, start))
+            return secretmask.recorded_since(old) - start
+        got = (earlier(("start", "a", start - 60), ("end", "a", start - 50)),
+               earlier(("start", "a", start - 9 * day), ("end", "a", start - 8 * day), ("start", "b", start - 60)),
+               earlier(("end", "a", start - day), ("start", "b", start - 60)))
+        check("one of an earlier version goes back two days from its last line, further as far as it holds an end, and not "
+              "past an end whose beginning was cut away", got == (-2 * day, -8 * day, -day), got)
+        os.chmod(old, 0)
+        check("one that can't be read: the whole recording is covered", recorded(old, start, start + 60) == ([], True))
+    finally:
+        os.environ.pop("MCOMP_RUN_DIR") if saved is None else os.environ.__setitem__("MCOMP_RUN_DIR", saved)
 
 
 def copied_media_checks():
@@ -7854,6 +8066,7 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
+        safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
         safe("a copied video, judged by the whole time it was recorded", copied_media_checks)
         safe("a --from capture's value in every form", taken_form_checks)
         safe("two --from captures at once, one place left", last_place_checks)

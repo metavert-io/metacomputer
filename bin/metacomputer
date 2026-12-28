@@ -1323,9 +1323,8 @@ do_health() { # internal (the event watcher): VM, gateway, SSH, guest-status, de
   local vm_state gw=false ssh_ok=false gs="{}" rec_status="" rec_mode="" rec_name="" rec_pid=""
   vm_state="$(vm_exists "$VM_NAME" && vm_status "$VM_NAME" || echo missing)"
   netgw_alive && gw=true
-  if [ -s "$RUN_DIR/manual-recording" ]; then
-    rec_mode="$(sed -n 's/^mode=//p' "$RUN_DIR/manual-recording")"; rec_name="$(sed -n 's/^name=//p' "$RUN_DIR/manual-recording")"
-    rec_pid="$(sed -n 's/^pid=//p' "$RUN_DIR/manual-recording")"
+  if [ -s "$RUN_DIR/manual-recording" ] && [ -z "$(record_state stopping)" ]; then    # (one being stopped isn't watched)
+    rec_mode="$(record_state mode)"; rec_name="$(record_state name)"; rec_pid="$(record_state pid)"
   fi
   if [ "$vm_state" = running ] && $gw && gssh ops true >/dev/null 2>&1; then
     ssh_ok=true
@@ -1991,12 +1990,12 @@ vm_answer() { # MAX_BYTES TIMEOUT_S REMOTE_COMMAND...
 }
 # A video file in the VM (RECORD_TO=guest) to a new file on the Mac, held to what the VM's disk can hold, to the
 # free-space reserve (beside what other operations have claimed) and to deadlines: the VM going quiet for
-# MCOMP_RECORD_WAIT seconds (60), or an hour in all, ends it (lib/recording.py save). Its stderr arrives escaped
-# and capped.
+# MCOMP_RECORD_WAIT seconds (60), or an hour in all, ends it (lib/recording.py save). 0 only when it came whole; 7 when
+# it was interrupted. Its stderr arrives escaped and capped.
 vm_copy_video() { # GUEST_PATH OUT
   ssh_base ops
   "$PY" "$LAB_ROOT/lib/recording.py" save "$2" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" \
-    --max-bytes "${VM_DISK_BYTES:-0}" --idle-timeout "${MCOMP_RECORD_WAIT:-60}" --timeout 3600 \
+    --max-bytes "${VM_DISK_BYTES:-0}" --idle-timeout "${MCOMP_RECORD_WAIT:-60}" --timeout 3600 --caller $$ \
     -- ssh -T "${SSH_ARGS[@]}" "cat '$1'" 2> >("$PY" "$LAB_ROOT/lib/termsafe.py" --max 1048576 >&2)
 }
 
@@ -2052,18 +2051,74 @@ unsynced_note() {
 }
 
 record_env() { # what status and security show about recordings (lib/recording.py settings_summary)
-  local now=""; [ -s "$RUN_DIR/manual-recording" ] && now="$(sed -n 's/^name=//p' "$RUN_DIR/manual-recording")"
-  export MCOMP_RECORD_TO="${RECORD_TO:-host}" MCOMP_RECORDING_NOW="$now" MCOMP_TASK_SYNC_INTERVAL="${TASK_SYNC_INTERVAL:-15}"
+  local now="" left=""; now="$(record_state name)"
+  [ -z "$(record_state stopping)" ] || { left="$now"; now=""; }      # (one whose stop was cut short isn't recording)
+  export MCOMP_RECORD_TO="${RECORD_TO:-host}" MCOMP_RECORDING_NOW="$now" MCOMP_RECORDING_LEFT="$left" \
+         MCOMP_TASK_SYNC_INTERVAL="${TASK_SYNC_INTERVAL:-15}"
+}
+
+# A recording until it's finished. Its files have private names in its folder (lib/recording.py PRIVATE: they're yours
+# alone, and nothing lists, copies or describes them) until record stop has checked what was on screen; then one rename
+# gives it its own name. What this Mac knows of it is in RUN_DIR/manual-recording, one KEY=VALUE a line, replaced whole
+# (recording.py note), so a stop that was cut short, however it ended, is taken up by the next where it was:
+#   name= mode=host|guest dir= fps= quality=      as it was started (format=2: its files have private names)
+#   started=    when it was asked to begin; auto: this Mac didn't start it, so its start comes from its length
+#   unsure=     the seconds its start (auto: its end) may be off by: how long the VM's recorder took to answer
+#   pid=        what saves its stream (host), which holds manual-recording.stream's lock as long as it lives
+#   stopping=   when record stop first asked the VM's recorder to stop; ended= the recording's end (late=1: a later
+#               stop's, its length says better)
+#   early=1     its stream had ended before that; cut=1: the VM couldn't be reached to stop its recorder
+#   copied=1    the VM's video is here whole (guest)
+#   named=EXT   it has been checked and gets its own name next, NAME.EXT (why= what to say of it: rec_fail's reasons)
+record_state() { # KEY: what that record says for KEY (nothing when it doesn't, or there's none)
+  sed -n "s/^$1=//p" "$RUN_DIR/manual-recording" 2>/dev/null
+}
+record_note() { # [--new] KEY=VALUE...
+  "$PY" "$LAB_ROOT/lib/recording.py" note "$RUN_DIR/manual-recording" "$@" \
+    || die "couldn't write this computer's record of its recording (in $RUN_DIR); try again: metacomputer record stop"
+}
+record_private() { # DIR NAME WHAT EXT: the file's private name while it's WHAT (unfinished, copying)
+  printf '%s/.%s.%s.%s' "$@"
+}
+record_taken() { # DIR NAME: whether a recording there has that name, or will have it once it's finished
+  local f
+  for f in "$1/$2.mp4" "$1/$2.mkv" "$(record_private "$1" "$2" unfinished mp4)" "$(record_private "$1" "$2" unfinished mkv)"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+  done
+  return 1
+}
+record_size() { # FILE: its size in bytes, 0 when it isn't there
+  /usr/bin/stat -f %z "$1" 2>/dev/null || echo 0
+}
+record_now() { # the time, to a hundredth of a second
+  "$PY" -c 'import time; print(f"{time.time():.2f}")'
+}
+record_between() { # FROM TO: how far off a time that lies between these two may be: the seconds from one to the other, and a half
+  "$PY" -c 'import sys; print("%.2f" % (max(0.0, float(sys.argv[2]) - float(sys.argv[1])) + 0.5))' "$1" "$2"
+}
+record_streaming() { # whether the stream of this computer's recording is still being saved
+  "$PY" "$LAB_ROOT/lib/recording.py" streaming "$RUN_DIR/manual-recording"
+}
+record_lock() { # WHAT: one record start or stop of this computer at a time (descriptor 9). The programs one runs hold it
+  # too, so the next waits until nothing of one that was killed is at work on the files.
+  local rc=0
+  lock_hold "recording-$(vm_lock_name "$VM_NAME")" "${MCOMP_LOCK_WAIT:-10}" "metacomputer $1" 9 || rc=$?
+  case "$rc" in
+    0) ;;
+    1) die "another command is at work on this computer's recording ($LOCK_OWNER); run this again when it's done" ;;
+    *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder)" ;;
+  esac
 }
 
 record_blank() { # FILE STARTED|auto ENDED [UNCERTAIN]: the stretches a capture shield covered (the hub's record and
   # RUN_DIR/capture-shields.jsonl), blanked in FILE, picture and sound (lib/recording.py blank); prints "blanked" when
-  # it blanked any; 1 when it couldn't be, and FILE is gone (it held a secret's pixels). auto: a recording with no start
-  # of this Mac's record (its start from its length); UNCERTAIN: seconds the end may be off by (each stretch widened).
+  # it blanked any; 5 when it couldn't be, and FILE is gone (it held a secret's pixels); 3 when it can't be yet (no room,
+  # no ffmpeg) and 7 when it was interrupted: FILE is as it was. auto: a recording with no start of this Mac's record (its
+  # start from its length); UNCERTAIN: seconds its start or end may be off by (each stretch widened).
   [ -s "$1" ] || return 0
   local from=(--started "$2"); [ "$2" = auto ] && from=(--from-duration)
   "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" "${from[@]}" --ended "$3" \
-    --uncertain "${4:-0}"
+    --uncertain "${4:-0}" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" --caller $$
 }
 capture_gate() { # ARGS...: lib/capture_gate.py (keys a site made: what the hub holds and shows, the quarantine)
   ( export_options; exec "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@" )      # (its log's settings, this computer's name)
@@ -2097,16 +2152,17 @@ guest_drop_recording() { # GUEST_PATH: a guest recording whose copy was blanked 
   gssh ops "rm -f -- $(printf %q "$1")" </dev/null >/dev/null 2>&1 \
     || { capture_gate quarantine "$1" || true; warn "the VM's own copy of the recording couldn't be deleted; it's quarantined (only you copy it out)"; }
 }
-record_sidecar() { # MP4 NAME STARTED ENDED FPS QUALITY MODE [--ended-early]
-  "$PY" "$LAB_ROOT/lib/recording.py" sidecar "$1" --name "$2" --started "$3" --ended "$4" --fps "$5" \
-    --quality "$6" --mode "$7" ${8:+"$8"} --vm "$VM_NAME" --actions-dir "$LOG_DIR/actions" >/dev/null \
-    || warn "could not write the description file for $1"
+record_sidecar() { # MP4 NAME STARTED ENDED FPS QUALITY MODE [--ended-early] [--ended-late]
+  local mp4="$1" of=(--name "$2" --started "$3" --ended "$4" --fps "$5" --quality "$6" --mode "$7"); shift 7
+  "$PY" "$LAB_ROOT/lib/recording.py" sidecar "$mp4" "${of[@]}" "$@" --vm "$VM_NAME" --actions-dir "$LOG_DIR/actions" \
+    >/dev/null || warn "could not write the description file for $mp4"
 }
 
 # What reaches the recorder's command line in the VM (a shell there): each value checked here, so none can carry more
 # than itself (a name by the name rule, a frame rate as a number, the rest from fixed sets).
 record_args_ok() { # NAME FPS QUALITY AUDIO
-  [[ "$1" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { warn "recording names use letters, digits, . _ - only (at most 128)"; return 1; }
+  # (A name that starts with a dot is that of a recording that isn't finished: record_private.)
+  [[ "$1" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$ ]] || { warn "recording names use letters, digits, . _ - only (at most 128) and don't start with a dot"; return 1; }
   { [[ "$2" =~ ^[0-9]{1,2}$ ]] && [ "$2" -ge 1 ] && [ "$2" -le 60 ]; } || { warn "the frame rate is a whole number from 1 to 60 (RECORD_FPS, or record start NAME FPS)"; return 1; }
   case "$3" in standard|high) ;; *) warn "RECORD_QUALITY must be standard or high"; return 1 ;; esac
   case "$4" in auto|off) ;; *) warn "RECORD_AUDIO must be auto or off"; return 1 ;; esac
@@ -2124,24 +2180,31 @@ do_record() {
       case "$mode" in host|guest) ;; *) die "RECORD_TO must be host or guest" ;; esac
       # It starts the recorder in the guest: not while the user has the computer (but at their own terminal).
       handoff_hold_unless_user
-      if [ -s "$state" ] && [ "$(sed -n 's/^mode=//p' "$state")" = host ]; then
-        # A streamed recording whose Mac side has ended (the VM crashed or was stopped without record stop) is
-        # saved now rather than blocking this one.
-        local opid; opid="$(sed -n 's/^pid=//p' "$state")"
-        if [ -n "$opid" ] && ! kill -0 "$opid" 2>/dev/null; then
-          say "saving the earlier recording '$(sed -n 's/^name=//p' "$state")' first (its stream had ended)"
-          ( do_record stop ) || warn "could not save it (its .mkv, if any, stays in $(sed -n 's/^dir=//p' "$state" 2>/dev/null))"
-          rm -f "$state"
+      record_lock "record start"
+      if [ -s "$state" ]; then
+        # A streamed recording whose Mac side has ended (the VM crashed or was stopped without record stop), or one whose
+        # record stop was cut short, is finished now rather than blocking this one.
+        local why=""
+        if [ -n "$(record_state stopping)" ]; then why="its record stop was cut short"
+        elif [ "$(record_state mode)" = host ] && ! record_streaming; then why="its stream had ended"; fi
+        if [ -n "$why" ]; then
+          say "saving the earlier recording '$(record_state name)' first ($why)"
+          ( do_record stop ) || true
+          [ ! -s "$state" ] || die "no new recording was started: the earlier one, '$(record_state name)', isn't finished (above)"
         fi
       fi
-      [ -s "$state" ] && die "already recording ($(sed -n 's/^name=//p' "$state")); metacomputer record stop first"
+      [ -s "$state" ] && die "already recording ($(record_state name)); metacomputer record stop first"
       dir="$(record_dir)" || exit 1
-      [ -e "$dir/$name.mp4" ] || [ -e "$dir/$name.mkv" ] && die "$dir/$name.mp4 already exists; pick another name"
-      started="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
+      record_taken "$dir" "$name" && die "$dir has a recording called $name already (metacomputer recordings lists it); pick another name"
+      # Noted before anything records: a start that's cut short leaves a recording that record stop knows.
+      started="$(record_now)"
+      record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" "fps=$fps" "quality=$quality"
       if [ "$mode" = host ]; then
         # The VM encodes and streams; this Mac saves it as it arrives (detached, so it
         # outlives this command). stop ends ffmpeg in the VM, which ends the stream.
-        record_stream_start "$name" "$fps" "$quality" "$audio" "$dir/$name.mkv" "$dir/$name.stream.log" || exit 1
+        local stream; stream="$(record_private "$dir" "$name" unfinished mkv)"
+        ( umask 077; : > "$state.stream" )      # (save writes its pid there once the stream's file is its own)
+        record_stream_start "$name" "$fps" "$quality" "$audio" "$stream" "$dir/$name.stream.log" || { rm -f "$state"; exit 1; }
         local pid=$! i=0
         while [ $i -lt 20 ]; do
           vm_answer 4096 15 /opt/metacomputer/bin/desktop-record status 2>/dev/null | grep -q "^recording stream:$name\$" && break
@@ -2149,12 +2212,13 @@ do_record() {
           sleep 0.5; i=$((i + 1))
         done
         if ! vm_answer 4096 15 /opt/metacomputer/bin/desktop-record status 2>/dev/null | grep -q "^recording stream:$name\$"; then
-          kill "$pid" 2>/dev/null; sleep 1
-          "$PY" "$LAB_ROOT/lib/termsafe.py" < "$dir/$name.stream.log" >&2 2>/dev/null; rm -f "$dir/$name.mkv"
+          "$PY" "$LAB_ROOT/lib/recording.py" end-stream "$state"
+          "$PY" "$LAB_ROOT/lib/termsafe.py" < "$dir/$name.stream.log" >&2 2>/dev/null
+          [ ! -s "$state.stream" ] || rm -f "$stream"
+          rm -f "$state"
           die "could not start streaming the recording"
         fi
-        printf 'name=%s\nmode=host\ndir=%s\npid=%s\nstarted=%s\nfps=%s\nquality=%s\n' \
-          "$name" "$dir" "$pid" "$started" "$fps" "$quality" > "$state"
+        record_note "pid=$pid" "unsure=$(record_between "$started" "$(record_now)")"
         ok "recording the guest desktop as '$name' (${fps} fps, $quality), streaming to $dir/ — run your task, then: metacomputer record stop"
       else
         # Kept for whoever wants it, but until stop copies it the video is a file in the VM's home, which
@@ -2166,15 +2230,16 @@ do_record() {
         local wait_s="${MCOMP_RECORD_WAIT:-60}" src
         run_until $((SECONDS + wait_s)) gssh ops "/opt/metacomputer/bin/desktop-record start '$name' $fps $quality $audio" | term_safe
         src="${PIPESTATUS[0]}"
+        [ "$src" = 0 ] || rm -f "$state"
         [ "$src" != 124 ] || die "could not start recording: the VM's recorder didn't answer within $wait_s s (if it started anyway, metacomputer record stop copies what it made)"
         [ "$src" = 0 ] || die "could not start recording"
-        printf 'name=%s\nmode=guest\ndir=%s\nstarted=%s\nfps=%s\nquality=%s\n' \
-          "$name" "$dir" "$started" "$fps" "$quality" > "$state"
+        record_note "unsure=$(record_between "$started" "$(record_now)")"
         ok "recording the guest desktop as '$name' (${fps} fps, $quality) — run your task, then: metacomputer record stop"
       fi ;;
     stop)
       handoff_hold_unless_user          # it stops the recorder in the guest
-      local name mode dir pid started fps quality ended path i=0 out early=""
+      record_lock "record stop"
+      local name mode dir started fps quality ended unsure late="" early="" cut="" why="" path="" rc=0
       rec_fail() { # WHY MESSAGE [REASON]: tell the event stream (a fixed sentence and a fixed category: nothing the
                    # VM said or chose, which could spell a value it was given), then stop with the message
         local reason="${3:-other}"
@@ -2183,88 +2248,140 @@ do_record() {
           "name=$name" "mode=$mode" "reason=$reason"
         rm -f "$state"; die "$2"
       }
+      rec_later() { # WHY: it can't be finished now; what there is of it stays as it is, under its private name
+        die "the recording '$name' isn't finished: $1. Nothing of it is lost: metacomputer record stop finishes it"
+      }
       if [ ! -s "$state" ]; then
         # A recording started some other way (or before this version): stop it and copy it. Its end is when the recorder
         # stopped (between these two times), never when the copy that follows ends: its blanking counts back from it.
         local stop0 stop1
-        stop0="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
+        stop0="$(record_now)"
         path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop)" || die "stop failed"
-        stop1="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
-        case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped (see RECORD_DIR for a .mkv)" ;; esac
+        stop1="$(record_now)"
+        case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped (metacomputer recordings says where its file is, if it's here)" ;; esac
         # The path comes from the VM: the recorder's own folder and a plain name only, never written through a link.
         case "$path" in "$GUEST_RUN_DIR/manual/"*.mp4) ;; *) die "the VM's recorder named an unexpected file; it stays in the VM" ;; esac
         name="$(basename "$path" .mp4)"; dir="$(record_dir)" || exit 1
-        [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "the VM's recorder named an unexpected file; it stays in the VM"
-        [ -e "$dir/$name.mp4" ] || [ -L "$dir/$name.mp4" ] && die "$dir/$name.mp4 already exists; the video stays in the VM"
-        vm_copy_video "$GUEST_RUN_DIR/manual/$name.mp4" "$dir/$name.mp4" \
-          || { [ -s "$dir/$name.mp4" ] || rm -f "$dir/$name.mp4"; die "copy failed (whatever arrived is kept; the video stays in the VM)"; }
-        # Keys a site made: blanked as every recording is (its start from its length: this Mac has no record of it).
+        [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "the VM's recorder named an unexpected file; it stays in the VM"
+        record_taken "$dir" "$name" && die "$dir has a recording called $name already; the video stays in the VM"
         # Ended when the recorder's stop answered; the stretches widened by how long that took (the end lies in between).
-        local said unsure
-        unsure="$("$PY" -c 'import sys; print("%.2f" % (max(0.0, float(sys.argv[2]) - float(sys.argv[1])) + 0.5))' "$stop0" "$stop1")"
-        said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")" \
-          || { capture_gate quarantine "$GUEST_RUN_DIR/manual/$name.mp4" || true
-               die "a secret was on screen during this recording and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)"; }
-        [ "$said" != blanked ] || guest_drop_recording "$GUEST_RUN_DIR/manual/$name.mp4"
-        ok "saved $dir/$name.mp4 ($(du -h "$dir/$name.mp4" | cut -f1))"; return 0
+        record_note --new format=2 "name=$name" mode=guest "dir=$dir" started=auto "stopping=$stop0" "ended=$stop1" \
+          "unsure=$(record_between "$stop0" "$stop1")"
       fi
-      name="$(sed -n 's/^name=//p' "$state")"; mode="$(sed -n 's/^mode=//p' "$state")"; dir="$(sed -n 's/^dir=//p' "$state")"
-      pid="$(sed -n 's/^pid=//p' "$state")"; started="$(sed -n 's/^started=//p' "$state")"
-      fps="$(sed -n 's/^fps=//p' "$state")"; quality="$(sed -n 's/^quality=//p' "$state")"
-      # A stream whose Mac side ended before this stop: the VM stopped sending (its recorder ended or was
-      # stopped, the VM went away) or this Mac's disk reached its reserve. What arrived is saved all the same.
-      if [ "$mode" = host ] && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then early=--ended-early; fi
-      path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop 2>/dev/null)" || path="(VM unreachable)"
-      ended="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
-      out="$dir/$name.mp4"
-      if [ "$mode" = host ]; then
-        # The stream ends when the VM's recorder finishes. A VM that can't be reached to stop it (on a VM built
-        # before root-owned key lists, wiping the home folder removes the SSH key too) gets no 30 s: the stream
-        # is cut here and now.
-        local waits=60; [ "$path" = "(VM unreachable)" ] && waits=2
-        while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ $i -lt $waits ]; do sleep 0.5; i=$((i + 1)); done
-        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && kill "$pid" 2>/dev/null
-        [ -s "$dir/$name.mkv" ] || rec_fail "the stream saved nothing" "the stream saved nothing (see $dir/$name.stream.log)" no_stream
-        # Same video, in an MP4 that players and editors open at once (no re-encoding), made only if the copy
-        # leaves this Mac its reserve, and held to a size limit (lib/recording.py finalize). Otherwise the .mkv,
-        # which plays as it is, stays.
-        local frc=0
-        "$PY" "$LAB_ROOT/lib/recording.py" finalize "$dir/$name.mkv" "$out" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" || frc=$?
-        # A .mkv that stays holds what was streamed: a stretch where a secret was on screen is blanked there too, or the
-        # file goes (record_blank), and then nothing is said to be kept.
-        if [ "$frc" != 0 ] && ! record_blank "$dir/$name.mkv" "$started" "$ended" >/dev/null; then
-          rec_fail "a secret was on screen and it couldn't be blanked, so the recording was removed" \
-            "not converted to MP4, and a secret was on screen during this recording and it couldn't be blanked, so $dir/$name.mkv was removed" not_blanked
+      name="$(record_state name)"; mode="$(record_state mode)"; dir="$(record_state dir)"; started="$(record_state started)"
+      fps="$(record_state fps)"; quality="$(record_state quality)"; ended="$(record_state ended)"; unsure="$(record_state unsure)"
+      late="$(record_state late)"; early="$(record_state early)"; cut="$(record_state cut)"
+      local out="$dir/$name.mp4" file stream log="${dir:?}/${name:?}.stream.log" guest="$GUEST_RUN_DIR/manual/$name.mp4"
+      file="$(record_private "$dir" "$name" unfinished mp4)"; stream="$(record_private "$dir" "$name" unfinished mkv)"
+      if [ -z "$ended" ]; then
+        # Asked before, by a stop that was cut short: the recorder may have ended at any time since.
+        [ -z "$(record_state stopping)" ] || late=1
+        # A stream whose Mac side ended before this stop: the VM stopped sending (its recorder ended or was
+        # stopped, the VM went away) or this Mac's disk reached its reserve. What arrived is saved all the same.
+        if [ "$mode" = host ] && [ -z "$late" ] && ! record_streaming; then early=1; fi
+        [ -n "$late" ] || record_note "stopping=$(record_now)" "early=$early"
+        path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop 2>/dev/null)" || path="(VM unreachable)"
+        ended="$(record_now)"
+        [ "$path" != "(VM unreachable)" ] || cut=1
+        if [ "$mode" = host ]; then
+          # The stream ends when the VM's recorder finishes. A VM that can't be reached to stop it (on a VM built
+          # before root-owned key lists, wiping the home folder removes the SSH key too) gets no 30 s: the stream
+          # is cut here and now.
+          "$PY" "$LAB_ROOT/lib/recording.py" end-stream "$state" --wait "$([ -n "$cut" ] && echo 1 || echo 30)" --caller $$ \
+            || rec_later "its stream is still being saved"
+        elif [ "$path" != "$guest" ] && ! { [ -n "$late" ] && [ "$path" = "not recording" ]; }; then
+          rec_fail "the VM's recorder didn't hand over a video" "the VM's recorder said: $(esc_text "$path")" recorder_answer
         fi
-        case "$frc" in
-          0) rm -f "$dir/$name.mkv"; [ -s "$dir/$name.stream.log" ] || rm -f "$dir/$name.stream.log" ;;
-          3) rec_fail "there wasn't room to convert it to MP4 (the .mkv is kept)" "not converted to MP4: there isn't room above IMPORT_MIN_FREE_GB; $dir/$name.mkv is kept and plays as it is" no_room ;;
-          *) rec_fail "it couldn't be converted to MP4 (the .mkv is kept)" "could not convert $dir/$name.mkv to MP4; the .mkv is kept and plays as it is" not_converted ;;
-        esac
-      else
-        [ "$path" = "$GUEST_RUN_DIR/manual/$name.mp4" ] \
-          || rec_fail "the VM's recorder didn't hand over a video" "the VM's recorder said: $(esc_text "$path")" recorder_answer
-        vm_copy_video "$GUEST_RUN_DIR/manual/$name.mp4" "$out" || { [ -s "$out" ] || rm -f "$out"
-          rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (whatever arrived is kept; the file stays in the VM: $(esc_text "$path"))" copy_failed; }
+        record_note "ended=$ended" "late=$late" "cut=$cut"
       fi
-      # Keys a site made: a stretch where a secret was on screen (a capture handle or shield, the hub's record) is
-      # blanked black before the recording is described or announced; one that can't be is removed (record_blank).
-      local blanked
-      blanked="$(record_blank "$out" "$started" "$ended")" \
-        || rec_fail "a secret was on screen and it couldn't be blanked, so the recording was removed" \
-             "a secret was on screen during this recording and it couldn't be blanked, so the recording was removed" not_blanked
-      # In the VM (RECORD_TO=guest), the original still holds the key's pixels: it goes (or is quarantined).
-      [ "$mode" = host ] || [ "$blanked" != blanked ] || guest_drop_recording "$GUEST_RUN_DIR/manual/$name.mp4"
+      [ -d "$dir" ] || rec_later "its folder, $dir, isn't there (is the drive connected?)"
+      if [ -z "$(record_state format)$(record_state named)" ]; then
+        # An earlier version's: what it has under the recording's own name isn't checked either.
+        if [ ! -e "$stream" ] && [ ! -e "$file" ]; then
+          local old="$out" to="$file"
+          if [ -e "$dir/$name.mkv" ]; then old="$dir/$name.mkv"; to="$stream"; fi
+          [ ! -e "$old" ] || "$PY" "$LAB_ROOT/lib/recording.py" publish "$old" "$to" || rec_later "$old couldn't be moved"
+        fi
+      fi
+      if [ -n "$(record_state named)" ] && [ ! -e "$stream" ] && [ ! -e "$file" ]; then
+        out="$dir/$name.$(record_state named)"; why="$(record_state why)"      # it has its own name; what's left is to say so
+        [ -e "$out" ] || { rm -f "$state"; die "the recording '$name' was saved as $out, and isn't there any more"; }
+      else
+        if [ "$mode" = host ]; then
+          if [ -s "$stream" ]; then
+            # Same video, in an MP4 that players and editors open at once (no re-encoding), made only if the copy
+            # leaves this Mac its reserve, and held to a size limit (lib/recording.py finalize). Otherwise the .mkv,
+            # which plays as it is, stays.
+            rm -f "$file"
+            "$PY" "$LAB_ROOT/lib/recording.py" finalize "$stream" "$file" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" --caller $$ || rc=$?
+            case "$rc" in
+              0) rm -f "$stream" ;;
+              7) rec_later "it was interrupted" ;;
+              3) why=no_room; file="$stream"; out="$dir/$name.mkv" ;;
+              *) why=not_converted; file="$stream"; out="$dir/$name.mkv" ;;
+            esac
+          elif [ ! -s "$file" ]; then
+            rm -f "$stream" "$file"
+            rec_fail "the stream saved nothing" "the stream saved nothing (see $log)" no_stream
+          fi
+        elif [ -z "$(record_state copied)" ] || [ ! -s "$file" ]; then
+          local copying; copying="$(record_private "$dir" "$name" copying mp4)"
+          rm -f "$copying"
+          vm_copy_video "$guest" "$copying" || rc=$?
+          [ "$rc" != 7 ] || rec_later "it was interrupted while it was copied from the VM"
+          # A copy cut short stands in for the recording only if it's the most that ever arrived.
+          if [ "$rc" = 0 ] || [ "$(record_size "$copying")" -gt "$(record_size "$file")" ]; then mv -f "$copying" "$file"; else rm -f "$copying"; fi
+          if [ "$rc" = 0 ]; then record_note copied=1; else why=copy_failed; fi
+          [ -s "$file" ] || rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (nothing arrived; the file stays in the VM: $(esc_text "$guest"))" copy_failed
+        fi
+        # Keys a site made: a stretch where a secret was on screen (a capture handle or shield, the hub's record) is
+        # blanked black before the recording gets its name; one that can't be is removed (record_blank), and the VM's own
+        # copy (RECORD_TO=guest), which still holds the key's pixels, is quarantined. Whatever is kept has been through
+        # this: a copy that was cut short and a stream that stays a .mkv too.
+        local blanked; rc=0
+        blanked="$(record_blank "$file" "$started" "$ended" "$unsure")" || rc=$?
+        case "$rc" in
+          0) ;;
+          5) if [ "$mode" != host ]; then
+               capture_gate quarantine "$guest" || true
+               rec_fail "a secret was on screen and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)" \
+                 "a secret was on screen during this recording and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)" not_blanked
+             fi
+             rec_fail "a secret was on screen and it couldn't be blanked, so the recording was removed" \
+               "a secret was on screen during this recording and it couldn't be blanked, so the recording was removed" not_blanked ;;
+          7) rec_later "it was interrupted" ;;
+          *) rec_later "it can't be blanked yet where a secret was on screen (above)" ;;
+        esac
+        # In the VM (RECORD_TO=guest), the original still holds the key's pixels: it goes, or, when this copy doesn't have
+        # all of it, stays there quarantined.
+        if [ "$mode" != host ] && [ "$blanked" = blanked ]; then
+          if [ -z "$why" ]; then guest_drop_recording "$guest"; else capture_gate quarantine "$guest" || true; fi
+        fi
+        record_note "named=${out##*.}" "why=$why"
+        rc=0; "$PY" "$LAB_ROOT/lib/recording.py" publish "$file" "$out" || rc=$?
+        [ "$rc" != 4 ] || rec_later "something else is called $out now; move it away first"
+        [ "$rc" = 0 ] || rec_later "it couldn't be named $out"
+      fi
+      case "$why" in
+        no_room) rec_fail "there wasn't room to convert it to MP4 (the .mkv is kept)" "not converted to MP4: there isn't room above IMPORT_MIN_FREE_GB; $out is kept and plays as it is" no_room ;;
+        not_converted) rec_fail "it couldn't be converted to MP4 (the .mkv is kept)" "could not convert $out to MP4; the .mkv is kept and plays as it is" not_converted ;;
+        copy_failed) rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (what arrived is kept as $out; the file stays in the VM: $(esc_text "$guest"))" copy_failed ;;
+      esac
+      [ "$mode" != host ] || [ -s "$log" ] || rm -f "$log"
+      if [ "$started" = auto ]; then
+        rm -f "$state"; ok "saved $out ($(du -h "$out" | cut -f1))"; return 0
+      fi
+      record_sidecar "$out" "$name" "$started" "$ended" "$fps" "$quality" "$mode" ${early:+--ended-early} ${late:+--ended-late}
       rm -f "$state"
-      record_sidecar "$out" "$name" "$started" "$ended" "$fps" "$quality" "$mode" "$early"
       ( export_options; "$PY" "$LAB_ROOT/lib/events.py" _recording "$out" ) >/dev/null 2>&1 || true
       ok "saved $out ($(du -h "$out" | cut -f1)); its description: ${out%.mp4}.json"
-      [ "$mode" != host ] || [ "$path" != "(VM unreachable)" ] || [ -n "$early" ] \
+      [ "$mode" != host ] || [ -z "$cut" ] || [ -n "$early" ] \
         || warn "the VM couldn't be reached to stop its recorder (metacomputer status says why; on a VM built before root-owned key lists, wiping its home folder takes the SSH key with it until metacomputer reset), so the stream was cut on this Mac. What arrived is saved."
-      [ -z "$early" ] || warn "the stream had ended before this stop: the VM stopped sending (its recorder ended or was stopped, or the VM went away), or this Mac's free space reached IMPORT_MIN_FREE_GB. The video covers what arrived until then$([ -s "$dir/$name.stream.log" ] && echo "; see $dir/$name.stream.log")." ;;
+      [ -z "$early" ] || warn "the stream had ended before this stop: the VM stopped sending (its recorder ended or was stopped, or the VM went away), or this Mac's free space reached IMPORT_MIN_FREE_GB. The video covers what arrived until then$([ -s "$log" ] && echo "; see $log")." ;;
     status)
       if [ -s "$state" ]; then
-        echo "recording $(sed -n 's/^name=//p' "$state") ($(sed -n 's/^mode=//p' "$state"), to $(sed -n 's/^dir=//p' "$state"))"
+        if [ -z "$(record_state stopping)" ]; then echo "recording $(record_state name) ($(record_state mode), to $(record_state dir))"
+        else echo "unfinished recording $(record_state name) ($(record_state mode), to $(record_state dir)): metacomputer record stop finishes it"; fi
       else
         # Streamed escaped as it comes, within MCOMP_RECORD_WAIT seconds (60): a VM that never answers is cut off.
         run_until $((SECONDS + ${MCOMP_RECORD_WAIT:-60})) gssh ops /opt/metacomputer/bin/desktop-record status | term_safe
@@ -2292,9 +2409,9 @@ record_stream_start() { # NAME FPS QUALITY AUDIO OUT.mkv LOG
   record_args_ok "$1" "$2" "$3" "$4" || return 1
   [ "${HANDOFF_HELD:-}" = 1 ] || die "the recording's stream starts only under the handoff check (record start)"
   ssh_base ops
-  daemonize --keep-fd 6 "$6" /bin/bash -c 'py="$1" lab="$2" out="$3" free="$4"; shift 4
-exec "$py" "$lab/lib/recording.py" save "$out" --min-free-gb "$free" --hold-fd 6 -- "$@" 2> >(exec 6>&-; exec "$py" "$lab/lib/termsafe.py" --max 1048576 >&2)' \
-    record-stream "$PY" "$LAB_ROOT" "$5" "${IMPORT_MIN_FREE_GB:-10}" \
+  daemonize --keep-fd 6 "$6" /bin/bash -c 'py="$1" lab="$2" out="$3" free="$4" running="$5"; shift 5
+exec "$py" "$lab/lib/recording.py" save "$out" --min-free-gb "$free" --hold-fd 6 --running "$running" -- "$@" 2> >(exec 6>&-; exec "$py" "$lab/lib/termsafe.py" --max 1048576 >&2)' \
+    record-stream "$PY" "$LAB_ROOT" "$5" "${IMPORT_MIN_FREE_GB:-10}" "$RUN_DIR/manual-recording.stream" \
     ssh -T "${SSH_ARGS[@]}" "/opt/metacomputer/bin/desktop-record stream '$1' $2 $3 $4"
 }
 
@@ -2318,9 +2435,9 @@ do_recordings() {
     capture_sweep "$dest" || { warn "the recordings on this Mac couldn't be checked against what a secret a site made was on screen for: the sync isn't whole"; return 1; }
     ok "guest ~/metacomputer-runs synced to recordings/guest-runs/"
   fi
-  "$PY" - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" <<'EOF'
+  ( export_options; exec "$PY" - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" "$RUN_DIR" ) <<'EOF'
 import os, sys, time
-root, n, extra = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+root, n, extra, run_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
 from termsafe import escape_for_terminal as esc
 import recording
@@ -2330,9 +2447,11 @@ if extra and os.path.isdir(extra) and not os.path.realpath(extra).startswith(os.
 for d, _, fs in (w for r in roots for w in os.walk(r)):
     for f in fs:
         p = os.path.join(d, f)
-        if f.endswith(".mp4") and not os.path.islink(p) and os.path.isfile(p):
+        if f.endswith(".mp4") and not recording.is_private(f) and not os.path.islink(p) and os.path.isfile(p):
             vids.append((os.path.getmtime(p), p))
 vids.sort(reverse=True)
+for line in recording.unfinished(run_dir, extra or os.path.join(root, "manual")):
+    print(line)
 if not vids:
     print("no recordings yet"); sys.exit(0)
 for mt, p in vids[:n]:

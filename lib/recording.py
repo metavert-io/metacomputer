@@ -5,21 +5,32 @@ The description file written beside each recording, the Mac's half of a streamed
 `status` and `security` say about where recordings go.
 
   recording.py sidecar MP4 --name NAME --started EPOCH --ended EPOCH --fps N
-                       --quality Q --mode guest|host --vm VM [--actions-dir DIR] [--ended-early]
+                       --quality Q --mode guest|host --vm VM [--actions-dir DIR] [--ended-early] [--ended-late]
   recording.py moments MP4.json          print a recording's key moments
   recording.py probe FILE                print its length in seconds (exit 1 if unreadable)
-  recording.py save OUT [--min-free-gb G] [--max-bytes N] [--idle-timeout S] [--timeout S] -- CMD...
+  recording.py save OUT [--min-free-gb G] [--max-bytes N] [--idle-timeout S] [--timeout S]
+                    [--running FILE] [--caller PID] -- CMD...
                                          run CMD (the SSH command that streams from the VM,
                                          RECORD_TO=host, or copies its video, RECORD_TO=guest) and
                                          save its output to OUT as it arrives
-  recording.py finalize MKV MP4 [--min-free-gb G]
+  recording.py streaming STATE           whether the stream of the recording STATE describes is still being
+                                         saved (exit 0) or not (1)
+  recording.py end-stream STATE [--wait S] [--caller PID]
+                                         wait S seconds for that stream to end, then end it (exit 1: it's still there)
+  recording.py finalize MKV MP4 [--min-free-gb G] [--caller PID]
                                          the streamed .mkv as an MP4 (no re-encoding), only if
                                          the Mac keeps its reserve; exit 3 (MKV kept) if it can't
   recording.py unsynced DEST LISTING      what the VM's listing names that DEST doesn't have whole
                                          (before reset, restore or baseline deletes it)
   recording.py blank FILE --shields JSONL (--started EPOCH | --from-duration) --ended EPOCH [--uncertain S]
+                    [--min-free-gb G] [--caller PID]
                                          the time ranges a capture shield covered (a secret on screen, the
-                                         hub's record), blanked black in FILE; 5 if it can't be (FILE removed)
+                                         hub's record), blanked black in FILE; 5 if it can't be (FILE removed),
+                                         3 if it can't be yet (no room, no ffmpeg: FILE kept as it is)
+  recording.py publish FILE OUT          FILE, checked, gets its own name OUT; never in place of another file (4)
+  recording.py note STATE [--new] KEY=VALUE...
+                                         what `record start` and `record stop` keep about a recording until
+                                         it's finished, written whole (--new: a new one)
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
                                          CMD's output (a VM's answer), at most N bytes within S
                                          seconds: past either, CMD is stopped and nothing is printed
@@ -33,6 +44,13 @@ its time in the video, so a moment can be found without watching it all
 that didn't run is marked as the action log records it: `refused` (refused by a
 guard on the Mac, or a shell run refused) or `error` (it came back as an error,
 which includes Cua Driver's own refusals in bounded mode).
+
+A recording has a private name (PRIVATE: .NAME.unfinished.mkv and so on, 0600) beside where it will be until it
+has been checked against what was on screen and blanked where needed: the stream, the copy from the VM, the MP4 and
+the blanked one are all made there, and `publish` is the one step that gives it its own name. `save` (a copy),
+`finalize` and `blank` stop when they're asked to, or when the command that runs them is gone however it ended
+(--caller), and no ffmpeg outlives them (LEASH): they exit 7 with the private files kept, and `record stop` run again
+goes on from there.
 
 `save` is the Mac's half of a streamed recording (RECORD_TO=host, the default). What
 arrives is on the Mac at once, out of reach of anything in the VM; the VM decides
@@ -53,6 +71,8 @@ import datetime
 import hashlib
 import json
 import os
+import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -61,7 +81,13 @@ import time
 
 GIB = 1 << 30
 SAVE_CHECK_EVERY = 64 << 20     # bytes saved between free-space checks (and one before the first)
+INTERRUPTED = 7                 # stopped before the end (a signal, the command that ran it gone): what there was is kept
 DESCRIPTION_MAX = 4 << 20       # a description file is some kB (a day of calls: a few MB); one from the VM can be anything
+# A recording until it has been checked against what was on screen: a file of its owner's alone, beside where it will be.
+#   .NAME.unfinished.EXT  the stream as it arrives (mkv), the MP4 made from it, or the VM's video once it's here whole
+#   .NAME.copying.mp4     the VM's video on its way here
+#   .NAME.blanking.EXT    the blanked video ffmpeg is writing
+PRIVATE = re.compile(r"\.(?P<name>[A-Za-z0-9._-]{1,128})\.(?P<what>unfinished|copying|blanking)\.(?P<ext>mkv|mp4)")
 
 # Arguments worth showing in a moment, in order; the rest of a call is in the action log.
 SHOW = ("app", "name", "bundle_id", "title", "url", "key", "keys", "action", "path", "role",
@@ -71,6 +97,173 @@ STEP_LIST = ("steps", "actions")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
+
+
+def is_private(fn):
+    """Whether a file's name says it's a recording that isn't finished (PRIVATE): never listed or described as one."""
+    return PRIVATE.fullmatch(fn) is not None
+
+
+def private_beside(path, what):
+    """The private name for WHAT is being made of the video PATH, in its folder (.NAME.blanking.mp4)."""
+    folder, fn = os.path.split(path)
+    m = PRIVATE.fullmatch(fn)
+    name, ext = (m["name"], "." + m["ext"]) if m else os.path.splitext(fn)
+    return os.path.join(folder, f".{name}.{what}{ext}")
+
+
+def settle(path):
+    """What's in a file (or a folder: its names) is on the disk when this returns, as far as its file system can say:
+    before anything else that held the same goes, so the Mac going down never leaves neither."""
+    import secretmask
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            secretmask.on_disk(fd)
+        finally:
+            os.close(fd)
+
+
+def watch_end(pid):
+    """A kqueue that has an event once process PID has ended (the kernel's word: never about another process that got
+    the same pid later), or None when it already has."""
+    import select
+    kq = select.kqueue()
+    try:
+        kq.control([select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                  fflags=select.KQ_NOTE_EXIT)], 0)
+    except OSError:
+        kq.close()
+        return None
+    return kq
+
+
+class Interrupts:
+    """What asks a program to stop while it works on a recording: a signal, or the end of the command that runs it
+    (--caller PID, the shell's own pid: killed, it can't pass anything on). now() says whether one came; stopped: called
+    at a signal, from its handler. leave(rc) is how the program ends: when it stopped for Ctrl-C, by that signal itself
+    once everything is put away, so the shell that ran it ends too instead of going on with the next step."""
+
+    def __init__(self, caller=0, stopped=None):
+        self.caller, self.stopped = caller or 0, stopped
+        self.signal, self.gone, self.kq, self.old = None, False, None, {}
+
+    def __enter__(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            if signal.getsignal(sig) is not signal.SIG_IGN:      # (ignored: started to go on without its terminal)
+                self.old[sig] = signal.signal(sig, self.came)
+        if self.caller > 0:
+            self.kq = watch_end(self.caller)
+            self.gone = self.kq is None
+        return self
+
+    def came(self, sig, _frame=None):
+        self.signal = self.signal or sig
+        if self.stopped:
+            self.stopped()
+
+    def now(self):
+        if self.kq is not None and not self.gone:
+            self.gone = bool(self.kq.control(None, 1, 0))
+        return self.gone or self.signal is not None
+
+    def __exit__(self, *_):
+        for sig, handler in self.old.items():
+            signal.signal(sig, handler)
+        if self.kq is not None:
+            self.kq.close()
+
+    def leave(self, rc):
+        if rc == INTERRUPTED and self.signal == signal.SIGINT:
+            end_by_sigint()
+        return rc
+
+
+def end_by_sigint():
+    """This program ends as one that Ctrl-C ended (a shell goes on after one that exits by itself, whatever it says)."""
+    with contextlib.suppress(OSError, ValueError):
+        sys.stdout.flush()
+        sys.stderr.flush()
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGINT)
+
+
+# Runs the command after its first argument, a pipe's end nothing is ever written to: once whoever holds the other end
+# is gone, however it ended (a kill it can't catch, too), the command is killed, and this with it: they're a process
+# group of their own. What the command makes is its owner's alone.
+LEASH = r"""
+import _thread, os, signal, sys
+fd = int(sys.argv[1])
+os.set_inheritable(fd, False)
+def held():
+    try:
+        while os.read(fd, 1):
+            pass
+    finally:
+        os.killpg(0, signal.SIGKILL)
+_thread.start_new_thread(held, ())
+os.umask(0o077)
+try:
+    pid = os.posix_spawnp(sys.argv[2], sys.argv[2:], os.environ)
+except OSError:
+    os._exit(127)
+rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+os._exit(rc if rc >= 0 else 128 - rc)
+"""
+# ffmpeg's exit status when something ended it from outside (its own word for a signal it caught, or the signal's).
+ENDED_FROM_OUTSIDE = {255, *(128 + s for s in (signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTERM))}
+
+
+def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False):
+    """ffmpeg ARGS OUT, watched every FINALIZE_POLL seconds. None once it made OUT; else why there's none (OUT is
+    deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "space" (the Mac's free space came within
+    FINALIZE_GUARD of MIN_FREE: writes nobody claimed), "unchecked" (it can't be read: a drive gone), "size" (OUT past
+    LIMIT), "time" (more than SECONDS), "missing" (no ffmpeg) or "failed". Nothing of it runs once this returns, nor
+    once this program is gone (LEASH)."""
+    folder = os.path.dirname(os.path.abspath(out))
+    until = time.monotonic() + seconds if seconds else None
+
+    def room():
+        try:
+            return None if free_bytes(folder) >= min_free + FINALIZE_GUARD else "space"
+        except OSError:
+            return "unchecked"      # stop rather than write blind
+
+    def look():
+        if stop.now():
+            return "interrupted"
+        why = room()
+        if why is None and limit is not None:
+            with contextlib.suppress(OSError):
+                why = "size" if os.lstat(out).st_size > limit else None
+        return why or ("time" if until is not None and time.monotonic() >= until else None)
+
+    held, end = os.pipe()
+    proc, why = None, None
+    try:
+        proc = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-c", LEASH, str(held), "ffmpeg", *args, out],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL if quiet else None,
+                                stderr=subprocess.DEVNULL if quiet else None, pass_fds=(held,), start_new_session=True)
+        while proc.poll() is None and why is None:
+            why = look()
+            if why is None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=FINALIZE_POLL)
+        if why is None and proc.returncode:
+            why = ("missing" if proc.returncode == 127 else
+                   "interrupted" if stop.now() or proc.returncode < 0 or proc.returncode in ENDED_FROM_OUTSIDE else
+                   room() or "failed")
+        return why
+    finally:
+        os.close(held)
+        os.close(end)
+        if proc is not None and (proc.returncode is None or proc.returncode < 0):
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        if why is not None or proc is None or proc.returncode != 0:
+            with contextlib.suppress(OSError):
+                os.unlink(out)
 
 
 def probe_duration(path):
@@ -202,6 +395,9 @@ def fmt_t(t):
 
 def cmd_sidecar(a):
     out = a.mp4[:-4] + ".json" if a.mp4.endswith(".mp4") else a.mp4 + ".json"
+    length = probe_duration(a.mp4)
+    if a.ended_late and length:
+        a.ended = min(a.ended, a.started + length)
     found, files = moments(a.actions_dir, a.vm, a.started, a.ended)
     side = {
         "name": a.name,
@@ -213,7 +409,7 @@ def cmd_sidecar(a):
         "quality": a.quality,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(a.started)),
         "ended_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(a.ended)),
-        "duration_s": probe_duration(a.mp4),
+        "duration_s": length,
         "audio": probe_audio(a.mp4),
         "bytes": os.path.getsize(a.mp4),
         "sha256": sha256(a.mp4),
@@ -245,9 +441,11 @@ def settings_summary(env=None):
     env = os.environ if env is None else env
     to = env.get("MCOMP_RECORD_TO") or "host"
     every = env.get("MCOMP_TASK_SYNC_INTERVAL") or "15"
-    now = env.get("MCOMP_RECORDING_NOW") or ""
+    name = lambda v: v if v and len(v) <= 128 and all(c.isalnum() or c in "._-" for c in v) else None    # noqa: E731
+    left = name(env.get("MCOMP_RECORDING_LEFT") or "")
     return {"desktop_to": to if to in ("host", "guest") else "invalid",
-            "desktop_recording": now if now and len(now) <= 128 and all(c.isalnum() or c in "._-" for c in now) else None,
+            "desktop_recording": name(env.get("MCOMP_RECORDING_NOW") or ""),
+            **({"desktop_unfinished": left} if left else {}),        # one whose record stop was cut short
             # seconds between copies of a task's finished recording turns; 0 = only at task finish; None = not a number
             "task_sync_interval_s": int(every) if every.isdigit() and len(every) <= 5 else None}
 
@@ -255,6 +453,8 @@ def settings_summary(env=None):
 def status_line(d):
     """One line for `metacomputer status`."""
     now = f"   recording now: {d['desktop_recording']}" if d.get("desktop_recording") else ""
+    if d.get("desktop_unfinished"):
+        now = f"   \033[33munfinished: {d['desktop_unfinished']}\033[0m (metacomputer record stop finishes it)"
     if d["desktop_to"] == "host":
         return f"recordings    desktop ones stream to this Mac as they record (RECORD_TO=host){now}"
     if d["desktop_to"] == "guest":
@@ -371,7 +571,10 @@ def cmd_save(a):
     kept until the stream is up, so no handoff opens between that
     check and the stream: closed at the first bytes or the stream's end; at HOLD_MAX_S without either, the stream is
     ended first (it never starts: exit 6, nothing saved) and then the lock let go. Never passed to the stream's
-    command, and not kept for the recording (a handoff may open while it records, as for any other)."""
+    command, and not kept for the recording (a handoff may open while it records, as for any other).
+    --running FILE: locked for as long as this saves (streaming, end-stream), with this process's id in it once OUT is
+    its own. --caller PID: a copy that a command waits for; one that didn't come whole never ends with 0: INTERRUPTED
+    when it was stopped by a signal or its caller's end."""
     cmd = a.command
     if not cmd:
         print("recording.py save: no command after --", file=sys.stderr)
@@ -387,13 +590,23 @@ def cmd_save(a):
     max_bytes = a.max_bytes if a.max_bytes and a.max_bytes > 0 else None
     idle = a.idle_timeout if a.idle_timeout and a.idle_timeout > 0 else None
     deadline = time.monotonic() + a.timeout if a.timeout and a.timeout > 0 else None
+    running = None
+    if a.running:
+        running = lock_running(a.running)
+        if running is None:
+            let_go()
+            print("metacomputer: can't start the stream: an earlier one of this computer's is still being saved",
+                  file=sys.stderr)
+            return 1
     try:
-        # A new file only: never an existing one, never through a link.
-        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o644)
+        # A new file only: never an existing one, never through a link. Its owner's alone: it isn't checked yet.
+        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
     except OSError as e:
         let_go()
         print(f"metacomputer: can't save the recording as {a.out}: {e.strerror}", file=sys.stderr)
         return 1
+    if running is not None:
+        os.pwrite(running, b"%d\n" % os.getpid(), 0)
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, close_fds=True)
     except OSError as e:
@@ -411,8 +624,8 @@ def cmd_save(a):
         except OSError:
             pass
 
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda *_: stop("signal"))
+    asked = Interrupts(a.caller, stopped=lambda: stop("signal"))
+    asked.__enter__()
     rc, since, total = 0, SAVE_CHECK_EVERY, 0
     claim = chunk_claim(a.out, "stream")     # the next SAVE_CHECK_EVERY bytes, claimed before they're written
     import selectors
@@ -422,6 +635,8 @@ def cmd_save(a):
         sel.register(src, selectors.EVENT_READ)
         last = time.monotonic()
         while True:
+            if not stopped and asked.now():
+                stop("caller")
             if since >= SAVE_CHECK_EVERY:
                 since = 0
                 if not claim.take(SAVE_CHECK_EVERY, min_free, lambda: free_bytes(fd))[0]:
@@ -488,7 +703,113 @@ def cmd_save(a):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-    return rc or (0 if stopped else (proc.returncode if proc.returncode and proc.returncode > 0 else 0))
+        asked.__exit__()
+    if rc:
+        return rc
+    if stopped:
+        return asked.leave(INTERRUPTED) if a.caller else 0
+    # (Ended by a signal: 128 and its number, as a shell says it. The copy may be cut short.)
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+
+
+def lock_running(path):
+    """--running FILE: a descriptor on it with its lock, which this process alone holds until it ends, however it ends;
+    None when another has it. Empty until its file is known to be this one's (cmd_save)."""
+    import fcntl
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    until = time.monotonic() + 2         # (one that only looks, running_free, holds it for a moment)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.ftruncate(fd, 0)
+            return fd
+        except OSError:
+            if time.monotonic() >= until:
+                os.close(fd)
+                return None
+            time.sleep(0.05)
+
+
+def running_free(path):
+    """Whether nobody holds the lock on FILE (save --running)."""
+    import fcntl
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def read_state(path):
+    """What `record start` and `record stop` keep about a recording until it's finished (RUN_DIR/manual-recording):
+    {key: value}, in order; {} with none."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            for line in f.read(65536).splitlines():
+                k, eq, v = line.partition("=")
+                if eq:
+                    out.setdefault(k, v)
+    except FileNotFoundError:
+        pass
+    return out
+
+
+class Stream:
+    """The stream of the recording STATE describes: over() says whether it's no longer being saved. The process that
+    saves it holds STATE.stream's lock as long as it lives (save --running), so a pid that was given to another process
+    is never waited for or ended. (A state an earlier version wrote has the pid alone.)"""
+
+    def __init__(self, state):
+        said = read_state(state)
+        self.lock = state + ".stream" if said.get("format") else None
+        self.pid = int(said["pid"]) if said.get("pid", "").isdigit() else 0
+        self.kq = watch_end(self.pid) if self.lock is None and self.pid > 0 else None
+
+    def over(self):
+        if self.lock is None:
+            if self.kq is not None and self.kq.control(None, 1, 0):
+                self.kq.close()
+                self.kq = None
+            return self.kq is None
+        return running_free(self.lock)
+
+    def end(self, sig):
+        pid = self.pid
+        if self.lock is not None:
+            with contextlib.suppress(OSError, ValueError):
+                with open(self.lock, encoding="ascii") as f:
+                    pid = int(f.read(32))
+        if pid > 1 and not self.over():
+            with contextlib.suppress(OSError):
+                os.kill(pid, sig)
+
+
+def cmd_streaming(a):
+    return 1 if Stream(a.state).over() else 0
+
+
+def cmd_end_stream(a):
+    """The stream of STATE's recording, waited for (it ends by itself once the VM's recorder has), then ended: asked
+    (SIGTERM: it saves what arrived), then made to. 0: over; 1: it's still there; INTERRUPTED."""
+    with Interrupts(a.caller) as stop:
+        stream, rc = Stream(a.state), 1
+        for sig, seconds in ((None, max(0.0, a.wait)), (signal.SIGTERM, 2 * STOP_GRACE + 5), (signal.SIGKILL, 5)):
+            if sig is not None:
+                stream.end(sig)
+            until = time.monotonic() + seconds
+            while not stream.over() and time.monotonic() < until and not stop.now():
+                time.sleep(0.1)
+            if stream.over() or stop.now():
+                rc = 0 if stream.over() else INTERRUPTED
+                break
+    return stop.leave(rc)
 
 
 def cmd_finalize(a):
@@ -496,22 +817,28 @@ def cmd_finalize(a):
     re-encoding). The MP4 is about the MKV's size plus a little; the stream's size is the VM's choice, so:
     - the space is claimed first (lib/storage.py's claims), so every copy from the VM, the task copier's included,
       and every S3 sync counts it against the reserve while ffmpeg writes;
-    - while ffmpeg runs, the free space and the MP4's size are watched every FINALIZE_POLL seconds: ffmpeg is
-      stopped when the free space comes within FINALIZE_GUARD of the reserve (writes nobody claimed: another
+    - while ffmpeg runs, the free space and the MP4's size are watched every FINALIZE_POLL seconds (run_ffmpeg): ffmpeg
+      is stopped when the free space comes within FINALIZE_GUARD of the reserve (writes nobody claimed: another
       program, a copy started before) or the MP4 passes its limit (ffmpeg's own -fs is only advice);
-    - whatever stops ffmpeg (that, a failure, a signal), the partial MP4 is deleted and the MKV kept.
-    0: made (the caller removes the MKV); 3: no room, before or during (the MKV kept); 1: ffmpeg failed, ran past its
-    limit or was stopped (the MKV kept)."""
-    min_free = int(max(0.0, a.min_free_gb) * GIB)
+    - whatever stops ffmpeg (that, a failure, a signal, the command that ran this gone), the partial MP4 is deleted and
+      the MKV kept.
+    0: made (the caller removes the MKV); 3: no room, before or during (the MKV kept); INTERRUPTED (the MKV kept: again
+    later); 1: ffmpeg isn't there, failed or ran past its limit (the MKV kept)."""
+    with Interrupts(getattr(a, "caller", 0)) as stop:
+        rc = finalize(a.mkv, a.mp4, int(max(0.0, a.min_free_gb) * GIB), stop)
+    return stop.leave(rc)
+
+
+def finalize(mkv, mp4, min_free, stop):
     try:
-        st = os.stat(a.mkv, follow_symlinks=False)
+        st = os.stat(mkv, follow_symlinks=False)
     except OSError as e:
         print(f"metacomputer: no stream to convert ({e.strerror})", file=sys.stderr)
         return 1
     limit = st.st_size + max(16 << 20, st.st_size // 50)        # container overhead, generously
-    folder = os.path.dirname(os.path.abspath(a.mp4))
-    if os.path.lexists(a.mp4):
-        print(f"metacomputer: {a.mp4} exists; not writing over it", file=sys.stderr)
+    folder = os.path.dirname(os.path.abspath(mp4))
+    if os.path.lexists(mp4):
+        print(f"metacomputer: {mp4} exists; not writing over it", file=sys.stderr)
         return 1
     no_room = (f"metacomputer: not converting to MP4: a copy of {st.st_size / GIB:.1f} GiB would leave this Mac "
                f"less than {min_free / GIB:g} GiB free (IMPORT_MIN_FREE_GB, with what other copies have claimed); "
@@ -523,69 +850,35 @@ def cmd_finalize(a):
         print(f"metacomputer: not converting to MP4 (free-space claims unavailable: {type(e).__name__}); "
               "the .mkv is kept and plays as it is", file=sys.stderr)
         return 1
-    why = None
-    proc = None
-    stop = []
-    old = {}
     try:
         if not got:
             print(no_room, file=sys.stderr)
             return 3
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            old[sig] = signal.signal(sig, lambda *_: stop.append("signal"))
-        proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", a.mkv,
-                                 "-c", "copy", "-movflags", "+faststart", "-fs", str(limit), a.mp4],
-                                stdin=subprocess.DEVNULL, start_new_session=True)
-        while proc.poll() is None:
-            try:
-                low = free_bytes(folder) < min_free + FINALIZE_GUARD
-            except OSError:
-                low = None          # the folder can't be checked (a drive gone): stop rather than write blind
-            if stop:
-                why = "it was interrupted"
-            elif low is None:
-                why = "its folder's free space couldn't be checked"
-            elif low:
-                why = "space"
-            else:
-                try:
-                    if os.lstat(a.mp4).st_size > limit:
-                        why = "it grew past its size limit"
-                except OSError:
-                    pass
-            if why:
-                with contextlib.suppress(OSError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-                break
-            time.sleep(FINALIZE_POLL)
-        rc = proc.returncode
-        size = os.path.getsize(a.mp4) if os.path.isfile(a.mp4) and not os.path.islink(a.mp4) else -1
-        if why is None and size >= limit - (1 << 20):
-            why = "it reached its size limit"     # -fs ended it early: not the whole video
-        if why is None and (rc != 0 or size <= 0 or probe_duration(a.mp4) is None):
-            why = "ffmpeg failed"
-        if why is not None:
+        why = run_ffmpeg(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", mkv, "-c", "copy",
+                          "-movflags", "+faststart", "-fs", str(limit)], mp4, min_free, stop, limit=limit)
+        if why is None:
+            size = os.path.getsize(mp4) if os.path.isfile(mp4) and not os.path.islink(mp4) else -1
+            if size >= limit - (1 << 20):
+                why = "limit"                             # -fs ended it early: not the whole video
+            elif size <= 0 or probe_duration(mp4) is None:
+                why = "interrupted" if stop.now() else "failed"
+            if why is None:
+                settle(mp4)                               # (the caller removes the MKV next)
+                return 0
             with contextlib.suppress(OSError):
-                os.unlink(a.mp4)
-            if why == "space":
-                print("metacomputer: stopped converting to MP4: this Mac's free space came within "
-                      f"{FINALIZE_GUARD >> 20} MiB of the reserve (IMPORT_MIN_FREE_GB) while it ran; the partial MP4 is "
-                      "deleted and the .mkv is kept and plays as it is", file=sys.stderr)
-                return 3
-            print(f"metacomputer: not converted to MP4 ({why}); the partial MP4 is deleted and the .mkv is kept and "
-                  "plays as it is", file=sys.stderr)
-            return 1
-        return 0
+                os.unlink(mp4)
+        if why == "space":
+            print("metacomputer: stopped converting to MP4: this Mac's free space came within "
+                  f"{FINALIZE_GUARD >> 20} MiB of the reserve (IMPORT_MIN_FREE_GB) while it ran; the partial MP4 is "
+                  "deleted and the .mkv is kept and plays as it is", file=sys.stderr)
+            return 3
+        words = {"interrupted": "it was interrupted", "unchecked": "its folder's free space couldn't be checked",
+                 "size": "it grew past its size limit", "limit": "it reached its size limit",
+                 "missing": "ffmpeg isn't installed: brew install ffmpeg"}.get(why, "ffmpeg failed")
+        print(f"metacomputer: not converted to MP4 ({words}); the partial MP4 is deleted and the .mkv is kept"
+              + ("" if why == "interrupted" else " and plays as it is"), file=sys.stderr)
+        return INTERRUPTED if why == "interrupted" else 1
     finally:
-        if proc is not None and proc.poll() is None:
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            with contextlib.suppress(OSError):
-                os.unlink(a.mp4)
-        for sig, h in old.items():
-            signal.signal(sig, h)
         claim.__exit__(None, None, None)
 
 
@@ -593,61 +886,137 @@ def cmd_blank(a):
     """A saved recording with the time ranges a capture shield covered blanked (SECURITY.md, "Keys a site makes
     (capture)"): the hub records when a secret was on screen (lib/secretmask.py: RUN_DIR/capture-shields.jsonl, and its
     own record, asked through lib/capture_gate.py), and pixels can't be masked, so the whole frame goes black and the
-    sound silent for those ranges (a margin on each side), re-encoded in place. When it can't be told what was covered
-    (the hub runs and doesn't answer, the record can't be read), all of it is. 0: done, or no range falls inside the
+    sound silent for those ranges (a margin on each side), re-encoded into a private file beside it that then takes its
+    place. When it can't be told what was covered (covered), all of it is. 0: done, or no range falls inside the
     recording (the file untouched); 5: it couldn't be blanked, and the file, which holds a secret's pixels, is removed
-    (said on stderr)."""
-    import secretmask   # noqa: E402  (only here: the other subcommands don't need it)
-    import capture_gate  # noqa: E402
+    (said on stderr); 3: it can't be yet (no room for it above --min-free-gb, no ffmpeg, a drive gone) and INTERRUPTED:
+    the file is as it was, not blanked (the caller keeps it private and does this again)."""
+    with Interrupts(a.caller) as stop:
+        rc = blank(a, stop)
+    return stop.leave(rc)
+
+
+def covered(a):
+    """What of the recording A describes a shield covered: ([(from, to)] in seconds from its start, whole). whole: all
+    of it is, or may be: the hub runs and doesn't say, the record can't be read or doesn't reach back to the recording's
+    start (secretmask.recorded_since), its times make no sense, or its length can't be read and it's needed."""
+    import capture_gate  # noqa: E402  (only here: the other subcommands don't need them)
+    import secretmask    # noqa: E402
+    length = None
     if a.from_duration:
         # A recording this Mac has no record of (started some other way): its start from its length; one whose
         # length can't be read is blanked whole wherever a shield was on in the day before it ended.
-        d = probe_duration(a.file)
-        a.started = a.ended - d if d else a.ended - 86400.0
-    whole = [[a.started, None]]
+        length = probe_duration(a.file)
+        a.started = a.ended - length if length else a.ended - 86400.0
+    margin = 2.0 + max(0.0, a.uncertain)
+    if not a.ended > a.started:
+        return [], True
     try:
-        extra = capture_gate.spans(a.started)
+        extra = capture_gate.spans(a.started - margin)
     except Exception:   # noqa: BLE001  (capture_gate.Unknown: the hub runs and can't say; anything else alike)
-        extra = whole
+        return [], True
     try:
-        ranges = secretmask.intervals(a.shields, a.started, a.ended, extra=extra, margin=2.0 + max(0.0, a.uncertain))
-    except OSError:     # a record that exists and can't be read: the whole recording
-        ranges = secretmask.intervals(os.devnull, a.started, a.ended, extra=whole)
-    if not ranges:
+        ranges = secretmask.intervals(a.shields, a.started, a.ended, extra=extra, margin=margin)
+        whole = secretmask.recorded_since(a.shields) > a.started - margin
+    except OSError:     # a record that exists and can't be read
+        return [], True
+    return ranges, whole or bool(ranges and a.from_duration and not length)
+
+
+def blank(a, stop):
+    ranges, whole = covered(a)
+    covers = bool(ranges or whole)
+    video = probe_video(a.file) if covers else None
+    if stop.now():
+        return INTERRUPTED
+    if not covers:
         return 0
-    if a.from_duration and probe_duration(a.file) is None:
-        ranges = [(0.0, a.ended - a.started)]
-    base, ext = os.path.splitext(a.file)
-    tmp = f"{base}.blank-{os.getpid()}{ext}"
-    expr = "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in ranges)
-    audio = probe_has_audio(a.file)
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", a.file,
-           "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{expr}'",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
-    # The sound too: a page can read a key aloud. Silent over the same ranges (re-encoded), or none when it can't be
-    # told whether there is any.
-    cmd += (["-af", f"volume=enable='{expr}':volume=0", "-c:a", "aac", "-b:a", "128k"] if audio else ["-an"])
-    if ext.lower() == ".mp4":
-        cmd += ["-movflags", "+faststart"]
-    ok = False
-    try:
-        r = subprocess.run(cmd + [tmp], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=max(600.0, (a.ended - a.started) * 4), start_new_session=True)
-        ok = r.returncode == 0 and os.path.isfile(tmp) and probe_duration(tmp) is not None
-    except (OSError, subprocess.TimeoutExpired):
-        ok = False
-    if ok:
-        os.replace(tmp, a.file)
-        print(f"metacomputer: blanked {len(ranges)} stretch(es) of the recording where a secret was on screen "
-              f"({', '.join(f'{x:.0f}-{y:.0f} s' for x, y in ranges)}), picture and sound", file=sys.stderr)
+    why = "failed" if video is False else None
+    if why is None and (shutil.which("ffmpeg") is None or video is None):
+        print("metacomputer: a secret may have been on screen during this recording, and it can't be blanked without "
+              "ffmpeg: brew install ffmpeg", file=sys.stderr)
+        return 3
+    folder, min_free = os.path.dirname(os.path.abspath(a.file)), int(max(0.0, a.min_free_gb) * GIB)
+    out = private_beside(a.file, "blanking")
+    if why is None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(out)                           # one that was cut short
+        size = os.path.getsize(a.file)
+        with blank_room(folder, size, min_free) as room:
+            why = blank_into(a, out, ranges, whole, min_free, stop) if room else "space"
+    if why is None:
+        settle(out)
+        os.replace(out, a.file)
+        settle(folder)
+        print("metacomputer: blanked " + ("the whole recording (when a secret was on screen can't be told)" if whole else
+              f"{len(ranges)} stretch(es) of the recording where a secret was on screen "
+              f"({', '.join(f'{x:.0f}-{y:.0f} s' for x, y in ranges)})") + ", picture and sound", file=sys.stderr)
         print("blanked")                 # (bin/metacomputer: the VM's own copy of a guest recording goes too)
         return 0
-    for p in (tmp, a.file):
-        with contextlib.suppress(OSError):
-            os.unlink(p)
+    if why == "interrupted":
+        print("metacomputer: interrupted before the recording was blanked where a secret was on screen", file=sys.stderr)
+        return INTERRUPTED
+    if why in ("space", "unchecked", "missing"):
+        print("metacomputer: the recording isn't blanked yet where a secret was on screen: " + (
+              f"there isn't room for that above the {min_free / GIB:g} GiB this Mac keeps free (IMPORT_MIN_FREE_GB)"
+              if why == "space" else "its folder's free space can't be read (is the drive connected?)"
+              if why == "unchecked" else "ffmpeg isn't installed: brew install ffmpeg"), file=sys.stderr)
+        return 3
+    with contextlib.suppress(OSError):
+        os.unlink(a.file)
     print("metacomputer: a secret was on screen during this recording and it couldn't be blanked, so the recording was "
           "removed (it held the secret's pixels)", file=sys.stderr)
     return 5
+
+
+@contextlib.contextmanager
+def blank_room(folder, size, min_free):
+    """Room for a blanked copy of about SIZE bytes, claimed while it's made (space_claim); where the claims can't be
+    kept, only looked for."""
+    need = size + 2 * FINALIZE_GUARD
+    claim = space_claim(folder, need, min_free, "recording-blank")
+    try:
+        got = claim.__enter__()
+    except Exception:       # noqa: BLE001  (the claims' folder or lock: this copy still has to be blanked)
+        claim, got = None, False
+        with contextlib.suppress(OSError):
+            got = free_bytes(folder) - min_free >= need
+    try:
+        yield got
+    finally:
+        if claim is not None:
+            claim.__exit__(None, None, None)
+
+
+def blank_into(a, out, ranges, whole, min_free, stop):
+    """OUT: the recording with RANGES (or all of it) black and silent. None once it's there, else why it isn't."""
+    when = "" if whole else ":enable='" + "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in ranges) + "'"
+    # The sound too: a page can read a key aloud. Silent over the same ranges (re-encoded), or none when it can't be
+    # told whether there is any.
+    audio = probe_has_audio(a.file)
+    args = ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", a.file,
+            "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill{when}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            *(["-af", f"volume=volume=0{when}", "-c:a", "aac", "-b:a", "128k"] if audio else ["-an"]),
+            *(["-movflags", "+faststart"] if out.lower().endswith(".mp4") else [])]
+    length = max(a.ended - a.started, probe_duration(a.file) or 0.0)
+    why = run_ffmpeg(args, out, min_free, stop, seconds=max(600.0, length * 4), quiet=True)
+    if why is None and not (os.path.isfile(out) and probe_duration(out) is not None):
+        why = "interrupted" if stop.now() else "failed"
+    return why
+
+
+def probe_video(path):
+    """Whether the file has a picture ffmpeg can read (one that takes too long to tell: ffmpeg finds out); None when
+    ffprobe can't be run."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=index", "-of",
+                            "csv=p=0", path], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except OSError:
+        return None
+    except subprocess.TimeoutExpired:
+        return True
+    return r.returncode == 0 and bool(r.stdout.strip())
 
 
 def probe_has_audio(path):
@@ -660,6 +1029,78 @@ def probe_has_audio(path):
     if r.returncode != 0:
         return None
     return bool(r.stdout.strip())
+
+
+def cmd_publish(a):
+    """FILE, a recording that has been checked, gets its own name OUT in the same folder: one rename, which never takes
+    another file's place. Its rights are then those of any file you make (your umask); a private name's stay yours
+    alone. 0: done; 4: OUT is there (FILE stays as it is); 1: it couldn't be."""
+    import errno
+    import storage
+    folder, new = os.path.split(os.path.abspath(a.out))
+    try:
+        if not stat.S_ISREG(os.lstat(a.file).st_mode):
+            raise OSError(errno.EINVAL, "not a plain file")
+        settle(a.file)
+        mask = os.umask(0o077)
+        os.umask(mask)
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.chmod(a.file, 0o600 if is_private(new) else 0o666 & ~mask)
+            try:
+                storage.rename_excl(dfd, os.path.basename(a.file), dfd, new)
+            except OSError as e:
+                if e.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+                    raise
+                if os.path.lexists(a.out):           # (a drive whose file system has no such rename)
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST)) from None
+                os.rename(a.file, a.out)
+        finally:
+            os.close(dfd)
+        settle(folder)
+    except FileExistsError:
+        with contextlib.suppress(OSError):
+            os.chmod(a.file, 0o600)
+        print(f"metacomputer: {a.out} exists; not writing over it", file=sys.stderr)
+        return 4
+    except OSError as e:
+        with contextlib.suppress(OSError):
+            os.chmod(a.file, 0o600)
+        print(f"metacomputer: can't name the recording {a.out}: {e.strerror}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_note(a):
+    """KEY=VALUE... in STATE, what `record start` and `record stop` keep until a recording is finished: the file is
+    replaced whole and is on the disk when this returns, so whatever ends the Mac or the command, what was noted holds.
+    Without --new, only in one that's there."""
+    import tempfile
+    said = {} if a.new else read_state(a.state)
+    if not (a.new or said):
+        print("recording.py note: no recording's state there", file=sys.stderr)
+        return 1
+    for word in a.words:
+        k, eq, v = word.partition("=")
+        if not (eq and re.fullmatch(r"[a-z]{1,16}", k)) or "\n" in v or "\r" in v:
+            print("recording.py note: KEY=VALUE, on one line", file=sys.stderr)
+            return 2
+        said[k] = v
+    folder, tmp = os.path.dirname(os.path.abspath(a.state)), None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".manual-recording.", dir=folder)      # (0600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+        settle(tmp)
+        os.replace(tmp, a.state)
+    except OSError as e:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        print(f"metacomputer: can't write {a.state}: {e.strerror}", file=sys.stderr)
+        return 1
+    settle(folder)
+    return 0
 
 
 def cmd_capture(a):
@@ -752,6 +1193,46 @@ def cmd_moments(a):
     return 0
 
 
+def unfinished(run_dir, folder):
+    """What `metacomputer recordings` says of recordings that aren't finished, a line each: every computer's here (this
+    one's run folder is RUN_DIR) whose stop was cut short or whose stream has ended, and a private file in FOLDER, where
+    recordings go, that no computer here has a record of. One that's still being recorded isn't said."""
+    import secretmask
+    from termsafe import escape_for_terminal as esc
+    out, known, here = [], set(), [(run_dir, None)]
+    try:
+        import labconfig
+        here += [(c["run_dir"], c["name"]) for c in labconfig.computers()
+                 if os.path.realpath(c["run_dir"] or "") != os.path.realpath(run_dir)]
+    except (OSError, ValueError):
+        here.append((None, None))                # another computer's settings can't be read: nor can its record
+    for where, name in here:
+        state = os.path.join(where or "", secretmask.RECORDING_STATE)
+        try:
+            said = read_state(state) if where else {}
+            over = "stopping" in said or said.get("mode") == "host" and Stream(state).over()
+        except OSError:
+            where = None
+        if not where:
+            known = None
+            continue
+        if known is not None:
+            known.add((os.path.realpath(said.get("dir", "")), said.get("name")))
+        if said.get("name") and over:
+            how = "`metacomputer record stop`" if name is None else f"`metacomputer --vm {name} record stop`"
+            out.append(f"unfinished: '{said['name']}' ({said.get('dir')}). Nothing of it is lost: "
+                       + (secretmask.for_this_computer(how) if name is None else how) + " finishes it")
+    try:
+        left = [m for m in map(PRIVATE.fullmatch, sorted(os.listdir(folder))) if m and m["what"] == "unfinished"]
+    except OSError:
+        left = []
+    for m in left if known is not None else ():
+        if (os.path.realpath(folder), m["name"]) not in known:
+            out.append(f"unfinished: {os.path.join(folder, m.string)}. No computer here has a record of it, so what was on "
+                       "screen can't be checked any more: it's yours to look at or delete")
+    return [esc(line) for line in out]
+
+
 def cmd_unsynced(a):
     """What the VM's ~/metacomputer-runs holds that DEST doesn't have whole, from the VM's own listing in a.listing
     ("SIZE\tPATH" records ending in NUL, as `find . -type f -printf '%s\t%P\0'` writes them; empty: no such folder
@@ -810,6 +1291,7 @@ def main():
     s.add_argument("--vm", required=True)
     s.add_argument("--actions-dir", default="")
     s.add_argument("--ended-early", action="store_true", help="the stream ended before record stop")
+    s.add_argument("--ended-late", action="store_true", help="it had ended by --ended: its length says when")
     sv = sub.add_parser("save")
     sv.add_argument("out")
     sv.add_argument("--min-free-gb", type=float, default=10.0)
@@ -817,10 +1299,19 @@ def main():
     sv.add_argument("--idle-timeout", type=float, default=0)
     sv.add_argument("--timeout", type=float, default=0)
     sv.add_argument("--hold-fd", type=int, default=-1)
+    sv.add_argument("--running", default="")
+    sv.add_argument("--caller", type=int, default=0)
+    sg = sub.add_parser("streaming")
+    sg.add_argument("state")
+    es = sub.add_parser("end-stream")
+    es.add_argument("state")
+    es.add_argument("--wait", type=float, default=0.0)
+    es.add_argument("--caller", type=int, default=0)
     fz = sub.add_parser("finalize")
     fz.add_argument("mkv")
     fz.add_argument("mp4")
     fz.add_argument("--min-free-gb", type=float, default=10.0)
+    fz.add_argument("--caller", type=int, default=0)
     bl = sub.add_parser("blank")
     bl.add_argument("file")
     bl.add_argument("--shields", required=True)
@@ -828,6 +1319,15 @@ def main():
     bl.add_argument("--ended", type=float, required=True)
     bl.add_argument("--from-duration", action="store_true")
     bl.add_argument("--uncertain", type=float, default=0.0)
+    bl.add_argument("--min-free-gb", type=float, default=10.0)
+    bl.add_argument("--caller", type=int, default=0)
+    pb = sub.add_parser("publish")
+    pb.add_argument("file")
+    pb.add_argument("out")
+    nt = sub.add_parser("note")
+    nt.add_argument("state")
+    nt.add_argument("--new", action="store_true")
+    nt.add_argument("words", nargs="+")
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)
@@ -845,8 +1345,12 @@ def main():
     a = p.parse_args(argv)
     a.command = command
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
-            "finalize": cmd_finalize, "capture": cmd_capture, "unsynced": cmd_unsynced, "blank": cmd_blank}[a.cmd](a)
+            "streaming": cmd_streaming, "end-stream": cmd_end_stream, "finalize": cmd_finalize, "blank": cmd_blank,
+            "publish": cmd_publish, "note": cmd_note, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        end_by_sigint()

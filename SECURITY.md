@@ -2001,8 +2001,8 @@ there, and a file on your Mac can't be reached from the VM at all.
 
 | Recording | While it records, it is | A VM that turns hostile mid-recording can | It can't |
 | --- | --- | --- | --- |
-| **Desktop, `RECORD_TO=host`** (the default) | On the Mac: the VM encodes its screen and streams it over SSH, and the Mac writes what arrives to a new file | Stop sending (kill the recorder, shut down); from then on, with root, send any picture | Take back or change what already arrived; fill your disk: the stream stops before the Mac's free space falls below `IMPORT_MIN_FREE_GB` (10 GB by default), and the MP4 is made from it only if that copy fits above the reserve too, and is stopped if the free space nears the reserve while it's made (either way the `.mkv` is kept as it is) |
-| **Desktop, `RECORD_TO=guest`** | An MP4 in the VM's `~/metacomputer-runs/manual/`, copied at `record stop` | Delete or change it before then (wiping the home folder does) | Fill your disk at `record stop`: the copy is held to the reserve and to what the VM's disk can hold; or hold it open: it ends after a minute without a byte, or an hour in all, keeping what arrived |
+| **Desktop, `RECORD_TO=host`** (the default) | On the Mac: the VM encodes its screen and streams it over SSH, and the Mac writes what arrives to a new file, under a private name until it's finished (below) | Stop sending (kill the recorder, shut down); from then on, with root, send any picture | Take back or change what already arrived; fill your disk: the stream stops before the Mac's free space falls below `IMPORT_MIN_FREE_GB` (10 GB by default), and the MP4 is made from it only if that copy fits above the reserve too, and is stopped if the free space nears the reserve while it's made (either way the `.mkv` is kept) |
+| **Desktop, `RECORD_TO=guest`** | An MP4 in the VM's `~/metacomputer-runs/manual/`, copied at `record stop` | Delete or change it before then (wiping the home folder does) | Fill your disk at `record stop`: the copy is held to the reserve and to what the VM's disk can hold; or hold it open: it ends after a minute without a byte, or an hour in all, keeping what arrived, checked as a whole copy is |
 | **Per task** (Cua Driver's `start_recording` into a task folder) | Files in the VM's task folder: a folder per action, and the video, which is only whole at `stop_recording` | Delete or change the newest action's folder, the video, and anything not copied yet, before `task finish` | Change an action's folder once the Mac has it: while the task folder is open, the Mac copies each finished one every `TASK_SYNC_INTERVAL` seconds (15), once, and `task finish` never replaces it |
 
 Up to 0.2.0 the default was `RECORD_TO=guest`. `record start` warns while
@@ -2013,8 +2013,19 @@ say which mode is.
 - **It blanks what a secret was on screen for.** While a window shows a key a site made (from the read that showed it
   until a whole read of that window shows none) or a `secrets capture --begin` shield is on, the hub records the
   stretch, and `record stop` re-encodes the desktop recording with that stretch black and silent, or removes a
-  recording it can't blank; the driver's own recording is stopped instead, and quarantined (left out of what
+  recording that can't be blanked; the driver's own recording is stopped instead, and quarantined (left out of what
   metacomputer copies to this Mac) ("Keys a site makes (capture)", in "Secrets and logins").
+- **A recording gets its own name only once it's checked.** Until then what there is of it has a private name in the
+  recordings' folder (`.NAME.unfinished.mkv` and the like, readable by you alone): the stream as it arrives, the MP4
+  made from it, the copy from the VM, whole or cut short, and the blanked video. metacomputer lists, copies and
+  describes none of these as a recording. Its own name is the last step of `record stop`: one rename, never in place of
+  another file. When `record stop` is cut short (Ctrl-C, its terminal closed, the command killed, the Mac restarted), no
+  ffmpeg goes on by itself and nothing is lost: `metacomputer recordings` and `record status` say the recording is
+  unfinished, `record stop` run again finishes it, and so do the next `record start`, a stop and a reset. One that
+  there's no room (or no ffmpeg) to blank yet waits the same way.
+- **What was on screen is still known then.** The hub's record of the shielded stretches keeps at least the last two
+  days, and as much as a recording that isn't finished needs, up to 30 days. When it can't be read, or doesn't reach back
+  to a recording's start (a write to it failed since, or the recording is older), the whole recording is blanked.
 - **It notices a stream that ends early.** If the stream ends before you run
   `record stop` (the VM stopped sending or went away, or your disk reached its
   reserve), `record stop` saves what arrived and says so, the description file
@@ -2069,7 +2080,7 @@ say which mode is.
   the free space comes within 512 MiB of the reserve anyway (a copy that was
   already writing, another program), or the MP4 grows past its limit, ffmpeg is
   stopped. Whatever stops it, the partial MP4 is deleted, the `.mkv` is kept, and
-  `record stop` says which happened.
+  `record stop` says which happened. Blanking claims and keeps the same reserve.
 - **Copies share that reservation.** Each copy from the VM and each stream claims
   the next stretch it writes (65 MiB for a copy, 64 MiB for a stream) before
   writing it, and only if it fits above the reserve beside every other claim, so
@@ -4384,13 +4395,14 @@ screenshot and the refusals name each window still to read and why its last read
   stretch in `RUN_DIR/capture-shields.jsonl` (and in its own memory, which `record stop` asks too, so a record that
   couldn't be written still counts), starting 15 seconds before the read that found the key (it was on screen before
   the hub saw it), and `record stop` re-encodes those stretches, the whole frame black and the sound silent with
-  2 seconds' margin, before the recording is described or announced (`lib/recording.py blank`), on every path
-  (a recording this Mac has no record of, its end taken when the recorder stopped and the margin widened by how long
-  that took; a `.mkv` that wasn't converted). One that can't be blanked is removed, and
-  `record stop` says so; with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked (or
-  quarantined when it can't be). A shield whose hub went away without closing it ends at most 165 seconds after the
-  hub last said it was open (it says so every minute). This was chosen over pausing the stream: a streamed recording can't be
-  cut without re-encoding, and pausing reacts only after the key was on screen.
+  2 seconds' margin and as much more as the VM's recorder took to start, before the recording gets its own name, is
+  described or announced (`lib/recording.py blank`), on every path (a recording this Mac has no record of, its end taken
+  when the recorder stopped and the margin widened by how long that took; a `.mkv` that wasn't converted; a copy from the
+  VM that was cut short; a `record stop` run again after one that was). One that can't be blanked is removed, and
+  `record stop` says so; with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked, or quarantined
+  when it can't be or when the copy was cut short. A shield whose hub went away without closing it ends at most 165
+  seconds after the hub last said it was open (it says so every minute). This was chosen over pausing the stream: a
+  streamed recording can't be cut without re-encoding, and pausing reacts only after the key was on screen.
 
 `metacomputer secrets capture --begin [--window-id W [--site S]] [--for 10m]` turns the same shield on before you
 click Create: reads of that window mask every long random string, no screenshots, the driver's recording stopped,
@@ -4541,9 +4553,9 @@ no client connected, no call running, no recording, nothing held or shown.
 - **Pixels:** the VM's own screen shows the key; the driver's recording may hold frames from before the read that
   found it (quarantined, as above); the desktop recording is blanked from 15 seconds before that read, so a key on
   screen longer than that before any read isn't covered (`--begin` first is); and a streamed recording is plaintext on
-  this Mac until `record stop` blanks it: the `.mkv` the stream writes holds the key's pixels while it records (as any
-  file of yours, it's readable by programs running as you), and the copy made in the VM with `RECORD_TO=guest` holds them
-  until `record stop` deletes it.
+  this Mac until `record stop` blanks it: the private file the stream writes holds the key's pixels while it records,
+  and what a `record stop` that was cut short left there does until the next one (as any file of yours, it's readable by
+  programs running as you), and the copy made in the VM with `RECORD_TO=guest` holds them until `record stop` deletes it.
 - **A picture or a video's time is the computer's word.** One made there from another (a video converted or cut, a
   picture copied) goes by when that was written, so a copy can bring one that shows a key from before; and what was made
   before the hub's record begins (two days, or more) isn't judged by it.
@@ -5753,8 +5765,10 @@ uses, on stderr.
   `MCOMP_VAULT_DIR`. It holds `vault.json`, `vault.sock`, `audit.jsonl`,
   `sessions/*.sealed`, `sinks/` (each sink's delivery state) and `capture-sites.json` (the capture rules' sites, for
   the hub's stronger masking there: sites only). A computer's `RUN_DIR` holds `capture-shields.jsonl`, when screenshots
-  were withheld (times and window ids only), which `record stop`, `shot` and the action-log relay read when no hub
-  answers, and `capture-quarantine.jsonl`, the folders of driver recordings a shield stopped (paths only). A VM made with
+  were withheld (times and window ids only; once it's long, what's older than two days leaves it, unless an unfinished
+  recording needs it), which `record stop`, `shot` and the action-log relay read when no hub
+  answers, `capture-quarantine.jsonl`, the folders of driver recordings a shield stopped (paths only), and
+  `manual-recording`, what `record stop` has yet to do for the desktop recording. A VM made with
   `metacomputer vm create NAME` has a vault of its own,
   `.../metacomputer-vms/NAME/` (its `VAULT_DIR`, handed to the vault as
   `MCOMP_VAULT_DIR`): its secrets, approvals, audit log and unlock are separate from

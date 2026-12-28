@@ -1014,6 +1014,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
     [ "$v" = "$VM_NAME" ] || die "that isn't $VM_NAME; nothing was deleted"
   fi
   expect_guard
+  vm_delete_recording
   # Its owners lock from here to the end, so no session can claim it; then everything is checked again, before
   # anything stops: whatever changed while you were confirming refuses, and leaves what runs for it running.
   ( umask 077; mkdir -p "$RUN_DIR/owners" ) 2>/dev/null
@@ -1078,6 +1079,17 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   done
   return 0
 }
+# Its desktop recording, if one is under way or was left unfinished (bin/metacomputer do_record), is finished before
+# anything of the computer goes: what was on screen is known only from its runtime folder, so without that the video
+# could never be checked, and would keep its private name. With --force, one that can't be finished is left at that.
+vm_delete_recording() {
+  [ -s "$RUN_DIR/manual-recording" ] || return 0
+  say "finishing the desktop recording first"
+  ( do_record stop ) || true      # (a subshell: one that can't be saved ends with die)
+  [ -s "$RUN_DIR/manual-recording" ] || return 0
+  [ "$force" = 1 ] || die "not deleting $VM_NAME: its recording isn't finished (above). Finish it first (metacomputer --vm $VM_NAME record stop), or add --force to delete the computer anyway. Nothing was deleted"
+  warn "the recording '$(record_state name)' stays unfinished: metacomputer recordings says where its file is"
+}
 # vm delete of a computer elsewhere (MC_REMOTE): a provider's instance (and its boot volume) is deleted at the
 # provider, and its network with the last one; your own server is left exactly as it is (its accounts and desktop stay:
 # what to remove there is said). Here: its settings file and runtime folder; its keys and logs stay, as for any VM.
@@ -1140,6 +1152,7 @@ vm_delete_remote() {
     [ "$v" = "$VM_NAME" ] || die "that isn't $VM_NAME; nothing was deleted"
   fi
   expect_guard
+  vm_delete_recording
   ( umask 077; mkdir -p "$RUN_DIR/owners" ) 2>/dev/null
   exec 6>>"$RUN_DIR/owners/.lock" || die "can't open $VM_NAME's owners lock; nothing was deleted"
   lock_fd_take 6 "${MCOMP_LOCK_WAIT:-10}" || die "a session holds $VM_NAME's owners lock; nothing was deleted (metacomputer --vm $VM_NAME who)"

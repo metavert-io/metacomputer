@@ -1459,6 +1459,11 @@ VM, and checks:
 - a recording whose VM went away: `restore_from` and `stop` with the VM already off
   still save what was streamed, and `record start` saves a stale streamed recording
   first instead of refusing;
+- a `record stop` that's cut short, with real ffmpeg but for the step that never ends: Ctrl-C, a TERM, the terminal
+  closing, the command killed, everything it runs killed and the Mac restarting, while it converts the stream, copies the
+  VM's video or blanks it. Each time nothing has the recording's own name, nothing goes on running, what was recorded is
+  there under a private name (0600), `recordings` says how to finish it, and `record stop` again does, black where a
+  secret was and whole otherwise;
 - description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
   UTF-8, a link, a pipe, a folder): each recording is listed, without a description, `record moments` says it in a line,
   and the copy before a reset goes on.
@@ -3813,8 +3818,8 @@ in the test, so no file holds one whole.
   recorded, though it ended well after, and kept when that was before or after; one whose length can't be read left out
   when a window had shown one before it ended; ffprobe asked only about videos by their bytes, with a time limit, never
   about a file that only has a video's name; without it a new copy leaves the video out and one the Mac already had is
-  kept, the check failing; each file left out named with why; a folder that can't be read is never "nothing
-  found";
+  kept, the check failing; each file left out named with why; a folder that can't be read is never "nothing found"; a copy
+  from the VM that failed part-way blanked or removed, the VM's own quarantined;
 - **captures:** by handle (fan-out to two destinations, the value only on their standard input, their environment
   free of it and of the agent's variables), `--to` one of the rule's, by field, clipboard (cleared) and selection (the
   copy key in the foreground), the vault as a destination; a field's value with quotes, a backslash and a line break
