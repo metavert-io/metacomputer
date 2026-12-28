@@ -332,6 +332,11 @@ All notable changes to metacomputer are recorded here. The format follows
   channel there. It now shuts the computer down first and says so; start it again with `metacomputer --vm NAME start`.
   If it can't be shut down it stays held for you, and the command names what ends it. The hold no longer depends on the
   language or time zone the programs run in, and a check of it that fails refuses the agent's command.
+- **In the VM, storage goes onto its folder with its flags already set, whatever happens to the folders meanwhile**
+  (the guest's `storage-helper`; SECURITY.md, docs/storage.md). A program in the VM that moved folders while its storage
+  was being attached could have a shared folder mounted without its read-only flag inside the VM (the Mac still kept it
+  read-only), or another mount taken off. A computer has this once it's rebuilt: `metacomputer build --replace` (its
+  volumes are kept).
 
 ## [0.10.0] - 2026-12-23
 

@@ -37,6 +37,8 @@ nothing of this Mac's own storage, config or Keychain is read or changed. It che
   SHA256SUMS signed by another key, and a tampered zip.
 """
 import contextlib
+import ctypes
+import errno
 import importlib.machinery
 import io
 import importlib.util
@@ -50,6 +52,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import uuid
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -102,6 +105,191 @@ def helper():
     finally:
         sys.dont_write_bytecode = was
     return mod
+
+
+class Mounts:
+    """The guest's kernel, as far as its storage helper asks it: mounts on real folders of this Mac, told by device and
+    inode (so a folder moved aside takes its mount with it, as on Linux, and a path leads wherever it leads now).
+    `after(what)` is called once a mount is somewhere the desktop user gets to: what they do then."""
+    NOSUID, NODEV, REMOUNT, BIND, NOFOLLOW, CLONE, FD = 2, 4, 32, 4096, 8, 1, "/proc/self/fd/"
+
+    def __init__(self, root):
+        self.root, self.on, self.trees, self.after = root, [], {}, lambda what: None      # on: [folder's id, mount]
+
+    @staticmethod
+    def errno(e):
+        ctypes.set_errno(e)
+        return -1
+
+    def where(self, target, follow=True):
+        """The id of the folder target leads to now."""
+        st = (os.fstat(int(target[len(self.FD):])) if target.startswith(self.FD) else os.stat(target, follow_symlinks=follow))
+        return st.st_dev, st.st_ino
+
+    def top(self, at):
+        return next((i for i in reversed(range(len(self.on))) if self.on[i][0] == at), None)
+
+    def put(self, target, mount):
+        self.on.append([self.where(target), mount])
+        # What's mounted on a folder is reached with the mount's own mode: only the folders above it keep someone out.
+        up = os.path.dirname(storage.fd_path(int(target[len(self.FD):])) if target.startswith(self.FD) else target)
+        while up.startswith(self.root + "/"):
+            if not os.stat(up).st_mode & 1:
+                return
+            up = os.path.dirname(up)
+        self.after(mount["what"])
+
+    def mount(self, src, target, fstype, flags, data):
+        src, target = src and src.decode(), target.decode()
+        try:
+            at = self.where(target)
+        except OSError as e:
+            return self.errno(e.errno)
+        if flags & self.REMOUNT:
+            i = self.top(at)
+            if i is None:
+                return self.errno(errno.EINVAL)
+            self.on[i][1]["flags"] = flags & 7
+            return 0
+        if flags & self.BIND:       # its source's mount gives a bind its flags: the share's own mount here
+            self.put(target, {"what": os.path.basename(storage.fd_path(int(src[len(self.FD):]))),
+                              "flags": self.NOSUID | self.NODEV})
+        else:
+            self.put(target, {"what": src, "flags": flags & 7})
+        return 0
+
+    def umount2(self, target, flags):
+        target = target.decode()
+        if target.startswith(self.FD) and int(target[len(self.FD):]) in self.trees:
+            if flags & self.NOFOLLOW:               # (that path is a link, of the kernel's own)
+                return self.errno(errno.EINVAL)
+            mine = self.trees[int(target[len(self.FD):])]
+            i = next((i for i, (_, m) in enumerate(self.on) if m is mine), None)
+        else:
+            try:
+                i = self.top(self.where(target, follow=not flags & self.NOFOLLOW))
+            except OSError as e:
+                return self.errno(e.errno)
+        if i is None:
+            return self.errno(errno.EINVAL)
+        del self.on[i]
+        return 0
+
+    def open_tree(self, dirfd, path, flags):
+        i = self.top(self.where(path.decode()))
+        if i is None or not flags & self.CLONE:
+            return self.errno(errno.EINVAL)
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.trees[fd] = dict(self.on[i][1])
+        return fd
+
+    def move_mount(self, from_fd, from_path, to_fd, to_path, flags):
+        if from_path or to_path or flags != 0x44 or from_fd not in self.trees:
+            return self.errno(errno.EINVAL)
+        if os.fstat(to_fd).st_nlink == 0:
+            return self.errno(errno.ENOENT)
+        self.put(f"{self.FD}{to_fd}", self.trees[from_fd])
+        return 0
+
+    def at(self, path):
+        """What's mounted at a path, as /proc/self/mountinfo has it."""
+        try:
+            i = self.top(self.where(path, follow=False))
+        except OSError:
+            return None
+        return None if i is None else self.on[i][1]
+
+
+def guest_box(name):
+    """The guest's helper on a stand-in kernel (Mounts), its folders and the desktop user's home in the test's own."""
+    h, d = helper(), os.path.join(os.path.realpath(TMP), "guest-" + name)
+    home = os.path.join(d, "home", "cua")
+    for sub in (home, os.path.join(d, "vfs", "docs"), os.path.join(d, "dev", "shm")):
+        os.makedirs(sub)
+    k = h._libc = Mounts(d)
+    for const in ("STATE_DIR", "STATE", "VFS_DIR", "STAGE_DIR", "STAGE"):
+        setattr(h, const, getattr(h, const, "").replace("/run/metacomputer", os.path.join(d, "run")))
+    h.desktop_user = lambda: types.SimpleNamespace(pw_dir=home, pw_uid=os.getuid(), pw_gid=os.getgid())
+    h.mounted_at = lambda path: k.at(path) is not None
+    h.vfs_root = lambda: os.open(os.path.join(d, "vfs"), h.DIR_FLAGS)
+    h.host_holds_read_only = lambda sfd: True
+    h.root_disk, h.extra_disks, h.dev_size = (lambda: "vda"), (lambda root, labels: ["vdb"]), lambda dev: 1 << 26
+    h.fs_bytes = h.dev_size
+    h.probe = lambda dev: {"TYPE": "ext4", "UUID": DISK_UUID}
+    h.run = lambda cmd, timeout=600: subprocess.CompletedProcess(cmd, 0, "", "")
+    return h, k, d, home
+
+
+DISK_UUID = "0b4f3c1e-1111-4222-8333-444455556666"
+
+
+def guest_plan_of(home, disk, folder):
+    return json.dumps({"version": 1, "refdisks": [],
+                       "disks": [{"name": "work", "mount": f"{home}/{disk}", "uuid": DISK_UUID, "size": 1 << 26}],
+                       "folders": [{"name": "docs", "mount": f"{home}/{folder}", "share": "docs", "rw": False}]})
+
+
+def test_guest_mounts():
+    """In the VM: the helper's mounts are made and taken off by the folders and mounts it opened, never by a path walked
+    again, which the desktop user, whose folders lead there, may have made lead somewhere else by then."""
+    h, k, d, home = guest_box("plain")
+    st = h.attach(guest_plan_of(home, "b/x", "a/x"))
+    disk, docs = k.at(f"{home}/b/x"), k.at(f"{home}/a/x")
+    check("(the helper on the stand-in kernel mounts a disk and a read-only folder, each with its flags)",
+          [i["ok"] for i in st["items"]] == [True, True] and disk == {"what": "/dev/vdb", "flags": 6}
+          and docs == {"what": "docs", "flags": 7} and len(k.on) == 2, (st, k.on))
+
+    # The folder's parent is moved aside and the disk's put in its place, the moment the folder is mounted.
+    h, k, d, home = guest_box("swap")
+    seen = []
+
+    def swap(what):
+        if what == "docs":
+            seen.append(k.at(f"{home}/a/x"))
+            os.rename(f"{home}/a", f"{home}/a.hide")
+            os.rename(f"{home}/b", f"{home}/a")
+    k.after = swap
+    try:
+        said = h.attach(guest_plan_of(home, "b/x", "a/x"))
+    except h.Refused as e:
+        said = str(e)
+    left = [m for _, m in k.on]
+    check("a read-only folder is never where the desktop user gets to it without its flags, even for a moment",
+          seen == [{"what": "docs", "flags": 7}], seen)
+    check("...and with its parent swapped for the disk's just then, neither it nor the disk has the wrong ones",
+          all(m["flags"] == (6 if m["what"] == "/dev/vdb" else 7) for m in left), left)
+    check("...nor does the helper say it's mounted where it isn't: it refuses, and leaves neither mounted",
+          isinstance(said, str) and left == [], (said, left))
+
+    # The next item fails, and by then the first one's folder has been moved aside, a link to the system's in its place.
+    h, k, d, home = guest_box("undo")
+    k.on.append([k.where(os.path.join(d, "dev", "shm")), {"what": "the system's", "flags": 6}])
+
+    def link(what):
+        os.rename(f"{home}/data", f"{home}/data.moved")
+        os.symlink(os.path.join(d, "dev"), f"{home}/data")
+    k.after = link
+    try:
+        said = h.attach(guest_plan_of(home, "data/shm", "data/other"))
+    except h.Refused as e:
+        said = str(e)
+    left = [m["what"] for _, m in k.on]
+    check("a start that fails takes its own mounts off again, wherever their folders are by then, and no other",
+          isinstance(said, str) and left == ["the system's"], (said, left))
+    check("...and says why it failed", isinstance(said, str) and "isn't a plain folder" in said, said)
+
+    # One that can't be taken off again is named, never passed over.
+    h, k, d, home = guest_box("stuck")
+    os.symlink(os.path.join(d, "dev"), f"{home}/link")
+    real = k.umount2
+    k.umount2 = lambda target, flags: k.errno(errno.EBUSY) if len(k.on) == 1 and k.on[0][1]["what"] == "/dev/vdb" \
+        and k.at(f"{home}/b/x") else real(target, flags)
+    try:
+        said = h.attach(guest_plan_of(home, "b/x", "link/x"))
+    except h.Refused as e:
+        said = str(e)
+    check("a mount that can't be taken off again is named in what the helper says", isinstance(said, str)
+          and "work" in said and "still mounted" in said, said)
 
 
 class Args:
@@ -3698,6 +3886,7 @@ def main():
         test_fail_closed()
         test_host_side_stop()
         test_start_again()
+        test_guest_mounts()
         test_s3_two_stages()
         test_s3_exchange()
         test_s3_space_claims()

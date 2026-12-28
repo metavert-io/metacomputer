@@ -212,6 +212,21 @@ def made_files_told():
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
 
 
+def guest_mounts_held():
+    """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
+    descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
+    point twice or unmounts one by its path, and one that isn't where the plan has it fails the attach."""
+    h = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper"
+    put, att = py_top_fn(h, "put_mount"), py_top_fn(h, "attach")
+    kinds = [py_top_fn(h, f) for f in ("attach_disk", "attach_refdisk", "attach_folder")]
+    return ("os.makedirs(d, mode=0o700" in put and "for d in (STAGE_DIR, STAGE):" in put and 'STAGE = STAGE_DIR + "/mount"' in raw(h)
+            and 0 < put.find("make(STAGE)") < put.find("open_tree(AT_FDCWD, b(STAGE), OPEN_TREE_CLONE") < put.find('move_mount(mfd, b"", fd, b""')
+            and all(f.count("open_mountpoint(") == 1 and f.count("put_mount(fd, ") == 1 for f in kinds)
+            and all("MS_NODEV" in f and "MS_NOSUID" in f and "umount" not in f for f in kinds)
+            and 'sys_umount(f"/proc/self/fd/{mfd}", MNT_DETACH)' in att and raw(h).count("sys_umount(") == 3
+            and 0 < att.find('if not mounted_at(it["mount"]):') < att.find("stuck = undo()") < att.find("still mounted"))
+
+
 def left_running_held():
     """bin/metacomputer's start on a computer that was running already (the same run process before and after vm_start):
     what's wrong with its storage never reaches storage_abort, which powers it off, but for `storage.py started`'s exit 1,
@@ -5217,6 +5232,14 @@ CLAIMS = [
           < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))
      and (lambda f: f.count("guest_call(") == 1 and 'guest_call(ssh, "status"' in f and "if not there:\n        return None" in f
           and 'g.get("mounted") is False' in f)(py_top_fn("lib/storage.py", "mounted_already"))),
+    ("SECURITY.md", r"Each mount goes onto the folder that was opened with its flags \(`nosuid`, `nodev`, read-only\) already set, "
+                    r"and an attach that fails takes its own mounts off by the mounts, not their paths",
+     lambda m: guest_mounts_held()),
+    ("docs/storage.md", r"Each mount is made in a folder only root gets into, its flags set there, and goes finished onto the folder "
+                        r"opened for it \(no link followed\), so moving the folders above it meanwhile changes neither what's mounted "
+                        r"nor how\. If one item fails, or isn't where the plan has it in the end, the rest are taken off again by the "
+                        r"mounts themselves, not by their paths",
+     lambda m: guest_mounts_held()),
     ("SECURITY.md", r"On a computer that's running already, `start` refuses and leaves it running: only a read-write folder whose "
                     r"watcher can't run still stops it",
      lambda m: left_running_held()),

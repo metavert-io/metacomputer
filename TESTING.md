@@ -2631,6 +2631,10 @@ And in the same suite:
   was restarted from inside, its storage is attached again. A watcher that's gone is started again; where
   it can't protect the folder the VM is stopped. A start that boots the VM and can't attach stops it
   again, also when it comes just as the last run is ending.
+- **The VM's `storage-helper`** on a stand-in for the kernel's mounts (real folders, told by device and
+  inode): each mount has its flags before the desktop user can get to it, whatever they move or swap
+  meanwhile; an attach whose mount isn't where the plan has it is refused; one that fails takes off its
+  own mounts and no others, and names any it couldn't.
 
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and

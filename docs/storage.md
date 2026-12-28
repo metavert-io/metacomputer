@@ -634,10 +634,12 @@ What isn't offered:
   per shared folder, named after its last path component (`name (2)` for a repeat);
   the helper mounts it at `/run/metacomputer/vfs` (root only), checks that each
   read-only one really is read-only, and bind-mounts each at its mount point,
-  `nosuid,nodev`, read-only unless it's `rw`. It mounts
-  through descriptors opened without following links, undoes everything if one item
-  fails, and records what it mounted in `/run/metacomputer/storage.json`, which
-  `guest-status` reports.
+  `nosuid,nodev`, read-only unless it's `rw`. Each mount is made in a folder only root
+  gets into, its flags set there, and goes finished onto the folder opened for it (no
+  link followed), so moving the folders above it meanwhile changes neither what's
+  mounted nor how. If one item fails, or isn't where the plan has it in the end, the
+  rest are taken off again by the mounts themselves, not by their paths. What it mounted
+  is recorded in `/run/metacomputer/storage.json`, which `guest-status` reports.
 - For a read-write folder, `start` records what's in it before the VM boots
   (`RUN_DIR/storage-snap-NAME.json`, through descriptors), and the watcher starts from
   that, with the VM's process. Every folder attachment takes a record (read-write ones

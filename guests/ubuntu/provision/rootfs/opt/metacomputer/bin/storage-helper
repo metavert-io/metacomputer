@@ -22,7 +22,8 @@ What a plan holds (the Mac writes it; checked here anyway):
 Mount points: /volume, /mnt, /data, /srv, /workspace or below, or below the desktop user's
 home (not a dot-folder). Every component is opened without following links (a link
 planted by the desktop user can't redirect a root mount), and the mount goes on that
-opened folder.
+opened folder, its flags set before it gets there. When one item fails, the others are
+taken off again by the mounts themselves, not by their paths.
 """
 import ctypes
 import json
@@ -37,6 +38,8 @@ CONF = "/etc/metacomputer/storage.conf"
 STATE_DIR = "/run/metacomputer"
 STATE = STATE_DIR + "/storage.json"
 VFS_DIR = STATE_DIR + "/vfs"
+STAGE_DIR = STATE_DIR + "/stage"        # 0700: what's mounted in it is out of the desktop user's reach
+STAGE = STAGE_DIR + "/mount"
 VFS_TAG = "com.apple.virtio-fs.automount"
 MAX_PLAN = 64 * 1024
 ROOTS = ("/volume", "/mnt", "/data", "/srv", "/workspace")
@@ -45,7 +48,8 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 LABEL_RE = re.compile(r"^MC[0-9A-F]{12,30}$")
 COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOATIME, MS_REMOUNT, MS_BIND = 1, 2, 4, 1024, 32, 4096
-UMOUNT_NOFOLLOW = 8
+MNT_DETACH, UMOUNT_NOFOLLOW = 2, 8
+AT_FDCWD, OPEN_TREE_CLONE, MOVE_MOUNT_EMPTY_PATHS = -100, 1, 0x44      # (the last: both ends given as descriptors)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 PCI_RE = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]")
 
@@ -59,6 +63,8 @@ def libc():
         _libc = ctypes.CDLL("libc.so.6", use_errno=True)
         _libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
         _libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        _libc.open_tree.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        _libc.move_mount.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     return _libc
 
 
@@ -76,8 +82,8 @@ def sys_mount(src, target, fstype, flags, data=None):
         raise Refused(f"mount failed: {os.strerror(e)}")
 
 
-def sys_umount(path):
-    libc().umount2(b(path), UMOUNT_NOFOLLOW)
+def sys_umount(target, flags):
+    return libc().umount2(b(target), flags) == 0
 
 
 def run(cmd, timeout=600):
@@ -230,7 +236,7 @@ def fs_bytes(dev):
 # --- mount points -----------------------------------------------------------------
 def open_mountpoint(path, pw):
     """A descriptor for PATH, created if missing (as the desktop user's under their home), never
-    through a link. The mount goes on /proc/self/fd/N, so swapping a component later changes nothing."""
+    through a link. The mount goes on that descriptor (put_mount), so swapping a component later changes nothing."""
     home = pw.pw_dir
     fd = os.open("/", DIR_FLAGS)
     cur = ""
@@ -257,6 +263,26 @@ def open_mountpoint(path, pw):
         raise
 
 
+def put_mount(fd, make):
+    """Put a mount on the folder open at fd: make(path) mounts it at STAGE, flags and all, and the finished mount goes
+    onto fd from there, so the desktop user never gets to one that's half made, and no path of theirs is walked again.
+    Returns a descriptor on the mount: attach takes it off by that when a later item fails."""
+    for d in (STAGE_DIR, STAGE):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        make(STAGE)
+        mfd = libc().open_tree(AT_FDCWD, b(STAGE), OPEN_TREE_CLONE | os.O_CLOEXEC)
+        if mfd < 0:
+            raise Refused(f"mount failed: {os.strerror(ctypes.get_errno())}")
+    finally:
+        sys_umount(STAGE, MNT_DETACH | UMOUNT_NOFOLLOW)
+    if libc().move_mount(mfd, b"", fd, b"", MOVE_MOUNT_EMPTY_PATHS) != 0:
+        e = ctypes.get_errno()
+        os.close(mfd)
+        raise Refused(f"mount failed: {os.strerror(e)}")
+    return mfd
+
+
 def mounted_at(path):
     try:
         for line in open("/proc/self/mountinfo"):
@@ -277,11 +303,18 @@ def attach(plan_text):
         raise Refused("the plan isn't JSON")
     plan = check_plan(plan, pw.pw_dir)
     os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
-    done, items = [], []
+    done, items = [], []        # done: (name, the descriptor on its mount)
 
     def undo():
-        for mp in reversed(done):
-            sys_umount(mp)
+        """Take this run's mounts off again, by the descriptors on them: their paths may lead elsewhere by now.
+        Returns the names of those that couldn't be."""
+        stuck = []
+        while done:
+            name, mfd = done.pop()
+            if not sys_umount(f"/proc/self/fd/{mfd}", MNT_DETACH):
+                stuck.append(name)
+            os.close(mfd)
+        return stuck
 
     try:
         for it in plan["disks"] + plan["refdisks"] + plan["folders"]:
@@ -307,18 +340,21 @@ def attach(plan_text):
                     items.append(attach_folder(vfd, it, pw, done))
             finally:
                 os.close(vfd)
-    except Refused:
-        undo()
-        raise
+        for it in items:
+            if not mounted_at(it["mount"]):
+                raise Refused(f"{it['name']}: the folder it goes on, {it['mount']}, was moved while it was being mounted")
     except Exception as e:  # noqa: BLE001 - never leave half a plan mounted
-        undo()
-        raise Refused(f"{type(e).__name__}: {e}")
+        stuck = undo()
+        why = str(e) if isinstance(e, Refused) else f"{type(e).__name__}: {e}"
+        raise Refused(why + (f"; still mounted, as it couldn't be taken off again: {', '.join(stuck)}" if stuck else ""))
     state = {"version": VERSION, "attached_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "items": items}
     tmp = STATE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(state, f)
     os.chmod(tmp, 0o644)
     os.replace(tmp, STATE)
+    for _, mfd in done:
+        os.close(mfd)
     return state
 
 
@@ -354,10 +390,9 @@ def attach_disk(dev, it, pw, done):
                 raise Refused(f"{name}: e2fsck found problems it couldn't fix (exit {r.returncode}); not mounting")
     fd = open_mountpoint(it["mount"], pw)
     try:
-        sys_mount(path, f"/proc/self/fd/{fd}", "ext4", MS_NODEV | MS_NOSUID | MS_NOATIME)
+        done.append((name, put_mount(fd, lambda at: sys_mount(path, at, "ext4", MS_NODEV | MS_NOSUID | MS_NOATIME))))
     finally:
         os.close(fd)
-    done.append(it["mount"])
     return {"kind": "disk", "name": name, "mount": it["mount"], "device": dev, "formatted": formatted,
             "grown": grown, "fs_uuid": info.get("UUID"), "rw": True, "ok": True}
 
@@ -378,7 +413,8 @@ def attach_refdisk(it, root, taken, pw, done):
     try:
         for fstype, data in (("udf", f"uid={pw.pw_uid},gid={pw.pw_gid},umask=022"), ("iso9660", None)):
             try:
-                sys_mount(f"/dev/{found}", f"/proc/self/fd/{fd}", fstype, MS_RDONLY | MS_NODEV | MS_NOSUID, data)
+                done.append((name, put_mount(fd, lambda at: sys_mount(f"/dev/{found}", at, fstype,
+                                                                      MS_RDONLY | MS_NODEV | MS_NOSUID, data))))
                 break
             except Refused as e:
                 err = e
@@ -386,7 +422,6 @@ def attach_refdisk(it, root, taken, pw, done):
             raise Refused(f"{name}: /dev/{found} doesn't mount as UDF or ISO 9660 ({err})")
     finally:
         os.close(fd)
-    done.append(it["mount"])
     return {"kind": "refdisk", "name": name, "mount": it["mount"], "device": found, "fstype": fstype,
             "rw": False, "ok": True}
 
@@ -427,18 +462,13 @@ def attach_folder(vfd, it, pw, done):
         if not it["rw"] and not host_holds_read_only(sfd):
             raise Refused(f"{name}: the Mac doesn't hold this folder read-only (a test file could be created in it); "
                           "not mounting it")
+
+        def bind(at):       # (a bind mount takes its flags on a remount)
+            sys_mount(f"/proc/self/fd/{sfd}", at, None, MS_BIND)
+            sys_mount(None, at, None, MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV | (0 if it["rw"] else MS_RDONLY))
         fd = open_mountpoint(it["mount"], pw)
         try:
-            sys_mount(f"/proc/self/fd/{sfd}", f"/proc/self/fd/{fd}", None, MS_BIND)
-            done.append(it["mount"])
-        finally:
-            os.close(fd)
-        # A bind mount takes its flags on a remount, aimed at the new mount's root: walking the
-        # path again (never through a link) enters the mount just made.
-        fd = open_mountpoint(it["mount"], pw)
-        try:
-            flags = MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV | (0 if it["rw"] else MS_RDONLY)
-            sys_mount(None, f"/proc/self/fd/{fd}", None, flags)
+            done.append((name, put_mount(fd, bind)))
         finally:
             os.close(fd)
     finally:

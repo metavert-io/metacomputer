@@ -795,7 +795,9 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   helper finds each volume among the extra read-write virtio disks in order and checks
   its size, formats only a blank disk (ext4 with the volume's UUID), runs `e2fsck -p`,
   grows the filesystem after `volume resize`, finds reference disks by volume label,
-  and mounts through descriptors opened without following links. It mounts all of it
+  and mounts on descriptors opened without following links: each mount is made under
+  `/run/metacomputer/stage` (0700), its flags set there, and goes onto the opened folder whole
+  (`put_mount`: `open_tree`, `move_mount`). It mounts all of it
   or nothing; on failure, `start` stops the VM again. On a VM that was running already it asks
   the helper's `status` first (`mounted_already`): with everything mounted as planned nothing
   changes, with nothing mounted (its system was restarted from inside) the plan is attached
