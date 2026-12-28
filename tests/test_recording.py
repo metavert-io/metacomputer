@@ -279,6 +279,31 @@ def where_checks():
     line = recording.status_line(g)
     check("status: guest mode warns that the VM can delete it, and names the running recording",
           "RECORD_TO=guest" in line and "can delete" in line and "recording now: demo-1" in line, line)
+    # What it says to run is this computer's command: a bare one could reach another (scripts/lib.sh mc_cmd).
+    left = recording.settings_summary({"MCOMP_RECORD_TO": "host", "MCOMP_RECORDING_LEFT": "demo-2"})
+    said = {None: recording.status_line(left)}
+    own = {"MCOMP_VM_NAME": "work", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "work.env")}
+    before = {k: os.environ.pop(k, None) for k in own}
+    try:
+        os.environ.update(own)
+        said["work"] = recording.status_line(left)
+    finally:
+        for k, v in before.items():
+            os.environ.pop(k)
+            if v is not None:
+                os.environ[k] = v
+    check("status: a recording that isn't finished, and the command that finishes it, this computer's", all(
+        "unfinished: demo-2" in x for x in said.values()) and "(`metacomputer record stop` finishes it)" in said[None]
+        and "(`metacomputer --vm work record stop` finishes it)" in said["work"], said)
+    bare = []
+    for path in [CLI] + [p for d in ("scripts/*.sh", "guests/*/cli.sh", "providers/*/cli.sh")
+                         for p in sorted(glob.glob(os.path.join(LAB, d)))]:
+        for n, text in enumerate(open(path), 1):
+            # (A usage line, and an event's action, which is a fixed sentence, stay as they are.)
+            if re.search(r"(?<!\$\(mc_cmd\) )\bmetacomputer record(ings?)?\b", re.sub(r"(^|\s)#.*", "", text)) \
+                    and not re.search(r"usage: metacomputer|\bemit_event ", text):
+                bare.append(f"{os.path.relpath(path, LAB)}:{n}")
+    check("...and so are those in every other message about a recording", not bare, bare)
     sec = "\n".join(recording.security_lines(g))
     check("security: guest mode and a copier that's off are both flagged", "RECORD_TO=guest" in sec
           and "delete it first" in sec and "TASK_SYNC_INTERVAL=0" in sec, sec)
@@ -2265,11 +2290,13 @@ def deleted_with_checks():
         r = c.cli(vm_delete_step() + "force=1; DP_VM=present\nvm_delete_recording; recordings_gone --quiet", FAKE_VM="down",
                   PATH=f"{c.td}/tools:{bare}")
         noted, then = os.path.exists(c.state), left()
+        files = "in " + c.rec if kind == "away" else ", ".join(sorted(
+            f.path for f in os.scandir(c.rec) if f.name.endswith((".mp4", ".mkv")) and f.stat().st_size))
         if kind == "away":
             os.rename(c.rec + "-away", c.rec)
         listed = c.cli("do_recordings", FAKE_VM="down").stdout
         r2 = c.cli("do_record stop", FAKE_VM="down") if noted else None
-        return {"deleted": (noted, then), "said": r.stderr, "listed": [x for x in listed.splitlines() if "unfinished:" in x],
+        return {"deleted": (noted, then), "files": files, "said": r.stderr, "listed": [x for x in listed.splitlines() if "unfinished:" in x],
                 "stop": r2 and (r2.returncode, r2.stderr), "after": (os.path.exists(c.state), left()), "c": c}
     try:
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
@@ -2286,6 +2313,9 @@ def deleted_with_checks():
         r = c.cli("do_record start nothing", "RECORD_TO=guest")
         check("...so the next one can have it", r.returncode == 0 and os.path.exists(c.state), (r.returncode, r.stderr))
 
+        stay = {k: (x["files"], x["said"]) for k, x in got.items() if k in ("part", "whole", "junk", "streamed", "earlier", "away")}
+        check("...what came of it stays, and it names the file, or the folder that isn't there now: no command of the computer's "
+              "can once it's deleted", all(f and f"What this Mac has of it: {f}\n" in said for f, said in stay.values()), stay)
         g, h = got["part"], got["earlier"]
         kept = [os.path.join(x["c"].rec, n + ".mp4") for x, n in ((g, "part"), (h, "earlier"))]
         check("...a part of it came: that stays, listed as unfinished, and record stop finishes it without the computer, black "
@@ -2677,6 +2707,13 @@ remote_py() { [ "$4 $5" = "restore before" ] && [ ! -e "$TD/undeletable" ] || re
         said = open(c.state).read()
         check("a recording whose folder isn't there may have come: its record stays", "gone=1" in said and "late=1" in said
               and "`metacomputer record stop` finishes it" in r.stderr and files(c) == [".away.unfinished.mp4"], (r.stderr, said))
+        c = computer("named", "part")
+        r = c.cli("recordings_gone", MCOMP_CONFIG=os.path.join(c.td, "lab", "config", "vms", "t.env"))
+        w = computer("waits", "nothing").cli('mc_cmd() { echo "metacomputer --vm t"; }\ndo_record stop', FAKE_VM="down")
+        check("what it says to run is this computer's command, as in record stop's own words",
+              "`metacomputer --vm t record stop` finishes it with what came here" in r.stderr
+              and "(metacomputer --vm t status says why). Once it can, metacomputer --vm t record stop finishes it" in w.stderr,
+              (r.stderr, w.stderr))
         c = computer("locked", "part")
         before = open(c.state).read()
         os.chmod(c.run, 0o500)

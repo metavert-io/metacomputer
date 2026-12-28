@@ -542,7 +542,9 @@ def status_line(d):
     """One line for `metacomputer status`."""
     now = f"   recording now: {d['desktop_recording']}" if d.get("desktop_recording") else ""
     if d.get("desktop_unfinished"):
-        now = f"   \033[33munfinished: {d['desktop_unfinished']}\033[0m (metacomputer record stop finishes it)"
+        import secretmask
+        how = secretmask.for_this_computer("`metacomputer record stop` finishes it")
+        now = f"   \033[33munfinished: {d['desktop_unfinished']}\033[0m ({how})"
     if d["desktop_to"] == "host":
         return f"recordings    desktop ones stream to this Mac as they record (RECORD_TO=host){now}"
     if d["desktop_to"] == "guest":

@@ -1135,8 +1135,8 @@ runner_delete() {
 # they had been copied. Called only when that's certain; nothing on this Mac waits for them from then on, and a warning
 # says what it means for a desktop recording that wasn't finished (lib/recording.py vm-gone; --quiet: the caller said it).
 recordings_gone() { # [--quiet]
-  local said
-  said="$("$PY" "$LAB_ROOT/lib/recording.py" vm-gone "$RUN_DIR/manual-recording" --copies "$LAB_ROOT/recordings/guest-runs")" || true
+  local said          # (MCOMP_VM_NAME: the commands it gives name this computer)
+  said="$(MCOMP_VM_NAME="$VM_NAME" "$PY" "$LAB_ROOT/lib/recording.py" vm-gone "$RUN_DIR/manual-recording" --copies "$LAB_ROOT/recordings/guest-runs")" || true
   [ -z "$said" ] || [ "${1:-}" = --quiet ] || warn "$said"
 }
 # DIR NAME: DIR is NAME's own folder: a real folder of yours (not a link) holding a disk.img and a config.json

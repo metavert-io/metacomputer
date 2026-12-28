@@ -1105,7 +1105,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
 # anything of the computer goes: what was on screen is known only from its runtime folder, so without that the video
 # could never be checked, and would keep its private name. With --force, one that can't be finished is left at that.
 vm_delete_recording() {
-  local name names at="" asked=1
+  local name names at="" asked=1 f here=""
   if [ -s "$RUN_DIR/manual-recording" ]; then
     say "finishing the desktop recording first"
     ( do_record stop ) || true      # (a subshell: one that can't be saved ends with die)
@@ -1113,7 +1113,11 @@ vm_delete_recording() {
   if [ -s "$RUN_DIR/manual-recording" ]; then
     [ "$force" = 1 ] || die "not deleting $VM_NAME: its recording isn't finished (above). Finish it first (metacomputer --vm $VM_NAME record stop), or add --force to delete the computer anyway. Nothing was deleted"
     name="$(record_state name)"
-    if record_here; then warn "the recording '$name' stays unfinished: metacomputer recordings says where its file is"
+    if record_here; then
+      # (Its files by name: once the computer is deleted, no command of its own can say where they are.)
+      while IFS= read -r f; do [ ! -s "$f" ] || here="${here:+$here, }$f"; done \
+        <<< "$("$PY" "$LAB_ROOT/lib/recording.py" files "$RUN_DIR/manual-recording")"
+      warn "the recording '$name' stays unfinished. What this Mac has of it: ${here:-in $(record_state dir)}"
     else warn "nothing of the recording '$name' has come to this Mac: it goes with the computer"; fi
   fi
   # One that record stop couldn't bring here whole, now or before, has nothing left to finish: only the computer has it.
