@@ -563,10 +563,10 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
         guard let o = parseJSONObject(line), o["op"] as? String == "presence", let mode = o["mode"] as? String else { continue }
         if mode == "biometry_seen" { seen = true; continue }
         guard ["on", "off", "auto"].contains(mode), let k = macKey, let mac = o["mac"] as? String, mac == auditRecordMAC(k, o),
-              let seq = auditSeq(o), auditLineAsWritten(line, o), o["hash"] as? String == eventHash(o) else { continue }
+              let seq = auditSeq(o, macKey: k), auditLineAsWritten(line, o), o["hash"] as? String == eventHash(o) else { continue }
         let at = Int64(epochNanos(o["ts"] as? String ?? "")) ?? 0
         if let l = last, presenceRank(mode) <= presenceRank(l.mode) {
-            if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i]) }
+            if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }
             if seq <= l.seq || (at <= l.at && broken) { continue }
         }
         last = (mode, seq, at)
@@ -576,11 +576,11 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
 
 /// Whether the audit log's chain holds through these lines, its first ones: every record exactly as the vault wrote it, with
 /// the hash it says, numbered one more than the record before it and linked to it (or to the bytes of a line that isn't one).
-func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>) -> Bool {
+func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>, macKey: [UInt8]) -> Bool {
     var before = 0, link = zeroHash
     for raw in lines {
         let line = Array(raw)
-        guard line.count <= auditLineMax, let e = parseJSONObject(line), let seq = auditSeq(e), let hash = e["hash"] as? String else {
+        guard line.count <= auditLineMax, let e = parseJSONObject(line), let seq = auditSeq(e, macKey: macKey), let hash = e["hash"] as? String else {
             link = sha256Hex(line)
             continue
         }

@@ -501,7 +501,7 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
     var linkOK = true
     var out: [OutEvent] = []
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
-        guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e) else { continue }
+        guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey) else { continue }
         if seq <= after {
             if seq == after { prevHash = e["hash"] as? String }
             continue
@@ -669,6 +669,6 @@ func otlpLogsURL(_ s: String) -> String {
 }
 
 /// The events not yet delivered to a sink, from the place it got to (for display); nil when the audit log can't be read.
-func sinkBacklog(_ paths: Paths, from: Int) -> Int? {
-    lastAuditSeq(paths.audit).map { max(0, $0 - from) }
+func sinkBacklog(_ paths: Paths, from: Int, macKey: [UInt8]?) -> Int? {
+    lastAuditSeq(paths.audit, macKey: macKey).map { max(0, $0 - from) }
 }

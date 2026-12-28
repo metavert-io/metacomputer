@@ -805,7 +805,8 @@ def run(td, procs):
             except ValueError:
                 pass
         return [e_ for e_ in out_ if e_.get("op") == "fill"]
-    top = json.loads(open(olog).read().splitlines()[-1])["seq"]
+    as_was = open(olog).read()
+    top = json.loads(as_was.splitlines()[-1])["seq"]
     got = odd_end('{"approval":"-","chars":')
     check("half a line at the end of the audit log doesn't take the next record with it: that one is whole, on a line of its own, "
           "and the numbers go on", [e.get("seq") for e in got] == [top + 1, top + 2], got)
@@ -817,9 +818,30 @@ def run(td, procs):
     got = json.loads(r.stdout) if r.stdout.startswith("{") else {}
     check("audit --verify names those two lines, once each, and nothing else", r.returncode == 4 and got.get("problem_count") == 2
           and all("isn't a record" in x for x in got.get("problems", [])), got or r.stdout + r.stderr)
+    # Numbers near the largest one that counts (2**53), in made-up lines: the vault's own go on from its last record, so they
+    # never get past what everything that reads them takes. The upper half (past 2**52) is for records with the vault's own MAC.
+    made_up = lambda n_: canon({"hash": "x", "seq": n_}) + "\n"  # noqa: E731
+    got = {n_: [e.get("seq") for e in odd_end(made_up(n_))] for n_ in (2 ** 53 + 1, 2 ** 53, 2 ** 52 + 1)}
+    check("made-up lines with the largest numbers don't move the vault's: its records go on from its last one",
+          list(got.values()) == [[top + i, top + i + 1] for i in (5, 7, 9)], (top, got))
+    last = got[2 ** 52 + 1][-1]
+    got = [e.get("seq") for e in odd_end(("x" * 1000 + "\n") * 300)]
+    check("nor do 300 KB of lines that aren't records: the numbers don't start again", got == [last + 1, last + 2], (last, got))
+    problems = lambda: json.loads(client("audit", "--verify", "--json", extra=oenv).stdout or "{}").get("problem_count")  # noqa: E731
+    got = [e.get("seq") for e in odd_end(made_up(2 ** 52))]
+    before = problems()
+    got += [e.get("seq") for e in odd_end("")]
+    check("after a line with the largest number one without that MAC can have, the vault's own records still are records: audit "
+          "--verify has nothing against them", got == [2 ** 52 + i for i in (1, 2, 3, 4)] and before and problems() == before, (got, before, problems()))
     if alive:
         po.send("\x03")
     po.wait(15)
+    with open(olog, "w") as f:
+        f.write(as_was + made_up(2 ** 53))
+    r = client("fill", "old1", "--vm", "opsvm", "--field", "text", extra=oenv)
+    last = json.loads(open(olog).read().splitlines()[-1])
+    check("...and a refusal written while the vault is locked, by a program without its key, goes on from the last record too",
+          r.returncode == 3 and last.get("result") == "locked" and last.get("seq") == top + 1, (r.returncode, top, last))
     st = client("status")
     check("status says how the vault is keyed", "keys:" in st.stdout and (("Secure Enclave" in st.stdout) == enclave), st.stdout)
 
@@ -2578,6 +2600,19 @@ def run(td, procs):
     check("an unlock with such sinks saved keeps running, and its terminal says which can't be sent to and how to fix them",
           told and "vault:    unlocked until" in st.stdout,
           ([l for l in st.stdout.splitlines() if l.startswith("vault:")], u2.text()[-300:]))
+    # A made-up line in the log, its number past the largest. (There's a required sink, so a use right after a change to the log is
+    # refused. The next one isn't.)
+    wait_for(lambda: caught_up(["hook", "req"]), 30)
+    n_ = len(rx.got)
+    with open(alog, "a") as f:
+        f.write(canon({"hash": "x", "seq": 2 ** 53 + 1}) + "\n")
+    uses = [client("fill", "web-login", "--vm", "opsvm", "--field", "password") for _ in range(2)]
+    sent = lambda: [json.loads(g["body"])["data"] for g in rx.got[n_:] if g["path"] == "/hook"]  # noqa: E731
+    wait_for(lambda: any(d.get("op") == "fill" and d.get("result") == "ok" for d in sent()), 30)
+    check("a made-up line with a number past the largest: uses go on (the required sink refuses the first at most, since the log was "
+          "changed), and the sinks get their records and a notice", uses[1].returncode == 0 and (uses[0].returncode == 0 or "was changed" in uses[0].stdout)
+          and any(d.get("op") == "fill" and d.get("result") == "ok" for d in sent()) and any(d.get("op") == "audit_tamper" for d in sent()),
+          ([(x.returncode, x.stdout[-300:]) for x in uses], sent()[-6:]))
     client("lock")
     u2.wait(20)
     if sl6514:

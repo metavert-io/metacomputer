@@ -1074,6 +1074,18 @@ def caps_currency_kept():
             and "let w = uncountedWords(name, saved, after) { oprint(w) }" in ap)
 
 
+def audit_numbers():
+    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only under a right creation MAC; lastAuditEvent goes
+    back through the log to the last record that counts, and audit() asks it with the key it writes with."""
+    u = raw("vault/Util.swift")
+    f, g = u[u.index("func auditSeq("):u.index("/// Whether a log line's bytes are exactly")], u[u.index("func lastAuditEvent("):u.index("/// The audit log is read whole")]
+    return ("n.doubleValue >= 1," in f and "let seq = n.intValue" in f and "if seq <= 1 << 52 { return seq }" in f
+            and 'guard seq <= 1 << 53, let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }' in f
+            and "let seq = auditSeq(e, macKey: macKey) else { continue }" in g and "size *= 4" in g
+            and "let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)" in u
+            and "auditSeq(e, macKey: auditKey)" in raw("vault/Sinks.swift") and "auditSeq(e, macKey: auditKey)" in raw("vault/Server.swift"))
+
+
 def audit_lines_exact():
     """A record's line must be exactly the canonical JSON it reads as: for audit --verify, for what goes to the sinks, and for
     verify-audit.py (a local line, an OTLP or syslog record's, a webhook's whole body)."""
@@ -1105,9 +1117,9 @@ def presence_history_chained():
     a = raw("vault/Approvals.swift")
     f, g = a[a.index("func auditPresenceHistory("):a.index("func auditChainHolds(")], a[a.index("func auditChainHolds("):a.index("/// How strict a presence setting is")]
     return ("let mac = o[\"mac\"] as? String, mac == auditRecordMAC(k, o)," in f
-            and "let seq = auditSeq(o), auditLineAsWritten(line, o), o[\"hash\"] as? String == eventHash(o) else { continue }" in f
+            and "let seq = auditSeq(o, macKey: k), auditLineAsWritten(line, o), o[\"hash\"] as? String == eventHash(o) else { continue }" in f
             and "if let l = last, presenceRank(mode) <= presenceRank(l.mode) {" in f
-            and "if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i]) }" in f
+            and "if seq > l.seq && at <= l.at && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }" in f
             and "if seq <= l.seq || (at <= l.at && broken) { continue }" in f and f.count("continue") == 4
             and "var before = 0, link = zeroHash" in g
             and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
@@ -4903,6 +4915,9 @@ CLAIMS = [
     ("SECURITY.md", r"A record counts only while its line is \*\*exactly what the vault wrote\*\*, its canonical\s+JSON\. With a key "
                     r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
      lambda m: audit_lines_exact()),
+    ("SECURITY.md", r"The vault\s+takes numbers \(`seq`\) from 1 to 2\^53, and past 2\^52 only in a record with its creation MAC:\s+after a "
+                    r"line some program made up, an unlocked vault always has numbers left",
+     lambda m: audit_numbers()),
     ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
                     r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
      lambda m: audit_start_and_end()),
@@ -5511,9 +5526,9 @@ CLAIMS = [
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
      and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
      and "if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
-     and "let last = lastAuditSeq(paths.audit)" in raw("vault/Server.swift")
+     and "let last = lastAuditSeq(paths.audit, macKey: auditKey)" in raw("vault/Server.swift")
      and "if size != auditSize || readable != auditWasReadable || " in raw("vault/Server.swift")
-     and "start_seq: try sinkStart(paths))" in raw("vault/SinkCommands.swift")),
+     and "start_seq: try sinkStart(paths, p))" in raw("vault/SinkCommands.swift")),
     ("SECURITY.md", r"A log that's there but can't be read, or is over 1 GiB \(it isn't read then\), can't\s+answer, so presence mode stays on "
      r"for that unlock, which says why \(`--no-require-presence`\s+still turns it off for one unlock\)",
      lambda m: "max: auditReadMax) else { return (false, nil, fileExists(paths.audit)) }" in raw("vault/Approvals.swift")

@@ -1074,7 +1074,7 @@ final class UnlockServer {
         }
         if sinks.isEmpty { return [] }
         var behind: [(String, String, Bool)] = []
-        let last = lastAuditSeq(paths.audit)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
+        let last = lastAuditSeq(paths.audit, macKey: auditKey)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
         for name in sinks.keys.sorted() {
             let sink = sinks[name]!
             let k = sinkKey(name, sink)
@@ -2213,7 +2213,7 @@ final class UnlockServer {
             let place = cursor(n, s)
             var d: [String: Any] = ["name": n, "kind": s.kind, "url": maskedURL(s.url), "required": s.required, "created": s.created,
                                     "headers": s.headers.compactMap { $0.first }, "delivered": place]
-            let waiting = sinkBacklog(paths, from: place)
+            let waiting = sinkBacklog(paths, from: place, macKey: auditKey)
             if let w = waiting { d["backlog"] = w }
             if let e = waiting == nil ? auditUnreadable : (sinkShown[sinkKey(n, s)] ?? st.error) { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
@@ -2268,7 +2268,7 @@ final class UnlockServer {
             if l.isEmpty { continue }
             let raw = Array(l)
             let read = parseJSONObject(raw)
-            guard let e = read, let seq = auditSeq(e), let h = e["hash"] as? String else {
+            guard let e = read, let seq = auditSeq(e, macKey: auditKey), let h = e["hash"] as? String else {
                 // A line from before the chain existed is legacy only before the first chained record.
                 if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else { bad.append("line \(line) isn't a record") }
                 prev = sha256Hex(raw)

@@ -561,11 +561,16 @@ func eventHash(_ e: [String: Any]) -> String {
 }
 
 /// A record's number, from 1 to 2^53 (above it, a program that reads JSON numbers as doubles can't tell two apart). nil for
-/// anything else, which no record of the vault's has: a made-up number never overflows a count. A fraction is left out:
+/// anything else, which no record of the vault's has: a made-up number never overflows a count. Any program of yours can add a
+/// line to the log, so a number past 2^52 counts only in a record with the vault's own creation MAC (`macKey`: its audit key,
+/// nil where it isn't at hand): the vault's records after a made-up line always have numbers left. A fraction is left out:
 /// auditLineAsWritten shows it.
-func auditSeq(_ e: [String: Any]) -> Int? {
+func auditSeq(_ e: [String: Any], macKey: [UInt8]?) -> Int? {
     guard let n = e["seq"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 1, n.doubleValue <= 9007199254740992 else { return nil }
-    return n.intValue
+    let seq = n.intValue                    // (compared as it is from here on: as a double, 2^53 + 1 is 2^53)
+    if seq <= 1 << 52 { return seq }
+    guard seq <= 1 << 53, let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }
+    return seq
 }
 
 /// Whether a log line's bytes are exactly the record it reads as, in the form audit() writes: another program that reads
@@ -591,32 +596,26 @@ func boundAuditRecord(_ r: [String: Any]) -> [String: Any] {
     return small
 }
 
-/// The last event in the audit log: (seq, hash). A line from an earlier build without a
-/// chain counts by the hash of its bytes, so the chain still links to it.
-func lastAuditEvent(_ path: String) -> (Int, String) {
-    // Read back far enough to hold the whole last line: a record longer than what was read is read
-    // further back, never taken for a line from an earlier build.
+/// The last event in the audit log: (seq, hash). A last line that isn't a record (from an earlier build without a chain, or
+/// from another program) counts by the hash of its bytes, so the chain still links to it, and the number is the last record's
+/// before it. `macKey`: see auditSeq.
+func lastAuditEvent(_ path: String, macKey: [UInt8]?) -> (Int, String) {
+    // Read further back until a record is found: one longer than what was read, or with that much after it that isn't one, is
+    // never taken for none.
     var size = 1 << 18
-    var bytes: [UInt8] = []
     while true {
-        guard let b = readTail(path, size), !b.isEmpty else { return (0, zeroHash) }
-        bytes = b
-        var end = bytes.count
-        while end > 0 && bytes[end - 1] == 0x0A { end -= 1 }
-        if bytes.count < size || bytes[0..<end].contains(0x0A) || size >= 1 << 30 { break }
+        guard let bytes = readTail(path, size), !bytes.isEmpty else { return (0, zeroHash) }
+        let further = bytes.count == size && size < 1 << 30
+        var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
+        if further && !lines.isEmpty { lines.removeFirst() }         // a partial first line
+        for i in lines.indices.reversed() {
+            guard let e = parseJSONObject(Array(lines[i])), let seq = auditSeq(e, macKey: macKey) else { continue }
+            let hash = i == lines.count - 1 ? e["hash"] as? String : nil
+            return (seq, hash ?? sha256Hex(Array(lines[lines.count - 1])))
+        }
+        if !further { return (0, lines.last.map { sha256Hex(Array($0)) } ?? zeroHash) }
         size *= 4
     }
-    var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
-    if bytes.count == size, lines.count > 1 { lines.removeFirst() }  // a partial first line
-    guard let last = lines.last else { return (0, zeroHash) }
-    if let e = parseJSONObject(Array(last)), let seq = auditSeq(e), let h = e["hash"] as? String {
-        return (seq, h)
-    }
-    var seq = 0
-    for l in lines.reversed() {
-        if let e = parseJSONObject(Array(l)), let s = auditSeq(e) { seq = s; break }
-    }
-    return (seq, sha256Hex(Array(last)))
 }
 
 /// The audit log is read whole (its chain checked) only up to this size.
@@ -634,8 +633,8 @@ func auditReadable(_ path: String) -> Bool {
 }
 
 /// The audit log's last seq; nil when the log can't be read or isn't there: never taken for one with nothing in it.
-func lastAuditSeq(_ path: String) -> Int? {
-    auditReadable(path) ? lastAuditEvent(path).0 : nil
+func lastAuditSeq(_ path: String, macKey: [UInt8]?) -> Int? {
+    auditReadable(path) ? lastAuditEvent(path, macKey: macKey).0 : nil
 }
 
 /// Append one event (metadata only, never a value) to audit.jsonl (0600) and the unified log.
@@ -653,7 +652,7 @@ func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil) -> [
     var stored: [String: Any]?
     var why = "can't lock the audit log"
     _ = try? withFileLock(paths.dir + "/audit.lock") {
-        let (seq, prev) = lastAuditEvent(paths.audit)
+        let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)
         r["seq"] = seq + 1
         r["prev"] = prev
         if let k = macKey { r["mac"] = auditRecordMAC(k, r) }

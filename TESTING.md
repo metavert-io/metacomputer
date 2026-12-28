@@ -3489,7 +3489,8 @@ pseudo-terminal for the rest of the vault:
   and is marked unverified), the unified log; `scripts/verify-audit.py` in both modes
   (a changed, removed, repeated or reordered local line fails; raw events in place of a
   signed capture fail; repeated deliveries pass; `--expect-start` and `--expect-head`;
-  `--require-verified`);
+  `--require-verified`); made-up lines with the largest numbers, or 300 KB of lines that
+  aren't records, after which the vault's own numbers go on;
 - **forgeries:** a record rewritten (and rehashed) after the vault wrote it, a forged
   record without a MAC, one with a wrong MAC and one with a malformed (non-string) MAC
   each reach the sink as an `audit_tamper` notice, never signed as genuine; a forged
