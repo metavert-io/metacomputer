@@ -3994,7 +3994,7 @@ CLAIMS = [
      and all(not re.search(r"\{(?!self\.(steps|pixels|skipped)\})[^}]*\}", l) for l in raw("lib/traces.py").splitlines()
              if re.match(r'\s*(f?")// ', l.strip()) or re.match(r'\s*"//', l))),
     ("docs/commands.md", r"refuses password and one-time-code fields",
-     lambda m: "el.type === 'password'" in raw("lib/page_guest.py") and "one-time-code" in raw("lib/page_guest.py")),
+     lambda m: "of(el, 'type') === 'password'" in raw("lib/page_guest.py") and "one-time-code" in raw("lib/page_guest.py")),
     ("CHANGELOG.md", r"the remote control on the VM's loopback only",
      lambda m: '"--remote-debugging-address=127.0.0.1"' in raw("lib/page_guest.py")
      and "--remote-allow-hosts" not in raw("lib/page_guest.py") and not re.search(r"[\"'=]0\.0\.0\.0", raw("lib/page_guest.py"))),
@@ -4010,7 +4010,7 @@ CLAIMS = [
      r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
-         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : n.name, cut(words)]",
+         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),

@@ -188,7 +188,7 @@ out = subprocess.run([sys.executable, os.path.join(LAB, "lib", "page_guest.py"),
 check("a kept page's name can't be a path", json.loads(out.stdout)["ok"] is False and "page name" in out.stdout, out.stdout)
 src = open(os.path.join(LAB, "lib", "page_guest.py")).read()
 check("the helper refuses filling passwords and one-time codes in the page itself",
-      "el.type === 'password'" in src and "one-time-code" in src and "secrets fill --human" in src)
+      "of(el, 'type') === 'password'" in src and "one-time-code" in src and "secrets fill --human" in src)
 check("its browsers' remote-control port is the VM's loopback", '"--remote-debugging-address=127.0.0.1"' in src
       and 'r"^ws://(127\\.0\\.0\\.1|localhost):(\\d+)(/.*)?$"' in src)
 
@@ -342,6 +342,18 @@ def page_checks(k):
           "taken for a field", all(n in r for n in ODD_NAMES) and isinstance(out[0], dict) and out[0].get("ok") is True and k.evaluate("clicked") == [1]
           and isinstance(out[1], str) and k.evaluate("document.querySelectorAll('form input').length") == len(ODD_NAMES), (r, out))
     fresh()
+    k.evaluate("void (window.left = ['email', 'size'].map(id => document.getElementById(id)), document.body.insertAdjacentHTML('beforeend',"
+               " '<form role=button aria-label=\"The whole card\" onclick=\"clicked.push(1)\">Tea</form><form contenteditable=true aria-label=Note>Old</form>'),"
+               " left.push(document.forms[1]))")
+    k.evaluate(TAKE_NAMES)
+    r = refs(attempt("page-read", name="t"))
+    out = [attempt("page-" + what, name="t", ref=r.get(x, "e1"), value=v) for what, x, v in (("click", "The whole card", ""), ("fill", "Email", "ada@example.com"),
+                                                                                            ("select", "Size", "Large"), ("fill", "Note", "New"))]
+    done = k.evaluate("[clicked, left[0].value, left[1].value, left[2].innerText]")
+    check("...and with every name a form and the document have taken by a field and a picture, each action still does what it should",
+          all(isinstance(o, dict) and o.get("ok") is True for o in out) and [o["value_now"] for o in out[1:]] == ["ada@example.com", "Large", "New"]
+          and done == [[1], "ada@example.com", "Large", "New"], (out, done))
+    fresh()
     k.evaluate("void (window.kept = document.getElementById('accept'), kept.remove())")
     now = refs(attempt("page-read", name="t"))
     k.evaluate("void document.body.prepend(kept)")
@@ -454,15 +466,25 @@ def read_checks(k, site_dir, base):
     """web read's text, page by page."""
     pages = []
 
-    def read(body, limit=20000):
+    def read(body, limit=20000, first=""):
         open(os.path.join(site_dir, "read.html"), "w").write('<!doctype html><meta charset="utf-8"><title>Read</title>\n' + body)
         k.sess.events.clear()
         pages.append(body)
         k.navigate(f"{base}/read.html?{len(pages)}", 0)         # a page of its own, never the browser's copy of the last one
+        k.evaluate(first)
         return k.evaluate(f"({pg.READ_JS})({limit})")
     for what, (body, want) in READS.items():
         got = read(body)
         check(f"web read: {what}", got["text"] == "\n\n".join(want) and got["chars"] == len(got["text"]), got["text"])
+    names = k.evaluate(f"[document, document.createElement('form')].flatMap({EVERY_NAME})")
+    body = ("<form><h2>Order</h2><p>Total cost: <b>$40</b></p><details><summary>More</summary>Folded</details><table><caption>Items</caption><tr><td>Tea</td><td>$4</td></tr></table>"
+            "Two cups <a href='#'>and a pot</a></form><form><p>To Ada</p></form>")
+    got = [{**read(body, first=first), "url": "", "title": k.evaluate(pg.PERF_JS)["title"]} for first in ("", TAKE_NAMES)]
+    check("web read: ...or of anything else a form or the document has, taken by its fields and the page's pictures", got[0] == got[1] and got[1]["text"]
+          == "\n\n".join(["## Order", "Total cost: $40", "More", "Items", "| Tea | $4 |", "Two cups and a pot", "To Ada"]) and got[1]["title"] == "Read", got)
+    direct = {n: read_directly(js, names) for n, js in vars(pg).items() if isinstance(js, str) and "=>" in js}
+    check("the page scripts ask elements and the document for everything by their prototypes, never right off them",
+          len(names) > 300 and {"PERF_JS", "READ_JS", "ELEMENTS_JS", "SET_JS"} <= set(direct) and not any(direct.values()), direct)
     got = read("<main>" + "<div>A line of text on its own.</div>" * 3000 + "</main>", 1000)
     one = read("<div>" + "word " * 60000 + "</div>", 1000)
     check("web read stays inside its limit, in many small pieces of text or one long one", len(got["text"]) == 1000 == len(one["text"])
@@ -473,7 +495,7 @@ def read_checks(k, site_dir, base):
           and got.get("title") == "Read" and got.get("engine") == "chrome", str(got)[:200])
 
 
-from test_secret_fill import find_chrome, serve  # noqa: E402
+from test_secret_fill import EVERY_NAME, TAKE_NAMES, find_chrome, read_directly, serve  # noqa: E402
 chrome = find_chrome()
 if chrome:
     print(f"(real Chromium: {chrome})")

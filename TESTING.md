@@ -1919,7 +1919,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   an action is refused, and nothing is clicked or filled, once its element was hidden, taken out, renamed, given other words
   (a button or a link with a name of its own too), made another kind of field, or its mark copied or moved to another
   element; an element the page puts back with an old mark isn't taken for the one with that number now; a filled field can
-  be filled again; a form whose fields have the names of an element's own properties is listed and clicked. And `web read`'s
+  be filled again; a form whose fields have the names of an element's own properties is listed and clicked, and when fields and
+  pictures have every name a form and a document have of their own, each action and `web read` do the same (a look through the
+  page scripts' source finds nothing asked right off an element or the document). And `web read`'s
   text, page by page: text right in a div, a section, a span, a definition list or an element of the page's own; a page
   that's all in a form, or all in one div; inline tags and `<br>`; boxes read apart when there's a gap between them, letters in
   boxes read as one word; text before, between and after blocks, in order and once; tables, in tables too; open shadow roots
