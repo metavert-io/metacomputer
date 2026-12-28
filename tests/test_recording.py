@@ -1444,20 +1444,25 @@ case "$said" in
   *) exit 0 ;;
 esac
 name="${said#*desktop-record stream ?}"
+[ "${FAKE_VM:-up}" != late ] || until [ -e "$STEP_DIR/answer" ]; do sleep 0.05; done
 printf '%s' "${name%%[!A-Za-z0-9_-]*}" > "$STEP_DIR/streams"
 cat "$GUEST_VIDEO"
 while [ -e "$STEP_DIR/streams" ]; do sleep 0.05; done
 """
 STREAMING_VM = r"""
 ssh_base() { SSH_ARGS=(x); }
-gssh() { # FAKE_VM=down: it can't be reached; cut: the command is killed before it hears that its stream has begun
+gssh() { # FAKE_VM=down: it can't be reached; cut: the command is killed before it hears that its recorder has begun; late:
+  # the recorder answers, and begins, once there's a file called answer (asked: it has been asked)
   [ "${FAKE_VM:-up}" != down ] || return 255
+  case "${FAKE_VM:-up} $*" in "late "*"desktop-record sta"*) : > "$TD/asked"; until [ -e "$TD/answer" ]; do sleep 0.05; done ;; esac
   case "$*" in
     *"desktop-record status"*)
       [ "${FAKE_VM:-up}" != cut ] || { until [ -e "$TD/streams" ]; do sleep 0.05; done; kill -KILL $$; }
-      [ ! -e "$TD/streams" ] || echo "recording stream:$(cat "$TD/streams")" ;;
+      [ ! -e "$TD/streams" ] || echo "recording stream:$(cat "$TD/streams")"
+      [ ! -e "$TD/records" ] || echo "recording $GUEST_RUN_DIR/manual/$(cat "$TD/records").mp4 (64x64 @ 10 fps)" ;;
     *"desktop-record start '"*) said="$*"; said="${said#*desktop-record start ?}"
-      printf '%s' "${said%%[!A-Za-z0-9_-]*}" > "$TD/records" ;;
+      printf '%s' "${said%%[!A-Za-z0-9_-]*}" > "$TD/records"
+      [ "${FAKE_VM:-up}" != cut ] || kill -KILL $$ ;;
     *"desktop-record stop"*) if [ -e "$TD/streams" ]; then echo "stream:$(cat "$TD/streams")"; rm -f "$TD/streams"
                              elif [ -e "$TD/records" ]; then echo "$GUEST_RUN_DIR/manual/$(cat "$TD/records").mp4"; rm -f "$TD/records"
                              else echo "not recording"; fi ;;
@@ -1743,6 +1748,68 @@ def own_name_checks():
         os.umask(umask)
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(td, "streams"))          # (the stand-in recorder ends)
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def starting_checks():
+    """`record start` until the VM's recorder has answered it: a health check and the listing leave that recording alone,
+    and one whose start was cut short shows up."""
+    print("# a recording that is only starting")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-starting-")
+    video, me = os.path.join(td, "white.mkv"), os.getpid()
+
+    def computer(name):
+        return Computer(os.path.join(td, name), os.path.join(td, name, "rec"), video)
+
+    def look(c):
+        """What a health check says of its recording (that there should be one, that there is), and what the listing calls
+        unfinished."""
+        r = c.cli("mc_guest() { :; }; vm_exists() { :; }; vm_status() { echo running; }; netgw_alive() { :; }\n"
+                  "do_health; do_recordings")
+        said = re.search(r'"recording": (\{.*?\})', r.stdout)
+        said = json.loads(said[1]) if said else {}
+        return said.get("expected"), said.get("running"), re.findall(r"^unfinished: '(\w+)'", r.stdout, re.M)
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        got = {}
+        for mode in ("host", "guest"):
+            c = computer(mode)
+            with concurrent.futures.ThreadPoolExecutor(1) as beside:
+                start = beside.submit(c.cli, "do_record start slow", f"RECORD_TO={mode}", FAKE_VM="late")
+                try:
+                    asked = _until(lambda: os.path.exists(os.path.join(c.td, "asked")))
+                    during = look(c)
+                finally:
+                    open(os.path.join(c.td, "answer"), "w").close()
+            got[mode] = asked, during, start.result().returncode, look(c)
+            c.cli("do_record stop")
+        check("while record start waits for the VM's recorder, a health check expects no recording yet and the listing calls "
+              "none unfinished; once the recorder has answered, it's watched",
+              all(v == (True, (False, None, []), 0, (True, True, [])) for v in got.values()), got)
+        got = {}
+        for mode in ("host", "guest"):
+            c = computer("cut-" + mode)
+            rc = c.cli("do_record start cut", f"RECORD_TO={mode}", FAKE_VM="cut").returncode
+            got[mode] = rc, look(c)
+        check("a record start that was killed: its recording is watched as any other, and the listing says of one that stays "
+              "in the VM how to finish it", got == {"host": (-signal.SIGKILL, (True, True, [])),
+                                                    "guest": (-signal.SIGKILL, (True, True, ["cut"]))}, got)
+        os.remove(os.path.join(td, "cut-host", "streams"))
+        c, got = computer("cut-host"), {}
+        ended = _until(lambda: c.cli("record_streaming").returncode != 0)
+        got["its stream ended"] = ended, look(c)
+        for what, ago in (("just now", 5), ("an hour ago", 3600)):
+            with open(c.state, "w") as f:
+                f.write(f"format=2\nname=old\nmode=guest\ndir={c.rec}\nstarted={time.time() - ago:.2f}\nstarting={me}\n")
+            got[what] = look(c)
+        check("...nor does it hide for ever: once its stream has ended, or its start's pid is another program's, it shows",
+              got == {"its stream ended": (True, (True, False, ["cut"])), "just now": (False, None, []),
+                      "an hour ago": (True, False, ["old"])}, got)
+    finally:
+        for name in ("host", "guest", "cut-host", "cut-guest"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(td, name, "streams"))        # (the stand-in recorder ends)
         shutil.rmtree(td, ignore_errors=True)
 
 
@@ -2385,6 +2452,7 @@ def main():
         record_cli_checks()
         stop_cut_short_checks()
         own_name_checks()
+        starting_checks()
         last_steps_checks()
         probe_checks()
         description_checks()

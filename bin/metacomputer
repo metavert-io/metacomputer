@@ -1323,7 +1323,8 @@ do_health() { # internal (the event watcher): VM, gateway, SSH, guest-status, de
   local vm_state gw=false ssh_ok=false gs="{}" rec_status="" rec_mode="" rec_name="" rec_pid=""
   vm_state="$(vm_exists "$VM_NAME" && vm_status "$VM_NAME" || echo missing)"
   netgw_alive && gw=true
-  if [ -s "$RUN_DIR/manual-recording" ] && [ -z "$(record_state stopping)" ]; then    # (one being stopped isn't watched)
+  # (One being stopped isn't watched, nor one that's only starting: its recorder may not be up yet.)
+  if [ -s "$RUN_DIR/manual-recording" ] && [ -z "$(record_state stopping)" ] && ! record_starting; then
     rec_mode="$(record_state mode)"; rec_name="$(record_state name)"; rec_pid="$(record_state pid)"
   fi
   if [ "$vm_state" = running ] && $gw && gssh ops true >/dev/null 2>&1; then
@@ -2064,6 +2065,7 @@ record_env() { # what status and security show about recordings (lib/recording.p
 #   name= mode=host|guest dir= fps= quality=      as it was started (format=2: its files have private names)
 #   started=    when it was asked to begin; auto: this Mac didn't start it, so its start comes from its length
 #   unsure=     the seconds its start (auto: its end) may be off by: how long the VM's recorder took to answer
+#   starting=   the process id of its record start, until the VM's recorder has answered that
 #   pid=        what saves its stream (host), which holds manual-recording.stream's lock as long as it lives
 #   stopping=   when record stop first asked the VM's recorder to stop; ended= the recording's end (late=1: a later
 #               stop's, its length says better)
@@ -2095,6 +2097,9 @@ record_now() { # the time, to a hundredth of a second
 }
 record_between() { # FROM TO: how far off a time that lies between these two may be: the seconds from one to the other, and a half
   "$PY" -c 'import sys; print("%.2f" % (max(0.0, float(sys.argv[2]) - float(sys.argv[1])) + 0.5))' "$1" "$2"
+}
+record_starting() { # whether this computer's recording is only starting: its record start is still at work
+  "$PY" "$LAB_ROOT/lib/recording.py" starting "$RUN_DIR/manual-recording"
 }
 record_streaming() { # whether the stream of this computer's recording is still being saved
   "$PY" "$LAB_ROOT/lib/recording.py" streaming "$RUN_DIR/manual-recording"
@@ -2200,7 +2205,8 @@ do_record() {
       # Noted before anything records: a start that's cut short leaves a recording that record stop knows. (unsure: a
       # minute, about all its recorder gets to start, until it's known how long that took.)
       started="$(record_now)"
-      record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 "fps=$fps" "quality=$quality"
+      record_note --new format=2 "name=$name" "mode=$mode" "dir=$dir" "started=$started" unsure=60 "fps=$fps" "quality=$quality" \
+        "starting=$$"
       if [ "$mode" = host ]; then
         # The VM encodes and streams; this Mac saves it as it arrives (detached, so it
         # outlives this command). stop ends ffmpeg in the VM, which ends the stream.
@@ -2220,7 +2226,7 @@ do_record() {
           rm -f "$state"
           die "could not start streaming the recording"
         fi
-        record_note "pid=$pid" "unsure=$(record_between "$started" "$(record_now)")"
+        record_note "pid=$pid" "unsure=$(record_between "$started" "$(record_now)")" starting=
         ok "recording the guest desktop as '$name' (${fps} fps, $quality), streaming to $dir/ — run your task, then: metacomputer record stop"
       else
         # Kept for whoever wants it, but until stop copies it the video is a file in the VM's home, which
@@ -2235,7 +2241,7 @@ do_record() {
         [ "$src" = 0 ] || rm -f "$state"
         [ "$src" != 124 ] || die "could not start recording: the VM's recorder didn't answer within $wait_s s (if it started anyway, metacomputer record stop copies what it made)"
         [ "$src" = 0 ] || die "could not start recording"
-        record_note "unsure=$(record_between "$started" "$(record_now)")"
+        record_note "unsure=$(record_between "$started" "$(record_now)")" starting=
         ok "recording the guest desktop as '$name' (${fps} fps, $quality) — run your task, then: metacomputer record stop"
       fi ;;
     stop)

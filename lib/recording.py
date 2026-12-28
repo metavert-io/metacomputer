@@ -14,6 +14,8 @@ The description file written beside each recording, the Mac's half of a streamed
                                          run CMD (the SSH command that streams from the VM,
                                          RECORD_TO=host, or copies its video, RECORD_TO=guest) and
                                          save its output to OUT as it arrives
+  recording.py starting STATE            whether the recording STATE describes is only starting: its `record start` is
+                                         still at work, and the VM's recorder hasn't answered it (exit 0), or not (1)
   recording.py streaming STATE           whether the stream of the recording STATE describes is still being
                                          saved (exit 0) or not (1)
   recording.py end-stream STATE [--wait S] [--caller PID]
@@ -85,6 +87,7 @@ PROBE_S = 60                    # the longest ffprobe gets for a question about 
 LENGTHS_S = 60                  # ...and for the lengths of all the videos of a listing or a task (lengths)
 SAVE_CHECK_EVERY = 64 << 20     # bytes saved between free-space checks (and one before the first)
 INTERRUPTED = 7                 # stopped before the end (a signal, the command that ran it gone): what there was is kept
+STARTING_S = 600                # the longest a `record start` is taken to be at work (starting)
 DESCRIPTION_MAX = 4 << 20       # a description file is some kB (a day of calls: a few MB); one from the VM can be anything
 # A recording until it has been checked against what was on screen: a file of its owner's alone, beside where it will be.
 #   .NAME.unfinished.EXT  the stream as it arrives (mkv), the MP4 made from it, or the VM's video once it's here whole
@@ -808,6 +811,26 @@ def read_state(path):
     return out
 
 
+def starting(said):
+    """Whether a recording (read_state) is only starting: the `record start` that noted it is still at work, and the VM's
+    recorder hasn't answered it. Not once that command is gone, however it ended, nor after STARTING_S (its pid may be
+    another program's by then)."""
+    pid = said.get("starting", "")
+    if "stopping" in said or not pid.isdigit():
+        return False
+    try:
+        if not 0 <= time.time() - float(said.get("started", "")) < STARTING_S:
+            return False
+        os.kill(int(pid), 0)
+    except (ValueError, OSError, OverflowError):
+        return False
+    return True
+
+
+def cmd_starting(a):
+    return 0 if starting(read_state(a.state)) else 1
+
+
 class Stream:
     """The stream of the recording STATE describes: over() says whether it's no longer being saved. The process that
     saves it holds STATE.stream's lock as long as it lives (save --running), so a pid that was given to another process
@@ -1246,8 +1269,9 @@ def cmd_moments(a):
 
 def unfinished(run_dir, folder):
     """What `metacomputer recordings` says of recordings that aren't finished, a line each: every computer's here (this
-    one's run folder is RUN_DIR) whose stop was cut short or whose stream has ended, and a private file in FOLDER, where
-    recordings go, that no computer here has a record of. One that's still being recorded isn't said."""
+    one's run folder is RUN_DIR) whose stop was cut short or whose stream has ended (or, where the VM keeps the video, whose
+    start was cut short), and a private file in FOLDER, where recordings go, that no computer here has a record of. One
+    that's still being recorded, or only starting, isn't said."""
     import secretmask
     from termsafe import escape_for_terminal as esc
     out, known, here = [], set(), [(run_dir, None)]
@@ -1261,7 +1285,8 @@ def unfinished(run_dir, folder):
         state = os.path.join(where or "", secretmask.RECORDING_STATE)
         try:
             said = read_state(state) if where else {}
-            over = "stopping" in said or said.get("mode") == "host" and Stream(state).over()
+            over = "stopping" in said or not starting(said) and (
+                Stream(state).over() if said.get("mode") == "host" else bool(said.get("starting")))
         except OSError:
             where = None
         if not where:
@@ -1354,6 +1379,8 @@ def main():
     sv.add_argument("--hold-fd", type=int, default=-1)
     sv.add_argument("--running", default="")
     sv.add_argument("--caller", type=int, default=0)
+    st = sub.add_parser("starting")
+    st.add_argument("state")
     sg = sub.add_parser("streaming")
     sg.add_argument("state")
     es = sub.add_parser("end-stream")
@@ -1398,8 +1425,8 @@ def main():
     a = p.parse_args(argv)
     a.command = command
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
-            "streaming": cmd_streaming, "end-stream": cmd_end_stream, "finalize": cmd_finalize, "blank": cmd_blank,
-            "publish": cmd_publish, "note": cmd_note, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
+            "starting": cmd_starting, "streaming": cmd_streaming, "end-stream": cmd_end_stream, "finalize": cmd_finalize,
+            "blank": cmd_blank, "publish": cmd_publish, "note": cmd_note, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
 
 
 if __name__ == "__main__":

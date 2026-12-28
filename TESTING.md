@@ -1468,6 +1468,8 @@ VM, and checks:
 - what ffprobe and ffmpeg are asked about a video, with stand-ins that write it down: its format and that file only, for a
   length, a contact sheet, the MP4 and the blanking, and nothing about a file that isn't a video by its first bytes; a
   length that isn't a number above 0, or that comes with an error, is none; one time limit for the lengths of a listing;
+- a health check and the listing while `record start` still waits for the VM's recorder: no recording is expected yet, and
+  none is unfinished; one whose start was killed shows up;
 - an ffmpeg or an ffprobe that's here and doesn't run, or that takes too long: the recording waits, with what to do; one that
   runs and fails on the recording: it's removed where a secret was on screen;
 - description files that aren't (too big, too deep, a million values, a number of thousands of digits, a list, broken
