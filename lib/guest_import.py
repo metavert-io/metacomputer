@@ -226,7 +226,7 @@ class Report:
         self.media_left_out = 0  # --sweep-media: pictures and videos left out (made while a window showed a secret)
         self.clashed = []      # (name, what has that name on the Mac), the first MAX_DROPPED_KEPT left out for it
         self.clashed_count = 0
-        self.vm_paths = {}     # {fold(path in the staging folder): path in the VM}, of files whose folder came in two spellings
+        self.vm_paths = {}     # {fold(path in the staging folder): path in the VM}, of what's in a folder that came in two spellings
 
     def drop(self, name, why):
         self.dropped_count += 1
@@ -249,14 +249,15 @@ def parts_of(name):
     return parts
 
 
-def open_dir(parent_fd, parts, create, made=None, folders=None):
+def open_dir(parent_fd, parts, create, made=None, folders=None, vm_paths=None):
     """A descriptor for parent/parts..., never through a link; folders made (0755 less the
     umask) when create is true, each one counted by made() (which may raise ImportLimit) and
-    added to folders ({inode: its path under parent, ending in /}).
+    added to folders ({inode: its path under parent, ending in /}), and to vm_paths (Report's)
+    while the VM has no folder of that very path.
     Raises OSError when a component isn't a real folder."""
     fd = os.dup(parent_fd)
     try:
-        for p in parts:
+        for i, p in enumerate(parts, 1):
             new = False
             if create:
                 try:
@@ -275,8 +276,15 @@ def open_dir(parent_fd, parts, create, made=None, folders=None):
                                 pass
                             raise
             nfd = os.open(p, DIR_FLAGS, dir_fd=fd)
-            if new and folders is not None:
-                folders[os.fstat(nfd).st_ino] = folders.get(os.fstat(fd).st_ino, "") + p + "/"
+            if folders is not None:
+                ino, path = os.fstat(nfd).st_ino, "/".join(parts[:i])
+                if new:
+                    folders[ino] = folders.get(os.fstat(fd).st_ino, "") + p + "/"
+                here = folders.get(ino, "")[:-1]
+                if new and here != path:
+                    vm_paths[fold(here)] = path
+                elif vm_paths and here == path:
+                    vm_paths.pop(fold(here), None)
             os.close(fd)
             fd = nfd
         return fd
@@ -403,7 +411,7 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
                 continue
             if m.isdir():
                 try:
-                    os.close(open_dir(stage_fd, parts, True, made, folders))
+                    os.close(open_dir(stage_fd, parts, True, made, folders, report.vm_paths))
                     report.dirs += 1
                 except OSError as e:
                     report.drop(m.name, f"folder not made ({e.strerror})")
@@ -412,7 +420,7 @@ def unpack(stream, stage_fd, report, max_bytes=None, min_free=0, only=None, clai
                 report.drop(m.name, KINDS.get(m.type, "not a regular file"))
                 continue
             try:
-                dfd = open_dir(stage_fd, parts[:-1], True, made, folders)
+                dfd = open_dir(stage_fd, parts[:-1], True, made, folders, report.vm_paths)
             except OSError as e:
                 there = file_in_way(parts[:-1])
                 if there is not None:
@@ -605,7 +613,7 @@ def merge(src_fd, dst_fd, rel, report, skip=None, keep=None, mac_rel=""):
                     report.clash(report.vm_paths.get(fold(f), f), other)
                 report.files -= len(left)
                 if not left:
-                    report.drop(rel + name, "a file of that name is already on the Mac")
+                    report.drop(path, "a file of that name is already on the Mac")
                 continue
             if dt is not None:
                 os.unlink(name, dir_fd=dst_fd)     # a file or link where the VM has a folder: the entry goes, never its target

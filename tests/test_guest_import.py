@@ -533,6 +533,28 @@ def same_name_checks(td):
           (got, getattr(rep, "clashed", None)))
     check("...while the same name is copied again as before, a new file lands, and only those are counted",
           got.get("same.txt") == b"a newer copy" and got.get("Kept/y.txt") == b"new in it" and rep.files == 2, (got, rep.files))
+    # A folder inside one that came in two spellings: a/ comes first, so A/b is a/b here, and a/b is a file of the Mac's.
+    for i, (what, vm, stays, files, named, dropped) in enumerate((
+            ("with a file in it", ("a/x", "A/b/z"), True, 1, [("A/b/z", "a/b")], []),
+            ("with nothing in it", ("a/x", "A/b/"), True, 1, [], ["A/b"]),
+            ("a level further down", ("a/x", "A/c/y", "a/c/b/z"), False, 3, [], []),
+            ("while the VM has a folder of the file's very path too", ("a/x", "A/b/z", "a/b/y"), False, 3, [], []))):
+        d = os.path.join(td, f"names-inside{i}")
+        there = "a/c/b" if "further" in what else "a/b"
+        os.makedirs(os.path.dirname(os.path.join(d, there)))
+        with open(os.path.join(d, there), "wb") as f:
+            f.write(b"the Mac's")
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w") as tf:
+            for n in vm:
+                add_dir(tf, n) if n.endswith("/") else add_file(tf, n, b"the VM's")
+        rep = guest_import.import_tar(io.BytesIO(b.getvalue()), d)
+        got = files_under(d)
+        check(f"a folder of the VM's in one whose name came in two spellings, {what}: a file of the Mac's in its place "
+              + ("stays, and what's left out is named" if stays else "goes, as with any folder of the file's own path"),
+              (got.get(there) == b"the Mac's") == stays and rep.files == files and getattr(rep, "clashed", None) == named
+              and [n for n, _ in rep.dropped] == dropped and len(got) == files + stays,
+              (sorted(got), rep.files, getattr(rep, "clashed", None), rep.dropped))
     # What `reset` asks before it deletes the VM's recordings: a file of the same size under another name isn't its copy.
     d = os.path.join(td, "names-unsynced")
     rep = guest_import.import_tar(io.BytesIO(tar_of(("run/Clip.mp4", b"12345"), ("run/clip.mp4", b"54321"), (nfc, b"123"),
