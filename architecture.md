@@ -822,7 +822,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   process is gone.
 - **S3 volumes** are folder volumes over a local copy (the shared copy). `start` takes a
   per-volume sync lock (one VM syncs a volume), syncs once before the VM boots, and the
-  watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own; `stop` syncs once more after
+  watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own (with nothing else to do, for
+  volumes attached read-only, it never ends the VM's process); `stop` syncs once more after
   the VM is off. A sync (`s3_sync`), serialized per volume by an flock: reserve the shared copy
   (a lock record, so no read-write folder around it can be attached meanwhile), open it after
   checking it's still shareable and still the folder recorded at creation (path, device,
@@ -881,7 +882,7 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   (checkpoint save, restore and delete, resize, delete, S3 sync) take records too, held until
   their last change. The folders holding images are refused as shares outright.
 - **A storage failure after `lume run`** (a changed path, no watcher, a failed mount; on a VM
-  that was running already, only no watcher) ends
+  that was running already, only no watcher over a folder it can write to) ends
   the VM from the Mac: `vm_kill` runs `storage.py kill-vm` (the `lume run` pid from
   `RUN_DIR/lume.pid`, checked by its command line; SIGTERM, then SIGKILL) and then Lume's
   stop, each with a host deadline; the guest is never asked. An ordinary `vm_stop` sends the

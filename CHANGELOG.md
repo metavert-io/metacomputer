@@ -317,10 +317,12 @@ All notable changes to metacomputer are recorded here. The format follows
   already for a failure and stopped the computer, with whatever was open in it. With everything attached as it started,
   nothing changes now; if something isn't, or it can't be checked (the computer doesn't answer, the Mac's storage locks
   can't be read), `start` says so and leaves it running: `metacomputer restart` attaches its storage again. Only a
-  read-write folder whose watcher can't run still stops it. After a restart from inside the computer, `start` still
-  mounts its storage again. A `ps` or a VM runner that gives no answer for a moment no longer makes a running computer
-  look stopped, or its network gateway look gone, which restarts it. When one whose gateway is gone doesn't stop,
-  `start` now says so, and leaves its storage locked to it and its folders watched.
+  read-write folder whose watcher can't run still stops it. With only S3 volumes attached read-only there's nothing to
+  protect: `start` says when nothing keeps them in sync, and a watcher that fails later no longer powers the computer
+  off. After a restart from inside the computer, `start` still mounts its storage again. A `ps` or a VM runner that gives
+  no answer for a moment no longer makes a running computer look stopped, or its network gateway look gone, which
+  restarts it. When one whose gateway is gone doesn't stop, `start` now says so, and leaves its storage locked to it and
+  its folders watched.
 - **A program that makes and removes files in a shared folder no longer gets the computer powered off** (`lib/storage.py`;
   docs/storage.md). A lock link, a socket or a scratch file (an editor's, a browser's, a build's) that vanished while the
   watcher over a read-write folder was looking at it counted as a failure of the watcher, which stops the computer. It's

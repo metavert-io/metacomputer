@@ -249,7 +249,9 @@ def left_running_held():
             and 0 < at.find("again=(--running)") < at.find("|| storage_left_running") < at.find("storage_abort")
             and '  die "' in fn_src("bin/metacomputer", "storage_left_running")
             and "\nNO_WATCHER = 6 " in raw("lib/storage.py") and began.count("return NO_WATCHER") == 1
-            and 0 < began.find("pid = watcher_start()") < began.find("        except Exception as e:") < began.find("return NO_WATCHER")
+            and 0 < began.find("pid = watcher_start()") < began.find("        except Exception as e:")
+            < began.find("guards = any(map(writable_folder, items))") < began.find("        elif guards:")
+            < began.find("return NO_WATCHER")
             < began.find("update_holder(") < began.find("if wrong and not a.running:") < began.find("return 1") < began.find("return 5"))
 
 
@@ -5251,6 +5253,15 @@ CLAIMS = [
           < f.find('guest_call(ssh, "attach"'))(py_top_fn("lib/storage.py", "cmd_attach"))
      and (lambda f: f.count("guest_call(") == 1 and 'guest_call(ssh, "status"' in f and "if not there:\n        return None" in f
           and 'g.get("mounted") is False' in f)(py_top_fn("lib/storage.py", "mounted_already"))),
+    ("docs/storage.md", r"For one attached read-only the watcher only syncs\. When it can't go on, the computer runs on, "
+                        r"`task\.s3_sync_failed` says so, and nothing syncs the volume until `stop`, or until you run `metacomputer "
+                        r"start` again",
+     lambda m: (lambda f: "folders = [it for it in st.get(\"items\", []) if writable_folder(it)]" in f
+                and "        if folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
+                and f.count("fail_closed(") == 1)(py_top_fn("lib/storage.py", "cmd_watch"))
+     and '"s3_sync_failed"' in py_top_fn("lib/storage.py", "sync_ended")
+     and "stop_vm(" not in py_top_fn("lib/storage.py", "sync_ended")
+     and "return any(writable_folder(it) for it in items) or bool(synced_volumes(items))" in py_top_fn("lib/storage.py", "needs_watcher")),
     ("docs/storage.md", r"A computer that runs without its network gateway is stopped by `start` and started anew\. Its storage stays "
                         r"locked to it, and its folders watched, until it has stopped: when it doesn't, or the VM runner can't say, "
                         r"`start` refuses",

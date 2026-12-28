@@ -1941,18 +1941,19 @@ def cmd_prepare(a):
     return 0
 
 
-NO_WATCHER = 6                 # started's exit code: a read-write folder is without its watcher
+NO_WATCHER = 6                 # started's exit code: a folder the VM can write to is without its watcher
 
 
 def cmd_started(a):
     """The VM's process holds its storage's locks from now on, its folders have their watcher, and every path still leads
     to what was checked. NO_WATCHER: a read-write folder's watcher can't run, and no VM runs like that; it's the one exit
     code bin/metacomputer powers a computer off for that was running already (--running). What's wrong with the locks or
-    the paths is only said for that one (exit 5), and stops one that was just started (exit 1)."""
+    the paths, or an S3 volume attached read-only that nothing keeps in sync, is only said for that one (exit 5), and stops
+    one that was just started (exit 1)."""
     st = load_state()
     if not st:
         return 0
-    items = st.get("items", [])
+    items, wrong = st.get("items", []), []
     if needs_watcher(items):
         # First, so nothing that fails below leaves a folder without it. Protection starts with the VM, before the VM is
         # asked anything: a read-write folder is writable from the moment it boots. No watcher, no VM.
@@ -1962,13 +1963,19 @@ def cmd_started(a):
             why = "" if pid else "; ".join(changed_items(items))
         except Exception as e:  # noqa: BLE001 - whatever kept it from starting, there's none
             why = getattr(e, "strerror", None) or type(e).__name__
-        if not pid:
-            print(f"metacomputer: the folder watcher didn't start ({why or 'see storage-watcher.log'}), so a read-write "
-                  "folder would be unprotected. Stopping the VM.", file=sys.stderr)
+        missing = f"the folder watcher didn't start ({why or 'see storage-watcher.log'})"
+        guards = any(map(writable_folder, items))
+        if pid:
+            does = ("what the VM writes is quarantined, links out of a folder are removed" if guards
+                    else f"{synced_volumes(items)} kept in sync")
+            print(f"  ✓ folder watcher running (pid {pid}): {does}")
+        elif guards:
+            print(f"metacomputer: {missing}, so a read-write folder would be unprotected. Stopping the VM.",
+                  file=sys.stderr)
             return NO_WATCHER
-        print(f"  ✓ folder watcher running (pid {pid}): what the VM writes is quarantined, links out of a folder are "
-              "removed")
-    wrong = why = ""
+        else:
+            wrong.append(f"{missing}, so nothing keeps {synced_volumes(items)} in sync")
+    why = ""
     try:
         update_holder(vm_name(), lab_root(), a.pid)
     except OSError as e:                   # (a full disk, say: the records that name its process are looked for below)
@@ -1976,23 +1983,31 @@ def cmd_started(a):
     lost = not_held(items, vm_name(), lab_root(), a.pid)
     if lost:
         # The records still name the command that took them, which ends soon: another VM could then attach the same disk.
-        wrong = ("the locks on its storage couldn't be handed to its process ("
-                 + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + why + ")")
+        wrong.append("the locks on its storage couldn't be handed to its process ("
+                     + ", ".join(f"{it['kind']} '{it['name']}'" for it in lost) + why + ")")
     else:
         changed = changed_items(items)
         if changed:
-            wrong = "; ".join(changed) + ": it's no longer what was checked"
+            wrong.append("; ".join(changed) + ": it's no longer what was checked")
     if wrong and not a.running:
-        print(f"metacomputer: the VM was started, but {wrong}. Stopping it.", file=sys.stderr)
+        print(f"metacomputer: the VM was started, but {'; '.join(wrong)}. Stopping it.", file=sys.stderr)
         return 1
     if wrong:
-        print(f"metacomputer: {wrong}", file=sys.stderr)
+        print(f"metacomputer: {'; '.join(wrong)}", file=sys.stderr)
         return 5
     return 0
 
 
 def needs_watcher(items):
-    return any((it["kind"] in FOLDER_KINDS and it["rw"]) or (it["kind"] == "s3" and it.get("sync")) for it in items)
+    """The watcher protects each folder the VM can write to (writable_folder: an S3 volume's copy too), and keeps the S3
+    volumes in sync, read-only ones as well."""
+    return any(writable_folder(it) for it in items) or bool(synced_volumes(items))
+
+
+def synced_volumes(items):
+    """The S3 volumes this VM keeps in sync, as a message names them; "" for none."""
+    names = [f"'{it['name']}'" for it in items if it["kind"] == "s3" and it.get("sync")]
+    return f"S3 volume{'s' if len(names) > 1 else ''} {', '.join(names)}" if names else ""
 
 
 def changed_items(items):
@@ -4960,18 +4975,33 @@ def finish_supervisor(how):
     os.close(fd)
 
 
+def sync_ended(syncs, why):
+    """The watcher can't go on, and had only syncs to do (S3 volumes attached read-only): the VM can write to no folder,
+    so it runs on. The log and an event say what ended, each on its own and best effort."""
+    said = "isn't kept in sync any more (the folder watcher ended)"
+    for name in [it["name"] for it in syncs]:
+        for report in (lambda: print(f"metacomputer: S3 volume '{name}' {said}: {why}", file=sys.stderr, flush=True),
+                       lambda: emit("task", "s3_sync_failed", f"S3 volume '{name}' {said}", "error",
+                                    data={"volume": name, "reason": "watcher", "error": why},
+                                    action="metacomputer start", origin="watcher")):
+            try:
+                report()
+            except BaseException:  # noqa: BLE001
+                pass
+
+
 def cmd_watch(a):
     import signal
     st = load_state() or {}
-    folders = [it for it in st.get("items", []) if it["kind"] in FOLDER_KINDS and it["rw"]]
+    folders = [it for it in st.get("items", []) if writable_folder(it)]
     syncs = [it for it in st.get("items", []) if it["kind"] == "s3" and it.get("sync")]
     if not folders and not syncs:
         return 0
     vm_pid = lume_pid()
     vm_start = proc_start(vm_pid)
     if not vm_start:
-        # Without it there's no telling when the VM ends, nor what to stop when protection fails. (No watcher: start
-        # stops the VM.)
+        # Without it there's no telling when the VM ends, nor what to stop when protection fails. (`started` sees that
+        # there's no watcher.)
         print("metacomputer: the folder watcher can't tell which process the VM is (its run process, pid "
               f"{vm_pid or 'unknown'}, has ended or can't be looked up), so it isn't watching", file=sys.stderr, flush=True)
         return 1
@@ -4998,7 +5028,10 @@ def cmd_watch(a):
         finish_supervisor(b"Q")
     except BaseException as e:  # noqa: BLE001 - protection that can't run stops the VM, first
         reason = str(e) if isinstance(e, ProtectionFailure) else f"the watcher failed: {type(e).__name__}: {e}"
-        fail_closed(reason, vm_pid, vm_start, stats, names)
+        if folders:
+            fail_closed(reason, vm_pid, vm_start, stats, names)
+        else:
+            sync_ended(syncs, getattr(e, "strerror", None) or type(e).__name__)
         finish_supervisor(b"F")
         rc = 1
     finally:

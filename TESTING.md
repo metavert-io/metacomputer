@@ -2641,6 +2641,10 @@ And in the same suite:
   started again, before anything else that can fail; where it can't be started or can't protect the folder
   the VM is stopped. A start that boots the VM and can't attach stops it again, also when it comes just as
   the last run is ending.
+- **An S3 volume's watcher that can't run**: with the volume attached read-only, a computer that was running
+  goes on, and `started` or the watcher's own event says that the volume isn't kept in sync, also with the
+  Mac's disk full; one that was just started is stopped again. Attached read-write, it's stopped like for any
+  read-write folder.
 - **The VM's `storage-helper`** on a stand-in for the kernel's mounts (real folders, told by device and
   inode): each mount has its flags before the desktop user can get to it, whatever they move or swap
   meanwhile; an attach whose mount isn't where the plan has it is refused, also when another of its own

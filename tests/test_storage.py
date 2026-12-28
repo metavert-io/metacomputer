@@ -2641,6 +2641,74 @@ def test_fail_closed():
             watcher_cleanup(vm, w)
 
 
+def test_sync_without_watcher():
+    """An S3 volume attached read-only has the watcher for its sync alone: the VM can write to no folder. Where the watcher
+    can't start or go on, that's said, and a computer that was running goes on. Attached read-write, the volume's copy is a
+    folder like any other: no watcher, no VM."""
+    s3_fixture("synced")
+    with open(os.path.join(TMP, "ssh", "guest-features"), "w") as f:
+        f.write("storage=1\n")
+
+    def watch(how):
+        """`storage.py watch` in a process of its own, with how in place of what it would do."""
+        r = subprocess.run([sys.executable, "-c", f"import errno, sys\nsys.path.insert(0, {os.path.join(LAB, 'lib')!r})\n"
+                            f"import storage\n{how}\nsys.exit(storage.main(['watch']))\n"],
+                           env=dict(os.environ), capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def vm_up():
+        p = subprocess.Popen(["sleep", "120"])
+        with open(os.path.join(TMP, "run", "lume.pid"), "w") as f:
+            f.write(str(p.pid))
+        return p
+    full = ("def full(*a, **k):\n    raise OSError(errno.ENOSPC, 'No space left on device')\n"
+            "storage.atomic_json = storage.emit = full")
+    fails = ("storage.watch_loop = lambda *a, **k: 1 / 0\n"
+             "storage.emit = lambda family, kind, *a, **k: print('EVENT', family, kind, k.get('action'))")
+    real = storage.keychain_get, storage.s3_sync, storage.watcher_start
+    for rw in (False, True):
+        how = "read-write" if rw else "read-only"
+        vm = vm_up()
+        os.environ["MCOMP_VOLUMES"] = "synced:rw" if rw else "synced"
+        storage.keychain_get, storage.s3_sync = lambda *a, **k: "key", lambda *a, **k: {"ok": True, "summary": "synced"}
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                quiet(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
+            items = (storage.load_state() or {}).get("items", [])
+            check(f"(the S3 volume is attached {how} and kept in sync)", [(it["kind"], it["rw"], it.get("sync")) for it in items]
+                  == [("s3", rw, True)], items)
+            storage.watcher_start = lambda: 0
+            for running in (True, False):
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    rc = quiet(storage.cmd_started, Args(pid=vm.pid, running=running))
+                said, what = said.getvalue(), "a computer that was running" if running else "one that was just started"
+                if rw:
+                    check(f"an S3 volume attached read-write, its watcher doesn't start: {what} is stopped, like for any "
+                          "read-write folder", rc == 6 and "read-write folder would be unprotected" in said, (rc, said))
+                else:
+                    check(f"an S3 volume attached read-only, its watcher doesn't start: {what} is "
+                          + ("left running" if running else "stopped again") + ", saying that it isn't kept in sync",
+                          rc == (5 if running else 1) and "'synced'" in said and "in sync" in said and "read-write" not in said
+                          and ("Stopping" in said) != running, (rc, said))
+            storage.watcher_start = real[2]
+            if not rw:
+                rc, out, err = watch(fails)
+                check("...and a watcher that fails while the VM runs leaves it running, and says so, with what starts it again",
+                      rc != 0 and vm.poll() is None and "'synced'" in err and "in sync" in err and "was stopped" not in err
+                      and out == "EVENT task s3_sync_failed metacomputer start\n", (rc, vm.poll(), out, err[-300:]))
+                vm.kill()
+                vm.wait()
+                vm = vm_up()                        # (its own, whatever became of the last one)
+            rc, out, err = watch(full)
+            check("...and with the Mac's disk full, " + ("the VM is stopped" if rw else "it's left running too"),
+                  rc != 0 and (vm_ends(vm, 15) if rw else vm.poll() is None), (rc, vm.poll(), err[-300:]))
+        finally:
+            storage.keychain_get, storage.s3_sync, storage.watcher_start = real
+            watcher_cleanup(vm)
+    storage.reg_delete("volume", "synced")
+
+
 def detached(cmd):
     """Start cmd outside this process's children (so it's reaped as soon as it ends: a zombie would still look
     alive to kill -0); returns its pid."""
@@ -4181,6 +4249,7 @@ def main():
         test_copy_bounds()
         test_watch_bounds()
         test_fail_closed()
+        test_sync_without_watcher()
         test_host_side_stop()
         test_start_again()
         test_start_cant_look()

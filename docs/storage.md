@@ -235,13 +235,16 @@ An S3 volume is a folder volume whose folder is a local copy, on the Mac, of a b
 local copy (the *shared copy*) is a `.noindex` folder in `STORAGE_DIR/volumes/` (or
 `--dir`), visible in Finder. The VM sees only that folder; it never sees the bucket, the
 endpoint or the keys. Read-only and read-write work as for any folder volume, with the
-same watcher when it's read-write. The local copy may go inside a folder volume (it's
-meant to be shared), but not inside a folder a VM has read-write at the moment (it's
-reserved before it's made), nor where a VM has a folder, even read-only, that would hold
-its staging folder. Every sync checks it's still the folder that was created, by its drive and
-its inode number like an image. One an earlier version recorded by a device number that's
-another one by now is known by any file in it that's just as the last sync left it. When there
-is none, or for one made by an
+same watcher when it's read-write. For one attached read-only the watcher only syncs. When
+it can't go on, the computer runs on, `task.s3_sync_failed` says so, and nothing syncs the
+volume until `stop`, or until you run `metacomputer start` again.
+
+The local copy may go inside a folder volume (it's meant to be shared), but not inside a
+folder a VM has read-write at the moment (it's reserved before it's made), nor where a VM
+has a folder, even read-only, that would hold its staging folder. Every sync checks it's
+still the folder that was created, by its drive and its inode number like an image. One an
+earlier version recorded by a device number that's another one by now is known by any file
+in it that's just as the last sync left it. When there is none, or for one made by an
 earlier build, without any such record, it's refused: `volume delete NAME` removes its keys and
 sync state (the bucket and the local copy stay); move the local copy aside, create the volume
 again, and its first sync brings the bucket's files back.
