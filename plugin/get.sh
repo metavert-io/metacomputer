@@ -48,7 +48,7 @@ Options:
   --repo URL    clone from another URL or path: a fork, a mirror, a local clone
   --no-chrome   Firefox only in the VM (by default Google Chrome is added too, which means
                 accepting Google's terms: https://www.google.com/chrome/terms/)
-  --no-build    set everything up but don't build the VM yet (later: metacomputer build)
+  --no-build    set everything up but don't build the VM yet (it ends by saying how to, later)
   --no-claude   leave Claude Code alone; --no-codex  leave Codex alone; --no-openclaw, --no-hermes, --no-gemini,
                 --no-antigravity, --no-cursor likewise for OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI and
                 Cursor (by default metacomputer is set up for each one installed; remembered for later updates:
@@ -641,7 +641,7 @@ health() {
   fi
   if [ "$DRY" = 1 ]; then
     step "Checking it" "under half a minute"
-    note "on a VM this run builds: start it, metacomputer status, and a quick self-test (test A opens and closes a window)"
+    note "on a VM this run builds: start it, check it, and a quick self-test (test A opens and closes a window)"
     act "$mc" start; act "$mc" status; act "$mc" test A
     note "on a VM it keeps: only reads (start only if it's stopped), so nothing in it is closed or typed into"
     act "$mc" status; act "$mc" call list_windows '{}'
@@ -650,10 +650,10 @@ health() {
   HEALTH=ok
   if [ "$VM_NEW" = 1 ]; then
     # A VM this run built holds nothing of the user's yet: the self-test may open and close windows in it.
-    step "Checking it: start the VM, metacomputer status, a quick self-test" "under half a minute"
+    step "Checking it: start the VM, metacomputer$ON status, a quick self-test" "under half a minute"
     "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc$ON start, then $mc$ON status"; return 0; }
-    if "$mc" status; then ok "metacomputer status: ready"
-    else HEALTH=failed; warn "metacomputer status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
+    if "$mc" status; then ok "metacomputer$ON status: ready"
+    else HEALTH=failed; warn "metacomputer$ON status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
     if "$mc" test A >/dev/null 2>&1; then ok "self-test passed: Claude's tools read the VM's desktop (test A)"
     else HEALTH=partial; warn "the self-test (metacomputer$ON test A) didn't pass; run it again to see why"; fi
     return 0
@@ -661,15 +661,15 @@ health() {
   # A VM this run kept may hold the user's work: only reads. No self-test (test A closes an editor and
   # answers No to its recovery prompt), and start only for a stopped VM: on a running one it can restart
   # the VM (when its network gateway is gone), which would lose what's open in it.
-  step "Checking it: metacomputer status and a read-only look at the desktop" "under half a minute"
+  step "Checking it: metacomputer$ON status and a read-only look at the desktop" "under half a minute"
   note "this run kept your VM, so nothing in it is closed, restarted or typed into"
   local st
   st="$("$mc" status --json 2>/dev/null)"
   if grep -qx '  "vm": "stopped",' <<<"$st"; then
     "$mc" start || { HEALTH=failed; warn "the VM didn't start (above); try: $mc$ON start, then $mc$ON status"; return 0; }
   fi
-  if "$mc" status; then ok "metacomputer status: ready"
-  else HEALTH=failed; warn "metacomputer status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
+  if "$mc" status; then ok "metacomputer$ON status: ready"
+  else HEALTH=failed; warn "metacomputer$ON status says it isn't ready (above); docs/install.md, Troubleshooting"; return 0; fi
   # list_windows is one of the hub's read-only tools: it claims nothing, and its answer (the VM's text) isn't shown.
   if "$mc" call list_windows '{}' >/dev/null 2>&1; then ok "Claude's tools read the VM's desktop (a read-only check)"
   else HEALTH=partial; warn "the read-only check (metacomputer$ON call list_windows) didn't answer; run it again to see why"; fi
@@ -690,7 +690,7 @@ EOF
     say "or type ~/.local/bin/metacomputer. Claude Code and Codex always use the full path." ;;
   esac
   if [ "$NO_BUILD" = 0 ] && [ "${HEALTH:-}" != failed ]; then
-    if [ -z "$ON" ]; then say "The VM is running (metacomputer stop to stop it; Claude starts it again when it needs it)."
+    if [ -z "$ON" ]; then say "The VM is running (metacomputer$ON stop to stop it; Claude starts it again when it needs it)."
     else say "The VM is running (metacomputer$ON stop to stop it). Coding agents use your default computer, which is another one (metacomputer default says which)."; fi
     cat <<EOF
 

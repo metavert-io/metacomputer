@@ -1081,7 +1081,7 @@ else
     none:1:0) vm_build; report_vm_built ;;
     interrupted:*)
       die "an earlier build of $VM_NAME didn't finish ($(sed -n 's/^started=/started /p' "$VM_MARKER" 2>/dev/null | head -1)), so it was left as it is." \
-          "To delete it and build it again: ./install.sh --replace-vm (or metacomputer build --replace)." \
+          "To delete it and build it again: ./install.sh --replace-vm" \
           "Everything else is set up." ;;
     nobaseline:*)
       die "$VM_NAME exists without its clean snapshot ($BASELINE_NAME), and nothing says a build of it was under way," \

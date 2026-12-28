@@ -300,11 +300,12 @@ All notable changes to metacomputer are recorded here. The format follows
   gets a new certificate.
 - **`vm create --on sprites` takes Fly's command from a folder with a space in its name** (`SPRITE_CLI`,
   `providers/sprites/cli.sh`).
-- **Setup checks the computer it set up, not your default one** (`get.sh`, `install.sh`; docs/commands.md, "More than
-  one VM"). With another computer as your default (`metacomputer default NAME`), the check after an install started, read
-  or tested that one, and the self-test closes windows. It's always this checkout's own computer now, from an agent's
-  session that holds another one too, and what setup says to run next names it (`metacomputer --vm NAME ...`) while
-  another is your default. A default whose settings are gone no longer stops an install.
+- **Setup checks the computer it set up, not your default one** (`get.sh`, `install.sh`, `scripts/build-vm.sh`;
+  docs/commands.md, "More than one VM"). With another computer as your default (`metacomputer default NAME`), the check
+  after an install started, read or tested that one, and the self-test closes windows. It's always this checkout's own
+  computer now, from an agent's session that holds another one too, and what setup says to run next names it
+  (`metacomputer --vm NAME ...`) while another is your default. A default whose settings are gone no longer stops an
+  install.
 
 ### Security
 

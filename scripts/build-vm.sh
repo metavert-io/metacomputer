@@ -22,8 +22,8 @@ script_session_guard "$MC_SCRIPT_SAID" build "$@" || exit 1
 # The optional event stream (docs/events.md): build_done or build_failed, however the build ends.
 # Refusing to overwrite an existing VM sends nothing; an interrupted build (Ctrl-C) is info.
 BUILD_QUIET_EXIT=0
-trap 'rc=$?; if [ $rc = 0 ]; then emit_event lifecycle build_done info "The virtual computer $VM_NAME was built" "metacomputer start";
-      elif [ $rc = 130 ] || [ $rc = 143 ]; then emit_event lifecycle build_failed info "Building the virtual computer $VM_NAME was interrupted" "metacomputer build --replace to start again" "exit=$rc";
+trap 'rc=$?; if [ $rc = 0 ]; then emit_event lifecycle build_done info "The virtual computer $VM_NAME was built" "$(mc_cmd) start";
+      elif [ $rc = 130 ] || [ $rc = 143 ]; then emit_event lifecycle build_failed info "Building the virtual computer $VM_NAME was interrupted" "$(mc_cmd) build --replace to start again" "exit=$rc";
       elif [ "$BUILD_QUIET_EXIT" = 0 ]; then emit_event lifecycle build_failed error "Building the virtual computer $VM_NAME failed (exit $rc)" "see ${BUILD_LOG:-the newest logs/build-*.log}" "exit=$rc"; fi' EXIT
 REPLACE=0; [ "${1:-}" = "--replace" ] && REPLACE=1
 # The handoff check, held for the whole build (scripts/lib.sh script_handoff_hold): --replace stops and deletes the VM
@@ -162,7 +162,7 @@ while :; do
   [ "$st" != "$last" ] && { echo "  … $st"; last="$st"; }
   case "$st" in
     DONE) break ;;
-    FAILED) gssh admin 'sudo tail -60 /var/log/metacomputer-provision.log' || true; die "guest provisioning failed (VM left running for inspection: metacomputer ssh admin)" ;;
+    FAILED) gssh admin 'sudo tail -60 /var/log/metacomputer-provision.log' || true; die "guest provisioning failed (VM left running for inspection: $(mc_cmd) ssh admin)" ;;
     "(ssh unavailable)") gssh admin true 2>/dev/null || true ;;
   esac
   [ $(( $(date +%s) - start )) -gt 3600 ] && die "provisioning took over an hour"

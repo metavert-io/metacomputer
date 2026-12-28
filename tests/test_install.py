@@ -2055,8 +2055,8 @@ def test_install_other_default():
     """config/default-vm makes another computer the default, here one whose settings are gone: that has nothing to do with
     this checkout's main VM, which install.sh sets up, so its steps leave it out, and the commands it says to run name
     the VM they're about."""
-    def go(vms, default="gone", extra=()):
-        b, root = vm_box(vms)
+    def go(vms, default="gone", extra=(), marker=False):
+        b, root = vm_box(vms, marker)
         try:
             os.rename(b.env["MCOMP_CONFIG"], os.path.join(root, "config", "local.env"))
             write(os.path.join(root, "config", "default-vm"), default + "\n")
@@ -2084,9 +2084,45 @@ def test_install_other_default():
         rc, _, out = go(vms, extra=extra)
         check(f"... what to do about {'a VM without its snapshot' if vms == 'mctest' else 'a snapshot without its VM' if vms else 'no VM'}"
               f"{' (--no-build)' if extra else ''} names it: a bare command would act on the default", want in out
-              and not re.search(r"metacomputer (?:baseline|reset|build)\b", out.replace("metacomputer build --replace", "")), out[-900:])
+              and not re.search(r"metacomputer (?:baseline|reset|build)\b", out), out[-900:])
+    rc, calls, out = go("mctest", marker=True)
+    check("... and how to build again one whose build didn't finish is this checkout's own command: nothing there would delete the default",
+          rc == 1 and "didn't finish" in out and "To delete it and build it again: ./install.sh --replace-vm" in out
+          and "metacomputer build" not in out and not any(c.startswith("build") for c in calls), (rc, calls, out[-700:]))
     rc, _, out = go("mctest,mctest-baseline", default="mctest")
     check("the default is this VM: the commands stay short", rc == 0 and "  metacomputer start      boot the VM" in out and "--vm" not in out, out[-600:])
+
+
+def bare_commands(rel, src):
+    """The commands SRC (the script REL) writes out for a person to run that act on a computer without saying which."""
+    top = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    free = set(re.search(r"^  (default\|[^)]*)\) MC_DEFAULT_MODE=off ;;", top, re.M)[1].split("|")) | {"vm", "list", "agents"}
+    acting = {c for w in re.findall(r"^  ([a-z][a-z|-]*)\)", top[top.index('\ncase "$cmd" in\n  start)'):], re.M) for c in w.split("|")} - free
+    out = []
+    for n, line in enumerate(src.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        line = re.sub(r"metacomputer secrets(?=\)| won't)", "", line)       # the vault's name, not a command to run
+        names = r"metacomputer" if "own_cmd" in src else r"(?:metacomputer|\$mc)"     # (install.sh's $mc is own_cmd's)
+        out += [f"{rel}:{n}: {m[0]}" for m in re.finditer(rf"(?<![\w./-]){names} ([a-z][a-z-]*)(?![a-z-]| \[)", line) if m[1] in acting]
+    return out
+
+
+def test_printed_commands():
+    """What install.sh, get.sh and build-vm.sh say to run reaches the computer it's about. A bare `metacomputer COMMAND` acts
+    on the user's default computer, so no command that acts on one is written out: it's put together where the default is
+    known ($(own_cmd), metacomputer$ON, $(mc_cmd))."""
+    hits = [h for rel in ("install.sh", "get.sh", "scripts/build-vm.sh") for h in bare_commands(rel, open(os.path.join(LAB, rel)).read())]
+    check("no command that install.sh, get.sh or build-vm.sh says to run would act on another computer the user made the default",
+          not hits, hits)
+    seen = [bare_commands("x", f'{how} "{text}"') for how, text in (
+        ("die", "To keep it: metacomputer baseline"), ("note", "try: $mc start, then look"), ("  --no-build ", "(later: metacomputer build)"),
+        ("ok", "metacomputer status: ready"), ("warn", "add one: metacomputer secrets set NAME"),
+        ("die", "To keep it: $(own_cmd) baseline"), ("warn", "try: $mc$ON start"), ("say", "metacomputer$ON stop to stop it"),
+        ("die", "To update: metacomputer update."), ("step", "Secrets vault (metacomputer secrets)"), ("die", "metacomputer needs a Mac"),
+        ("sa_check build-vm.sh", "metacomputer build [--replace]"))]
+    check("... and the search finds one in a message, in a help text and by $mc, and nothing in what names the computer or needs none",
+          [len(x) for x in seen] == [1] * 5 + [0] * 7, seen)
 
 
 def test_install_existing():
@@ -3077,6 +3113,7 @@ test_get_settings_as_bash_reads_them()
 test_install_refusals()
 test_install_vm_decisions()
 test_install_other_default()
+test_printed_commands()
 test_install_lock()
 test_build_vm_locks()
 test_lock_lifetime()
