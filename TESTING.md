@@ -2617,6 +2617,13 @@ And in the same suite:
   read, a socket, an unreadable file; and things made and removed all the time): the pass goes on,
   handles the rest and leaves what's there by then. In a subfolder the VM made read-only, a link out of
   the folder and a FIFO still go.
+- **A drive connected again** under another device number (an APFS disk image, detached and attached),
+  with what this version recorded on it and what earlier ones did: volumes, reference disks and S3
+  copies are known, their records are brought up to date, and a volume there is grown, checkpointed,
+  rolled back and deleted. One that can't be told (nothing saved on it yet) is refused with what to do,
+  its file left alone. Another drive's file with the same inode number is refused, and so is a copy in
+  the image's place, before a delete touches the volume's checkpoints. The WebDAV share mounted again,
+  its files under other numbers: a volume a VM formatted is known.
 
 `MCOMP_CONFIG=... python3 tests/test_storage_vm.py [V] [R] [P] [F] [S]` needs a test VM built
 from this version (it stops, starts and resets it, and leaves it stopped; its volumes and

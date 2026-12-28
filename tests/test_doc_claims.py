@@ -199,6 +199,19 @@ def vps_class():
     return c[i:j if j > 0 else len(c)]
 
 
+def made_files_told():
+    """lib/storage.py: what a record's file is known by (made_at: its inode number and the drive's own UUID) is what's
+    compared (is_made) wherever a recorded image, or an S3 volume's local copy, is opened, planned, synced or deleted."""
+    st = lambda n: py_top_fn("lib/storage.py", n)  # noqa: E731
+    made = st("is_made")
+    return ("attr(ATTR_VOL_UUID, 16)" in st("drive_of") and '{"drive": name}' in st("made_at")
+            and 'here == rec["drive"] if rec.get("drive") else st.st_dev == dev' in made
+            and 0 < made.index("if st.st_ino != ino and keeps:\n        return False") < made.index("says_whose(rec, fd)")
+            and all("is_made(rec, " in st(f) for f in ("open_image", "unlink_walked", "open_copy_root", "plan_folder", "is_stage"))
+            and all("open_image(rec" in st(f) for f in ("build_plan", "plan_volume", "resize_volume", "save_checkpoint", "cmd_prepare"))
+            and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
+
+
 def py_top_fn(rel, name):
     """One top-level function of a Python file, as written (to the next top-level def)."""
     c = raw(rel)
@@ -5163,6 +5176,24 @@ CLAIMS = [
                         r"one whose start time can't be read isn't written: that `start` refuses",
      lambda m: '"kernel_start": start' in py_top_fn("lib/storage.py", "process_mark")
      and "process_mark(" in py_top_fn("lib/storage.py", "acquire") and "raise StorageError" in py_top_fn("lib/storage.py", "acquire")),
+    ("docs/storage.md", r"together with its inode number and the drive it's on \(the UUID the drive itself holds; for a network drive "
+                        r"without one, its type and what it's mounted from\)\. Those stay the same when a drive is connected again or "
+                        r"the Mac restarts, as the device number macOS gives a drive each time doesn't",
+     lambda m: made_files_told()),
+    ("docs/storage.md", r"When one of them is another one now, the image itself says whose it is: a disk volume by the UUID of the "
+                        r"filesystem on it, a reference disk by its label\. Where files keep their inode numbers for good \(APFS, "
+                        r"HFS\+\), one with another number is another file, whatever is in it",
+     lambda m: made_files_told()
+     and (lambda f: 'sb[56:58] == b"\\x53\\xef" and sb[104:120] == uuid.UUID(rec["uuid"]).bytes' in f and "== label_for(rec).encode()" in f)(
+         py_top_fn("lib/storage.py", "says_whose"))),
+    ("docs/storage.md", r"When the number is another one by then, what's in the image decides, as above\. An image nothing was ever "
+                        r"saved on can't be told that way: it's refused, with what to do",
+     lambda m: made_files_told() and "if made is None:" in py_top_fn("lib/storage.py", "not_made_msg")),
+    ("SECURITY.md", r"images are bound to the file that was made: by its inode number and the UUID its drive holds, or, when one of "
+                    r"them isn't the recorded one, by what's in it \(the filesystem's UUID, a reference disk's label\), except where "
+                    r"files keep their numbers for good \(APFS, HFS\+\): there, one with another number is another file\. There's no "
+                    r"re-binding in place",
+     lambda m: made_files_told()),
     ("docs/storage.md", r"What a program in the VM removes or replaces while a pass is under way is no error: the next pass takes what's there then",
      lambda m: (lambda f: "_readlink_at(dfd, n, st)" in f and f.count("_remove_at(dfd, n, st)") == 2 and f.count("_open_at(dfd, n, st,") == 2
                 and "os.unlink(" not in f and "os.readlink(" not in f)(py_top_fn("lib/storage.py", "protect_fd"))

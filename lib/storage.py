@@ -47,6 +47,7 @@ import re
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -285,6 +286,42 @@ def statfs_names(path):
     return (buf.f_fstypename.decode(errors="replace"), buf.f_mntfromname.decode(errors="replace"))
 
 
+ATTR_VOL_INFO, ATTR_VOL_UUID, ATTR_VOL_CAPABILITIES = 0x80000000, 0x00040000, 0x00020000     # getattrlist(2)
+PERSISTENT_IDS = 1                 # VOL_CAP_FMT_PERSISTENTOBJECTIDS: a file keeps its number, and no other gets it
+
+
+def drive_of(fd):
+    """(name, keeps) of the drive (the filesystem) an open file is on. name stays the same however often the drive is
+    connected or the Mac restarts, as its device number (st_dev) doesn't: the UUID the filesystem holds, or, for a
+    network drive without one, its type and what it's mounted from; None when it has neither. keeps: whether it's a
+    filesystem where a file keeps its inode number for good (APFS, HFS+), so another number is another file."""
+    if sys.platform != "darwin":
+        return None, False
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    fs = _StatFS()
+    if libc.fstatfs(fd, ctypes.byref(fs)) != 0:
+        return None, False
+
+    def attr(what, size):
+        want = struct.pack("HHIIIII", 5, 0, 0, ATTR_VOL_INFO | what, 0, 0, 0)
+        for ask, at in ((libc.fgetattrlist, fd), (libc.getattrlist, fs.f_mntonname)):
+            # Promised for a drive's mount point only (getattrlist(2)), so that's asked when the file itself won't say.
+            got = ctypes.create_string_buffer(4 + size)          # how long the answer is, then the answer
+            if ask(at, want, got, ctypes.c_size_t(len(got)), ctypes.c_uint(0)) == 0 \
+                    and int.from_bytes(got.raw[:4], sys.byteorder) == 4 + size:
+                return got.raw[4:]
+        return bytes(size)
+    made = attr(ATTR_VOL_UUID, 16)
+    can = struct.unpack("8I", attr(ATTR_VOL_CAPABILITIES, 32))        # four words of what it can do, four of which are known
+    kind = fs.f_fstypename.decode(errors="replace")
+    name = None
+    if any(made):
+        name = f"uuid:{uuid.UUID(bytes=made)}"
+    elif is_network(kind, bool(fs.f_flags & MNT_LOCAL)):
+        name = f"{kind}:{fs.f_mntfromname.decode(errors='replace')}"
+    return name, bool(can[0] & can[4] & PERSISTENT_IDS)
+
+
 _POOLS = {}
 
 
@@ -425,6 +462,70 @@ def ident_at(path, folder):
         os.close(fd)
 
 
+def made_at(fd):
+    """What a record keeps to know its file (or folder) by: where it is under today's mount (device and inode number), and
+    the drive it's on (drive_of)."""
+    st = os.fstat(fd)
+    name = drive_of(fd)[0]
+    return {"ident": [st.st_dev, st.st_ino], **({"drive": name} if name else {})}
+
+
+def is_made(rec, fd):
+    """Whether the open file (or folder) fd is the one rec was made with: True, False (another one is in its place), or
+    None (it can't be told). It is when its drive and its inode number are the recorded ones; for a record of an earlier
+    version, which names no drive, when the device number still is too. That number changes each time the drive is
+    connected, and some drives give their files new numbers as well: then what it holds has to say so (says_whose)."""
+    st = os.fstat(fd)
+    dev, ino = (list(rec["ident"]) + [None, None])[:2]
+    here, keeps = drive_of(fd)
+    if st.st_ino == ino and (here == rec["drive"] if rec.get("drive") else st.st_dev == dev):
+        return True
+    if st.st_ino != ino and keeps:
+        return False
+    return True if says_whose(rec, fd) else None
+
+
+def says_whose(rec, fd):
+    """Whether what fd holds says it's rec's: a disk volume, by the UUID of the filesystem on it (chosen here when it was
+    created; the VM formats it with that one); a reference disk, by its label; an S3 volume's local copy, by a file that's
+    just as the last sync left it (name, size, time and inode number)."""
+    try:
+        if rec.get("kind") == "disk":
+            sb = os.pread(fd, 1024, 1024)                        # the ext4 superblock: its magic number, its UUID
+            return sb[56:58] == b"\x53\xef" and sb[104:120] == uuid.UUID(rec["uuid"]).bytes
+        if rec.get("kind") == "refdisk":
+            head = os.pread(fd, 2048, 16 * 2048)                 # ISO 9660's first descriptor: its type, its label
+            return head[:6] == b"\x01CD001" and head[40:72].rstrip(b"\0 ") == label_for(rec).encode()
+        known = (read_json(stage_base_path(rec["name"])) or {}).get("one") or {}
+        for rel, sig in known.items():
+            *folders, name = rel.split("/")
+            d = _dir_at(fd, folders)
+            if d is not None:
+                try:
+                    if _lstat_sig(d, name) == sig:
+                        return True
+                finally:
+                    os.close(d)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return False
+
+
+def remember(kind, rec, fd, **more):
+    """rec's item is held and fd is it (is_made): rec gets where it is under today's mount and its drive, and more, and so
+    does the registry, unless it has another record by now. One that can't be written waits for the next time."""
+    new = dict(rec, **made_at(fd), **more)
+    if new == rec:
+        return
+    try:
+        with GlobalLock():
+            if reg_load(kind, rec["name"]) == rec:
+                reg_save(kind, new)
+    except OSError:
+        pass
+    rec.update(new)
+
+
 def recreate_hint(kind, name, path):
     """What to do with an item an earlier build registered without its identity: there's no adopting one in place
     (its path could be any spelling), only deleting it and creating it again. Says what happens to the data."""
@@ -442,18 +543,43 @@ def recreate_hint(kind, name, path):
             f"`metacomputer volume create {name} --size N` makes a new, blank image")
 
 
+def copy_msg(name, path, made):
+    """What a person can do about an S3 volume's local copy that isn't the folder that was created (made False), or can't
+    be told to be (None)."""
+    if made is None:
+        return (f"the local copy {path} can't be told to be the folder that was created (its drive isn't the one it was "
+                "made on, or has been connected again since, and no file in it is as the last sync left it). Connect the "
+                f"drive it was made on; if this is that drive, {recreate_hint('s3', name, path)}")
+    return (f"the local copy {path} isn't the folder that was created (replaced, or reached through a link now). Put the "
+            f"original back; or {recreate_hint('s3', name, path)}")
+
+
 def legacy_msg(what, kind, name, path):
     return (f"{what} '{name}' was registered by an earlier build, before metacomputer recorded which "
             f"{'folder' if kind == 's3' else 'file'} it is; {recreate_hint(kind, name, path)}")
 
 
-def open_image(rec, flags=os.O_RDONLY, kind="volume"):
+def not_made_msg(kind, name, path, made, but="not using it"):
+    """What a person can do about an image that isn't the one its record was made with, or can't be told to be."""
+    what, verb = ("reference disk", "refdisk") if kind == "refdisk" else ("volume", "volume")
+    new = f"create {name} --from FOLDER" if kind == "refdisk" else f"create {name} --size N"
+    again = f"move this file away, then `metacomputer {verb} delete {name}` and `metacomputer {verb} {new}`"
+    if made is None:
+        return (f"{what} '{name}': {path} can't be told to be the image that was created (its drive isn't the one it was "
+                f"made on, or has been connected again since, and the file holds nothing of this {what}'s); {but}. "
+                f"Connect the drive it was made on. If this is that drive, nothing was saved in it yet: {again}")
+    return (f"{what} '{name}': {path} isn't the image that was created (another file is in its place); {but}. Put the "
+            f"original back, or start over: {again}")
+
+
+def open_image(rec, flags=os.O_RDONLY, kind="volume", held=False):
     """The registered image (disk volume or reference disk) as a descriptor: its recorded path walked without
-    following any link, and the file there checked to be the one recorded when it was created (device and
-    inode). StorageError otherwise: a folder in the path replaced by a link, or the image itself replaced."""
+    following any link, and the file there checked to be the one that was created (is_made). StorageError otherwise: a
+    folder in the path replaced by a link, or the image itself replaced. held: the caller holds the item, so its record
+    is brought up to date (remember)."""
     what = "reference disk" if kind == "refdisk" else "volume"
-    name, path, want = rec.get("name", "?"), rec.get("path", ""), rec.get("ident")
-    if not want:
+    name, path = rec.get("name", "?"), rec.get("path", "")
+    if not rec.get("ident"):
         raise StorageError(legacy_msg(what, kind, name, path))
     try:
         fd = walk_file(path, flags)
@@ -462,10 +588,10 @@ def open_image(rec, flags=os.O_RDONLY, kind="volume"):
     except OSError as e:
         raise StorageError(f"{what} '{name}': {path} can't be reached without following a link ({e.strerror}): a "
                            "folder in its path was replaced; not using it")
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode) or [st.st_dev, st.st_ino] != list(want):
+    made = is_made(rec, fd) if stat.S_ISREG(os.fstat(fd).st_mode) else False
+    if not made:
         os.close(fd)
-        raise StorageError(f"{what} '{name}': {path} isn't the image that was created (it was replaced); not using it")
+        raise StorageError(not_made_msg(kind, name, path, made))
     spelled = fd_path(fd)
     if spelled != path:
         # Registered paths are the kernel's own spelling (firmlinks mapped, its case and normalization), so every
@@ -473,12 +599,14 @@ def open_image(rec, flags=os.O_RDONLY, kind="volume"):
         os.close(fd)
         raise StorageError(f"{what} '{name}': {path} isn't recorded as the kernel names it ({spelled}); "
                            f"{recreate_hint(kind, name, path)}")
+    if held:
+        remember(kind, rec, fd)
     return fd
 
 
-def unlink_walked(path, ident=None):
-    """Remove the file at path, its folder reached by walk_parent; with ident, only while it's still that file.
-    Missing is fine. StorageError when the path can't be walked or the file was replaced."""
+def unlink_walked(path, rec=None, kind="volume", look=False):
+    """Remove the file at path, its folder reached by walk_parent; with rec, only when it's the image rec was made with
+    (is_made). Missing is fine. StorageError when the path can't be walked or the file isn't that one. look: only check."""
     try:
         dfd, leaf = walk_parent(path)
     except FileNotFoundError:
@@ -490,8 +618,18 @@ def unlink_walked(path, ident=None):
             st = os.stat(leaf, dir_fd=dfd, follow_symlinks=False)
         except FileNotFoundError:
             return
-        if ident and [st.st_dev, st.st_ino] != list(ident):
-            raise StorageError(f"{path} isn't the file that was created (it was replaced); not deleting it")
+        if rec and rec.get("ident"):
+            made = False
+            if stat.S_ISREG(st.st_mode):
+                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+                try:
+                    made = os.path.samestat(os.fstat(fd), st) and is_made(rec, fd)
+                finally:
+                    os.close(fd)
+            if not made:
+                raise StorageError(not_made_msg(kind, rec["name"], path, made, "not deleting it"))
+        if look:
+            return
         if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IWUSR:
             os.chmod(leaf, 0o600, dir_fd=dfd, follow_symlinks=False)
         os.unlink(leaf, dir_fd=dfd)
@@ -1233,14 +1371,15 @@ def build_plan(no_volumes=False):
             continue
         path = rec.get("path", "")
         try:
-            os.close(open_image(rec, kind="refdisk"))     # walked without links, and the image that was made
+            fd = open_image(rec, kind="refdisk")          # walked without links, and the image that was made
         except StorageError as e:
             problems.append(str(e))
             continue
-        ident = rec["ident"]
+        ident = made_at(fd)["ident"]
+        os.close(fd)
         # A shared record (any number of VMs), so a read-write folder around the image is refused while one
         # has it, whichever comes first.
-        items.append({"kind": "refdisk", "name": r["name"], "path": path, "ident": list(ident), "mount": r["mount"],
+        items.append({"kind": "refdisk", "name": r["name"], "path": path, "ident": ident, "mount": r["mount"],
                       "rw": False, "label": label_for(rec), "lock": lock_key("refdisk", path), "exclusive": False})
     mounts = []
     for it in items:
@@ -1273,7 +1412,7 @@ def plan_volume(rec, v, problems, notes):
             st = os.fstat(fd)
         finally:
             os.close(fd)
-        ident, size = rec["ident"], st.st_size
+        ident, size = [st.st_dev, st.st_ino], st.st_size
         if size % 512 or size < MIN_SIZE:
             problems.append(f"volume '{name}': {path} isn't a disk image metacomputer made")
             return None
@@ -1281,7 +1420,7 @@ def plan_volume(rec, v, problems, notes):
         if net:
             notes.append(f"volume '{name}' is on a network filesystem ({net[0]} at {net[1]}): if the connection drops "
                          "while the VM writes, the volume can be damaged, and locks don't hold across computers")
-        return {"kind": "disk", "name": name, "path": path, "ident": list(ident), "mount": v["mount"], "rw": True,
+        return {"kind": "disk", "name": name, "path": path, "ident": ident, "mount": v["mount"], "rw": True,
                 "size": size, "uuid": rec["uuid"], "lock": lock_key("disk", path)}
     if kind in FOLDER_KINDS:
         return plan_folder(rec, v, problems, notes)
@@ -1309,8 +1448,15 @@ def plan_folder(rec, v, problems, notes):
     except StorageError as e:
         problems.append(f"volume '{name}': {e}")
         return None
+    made = True
     try:
-        walked = ident_at(path, folder=True)            # the registered path itself, no link followed
+        fd = walk_dir(path)                             # the registered path itself, no link followed
+        try:
+            walked = made_at(fd)["ident"]
+            if rec.get("kind") == "s3" and rec.get("ident"):
+                made = is_made(rec, fd)
+        finally:
+            os.close(fd)
     except OSError as e:
         problems.append(f"volume '{name}': {path} can't be reached without following a link ({e.strerror}): a folder "
                         "in its path was replaced")
@@ -1322,9 +1468,9 @@ def plan_folder(rec, v, problems, notes):
     if ":" in real:
         problems.append(f"volume '{name}': {real} has a ':' in its path, which the VM runner can't share")
         return None
-    if rec.get("kind") == "s3" and (list(ident) != list(rec.get("ident") or []) or fold(real) != fold(path)):
-        problems.append(f"volume '{name}': the local copy {path} isn't the folder that was created (replaced, or "
-                        "reached through a link now)" if rec.get("ident") else legacy_msg("volume", "s3", name, path))
+    if rec.get("kind") == "s3" and (not rec.get("ident") or not made or fold(real) != fold(path)):
+        problems.append(f"volume '{name}': {copy_msg(name, path, made)}" if rec.get("ident") else
+                        legacy_msg("volume", "s3", name, path))
         return None
     rw = v["mode"] == "rw"
     if rw and not has_noindex(real):
@@ -1727,6 +1873,15 @@ def cmd_prepare(a):
                 raise StorageError(f"not starting: volume '{it['name']}': {e}; attach it read-only, or share a "
                                    "smaller folder")
     acquire(items, vm, lab, a.pid)
+    for it in items:                    # held from here on: what an earlier version recorded, or under another mount
+        kind = "refdisk" if it["kind"] == "refdisk" else "volume"
+        rec = reg_load(kind, it["name"]) if it["kind"] in ("disk", "refdisk") else None
+        if rec:
+            try:
+                os.close(open_image(rec, kind=kind, held=True))
+            except StorageError as e:
+                release_locks(vm, lab)
+                raise StorageError(f"not starting: {e}")
     for it in items:
         if it["kind"] == "s3":
             it["sync"] = take_sync_lock(it, vm, lab, a.pid)
@@ -2008,10 +2163,9 @@ def cmd_volume_create(a):
                 raise StorageError(f"{path} already exists; not touching it")
             try:
                 os.ftruncate(fd, size)
-                st = os.fstat(fd)
+                rec.update(made_at(fd))                 # every later use checks it's still this file
             finally:
                 os.close(fd)
-            rec["ident"] = [st.st_dev, st.st_ino]       # every later use checks it's still this file
             reg_save("volume", rec)
         free = free_bytes_at(dfd)
     finally:
@@ -2215,6 +2369,8 @@ def delete_disk(a, rec, snaps):
     followed), the image only while it's still the file that was made."""
     keep = bool(getattr(a, "keep_image", False))
     extra = f" and its {len(snaps)} checkpoint snapshot(s)" if snaps else ""
+    if not keep:
+        unlink_walked(rec["path"], rec, look=True)      # refused before its checkpoints are touched
     if keep:
         confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']} (no longer a volume, no longer "
                 "protected)?", a.yes)
@@ -2228,7 +2384,7 @@ def delete_disk(a, rec, snaps):
         man["volumes"] = [v for v in man.get("volumes", []) if v.get("name") != a.name]
         atomic_json(m, man)
     if not keep:
-        unlink_walked(rec["path"], rec.get("ident"))
+        unlink_walked(rec["path"], rec)
     unlink_walked(rec["path"] + ".lock")
 
 
@@ -2247,7 +2403,7 @@ def cmd_volume_resize(a):
 
 def resize_volume(a, rec, size):
     """With the volume held (reserved); the image reached by open_image (no link followed, the file made)."""
-    fd = open_image(rec, os.O_RDWR)
+    fd = open_image(rec, os.O_RDWR, held=True)
     try:
         cur = os.fstat(fd).st_size
         if size < cur:
@@ -2277,7 +2433,7 @@ def clone_or_copy(src, dst, expect=None):
         if not stat.S_ISREG(st.st_mode):
             raise StorageError(f"{src} isn't a plain file")
         if expect and [st.st_dev, st.st_ino] != list(expect):
-            raise StorageError(f"{src} isn't the image that was created (it was replaced); not copying it")
+            raise StorageError(f"{src} was replaced while it was being checked; not copying it")
         try:
             dfd, leaf = walk_parent(dst)
         except OSError as e:
@@ -2540,10 +2696,9 @@ def cmd_refdisk_create(a):
                     raise StorageError(f"hdiutil makehybrid failed: {esc(r.stderr.strip()[:300])}")
                 os.fchmod(tfd, 0o444)
                 rename_excl(dfd, tmp_name, dfd, a.name + ".iso")
-                st = os.fstat(tfd)
+                rec.update(made_at(tfd), files=files, bytes=size, left_out=len(left))
             finally:
                 os.close(tfd)
-            rec.update(files=files, bytes=size, left_out=len(left), ident=[st.st_dev, st.st_ino])
             reg_save("refdisk", rec)
     finally:
         if made:
@@ -2588,8 +2743,9 @@ def cmd_refdisk_delete(a):
     if not rec:
         raise StorageError(f"no reference disk named {a.name} (metacomputer refdisk list)")
     confirm(f"Delete reference disk '{a.name}' ({rec['path']})? A VM using it keeps it until it stops", a.yes)
-    unlink_walked(rec["path"], rec.get("ident"))     # never through a link, never another file
-    reg_delete("refdisk", a.name)
+    unlink_walked(rec["path"], rec, kind="refdisk")   # never through a link, never another file
+    with GlobalLock():                                # a start may be bringing its record up to date (remember)
+        reg_delete("refdisk", a.name)
     print(f"reference disk '{a.name}' deleted (the folder it was packed from is untouched)")
     return 0
 
@@ -2667,8 +2823,8 @@ def cmd_checkpoint(a):
 
 def save_checkpoint(vols, vm, name, man_path):
     """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done."""
-    for rec in vols:
-        os.close(open_image(rec))                   # each reachable without links, and the image that was made
+    for rec in vols:                                # each reachable without links, and the image that was made
+        os.close(open_image(rec, held=True))        # ...its record says which file that is now
     old = read_json(man_path) or {}
     for v in old.get("volumes", []):
         if v.get("snapshot"):
@@ -2712,12 +2868,17 @@ def restore_checkpoint(man):
             clone_or_copy(v["snapshot"], os.path.join(os.path.dirname(v["path"]), tmp))
             os.chmod(tmp, 0o600, dir_fd=dfd, follow_symlinks=False)
             os.rename(tmp, leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
-            st = os.stat(leaf, dir_fd=dfd, follow_symlinks=False)
+            fd = os.open(leaf, FILE_NOFOLLOW, dir_fd=dfd)
+            try:
+                made = made_at(fd)
+            finally:
+                os.close(fd)
         finally:
             os.close(dfd)
         rec = reg_load("volume", v["name"]) or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"],
                                                 "created": now()}
-        rec["ident"] = [st.st_dev, st.st_ino]
+        rec.pop("drive", None)
+        rec.update(made)
         reg_save("volume", rec)
         print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
     return 0
@@ -3492,24 +3653,24 @@ class Exchange:
 
 def open_copy_root(rec):
     """The shared copy's folder descriptor, after checking that it may still be shared (the refusals, again)
-    and that its path still leads to the folder that was created (same canonical path, device and inode),
+    and that its path still leads to the folder that was created (same canonical path, is_made),
     opened without following a link: a copy the VM swapped, or whose parent it swapped, is refused, never
     followed or allowed. StorageError otherwise."""
-    path, want = rec.get("path", ""), rec.get("ident")
-    if not want:
+    path = rec.get("path", "")
+    if not rec.get("ident"):
         raise StorageError(legacy_msg("volume", "s3", rec["name"], path))
     if not os.path.isdir(path):
         raise StorageError(f"the local copy {path} is missing (is its drive connected?)")
     real, ident = check_shareable_id(path)
-    if list(ident) != list(want) or real.rstrip("/") != path.rstrip("/"):
-        raise StorageError(f"the local copy {path} is no longer the folder that was created (replaced, or reached "
-                           f"through a link now); not syncing")
     try:
         fd = os.open(path, DIR_NOFOLLOW)
     except OSError as e:
         raise StorageError(f"the local copy {path} can't be opened as itself ({e.strerror}); not syncing")
-    st = os.fstat(fd)
-    if [st.st_dev, st.st_ino] != list(want):
+    made = is_made(rec, fd) if real.rstrip("/") == path.rstrip("/") else False
+    if not made:
+        os.close(fd)
+        raise StorageError(copy_msg(rec["name"], path, made))
+    if made_at(fd)["ident"] != list(ident):
         os.close(fd)
         raise StorageError(f"the local copy {path} changed while it was checked; not syncing")
     return fd
@@ -3593,18 +3754,35 @@ def make_stage(rec, dfd=None):
             os.close(dfd)
 
 
+def is_stage(rec, fd):
+    """Whether the open folder fd is the staging folder this program made for the volume. It was made beside the local copy,
+    on its drive, so its inode number names it there: on the recorded drive, or, for a record of an earlier version
+    whose device number is another one by now, on the drive of a copy that's still the one that was made (is_made)."""
+    st, want = os.fstat(fd), rec.get("stage_ident")
+    if not want or st.st_ino != list(want)[-1]:
+        return False
+    if drive_of(fd)[0] == rec["drive"] if rec.get("drive") else st.st_dev == list(want)[0]:
+        return True
+    try:
+        copy = walk_dir(rec["path"])
+    except OSError:
+        return False
+    try:
+        return bool(rec.get("ident") and os.fstat(copy).st_dev == st.st_dev and is_made(rec, copy))
+    finally:
+        os.close(copy)
+
+
 def remove_stage(rec):
     """At volume delete: the staging folder, if it's the one this program made, emptied of what this program made
     (clean_stage) and removed when that leaves it empty. Anything else in it stays, and so does the folder."""
     p = stage_folder(rec)
-    want = rec.get("stage_ident")
     try:
         fd = walk_dir(p)
     except OSError:
         return
     try:
-        st = os.fstat(fd)
-        if not want or [st.st_dev, st.st_ino] != list(want):
+        if not is_stage(rec, fd):
             print(f"  ! {esc(p)} isn't the staging folder metacomputer made; left as it is")
             return
         clean_stage(fd, recorded_sessions(rec["name"]))
@@ -3622,11 +3800,10 @@ def remove_stage(rec):
 
 def open_stage(rec, root1):
     """The staging folder's descriptor: reached without following links, and the folder this program made for
-    the volume (device and inode recorded at creation); this user's, 0700, on the shared copy's filesystem. If it's
+    the volume (is_stage); this user's, 0700, on the shared copy's filesystem. If it's
     gone, it's made again (exclusively) and recorded. A folder there that isn't the recorded one is refused, and
     nothing in it is touched. StorageError otherwise."""
     p = stage_folder(rec)
-    want = rec.get("stage_ident")
     try:
         dfd, leaf = walk_parent(p)
     except OSError as e:
@@ -3639,14 +3816,13 @@ def open_stage(rec, root1):
             cur = reg_load("volume", rec["name"]) or rec
             cur["stage_ident"] = rec["stage_ident"] = ident
             reg_save("volume", cur)
-            want = ident
             fd = os.open(leaf, DIR_NOFOLLOW, dir_fd=dfd)
         except OSError as e:
             raise StorageError(f"the staging folder {p} can't be opened as itself ({e.strerror}); not syncing")
     finally:
         os.close(dfd)
     st = os.fstat(fd)
-    if not want or [st.st_dev, st.st_ino] != list(want):
+    if not is_stage(rec, fd):
         os.close(fd)
         raise StorageError(f"{p} isn't the staging folder metacomputer made for this volume (replaced, or made by "
                            "someone else); not syncing, and nothing in it is touched. Move it aside: the next sync "
@@ -3704,6 +3880,7 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                 root1 = open_copy_root(rec)
                 root2, sync = open_sync_root(name)
                 stage1 = open_stage(rec, root1)
+                remember("volume", rec, root1, stage_ident=made_at(stage1)["ident"])
                 prior = recorded_sessions(name)
                 session = uuid.uuid4().hex[:16]
                 atomic_json(stage_sessions_path(name), {"sessions": prior + [session]})   # before any is used
@@ -3899,11 +4076,13 @@ def create_s3(a):
             except FileExistsError:
                 raise StorageError(f"{local} already exists; not touching it")
             lfd = os.open(leaf, DIR_NOFOLLOW, dir_fd=dfd)
-            made = [os.fstat(lfd).st_dev, os.fstat(lfd).st_ino]
-            os.close(lfd)
+            try:
+                made = made_at(lfd)
+            finally:
+                os.close(lfd)
             try:
                 real, ident = check_shareable_id(local)
-                if list(ident) != made:
+                if list(ident) != made["ident"]:
                     raise StorageError(f"{local} changed while it was made")
                 stage_ident = make_stage({"name": a.name, "path": real}, dfd)
             except StorageError:
@@ -3911,7 +4090,7 @@ def create_s3(a):
                 raise
             # Identities recorded, inside the reservation: every sync and start checks the copy and its staging
             # folder are still these (open_copy_root, open_stage).
-            reg_save("volume", {"name": a.name, "kind": "s3", "path": real, "ident": list(ident),
+            reg_save("volume", {"name": a.name, "kind": "s3", "path": real, **made,
                                 "stage_ident": stage_ident, "s3": b, "created": now()})
     finally:
         if dfd is not None:

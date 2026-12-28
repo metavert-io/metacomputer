@@ -305,6 +305,13 @@ All notable changes to metacomputer are recorded here. The format follows
   (`lib/storage.py`, `lib/owners.py`, `lib/update.py`). Space in use no longer looks free again when `ps` fails, a claim
   whose session can't be signalled from here still counts, and `update` tells which running programs are older in every
   language.
+- **A volume, a reference disk or an S3 volume on an external or network drive goes on working when the drive is
+  connected again or the Mac restarts** (`lib/storage.py`; docs/storage.md). macOS may give the drive another number
+  then, and every start, sync, checkpoint, resize and delete refused what was on it ("it was replaced"). They're known by
+  the drive's own UUID now. There's nothing to do: what an earlier version made is recognised by what's on it, and its
+  record brought up to date at the next start (an S3 volume's at its next sync). Something nothing was ever saved on may
+  not be recognised; the refusal now says what to do then. A `volume delete` that refuses no longer deletes the volume's
+  checkpoint snapshots first.
 - **A program that makes and removes files in a shared folder no longer gets the computer powered off** (`lib/storage.py`;
   docs/storage.md). A lock link, a socket or a scratch file (an editor's, a browser's, a build's) that vanished while the
   watcher over a read-write folder was looking at it counted as a failure of the watcher, which stops the computer. It's

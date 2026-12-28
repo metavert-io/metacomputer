@@ -66,7 +66,13 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   any file on the Mac just before a start or a checkpoint read it.
 - **Bound to the file that was made.** An image's path is recorded exactly as the kernel
   spells it (firmlinks mapped back, its case and Unicode form), so every comparison with
-  another item's path sees one spelling, together with the image's device and inode. Every
+  another item's path sees one spelling, together with its inode number and the drive it's on
+  (the UUID the drive itself holds; for a network drive without one, its type and what it's
+  mounted from). Those stay the same when a drive is connected again or the Mac restarts, as
+  the device number macOS gives a drive each time doesn't. When one of them is another one now,
+  the image itself says whose it is: a disk volume by the UUID of the filesystem on it, a
+  reference disk by its label. Where files keep their inode numbers for good (APFS, HFS+), one
+  with another number is another file, whatever is in it. Every
   later use (start, checkpoint, restore, resize, delete) walks that path from `/` one folder
   at a time, each opened without following a link, and checks the file at the end is still
   that image and still has that spelling: a folder in the path replaced by a link, the image
@@ -74,6 +80,11 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   `/System/Volumes/Data/Users/...`) is refused, never followed. There's no re-binding an
   item in place: one without a recorded identity (made by an earlier build of this
   feature) is refused with the way out, delete it and create it again.
+- **Made by an earlier version,** an item is recorded by that device number, not by its drive.
+  It goes on working, and its next start adds the drive. When the number is another one by
+  then, what's in the image decides, as above. An image nothing was ever saved on can't be told
+  that way: it's refused, with what to do (move the file away, delete the volume, create it
+  again).
 - **Deleting.** `volume delete NAME` deletes the image, its checkpoint snapshots and the
   files on it (copy out what you need first). With `--keep-image` the image file stays where
   it is, no longer a volume and no longer protected; it can't be attached again (create a
@@ -225,8 +236,11 @@ endpoint or the keys. Read-only and read-write work as for any folder volume, wi
 same watcher when it's read-write. The local copy may go inside a folder volume (it's
 meant to be shared), but not inside a folder a VM has read-write at the moment (it's
 reserved before it's made), nor where a VM has a folder, even read-only, that would hold
-its staging folder. Every sync checks it's still the folder that was created. One made by an
-earlier build, without that record, is refused: `volume delete NAME` removes its keys and
+its staging folder. Every sync checks it's still the folder that was created, by its drive and
+its inode number like an image. One an earlier version recorded by a device number that's
+another one by now is known by any file in it that's just as the last sync left it. When there
+is none, or for one made by an
+earlier build, without any such record, it's refused: `volume delete NAME` removes its keys and
 sync state (the bucket and the local copy stay); move the local copy aside, create the volume
 again, and its first sync brings the bucket's files back.
 
@@ -237,8 +251,8 @@ again, and its first sync brings the bucket's files back.
   sync copy and the bucket; the sync copy's changes come back to the shared copy.
   metacomputer exchanges the two copies itself, through descriptors:
   - the shared copy is opened once, after checking that it may still be shared and that
-    its path still leads to the folder that was created (same canonical path, device and
-    inode): a copy the VM replaced, or one reached through a parent it replaced, isn't
+    its path still leads to the folder that was created (same canonical path, drive and
+    inode number): a copy the VM replaced, or one reached through a parent it replaced, isn't
     synced (the sync fails and says so), never followed;
   - while the sync runs the copy is reserved, so no VM can attach a read-write folder
     around it until it's done;
@@ -248,7 +262,7 @@ again, and its first sync brings the bucket's files back.
   - each file is copied from the descriptor that was checked (an APFS clone when both
     copies are on one disk); one going into the shared copy is made in a staging folder
     beside it that no VM sees (`.NAME.mcstage.noindex`, on the same disk; made with the
-    volume, exclusively, and bound to its device and inode; it can't be shared, and a sync is
+    volume, exclusively, and bound to its inode number on the copy's drive; it can't be shared, and a sync is
     refused while any VM has a folder, even read-only, that holds it or is inside it),
     given the quarantine attribute through the descriptor metacomputer holds, and
     only then renamed into the shared copy in one step (folders it makes there too): a file

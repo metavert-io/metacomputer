@@ -50,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -706,6 +707,18 @@ def test_webdav_standin():
         subprocess.run(["/sbin/umount", mnt], capture_output=True, timeout=30)
         check("with the share gone, the start is refused (is its drive connected?)",
               any("missing" in p and "connected" in p for p in storage.build_plan()[1]))
+        rec = storage.reg_load("volume", "netdav")
+        r = subprocess.run(["/sbin/mount_webdav", "-S", f"http://127.0.0.1:{port}/", mnt], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        if r.returncode != 0 or numbers(rec["path"])[1] == rec["ident"][1]:
+            print(f"SKIP the share mounted again ({r.stderr.strip()[:100] or 'its files kept their numbers'})")
+            return
+        items, problems, _ = storage.build_plan()
+        check("the share mounted again, its files have other numbers: a volume with nothing on it can't be told, and the "
+              "refusal says what to do", not items and "volume delete netdav" in " ".join(problems), (items, problems))
+        formatted(rec)
+        items, problems, _ = storage.build_plan()
+        check("...and one a VM has formatted is known by the filesystem on it", items and not problems, (items, problems))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
         subprocess.run(["/sbin/umount", mnt], capture_output=True, timeout=30)
@@ -2847,6 +2860,252 @@ def test_image_paths():
     raises(storage.cmd_volume_delete, Args(name="n1disk", yes=True))
 
 
+def formatted(rec):
+    """What a volume's first use in a VM leaves in its image, as far as the Mac looks: the ext4 superblock's magic number
+    and the volume's own UUID."""
+    with open(rec["path"], "r+b") as f:
+        for at, what in ((1024 + 56, b"\x53\xef"), (1024 + 104, uuid.UUID(rec["uuid"]).bytes)):
+            f.seek(at)
+            f.write(what)
+
+
+def as_recorded_before(kind, rec):
+    """rec in the registry as earlier versions wrote it: the device number its drive had then, and nothing that names
+    the drive."""
+    old = {k: v for k, v in rec.items() if k != "drive"}
+    storage.reg_save(kind, old)
+    return old
+
+
+def planned(volumes="", refdisks=""):
+    """(items, problems) of a start with these VOLUMES and REFDISKS."""
+    os.environ.update(MCOMP_VOLUMES=volumes, MCOMP_REFDISKS=refdisks)
+    try:
+        return storage.build_plan()[:2]
+    finally:
+        os.environ.update(MCOMP_VOLUMES="", MCOMP_REFDISKS="")
+
+
+def numbers(path):
+    st = os.stat(path)
+    return [st.st_dev, st.st_ino]
+
+
+def test_reconnected_drive():
+    """macOS gives a drive another device number each time it's connected (and when the Mac restarts). What's on it is
+    known by the drive's own UUID and the inode; what an earlier version recorded by device number, by what's in it."""
+    base = os.path.join(TMP, "drive")
+    mnt, other = os.path.join(base, "mnt"), os.path.join(base, "other")
+    dmg = {at: at + ".dmg" for at in (mnt, other)}
+
+    def hdiutil(*args):
+        r = subprocess.run(["hdiutil", *args], capture_output=True, text=True)
+        return r.stderr.strip()[:200] or f"exit {r.returncode}" if r.returncode else ""
+
+    def connect(at):
+        return hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", at, dmg[at])
+    for at in (mnt, other):
+        os.makedirs(at)
+    bad = hdiutil("create", "-quiet", "-size", "400m", "-fs", "APFS", "-volname", "mcdrive", dmg[mnt]) \
+        or hdiutil("create", "-quiet", "-size", "40m", "-fs", "APFS", "-volname", "mcother", dmg[other]) or connect(mnt)
+    if bad:
+        print(f"SKIP a drive connected again (hdiutil: {bad})")
+        return
+    os.environ["MCOMP_IMPORT_MIN_FREE_GB"] = "0.01"          # it's a small drive
+    try:
+        vols, copies, src = (os.path.join(mnt, d) for d in ("vols", "copies", "src"))
+        for d in (vols, copies, src):
+            os.makedirs(d)
+        open(os.path.join(src, "f.txt"), "w").write("x\n")
+        for n in ("rcnew", "rcdata", "rcblank"):
+            quiet(storage.cmd_volume_create, Args(name=n, size="16M", dir=vols))
+        for n in ("rcref", "rcoldref"):
+            quiet(storage.cmd_refdisk_create, Args(name=n, src=src, dir=vols))
+        for n in ("rcs3", "rcolds3", "rcnos3"):
+            quiet(storage.cmd_volume_create, Args(name=n, s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9",
+                                                  region=None, prefix="team", dir=copies, size=None, folder=None))
+        vol = {n: storage.reg_load("volume", n) for n in ("rcnew", "rcdata", "rcblank", "rcs3", "rcolds3", "rcnos3")}
+        ref = {n: storage.reg_load("refdisk", n) for n in ("rcref", "rcoldref")}
+        formatted(vol["rcdata"])
+        down = 'case "$1" in bisync) echo b > "$2/from-bucket.txt" ;; esac\nexit 0\n'
+        for n in ("rcs3", "rcolds3"):
+            r, _ = sync_with(vol[n], down)
+            check(f"(the S3 volume {n} syncs before its drive is taken off)", r["ok"], r.get("summary"))
+        for n in ("rcdata", "rcblank", "rcolds3", "rcnos3"):
+            vol[n] = as_recorded_before("volume", storage.reg_load("volume", n))
+        ref["rcoldref"] = as_recorded_before("refdisk", ref["rcoldref"])
+        was = os.stat(mnt).st_dev
+        bad = hdiutil("detach", "-quiet", "-force", mnt) or connect(other) or connect(mnt)
+        if bad or os.stat(mnt).st_dev == was:
+            print(f"SKIP a drive connected again ({bad or 'it kept its device number'})")
+            return
+        items, problems = planned("rcnew")
+        check("a volume on a drive that was connected again still starts, bound to the file as it's numbered now",
+              not problems and items and items[0]["ident"] == numbers(vol["rcnew"]["path"]), (items, problems))
+        items, problems = planned("", "rcref")
+        check("...and so does a reference disk", not problems and items
+              and items[0]["ident"] == numbers(ref["rcref"]["path"]), (items, problems))
+        items, problems = planned("rcs3")
+        r, _ = sync_with(vol["rcs3"], "exit 0\n")
+        check("...and an S3 volume's local copy, which still syncs", not problems and items and r["ok"],
+              (problems, r.get("summary")))
+        items, problems = planned("rcdata")
+        check("a volume recorded by an earlier version is known by the filesystem on it (the volume's own UUID)",
+              not problems and items, problems)
+        items, problems = planned("", "rcoldref")
+        check("...a reference disk by its label", not problems and items, problems)
+        items, problems = planned("rcolds3")
+        r, _ = sync_with(vol["rcolds3"], "exit 0\n")
+        check("...and an S3 volume's local copy by the files its last sync left there", not problems and items and r["ok"],
+              (problems, r.get("summary")))
+        os.environ.update(MCOMP_VOLUMES="rcnew rcdata", MCOMP_REFDISKS="rcref rcoldref")
+        try:
+            e = raises(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
+        finally:
+            storage.release_locks(storage.vm_name(), storage.lab_root())
+            storage.clear_state()
+            os.environ.update(MCOMP_VOLUMES="", MCOMP_REFDISKS="")
+        got = [storage.reg_load("volume", n) for n in ("rcnew", "rcdata", "rcs3", "rcolds3")] \
+            + [storage.reg_load("refdisk", n) for n in ("rcref", "rcoldref")]
+        check("a start (for an S3 volume, a sync) brings each record up to date: the drive's UUID, and today's numbers",
+              e is None and all(r.get("drive") == got[0].get("drive") and str(r["drive"]).startswith("uuid:")
+                                and r["ident"] == numbers(r["path"]) for r in got), (e, got))
+        rec = vol["rcblank"]
+        items, problems = planned("rcblank")
+        said = " ".join(problems)
+        check("one recorded by an earlier version with nothing on it to know it by is refused, with what to do",
+              not items and "can't be told" in said and "move" in said and "volume delete rcblank" in said
+              and "volume create rcblank" in said, (items, problems))
+        e = raises(storage.cmd_volume_delete, Args(name="rcblank", yes=True))
+        check("...and its delete leaves that file alone, saying the same", e is not None and "move" in e
+              and os.path.exists(rec["path"]) and storage.reg_load("volume", "rcblank"), e)
+        os.rename(rec["path"], rec["path"] + ".aside")
+        e = raises(quiet, lambda: storage.cmd_volume_delete(Args(name="rcblank", yes=True))) \
+            or raises(quiet, lambda: storage.cmd_volume_create(Args(name="rcblank", size="16M", dir=vols)))
+        check("...which works: the file moved away, the volume is deleted and made again", e is None
+              and os.path.exists(rec["path"] + ".aside") and not planned("rcblank")[1], e)
+        items, problems = planned("rcnos3")
+        r, _ = sync_with(vol["rcnos3"], "exit 0\n")
+        check("an S3 volume's copy no sync has filled can't be told either: not attached, not synced, with what to do",
+              not items and "volume delete rcnos3" in " ".join(problems) and not r["ok"]
+              and "volume delete rcnos3" in r.get("summary", ""), (problems, r.get("summary")))
+        # The rest of what a volume goes through, each on a record from before the drive was connected again.
+        full = storage.reg_load("volume", "rcdata")
+        old = dict(full, ident=[was, full["ident"][1]])
+        for what, op in (("grown", lambda: storage.cmd_volume_resize(Args(name="rcdata", size="24M"))),
+                         ("checkpointed", lambda: storage.cmd_checkpoint(Args(op="save", name="rc"))),
+                         ("rolled back", lambda: storage.cmd_checkpoint(Args(op="restore", name="rc")))):
+            storage.reg_save("volume", dict(storage.reg_load("volume", "rcdata"), ident=old["ident"]))
+            os.environ["MCOMP_VOLUMES"] = "rcdata"
+            try:
+                e = raises(quiet, op)
+            finally:
+                os.environ["MCOMP_VOLUMES"] = ""
+            check(f"a volume on a drive that was connected again can be {what}", e is None and not planned("rcdata")[1],
+                  (e, planned("rcdata")[1]))
+        for kind, n, rec, drop in (("volume", "rcdata", full, storage.cmd_volume_delete),
+                                   ("volume", "rcs3", vol["rcs3"], storage.cmd_volume_delete),
+                                   ("refdisk", "rcref", ref["rcref"], storage.cmd_refdisk_delete)):
+            now_ = storage.reg_load(kind, n)
+            storage.reg_save(kind, dict(now_, ident=[was, now_["ident"][1]]))
+            e = raises(quiet, lambda: drop(Args(name=n, yes=True)))
+            left = storage.stage_folder(rec) if rec["kind"] == "s3" else rec["path"]
+            check(f"...and deleted ({rec['kind']}: {'its staging folder' if rec['kind'] == 's3' else 'its image'} goes)",
+                  e is None and not storage.reg_load(kind, n) and not os.path.lexists(left), (e, left))
+    finally:
+        os.environ.pop("MCOMP_IMPORT_MIN_FREE_GB", None)
+        for n in ("rcnew", "rcdata", "rcblank", "rcs3", "rcolds3", "rcnos3"):
+            storage.reg_delete("volume", n)
+        for n in ("rcref", "rcoldref"):
+            storage.reg_delete("refdisk", n)
+        for at in (mnt, other):
+            hdiutil("detach", "-quiet", "-force", at)
+
+
+def test_told_by_drive():
+    """Which file a record means, short of taking a drive off: a record from before the drive was kept, another drive at the
+    same path, a network drive under another name, a copy in the image's place."""
+    rec = make_volume("tbd")
+    check("a new volume's record names its drive by the UUID the drive itself holds",
+          str(rec.get("drive", "")).startswith("uuid:"), rec)
+    as_recorded_before("volume", rec)
+    os.environ["MCOMP_VOLUMES"] = "tbd"
+    try:
+        e = raises(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
+        got = storage.reg_load("volume", "tbd")
+        storage.release_locks(storage.vm_name(), storage.lab_root())
+        check("an earlier version's record (device and inode number, both still right) is read as before, and its first "
+              "start adds the drive", e is None and got == rec, (e, got))
+        # Another start's plan is made, and meanwhile the volume is rolled back: the newer record stays.
+        storage.reg_save("volume", as_recorded_before("volume", rec))
+        real, newer = storage.reg_load, dict(rec, ident=[1, 2])
+
+        def raced(kind, name):
+            if name == "tbd":
+                storage.reg_save("volume", newer)
+            return real(kind, name)
+        fd = os.open(rec["path"], os.O_RDONLY)
+        stale = {k: v for k, v in rec.items() if k != "drive"}
+        storage.reg_load = raced
+        try:
+            storage.remember("volume", stale, fd)
+        finally:
+            storage.reg_load = real
+            os.close(fd)
+        check("...but never over a record that changed meanwhile", storage.reg_load("volume", "tbd") == newer,
+              storage.reg_load("volume", "tbd"))
+    finally:
+        os.environ["MCOMP_VOLUMES"] = ""
+        storage.clear_state()
+    elsewhere = dict(rec, drive="uuid:11111111-2222-4333-8444-555555555555")
+    storage.reg_save("volume", elsewhere)
+    items, problems = planned("tbd")
+    check("a file with the right inode number on another drive isn't the volume's (every drive has such numbers)",
+          not items and "can't be told" in " ".join(problems), (items, problems))
+    formatted(rec)
+    items, problems = planned("tbd")
+    check("...unless it holds the volume's own filesystem (the drive reached under another name)",
+          items and not problems, (items, problems))
+    storage.reg_save("volume", rec)
+    os.environ["MCOMP_VOLUMES"] = "tbd"
+    try:
+        e = raises(quiet, lambda: storage.cmd_checkpoint(Args(op="save", name="tbd")))
+    finally:
+        os.environ["MCOMP_VOLUMES"] = ""
+    snap = storage.snapshot_path(rec["path"], storage.vm_name(), "tbd")
+    check("(the volume has a checkpoint)", e is None and os.path.exists(snap), e)
+    os.rename(rec["path"], rec["path"] + ".orig")
+    shutil.copyfile(rec["path"] + ".orig", rec["path"])
+    items, problems = planned("tbd")
+    said = " ".join(problems)
+    check("a copy in the image's place is another file (it's bound to the one that was made), refused with what to do",
+          not items and "another file is in its place" in said and "Put the original back" in said
+          and "volume delete tbd" in said, (items, problems))
+    e = raises(quiet, lambda: storage.cmd_volume_delete(Args(name="tbd", yes=True)))
+    check("...its delete is refused before anything is touched, the checkpoint's snapshot included",
+          e is not None and os.path.exists(rec["path"]) and os.path.exists(snap)
+          and storage.snapshots_of("tbd"), e)
+    # A drive whose files get new numbers when it's connected (some network drives): what's on the image tells.
+    real = storage.drive_of
+    storage.drive_of = lambda fd: (real(fd)[0], False)
+    try:
+        items, problems = planned("tbd")
+        check("where files don't keep their numbers, the volume's own filesystem on the image tells it",
+              items and not problems, (items, problems))
+        with open(rec["path"], "r+b") as f:
+            f.seek(1024)
+            f.write(bytes(1024))
+        items, problems = planned("tbd")
+        check("...and without it, the image can't be told", not items and "can't be told" in " ".join(problems),
+              (items, problems))
+    finally:
+        storage.drive_of = real
+    os.replace(rec["path"] + ".orig", rec["path"])
+    e = raises(quiet, lambda: storage.cmd_volume_delete(Args(name="tbd", yes=True)))
+    check("(the original back in its place, the volume is deleted, its snapshot too)", e is None
+          and not os.path.exists(rec["path"]) and not os.path.exists(snap), e)
+
+
 def test_s3_staging():
     """Recheck 2 N2: files bound for the shared copy are made and quarantined in a staging folder no VM sees, on
     the same disk, and renamed into place; the staging folder can't be shared."""
@@ -3220,6 +3479,8 @@ def main():
         test_rclone_planted()
         test_s3_real_rclone()
         test_image_paths()
+        test_reconnected_drive()
+        test_told_by_drive()
         test_s3_staging()
         test_checkpoint_order()
         test_space_pools()

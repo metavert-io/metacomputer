@@ -2203,8 +2203,10 @@ Common to every kind:
   folder is refused. Reference disks are packed through descriptors that never follow a link
   (sparse-aware, bounded to the size checked and to the space above the reserve). Registered
   paths are recorded in the kernel's own spelling (no firmlink, case or Unicode alias) and
-  walked from `/` one folder at a time without following any link, images are bound to the
-  device and inode recorded when they were made (no re-binding in place), the folders holding images
+  walked from `/` one folder at a time without following any link, and images are bound to the
+  file that was made: by its inode number and the UUID its drive holds, or, when one of them isn't the recorded one,
+  by what's in it (the filesystem's UUID, a reference disk's label), except where files keep their numbers for good
+  (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
   through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,

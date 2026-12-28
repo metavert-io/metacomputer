@@ -854,10 +854,17 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   each `openat(..., O_NOFOLLOW | O_DIRECTORY)` relative to the last, so no link anywhere in a
   path is followed. Paths are registered as the kernel spells them (`fd_path` of the checked
   descriptor), and a record in any other spelling is refused. Images (disk volumes, reference
-  disks), S3 local copies and their staging folders record their device and inode when made
-  (there's no re-binding: an item without one is deleted and created again), and
-  `open_image` checks them at every start, checkpoint, restore, resize and delete. A staging
-  folder is a `stage` item for the lock rules: no folder record of any VM may overlap it, while
+  disks) and S3 local copies record their device and inode number when made (`made_at`; there's
+  no re-binding: an item without them is deleted and created again), and their drive (`drive_of`:
+  the UUID its filesystem holds; for a network drive without one, its type and what it's mounted
+  from), as macOS may give a drive another device number each time it's connected. `is_made`
+  compares the drive and the inode number (for a record without a drive, the device number) at
+  every start, checkpoint, restore, resize, delete and sync. Where one of them differs, what the
+  item holds decides (`says_whose`: the filesystem's UUID, a reference disk's label, a file of an
+  S3 copy that's as the last sync left it), except that on a filesystem whose files keep their
+  numbers another number is another file. The record is brought up to date once the item is held
+  (`remember`). A staging folder records its device and inode number (`is_stage`), and is a
+  `stage` item for the lock rules: no folder record of any VM may overlap it, while
   a create or a sync holds it. Its temporary names carry a session prefix recorded in
   `storage/s3/NAME/stage-sessions.json` before use; cleanup removes only those. A new
   item's folder (`destination`: `--dir` or `STORAGE_DIR`, resolved once, then walked) is
