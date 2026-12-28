@@ -131,6 +131,13 @@ look_first() {
   found "$taken" "accounts named $taken that aren't metacomputer's. The setup makes its own under these names"
   grep -Eiq '^[[:space:]]*Include[[:space:]].*sshd_config\.d/' /etc/ssh/sshd_config \
     || found yes "an /etc/ssh/sshd_config without the line 'Include /etc/ssh/sshd_config.d/*.conf', which Ubuntu's has at its top. The setup's SSH settings go in that folder"
+  # (A list with the maintenance account on it is the setup's own, from one that was cut off.)
+  got="$(sshd -T 2>/dev/null | list '
+    $1 == "allowusers" { add("AllowUsers", $2) }
+    $1 == "allowgroups" { add("AllowGroups", $2) }
+    $1 == "usepam" && $2 == "no" { add("UsePAM", "no") }')"
+  case "$got" in *"$AUSER"*) ;;
+    *) found "$got" "sshd settings that keep metacomputer's accounts out: $got. The setup brings a list of its own, with theirs and $OWNER" ;; esac
   systemctl is-enabled --quiet systemd-networkd.service 2>/dev/null || systemctl is-enabled --quiet NetworkManager.service 2>/dev/null \
     || found yes "a network that isn't run by systemd-networkd or NetworkManager. The setup's firewall needs one of the two"
   # (Names come from the server's programs: only plain characters of theirs reach a terminal.)

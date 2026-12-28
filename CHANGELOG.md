@@ -79,12 +79,13 @@ All notable changes to metacomputer are recorded here. The format follows
   and some packages, switched services off and changed how the server updates itself, and nothing said so. It takes
   nothing off now, and leaves services and updates as they are; a settings file of yours that it writes over is kept in
   `/var/lib/metacomputer/replaced`. Before its first change it looks for what its firewall, SSH settings and desktop would
-  end there (a website, a database, a folder on a NAS, another account's SSH key and the like), and when it finds any it
-  names it and stops with nothing changed. docs/remote.md now says what the setup changes, and what taking it off again
-  doesn't put back. What to do: read that before you give metacomputer a server. Automatic updates aren't switched on for
-  you there any more: when yours are off, run `sudo apt update && sudo apt upgrade` now and then. On a server that an
-  earlier version set up, `sudo rm /etc/apt/preferences.d/metacomputer-no-snap` lets snapd be installed again (`build`
-  does that too); the data of the snaps it removed is only in your own backups.
+  end there (a website, a database, a folder on a NAS, another account's SSH key and the like) and for what it can't work
+  with (an `AllowUsers` line without its accounts, say), and when it finds any it names it and stops with nothing changed.
+  docs/remote.md now says what the setup changes, and what taking it off again doesn't put back. What to do: read that
+  before you give metacomputer a server. Automatic updates aren't switched on for you there any more: when yours are off,
+  run `sudo apt update && sudo apt upgrade` now and then. On a server that an earlier version set up, `sudo rm
+  /etc/apt/preferences.d/metacomputer-no-snap` lets snapd be installed again (`build` does that too); the data of the
+  snaps it removed is only in your own backups.
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell

@@ -79,7 +79,7 @@ class GuestRoot:
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "guest", "-f",
                         self.p("/etc/ssh/ssh_host_ed25519_key")], check=True)
         self.write("/etc/ssh/sshd_config", f"Include {self.d}/etc/ssh/sshd_config.d/*.conf\n"
-                   f"HostKey {self.d}/etc/ssh/ssh_host_ed25519_key\nX11Forwarding yes\nPrintMotd no\n")
+                   f"HostKey {self.d}/etc/ssh/ssh_host_ed25519_key\nUsePAM yes\nX11Forwarding yes\nPrintMotd no\n")
         self.answers = {
             "dpkg --print-architecture": arch, "systemctl is-enabled --quiet systemd-networkd.service": "",
             "dpkg-query -W -f=${Version} libreoffice-core": "4:24.2.7-0ubuntu0.24.04.4",

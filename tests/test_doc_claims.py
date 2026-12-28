@@ -3206,10 +3206,11 @@ CLAIMS = [
                         r"cleared so they open again", lambda m: stop_cleared()),
     # Your own server: what its setup changes, leaves alone and looks for first.
     ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
-    ("docs/remote.md", r"What these changes would end, it names, and stops with nothing changed:\s+programs that other computers can "
-                       r"reach \(a website, a database, a VPN\), programs that talk to private addresses, folders\s+and disks of other "
-                       r"computers, what Tailscale serves, a desktop, other accounts with an SSH key, a DNS server at a private\s+"
-                       r"address that programs ask without `systemd-resolved`", lambda m: owner_looked_first()),
+    ("docs/remote.md", r"What these changes would end, or the setup can't work with, it names, and stops\s+with nothing changed: programs "
+                       r"that other computers can reach \(a website, a database, a VPN\), programs that talk to\s+private addresses, "
+                       r"folders and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH\s+key, SSH "
+                       r"settings that keep metacomputer's accounts out \(`AllowUsers`, say\), a DNS server at a private address that\s+"
+                       r"programs ask without `systemd-resolved`", lambda m: owner_looked_first()),
     ("docs/remote.md", r"No other account, no\s+root, no passwords, and no forwarding",
      lambda m: all(re.search(rf"^{x}$", raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf"), re.M) for x in (
          "PermitRootLogin no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding no",
@@ -6912,7 +6913,7 @@ def owner_looked_first():
             and all(w in before for w in (
                 "programs that other computers can reach: ", "programs that talk to other computers: ", "folders of other computers: ",
                 "disks over the network", "what Tailscale serves", "a desktop of its own", "other accounts that sign in over SSH with a key: ",
-                "a DNS server that programs ask themselves: "))
+                "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: "))
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
 
 

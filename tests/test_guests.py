@@ -2469,6 +2469,9 @@ def first_look_checks(td):
     def no_include(g):
         g.write("/etc/ssh/sshd_config", "".join(ln for ln in open(g.p("/etc/ssh/sshd_config")) if not ln.startswith("Include")))
 
+    def no_pam(g):
+        g.write("/etc/ssh/sshd_config", open(g.p("/etc/ssh/sshd_config")).read().replace("UsePAM yes", "UsePAM no"))
+
     stops = {   # what's there: (how, what the message has to say)
         "a web server": (dict(sockets=NGINX), ["nginx", "80, 443"]),
         "a database on one address of its own": (dict(
@@ -2495,6 +2498,10 @@ def first_look_checks(td):
                                                                     ("old", "# none\n"))}), ["git", "deploy"]),
         "an account of its own named as one of the setup's": (dict(accounts=[("cua", 1001)]), ["cua"]),
         "sshd settings that don't read sshd_config.d": (dict(prepare=no_include), ["Include /etc/ssh/sshd_config.d/*.conf"]),
+        "sshd settings that let in only the accounts and groups they name": (dict(files={
+            "/etc/ssh/sshd_config.d/50-mine.conf": "AllowUsers jon deploy\nAllowGroups staff\n"}),
+            ["AllowUsers (jon, deploy)", "AllowGroups (staff)"]),
+        "an sshd that lets in no account without a password, as metacomputer's are": (dict(prepare=no_pam), ["UsePAM (no)"]),
         "a network that something else runs": (dict(answers={f"systemctl is-enabled --quiet {u}.service": [1, ""] for u in (
             "systemd-networkd", "NetworkManager")}), ["systemd-networkd or NetworkManager"]),
         "sockets that can't be listed": (dict(answers={"ss -Hantup": [1, ""]}), ["couldn't"])}
@@ -2505,6 +2512,8 @@ def first_look_checks(td):
         "systemd-resolved asking the router, over TCP": dict(sockets=resolver),
         "Tailscale, serving nothing": dict(answers={"tailscale serve status --json": "{}\n"}),
         "root's own SSH keys (its SSH sign-in ends: the page says so)": dict(files={"/root/.ssh/authorized_keys": key}),
+        "metacomputer's own list of who signs in, from a setup that was cut off": dict(files={
+            "/etc/ssh/sshd_config.d/10-metacomputer.conf": "AllowUsers cua cuaadmin mcfill mcproxy jon\n"}),
         "the desktop of a setup that was taken off": dict(prepare=link("/usr/lib/systemd/system/lightdm.service", unit),
                                                           files={"/etc/lightdm/lightdm.conf.d/50-metacomputer.conf": "[Seat:*]\n"}),
         "(a provider's computer, never looked at) a web server": dict(kind="made", sockets=NGINX)}
