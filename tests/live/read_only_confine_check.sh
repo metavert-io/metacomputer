@@ -616,7 +616,7 @@ line(len(pairs) == 2 and all(p == g != os.getpgrp() for p, g in pairs),
      f"two processes left for the run's end, each in a process group of its own before the script ends: {pairs}")
 print(f"     (left for the run's end to stop, in session {sid}: mcomp-outlive-chain and mcomp-outlive-sleep. "
       "After the run, its answer has no note about processes left, and "
-      "`metacomputer sh 'pgrep -af mcomp-outlive || echo none left'` says none left)")
+      "`metacomputer sh -c 'pgrep -af mcomp-outlive || echo none left'` says none left)")
 sys.exit(min(fails, 100))
 PY
 fails=$((fails + $?))

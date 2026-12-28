@@ -1679,8 +1679,13 @@ final class UnlockServer {
         if let w = windowID { base["window_id"] = w }
         /// One step in the VM: the fill account's secret-fill (page mode) or the desktop account's human-mode script.
         func guest(_ request: [String: Any], _ value: [UInt8]?) throws -> [String: Any] {
-            human ? try runner.human(t, request: request, value: value, timeout: TimeInterval(min(60, remaining())))
-                  : try runner.fill(t, request: request, value: value, timeout: TimeInterval(min(60, remaining())))
+            if human { return try runner.human(t, request: request, value: value, timeout: TimeInterval(min(60, remaining()))) }
+            var r = try runner.fill(t, request: request, value: value, timeout: TimeInterval(min(60, remaining())))
+            // The same fill with --human is one this would take (above): say so.
+            if r["reason"] as? String == noPageChrome, field != "text", selector == nil, profile == nil, browserPID == nil {
+                r["reason"] = noPageChromeOrHuman
+            }
+            return r
         }
         // --origin: the one site the caller checked; a tab on any other of the secret's sites is refused, not filled.
         var origins = only.map { [$0] } ?? s.origins
@@ -2518,7 +2523,7 @@ func sessionFailure(_ status: Int32, profile: String, saving: Bool) -> String {
 func sealedSessionRefusal(_ r: ProcResult) -> String? {
     guard r.status == 255, String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") else { return nil }
     return "the VM refused the desktop account's static key: sealed sessions need SSH_AUTH=key for now "
-        + "(a VM on SSH certificates refuses it; fills and API tokens use their own accounts and still work)"
+        + "(a VM on SSH certificates refuses it; page-mode fills and API tokens use their own accounts and still work)"
 }
 
 // MARK: - the events hook

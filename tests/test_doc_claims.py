@@ -10,7 +10,8 @@ An independent review once found SECURITY.md, the README and the CHANGELOG promi
   setting that keeps it. Numbers the phrase captures are compared with the code's.
 - Broader checks below it: every settings table against config/defaults.env, the code's own fallbacks for the
   security settings, the gateway's refusal list both ways, the mcomp-vm flags, pinned versions and digests,
-  what the docs say about recordings, the tests release.sh runs, and absolute claims no doc may make.
+  what the docs say about recordings, the tests release.sh runs, absolute claims no doc may make, and sentences the
+  code has outgrown.
 
 When a row fails, the doc or the code changed without the other. Make them agree again; if the promise got
 weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses its row in the same change.
@@ -124,6 +125,7 @@ with clean_env():
     import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
+    import placement  # noqa: E402
     import vm_claude  # noqa: E402
     import vm_shell  # noqa: E402
     import wirelimits  # noqa: E402
@@ -139,6 +141,29 @@ CODES, HUMAN = "vault/Codes.swift", "vault/Human.swift"
 
 def human_script():
     return re.search(r'let humanFillScript = #"""\n(.*?)\n"""#', raw(HUMAN), re.S).group(1)
+
+
+def human_fills():
+    """The fields `secrets fill --human` takes: what `fill` takes without the ones it refuses there."""
+    takes = re.search(r'guard \[([^\]]*)\]\.contains\(field\) else \{ throw usageError\("--field password', raw(CMDS)).group(1)
+    refused = re.findall(r'guard field != "(\w+)", a\.last\("profile"\) == nil', raw(CMDS))
+    fields = [f for f in re.findall(r'"(\w+)"', takes) if f not in refused]
+    browsers = ast.literal_eval(re.search(r"^BROWSERS = (\{.*\})$", human_script(), re.M).group(1))
+    return fields if refused and all(f'"{f}": {{' in human_script() for f in fields) and {"firefox", "chrome"} <= browsers else []
+
+
+def on_only_checks():
+    """--on PLACE refuses when the computer there isn't the one whose settings are loaded; it loads no other's."""
+    src = raw("bin/metacomputer")
+    body = src[src.index("on_resolve() {"):src.index('if [ "$MC_ON_GIVEN" = 1 ]; then')]
+    return '[ "$r" = "$VM_NAME" ] || die "--on $MC_ON_ARG means the computer $r' in body and "mc_load_settings" not in body
+
+
+def page_profiles():
+    """The bounded driver profiles that allow browser_prepare, which page mode starts with."""
+    folder = "config/driver-profiles"
+    return sorted(f[:-5] for f in os.listdir(os.path.join(LAB, folder))
+                  if f.endswith(".yaml") and re.search(r"^\s*- browser_prepare$", raw(f"{folder}/{f}"), re.M))
 
 
 def code_dialog_args_after_script():
@@ -3452,6 +3477,45 @@ CLAIMS = [
      lambda m: "the field is inside a frame, whose site the address bar doesn't show" in human_script()),
     ("SECURITY.md", r"a bar with no scheme counts only when the page's own address is https",
      lambda m: 'if not doc.startswith("https://"):' in human_script()),
+    ("skills/metacomputer/SECRETS.md", r"\*\*Human mode comes first for sign-ins\*\* \(`--human`\): the VM's regular Firefox, or a Chrome "
+                                       r"started with `launch_app`",
+     lambda m: human_fills() and "Sign-ins, sign-ups, checkout, account settings and posting: human mode first" in mcp_hub.HABITS),
+    ("skills/metacomputer/SECRETS.md", r"it takes `--field (\w+)`, `(\w+)` or `(\w+)`, and no `--selector`, `--profile` or `--browser-pid`",
+     lambda m: human_fills() == [m[1], m[2], m[3]]
+     and 'a.last("profile") == nil, a.last("selector") == nil, a.last("browser-pid") == nil else {' in raw(CMDS)),
+    ("skills/metacomputer/SECRETS.md", r"`metacomputer secrets fill myapp\.WEBHOOK_SECRET --field text` in page mode \(.*?`--human` takes no `text` secret\)",
+     lambda m: "text" not in human_fills()),
+    ("docs/guide.md", r"A fill works in two kinds of browser: with `--human`, the VM's regular Firefox or a Chrome started normally .*?; without it, "
+                      r"page-mode Chrome, which Cua Driver starts",
+     lambda m: bool(human_fills())),
+    ("docs/guide.md", r"runs `metacomputer secrets fill example --field username --human`, then `--field password --human`",
+     lambda m: {"username", "password"} <= set(human_fills())),
+    ("README.md", r"runs `metacomputer secrets fill demo --field username --human`, then the same for the password",
+     lambda m: {"username", "password"} <= set(human_fills())),
+    ("docs/moving-from-spaces.md", r"It opens the sign-in page in the VM's Firefox \(human mode\)",
+     lambda m: bool(human_fills()) and "request_site_login" not in raw("lib/mcp_hub.py") + raw("lib/mcp_lazy.py")
+     and "teleport_browser_session" not in raw("lib/mcp_hub.py") + raw("lib/mcp_lazy.py")),
+    ("SECURITY.md", r"\*\*Two kinds of browser\.\*\* A fill goes into page-mode Chrome, .*? or, with `--human`, into the focused field of the "
+                    r"VM's Firefox or of a Chrome started normally",
+     lambda m: bool(human_fills())),
+    ("SECURITY.md", r"Sealed sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates refuses, so for now "
+                    r"they need `SSH_AUTH=key`",
+     lambda m: "let r = try opsSSH(t, remote: humanFillRemote()" in raw(HUMAN) and "sealed sessions need SSH_AUTH=key for now" in raw(SERVER)
+     and "page-mode fills and API tokens use their own accounts and still work" in raw(SERVER)
+     and "page-mode fills and API tokens use their own accounts and still work" in raw("bin/metacomputer")),
+    ("skills/metacomputer/SKILL.md", r"a place \(\"a computer on this Mac\", \"the one in the cloud\"\) → the computer there, by where `list_computers` says each is",
+     lambda m: placement.PROVIDERS and all(placement.at(p, placement.CLOUD) for p in placement.PROVIDERS)
+     and '"place": v.get("place"), "where": v.get("where")' in raw("lib/mcp_lazy.py")),
+    ("skills/metacomputer/SKILL.md", r"`--on PLACE` alone only checks the place: it never switches computers",
+     lambda m: on_only_checks()),
+    ("docs/commands.md", r"By itself it checks the place and never switches computers: when the one there isn't the one the command would act on "
+                         r"without it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\); with `--os`, below, it narrows the choice",
+     lambda m: on_only_checks() and '[ -z "${MC_ON_ARG:-}" ] || args+=(--on "$MC_ON_ARG")' in raw("scripts/lib.sh")),
+    ("skills/metacomputer/SECRETS.md", r"the VM takes only bounded driver sessions \(`DRIVER_MODE=bounded`\): only its `(\w+)` profile "
+                                       r"\(`DRIVER_PROFILE`\) has page mode; with any other, hand the sign-in to the user",
+     lambda m: page_profiles() == [m[1]] and "human-mode fills need a standard driver session" in raw(HUMAN)),
+    ("docs/commands.md", r"`--on` keeps those at `PLACE` \(a place with none says so\)",
+     lambda m: "cloud" in placement.nothing_at("cloud") and all(placement.nothing_at(p) for p in placement.PROVIDERS)),
     ("SECURITY.md", r"a link to any other host is refused in fixed words, its host never\s+named or asked about",
      lambda m: "guard onSite.count == 1 else {" in raw(CODES) and "(other hosts aren't shown); nothing was opened" in raw(CODES)
      and "pick = parsed[0]" not in raw(CODES)),
@@ -7961,6 +8025,49 @@ def absolutes():
           [p for p in honest if ABSOLUTES.search(p)])
 
 
+# Sentences that were true once. A page that says what doesn't work yet goes wrong on the day the code can do it, and
+# nothing fails, so these name the ones that did: no doc may say them again while the code does it. Each: what the
+# sentence said, how it's told, and whether the code has outgrown it. The CHANGELOG keeps what was true at the time.
+OUTGROWN = [
+    ("a saved login is filled in page-mode Chrome only",
+     re.compile(r"\bfills? (?:works?|goes|go) only in (?:the |a )?page[- ]mode|\bfills? needs? (?:the |a )?(?:page-mode )?Chrome\b|"
+                r"\bpage-mode Chrome only\b|\bpage-mode Chrome\b[^.;:]{0,60}, not (?:in )?Firefox|"
+                r"\bFirefox\b[^.;:]{0,60} (?:isn't|aren't) supported", re.I),
+     lambda: bool(human_fills())),
+    ("every computer is on this Mac",
+     re.compile(r"\bevery computer is on this Mac\b|\bthis metacomputer has none set up\b|`--on cloud`: none\b", re.I),
+     lambda: bool(placement.PROVIDERS)),
+    ("something is coming in a later release",
+     re.compile(r"\b(?:is|are) coming (?:in|with|soon|later)\b|\b(?:point|later|future|coming) release (?:will )?(?:add|bring)s?\b", re.I),
+     lambda: True),
+]
+
+
+def outgrown():
+    print("nothing the docs say has been outgrown by the code")
+    docs = [f for f in public_docs() if f != "CHANGELOG.md"]
+    for what, pattern, now in OUTGROWN:
+        check(f"the code has outgrown “{what}”", now(), "it hasn't any more: take the row out, and say in the docs what's true")
+        hits = [f"{rel}: …{m.group(0)}…" for rel in docs for m in pattern.finditer(doc(rel))]
+        check(f"…and no doc ({len(docs)} files) says it", not hits, hits)
+    old = {0: ["Fills work only in page-mode Chrome (`browser_prepare`), not Firefox or human-mode Chrome",
+               "Fills need the page-mode Chrome that Cua Driver starts, not Firefox.",
+               "**Page-mode Chrome only.** Fills need Chrome that the driver started",
+               "Firefox and Chrome in human mode (the normal profile) aren't supported."],
+           1: ["Every computer is on this Mac: asked for one in the cloud, say this metacomputer has none set up.",
+               "`--on` keeps those at `PLACE` (`--on cloud`: none, saying so)"],
+           2: ["fills in human mode are coming with the one-time codes change",
+               "An MCP tool in the style of its `request_site_login` is coming in a point release", "A point release will add the two tools.",
+               "a point release adds the tool"]}
+    missed = [t for i, ts in old.items() for t in ts if not OUTGROWN[i][1].search(t)]
+    check("…and each pattern catches the sentences it's for", not missed, missed)
+    fine = ["A fill works in two kinds of browser: with `--human`, the VM's regular Firefox", "a tab in page-mode Chrome on the site",
+            "`--on cloud` with every computer on this Mac: this metacomputer has no cloud computers set up",
+            "aren't on macOS computers yet", "Fills in page-mode Chrome need a VM built with the locked fill account"]
+    wrong = [t for t in fine if any(p.search(t) for _, p, _ in OUTGROWN)]
+    check("…while true wording passes", not wrong, wrong)
+
+
 def main():
     run_claims()
     settings_tables()
@@ -7969,6 +8076,7 @@ def main():
     recordings()
     release_suites()
     absolutes()
+    outgrown()
     print(f"\n{len(CLAIMS)} promises pinned; " + (f"FAILED: {', '.join(FAILS)}" if FAILS else "all passed"))
     return 1 if FAILS else 0
 

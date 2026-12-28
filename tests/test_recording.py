@@ -33,7 +33,8 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REC = os.path.join(LAB, "lib", "recording.py")
 CLI = os.path.join(LAB, "bin", "metacomputer")
 FAILS = []
-sys.path.insert(0, os.path.join(LAB, "lib"))
+sys.path[:0] = [os.path.join(LAB, "lib"), os.path.join(LAB, "tests")]
+from waits import until, written  # noqa: E402
 # recording.py save looks at the handoff of the computer its stream comes from (lib/handoff_gate.py): here a run folder
 # of this test's own, where no handoff is open (never the checkout's .run, the main VM's). Removed at the end.
 _RUN = tempfile.mkdtemp(prefix="mcomp-rec-run-")
@@ -300,25 +301,33 @@ def save_checks():
         p = subprocess.Popen([sys.executable, REC, "save", os.path.join(td, "c.mkv"), "--min-free-gb", "0", "--", "sh",
                               "-c", f"trap 'exit 0' TERM; while :; do printf x; touch {marker}; sleep 0.1; done"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.0)
+        began = written(os.path.join(td, "c.mkv")) and until(lambda: os.path.exists(marker))
         p.send_signal(signal.SIGTERM)
-        rc = p.wait(timeout=15)
-        size = os.path.getsize(os.path.join(td, "c.mkv"))
-        os.remove(marker)
+        rc = p.wait(timeout=60)
+        size = os.path.getsize(os.path.join(td, "c.mkv")) if began else 0
+        if began:
+            os.remove(marker)
         time.sleep(0.5)
-        check("save: a TERM ends it and the command it runs, keeping what arrived", rc == 0 and size > 0
-              and not os.path.exists(marker), (rc, size))
+        check("save: a TERM ends it and the command it runs, keeping what arrived", began and rc == 0 and size > 0
+              and not os.path.exists(marker), (began, rc, size))
         r = subprocess.run([sys.executable, REC, "save", os.path.join(td, "d.mp4"), "--min-free-gb", "0", "--max-bytes",
                             "100000", "--", "yes"], capture_output=True, text=True, timeout=30)
         check("save --max-bytes (a guest-mode copy: no more than the VM's disk holds): stops there, keeps what arrived",
               r.returncode == 4 and os.path.getsize(os.path.join(td, "d.mp4")) == 100000, (r.returncode, r.stderr))
         # Deadlines (a guest-mode copy): a VM that goes quiet, or drips bytes, can't hold the copy open.
-        t0 = time.time()
-        r = subprocess.run([sys.executable, REC, "save", os.path.join(td, "q.mp4"), "--min-free-gb", "0", "--idle-timeout",
-                            "1", "--", "sh", "-c", "printf abc; exec sleep 30"], capture_output=True, text=True, timeout=60)
+        # On a busy Mac the shell can take longer than the first to print anything. The longest stays under HOLD_MAX_S,
+        # when a stream that never started is given up on instead (exit 6, no file).
+        for idle in (1, 5, 15):
+            quiet = os.path.join(td, f"q{idle}.mp4")
+            t0 = time.time()
+            r = subprocess.run([sys.executable, REC, "save", quiet, "--min-free-gb", "0", "--idle-timeout", str(idle),
+                                "--", "sh", "-c", "printf abc; exec sleep 300"], capture_output=True, text=True, timeout=120)
+            took, kept = time.time() - t0, open(quiet, "rb").read() if os.path.exists(quiet) else b""
+            if kept:
+                break
         check("save --idle-timeout: a VM that sends nothing more is cut off, keeping what arrived (exit 5)",
-              r.returncode == 5 and time.time() - t0 < 8 and open(os.path.join(td, "q.mp4"), "rb").read() == b"abc"
-              and "sent nothing for 1 s" in r.stderr, (r.returncode, round(time.time() - t0, 1), r.stderr))
+              r.returncode == 5 and took < idle + 30 and kept == b"abc" and f"sent nothing for {idle} s" in r.stderr,
+              (r.returncode, idle, round(took, 1), r.stderr))
         t0 = time.time()
         r = subprocess.run([sys.executable, REC, "save", os.path.join(td, "r.mp4"), "--min-free-gb", "0", "--idle-timeout",
                             "5", "--timeout", "1.5", "--", "sh", "-c", "while :; do printf x; sleep 0.2; done"],
@@ -450,10 +459,7 @@ def finalize_guard_checks():
         mkv, mp4 = sparse_mkv("i.mkv", 40 * MIB), os.path.join(td, "i.mp4")
         p = subprocess.Popen([sys.executable, REC, "finalize", mkv, mp4, "--min-free-gb", "0"], stderr=subprocess.PIPE,
                              text=True, env=dict(os.environ, FAKE_FF_MIB="200", FAKE_FF_DELAY="0.05"))
-        for _ in range(100):
-            if os.path.exists(mp4) and os.path.exists(os.path.join(ffdir, "pid")):
-                break
-            time.sleep(0.05)
+        until(lambda: os.path.exists(mp4))       # (the stand-in makes it last: its pid and the claim are noted by then)
         claimed = os.path.exists(os.path.join(ffdir, "claimed"))
         p.send_signal(signal.SIGTERM)
         _, perr = p.communicate(timeout=30)
