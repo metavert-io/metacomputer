@@ -117,12 +117,13 @@ ACTION = ("Run `metacomputer view --open` (Screen Sharing; paste the live-view p
 # `MCOMP_CONFIG=FILE metacomputer` for a settings file outside this checkout (as scripts/lib.sh mc_cmd names a config/vms/
 # VM in its hints). A bare `metacomputer handoff done` would act on the default computer, never this one. Worked out each
 # time: the hub gives these too (lib/secretmask.py for_this_computer), and the default can change while it runs.
-def cli_words():
-    name = os.environ.get("MCOMP_VM_NAME") or ""
+def cli_words(env=None):
+    env = os.environ if env is None else env
+    name = env.get("MCOMP_VM_NAME") or ""
     words = "metacomputer"
     if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", name):
         lab = os.path.realpath(owners.LAB)
-        cfg = os.path.realpath(os.environ["MCOMP_CONFIG"]) if os.environ.get("MCOMP_CONFIG") else ""
+        cfg = os.path.realpath(env["MCOMP_CONFIG"]) if env.get("MCOMP_CONFIG") else ""
         try:
             default = defaultvm.read(os.path.join(lab, "config", "default-vm"))
         except (defaultvm.Refused, OSError):
@@ -136,9 +137,9 @@ def cli_words():
     return words
 
 
-def named(text):
-    """text with each command it gives (`metacomputer ...` in backticks) naming this computer (cli_words)."""
-    return text.replace("`metacomputer ", "`" + cli_words() + " ")
+def named(text, env=None):
+    """text with each command it gives (`metacomputer ...` in backticks) naming this computer, or env's (cli_words)."""
+    return text.replace("`metacomputer ", "`" + cli_words(env) + " ")
 
 
 # These are the words of a guest whose live view is a VNC server in the guest. A guest whose live view is another (its

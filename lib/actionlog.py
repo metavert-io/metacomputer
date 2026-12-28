@@ -27,7 +27,8 @@ result summary and timing, and the calls the hub refused.
   checkpoint. It also sends the events of a log's records to a sink that takes them (docs/events.md, `actions`): while there
   is one, a command's own log has a follower too, so no command waits for a sink.
 - Typed text, values and scripts are replaced by their length unless
-  ACTION_LOG_TEXT=keep. Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
+  ACTION_LOG_TEXT=keep, and what a recording is told to hide (redact_values), with any text that names it, always is (redact).
+  Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
   details (lib/cardmask.py) and keys a site made (lib/secretmask.py, its stateless form) are masked.
 
@@ -62,7 +63,17 @@ NAMESPACE = "metacomputer-action-log"
 SIGNER = "metacomputer"
 FORMAT = 1
 ZERO = "0" * 64
-TEXT_KEYS = {"text", "value", "script", "password", "secret", "token"}
+# A call's arguments that hold typed text, a value, a script or a secret, by the driver's own list of its tools (a step's
+# check has value_contains): recorded as their size unless ACTION_LOG_TEXT=keep.
+TEXT_KEYS = {"text", "value", "value_equals", "value_contains", "prompt_text", "script", "password", "secret", "token"}
+# What a recording is told to hide: the driver promises to hold it in memory only, so it's never recorded, keep or not.
+MEMORY_KEYS = {"redact_values"}
+# The tools whose main argument is one of those, by every name the driver takes: a step written short ({"type_text": ...})
+# has it where the arguments go.
+TYPING_TOOLS = {"type_text", "type_text_chars", "type", "set_value", "set", "browser_type", "browser_select",
+                "browser_dialog", "clipboard_write", "run_script"}
+# Arguments that hold others. A string there (JSON sent as text, or words) can't be told apart field by field.
+HOLDER_KEYS = {"steps", "actions", "args", "arguments", "expect", "wait_for", "element"}
 EVERY_N, EVERY_S = 20, 60
 # A signer that doesn't answer (an agent or hardware key waiting for a touch or a
 # passphrase) is stopped after this long, and that counts as a failed signature.
@@ -301,15 +312,37 @@ def checkpoint_message(name, seq, head, final):
     return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode("utf-8", LONE)
 
 
-def redact(obj, depth=0):
-    if depth > 8:
-        return obj
-    if isinstance(obj, dict):
-        return {k: ({"redacted": True, "chars": len(v)} if k in TEXT_KEYS and isinstance(v, str)
-                    else redact(v, depth + 1)) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [redact(v, depth + 1) for v in obj]
-    return obj
+def _size(v):
+    """What a record keeps instead of a value: its length (a list's or an object's, how many it holds)."""
+    if isinstance(v, (dict, list)):
+        return {"redacted": True, "count": len(v)}
+    return {"redacted": True, "chars": len(v if isinstance(v, str) else json.dumps(v))}
+
+
+def _is_size(v):
+    """v is a size recorded instead of a value already (metacomputer sh's script), and holds nothing else."""
+    return (isinstance(v, dict) and v.get("redacted") is True and len(v) > 1
+            and all(type(n) is int for k, n in v.items() if k != "redacted") and set(v) <= {"redacted", "count", "chars"})
+
+
+def redact(v, keep=False, key=None):
+    """A call's arguments as they're recorded: what's typed (TEXT_KEYS) as its size only, whatever it was sent as, unless
+    keep; what a recording is told to hide (MEMORY_KEYS) always, and so is any text that names it (a script, JSON sent as
+    text), which may hold it. key: the argument v is the value of, or an item of; a string with none, or where other
+    arguments go, may hold any of them, so it counts as what's typed."""
+    if v is None or _is_size(v):
+        return v
+    if key in MEMORY_KEYS or key in TEXT_KEYS and not keep:
+        return _size(v)
+    if isinstance(v, dict):
+        return {k: redact(x, keep, k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [redact(x, keep, key) for x in v]
+    if isinstance(v, str) and any(k in v for k in MEMORY_KEYS):
+        return _size(v)
+    if not keep and (key in TYPING_TOOLS or isinstance(v, str) and (key is None or key in HOLDER_KEYS)):
+        return _size(v)
+    return v
 
 
 def result_mac_key(key):
@@ -491,7 +524,7 @@ class ActionLog:
             self.call_args[call_id] = (args, self._call_seq)   # (its window and order, for the result: _rule_site_read)
             while len(self.call_args) > 4096:
                 self.call_args.popitem(last=False)
-        rec = {"type": "call", "id": call_id, "tool": tool, "args": args if self.keep_text else redact(args)}
+        rec = {"type": "call", "id": call_id, "tool": tool, "args": redact(args, self.keep_text)}
         if client:
             rec["client"] = client
         self._add(rec)
@@ -538,7 +571,7 @@ class ActionLog:
         self._add(rec)
 
     def refused(self, tool, args, reason, client=None):
-        rec = {"type": "refused", "tool": tool, "args": args if self.keep_text else redact(args), "reason": reason[:300]}
+        rec = {"type": "refused", "tool": tool, "args": redact(args, self.keep_text), "reason": reason[:300]}
         if client:
             rec["client"] = client
         self._add(rec)

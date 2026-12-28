@@ -1556,7 +1556,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (181 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (218 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -1567,6 +1567,9 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
   only passed and failed ever mean that. A detail is one line of at most 200 characters with escapes shown as `?`. In
   the guest: a fresh 0700 folder from `mktemp -d` holding only checklib and the check, isolated Python, a checklib
   planted on `PYTHONPATH` never used, and the folder gone afterwards.
+- **Keys a site made, in what a check prints:** masked before a line of it is taken and cut, and left out as a piece
+  where the guest had cut it; the hub asked is the one of the task's own computer (stand-in hubs of two computers);
+  details that can't be checked become a note while the result stands; `task show` masks what an older version saved.
 - **Bench's results:** every check of both task sets, on an empty home and on one with the fixtures and a made-up
   outcome that passes, gives the same pass, score and items through `bench.check_task` (its `metacomputer ssh ops`
   stood in for) as through bench's old runner (`cd FOLDER && python3 -`); bench reaches the guest only through `ssh
@@ -1716,7 +1719,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (112 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (125 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1751,7 +1754,10 @@ call or an answer is recorded like any other text. A driver that answers a call
 before it's sent, again while it's being recorded, twice once it was sent (each with
 its id written in other ways a client may read as that one), or from its first bytes
 without reading the rest: the client and the log get one answer, the same one. An
-answer the hub passes on to no one is in the log as malformed. A call the log can't
+answer the hub passes on to no one is in the log as malformed. What's typed is
+recorded as its size whatever type it's sent as, in every argument the driver's own
+schema (`config/driver-mcp-cache.json`) calls typed or sensitive, and what a
+recording is told to hide never is, nor a text that names it. A call the log can't
 record (over a million values, nested over 100 levels deep, in a batch, with no id)
 never reaches the driver.
 
@@ -1869,7 +1875,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (153 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (172 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -1904,6 +1910,9 @@ checks:
 - the VM's text: field-like lines in a screen stay text, and a VM whose tmux hands
   back OSC 52, a screen clear or a bidi override has them shown escaped, plain and
   `--json`;
+- a key on the inner Claude's screen: masked wherever a screen is shown (plain, `--json`, a
+  failed step's, `start`, `read`, `wait`, `send --wait`), the screen withheld when it can't
+  be checked, and the step's own result kept;
 - the token is in no command line (`ps`, tmux's arguments), no file but the fake
   vault's (the signed action log with `ACTION_LOG_TEXT=keep` included), no output, and
   not in the environment of the `rm` the launcher runs (a recording `rm`);
@@ -2127,7 +2136,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   tail, and the limits taken from the settings; a command that exits nonzero or a
   copy cut short is reported (exit code, escaped stderr) and the evidence marked
   incomplete, keeping what arrived whole.
-- `python3 tests/test_termsafe.py` (24 checks): text from the VM and from pages reaches
+- `python3 tests/test_termsafe.py` (25 checks): text from the VM and from pages reaches
   the terminal escaped in `inspect`, `browser`'s profile list, `web` (its report, its
   messages and errors) and `record moments`; `web --json` stays exact. With a fake
   `ssh` writing escape sequences on stdout and stderr: `record start`, `record status`,
@@ -2818,7 +2827,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (614 checks, about 5 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (617 checks, about 5 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -3211,7 +3220,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (432 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (433 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -4055,7 +4064,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (654 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (792 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -4069,7 +4078,10 @@ in the test, so no file holds one whole.
   it holds in: a read, a read on a rule's site or in a shield, a command's output while a value is held): known formats
   anywhere, a labelled value (written `name=value` too, whole or its value; a random or non-word name is never taken
   for a name; a known format covering only the start of a value), a known format in the driver's hint or an id field,
-  a labelled value nested in a driver's field, and with every long random string a random string, a hex id, a UUID,
+  a labelled value nested in a driver's field, a key or a label right after a character written as a code (a line break
+  in JSON text, `%3D` in an address, a terminal's colour), a key of every format and a labelled one after a backslash that
+  may be the text's own or a code's, in plain text, JSON text and JSON inside it (whole, and the text still JSON), and
+  with every long random string a random string, a hex id, a UUID,
   base64, a key's shape, a code in groups, a pronounceable body and words each with a number; never the driver's
   follow-up and `name=number` pairs below a label, its element and snapshot ids, research files' names and paths (also
   after a `name=`), slugs, versions, a snake_case name, dates and times in a command's output, nor a sha256 prefix, a
@@ -4264,7 +4276,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (252 checks, 253 with the AP2 SDK, 254 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (281 checks, 282 with the AP2 SDK, 283 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -4294,7 +4306,8 @@ checkout doesn't offer refused); AP2 mandates (ES256 checked with openssl, their
 checkout naming another site, with `alg: none`, no merchant, two payable totals, a duplicate field or no checkout id
 refused, an agent card refusing an unverified checkout, one signature per checkout); Web Bot Auth (off, then on: the
 merchant gets the signature headers; the directory's signed headers); locking ending purchases; the hub's masks (card
-numbers with any separators, split across strings, as JSON numbers and in every message type; an open purchase's expiry,
+numbers with any separators, split across strings, as JSON numbers and in every message type; a part's field however
+it's named and however deep its value is; JSON and base64 sent as text, a file's bytes left whole; an open purchase's expiry,
 code, postal code and name; a message too large to check withheld; the mask before the hub's own tracing); and no card
 part in any output, the unlock terminal or the audit log. P1-P4, P8 and P9 (section 15, a vault of its own with a fresh
 copy of the stand-in Shop CLI and its Node, then the first vault again) are the payment rails' audit's findings, each

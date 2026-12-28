@@ -856,7 +856,8 @@ def execute(o, transport, header, script, deadline, base, on_tick, gate=None, co
 
 # --- printing ----------------------------------------------------------------------
 WITHHELD = b"[output withheld: metacomputer couldn't check it for secrets a site made]\n"
-MASK_INFO = {}      # the last masking's "strong" and "why" (capture_gate.mask_text), for the note under the output
+MASK_INFO = {}      # the last masking's "strong" and "why" (capture_gate.mask_text), for the note under the output;
+#                     "withheld" when it couldn't be checked
 
 
 def shown_parts(st):
@@ -883,6 +884,7 @@ def masked_streams(o, streams):
         it = iter(t.encode("utf-8", "surrogateescape") for t in texts)
         masked = {k: [next(it) for _ in parts[k]] for k in names}
     except Exception:       # noqa: BLE001  (capture_gate.Unknown, anything else: fail closed)
+        MASK_INFO["withheld"] = True
         hint = capture_gate.stale_hint()
         return {k: (WITHHELD[:-1] + f" ({hint})\n".encode() if hint else WITHHELD) for k in names}, 1
     out = {}
@@ -929,6 +931,19 @@ def mask_words(obj):
     return obj
 
 
+def hidden_notes(hid, where="in the output"):
+    """The lines under an output (or a screen: vm_claude.py) in which masked_streams hid some: how many, and why every
+    long random string is masked when it is."""
+    if not hid:
+        return []
+    lines = [f"hid {hid} secret(s) a site made {where} ({secretmask.MASK} or a handle); capture one in the "
+             "browser with `metacomputer secrets capture`, never by reading it here"]
+    if MASK_INFO.get("strong"):
+        lines.append(f"every long random string {where} is masked while a secret a site made is held or shown "
+                     "on the computer (a file's name, a slug or a version isn't). " + (MASK_INFO.get("why") or ""))
+    return lines
+
+
 def finish(o, res, exit_code):
     """Print the result (plain or JSON) and return the exit code."""
     streams = res.get("_streams") or {}
@@ -965,13 +980,7 @@ def finish(o, res, exit_code):
         if st and st["truncated"]:
             lines.append(f"{k} was {st['bytes']:,} bytes; kept its first and last {o['max_output'] // 2:,} (--max-output)")
     lines += [f"warning: {w}" for w in res.get("warnings") or []]
-    if hid:
-        lines.append(f"hid {hid} secret(s) a site made in the output ({secretmask.MASK} or a handle); capture one in the "
-                     "browser with `metacomputer secrets capture`, never by reading it here")
-        if MASK_INFO.get("strong"):
-            lines.append("every long random string in the output is masked while a secret a site made is held or shown "
-                         "on the computer (a file's name, a slug or a version isn't). " + (MASK_INFO.get("why") or ""))
-    lines = mask_words(lines)
+    lines = mask_words(lines + hidden_notes(hid))
     for line in lines:   # diagnostics are always escaped: they can carry the VM's words
         sys.stderr.write(f"metacomputer sh: {clean(line)}\n")
     return exit_code

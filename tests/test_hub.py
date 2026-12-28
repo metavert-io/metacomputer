@@ -201,7 +201,7 @@ for line in sys.stdin:
     elif name == "get_cursor_position":
         ok(mid, "Cursor at (1700, 950)", {"x": 1700, "y": 950, "source": "x11"})
     elif name in ("click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag",
-                  "move_cursor", "set_value", "launch_app", "mouse_button_down"):
+                  "move_cursor", "set_value", "launch_app", "mouse_button_down", "mouse_drag"):
         tok = a.get("element_token")
         if tok and tok.split(":")[0] not in snaps:
             ok(mid, f"unknown element_token {tok}", {"code": "stale_token"}, err=True)
@@ -5172,6 +5172,13 @@ def coord_checks():
                                                                     {"click": {"x": 20, "y": 20}},
                                                                     {"double_click": {"x": 30, "y": 30}}]})
     check("one list_windows for a whole batch of pixel steps", not res.is_error and n_lw() - before == 1, n_lw() - before)
+    n0 = len(calls())
+    res = h.call("drag", {"pid": 50, "window_id": W, "from_x": 10, "from_y": 10, "to_x": 200, "to_y": 200, "steps": 20})
+    res2 = h.call("mouse_drag", {"pid": 50, "window_id": W, "x": 200, "y": 200, "steps": 20})
+    check("a drag's own `steps` is a number (its moves), not a batch: both kinds of drag reach the driver with it",
+          not res.is_error and not res2.is_error
+          and [a.get("steps") for a in sent_args("drag", n0) + sent_args("mouse_drag", n0)] == [20, 20],
+          (res.text[:200], res2.text[:200]))
     shot()
     ws = json.loads(json.dumps(BASE_WINDOWS))
     ws[1]["bounds"].update(height=650)

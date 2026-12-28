@@ -570,6 +570,41 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **The inner Claude's screens are masked like the output of `metacomputer sh`** (`lib/vm_claude.py`, `lib/vm_shell.py`;
+  SECURITY.md "Claude inside the VM"). A key a site made is hidden on every screen `metacomputer claude` shows (`start`,
+  `read`, `wait`, `send --wait`, a failed step's), and a line says how many were (`secrets_hidden` with `--json`). A
+  screen that can't be checked is withheld and a note says why; what the step did still counts. With `ACTION_LOG=on`,
+  `claude keys` that spell something out are recorded as how many they were.
+- **`metacomputer task verify` masks keys a site made in what its checks print** (`lib/check.py`, `lib/tasks.py`;
+  SECURITY.md "Verified task outcomes") before a line of it is cut and saved; where the VM had cut a detail already, the
+  word at the cut is left out. Details that can't be checked are replaced by a note, and the result still counts. `task
+  show` masks the ones saved before, asking the hub of the computer the task ran on, whichever is selected; their files
+  keep what they had, so if a check of yours printed a key, delete that task's folder in `results/`.
+- **The action log keeps less of what's typed** (`lib/actionlog.py`; SECURITY.md "Signed action log"). The answer to a
+  page's dialog, the value a check compares, and typed text sent as a number, a list or JSON in one string are
+  recorded as their size, like other typed text. What a recording is told to hide (`redact_values`) is never recorded,
+  not with `ACTION_LOG_TEXT=keep` either, nor kept in a trace (`metacomputer trace`); a script or other text that
+  names it is recorded as its size. Logs and traces written before keep what they had: if you had `ACTION_LOG=on` and
+  passwords in `redact_values`, keep `logs/actions/` as safe as those passwords, or delete the files you don't need.
+- **Keys a site made are looked for in every field** (`lib/secretmask.py`; SECURITY.md "Keys a site makes (capture)").
+  One in a field named like an id, or written after two slashes, is masked like any other, and so is one that stands as
+  the user's name in an address. Only the driver's own ids, by their exact form, the labels your agents give their own
+  sessions and cursors, and the host of an address are left as they are. A key at the start of a line is found in JSON
+  text too, where the line break is written as `\n`, and so is one after a character an address writes as a code (`%3D`)
+  or after a terminal's colour; the handle holds the key without that code's letters. (Where a backslash may be the
+  text's own, as in `C:\new`, the key is masked with them.) The end of a password after
+  `password=` no longer shows when it goes on after a `!` or a dot and a label stands on a line before it. A command
+  line that `metacomputer inspect` cuts short (`guests/ubuntu/guest_inspect.py`) ends at a whole word.
+- **Card details are masked however a page names their field** (`lib/cardmask.py`; SECURITY.md "Paying for things"):
+  with hyphens, underscores or capitals in it, when it names two parts at once, and when the value is nested deeper in
+  it, however deep. JSON sent as text is checked by its fields' names and as text too, not as one or the other, and
+  stays valid JSON: a mask no longer cuts a line break written as `\n` in two, or takes an index for a security code. A
+  card number with a terminal's colour in the middle is found. A
+  picture or a sound is told by its own bytes, so text that calls itself one is checked like any other, and text sent
+  as base64 is checked as that text. The bytes of another file in a text (a PDF as base64, in a page's data: URL, say)
+  are seldom damaged now while a purchase is open. Less counts as a card detail inside such data (64 or more of
+  base64's characters in a row) than in other text: a card number only when it passes the card check (now and then a
+  file's own digits do), and an expiry or a postal code with letters only after a word that names it.
 - **`setup` from the plugin compares every file with a new copy of the repository** (`get.sh --confirm`;
   docs/install.md). When the folder already holds a checkout, it no longer asks that checkout's own git which files are
   the project's: it downloads a new copy (about 5 MB, into a temporary folder) and names each file that's changed, missing

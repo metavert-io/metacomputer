@@ -18,12 +18,13 @@ What counts as a credential is data (lib/secret_formats.json), never code:
 - a long, high-entropy string next to a label that names a key, secret, token or password (the same line or the two
   lines before it, an accessibility node whose name says so, or one of the two rows before it);
 - on a capture rule's site (the vault's capture-sites.json) and inside a `secrets capture --begin` shield: every long,
-  high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`: words_ok) while
-  a value is held or shown, the same but a run of words, short numbers and file extensions joined by hyphens,
-  underscores, dots or slashes (a file's name, a slug, a version: wordy());
-and never by a guess (a label nearby) in the driver's own ids (ID_KEYS, _DRIVER_ID) or the number in a `name=number`
-pair it writes (window_id=12345678): a `name=value` token whose name is lowercase words is passed over only when its
-value is digits alone or a driver id, and otherwise masked when either its value or the whole token qualifies.
+  high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`, `claude`, `task
+  verify`: words_ok) while a value is held or shown, the same but a run of words, short numbers and file extensions
+  joined by hyphens, underscores, dots or slashes (a file's name, a slug, a version: wordy());
+and never by a guess (a label nearby) in the driver's own ids (told by their shape: DRIVER_ID), the host of an address
+(https://host/...) or the number in a `name=number` pair the driver writes (window_id=12345678): a `name=value` token
+whose name is lowercase words is passed over only when its value is digits alone or a driver id, and otherwise masked
+when either its value or the whole token qualifies.
 It is a heuristic: a key in a format nobody listed, shown away from any label on a site no rule names, isn't caught
 (`secrets capture --begin` first covers that). A value, once found, is hidden wherever it appears in that message and
 in every later message from that computer while its handle lives. No field is left out because of its name: only an
@@ -43,6 +44,7 @@ import bisect
 import collections
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -75,6 +77,8 @@ MAX_TAKEN = 256                           # values --from captures took that the
 MEMO_MAX = 65536                          # one spans() call remembers this many answers (tokens, labels' windows)...
 MEMO_TOKEN_MAX = 256                      # ...for tokens up to this long
 MAX_DIGESTS = 65536                       # values every window's display keeps digests of (past it: it can't end)
+MAX_LABELS = 256                          # the labels its clients give their own sessions that the hub remembers...
+MAX_LABEL = 64                            # ...none longer than one can be
 PREROLL_S = 15                            # a handle found in a read: the key was on screen before the hub saw it
 BEGIN_MAX_S = 1800                        # a --begin shield lasts at most this long (default BEGIN_DEFAULT_S)
 BEGIN_DEFAULT_S = 600
@@ -117,13 +121,10 @@ DESK_CHANGED = ("a desktop window that the last list no longer shows as the desk
 SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦secret h…⟧): the value stays in the hub. "
                "Store one with `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`; never try to reveal it.")
 
-# Fields whose values are the driver's own ids, opaque tokens it minted or names it chose: never masked as a guess (a
-# known format or a value found elsewhere still is).
-ID_KEYS = {"element_token", "snapshot_id", "element_index", "parent_index", "tab_id", "target_id", "ref", "session", "capture_id", "window_id", "pid",
-           "app_name", "bundle_id", "continuation", "role", "node", "frame", "mode", "status", "code", "tree_format",
-           "coordinate_frame", "jsonrpc", "id", "type", "mimeType", "mime_type", "snapshot", "invalidated_snapshot_ids"}
-CUE_KEYS = {"name", "label", "title", "description", "placeholder", "aria_label", "arialabel", "help", "role_description"}
-VALUE_KEYS = {"value", "text", "content", "current_value", "valuetext", "value_text"}
+# The fields of an object that say what it is, and the ones that hold its value (an accessibility node's, a form field's),
+# as field_name() gives a field's name: the card masks (lib/cardmask.py) read the same ones.
+CUE_KEYS = {"name", "label", "title", "description", "placeholder", "arialabel", "help", "roledescription"}
+VALUE_KEYS = {"value", "text", "content", "currentvalue", "valuetext"}
 SCREEN_KEYS = ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail",
                "screenshot_file_path")
 # The tools whose results say which page a window shows, and how: a window's read (its tree, the browser's own address
@@ -156,7 +157,38 @@ _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
 GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format)
-_DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt)-[0-9a-f-]{36})$")
+# The driver's own ids, told by their shape and never by the field that holds one (a script's result has any fields it
+# likes): a snapshot and its elements, a page and its refs, a tab, its browser and a continuation, a capture. Never masked
+# as a guess (a known format, or a value found elsewhere, still is).
+DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt|bc)-[0-9a-f-]{36}|capture_[0-9a-f]{32}_[0-9a-f]{16})$")
+# An address: its scheme, right before a token that starts with two slashes, the host that token starts with, and what
+# else stands before the address's path. A scheme is a whole word, never the end of a longer one (secret_value://...):
+# only a web address may start right after other letters or digits (a terminal's colour code, text with no spaces).
+_SCHEME = re.compile(r"(?:(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}|(?<![_+.-])https?):\Z")
+_HOST = re.compile(r"//[a-z0-9-]{0,63}(?:/|\Z)")
+_AUTHORITY_MAX = 256                      # (a host has at most 253 characters)
+_AUTHORITY = re.compile(r"[^\s/?#\"'<>\\]{0,%d}" % _AUTHORITY_MAX)
+# A character written as a code, whose letters and digits aren't the text's: a terminal's colour; \n, \u201c or \x9c, as JSON
+# text and a program's own printing have them; %3D, as an address has it. A word ends before one, and one starts right after
+# it. All of a code but its first character is blanked in what's looked at, one for one, with a character that is no letter,
+# digit or space. (A colour's numbers have three digits at most: a longer one is the text's own.)
+BLANK = "\ufdd0"
+_COLOUR = r"\[[0-9]{0,3}(?:;[0-9]{0,3}){0,15}[A-Za-z]"
+_PAINT = re.compile("\x1b" + _COLOUR)
+_ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
+# After a backslash: in most texts it can be a code's or the text's own (C:\new), so every one that may start a code is
+# looked at both ways (only the one next to the letters counts, however many come before it: a pattern that took them all
+# would need the square of their number in steps). What JSON wrote leaves no doubt: there, backslashes go in pairs.
+_LETTERS = r"(?:u001[bB]|x1[bB]|033|e)" + _COLOUR + r"|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[bfnrt]"
+_CODES = re.compile(r"\\(?:" + _LETTERS + ")")
+_ESCAPES = re.compile(r"\\(?:(" + _LETTERS + r")|[\s\S])")
+# Where JSON wrote a part of a text: an object, a list with a string, a list or an object in it (after any numbers and such),
+# or a row of the driver's tree (its strings are written as JSON's).
+_WRITTEN = re.compile(r'^ *- \[\d{1,7}\] [a-z][a-z ]{0,40}? "(?P<row>.*)|\{(?=\s*")'
+                      r'|\[(?=\s*(?:(?:-?\d[\d.eE+-]*|true|false|null)\s*,\s*)*["\[{])', re.M)
+_DECODE = json.JSONDecoder().raw_decode
+_DIGIT, _LETTER = re.compile("[0-9]"), re.compile("[A-Za-z]")
+JSON_TRIES = 16                           # (how many parts that look like JSON and aren't, before a text's others aren't tried)
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
 # What image and sound files start with: a field is passed over only when its bytes are one of these.
@@ -167,6 +199,80 @@ class Unfinished(Exception):
     """The check couldn't finish: the caller doesn't pass the message on."""
 
 
+def own_names(labels):
+    """{a token of a label: [(the label, where in it the token starts)]}: how Detector.spans tells the agent's own labels
+    (CaptureState.know_labels) in a text."""
+    out = {}
+    for label in labels:
+        for m in _TOKEN.finditer(label):
+            out.setdefault(m.group(), []).append((label, m.start()))
+    return out
+
+
+def _blanked(m):
+    return m[0][0] + BLANK * (len(m[0]) - 1)
+
+
+def uncoloured(text):
+    """text to look in: a terminal's colours in it blanked, one for one, so every place in it stays the same. The same
+    object when it has none."""
+    return _PAINT.sub(_blanked, text) if "\x1b" in text else text
+
+
+def apart(text):
+    """The same, with the letters of all that may be a code after a backslash blanked too."""
+    return uncoloured(_CODES.sub(_blanked, text) if "\\" in text else text)
+
+
+def apart_json(text):
+    """The same for text that JSON wrote: only what is a code there, and the backslash of a quote."""
+    return _ESCAPES.sub(lambda m: _blanked(m) if m[1] else BLANK + '"' if m[0] == '\\"' else m[0], text)
+
+
+def _apart_too(text):
+    """apart, with an address's codes (%3D) blanked too."""
+    return _ENCODED.sub(_blanked, apart(text)) if "%" in text else apart(text)
+
+
+def _json_parts(text):
+    """[start, end) of each part of text that JSON wrote: all of it, or what _WRITTEN looks for."""
+    if text.lstrip()[:1] == '"':
+        with contextlib.suppress(ValueError, RecursionError):
+            json.loads(text)
+            yield 0, len(text)
+            return
+    at = failed = 0
+    while failed < JSON_TRIES and (m := _WRITTEN.search(text, at)):
+        s, at = m.span()
+        if m["row"] is None:
+            try:
+                at = _DECODE(text, s)[1]
+            except (ValueError, RecursionError):
+                failed += 1
+                continue
+        yield s, at
+
+
+class _Codes:
+    """The codes in a text. look: the text with all that may be a code's letters blanked. sure: with only those that can't
+    be the text's own, and the backslash of a quote in what JSON wrote."""
+
+    def __init__(self, text):
+        self.text, self.look = text, _apart_too(text)
+
+    @functools.cached_property
+    def sure(self):
+        text, out, at = self.text, [], 0
+        for s, e in _json_parts(text) if "\\" in text else ():
+            out += text[at:s], apart_json(text[s:e])
+            at = e
+        return _ENCODED.sub(_blanked, uncoloured("".join(out) + text[at:]))
+
+
+def _last_lines(text):
+    return "\n".join(text.rsplit("\n", 3)[-3:])
+
+
 # --- the detectors (data) ---------------------------------------------------------------------------------------------
 class Detector:
     def __init__(self, data):
@@ -175,8 +281,25 @@ class Detector:
         self.labelled = (int(data["labelled"]["min_len"]), float(data["labelled"]["min_bits"]))
         self.site_wide = (int(data["site_wide"]["min_len"]), float(data["site_wide"]["min_bits"]))
 
-    def known(self, text):
-        """[(start, end, kind)] of the known formats in text."""
+    def known(self, text, codes=None):
+        """[(start, end, kind)] of the known formats in text, as it stands and right after a code. None starts in letters
+        that can only be a code's, or ends with the backslash of a quote after it; what may start in the text's own letters
+        (C:\\npm_...) starts there. codes: the text's _Codes."""
+        codes = codes or _Codes(text)
+        look, raw = codes.look, self._known(text)
+        if "\\" not in text and look == text:
+            return raw
+
+        def whole(s, e):
+            if look[s] == BLANK or text[e - 1] == "\\":
+                while s < e and codes.sure[s] == BLANK:
+                    s += 1
+                e -= text[e - 1] == "\\" and codes.sure[e - 1] == BLANK
+            return s, e
+        out = raw if look == text else raw + self._known(look)
+        return list(dict.fromkeys((*whole(s, e), kind) for s, e, kind in out))
+
+    def _known(self, text):
         out = []
         for kind, rx in self.formats:
             for m in rx.finditer(text):
@@ -192,21 +315,29 @@ class Detector:
         w = text[max(0, s - 160):s]
         if memo is not None and w in memo:
             return memo[w]
-        cut = [i for i, c in enumerate(w) if c == "\n"]
-        v = w[cut[-3] + 1:] if len(cut) >= 3 else w
-        out = bool(self.labels.search(v))
+        out = bool(self.labels.search(_last_lines(w)))
+        if not out:                                     # (JSON text's \n is a line's end here, too)
+            look = _apart_too(w.replace("\\n", "\\\n"))
+            out = look != w and bool(self.labels.search(_last_lines(look)))
         if memo is not None and len(memo) < MEMO_MAX:
             memo[w] = out
         return out
 
-    def spans(self, text, strong=False, cue=False, words_ok=False):
+    def spans(self, text, strong=False, cue=False, words_ok=False, names=None):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
         object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
         of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
-        qualifies (the value alone when it does), and passed over only when its value is digits alone or a driver id
-        (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or whose
-        value it covers whole) is the known format's; one it covers only in part is still judged."""
-        out = self.known(text)
+        qualifies (the value alone when it does), and passed over only when its value is digits alone, a driver id or one
+        of names (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or
+        whose value it covers whole) is the known format's; one it covers only in part is still judged. names: the
+        agent's own labels (own_names), whole, are passed over as the driver's ids are. A code's letters aren't a token's:
+        what follows them is judged. Where they may be the text's own, it's judged both ways, and the longer one counts."""
+        if DRIVER_ID.match(text):
+            return []                       # (an answer can hold 200,000 of them)
+        codes = _Codes(text)
+        look = codes.look
+        out = self.known(text, codes)
+        names = names or {}
         # The known spans by start, with the furthest end reached so far: whether one covers [a, b) is a bisect.
         known = sorted((s, e) for s, e, _k in out)
         starts, reach, far = [s for s, _e in known], [], -1
@@ -219,28 +350,94 @@ class Detector:
         def covered(a, b):
             i = bisect.bisect_right(starts, a) - 1
             return i >= 0 and reach[i] >= b
-        for m in _TOKEN.finditer(text):
-            tok, start = m.group(), m.start()
-            if _DRIVER_ID.match(tok) or "//" in tok:
-                continue
+
+        def before_known(a, b):
+            """Where in [a, b) a known format starts that goes on past b; b when none does."""
+            i = bisect.bisect_right(starts, a)
+            while i < len(known) and known[i][0] < b:
+                if known[i][1] > b:
+                    return known[i][0]
+                i += 1
+            return b
+
+        def an_id(t, at):
+            """Whether t (at in text) is one of the driver's ids, or stands in a label the agent chose itself."""
+            return bool(DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
+                                                    for label, n in names.get(t, ()))
+
+        def value_at(tok):
+            """Where the value of a `name=value` token starts when its name is words; 0 for any other token."""
             nv = _NAME_EQ.match(tok)
+            return nv.end() if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p) else 0
+
+        def judged(tok, start):
+            """(start, end, kind) of what a guess hides of a token; () when it's passed over, None when it's no key's."""
+            if tok.startswith("//"):
+                n = self._address(text, tok, start)
+                tok, start = tok[n:], start + n
+            # (DB_PASSWORD=value!more: the value a known format covers is masked whole, so only what's before it is judged)
+            whole, tok = tok, tok[:before_known(start, start + len(tok)) - start]
+            if tok.isdigit() or an_id(tok, start):
+                return ()
             cands = [(tok, start, True)]
-            if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
-                val = tok[nv.end():]
-                if val.isdigit() or _DRIVER_ID.match(val):
-                    continue            # the driver's name=number or name=id (window_id=12345678): no guess
+            if eq := value_at(tok):
+                val = tok[eq:]
+                if val.isdigit() or an_id(val, start + eq):
+                    return ()           # the driver's name=number or name=id (window_id=12345678): no guess
                 # The value alone first, then the whole token; the whole token is never a random string when the value
                 # is a run of words in a command's output (the name before it doesn't make it random), but it's still
                 # a labelled secret next to a label.
-                cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]
+                cands = [(val, start + eq, True), (tok, start, not (words_ok and wordy(val)))]
             if any(covered(at, at + len(t)) for t, at, _r in cands):
-                continue                # (a known format already masks it, or its whole value)
+                return ()               # (a known format already masks it, or its whole value)
             for t, at, random_ok in cands:
                 kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)
                 if kind:
-                    out.append((at, at + len(t), kind))
-                    break
+                    return at, at + len(t), kind
+            if len(tok) < len(whole) and entropic(tok, *self.labelled):     # (long enough with what's after it: <a key>=postgres://)
+                kind = self._guess(text, whole, start, strong, cue, words_ok, memo, cues)
+                return kind and (start, start + len(tok), kind)
+            return None
+        for m in _TOKEN.finditer(text):
+            tok, start = m.group(), m.start()
+            own = tok if look is text else look[start:m.end()].lstrip(BLANK)
+            after = m.end() - len(own)      # (a token starts with a code's letters, or has none)
+            if after == start:
+                got = judged(tok, start)
+            elif codes.sure[start] == BLANK:
+                # What's only too short for a key without the code's letters (it has a digit and a letter of its own, and isn't
+                # words) is judged with them, and masked from after them.
+                got = judged(tok[after - start:], after)
+                if (got is None and _DIGIT.search(own) and _LETTER.search(own)
+                        and not (words_ok and wordy(own[value_at(own):])) and (got := judged(tok, start))):
+                    least, _bits = self.labelled if got[2] is LABELLED else self.site_wide
+                    got = (max(after, got[0]), *got[1:]) if len(own) < least else None
+            elif covered(after, m.end()):
+                continue                    # (a known format right after a code)
+            else:
+                got = judged(tok, start)
+                if got is None and (got := judged(tok[after - start:], after)) and got[0] == after:
+                    got = start, *got[1:]
+            if got:
+                out.append(got)
         return out
+
+    def _address(self, text, tok, start):
+        """How much of a token that starts with two slashes (at start in text) isn't judged: an address's host
+        (https://host/...), or the slashes alone when a user's name stands where the host would (an @ comes before the
+        address's path: https://name:password@host/) or it isn't a host's shape. 0 when no address's scheme comes before
+        it, or a label does ("key://..."): two slashes are base64 like any other two characters."""
+        scheme = _SCHEME.search(text, max(0, start - 40), start)
+        if scheme is None or self.labels.search(scheme.group()):
+            return 0
+        host = _HOST.match(tok)
+        if host is None:
+            return 2
+        if host.end() == len(tok) and not host.group().endswith("/"):
+            rest = _AUTHORITY.match(text, start + len(tok)).group()
+            if "@" in rest or len(rest) >= _AUTHORITY_MAX:
+                return 2
+        return host.end()
 
     def _guess(self, text, tok, start, strong, cue, words_ok, memo=None, cues=None):
         """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None. A value of digits
@@ -590,7 +787,7 @@ def _digest(salt, value):
 
 
 def _strings(value):
-    """Every string in a JSON value (keys too), an image's or a sound's bytes left out (_binary); bounded."""
+    """Every string in a JSON value (keys too), an image's or a sound's bytes left out (media_fields); bounded."""
     stack, seen = [value], 0
     while stack:
         v = stack.pop()
@@ -600,7 +797,7 @@ def _strings(value):
         if isinstance(v, str):
             yield v
         elif isinstance(v, dict):
-            skip = _binary(v)
+            skip = media_fields(v)
             for k, x in v.items():
                 if isinstance(k, str):
                     yield k
@@ -774,9 +971,19 @@ def media_bytes(v):
             or head[4:8] == b"ftyp")
 
 
-def _binary(d):
-    """The fields of an object that hold an image's or a sound's bytes (checked: media_bytes): never read here."""
+def media_fields(d):
+    """The fields of an object that hold an image's or a sound's bytes (checked: media_bytes): never read here, nor by the
+    card masks."""
     return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}
+
+
+_NOT_LETTERS = re.compile(r"[^a-z]+")
+
+
+def field_name(key):
+    """A field's name as CUE_KEYS and VALUE_KEYS hold it: its letters alone, in lower case, so current_value, currentValue
+    and current-value are one name."""
+    return _NOT_LETTERS.sub("", str(key).lower())
 
 
 def _walk_strings(value):
@@ -793,15 +1000,15 @@ def _walk_strings(value):
         if seen > MAX_NODES:
             raise Unfinished("too many values to check")
         if isinstance(v, dict):
-            skip = _binary(v)
-            labelled = any(isinstance(x, str) and len(x) <= 200 and str(kk).lower() in CUE_KEYS and det.labels.search(x)
+            skip = media_fields(v)
+            labelled = any(isinstance(x, str) and len(x) <= 200 and field_name(kk) in CUE_KEYS and det.labels.search(x)
                            for kk, x in v.items())
             for key in list(v.keys()):
                 if isinstance(key, str):
                     yield ("key", v, key, None, False)
                 if key in skip:
                     continue
-                stack.append((v, key, str(key), cue or (labelled and str(key).lower() in VALUE_KEYS)))
+                stack.append((v, key, str(key), cue or (labelled and field_name(key) in VALUE_KEYS)))
         elif isinstance(v, list):
             prev = collections.deque(maxlen=2)
             for i, x in enumerate(v):
@@ -809,7 +1016,7 @@ def _walk_strings(value):
                 stack.append((v, i, field, row_cue))
                 if isinstance(x, dict):
                     words = " ".join(str(y) for kk, y in x.items() if isinstance(y, str) and len(y) <= 200
-                                     and str(kk).lower() in CUE_KEYS | VALUE_KEYS)
+                                     and field_name(kk) in CUE_KEYS | VALUE_KEYS)
                     prev.append(bool(det.labels.search(words)) and not any(
                         isinstance(y, str) and _TOKEN.search(y) and entropic(_TOKEN.search(y).group(), 16, 3.0)
                         for y in x.values()))
@@ -820,9 +1027,9 @@ def _walk_strings(value):
     return root[0]
 
 
-def find_values(value, strong=False, words_ok=False):
+def find_values(value, strong=False, words_ok=False, names=None):
     """{secret value: kind} in a JSON value (keys and strings at any depth). A value found by a known format anywhere
-    is that format's, whatever a guess elsewhere in it said."""
+    is that format's, whatever a guess elsewhere in it said. names: the agent's own labels, never a guess (own_names)."""
     det = detector()
     found = {}
     for where, holder, k, field, cue in list(_walk_strings(value)):
@@ -830,10 +1037,8 @@ def find_values(value, strong=False, words_ok=False):
         s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
-        idfield = field is not None and field.lower() in ID_KEYS
-        spans = det.known(s) if idfield else det.spans(s, strong=strong, cue=cue and (field or "").lower() in VALUE_KEYS,
-                                                       words_ok=words_ok)
-        for a, b, kind in spans:
+        for a, b, kind in det.spans(s, strong=strong, cue=cue and field_name(field or "") in VALUE_KEYS, words_ok=words_ok,
+                                    names=names):
             val = s[a:b]
             if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):
                 found[val] = kind
@@ -866,7 +1071,7 @@ def replace_values(value, values, replace, neutralize=True):
         if seen > MAX_NODES:
             raise Unfinished("too many values to check")
         if isinstance(v, dict):
-            skip = _binary(v)
+            skip = media_fields(v)
             items = list(v.items())
             v.clear()
             for key, x in items:
@@ -937,6 +1142,17 @@ def trim_cut(head, tail):
         if e and not _PEM_BEGIN.search(tail, 0, e.start()):
             tail = CUT_MARK + tail[e.end():]
     return head, tail
+
+
+def trim_ends(text, start, end):
+    """text with what may be part of a secret left out at each end that was cut off elsewhere (trim_cut): CUT_MARK in its
+    place at the start, "…" at the end."""
+    data = text.encode("utf-8", "replace")
+    if end:
+        data = trim_cut(data, b"")[0].removesuffix(CUT_MARK) + "…".encode()
+    if start:
+        data = trim_cut(b"", data)[1]
+    return data.decode("utf-8", "replace") if start or end else text
 
 
 def strip_screens(res):
@@ -1028,12 +1244,12 @@ class Handle:
         return f"{self.hid}, {self.kind} ({self.found_by()}) found {_span(now - self.made)} ago in {where}, {how}"
 
 
-def for_this_computer(text):
-    """text with each command it gives the owner naming this computer when a bare one would reach another
-    (lib/handoff.py named)."""
+def for_this_computer(text, env=None):
+    """text with each command it gives the owner naming this computer (env's, else this process's) when a bare one would
+    reach another (lib/handoff.py named)."""
     try:
         import handoff  # noqa: E402  (only when there's something to say: it imports much of lib/)
-        return handoff.named(text)
+        return handoff.named(text, env)
     except Exception:       # noqa: BLE001  (the words as they are: a name is extra)
         return text
 
@@ -1121,6 +1337,8 @@ class CaptureState:
         self._seq = 0                                # the last request's number (next_seq)
         self._salt = secrets.token_bytes(32)         # every window's display keeps salted digests of what it saw
         self.listed_ever = collections.OrderedDict()  # window ids a list of every window named (at most 4096)
+        self._labels = collections.OrderedDict()     # what the hub's clients call their own sessions (know_labels)...
+        self.names = {}                              # ...and what finds them (own_names: replaced whole)
 
     # -- the shields' record, for recordings (lib/recording.py blank) and the commands outside the hub --
     def _write(self, rec):
@@ -1273,6 +1491,23 @@ class CaptureState:
             self.handles.pop(pool.pop(0)).drop()
 
     # -- state --
+    def know_labels(self, labels):
+        """The labels the hub's clients give their own driver sessions and cursors, which the driver's answers repeat:
+        the agent's own words, so never taken for a secret by a guess (a known format, or a value held, is still masked).
+        By their value, whatever field holds one; at most MAX_LABELS, the least recently used going first."""
+        those = [x for x in labels if isinstance(x, str) and len(x) <= MAX_LABEL and _TOKEN.search(x)]
+        if not those:                                # (a short one is never judged)
+            return
+        with self.lock:
+            new = any(x not in self._labels for x in those)
+            for x in those:
+                self._labels[x] = True
+                self._labels.move_to_end(x)
+            while len(self._labels) > MAX_LABELS:
+                self._labels.popitem(last=False)
+            if new:
+                self.names = own_names(self._labels)
+
     def sweep(self):
         """Expired handles go (their values dropped), a --begin shield past its time ends, the record says what's open.
         No display ends on a clock: each ends only on what reads showed (mask_message, windows_listed)."""
@@ -1613,7 +1848,7 @@ class CaptureState:
             shown_strong or self.strong(home, None) or any(s and s in rules for s in touched)
             or any(self.strong(w, None) for w in named) or (window is None and begun is not None)
             or (unsure and (shown_any or bool(rules))))
-        found = find_values(msg, strong=strong)
+        found = find_values(msg, strong=strong, names=self.names)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # What the owner released in this window is found again whatever the strength (a random string only full
         # strength finds, a value a --from capture took), in any form it can stand in.
@@ -2043,7 +2278,7 @@ class CaptureState:
         hub holds as its handle, every other one it looks for (what every window's display saw, what a --from capture
         took) or the detectors find as MASK (with words_ok: a run of words isn't a random string, a command's output being
         full of files' names); in place (no new handle, no window on display). Returns how many."""
-        found = find_values(obj, strong=strong, words_ok=words_ok)
+        found = find_values(obj, strong=strong, words_ok=words_ok, names=self.names)
         with self.lock:
             every = self.displays.get(None)
             index = every["index"] if every is not None else None

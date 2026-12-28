@@ -284,6 +284,9 @@ def targets_checks():
                                         {"wait_for": {"app": "x"}, "press_key": {"key": "a"}}, "junk"]})
     check("steps_of reads every step form and gives the dicts the driver reads", [t for t, _ in steps]
           == ["click", "type_text", "press_key"], steps)
+    odd = [{"steps": v} for v in (20, 2.5, True, "click", {"tool": "click"}, None)] + [{}]
+    check("...and only from a list: another tool's `steps` (a drag's, a number) holds none",
+          not any(targets.steps_of(a) for a in odd) and targets.labels_of({"steps": 20, "session": "run-1"}) == ["run-1"])
     h = TargetsHub([win(1, 10, "Mousepad", "notes", 1), win(2, 20, "Google-chrome", "Inbox", 2)])
     h.learn_apps({"windows": [{"pid": 10, "app_name": "Mousepad", "window_id": 1, "snapshot_id": "s00000001"}]})
     check("learn_apps: pid -> app, window -> pid, and whose tokens a read handed out", h.app_of.get(10) == "Mousepad"

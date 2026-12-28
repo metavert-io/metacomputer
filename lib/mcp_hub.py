@@ -71,7 +71,7 @@ from hubguards.bounded import BOUNDED_END  # noqa: E402
 from hubguards.controller import HANDOFF_REFUSED, READ_ONLY  # noqa: E402
 from hubguards.human_checks import BOT_CHECK_HINT  # noqa: E402
 from hubguards.replay import MAX_REPLAY_RECORDS  # noqa: E402
-from hubguards.targets import steps_of  # noqa: E402
+from hubguards.targets import labels_of, steps_of  # noqa: E402
 import labconfig  # noqa: E402
 import owners  # noqa: E402
 import pacing  # noqa: E402
@@ -2704,6 +2704,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def step_session(self, call):
         call.sess = self.session_for(call.client, call.name, call.args)
+        self.capture.know_labels(labels_of(call.args))      # (the agent's own words, before an answer repeats them)
         return None
 
     def session_for(self, client, name, args):

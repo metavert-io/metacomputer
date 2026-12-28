@@ -111,10 +111,19 @@ How it resists tampering:
   if it's killed or told to end then, if its follower is killed just as the
   connection ends, or if the Mac loses power, the log is left without one too.
 
-Typed text, values and scripts are recorded as their length only.
-`ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
-the log as safe as the passwords that might be typed. Results are never stored,
-only their hash, so a log doesn't copy what was on the screen.
+Typed text, values and scripts are recorded as their length only, in whatever
+form they're sent: the answer to a page's dialog, the value a check compares, a
+number, a list, a step written short or JSON in one string. What a call says it
+acts on stays readable: an app, a window, a menu, a search, a path, the name of a
+key (`press_key`); so does an argument whose name Cua Driver doesn't know.
+`ACTION_LOG_TEXT=keep` records typed text in full; only do that when you can keep
+the log as safe as the passwords that might be typed. What a recording is told to
+hide (`redact_values`) is never recorded, `keep` or not: Cua Driver holds it in
+memory only. A text that names it (a script that starts a recording, say) is
+recorded as its length only too. The same words typed are typed text, though, and
+`keep` keeps them.
+Results are never stored, only their hash, so a log doesn't copy what was on the
+screen.
 
 ```
 metacomputer actions list            # recent sessions
@@ -1559,7 +1568,8 @@ that fails to open is closed at once).
   trusted); these browsers are for checking and testing pages, never for signing in.
 - **Traces** (`metacomputer trace`) hold what the calls said, typed text included, and
   names read from pages, in `RUN_DIR/traces/` (0600, at most 20 MB, a trace stops after 24
-  hours). Values the vault types never pass through the hub, so they're never in a trace.
+  hours). Values the vault types never pass through the hub, so they're never in a trace,
+  and neither is what a recording is told to hide (`redact_values`) or a text that names it.
   `trace export` puts page text only inside JSON-escaped string literals, never in comments
   or code, so a page can't put code into the test.
 
@@ -2207,6 +2217,18 @@ done; `task verify` runs them and keeps each verdict
 - **Check details are untrusted.** At most 200 characters per check, on one line,
   control characters shown as `?`; `task show` labels them as the guest's words,
   and escapes them on a terminal.
+- **A secret a site made is masked in them**, as in the output of `metacomputer sh`
+  ("Keys a site makes (capture)"): in all a check printed, before one line of it is
+  taken, cut and saved, and again when `task show` shows one an older version saved,
+  with what the hub of the computer the task ran on holds, whichever is selected.
+  Where the words were cut before that (the detail of a snippet's item, at 200
+  characters, in the VM; a detail an older version saved), the word at the cut is
+  left out: a piece of a key isn't recognised as one. When that can't be checked, a
+  fixed note takes the detail's place, and the check's result still counts. Two
+  limits: for a computer this checkout has no settings for any more there's no hub to
+  ask, so its tasks' details are masked by known formats and labels alone; and where
+  an older version's detail doesn't show that it was cut (blank space in it was
+  dropped afterwards), a piece of a key can stay.
 - **Kept, never rewritten, not sealed.** Each run writes a new verdict file
   (created, never opened over one). `results/` and every task folder are 0700 and
   the task's own records in them (task.json, the contract, verdicts,
@@ -4212,10 +4234,14 @@ what that user can:
 - `stop --revoke` revokes the token from the Mac even when the VM can't be reached or
   refuses, and keeps the session's record (and exits non-zero) until both are done, so
   running it again finishes the job;
-- with `ACTION_LOG=on`, each step is a signed `vm_claude` record. The prompt text and the
-  screens read back are kept only with `ACTION_LOG_TEXT=keep`;
+- with `ACTION_LOG=on`, each step is a signed `vm_claude` record. The prompt text, the
+  screens read back (masked, as below) and keys that spell something out (`claude keys 4 7 1`)
+  are kept only with `ACTION_LOG_TEXT=keep`;
 - what comes back from the VM (its screen, its fields) is parsed strictly and escaped
-  before it is printed, on a terminal or not.
+  before it is printed, on a terminal or not. A key a site made is masked on every screen
+  shown (`start`, `read`, `wait`, `send --wait`, a failed step's), as in the output of
+  `metacomputer sh` ("Keys a site makes (capture)"). A screen that can't be checked is
+  withheld: a note stands in its place, and what the step did still counts.
 
 **Where it ends:**
 - **The guards cover what goes through metacomputer, not what the inner Claude does.**
@@ -4232,9 +4258,11 @@ what that user can:
   ends. Prompt injection in what the inner Claude reads could lead it to misuse the token
   or the VM, within that API and that VM. Keep `--ttl` short, renew it only while you
   want it working, and stop with `--revoke`.
-- **A screen can show the token.** If the inner Claude prints its own environment, `read`
-  shows it, and with `ACTION_LOG_TEXT=keep` the action log keeps that screen. The Mac
-  doesn't hold the token after `start`, so it can't blank it.
+- **A screen can show the token.** If the inner Claude prints it beside its name, as in its
+  environment, it's masked like any key with a label. Printed alone it may not be: the Mac
+  doesn't hold the token after `start`, so it can't look for it. Then `read` shows it, and
+  with `ACTION_LOG_TEXT=keep` the action log keeps that screen. A key that the screen breaks
+  over two lines is masked only as far as each part still looks like one.
 - **Claude Code comes from Anthropic's installer** (https://claude.ai/install.sh, over
   HTTPS, as the desktop user, saved whole before it runs). Its integrity is the installer's
   and Anthropic's. In a VM that is already compromised it's just another program the VM
@@ -4260,7 +4288,8 @@ there until a live run passes.
 
 **The threat model, plainly.** What must hold:
 - **(a) No accidental exposure in normal use.** A value never reaches an agent that means no harm through a
-  metacomputer tool's output, an error or a hub note; the CLI's output (`sh`, `inspect`, `get`, the `--json` fields);
+  metacomputer tool's output, an error or a hub note; the CLI's output (`sh`, `inspect`, `claude`, `task verify`,
+  `get`, the `--json` fields);
   the action log, `hub.log`, an audit record or an event; a screenshot or a recording.
 - **(b) Hostile pages and VM content** can't fake a site's provenance, plant a value under a name or site outside a
   rule, overwrite a value without `--rotate`, make masking fail open (odd encodings, bytes that aren't UTF-8, a cut in a
@@ -4302,8 +4331,10 @@ What is out of scope, and isn't engineered around:
    later read in another form can't hand it back. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
    out of everything the VM sends, and looks for keys in the text as it is then (a key next to a `⟦` is found and
    masked like any other). No field is passed over for its name, its type or a MIME type beside it: only an
-   image or a sound whose bytes are one (checked) is. A handle never spells a secret: a site whose address looks like
-   one is shown as "a site not shown".
+   image or a sound whose bytes are one (checked) is, and a guess is never made of a value with the exact shape of one
+   of the driver's own ids, whatever field it's in, nor of a label that a call to this hub gave its session or its
+   cursor (the last 256, by their exact words: they're the agent's own). A handle never spells a secret: a site whose
+   address looks like one is shown as "a site not shown".
 2. **The hub keeps the value in memory only**, for 300 seconds after it was last seen in a read (at most 900 seconds
    after it was found), bound to the computer (each computer has its own hub, and handle ids are random), the window
    and the page's site. The site is the browser's own, from what the browser says and nothing the page shapes: a page
@@ -4612,8 +4643,10 @@ any other. Destinations and rules are recorded when they're made (`dest_add`, `r
 
 **Outside the hub.** `metacomputer sh` and `inspect` mask their output with what the hub holds (each value as its
 handle) and the detectors, every byte of it (output that isn't UTF-8 is checked all the same), the run of key-like
-characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side), and
-every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
+characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side; a
+command line that `inspect` cuts in the VM ends before the word it's cut in), and
+every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld.
+`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
 value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose
@@ -4681,14 +4714,23 @@ running meanwhile.)
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
-  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A guess is never made from the driver's own ids or the number in a `name=number`
+  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A
+  guess is never made from the driver's own ids (told by their exact shape), from an agent's own labels for its session
+  or cursor (above), from the host of an address (`https://host/...`; the rest of the address is judged like any text,
+  and so is all that comes before an `@` in it, a user's name) or from the number in a `name=number`
   pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
-  lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone or a driver's id,
-  and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
+  lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone, a driver's id or
+  such a label, and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
   known format that covers only the start of the value leaves the rest to be judged too); digits alone are never a
-  labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
-  `inspect`) while a value is held or shown, every long random string leaves out a run of words, short numbers and
-  extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
+  labelled secret, and a known format is still masked everywhere. A character written as a code (`\n` or `\u201c` in
+  JSON text, `%3D` in an address, a terminal's colour) isn't part of what follows it: a key, or a label, right after
+  one is found as after a space, the handle leaves the code's letters out, and no mask cuts such a code in two. Where the
+  text can't say whether a backslash starts a code or is its own (`C:\new` in text that isn't JSON, one written twice in
+  JSON), a key is looked for both ways: one in a known format is masked as that, any other with those letters. The value
+  after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string
+  can't have (`!`, a dot); in JSON text that can take in the lines after it. In a command's output outside the hub (`sh`,
+  `inspect`, `claude`, `task verify`) while a value is held or shown, every long random string leaves out a run of
+  words, short numbers and extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
   pieces: a hex id, a hash, base64, a code in groups or of several long numbers (or of more than three numbers, or
   more than ten digits in its numbers), words each with a number and a key's
   shape are still masked (and a `name=` pair next to a label is still a labelled secret, a run of words or not),
@@ -5186,10 +5228,29 @@ timestamp is masked too while the purchase is open; that's the trade), a card nu
 neighbouring values of one object or list, anything shaped like an expiry (and the value of a field named like one), the security code and the postal code in
 a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
 after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
-words (initials and punctuation between them don't matter). Text that is JSON, and a resource's JSON blob, are masked as
-JSON, so their fields' names count. It leaves identifiers alone (element references, ports, words with digits in them) and never touches
-encoded binary data (an image's or audio's base64, a resource's non-text blob, a media data: URL); a resource's text blob
-is decoded, masked and encoded again. If a check can't finish, the message isn't passed on (an answer becomes an error
+words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
+`security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
+named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
+object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
+are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
+second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
+it was. A card number in those numbers is masked all the same: over a list's numbers, across a point
+(`42424242.42424242`), after it, or before it however that's written (`4.2424242424242425e15`); a number that
+holds all of one goes whole.
+(Where a field is written twice and the first finds nothing, all of it is masked as plain text.) A line
+break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
+a detail right after one is masked, and the text stays JSON. In other text the digits after a backslash can be its own,
+so a detail is looked for with them and without them. The hub
+leaves identifiers alone (element references, ports, words with digits in them) and never touches an
+image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it.
+Text sent as base64 (a string that is base64 as a whole, a resource's blob among them, whatever type it says it is) is
+decoded, masked and encoded again, or left as it came when nothing in it is masked. Any other encoded data (a PDF's
+bytes: 64 or more of base64's characters in a row, wherever they stand) spells such shapes by chance, and a mask would
+break the file, so less is looked for in it, a purchase open or not: a card number that passes the card check, whole or
+in groups of three digits or more, and an expiry or a postal code with letters only after a word that names it on the
+same line, at most 40 characters before. A number split into parts isn't looked for there. Now and then the digits in
+a file's base64 pass the card check, and that file arrives changed. If a check can't
+finish, the message isn't passed on (an answer becomes an error
 that says so), and a log record keeps only its type and timing. These are patterns and shapes: they keep details out of
 an honest agent's transcript in the forms a browser shows them; pixels aren't masked (a screenshot or a recording shows a
 filled field), and a VM that means to spell a number some other way can. The card's own limits are what hold against a

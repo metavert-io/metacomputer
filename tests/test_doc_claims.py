@@ -17,7 +17,9 @@ When a row fails, the doc or the code changed without the other. Make them agree
 weaker, say so in the CHANGELOG. A promise that's gone (a feature removed) loses its row in the same change.
 """
 import ast
+import base64
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -431,6 +433,129 @@ def claude_escaped():
     c = raw(VC)
     return ("isatty" not in c and 'clean(out["screen"])' in c and 'clean(f.extra["screen"])' in c
             and vm_claude.clean("a\x1b]52;c;QQ==\x07‮b") == "a\\x1b]52;c;QQ==\\x07\\u202eb")
+
+
+def claude_masked():
+    """Every screen comes from run_step, which has it masked by `metacomputer sh`'s own step (one that can't be checked is
+    its withheld note) before anything returns, prints or keeps it; the keeper's look takes the fields alone."""
+    return ('screen, res["_secrets_hidden"] = masked_screen(st)' in vc_fn("run_step")
+            and 'vm_shell.masked_streams(None, {"stdout": st})' in vc_fn("masked_screen")
+            and re.findall(r"(?<!def )\bparse_output\((.*)", raw(VC)) == [
+                "out)", "text)[1] or text.strip(), hid", 'vm_shell.shown_bytes(st, "stdout"))[0], True']
+            and '" ({hint})\\n".encode() if hint else WITHHELD) for k in names}, 1' in raw("lib/vm_shell.py"))
+
+
+def token_on_a_screen():
+    """The proxy's token is masked beside its name and may not be alone; the Mac keeps its id, not the token."""
+    import secretmask
+    made_up = "mct_" + base64.urlsafe_b64encode(hashlib.sha256(b"a made-up token").digest()[:24]).decode()
+    return (all(made_up not in secretmask.mask_text(f"{n}={made_up}") for n in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"))
+            and secretmask.mask_text(made_up) == made_up and '"token_id": tok["token_id"]' in vc_fn("start_session"))
+
+
+def typed_as_sizes():
+    """What a call types is recorded as a size, whatever it's sent as; what it acts on as it came; keep keeps both, but
+    not what a recording is told to hide."""
+    told = [{"prompt_text": "made-up"}, {"expect": [{"element": {"value_equals": "made-up"}}]}, {"text": ["made-up"]},
+            {"steps": [{"type_text": "made-up"}]}, {"steps": '[{"args": {"text": "made-up"}}]'}, {"value": {"x": "made-up"}}]
+    acts_on = {"app": "Notes", "window": "a", "path": ["File"], "query": "b", "key": "Return", "unknown": "c"}
+    hide = [{"redact_values": ["made-up"]}, {"steps": '[{"args": {"redact_values": ["made-up"]}}]'},
+            {"script": 'start_recording({"redact_values": ["made-up"]})'}, {"query": "redact_values made-up"}]
+    return (not any("made-up" in json.dumps(actionlog.redact(a)) for a in told + hide) and actionlog.redact(acts_on) == acts_on
+            and all(actionlog.redact(a, keep=True) == a for a in told)
+            and not any("made-up" in json.dumps(actionlog.redact(a, keep=True)) for a in hide)
+            and raw("lib/actionlog.py").count('"args": redact(args, self.keep_text)') == 2
+            and "held in memory only" in raw("config/driver-mcp-cache.json"))
+
+
+CARD_HINTS = [{"exp": True, "cvc_len": 3, "zip_shape": "A9 9AA"}]        # an open purchase's shapes
+
+
+def card_media_by_bytes():
+    """An image's bytes pass whatever stands beside them; words under an image's name, or sent as base64, don't."""
+    import cardmask
+    number, png = "4242 4242 4242 4242", base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(90)).decode()
+    words, plain = (base64.b64encode(t.encode()).decode() for t in (f"card {number}", "a card, no number"))
+    pic = {"type": "text", "data": png}
+    said = [{"type": "image", "mimeType": "image/png", "data": number}, {"screenshot": number},
+            {"mimeType": "application/octet-stream", "blob": words}, {"text": words}]
+    return (cardmask.mask_value(dict(pic))[0] == pic and all(cardmask.mask_value(d)[1] for d in said)
+            and cardmask.mask_value({"text": plain}, CARD_HINTS) == ({"text": plain}, 0)
+            and "skip = media_fields(v)" in raw("lib/cardmask.py"))
+
+
+def card_shapes_in_data(run, digits, back):
+    """In a run of base64's characters of that length: a card number that passes the check, whole or in groups of that many
+    digits, and the shapes of an expiry and a lettered postal code only after their names; in shorter text, all of them."""
+    import cardmask
+
+    def data(what, n=run):                       # (its other characters: no digit, and no word at its ends)
+        return ("AbCd+" * n)[:(n - len(what)) // 2] + what + ("/xYz" * n)[:n - len(what) - (n - len(what)) // 2]
+    card, not_card, small = "4242424242424242", "4242424242424243", "42/42/42/42/42/42/42/42"
+    groups = "/".join(card[i:i + digits] for i in range(0, 15, digits)) + card[15:]
+    hit = lambda t: cardmask.mask(t, CARD_HINTS)[1]     # noqa: E731
+    return (all(hit(data(f"/{t}/")) for t in (card, groups)) and not any(hit(data(f"/{t}/")) for t in (not_card, small, "+12/30+"))
+            and all(hit(data(f"/{t}/", 40)) for t in (card, not_card, small, "+12/30+"))
+            and hit("Expiry " + data("+12/30+", run)[run // 2 - back // 2:]) and cardmask.DATA_RUN == run)
+
+
+def card_digits_by_chance():
+    """A file whose base64 has 13 digits in a row that pass the check (a Chinese word of one character repeated) is changed."""
+    import cardmask
+    other = b"\xff\x00\x01" * 32
+    data = base64.b64encode(other + ("\u7fbd" * 3 + "\u6bdb").encode() + other).decode()
+    return cardmask.mask_value({"blob": data}, CARD_HINTS)[1] == 1
+
+
+def card_json_text():
+    """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
+    name marks and a driver's id stay, and so does all of a text with nothing to hide; a number that holds a card number goes
+    whole, and one over a list's numbers is hidden too."""
+    import cardmask
+    quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
+    twice = '{"note": "4242 4242 4242 4242", "note": ""}'
+    if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
+        return False
+    M = cardmask.CARD_MASK
+    numbers = cardmask.mask_value('{"n": [42424242.42424242, 17.4242424242424242, 4.2424242424242425e15], "expiry": "11/30"}', CARD_HINTS)
+    if (json.loads(numbers[0]), numbers[1]) != ({"n": [M, M, M], "expiry": cardmask.EXP_MASK}, 4):
+        return False
+    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": [%s]}' % M, 1) for a in ((), CARD_HINTS)):
+        return False
+    said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
+            "b": {"name": "CVC", "ref": "s0000001a:123"}}
+    got = json.loads(cardmask.mask_value({"text": json.dumps(said)}, CARD_HINTS)[0]["text"])
+    return got == dict(said, expiry={"month": cardmask.EXP_MASK}, rows=["Security code", cardmask.CVC_MASK])
+
+
+def card_after_code():
+    """A card detail right after a line break in JSON text or a terminal's colour is masked, and no mask cuts the line break."""
+    import cardmask
+    uk = [dict(CARD_HINTS[0], zip_shape="A9 9AA")]
+    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "rows": ["Security code", "\n123"]}
+    got = json.loads(cardmask.mask_value(json.dumps(said), uk)[0])
+    return (got == dict(said, expiry=cardmask.EXP_MASK, rows=["Security code", "\n" + cardmask.CVC_MASK])
+            and cardmask.mask("\x1b[32m4242424242424242\x1b[0m") == (f"\x1b[32m{cardmask.CARD_MASK}\x1b[0m", 1))
+
+
+def card_both_ways():
+    """In text that isn't JSON, digits that a code may own go with the number they start; a number after a code is found."""
+    import cardmask
+    return all("4242" not in cardmask.mask(t, CARD_HINTS)[0] for t in ("C:\\u4242424242424242", "C:\\n4242 4242 4242 4242"))
+
+
+def card_part_names():
+    """A security code is masked however its field's name is written, beside another part's name, and at any depth below it;
+    an object's own words count for its value alone."""
+    import cardmask
+    node = {"name": "Security code", "element_index": 123, "value": {"now": {"text": "123"}}}
+    got = cardmask.mask_value(json.loads(json.dumps(node)), CARD_HINTS)[0]
+    return got["element_index"] == 123 and "123" not in json.dumps(got["value"]) and all(
+        "123" not in json.dumps(cardmask.mask_value(d, CARD_HINTS)[0]) for d in (
+            {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
+            {"name": "Security code, expiry", "value": "123"}, {"securityCode": {"raw": [{"now": "123"}]}}))
+
+
 def python_311():
     """metacomputer needs Python 3.11 or later on the Mac: lib.sh picks one that passes the version check (or stops),
     and install.sh counts an older python3 as missing, so Homebrew adds python."""
@@ -2407,6 +2532,18 @@ CLAIMS = [
      and "StderrTail" not in raw("lib/mcp_client.py")
      and "errs = wirelimits.StderrCounter(p.stderr) if capture_err else None" in raw("lib/input_reset.py")
      and "errtext" not in raw("lib/input_reset.py")),
+    # What the action log keeps of a call's arguments (lib/actionlog.py redact), and a trace (lib/traces.py)
+    ("SECURITY.md", r"Typed text, values and scripts are recorded as their length only, in whatever\s+form they're sent: the "
+                    r"answer to a page's dialog, the value a check compares, a\s+number, a list, a step written short or JSON "
+                    r"in one string\. What a call says it\s+acts on stays readable: an app, a window, a menu, a search, a "
+                    r"path, the name of a\s+key \(`press_key`\); so does an argument whose name Cua Driver doesn't know\.",
+     lambda m: typed_as_sizes()),
+    ("SECURITY.md", r"What a recording is told to\s+hide \(`redact_values`\) is never recorded, `keep` or not: Cua Driver "
+                    r"holds it in\s+memory only\. A text that names it \(a script that starts a recording, say\) is\s+"
+                    r"recorded as its length only too\. The same words typed are typed text, though, and\s+`keep` keeps them\.",
+     lambda m: typed_as_sizes() and actionlog.MEMORY_KEYS == {"redact_values"}),
+    ("SECURITY.md", r"and neither is what a recording is told to hide \(`redact_values`\) or a text that names it",
+     lambda m: '"args": actionlog.redact(args, keep=True)})' in raw("lib/traces.py") and typed_as_sizes()),
     ("SECURITY.md", r"Past the activity window \((\d+) min, `MCOMP_ACTIVE_S`\)",
      lambda m: int(m[1]) * 60 == owners.ACTIVE_S == mcp_hub.LEASE_MAX_S),
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
@@ -2810,12 +2947,21 @@ CLAIMS = [
      lambda m: claude_acting()),
     ("SECURITY.md", r"it's refused while `VM_SHELL=off`, or under the bounded driver with `VM_SHELL=auto`, before any token is "
                     r"asked for", lambda m: claude_refused_first()),
-    ("SECURITY.md", r"with `ACTION_LOG=on`, each step is a signed `vm_claude` record\. The prompt text and the screens read "
-                    r"back are kept only with `ACTION_LOG_TEXT=keep`",
+    ("SECURITY.md", r"with `ACTION_LOG=on`, each step is a signed `vm_claude` record\. The prompt text, the\s+screens read "
+                    r"back \(masked, as below\) and keys that spell something out \(`claude keys 4 7 1`\)\s+are kept only with "
+                    r"`ACTION_LOG_TEXT=keep`",
      lambda m: vm_claude.TOOL == "vm_claude" and 'rec[k] = v["text"] if keep else {"redacted": True' in vc_fn("run_step")
+     and 'elif k == "keys" and not keep and sum(len(x) == 1 for x in v) > 1:' in vc_fn("run_step")
      and re.search(r"if keep_text:\s+out\[k\]\[\"text\"\]", raw("lib/vm_shell.py")) is not None),
     ("SECURITY.md", r"what comes back from the VM \(its screen, its fields\) is parsed strictly and escaped before it is "
                     r"printed, on a terminal or not", lambda m: claude_escaped()),
+    ("SECURITY.md", r"A key a site made is masked on every screen\s+shown \(`start`, `read`, `wait`, `send --wait`, a failed "
+                    r"step's\), as in the output of\s+`metacomputer sh` \(\"Keys a site makes \(capture\)\"\)\. A screen that "
+                    r"can't be checked is\s+withheld: a note stands in its place, and what the step did still counts",
+     lambda m: claude_masked()),
+    ("SECURITY.md", r"If the inner Claude prints it beside its name, as in its\s+environment, it's masked like any key with a "
+                    r"label\. Printed alone it may not be: the Mac\s+doesn't hold the token after `start`, so it can't look for it",
+     lambda m: token_on_a_screen()),
     ("SECURITY.md", r"It's made only for a session that still runs, and only from the Mac: nothing in the VM can ask for "
                     r"one\. The vault's limits for renewals apply \(\"API keys\" above\)\. A refused or failed renewal is "
                     r"reported with the token's id", lambda m: claude_renew()),
@@ -5474,8 +5620,8 @@ CLAIMS = [
     ("SECURITY.md", r"Always: a run of 12-19 digits that starts like a card number \(2-6\) and passes the card\s+check, whole or in groups with up to three separators of any kind between them, standing on its own",
      lambda m: 'return 12 <= len(digits) <= 19 and digits.isdigit() and digits[0] in CARD_START and luhn(digits)' in raw("lib/cardmask.py")
      and 'CARD_START = "23456"' in raw("lib/cardmask.py") and "return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)" in raw("lib/cardmask.py")
-     and "if is_card(digits) and _bounded(text, run[a][0], run[b][1]):" in raw("lib/cardmask.py")
-     and "if isinstance(v, float) and v == v and abs(v) < 1e20 and v.is_integer() and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
+     and "if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
+     and "if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
     ("SECURITY.md", r"The hub masks every message the driver sends first thing in `on_upstream`,\s+before its guards, traces, notes, events and every client get it",
@@ -5544,8 +5690,36 @@ CLAIMS = [
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
      lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
-    ("SECURITY.md", r"never touches\s+encoded binary data \(an image's or audio's base64, a resource's non-text blob, a media data: URL\)",
-     lambda m: 'if t in ("image", "audio") and "data" in d:' in raw("lib/cardmask.py") and "skip = _binary_fields(v)" in raw("lib/cardmask.py")),
+    ("SECURITY.md", r"Text that is JSON, and a resource's JSON blob,\s+are masked as JSON, so their fields' names count, and as "
+                    r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
+                    r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
+                    r"those numbers is masked all the same: over a list's numbers, across a point\s+\(`42424242\.42424242`\), after "
+                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole\.\s+"
+                    r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
+     lambda m: card_json_text()),
+    ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
+                    r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON\. In other text the "
+                    r"digits after a backslash can be its own,\s+so a detail is looked for with them and without them",
+     lambda m: card_after_code() and card_both_ways()),
+    ("SECURITY.md", r"never touches an\s+image's or a sound's bytes \(base64 or a data: URL\), told by those bytes and never by a "
+                    r"field's name or a type beside it\.\s+Text sent as base64 \(a string that is base64 as a whole, a "
+                    r"resource's blob among them, whatever type it says it is\) is\s+decoded, masked and encoded again, or left "
+                    r"as it came when nothing in it is masked",
+     lambda m: card_media_by_bytes()),
+    ("SECURITY.md", r"Any other encoded data \(a PDF's\s+bytes: (\d+) or more of base64's characters in a row, wherever they "
+                    r"stand\) spells such shapes by chance, and a mask would\s+break the file, so less is looked for in it, a "
+                    r"purchase open or not: a card number that passes the card check, whole or\s+in groups of (three) digits or "
+                    r"more, and an expiry or a postal code with letters only after a word that names it on the\s+same line, at "
+                    r"most (\d+) characters before\. A number split into parts isn't looked for there",
+     lambda m: card_shapes_in_data(int(m[1]), 3, int(m[3])) and "text[max(0, at - 40):at]" in raw("lib/cardmask.py")
+     and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
+    ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
+     lambda m: card_digits_by_chance()),
+    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
+                    r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
+                    r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "
+                    r"names one \(its other numbers, a position or an index, stay\)",
+     lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')
      and "pu.counted = false" not in raw("vault/PaymentServer.swift")),
@@ -5910,8 +6084,8 @@ CLAIMS = [
      and raw("lib/actionlog.py").index("cardmask.mask_value(msg, _card_hints())") < raw("lib/actionlog.py").index('rec["result"] = summarize_result(msg.get("result"), self.keep_text, mk)')
      and '"sha256": hashlib.sha256(canonical(res))' not in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub then masks aggressively in that VM's results: any run of 12 or more digits",
-     lambda m: "if sum(len(g[2]) for g in groups[i:j + 1]) >= 12:" in raw("lib/cardmask.py")
-     and "text, n = _replace(text, _active_card_spans(text, groups), CARD_MASK)" in raw("lib/cardmask.py")),
+     lambda m: "if sum(len(g[2]) for g in run) >= 12:" in raw("lib/cardmask.py")
+     and "    if active:\n        hide(found(_in_groups, _active_card_spans), CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
      and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
@@ -6533,6 +6707,20 @@ CLAIMS = [
      and "--author" not in raw("lib/tasks.py")),
     ("SECURITY.md", r"At most (\d+) characters per check, on one line,\s+control characters shown as `\?`",
      lambda m: int(m[1]) == 200 and "DETAIL_MAX = 200" in raw("lib/check.py")),
+    ("SECURITY.md", r"in all a check printed, before one line of it is\s+taken, cut and saved, and again when `task show` shows "
+                    r"one an older version saved,\s+with what the hub of the computer the task ran on holds, whichever is "
+                    r"selected",
+     lambda m: 'check.outcome(raw, c["kind"], mask)' in function_src("lib/tasks.py", "run_checks")
+     and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")
+     and "env.append(hub_env(task))" in function_src("lib/tasks.py", "masker")
+     and "masker(task)" in function_src("lib/tasks.py", "cmd_show")
+     and 'mask(check.saved_pieces(ch["detail_untrusted"]))' in function_src("lib/tasks.py", "cmd_show")),
+    ("SECURITY.md", r"Where the words were cut before that \(the detail of a snippet's item, at (\d+)\s+characters, in the VM; a "
+                    r"detail an older version saved\), the word at the cut is\s+left out",
+     lambda m: f"DETAIL_MAX = {m[1]}\n" in raw("bench/guest/checklib.py") and details_cut_whole(int(m[1]))),
+    ("SECURITY.md", r"When that can't be checked, a\s+fixed note takes the detail's place, and the check's result still counts",
+     lambda m: function_src("lib/tasks.py", "masker").count("return DETAIL_WITHHELD") == 2
+     and "except Exception as e:" in function_src("lib/tasks.py", "masker")),
     ("SECURITY.md", r"Each run writes a new verdict file\s+\(created, never opened over one\)\. `results/` and every task "
                     r"folder are 0700 and\s+the task's own records in them \(task.json, the contract, verdicts,\s+"
                     r"artifacts.json\) 0600",
@@ -8558,6 +8746,57 @@ def guest_claims():
 CLAIMS += guest_claims()
 
 
+def address_judged():
+    """While every long random string is masked, an address keeps its host, and a key in its path, before an @ in it, beside
+    no scheme or after a longer word's end goes."""
+    import secretmask
+    word = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5Hd0Kf"
+    host = f"https://{word.lower()}.example/"
+    return (secretmask.mask_text(host, strong=True) == host and all(word not in secretmask.mask_text(t, strong=True) for t in (
+        f"{host}{word}", f"//{word}/x", f"https://{word}@a.example/", f"https://{word.lower()}:x@a.example/",
+        f"https://{word.lower()}.b@a.example/", f"secret_value://{word.lower()}/x")))
+
+
+def codes_left_out():
+    """A key or a label right after a character written as a code is found, without the code's letters, and JSON stays JSON;
+    after a backslash that may be the text's own, with them, or as the known format it has; the value after password= goes on
+    past what ends a random string, up to a space."""
+    import secretmask
+    word = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6U"
+    pat = "gh" + "p_" + (word * 2)[:36]
+    texts = [(json.dumps(f"x\n{pat}\ny"), pat), (json.dumps(f"\u201c{pat}\u201d"), pat), (f"?a=%3Fv%3D{pat}%26b", pat),
+             (f"\x1b[32m{pat}\x1b[0m", pat), (json.dumps(f"x\npassword: {word}\ty"), word), (f"?a=%3Ftoken%3D{word}%26b", word),
+             (json.dumps(f'"password={word}!x.y"'), word + "!x.y"), (f"API key:\nDB_PASSWORD={word}!x.y z", word + "!x.y"),
+             (f"key: C:\\n{word}", "n" + word), (json.dumps({"key": f"C:\\n{word}"}), "n" + word), (f"C:\\n{pat}", pat),
+             ("C:\\np" + f"m_{word * 2}"[:38], "np" + f"m_{word * 2}"[:38])]
+    return all(list(secretmask.find_values([t])) == [v] and secretmask.mask_text(t) == t.replace(v, secretmask.MASK) for t, v in texts)
+
+
+def own_labels_kept():
+    """A label an agent gave its session is no guess, whole and by its own words; the same characters elsewhere are."""
+    import secretmask
+    label = "run-" + "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5"
+    names, det = secretmask.own_names([label]), secretmask.detector()
+    return (not det.spans(f"session {label} (session={label})", strong=True, names=names)
+            and all(det.spans(t, strong=True, names=n) for t, n in ((label, None), (label[4:] + "a", names))))
+
+
+def details_cut_whole(limit):
+    """A check's detail that was cut before it's masked loses the word at the cut: a snippet item's (cut in the VM), and one
+    an older version saved; one that wasn't cut stays whole."""
+    import check
+    import secretmask
+    word, trim = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ue1Rg5Hd0Kf", lambda ps: "".join(secretmask.trim_ends(*p) for p in ps)
+    said = ("word " * limit)[:limit - 20] + word
+
+    def item(detail):
+        rep = json.dumps({"pass": True, "score": 1, "checks": [{"name": "a", "ok": True, "detail": detail}]})
+        return check.outcome({"ran": True, "rc": 0, "report": rep, "report_sent": True}, "snippet", trim)[2]
+    saved = trim(check.saved_pieces(check.clean_detail(said)))
+    return (check.ITEM_MAX == limit and word[:8] not in item(said[:limit]) + saved and "word word" in saved
+            and item(word) == f"a: ok ({word})" and trim(check.saved_pieces(word)) == word)
+
+
 def capture_claims():
     """Keys a site makes (SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md): lib/secretmask.py, the hub,
     lib/capture.py, lib/capture_gate.py, vault/Capture.swift, lib/recording.py blank, bin/metacomputer."""
@@ -8570,9 +8809,15 @@ def capture_claims():
         ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
          lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
          and "        s = neutral(s) if neutralize else s\n" in sm),
-        ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is",
+        ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is, and a guess is never made of a value with the exact shape of one\s+of the driver's own ids, whatever field it's in",
          lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
-         and '"blob"' not in sm.split("def _binary")[1].split("def ")[0]),
+         and '"blob"' not in sm.split("def media_fields")[1].split("def ")[0]
+         and "return bool(DRIVER_ID.match(t)) or any(" in sm
+         and "            if tok.isdigit() or an_id(tok, start):\n                return ()\n" in sm and "ID_KEYS" not in sm),
+        ("SECURITY.md", r"nor of a label that a call to this hub gave its session or its\s+cursor \(the last (\d+), by their exact words",
+         lambda m: secretmask.MAX_LABELS == int(m[1]) and own_labels_kept()
+         and "self.capture.know_labels(labels_of(call.args))" in hub
+         and 'for k in ("session", "cursor_id") if isinstance(a.get(k), str)]' in raw("lib/hubguards/targets.py")),
         ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds after it was found\)",
          lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
          and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm),
@@ -8790,8 +9035,14 @@ def capture_claims():
         ("SECURITY.md", r"`metacomputer sh` and `inspect` mask their output with what the hub holds",
          lambda m: "texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)" in vsh
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
+        ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints",
+         lambda m: claude_masked() and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
+        ("SECURITY.md", r"a\s+command line that `inspect` cuts in the VM ends before the word it's cut in",
+         lambda m: '"command": command_line(cmd),' in raw("guests/ubuntu/guest_inspect.py")
+         and 're.sub(r"\\S+\\Z", "", cmd[:200])' in raw("guests/ubuntu/guest_inspect.py")
+         and '"command": mask(cmd), ' in raw("guests/macos/guest_inspect.py")),        # (never cut there)
         ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a bind read any of whose\s+tabs is on one, or that lists more than 256 while any rule exists; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, or aims at one by an element token \(even beside a window id\), a pid, an app or a name,\s+while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one\s+its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and\s+only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it\s+knows of a window's site; a tab's snapshot is held, and changes none, as are the clipboard's, a script's,\s+`parse_visual_regions`' and the desktop's results\), masks every long random string and keeps none\s+of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog
          and "held = _rule_site_read(msg, tool, args, self.window_sites, seq) or held" in alog
@@ -8918,18 +9169,19 @@ def capture_claims():
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),
         ("SECURITY.md", r"a `name=` pair next to a label is still a labelled secret, a run of words or not",
-         lambda m: "cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]" in sm
+         lambda m: "cands = [(val, start + eq, True), (tok, start, not (words_ok and wordy(val)))]" in sm
          and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)" in sm),
-        ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
-         lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
-         and '"element_index", "parent_index"' in sm),
-        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone or a driver's id,\s+and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
-         lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm and "for t, at, random_ok in cands:" in sm
+        ("SECURITY.md", r"A\s+guess is never made from the driver's own ids \(told by their exact shape\), from an agent's own labels for its session\s+or cursor \(above\), from the host of an address \(`https://host/\.\.\.`; the rest of the address is judged like any text,\s+and so is all that comes before an `@` in it, a user's name\) or from the number in a `name=number`\s+pair it writes",
+         lambda m: "nv = _NAME_EQ.match(tok)" in sm and "return host.end()" in sm and address_judged()),
+        ("SECURITY.md", r"A character written as a code \(`\\n` or `\\u201c` in\s+JSON text, `%3D` in an address, a terminal's colour\) isn't part of what follows it: a key, or a label, right after\s+one is found as after a space, the handle leaves the code's letters out, and no mask cuts such a code in two\. Where the\s+text can't say whether a backslash starts a code or is its own \(`C:\\new` in text that isn't JSON, one written twice in\s+JSON\), a key is looked for both ways: one in a known format is masked as that, any other with those letters\. The value\s+after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string\s+can't have \(`!`, a dot\)",
+         lambda m: codes_left_out() and r'''(?P<v>[^\\s;&\"'<>]{8,})''' in raw("lib/secret_formats.json")),
+        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone, a driver's id or\s+such a label, and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
+         lambda m: "if val.isdigit() or an_id(val, start + eq):" in sm and "for t, at, random_ok in cands:" in sm
          and "if any(covered(at, at + len(t)) for t, at, _r in cands):" in sm and "return i >= 0 and reach[i] >= b" in sm
-         and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
+         and 'return nv.end() if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p) else 0' in sm
          and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
          and "not tok.isdigit() and entropic(tok, lmin, lbits))" in sm),
-        ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`\) while a value is held or shown, every long random string leaves out a run of words, short numbers and\s+extensions joined by `-`, `_`, `\.` or `/`",
+        ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`, `claude`, `task verify`\) while a value is held or shown, every long random string leaves out a run of\s+words, short numbers and extensions joined by `-`, `_`, `\.` or `/`",
          lambda m: "RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
          and "_v, n = secretmask.mask_value(box, strong=strong, words_ok=True)" in gate

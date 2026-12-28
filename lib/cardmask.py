@@ -11,8 +11,8 @@ passed on.
 Always: a card number. A run of 12-19 digits that starts like a card (2-6) and passes the card check, written whole or in
 groups with up to three separators between them (spaces of any kind, dashes, dots, slashes, quotes and commas: so a number
 split across a JSON list's strings counts too), standing on its own (no letter or digit right before or after it, so a
-hash's or an identifier's digits aren't touched), and a JSON number of that shape (a whole number or a float with nothing
-after the point), becomes CARD_MASK. (A number run into other digits or letters, or spelled some other way on purpose,
+hash's or an identifier's digits aren't touched), and a JSON number of that shape (all of it, or what's before its
+point), becomes CARD_MASK. (A number run into other digits or letters, or spelled some other way on purpose,
 isn't caught: pattern masking can't stop a VM that means to hide one.)
 
 While a purchase is open (the vault's <vault folder>/purchases-active.json, which holds shapes and a fingerprint, never a
@@ -22,26 +22,41 @@ part), for the VM it's open on:
 - anything shaped like an expiry (MM/YY, not inside a path or a fraction), and the value of a field named like one
   (expiry, exp_month, expiration_year ...);
 - the security code: a number of its length in a field named like one (cvc, cvv, security_code ...), as the value of an
-  object that names one (an accessibility node "Security code" with its value), or in text after such a name on the
-  same line;
+  object that names one (an accessibility node "Security code" with its value), however deep below either, or in text
+  after such a name on the same line;
 - the postal code: by its shape in such a field or object, after such a name in text, and anywhere in text when its
   shape has letters (UK, Canada);
+  (a name counts however it's written: securityCode, security_code, "Security code"; a field or an object that names two
+  parts is tried as each. A field's name counts for all that's in the field, whatever the fields inside are called; an
+  object's words for its value alone, so its position or its index stay;)
 - words whose salted SHA-256 is the cardholder's name (the same words both sides: letters, apostrophes and hyphens, so
   "J. Example" is "j example").
 These are shapes, not values, so masking never confirms a value; the name's fingerprint confirms a guess of it, and no
 more. Nothing else is changed: identifiers ("[123]" element refs, ports, words with digits in them) keep their digits,
-and encoded binary data (an image's or audio's base64 `data`, a resource's non-text `blob`, data: URLs of media) is
-never touched, so a screenshot stays a screenshot. Its pixels aren't masked (SECURITY.md says so).
+and an image's or a sound's bytes (base64, or a data: URL) are never touched, so a screenshot stays a screenshot: told by
+the bytes themselves (secretmask.media_bytes), never by a field's name or a type beside it, which the VM writes. Its pixels
+aren't masked (SECURITY.md says so).
+
+Text sent as base64 (a string that is base64 as a whole and decodes to text) is masked as that text, and encoded again.
+Other encoded data (a PDF's bytes: DATA_RUN or more of base64's characters in a row, wherever they stand) spells dates
+and postal codes by chance, and a mask would break it: in it, a card number counts when it passes the card check, whole
+or in groups of three digits or more, and an expiry or a lettered postal code only after a word that names it.
 """
 import base64
+import bisect
 import collections
+import functools
 import hashlib
 import json
 import os
 import re
 import stat
+import string
 import threading
 import time
+
+from secretmask import (BLANK, CUE_KEYS, DRIVER_ID, VALUE_KEYS, apart, apart_json, field_name, media_bytes, media_fields,
+                        uncoloured)
 
 CARD_MASK = "[card number hidden by metacomputer]"
 EXP_MASK = "[card expiry hidden by metacomputer]"
@@ -81,15 +96,38 @@ def real_iin(digits):
             or 300 <= int(digits[:3]) <= 305 or d4 == 6011 or 644 <= int(digits[:3]) <= 649 or 3528 <= d4 <= 3589 or digits[:2] == "67")
 
 
-_GROUP = re.compile(r"[0-9]+")
+# Encoded data inside a text (a file's bytes): base64's characters, of either alphabet, this many or more in a row. What
+# has only a shape says nothing in it (a PDF's bytes spell a "4/55" every few pages), and a mask there breaks the file.
+DATA_RUN = 64
+_DATA_CHARS = string.ascii_letters + string.digits + "+/_-"
+_DATA = re.compile(r"[A-Za-z0-9+/_-]{%d,}" % DATA_RUN)
+_GROUP, _DATA_GROUP = re.compile(r"[0-9]+"), re.compile(r"[0-9]{3,}")
+
+
+def _in_data(text, s, e):
+    """Whether text[s:e] stands in encoded data."""
+    if text[s:e].strip(_DATA_CHARS):
+        return False
+    a, b = text[max(0, s - DATA_RUN):s], text[e:e + DATA_RUN]
+    return len(a) - len(a.rstrip(_DATA_CHARS)) + e - s + len(b) - len(b.lstrip(_DATA_CHARS)) >= DATA_RUN
 
 
 def _groups(text):
-    return [(m.start(), m.end(), m.group()) for m in _GROUP.finditer(text)]
+    """[(start, end, digits, whether it's in encoded data)] of the runs of digits in text; in encoded data only those of
+    three or more (a quiet sound's bytes are one digit after another, with slashes between them)."""
+    out, at = [], 0
+    for run in _DATA.finditer(text) if len(text) >= DATA_RUN else ():
+        s, e = run.span()
+        out += [(*m.span(), m.group(), False) for m in _GROUP.finditer(text, at, s)]
+        out += [(*m.span(), m.group(), True) for m in _DATA_GROUP.finditer(text, s, e)]
+        at = e
+    return out + [(*m.span(), m.group(), False) for m in _GROUP.finditer(text, at)]
 
 
 def _joinable(gap):
-    """Up to three characters between two digit groups that keep them one number: anything but letters and digits."""
+    """Up to three characters between two digit groups that keep them one number: anything but letters and digits (one
+    written as a code, or a terminal's colour, is one character)."""
+    gap = gap.replace(BLANK, "") or gap
     return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)
 
 
@@ -99,32 +137,37 @@ def _bounded(text, s, e):
     return (s == 0 or not text[s - 1].isalnum()) and (e >= len(text) or not text[e].isalnum())
 
 
-def _card_spans(text, groups):
-    """[start, end) spans of card numbers: digit groups joined by separators, any run of whole groups of card length,
-    standing on its own."""
-    spans = []
+def _runs(text, groups):
+    """The digit groups in runs: each joined to the next by separators."""
     i = 0
     while i < len(groups):
         j = i
         while j + 1 < len(groups) and _joinable(text[groups[j][1]:groups[j + 1][0]]):
             j += 1
-        run = groups[i:j + 1]
+        yield groups[i:j + 1]
+        i = j + 1
+
+
+def _card_spans(text, groups, alone=True):
+    """[start, end) spans of card numbers: digit groups joined by separators, any run of whole groups of card length,
+    standing on its own (alone False: whatever is around it)."""
+    spans = []
+    for run in _runs(text, groups):
         for a in range(len(run)):
             digits = ""
             for b in range(a, len(run)):
                 digits += run[b][2]
                 if len(digits) > 19:
                     break
-                if is_card(digits) and _bounded(text, run[a][0], run[b][1]):
+                if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):
                     spans.append((run[a][0], run[b][1]))
-        i = j + 1
     return spans
 
 
 def _split_card_spans(text, groups, gap_max=160):
-    """While a purchase is open: a number split across fields or rows: 2-6 groups of 3-6 digits, each within gap_max
-    characters of the one before, that together make a card number. Each of those groups is masked."""
-    small = [g for g in groups if 3 <= len(g[2]) <= 6 and _bounded(text, g[0], g[1])]
+    """While a purchase is open: a number split across fields or rows (never inside encoded data): 2-6 groups of 3-6 digits,
+    each within gap_max characters of the one before, that together make a card number. Each of those groups is masked."""
+    small = [g for g in groups if 3 <= len(g[2]) <= 6 and not g[3] and _bounded(text, g[0], g[1])]
     spans = []
     for a in range(len(small)):
         digits = ""
@@ -141,30 +184,31 @@ def _split_card_spans(text, groups, gap_max=160):
 
 def _active_card_spans(text, groups):
     """While a purchase is open on that VM: any run of 12 or more digits, written whole or in groups joined by up to three
-    characters that aren't letters or digits, whatever is around it and whether or not it passes the card check. Masks
-    more than a card number (a long id, a timestamp) while the purchase is open; that's the trade (SECURITY.md)."""
+    characters that aren't letters or digits, whatever is around it and whether or not it passes the card check (in
+    encoded data, only what passes it). Masks more than a card number (a long id, a timestamp) while the purchase is
+    open; that's the trade (SECURITY.md)."""
     spans = []
-    i = 0
-    while i < len(groups):
-        j = i
-        while j + 1 < len(groups) and _joinable(text[groups[j][1]:groups[j + 1][0]]):
-            j += 1
-        if sum(len(g[2]) for g in groups[i:j + 1]) >= 12:
-            spans.append((groups[i][0], groups[j][1]))
-        i = j + 1
+    for run in _runs(text, groups):
+        if sum(len(g[2]) for g in run) >= 12:
+            spans += _card_spans(text, run, alone=False) if all(g[3] for g in run) else [(run[0][0], run[-1][1])]
     return spans
+
+
+def _merged(spans):
+    """Spans in order, those that touch as one."""
+    merged = []
+    for s, e in sorted(spans):
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    return merged
 
 
 def _replace(text, spans, mask):
     if not spans:
         return text, 0
-    spans.sort()
-    merged = []
-    for s, e in spans:
-        if merged and s <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], e)
-        else:
-            merged.append([s, e])
+    merged = _merged(spans)
     out, last = [], 0
     for s, e in merged:
         out.append(text[last:s])
@@ -180,15 +224,24 @@ _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
 # Names that mark a security code or a postal code, in text and in an object's fields.
 _CVC_CUE = re.compile(r"\b(cvc2?|cvv2?|csc|cvn|cid|security\s*code|card\s*code|verification\s*(code|number|value))\b", re.I)
 _ZIP_CUE = re.compile(r"\b(zip|postal|post\s*code|postcode)\b", re.I)
+_EXP_CUE = re.compile(r"\bexp(iry|iration|ires)?\b|\bmm\s*/\s*yy\b", re.I)
 # Field names (lower-cased, letters and digits only).
 _CVC_KEY = re.compile(r"(cvc|cvv|csc|cvn|securitycode|cardcode|verificationcode|verificationvalue)")
 _ZIP_KEY = re.compile(r"(zip|postal|postcode)")
 _EXP_KEY = re.compile(r"(expiry|expiration|^ccexp|^exp(month|year|mm|yy|yyyy|date)?$|expmonth|expyear)")
-# The fields of an object that hold its value (an accessibility node's, a form field's).
-_VALUE_KEYS = {"value", "text", "content", "current_value", "valuetext", "value_text"}
-_CUE_KEYS = {"name", "label", "title", "description", "placeholder", "aria_label", "arialabel", "role_description", "help", "id", "autocomplete"}
+# The parts a field or an object can name: in this order, a value gets the mask of the first whose shape it has.
+_KINDS = (("cvc", _CVC_KEY, _CVC_CUE), ("zip", _ZIP_KEY, _ZIP_CUE), ("exp", _EXP_KEY, _EXP_CUE))
+# The fields of an object that say what it is (secretmask's, and the ones a form's field has for a program to read).
+_CUE_KEYS = CUE_KEYS | {"id", "autocomplete"}
+_JOINT = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
 
 
+def _spaced(name):
+    """A name written for a program (card_cvc, billing-zip, cardCvc) as words, for the cues above."""
+    return _JOINT.sub(" ", name)
+
+
+@functools.lru_cache(maxsize=64)
 def _zip_regex(shape, loose=False):
     """A postal code of that shape standing on its own; `loose` (after a cue word): ":" or "=" right before it too."""
     parts = []
@@ -198,14 +251,20 @@ def _zip_regex(shape, loose=False):
     return re.compile(before + "".join(parts) + r"(?![A-Za-z0-9\]%])")
 
 
+def _cued(text, at, cue):
+    """Whether a cue word (cue) stands before that place on the same line, at most 40 characters back."""
+    return bool(cue.search(_spaced(text[max(0, at - 40):at].rpartition("\n")[2])))
+
+
 def _cue_spans(text, rx, cue):
-    """Matches of rx with a cue word (cue) before them on the same line, at most 40 characters back."""
-    spans = []
-    for m in rx.finditer(text):
-        line_start = text.rfind("\n", 0, m.start()) + 1
-        if cue.search(text[max(line_start, m.start() - 40):m.start()]):
-            spans.append(m.span())
-    return spans
+    """Matches of rx with a cue word (cue) before them."""
+    return [m.span() for m in rx.finditer(text) if _cued(text, m.start(), cue)]
+
+
+def _shape_spans(text, rx, cue):
+    """Matches of rx, a shape that needs no word before it: except in encoded data, where only a cue word (cue) says that
+    it's more than data."""
+    return [m.span() for m in rx.finditer(text) if not _in_data(text, *m.span()) or _cued(text, m.start(), cue)]
 
 
 def _name_spans(text, fp):
@@ -232,169 +291,227 @@ def _cvc_rx(n):
     return re.compile(r"(?<![0-9A-Za-z\[/#.,?&%\-])[0-9]{" + str(n) + r"}(?![0-9A-Za-z\]%]|[.,][0-9])")
 
 
-def mask(text, active=()):
-    """(text with card details masked, how many)."""
-    if not isinstance(text, str) or not text:
-        return text, 0
+def _in_groups(text, find):
+    return find(text, _groups(text))
+
+
+def mask(text, active=(), as_json=False):
+    """(text with card details masked, how many). Looked for with the letters of its codes (a line break in JSON text, a
+    colour) set apart: a detail can start right after one. In what JSON wrote (as_json) no mask cuts one in two; in other
+    text a backslash's letters can be the text's own, so what's found with them or without them is masked."""
+    if not isinstance(text, str) or not text or (len(text) < 12 and not active):
+        return text, 0                      # (no card number is shorter, and an answer can hold 200,000 short strings)
+    looks = [apart_json(text)] if as_json else list(dict.fromkeys((apart(text), uncoloured(text))))
     total = 0
-    groups = _groups(text)
-    text, n = _replace(text, _card_spans(text, groups), CARD_MASK)
-    total += n
+
+    def found(find, *how):
+        return [s for look in looks for s in find(look, *how)]
+
+    def hide(spans, as_what):
+        nonlocal text, looks, total
+        if spans:
+            looks = [_replace(look, spans, as_what)[0] for look in looks]
+            text, n = _replace(text, spans, as_what)
+            total += n
+    if active and len(looks) > 1:               # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
+        coded, own = looks
+        hide([(s, e) for s, e in _in_groups(own, _active_card_spans) if own[s:e] != coded[s:e]], CARD_MASK)
+    hide(found(_in_groups, _card_spans), CARD_MASK)
     if active:
-        groups = _groups(text)
-        text, n = _replace(text, _active_card_spans(text, groups), CARD_MASK)
-        total += n
+        hide(found(_in_groups, _active_card_spans), CARD_MASK)
     for hint in active:
-        groups = _groups(text)
-        text, n = _replace(text, _split_card_spans(text, groups), CARD_MASK)
-        total += n
+        hide(found(_in_groups, _split_card_spans), CARD_MASK)
         if hint.get("exp"):
-            text, n = _replace(text, [m.span() for m in _EXP.finditer(text)], EXP_MASK)
-            total += n
+            hide(found(_shape_spans, _EXP, _EXP_CUE), EXP_MASK)
         if isinstance(hint.get("name"), dict):
-            text, n = _replace(text, _name_spans(text, hint["name"]), NAME_MASK)
-            total += n
+            hide(found(_name_spans, hint["name"]), NAME_MASK)
         shape = hint.get("zip_shape")
         if isinstance(shape, str) and shape and re.fullmatch(r"[9A -]{2,12}", shape):
-            zrx = _zip_regex(shape)
-            spans = [m.span() for m in zrx.finditer(text)] if "A" in shape else _cue_spans(text, _zip_regex(shape, loose=True), _ZIP_CUE)
-            text, n = _replace(text, spans, ZIP_MASK)
-            total += n
+            hide(found(_shape_spans, _zip_regex(shape), _ZIP_CUE) if "A" in shape
+                 else found(_cue_spans, _zip_regex(shape, loose=True), _ZIP_CUE), ZIP_MASK)
         cl = hint.get("cvc_len")
         if cl in (3, 4):
-            text, n = _replace(text, _cue_spans(text, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
-            total += n
+            hide(found(_cue_spans, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
     return text, total
 
 
-def _field_mask(kind, v, active):
-    """The mask for a scalar value of a field (or an object) named like a card part, when its shape fits; else None."""
+def _field_mask(kinds, v, active):
+    """The mask for a scalar value of a field (or an object) that names these card parts, by the first whose shape it has;
+    else None."""
     if isinstance(v, bool) or v is None:
         return None
     s = str(int(v)) if isinstance(v, float) and v.is_integer() else (str(v) if isinstance(v, (int, str)) else None)
     if s is None:
         return None
-    s = s.strip()
-    for hint in active:
-        if kind == "cvc" and hint.get("cvc_len") in (3, 4) and re.fullmatch(r"[0-9]{%d}" % hint["cvc_len"], s):
-            return CVC_MASK
-        if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
-            if _zip_regex(hint["zip_shape"]).fullmatch(s):
-                return ZIP_MASK
-        if kind == "exp" and hint.get("exp") and (re.fullmatch(r"[0-9]{1,4}", s) or _EXP.fullmatch(s)):
-            return EXP_MASK
+    s = s.strip().strip("\"'").strip()          # (a value in quotes is that value)
+    for kind in kinds:
+        for hint in active:
+            if kind == "cvc" and hint.get("cvc_len") in (3, 4) and re.fullmatch(r"[0-9]{%d}" % hint["cvc_len"], s):
+                return CVC_MASK
+            if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
+                if _zip_regex(hint["zip_shape"]).fullmatch(s):
+                    return ZIP_MASK
+            if kind == "exp" and hint.get("exp") and (re.fullmatch(r"[0-9]{1,4}", s) or _EXP.fullmatch(s)):
+                return EXP_MASK
     return None
 
 
-def _key_kind(key):
+def _key_kinds(key):
+    """Which card parts a field's name says it holds."""
     k = re.sub(r"[^a-z0-9]", "", str(key).lower())
-    if _CVC_KEY.search(k):
-        return "cvc"
-    if _ZIP_KEY.search(k):
-        return "zip"
-    if _EXP_KEY.search(k):
-        return "exp"
-    return None
+    return tuple(kind for kind, rx, _cue in _KINDS if rx.search(k))
 
 
 def _object_kinds(d):
     """Which card parts an object names in its descriptive fields ("Security code", "ZIP", "Expiry")."""
-    words = " ".join(str(v) for k, v in d.items() if isinstance(v, str) and len(v) <= 200
-                     and re.sub(r"[^a-z]", "", str(k).lower()) in _CUE_KEYS)
-    kinds = set()
-    if _CVC_CUE.search(words):
-        kinds.add("cvc")
-    if _ZIP_CUE.search(words):
-        kinds.add("zip")
-    if re.search(r"\bexp(iry|iration|ires)?\b|\bmm\s*/\s*yy\b", words, re.I):
-        kinds.add("exp")
-    return kinds
+    words = _spaced(" ".join(v for k, v in d.items() if isinstance(v, str) and len(v) <= 200 and field_name(k) in _CUE_KEYS))
+    return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
-_MEDIA = ("image/", "audio/", "video/")
+# JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.
+_JSON_PIECES = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[0-9]+')
+_ASIDE = {ord(d): 0xE000 + i for i, d in enumerate(string.digits)}
+_BACK = {v: k for k, v in _ASIDE.items()}
+_ASIDE_CHARS = re.compile("[\ue000-\ue009]")
 
 
-def _binary_fields(d):
-    """The fields of an object that hold encoded binary data, never masked: an MCP image's or audio's `data`, a
-    resource's `blob` (a text one is decoded, masked and encoded again instead), a field whose mime type is media."""
-    skip = set()
-    t = d.get("type")
-    mime = d.get("mimeType") or d.get("mime_type") or d.get("mimetype")
-    if t in ("image", "audio") and "data" in d:
-        skip.add("data")
-    if isinstance(mime, str) and mime.lower().startswith(_MEDIA):
-        for k in ("data", "blob", "base64", "bytes"):
-            if k in d:
-                skip.add(k)
-    if "blob" in d and not (isinstance(mime, str) and (mime.lower().startswith("text/") or "json" in mime.lower())):
-        skip.add("blob")
-    for k, v in d.items():
-        kl = str(k).lower()
-        if isinstance(v, str) and (kl in ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail")
-                                   or v[:11].lower() in ("data:image/", "data:audio/", "data:video/")):
-            skip.add(k)
-    return skip
+def _whole_number(digits):
+    """A JSON number of digits only. One with thousands of them, which Python doesn't read, stays those digits."""
+    try:
+        return int(digits) if len(digits) < 4000 else digits
+    except ValueError:                          # (how many it reads can be set)
+        return digits
 
 
-def _json_text(s, active):
-    """While a purchase is open: text that is a JSON object or list, masked as JSON (its fields' names count), then
-    written again; (text, how many) or None when it isn't JSON."""
-    t = s.lstrip()
-    if not active or not t[:1] in ("{", "[") or len(s) > (4 << 20):
+def _parsed(s, **hooks):
+    """The object or list that a text is as JSON; None for any other text. hooks: json.loads's."""
+    if s.lstrip()[:1] not in ("{", "[") or len(s) > (4 << 20):
         return None
     try:
-        obj = json.loads(s)
+        return json.loads(s, parse_int=_whole_number, **hooks)
     except ValueError:
         return None
-    if not isinstance(obj, (dict, list)):
+
+
+def _set_aside(text):
+    """JSON text for the masks of text: its strings as they are, but for one of the driver's own ids, an image's bytes and
+    JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside, but for a
+    number with a part of a card number that the text spells (over a list's numbers, say)."""
+    cards = _merged(_in_groups(apart_json(text), _card_spans))
+    starts = [a for a, _b in cards]
+
+    def piece(m):
+        s = m.group()
+        if s[0] == '"':
+            stays = (not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
+                     and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
+        else:
+            i = bisect.bisect_right(starts, m.start()) - 1
+            stays = i >= 0 and m.start() < cards[i][1]
+        return s if stays else s.translate(_ASIDE)
+    return _JSON_PIECES.sub(piece, text)
+
+
+_SMALL_POWER = re.compile(r"([+-]?)0*([0-9]{1,9})")
+
+
+def _card_in_number(n):
+    """Whether a JSON number, as it's written, has a card number in it: before its point, after it or across it, or before
+    it once its power is worked out (4.2e15; exactly, since a float keeps only some of the digits)."""
+    if len(n) < 12:
+        return False
+    digits, _, power = n.lower().partition("e")
+    before, _, after = digits.lstrip("-").partition(".")
+    small = _SMALL_POWER.fullmatch(power)    # (with a larger one, more than the text has digits, it's nothing or endless)
+    every, at = before + after, len(before) + (int(small[1] + small[2]) if small else 0)
+    whole = (every[:max(at, 0)] + "0" * min(at - len(every), 20)).lstrip("0")
+    return any(is_card(d) for d in (before, after, every, whole))
+
+
+def _json_text(s, active, kinds):
+    """While a purchase is open: text that is a JSON object or list, masked as JSON (its fields' names count, and kinds, the
+    card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
+    its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON."""
+    twice, hidden = [], []
+
+    def fields(pairs):
+        out = dict(pairs)
+        if len(out) < len(pairs):
+            twice.append(True)
+        return out
+
+    def number(digits):
+        value = float(digits)
+        if _card_in_number(digits) or _card_in_number(repr(value)):         # (as it stands, and as it would be written again)
+            hidden.append(True)
+            return CARD_MASK                 # (whole: what a mask left of it would be no JSON)
+        return value
+    obj = _parsed(s, object_pairs_hook=fields, parse_float=number) if active else None
+    if obj is None:
         return None
-    obj, n = mask_value(obj, active)
-    return (json.dumps(obj), n) if n else (s, 0)
+    obj, n = mask_value(obj, active, kinds)
+    n += len(hidden)
+    if twice and not n:
+        return None                         # (JSON keeps one of two fields with one name, the text has both)
+    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
+    out, more = mask(_set_aside(text), active, as_json=True)
+    return (out.translate(_BACK), n + more) if n + more else (s, 0)
 
 
-def _text_blob(d, active, count):
-    """A resource's text `blob` (base64): decoded, masked (as JSON when it is JSON, so its fields' names count) and encoded
-    again when something in it was masked."""
-    b = d.get("blob")
-    if not isinstance(b, str):
-        return
+_BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+
+def _encoded_text(s, active, kinds):
+    """A string that is base64 as a whole (a resource's `blob`, say) and decodes to text with something to mask: (that text
+    masked and encoded again, how many). None for any other: a file's bytes, or a text with nothing in it."""
+    if len(s) % 4 or (len(s) < 16 and not active) or not _BASE64.fullmatch(s):
+        return None                             # (the shortest card number is 16 characters of base64)
     try:
-        raw = base64.b64decode(b, validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        return
-    js = _json_text(raw, active)
-    out, n = js if js is not None else mask(raw, active)
-    if n:
-        d["blob"] = base64.b64encode(out.encode()).decode()
-        count[0] += n
+        text = base64.b64decode(s, validate=True).decode("utf-8")
+    except ValueError:                          # (not base64 after all, or not text)
+        return None
+    fm = _field_mask(kinds, text, active)
+    out, n = (fm, 1) if fm else _mask_string(text, active, kinds)
+    if not n:
+        return None
+    out, more = mask(base64.b64encode(out.encode()).decode())       # (a card number its characters spell, too)
+    return out, n + more
 
 
-def mask_value(value, active=()):
+def _mask_string(s, active, kinds=()):
+    """(a string masked, how many): as JSON when it is JSON (its fields' names count, and its words), as the text it encodes
+    when it's base64 of one with something to mask, and else as text. kinds: the card parts named above it."""
+    for how in (_json_text, _encoded_text):
+        got = how(s, active, kinds)
+        if got is not None:
+            return got
+    return mask(s, active)
+
+
+def mask_value(value, active=(), kinds=()):
     """A JSON value with card details masked in every string (keys too) and every number shaped like a card number, at
-    any depth, without recursion. Returns (value, count); raises Unfinished past MAX_NODES."""
+    any depth, without recursion. kinds: the card parts the field it's in names. Returns (value, count); raises
+    Unfinished past MAX_NODES."""
     count = [0]
     seen = [0]
 
-    def scalar(v, kind=None):
+    def scalar(v, kinds=()):
         seen[0] += 1
         if seen[0] > MAX_NODES:
             raise Unfinished("too many values to check")
-        if kind and active:
-            fm = _field_mask(kind, v, active)
+        if kinds and active:
+            fm = _field_mask(kinds, v, active)
             if fm:
                 count[0] += 1
                 return fm
         if isinstance(v, str):
-            js = _json_text(v, active)
-            out, n = js if js is not None else mask(v, active)
-            if js is not None and not n:
-                out, n = mask(v, active)
+            out, n = _mask_string(v, active, kinds)
             count[0] += n
             return out
         if isinstance(v, int) and not isinstance(v, bool) and is_card(str(abs(v))):
             count[0] += 1
             return CARD_MASK
-        if isinstance(v, float) and v == v and abs(v) < 1e20 and v.is_integer() and is_card(str(int(abs(v)))):
+        if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):     # (4242424242424242.5, too)
             count[0] += 1
             return CARD_MASK
         return v
@@ -420,16 +537,15 @@ def mask_value(value, active=()):
         return set(idx)
 
     root = [value]
-    stack = [(root, 0, None)]
+    # (what holds a value, where, the card parts named above it: by a field, for all that's in it, or by an object's own
+    # words, for all that's in its value's fields)
+    stack = [(root, 0, tuple(kinds))]
     while stack:
-        holder, k, kind = stack.pop()
+        holder, k, kinds = stack.pop()
         v = holder[k]
         if isinstance(v, dict):
-            skip = _binary_fields(v)
-            if "blob" in v and "blob" not in skip:
-                _text_blob(v, active, count)
-                skip.add("blob")
-            kinds = _object_kinds(v) if active else set()
+            skip = media_fields(v)
+            own = _object_kinds(v) if active else ()
             items = list(v.items())             # changed in place: whoever holds this object sees the masked keys
             v.clear()
             pairs = {}
@@ -445,10 +561,11 @@ def mask_value(value, active=()):
                     v[nk] = CARD_MASK
                     count[0] += 1
                     continue
-                ck = _key_kind(key) if active else None
-                if not ck and kinds and re.sub(r"[^a-z]", "", str(key).lower()) in _VALUE_KEYS and len(kinds) == 1:
-                    ck = next(iter(kinds))
-                stack.append((v, nk, ck))
+                if active:                      # (the nearest first; each once, however many objects deep)
+                    named = own if field_name(key) in VALUE_KEYS else ()
+                    stack.append((v, nk, tuple(dict.fromkeys(_key_kinds(key) + named + kinds))))
+                else:
+                    stack.append((v, nk, ()))
         elif isinstance(v, list):
             split = join_siblings(list(enumerate(v))) if active else set()
             for i in range(len(v)):
@@ -456,28 +573,29 @@ def mask_value(value, active=()):
                     v[i] = CARD_MASK
                     count[0] += 1
                 else:
-                    stack.append((v, i, kind if not isinstance(v[i], (dict, list)) else None))
+                    stack.append((v, i, kinds))
         else:
-            holder[k] = scalar(v, kind)
+            holder[k] = scalar(v, kinds)
     return root[0], count[0]
 
 
 def mask_message(msg, active=()):
     """A JSON-RPC message from the driver (an answer, an error or a notification), masked in place: every key and value
-    in it, the top level's keys too. Returns how many details were hidden; raises Unfinished (or anything else) when it
-    couldn't finish, and the caller then doesn't pass it on."""
+    in it, the top level's keys too, except its id (the hub's own: the client gets the id of its call). Returns how many
+    details were hidden; raises Unfinished (or anything else) when it couldn't finish, and the caller then doesn't pass
+    it on."""
     if not isinstance(msg, dict):
         raise Unfinished("not a message")
     total = 0
     items = list(msg.items())
     msg.clear()
     for k, v in items:
-        if k in ("jsonrpc", "id"):
+        if k == "id":
             msg[k] = v
             continue
         nk, n = mask(k, active) if isinstance(k, str) else (k, 0)
         total += n
-        msg[nk], n = mask_value(v, active)
+        msg[nk], n = mask_value(v, active, _key_kinds(k))
         total += n
     return total
 
