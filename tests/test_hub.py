@@ -83,7 +83,7 @@ if os.environ.get("FAKE_IGNORE_TERM"):     # a driver (or the SSH under a relay)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 TOOLS = json.load(open(os.path.join(STATE, "tools.json")))
 PNG = "iVBORw0KGgo="
-snaps, sessions, recording = {}, set(), {}
+snaps, sessions, recording, trees = {}, set(), {}, {}
 counter = [0]
 out = sys.stdout
 
@@ -100,8 +100,9 @@ def ranked(ws):
 def send(m):
     out.write(json.dumps(m) + "\n"); out.flush()
 
-def ok(mid, text, sc=None, images=0, err=False):
-    r = {"content": [{"type": "text", "text": text}] + [{"type": "image", "data": PNG, "mimeType": "image/png"}] * images}
+def ok(mid, text, sc=None, images=0, err=False, after=None):
+    r = {"content": [{"type": "text", "text": t} for t in (text, after) if t is not None]
+                    + [{"type": "image", "data": PNG, "mimeType": "image/png"}] * images}
     if sc is not None:
         r["structuredContent"] = sc
     if err:
@@ -110,6 +111,19 @@ def ok(mid, text, sc=None, images=0, err=False):
 
 def find(wid):
     return next((w for w in windows() if w["window_id"] == wid), None)
+
+def observed(w, whole, sess, state):     # what a batch's read says of a window whose tree the test set: all of it, or
+    counter[0] += 1                      # what changed since its last read
+    sid, new, old = f"s{counter[0]:08d}", w["tree"].split("\n"), trees.get(w["window_id"])
+    trees[w["window_id"]], snaps[sid] = new, (w["window_id"], sess)
+    state.update(pid=w.get("pid"), window_title=w.get("title"), snapshot_id=sid)
+    if whole or old is None:
+        state.update({} if whole else {"since_status": "no_baseline"}, tree_markdown=w["tree"], truncated=False,
+                     elements_complete=True, returned_element_count=len(new), total_element_count=len(new))
+        return f"snapshot_id={sid}\n{w['tree']}"
+    rows = ["+ " + l.strip()[2:] for l in new if l not in old] + ["- " + l.strip()[2:] for l in old if l not in new]
+    state.update(since_status="diff", tree_diff="\n".join([f"since its last read: {len(rows)} rows"] + rows))
+    return f"snapshot_id={sid}\n{state['tree_diff']}"
 
 def said(what, mid):        # the test gives the answer to this request, whatever its shape (say): True when it does
     p = os.path.join(STATE, f"say_{what}.json")
@@ -168,6 +182,8 @@ for line in sys.stdin:
         if w.get("tree"):                     # a window whose tree the test set (bot checks)
             sc["tree_markdown"] = tree
             sc["window_title"] = w.get("title")
+            if not a.get("query"):
+                trees[w["window_id"]] = tree.split("\n")
         ok(mid, f"snapshot_id={sid} session={sess}" + ("\n" + tree if tree else ""), sc,
            images=1 if shot else 0)
     elif name == "get_browser_state" and a.get("target_id") is not None:   # snapshot mode: the target it was given
@@ -191,18 +207,27 @@ for line in sys.stdin:
             ok(mid, f"{name} done (session={sess}, mode={a.get('delivery_mode')})", {"effect": "confirmed", "route": "accessibility"})
     elif name == "run_steps":
         n = len(a.get("steps") or [])
+        bad = next((i for i, s in enumerate(a.get("steps") or []) if '"fails"' in json.dumps(s)), None)
         sc = {"executed": n, "ok": True}
-        imgs = 0
-        obs = a.get("observe")
+        imgs, seen = 0, None
+        obs = {} if bad is not None and a.get("observe") is None else a.get("observe")   # (read after a failed step too)
         if isinstance(obs, dict):            # the window's state after the batch (with a screenshot when asked)
             w = find(obs.get("window_id") or a.get("window_id")) or {}
             b = w.get("bounds") or {}
             sc["observation"] = {"ok": True, "state": {"window_id": w.get("window_id"), "window_bounds": b}}
+            seen = "elements=0"
+            if w.get("tree"):
+                seen = observed(w, "since" in obs and obs["since"] is None, sess, sc["observation"]["state"])
             if obs.get("include_screenshot"):
                 sc["observation"]["state"].update(screenshot_width=b.get("width"), screenshot_height=b.get("height"),
                                                   screenshot_frame_valid=True)
                 imgs = 1
-        ok(mid, f"run_steps: {n}/{n} steps ok", sc, images=imgs)
+        if bad is None:
+            ok(mid, f"run_steps: {n}/{n} steps ok", sc, images=imgs, after=seen)
+        else:                                # (a step typing "fails" does)
+            sc.update(executed=bad + 1, ok=False, failed_step=bad)
+            ok(mid, f"run_steps: step {bad + 1} of {n} failed; {bad} step(s) ran before it, {n - bad - 1} not run\n"
+                    f"{bad + 1}. type_text ERROR (find): no such field", sc, images=imgs, err=True, after=seen)
     elif name == "run_script" and "getState" in str(a.get("script")):
         counter[0] += 1
         sid = f"s{counter[0]:08x}"
@@ -3770,6 +3795,59 @@ def bot_check_checks():
     set_windows(BASE_WINDOWS)
 
 
+def bot_batch_checks():
+    """What a batch observed is a read of its window: a human check it shows gets the note and marks the window, after a
+    step that failed too (the driver reads the window then by itself). It lists what changed unless told otherwise, so
+    only one of the whole window lifts a mark."""
+    print("human checks on screen, in what a batch observed (BOT_CHECK)")
+    clear_claims()
+    page, other = win(W, 50, "Mousepad", 100, 100, 700, 600, "Sign in"), win(12, 50, "Mousepad", 900, 100, 600, 600, "Notes")
+    plain = '- [0] document "Sign in" [actions=[]]\n  - [1] push button "Continue" [actions=[press]]'
+    robot = plain + '\n  - [3] check box "I\'m not a robot" [actions=[press]]'
+
+    def show(tree):
+        page["tree"] = tree
+        set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), page, other, win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
+
+    show(plain)
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="botbatch")
+    at = {"pid": 50, "window_id": W}
+    noted = f"metacomputer hub: bot check: window {W} shows a reCAPTCHA check"
+    try:
+        res = h.call("get_window_state", dict(at, include_screenshot=False))
+        check("a sign-in page without a check isn't marked", "bot check" not in res.text and not r.hub.bot_marks, res.text[:200])
+        show(robot)                          # (what the page shows once the batch's key has submitted it)
+        res = h.call("run_steps", dict(at, steps=[{"press_key": {"key": "Return"}}], observe={}))
+        check("a batch that observes a check which came with its last step gets the hub's note, and the window is marked",
+              not res.is_error and noted in res.text and "metacomputer handoff --why captcha" in res.text
+              and noted in json.dumps(res.structured.get("metacomputer_note")) and W in r.hub.bot_marks, res.text[:300])
+        n0 = len(calls())
+        res = h.call("click", dict(at, x=5, y=5))
+        check("…so the next click there is refused (bot_check), nothing sent", res.is_error
+              and res.structured.get("code") == "bot_check" and not sent_args("click", n0), res.text[:200])
+
+        show(plain)
+        beside = {"pid": 50, "window_id": 12, "steps": [{"press_key": {"key": "Tab"}}]}
+        res = h.call("run_steps", dict(beside, observe={"window_id": W}))
+        check("a batch in another window that observes what changed there, the check among the rows that went: no new "
+              "note, and the mark stays", not res.is_error and "since its last read" in res.text
+              and "bot check" not in res.text and W in r.hub.bot_marks, (res.text[:300], dict(r.hub.bot_marks)))
+        res = h.call("run_steps", dict(beside, observe={"window_id": W, "since": None}))
+        check("…one that observes the whole window, without the check, lifts it", not res.is_error
+              and "bot check" not in res.text and W not in r.hub.bot_marks, (res.text[:300], dict(r.hub.bot_marks)))
+
+        show(robot)
+        res = h.call("run_steps", dict(at, steps=[{"type_text": {"text": "fails"}}]))
+        check("a batch that failed at a step: a check in the read the driver makes then is noted and marked too",
+              res.is_error and "ERROR (find)" in res.text and noted in res.text and W in r.hub.bot_marks, res.text[:400])
+    finally:
+        h.close()
+        clear_claims()
+        r.stop()
+        set_windows(BASE_WINDOWS)
+
+
 def bot_cleared_checks():
     """A form whose human check is built into the page (its widget stays whether it's ticked or not): once the person
     ends `handoff --why captcha` with Hand back or `handoff done`, a read that still shows the same check gets a note,
@@ -3863,6 +3941,12 @@ def bot_cleared_checks():
         check("a batch with a step on the widget is refused; one on the form's own fields acts",
               refused(res, "widget") and not res2.is_error and len(sent_args("run_steps", n0)) == 1,
               (res.text[:160], res2.text[:160]))
+        show(form.replace('check box "I\'m not a robot" value="￼"', 'check box "I\'m not a robot" value="x"'))
+        res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"press_key": {"key": "Tab"}}], "observe": {}})
+        check("…and when what the batch observed shows the check again, its note says the person handled it: no new mark",
+              not res.is_error and "+ [184] check box" in res.text and "that the person handled at" in res.text
+              and W in r.hub.bot_cleared and W not in r.hub.bot_marks, res.text[:400])
+        show()
         _q, qsid = read(h, query="robot")
         n0 = len(calls())
         res = h.call("click", {"pid": 50, "window_id": W, "element_token": f"{qsid}:10"})
@@ -6822,6 +6906,7 @@ def main():
         coord_model_checks()
         named_target_checks()
         bot_check_checks()
+        bot_batch_checks()
         bot_cleared_checks()
         bot_cleared_route_checks()
         bot_check_recheck_checks()

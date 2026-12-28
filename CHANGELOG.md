@@ -306,6 +306,12 @@ All notable changes to metacomputer are recorded here. The format follows
   SECURITY.md "The hub and its guards"). After `metacomputer release`, or once another session has taken over from one
   that went idle, the earlier session's reads leave its claim alone, so the session that has the computer isn't refused
   for it and one `release` is enough. A read no longer fails when its claim can't be written.
+- **A human check that comes up during a batch is noticed** (`lib/hubguards/human_checks.py` window_reads,
+  `lib/botcheck.py`; SECURITY.md "Human checks on screen"). What `run_steps` observes, after a step that failed too, and
+  a window's state a `run_script` returns get what any window read gets: the note to hand the check to you, the event and,
+  with `BOT_CHECK=on`, the window's mark. A check known by its page's title ("Just a moment...") is recognised with the
+  browser's name after it, and a read of what changed no longer counts a check it lists as gone. Page text in the read
+  after a failed step gets the hidden-text check too.
 
 ### Security
 

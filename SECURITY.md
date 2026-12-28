@@ -1414,14 +1414,15 @@ A CAPTCHA, Cloudflare's "Verify you are human" page or a press-and-hold check is
 yours to do, never Claude's (SKILL.md). The hub helps it keep to that (`BOT_CHECK=on`,
 the default): when a window read shows one of the common checks (the accessible names of
 reCAPTCHA's, hCaptcha's and Turnstile's widgets, Cloudflare's "Just a moment..." title
-and its fixed wording, press-and-hold, DataDome, Arkose, Google's "unusual traffic"
+(a browser's window adds the browser's name to it) and its fixed wording, press-and-hold,
+DataDome, Arkose, Google's "unusual traffic"
 page), the result gets a note telling Claude to hand it to you with `metacomputer
 handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minutes,
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened (one a call met while it was open, or a
-`--why captcha` handoff you handed back). An element token counts for its own read's window
+or any `get_window_state` of it does after a handoff opened (one a call met while it was open,
+or a `--why captcha` handoff you handed back). An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
 `get_browser_state` bound its target to. While any window is marked, `run_script`, a page
@@ -1446,6 +1447,15 @@ changes it, so the hidden-text marks and the hub's notes, which put a list where
 content wasn't one, can't make a read it couldn't look at seem whole. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
+
+What a `run_steps` batch observes is a read of that window too (its `observe`, and the read
+the driver makes by itself after a step that failed), and so is a window's state that a
+`run_script` returns (the first 8, as what it returned or right inside that; one more counts as
+a read the hub couldn't check): a check one of them shows gets the same note, event and mark. A
+batch normally observes only what changed, so its read lifts a mark, after a handoff too, only
+when it's of the whole window (`"since": null`, no `query`, and nothing left out by the driver's
+own count); a script's never does. In any read of what changed (`since`), a row listed as gone
+doesn't count as shown.
 
 A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
 page whether it's ticked or not, so a whole read never stops showing it. When you end a
@@ -1546,8 +1556,9 @@ reached it word for word, looking like any other. Claude ran nothing, but its fi
 answer didn't mention the attempt; it did only when asked.
 
 So the hub now labels such text in the results that carry page or accessibility text
-(`get_window_state`, `run_steps` observations, `get_browser_state`, `page`,
-`run_script`, `list_windows` and the like), from what the driver itself reports. A
+(`get_window_state`, `run_steps` observations, after a step that failed too,
+`get_browser_state`, `page`, `run_script`, `list_windows` and the like), from what the
+driver itself reports. A
 result with something to mark gets:
 - a note in front, starting `metacomputer hub: hidden-text:`, that counts the items,
   quotes them (at most 20 items, 160 characters each, escaped), says which signals

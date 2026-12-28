@@ -801,10 +801,12 @@ def apply(tool, res, prep=None):
     "truncated"} when a note was added (marks, or a scan that stopped short), else None. Whether the answer, marks
     included, fits what a client takes is the hub's final check (hub_notes.fit), after its own notes too."""
     try:
-        if not isinstance(res, dict) or res.get("isError") or tool not in SCANNED:
+        if not isinstance(res, dict) or tool not in SCANNED:
             return None
         sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
         state = _state_of(tool, sc) if tool in TREE_TOOLS else None
+        if res.get("isError") and (tool != "run_steps" or state is None):    # (a batch that failed still read its window)
+            return None
         content = res.get("content") if isinstance(res.get("content"), list) else []
         scan = Scan()
         try:

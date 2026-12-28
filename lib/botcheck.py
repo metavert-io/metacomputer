@@ -18,6 +18,8 @@ import json
 import re
 import time
 
+from browserkit import manifests as browsers    # browsers/<name>/manifest.json: how their windows' titles end
+
 MAX_SCAN = 400_000                      # characters of a read's text looked at: a read with more isn't checked whole
 MAX_BLOCKS = 256                        # content parts looked at: likewise
 MAX_MATCHES = 8                         # distinct texts the marks matched that scan reports (more: it says so)
@@ -51,6 +53,11 @@ MARKS = [
 ]
 _RX = [(k, label, re.compile(p, re.I)) for k, label, p in MARKS]
 TITLE_RX = re.compile(r"^\s*just a moment\.{0,3}\s*$|^\s*attention required!? \| cloudflare\s*$", re.I)
+# A browser's window is titled with the page's title, then the browser's name, and what it adds in a private window.
+ENDING_RX = re.compile(r"\s+[\u2014\u2013-]\s+(?:" + "|".join(map(re.escape, browsers.title_endings()))
+                       + r")(?:\s+private browsing|\s+\([^()]*\))?\s*$", re.I)
+# What a diff lists as gone from the window: each row after "- ", with its further lines.
+GONE_RX = re.compile(r"^- .*(?:\n(?![-+~] ).*)*", re.M)
 KINDS = {k for k, _l, _p in MARKS} | {"cloudflare_title"}
 LABEL = {k: label for k, label, _p in MARKS}
 LABEL["cloudflare_title"] = "Cloudflare's \"Just a moment\" page"
@@ -104,10 +111,10 @@ def scan(res):
     read's shape or isn't looked at (_texts), when the read holds no text at all (no text part, no tree: nothing of
     the window to look at), when its text runs past MAX_SCAN (what's past it isn't looked at), or when the scan failed:
     then None means "couldn't tell", never "nothing there" (a kind found in what was looked at still counts). The kind
-    is the first one found, in the read's order and then MARKS's. matches: every distinct text a mark (the title's
-    included) matched, each cut to MATCH_MAX characters, in the order found, () when none did; None when there were
-    more than MAX_MATCHES, or when not all of the read was looked at, so it's never taken for all there is. An error
-    result is checked and shows none. Never raises."""
+    is the first one found, in the read's order and then MARKS's; a row that a read of what changed lists as gone shows
+    none. matches: every distinct text a mark (the title's included) matched, each cut to MATCH_MAX characters, in the
+    order found, () when none did; None when there were more than MAX_MATCHES, or when not all of the read was looked
+    at, so it's never taken for all there is. An error result is checked and shows none. Never raises."""
     try:
         if not isinstance(res, dict):
             return None, False, None
@@ -125,18 +132,20 @@ def scan(res):
                 else:
                     found.append(text)
         kind = None
-        m = TITLE_RX.search(title_of(res))
+        m = TITLE_RX.search(ENDING_RX.sub("", title_of(res)))
         if m:
             kind = "cloudflare_title"
             add(m.group(0).strip())
         if not any(texts):
             return (None, False, None) if kind is None else (kind, whole, tuple(found) if whole else None)
-        budget, cut = MAX_SCAN, False
+        budget, cut, sc = MAX_SCAN, False, res.get("structuredContent")
+        diff = isinstance(sc, dict) and isinstance(sc.get("tree_diff"), str) and sc.get("tree_markdown") is None
         for i, t in enumerate(texts):
             chunk = t[:budget]
             budget -= len(chunk)
+            shown = GONE_RX.sub("", chunk) if diff else chunk
             for k, _label, rx in _RX:
-                for hit in rx.finditer(chunk):
+                for hit in rx.finditer(shown):
                     kind = kind or k            # the first kind found, as it always was
                     add(hit.group(0))
                     if over:

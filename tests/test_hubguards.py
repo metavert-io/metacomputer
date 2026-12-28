@@ -1742,6 +1742,144 @@ def bot_unchecked_checks():
         hub.shutdown()
 
 
+def batch_read_checks():
+    print("human_checks.py on lib/mcp_hub.py's Hub: what a batch observed, or a script returned, is a read of its window")
+    rh = RealHub("run-batch-read")
+    hub = rh.hub
+    events, real_scan, real_bot = [], botcheck.scan, hub.mark_bot_check
+    hub.event = lambda client, kind, name, *a, **k: events.append((kind, name, k.get("data"))) if name == "captcha" else None
+    win, pid = 41943043, 1741                    # the window of the recorded answers below
+    box = '[52] check box "I\'m not a robot" [actions=[click]]'
+    asked = {"pid": pid, "window_id": win, "steps": [{"tool": "press_key", "args": {"key": "Return"}}]}
+    observed = dict(asked, observe={})
+
+    def batch(kind, rows="", **state):
+        """A real batch's answer: "scrolled" observed the whole window, "diff" what changed there since an earlier read;
+        rows added to what it read, state to its structured part."""
+        with open(os.path.join(TESTS, "fixtures", "hidden_text", f"firefox-{kind}-run-steps-both.json"),
+                  encoding="utf-8") as f:
+            res = json.load(f)
+        st = res["structuredContent"]["observation"]["state"]
+        st["tree_diff" if kind == "diff" else "tree_markdown"] += rows
+        res["content"][1]["text"] += rows
+        st.update(state)
+        return res
+
+    def failed(res):
+        """The same after a step that failed: an error, with the read the driver then makes by itself."""
+        res["isError"] = True
+        res["structuredContent"].update(ok=False, failed_step=0, code="tool_invocation_failed")
+        res["content"][0]["text"] = ("run_steps: step 1 of 1 failed; 0 step(s) ran before it, 0 not run\n1. press_key ERROR "
+                                     f"(expect): it didn't show\nrecovery read: window {win} was left open\n"
+                                     "observation: changed since s0000000d: 1 added, 0 changed, 0 removed (below)")
+        return res
+
+    def fresh(kind=None):
+        """No window marked, or this one, a minute ago, with a handoff opened since."""
+        hub.bot_marks.clear()
+        hub.bot_events.clear()
+        del events[:]
+        hub.handoff_seen = 0.0
+        if kind:
+            hub.bot_marks[win] = (kind, pid, time.time() - 60)
+            hub.handoff_seen = time.time() - 5
+
+    def bot_notes(res):
+        return [c["text"] for c in res.get("content") or [] if isinstance(c, dict) and isinstance(c.get("text"), str)
+                and (c["text"].startswith("metacomputer hub: bot check:")
+                     or c["text"].startswith("metacomputer hub: the hub couldn't check all of this read for a human"))]
+
+    clean_script = {"window_id": win, "pid": pid, "tree_markdown": '- [0] document web "Sign in"', "truncated": False}
+    shows_script = dict(clean_script, tree_markdown='- [0] document web "Sign in"\n  - ' + box)
+
+    def script(value):
+        return {"content": [{"type": "text", "text": json.dumps(value)}], "structuredContent": {"ok": True, "value": value}}
+    try:
+        for label, tool, res, args, kind in (
+                ("a batch that observed the whole window, a check in it", "run_steps", batch("scrolled", "\n  - " + box),
+                 observed, "recaptcha"),
+                ("…what changed, the check among the rows that came", "run_steps", batch("diff", "\n+ " + box), observed,
+                 "recaptcha"),
+                ("…or among the rows that changed", "run_steps", batch("diff", "\n~ " + box), observed, "recaptcha"),
+                ("…or shown by the window's title alone", "run_steps", batch("diff", window_title="Just a moment..."),
+                 observed, "cloudflare_title"),
+                ("a batch that failed at a step, the check in the read the driver makes then", "run_steps",
+                 failed(batch("diff", "\n+ " + box)), asked, "recaptcha"),
+                ("a script that returned the window's state, the check in it", "run_script", script(shows_script), {},
+                 "recaptcha"),
+                ("…or several states, one with the check", "run_script",
+                 script({"before": clean_script, "after": shows_script}), {}, "recaptcha")):
+            fresh()
+            res = rh.answer(tool, res, args)
+            check(f"{label}: the hub's note comes first, the window is marked, the user hears of it once",
+                  first(res).startswith(f"metacomputer hub: bot check: window {win} shows") and len(bot_notes(res)) == 1
+                  and hub.bot_marks.get(win, ("",))[0] == kind and events == [("needs_you", "captcha", {"kind": kind})],
+                  (first(res)[:200], dict(hub.bot_marks), events))
+        named = batch("diff")
+        named["content"][0]["text"] = named["content"][0]["text"].replace("[47] link", box)
+        for label, tool, res, args in (
+                ("a check named only in the batch's own lines (a step's element)", "run_steps", named, observed),
+                ("a check listed only among the rows that went", "run_steps", batch("diff", "\n- " + box), observed),
+                ("a batch that observed nothing", "run_steps", {"content": [{"type": "text", "text": "run_steps: 1/1 steps ok"}],
+                                                                "structuredContent": {"ok": True, "executed": 1}}, asked),
+                ("a script that returned no window's state", "run_script", script({"title": box, "rows": [box]}), {})):
+            fresh()
+            res = rh.answer(tool, res, args)
+            check(f"{label}: no note, no mark", not bot_notes(res) and not hub.bot_marks and not events,
+                  (bot_notes(res), dict(hub.bot_marks), events))
+
+        # A mark: what a batch observed lifts it only when that's the whole window; a handoff doesn't change that (what
+        # changed since says nothing of a check that stands there as before).
+        unread = {"content": [{"type": "text", "text": "run_steps: 1/1 steps ok\nobservation: get_window_state ERROR: gone"}],
+                  "structuredContent": {"ok": True, "executed": 1, "observation": {"ok": False, "tool": "get_window_state",
+                                                                                 "message": "gone"}}}
+        for label, tool, res, args in (
+                ("what changed", "run_steps", batch("diff"), observed),
+                ("a read the driver cut short", "run_steps", batch("scrolled", truncated=True), observed),
+                ("fewer rows than the window has", "run_steps", batch("scrolled", total_element_count=300), observed),
+                ("the rows a query asked for", "run_steps", batch("scrolled"), dict(asked, observe={"query": "Save"})),
+                ("a read that failed", "run_steps", unread, observed),
+                ("(a script) the window's state", "run_script", script(clean_script), {})):
+            fresh("recaptcha")
+            res = rh.answer(tool, res, args)
+            check(f"a marked window, no check in what was observed: {label}: the mark stays, no note",
+                  win in hub.bot_marks and not bot_notes(res), (dict(hub.bot_marks), bot_notes(res)))
+        fresh("recaptcha")
+        res = rh.answer("run_steps", batch("scrolled"), dict(asked, observe={"since": None}))
+        check("…the whole window: the mark is lifted", win not in hub.bot_marks and not bot_notes(res),
+              (dict(hub.bot_marks), bot_notes(res)))
+
+        # What it can't look at, or a step that fails: the answer says so, and the mark stays.
+        shapes = {"a state that isn't an object": batch("scrolled"), "a tree that isn't text": batch("scrolled", tree_markdown=5),
+                  "content that isn't a list": dict(batch("scrolled"), content={"bad": "shape"})}
+        shapes["a state that isn't an object"]["structuredContent"]["observation"]["state"] = [1]
+        for label, res in shapes.items():
+            fresh("recaptcha")
+            res = rh.answer("run_steps", res, dict(asked, observe={"since": None}))
+            check(f"a batch whose observation can't be looked at ({label}): the answer says it wasn't checked, and the "
+                  "mark stays", bot_notes(res) == [botcheck.unchecked_note(win, "recaptcha")] and win in hub.bot_marks,
+                  (bot_notes(res), dict(hub.bot_marks)))
+        for label, where, name in (("the look at it raises", botcheck, "scan"), ("the step that marks raises", hub,
+                                                                               "mark_bot_check")):
+            fresh("recaptcha")
+            real = getattr(where, name)
+            setattr(where, name, secret_boom)
+            res = rh.answer("run_steps", batch("scrolled"), dict(asked, observe={"since": None}))
+            setattr(where, name, real)
+            check(f"…or {label}: the same, and nothing of the failure's text in the log",
+                  bot_notes(res) == [botcheck.unchecked_note(win, "recaptcha")] and win in hub.bot_marks
+                  and any("failed (RuntimeError)" in x for x in rh.logged) and not leaked(rh.logged),
+                  (bot_notes(res), dict(hub.bot_marks), rh.logged))
+        fresh()
+        res = rh.answer("run_script", script([dict(clean_script, window_id=100 + i) for i in range(20)]))
+        check("a script that returned more windows' states than the hub looks at: the answer says so, once",
+              len(bot_notes(res)) == 1 and "couldn't check all of this read" in bot_notes(res)[0] and not hub.bot_marks,
+              bot_notes(res))
+    finally:
+        botcheck.scan, hub.mark_bot_check = real_scan, real_bot
+        hub.shutdown()
+
+
 def audit_case(rh, tree):
     """The audit's reproduction, through MESSAGE, RESULT and ANSWER on the real Hub: window 7 marked for reCAPTCHA,
     then a whole read of it whose content is {"bad": "shape"}, with a tree that no longer shows the challenge and an
@@ -3586,6 +3724,7 @@ def main():
     dispatch_checks()
     result_checks()
     bot_unchecked_checks()
+    batch_read_checks()
     bool_window_checks()
     decided_checks()
     answer_shape_checks()

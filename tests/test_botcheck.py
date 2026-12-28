@@ -6,6 +6,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import botcheck  # noqa: E402
+from browserkit import manifests as browsers  # noqa: E402
 
 results = []
 
@@ -141,6 +142,46 @@ check("scan: a read not looked at in full: matches is None even when a check is 
 check("scan: a check shown by the title alone is matched too",
       botcheck.scan(read("- [0] document web \"Just a moment...\"", title="Just a moment..."))[2]
       == ("Just a moment...",))
+# A browser's window is titled with the page's title and then the browser's name (every manifest's endings), with a
+# word more in a private window.
+ENDINGS = [f" {dash} {name}{private}" for name in browsers.title_endings() for dash in ("—", "-")
+           for private in ("", " Private Browsing", " (Incognito)")]
+
+
+def by_title(title):
+    return botcheck.scan(read('- [0] frame "" [actions=[]]', title=title))
+
+
+for page in ("Just a moment...", "Attention Required! | Cloudflare"):
+    missed = [t for t in [page] + [page + end for end in ENDINGS] if by_title(t) != ("cloudflare_title", True, (page,))]
+    check(f"scan: a page titled {page!r} is recognised in each browser's window, a private one too, by its own title alone",
+          len(ENDINGS) >= 12 and not missed, missed)
+only_words = ["Just a moment of your time", "Not just a moment...", "Just a moment... - a film from 1953",
+              "Just a moment..." + ENDINGS[0] + " tips"]
+wrong = [t for t in [w + end for w in only_words for end in ENDINGS] if by_title(t) != (None, True, ())]
+check("…a page whose title only has those words in it isn't, in any of them", not wrong, wrong)
+
+
+# What changed since an earlier read: rows that came (+), changed (~) and went (-), as the driver writes them.
+def changed(rows):
+    diff = "since s00000001: 1 added, 1 changed, 1 removed. Use element_tokens s00000002:N for + and ~ rows and " \
+           "unchanged rows; - ids are from s00000001.\n" + rows
+    return {"content": [{"type": "text", "text": "window_id=7 pid=50 elements=9 snapshot_id=s00000002\n\n" + diff}],
+            "structuredContent": {"since": "s00000001", "since_status": "diff", "tree_diff": diff}}
+
+
+BOX = '[3] check box "I\'m not a robot" [actions=[press]]'
+check("scan: a read of what changed shows a check among the rows that came or changed",
+      [botcheck.scan(changed(f'+ [1] text "x"\n{sign} {BOX}\n- [2] text "y"'))[:2] for sign in "+~"]
+      == [("recaptcha", True)] * 2)
+check("…one listed only among the rows that went, over several lines too, isn't shown: (None, checked, ())",
+      [botcheck.scan(changed(rows)) for rows in (f'+ [1] text "x"\n- {BOX}\nreindexed: [4-9] -> [3-8]',
+                                                 f'- {BOX}', f'- [2] text "one\n{BOX}\n"\n- [4] text "y"')]
+      == [(None, True, ())] * 3)
+check("…a check that came is still seen when a row that went stands before it",
+      botcheck.scan(changed(f'- [2] text "one\ntwo"\n+ {BOX}'))[:2] == ("recaptcha", True))
+check("…and a list of changes longer than MAX_SCAN isn't checked whole, whatever its rows are",
+      botcheck.scan(changed('- [2] text "x"\n' * (botcheck.MAX_SCAN // 15 + 1)))[:2] == (None, False))
 
 # Which rows of a whole tree are the check's widget (widget_rows): the matched rows and the rows inside them, the rows
 # they sit in up to the page's own document, and all of the widget's own frame (or, for a check drawn in the page, its
