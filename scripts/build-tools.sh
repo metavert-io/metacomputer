@@ -19,7 +19,7 @@
 #                                             ... with the gateway's source in a new temporary clone, not
 #                                             .cache/cua-src (what `metacomputer setup` from the plugin uses)
 set -Eeuo pipefail
-LAB="$(cd "$(dirname "$0")/.." && pwd)"
+LAB="$(cd "$(/usr/bin/dirname "$0")/.." && pwd)"
 . "$LAB/scripts/strictargs.sh"
 if ! sa_check build-tools.sh "scripts/build-tools.sh [--check] [--rebuild] [--fresh-source]" 0 0 \
        "--check --rebuild --fresh-source" "" "$@"; then

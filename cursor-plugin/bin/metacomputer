@@ -7,11 +7,11 @@
 #
 # With none set up, it says how to set metacomputer up and exits 1. It never downloads or runs anything else.
 set -uo pipefail
-mc_self="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+mc_self="$(/usr/bin/readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
 for mc_to in ${MCOMP_HOME:+"$MCOMP_HOME/bin/metacomputer"} "$HOME/.local/bin/metacomputer"; do
-  mc_to="$(readlink -f "$mc_to" 2>/dev/null)" || continue
+  mc_to="$(/usr/bin/readlink -f "$mc_to" 2>/dev/null)" || continue
   [ -f "$mc_to" ] && [ -x "$mc_to" ] && [ "$mc_to" != "$mc_self" ] || continue
-  [ -f "$(dirname "$(dirname "$mc_to")")/install.sh" ] || continue
+  [ -f "$(/usr/bin/dirname "$(/usr/bin/dirname "$mc_to")")/install.sh" ] || continue
   exec "$mc_to" "$@"
 done
 # No metacomputer set up here: -h or --help says what this is and how to set it up (exit 0); anything else is refused

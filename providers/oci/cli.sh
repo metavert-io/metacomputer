@@ -7,7 +7,7 @@ pv_oci_vm_create() {
   [ -z "$host$huser$hport" ] || die "--host, --user and --port are for your own server; Oracle Cloud gives the computer its address"
   [ -z "$region" ] || die "--region: an Oracle Cloud computer is made in your credentials' region (OCI_REGION)"
   size="${size:-arm-2x12}"
-  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; oci = cloud.registry.module("oci")
+  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; oci = cloud.registry.module("oci")
 try: oci.size_of(sys.argv[2])
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$size")" || die "$a"
   case "${idle:-15}" in off|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die "--idle-stop: minutes (1-999), or off" ;; esac

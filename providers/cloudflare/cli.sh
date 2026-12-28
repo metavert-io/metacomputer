@@ -15,7 +15,7 @@ pv_cloudflare_vm_create() {
   [ -z "$host$huser$hport" ] || die "--host, --user and --port are for your own server; a computer on Cloudflare is reached through its control Worker"
   [ -z "$region" ] || die "--region: Cloudflare places a container itself (near the request that starts it)"
   local a
-  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; c = cloud.registry.module("cloudflare")
+  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; c = cloud.registry.module("cloudflare")
 try: print(c.worker_of({"CLOUDFLARE_WORKER": sys.argv[2], "VM_NAME": sys.argv[3]}), c.Cloudflare.size_of(sys.argv[4] or None), c.Cloudflare.idle_of(sys.argv[5] or None), sep="\t")
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$opt_worker" "$name" "$size" "$idle")" || die "$a"
   IFS=$'\t' read -r opt_worker size idle <<<"$a"
@@ -37,7 +37,7 @@ pv_cloudflare_vm_billing() {
 pv_cloudflare_vm_delete_what() {
   # (vm delete runs this before it asks anything or changes anything: without the account's token, nothing is done,
   # unless its record shows nothing was ever made at Cloudflare: a record that can't be read counts as something.)
-  if ! pv_cloudflare_has_token && [ "$("$PY" -c 'import json, sys
+  if ! pv_cloudflare_has_token && [ "$("$PY" -I -c 'import json, sys
 try: d = json.load(open(sys.argv[1]))
 except FileNotFoundError: d = {}
 except Exception: d = {"unreadable": 1}
@@ -56,7 +56,7 @@ pv_cloudflare_net_egress() {
   local want="$1" got
   remote_can_ask || die "changing $VM_NAME's egress needs its control Worker's key (made by vm create) on this Mac; nothing was changed"
   local cur
-  cur="$(remote_py allow --vm "$VM_NAME" --show 2>/dev/null | "$PY" -c 'import json, sys
+  cur="$(remote_py allow --vm "$VM_NAME" --show 2>/dev/null | "$PY" -I -c 'import json, sys
 try: d = json.load(sys.stdin)
 except ValueError: d = {}
 print(("internet" if d.get("outside") == "internet" else "off") + (":running" if d.get("running") else ":stopped"))' 2>/dev/null || true)"
@@ -75,7 +75,7 @@ pv_cloudflare_net_status() {
   local j
   remote_can_ask || { printf '%s\n' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}" "  Cloudflare's outbound rules  not asked (no key for its control Worker on this Mac)"; return 0; }
   j="$(remote_py allow --vm "$VM_NAME" --show 2>/dev/null)" || die "couldn't read $VM_NAME's egress from its control Worker (above)"
-  "$PY" - "$j" "${EGRESS:-internet}" "$VM_NAME" "$MC_SETTINGS_LABEL" <<'PYEOF'
+  "$PY" -I - "$j" "${EGRESS:-internet}" "$VM_NAME" "$MC_SETTINGS_LABEL" <<'PYEOF'
 import json, sys
 d, setting, vm, label = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 kind, names = d.get("outside") or "unknown", d.get("allow") or []

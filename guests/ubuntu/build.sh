@@ -123,7 +123,7 @@ case " $BROWSERS " in *" chrome "*) cp "$CACHE_DIR/google/pinned-key.asc" "$SEED
 (cd "$SEED/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ --uid 0 --gid 0 -czf ../payload.tgz .)
 "$LAB_ROOT/scripts/safe-rmtree.sh" "$SEED/payload" || die "not deleting the seed's payload (above)"
 TZ_NAME="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
-"$PY" - "$SEED" "$SSH_DIR" "$TS" "$TZ_NAME" "$VM_HOSTNAME" "$GUEST_USER" "$ADMIN_USER" <<'EOF'
+"$PY" -I - "$SEED" "$SSH_DIR" "$TS" "$TZ_NAME" "$VM_HOSTNAME" "$GUEST_USER" "$ADMIN_USER" <<'EOF'
 import json, sys, pathlib
 seed, keys, ts, tz, host, guser, auser = sys.argv[1:]
 k = lambda n: pathlib.Path(keys, n).read_text().strip()

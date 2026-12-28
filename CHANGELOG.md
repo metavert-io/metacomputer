@@ -310,6 +310,16 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **metacomputer runs nothing from the folder it's started in** (`scripts/strictargs.sh`, `get.sh`, the plugins' launchers,
+  `lib/procinfo.py`, `lib/storage.py`, `lib/update.py`; SECURITY.md "Started from any folder"). A coding agent starts it in
+  the project you have open, whoever wrote that. Programs and Python modules are now looked for in absolute folders only:
+  an empty or a relative entry of `PATH` or `PYTHONPATH` is left out, for metacomputer and for all it starts, and the
+  others stay as you set them. The Python inside its scripts runs isolated (`-I`), the C library is loaded by its full
+  path, and git is told which folder to work in. If you had a program that metacomputer needs only in a relative `PATH`
+  entry, name that folder in full. Tests: `tests/test_any_folder.py` (new).
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

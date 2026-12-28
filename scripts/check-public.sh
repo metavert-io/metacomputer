@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Pre-publication check: is anything personal or private about to be published from a git repository?
 #
 #   check-public.sh [-r REPO] [-a] [DENYLIST ...]
@@ -19,7 +19,7 @@
 # Paths to skip (globs, one per line) come from scripts/check-public.skip or check-public.skip. Lockfiles, certificates
 # and minified/map files are always skipped (their encoded text matches short terms by accident).
 # Exit status 1 when anything is found.
-. "$(dirname "$0")/strictargs.sh"
+. "$(/usr/bin/dirname "$0")/strictargs.sh"
 if ! sa_check check-public.sh "check-public.sh [-r REPO] [-a] [DENYLIST ...]" 0 n "-a" "-r" "$@"; then
   sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0     # usage only
 fi
@@ -47,7 +47,7 @@ else
   echo "(gitleaks not installed — secret scan skipped)"
 fi
 
-CONF="$conf" ALL_REFS="$all_refs" python3 - "$@" <<'PY' || status=1
+CONF="$conf" ALL_REFS="$all_refs" python3 -I - "$@" <<'PY' || status=1
 import fnmatch, os, re, subprocess, sys
 
 conf = os.environ["CONF"]

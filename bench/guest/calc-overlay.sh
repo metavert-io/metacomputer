@@ -66,7 +66,7 @@ printf '#!/bin/sh\nexec %s/program/soffice --calc "$@"\n' "$L" > "$HOME/bin/loca
 # the same user profile, so keep the copy running with no window (--nodefault),
 # started with the desktop session's environment (accessibility, gtk3 plugin).
 if ! pgrep -f "[l]o-calc/program/soffice.bin" >/dev/null; then
-  python3 - "$L/program/soffice" <<'EOF'
+  python3 -I - "$L/program/soffice" <<'EOF'
 import subprocess, sys
 pid = subprocess.run(["pgrep", "-x", "xfce4-session"], capture_output=True, text=True).stdout.split()[0]
 env = dict(l.split("=", 1) for l in open(f"/proc/{pid}/environ").read().split("\0") if "=" in l)

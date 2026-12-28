@@ -1,5 +1,6 @@
 # scripts/strictargs.sh: the command-line rules every metacomputer bash program follows (lib/strictargs.py is the same
-# for its Python ones). Sourced first, before anything else runs; it only defines functions and reads nothing.
+# for its Python ones). Sourced first, before anything else runs (what's needed to find it, by its full path); it only
+# defines functions, reads nothing, and leaves the folder it was started in out of PATH and PYTHONPATH (sa_folders).
 #
 #   sa_check PROG "USAGE" MIN MAX "FLAGS" "VALUE-OPTIONS" ARGS...
 #
@@ -21,6 +22,23 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then    # run on its own: it's sourced, and d
   case "$*" in -h|--help) echo "scripts/strictargs.sh: sourced by metacomputer's bash programs (sa_check), never run"; exit 0 ;; esac
   echo "scripts/strictargs.sh: sourced by metacomputer's bash programs; nothing was run" >&2; exit 2
 fi
+
+# Programs and Python modules are looked for in absolute folders only. An empty or a relative entry of PATH or PYTHONPATH
+# means the folder a program is started in, which can be a project someone else wrote (SECURITY.md, "Started from any
+# folder"); a profile's PYTHONPATH="$PYTHONPATH:/some/folder" leaves one, and bash's own PATH, for when it's given none,
+# ends in one. They're left out here, for this program and all it starts. ~/bin is the home folder's, as bash reads it.
+sa_folders() { # PATH or PYTHONPATH: that variable without those entries
+  local left="${!1-}:" e keep=""
+  while [ -n "$left" ]; do
+    e="${left%%:*}"; left="${left#*:}"
+    case "$1:$e" in *:/*) keep="$keep:$e" ;; "PATH:~/"*) keep="$keep:${HOME-}/${e#??}" ;; esac
+  done
+  [ -n "$keep" ] || [ "$1" != PATH ] || keep=:/usr/bin:/bin:/usr/sbin:/sbin
+  eval "$1=\${keep#:}"
+}
+case ":${PATH-}:" in *:[!/]*) sa_folders PATH ;; esac
+case ":${PYTHONPATH-/}:" in *:[!/]*) sa_folders PYTHONPATH ;; esac
+export PATH   # (bash doesn't pass on its own)
 
 sa_shown() { printf "'%s'" "$(printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?' | cut -c1-60)"; }
 

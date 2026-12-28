@@ -221,10 +221,11 @@ for mc_k in OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_REGION OCI_API_KEY_PEM OCI_
 # handoff_hold's own mark (this command already holds the dispatch lock): never taken from the environment, where it
 # would skip every handoff check.
 unset HANDOFF_HELD
-SELF="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-LIB="$(dirname "$SELF")/../scripts/lib.sh"
-# The command-line rules of every metacomputer bash program (sa_check, sa_is_help_shaped): functions only.
-. "$(dirname "$SELF")/../scripts/strictargs.sh"
+SELF="$(cd "$(/usr/bin/dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)/$(/usr/bin/basename "${BASH_SOURCE[0]}")"
+LIB="$(/usr/bin/dirname "$SELF")/../scripts/lib.sh"
+# The command-line rules of every metacomputer bash program (sa_check, sa_is_help_shaped), and its filter: from here on
+# PATH and PYTHONPATH name absolute folders only. What runs before this line is called by its full path.
+. "$(/usr/bin/dirname "$SELF")/../scripts/strictargs.sh"
 # The providers' data (their manifests', made into bash by scripts/gen-providers.py): their own options, below.
 . "$(dirname "$SELF")/../lib/cloud/providers.sh" || exit 1
 # The browsers' words (lib/browserkit/browsers.sh, made by scripts/gen-browsers.py): `metacomputer browser`'s, below.
@@ -886,7 +887,7 @@ dispatch_hold() {
   { mkdir -p "$RUN_DIR/owners" && ( umask 077; : >> "$f" ) && [ -f "$f" ] && [ ! -L "$f" ]; } 2>/dev/null \
     || die "couldn't open this VM's dispatch lock ($f)"
   exec 6>>"$f" || die "couldn't open this VM's dispatch lock ($f)"
-  "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import flockwait; flockwait.take(6, 10.0, 0.02, shared=True)' \
+  "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import flockwait; flockwait.take(6, 10.0, 0.02, shared=True)' \
     "$LAB_ROOT/lib" 2>/dev/null || die "a handoff is being opened; nothing was changed (metacomputer handoff status)"
   HANDOFF_HELD=1
 }
@@ -943,7 +944,7 @@ remote_plan() { # KEY: one word of the plan remote_plan_load read in this shell 
   [ -n "$v" ] && printf '%s\n' "$v"
 }
 hosted_name() { # the host's own name for this VM (its record: the agent's answer at create), else CONTROLLER-NAME
-  "$PY" -c 'import json, re, sys
+  "$PY" -I -c 'import json, re, sys
 try: v = json.load(open(sys.argv[1])).get("host_vm") or ""
 except (OSError, ValueError): v = ""
 print(v if re.fullmatch(r"[a-z][a-z0-9]{5}-[a-z0-9-]{1,17}", v) else "ID-" + sys.argv[2])' "$RUN_DIR/remote.json" "$VM_NAME"
@@ -1333,7 +1334,7 @@ do_health() { # internal (the event watcher): VM, gateway, SSH, guest-status, de
     [ -n "$rec_name" ] && rec_status="$(vm_answer 4096 15 /opt/metacomputer/bin/desktop-record status 2>/dev/null)"
   fi
   local pid_alive=""; [ -n "$rec_pid" ] && { kill -0 "$rec_pid" 2>/dev/null && pid_alive=1 || pid_alive=0; }
-  "$PY" - "$vm_state" "$gw" "$ssh_ok" "$gs" "$rec_name" "$rec_mode" "$rec_status" "$pid_alive" $(mc_guest health_watch) <<'EOF'
+  "$PY" -I - "$vm_state" "$gw" "$ssh_ok" "$gs" "$rec_name" "$rec_mode" "$rec_status" "$pid_alive" $(mc_guest health_watch) <<'EOF'
 import json, sys
 vm, gw, ssh, gs, name, mode, rstat, pid_alive = sys.argv[1:9]
 parts = tuple(sys.argv[9:])     # the desktop's parts the guest's manifest names (health.watch)
@@ -1391,7 +1392,7 @@ do_runinfo() { # for lib/update.py: this VM's processes and the programs they ru
 do_hub() { # [status [--json|--brief] | start | stop [--if-idle] | env --json]
   export_options
   case "${1:-status}" in
-    env)    "$PY" -c 'import json, os; print(json.dumps({k: v for k, v in os.environ.items() if k.startswith("MCOMP_")}))' ;;
+    env)    "$PY" -I -c 'import json, os; print(json.dumps({k: v for k, v in os.environ.items() if k.startswith("MCOMP_")}))' ;;
     status|start|stop) exec "$PY" "$LAB_ROOT/lib/mcp_hub.py" "$@" ;;
     serve)  exec "$PY" "$LAB_ROOT/lib/mcp_hub.py" serve ;;
     *) die "usage: metacomputer hub [status [--json|--brief] | start | stop [--if-idle]]" ;;
@@ -1452,7 +1453,7 @@ do_security() { # [apply] [--json]: the optional hardening (SECURITY.md) as conf
   local stg; stg="$(storage_py status --json 2>/dev/null || echo '{}')"
   record_env
   [ -z "${VAULT_DIR:-}" ] || export MCOMP_VAULT_DIR="$VAULT_DIR"   # this VM's vault (its approvals line below)
-  "$PY" - "$json" "$vm_ssh" "$vm_drv" "$req_err" "$(ca_pub)" "$LOG_DIR/actions" "$LAB_ROOT/lib" "$stg" "$VAULT_BIN" <<'EOF'
+  "$PY" -I - "$json" "$vm_ssh" "$vm_drv" "$req_err" "$(ca_pub)" "$LOG_DIR/actions" "$LAB_ROOT/lib" "$stg" "$VAULT_BIN" <<'EOF'
 import json, os, subprocess, sys
 js, vm_ssh, vm_drv, req_err, ca_pub, logdir, libdir, stg, vault_bin = sys.argv[1:]
 sys.path.insert(0, libdir)
@@ -1574,7 +1575,7 @@ do_status() {
     local pv_base; ! pv_base="$(mc_pv "${PROVIDER:-}" status_baseline)" || base_state="$pv_base"   # its provider's own
     local off=--offline; ! remote_can_ask || off=""
     remote="$(remote_py status --vm "$VM_NAME" --json $off 2>/dev/null || echo '{}')"
-    [ "$remote" != "{}" ] || remote="$("$PY" -c 'import json, sys; print(json.dumps({"where": sys.argv[1], "host": sys.argv[2] or None, "provider": sys.argv[3]}))' "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}")"
+    [ "$remote" != "{}" ] || remote="$("$PY" -I -c 'import json, sys; print(json.dumps({"where": sys.argv[1], "host": sys.argv[2] or None, "provider": sys.argv[3]}))' "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}")"
   fi
   if [ "$vm_state" = running ] && $gw; then
     [ "${MC_REMOTE:-0}" = 1 ] || lease="$(netgw_control "lease $(vm_mac "$VM_NAME")")"
@@ -1597,7 +1598,7 @@ do_status() {
   local stg; stg="$(storage_py status --json 2>/dev/null || echo '{}')"
   record_env
   MC_PV_STATUS_NETWORK="$(if [ "${PROVIDER:-}" = mac-host ]; then echo "the host's own gateway, outside the VM (no host LAN, tailnet or host services), set there by its owner   SSH only through the host's agent"; else mc_pv "${PROVIDER:-}" status_network || true; fi)" MC_PV_STATUS_UINPUT="$(mc_pv "${PROVIDER:-}" status_uinput || true)" \
-  "$PY" - "$json" "$vm_state" "$base_state" "$gw" "$fwd" "$lease" "$ssh_ok" "$gs" "$mcp" "${hs:-}" "$LUME" "$layout" "$ev" "$LAB_ROOT/lib" "$hub" "$stg" "$remote" <<'EOF'
+  "$PY" -I - "$json" "$vm_state" "$base_state" "$gw" "$fwd" "$lease" "$ssh_ok" "$gs" "$mcp" "${hs:-}" "$LUME" "$layout" "$ev" "$LAB_ROOT/lib" "$hub" "$stg" "$remote" <<'EOF'
 import json, math, os, re, sys
 js, vm, base, gw, fwd, lease, sshok, gs, mcp, hs, lume, layout, ev, lib, hub, stg, remote = sys.argv[1:]
 def parsed(text):   # the VM side's JSON: anything that isn't an object is no report
@@ -1920,7 +1921,7 @@ do_checkpoints() {
   command -v "$LUME" >/dev/null 2>&1 || { echo "no checkpoints (the VM runner $LUME isn't installed yet)"; return 0; }
   mc_sa "$VM_NAME"     # (its storage location's, VM_STORAGE: the checkpoints the runner keeps there)
   out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || die "couldn't list the VMs with $LUME, so $VM_NAME's checkpoints can't be listed"
-  names="$(printf '%s' "$out" | "$PY" -c 'import json, sys
+  names="$(printf '%s' "$out" | "$PY" -I -c 'import json, sys
 pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")" \
     || die "couldn't read $LUME's list of VMs, so $VM_NAME's checkpoints can't be listed"
   [ -n "$names" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
@@ -2024,7 +2025,7 @@ sync_or_stop() { # WHAT (reset, restored, baseline)
   # The listing: GNU find's -printf where the guest's find has it (as it always was), else python3 writing the same
   # records (SIZE, a tab, the path under the folder, a NUL; regular files only, symlinks not followed): a guest whose
   # find is BSD's (macOS) has no -printf. (No quote, $, backslash or backtick in the python: it's in double quotes.)
-  if ! vm_answer 4194304 60 'cd ~/metacomputer-runs 2>/dev/null || exit 0; if find . -maxdepth 0 -printf "" 2>/dev/null; then find . -type f -printf "%s\t%P\0"; else python3 -c "import os,stat,sys; w=sys.stdout.buffer.write; [w(str(s.st_size).encode()+bytes([9])+p[2:]+bytes([0])) for d,ds,fs in os.walk(os.fsencode(os.curdir)) for p in (os.path.join(d,n) for n in ds+fs) for s in (os.lstat(p),) if stat.S_ISREG(s.st_mode)]"; fi' > "$listing" 2>/dev/null; then
+  if ! vm_answer 4194304 60 'cd ~/metacomputer-runs 2>/dev/null || exit 0; if find . -maxdepth 0 -printf "" 2>/dev/null; then find . -type f -printf "%s\t%P\0"; else python3 -I -c "import os,stat,sys; w=sys.stdout.buffer.write; [w(str(s.st_size).encode()+bytes([9])+p[2:]+bytes([0])) for d,ds,fs in os.walk(os.fsencode(os.curdir)) for p in (os.path.join(d,n) for n in ds+fs) for s in (os.lstat(p),) if stat.S_ISREG(s.st_mode)]"; fi' > "$listing" 2>/dev/null; then
     rm -f "$listing"
     listing="$listing.unavailable"      # recording.py says the VM couldn't be asked: never whole, even after a copy
   fi
@@ -2137,7 +2138,7 @@ do_record() {
       [ -s "$state" ] && die "already recording ($(sed -n 's/^name=//p' "$state")); metacomputer record stop first"
       dir="$(record_dir)" || exit 1
       [ -e "$dir/$name.mp4" ] || [ -e "$dir/$name.mkv" ] && die "$dir/$name.mp4 already exists; pick another name"
-      started="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
+      started="$("$PY" -I -c 'import time; print(f"{time.time():.2f}")')"
       if [ "$mode" = host ]; then
         # The VM encodes and streams; this Mac saves it as it arrives (detached, so it
         # outlives this command). stop ends ffmpeg in the VM, which ends the stream.
@@ -2187,9 +2188,9 @@ do_record() {
         # A recording started some other way (or before this version): stop it and copy it. Its end is when the recorder
         # stopped (between these two times), never when the copy that follows ends: its blanking counts back from it.
         local stop0 stop1
-        stop0="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
+        stop0="$("$PY" -I -c 'import time; print(f"{time.time():.2f}")')"
         path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop)" || die "stop failed"
-        stop1="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
+        stop1="$("$PY" -I -c 'import time; print(f"{time.time():.2f}")')"
         case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped (see RECORD_DIR for a .mkv)" ;; esac
         # The path comes from the VM: the recorder's own folder and a plain name only, never written through a link.
         case "$path" in "$GUEST_RUN_DIR/manual/"*.mp4) ;; *) die "the VM's recorder named an unexpected file; it stays in the VM" ;; esac
@@ -2201,7 +2202,7 @@ do_record() {
         # Keys a site made: blanked as every recording is (its start from its length: this Mac has no record of it).
         # Ended when the recorder's stop answered; the stretches widened by how long that took (the end lies in between).
         local said unsure
-        unsure="$("$PY" -c 'import sys; print("%.2f" % (max(0.0, float(sys.argv[2]) - float(sys.argv[1])) + 0.5))' "$stop0" "$stop1")"
+        unsure="$("$PY" -I -c 'import sys; print("%.2f" % (max(0.0, float(sys.argv[2]) - float(sys.argv[1])) + 0.5))' "$stop0" "$stop1")"
         said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")" \
           || { capture_gate quarantine "$GUEST_RUN_DIR/manual/$name.mp4" || true
                die "a secret was on screen during this recording and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)"; }
@@ -2215,7 +2216,7 @@ do_record() {
       # stopped, the VM went away) or this Mac's disk reached its reserve. What arrived is saved all the same.
       if [ "$mode" = host ] && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then early=--ended-early; fi
       path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop 2>/dev/null)" || path="(VM unreachable)"
-      ended="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
+      ended="$("$PY" -I -c 'import time; print(f"{time.time():.2f}")')"
       out="$dir/$name.mp4"
       if [ "$mode" = host ]; then
         # The stream ends when the VM's recorder finishes. A VM that can't be reached to stop it (on a VM built
@@ -2318,7 +2319,7 @@ do_recordings() {
     capture_sweep "$dest" || { warn "the recordings on this Mac couldn't be checked against what a secret a site made was on screen for: the sync isn't whole"; return 1; }
     ok "guest ~/metacomputer-runs synced to recordings/guest-runs/"
   fi
-  "$PY" - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" <<'EOF'
+  "$PY" -I - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" <<'EOF'
 import json, os, subprocess, sys, time
 root, n, extra = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
@@ -2389,7 +2390,7 @@ browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
 }
 browser_guest() { # defaults|page: the browsers this computer's OS has (lib/browserkit: their manifests' guest entries)
   # that `browser default` takes here (the first is its default), or that have page mode; space-separated
-  "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
+  "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
 print(" ".join(m.agent_defaults(sys.argv[3]) if sys.argv[2] == "defaults" else m.with_mode("page", sys.argv[3])))' \
     "$LAB_ROOT/lib" "$1" "$MC_GUEST"
 }
@@ -2576,7 +2577,7 @@ do_put() { # HOST_PATH... [--to GUEST_DIR] [--overwrite]   (lib/guest_put.py: SH
 # can't be made keeps the folder private.
 dest_mkdir() { # FOLDER
   local where
-  where="$("$PY" -c 'import os, sys
+  where="$("$PY" -I -c 'import os, sys
 d, r = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])
 print("results" if d == r or d.startswith(r.rstrip("/") + "/") else "elsewhere")' "$1" "$LAB_ROOT/results" 2>/dev/null)"
   if [ "$where" = elsewhere ]; then mkdir -p "$1"; else ( umask 077; mkdir -p "$1" ); fi
@@ -2660,14 +2661,14 @@ do_contact_sheet() { # MP4 [OUT.png]
   [ -L "$out" ] && die "$out is a symbolic link; not writing through it"
   [ -e "$out" ] && [ ! -f "$out" ] && die "$out exists and isn't a regular file"
   dur="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$in" 2>/dev/null)"
-  rate="$("$PY" -c 'import sys; d=float(sys.argv[1] or 0); print(f"{12/max(d,0.5):.4f}")' "${dur:-0}")" || die "unreadable video: $in"
+  rate="$("$PY" -I -c 'import sys; d=float(sys.argv[1] or 0); print(f"{12/max(d,0.5):.4f}")' "${dur:-0}")" || die "unreadable video: $in"
   tmp="$(mktemp "$(dirname "$out")/.contact-sheet.XXXXXX")" || die "cannot write beside $out"
   if ! ffmpeg -v error -y -i "$in" -vf "fps=$rate,scale=480:-2,tile=4x3:padding=6:margin=6:color=0x202020" \
        -frames:v 1 -update 1 -f image2 -c:v png "$tmp" </dev/null; then
     rm -f "$tmp"; die "ffmpeg could not build the contact sheet"
   fi
   chmod 644 "$tmp" 2>/dev/null
-  "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$out" 2>/dev/null \
+  "$PY" -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$out" 2>/dev/null \
     || { rm -f "$tmp"; die "could not save the contact sheet as $out"; }
   echo "$(abs_host_path "$out")"
 }
@@ -2864,7 +2865,7 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
         [ -n "$v" ] && ( do_contact_sheet "$v" ) >/dev/null 2>&1 || true
       done < <(find "$host" -type f -name '*.mp4' -size +0 -print0 2>/dev/null)
       export_options
-      MCOMP_RESULTS_DIR="$LAB_ROOT/results" "$PY" - "$host" "$LAB_ROOT/lib" "$copied" "$keeprep" <<'EOF'
+      MCOMP_RESULTS_DIR="$LAB_ROOT/results" "$PY" -I - "$host" "$LAB_ROOT/lib" "$copied" "$keeprep" <<'EOF'
 import json, os, subprocess, sys, time
 host, lib, copied, keeprep = sys.argv[1:5]
 sys.path.insert(0, lib)
@@ -3266,7 +3267,7 @@ view_tailnet() {
   if command -v tailscale >/dev/null 2>&1; then ts=tailscale
   elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then ts=/Applications/Tailscale.app/Contents/MacOS/Tailscale; fi
   if [ -n "$ts" ]; then
-    name="$(run_until $(( SECONDS + 5 )) "$ts" status --json </dev/null 2>/dev/null | "$PY" -c 'import json, re, sys
+    name="$(run_until $(( SECONDS + 5 )) "$ts" status --json </dev/null 2>/dev/null | "$PY" -I -c 'import json, re, sys
 try:
     n = str((json.load(sys.stdin).get("Self") or {}).get("DNSName") or "").rstrip(".")
 except Exception:
@@ -3616,7 +3617,7 @@ secrets_plain_approval() { # ID: 0 only when the vault's own list (read now) sho
   [[ "${1:-}" =~ ^[0-9a-f]{8}$ ]] || return 1
   local listing
   listing="$("$VAULT_BIN" requests --json 2>/dev/null)" || return 1
-  printf '%s' "$listing" | "$PY" -c 'import json,sys
+  printf '%s' "$listing" | "$PY" -I -c 'import json,sys
 want = sys.argv[1]
 rows = json.load(sys.stdin).get("requests")
 sys.exit(0 if isinstance(rows, list) and any(isinstance(r, dict) and r.get("id") == want and "kind" not in r for r in rows) else 1)' "$1" 2>/dev/null
@@ -3675,7 +3676,7 @@ secrets_pay_is_end() { # ARGS...: 0 when they're exactly --purchase KEY --done, 
   [ "$key" = 1 ] && [ "$done" = 1 ]
 }
 secrets_metadata() { # the vault's result JSON (stdin) without the token value
-  "$PY" -c 'import json,sys
+  "$PY" -I -c 'import json,sys
 for line in sys.stdin:
     try: d = json.loads(line)
     except ValueError: continue

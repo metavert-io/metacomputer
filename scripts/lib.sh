@@ -661,7 +661,7 @@ fi
 py_ok() { # never runs Apple's /usr/bin/python3 stand-in without the Command Line Tools (it opens an install dialog)
   local p; [ -n "$1" ] && p="$(command -v "$1" 2>/dev/null)" || return 1
   case "$p" in /usr/bin/python3) xcode-select -p >/dev/null 2>&1 || return 1 ;; esac
-  "$p" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null
+  "$p" -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null
 }
 if [ -z "${PY:-}" ] || [ "${MCOMP_PY_CHECKED:-}" != "$PY" ]; then
   if [ -n "${PY:-}" ]; then
@@ -692,7 +692,7 @@ die()  { printf '%s\n' "${c_red}metacomputer: $*${c_off}" >&2; exit 1; }
 vm_working_names() { # [EXCEPT]
   local out
   out="$("$LUME" ls --format json 2>/dev/null)" || return 1
-  printf '%s' "$out" | "$PY" -c 'import json, re, sys
+  printf '%s' "$out" | "$PY" -I -c 'import json, re, sys
 try:
     names = [v["name"] for v in json.load(sys.stdin)]
 except Exception:
@@ -752,7 +752,7 @@ script_session_guard() { # SAID CMD [ARGS...]
 # script_handoff_hold (5) look before they open that descriptor afresh, which would let that hold go in this process.
 inherited_dispatch_hold() { # FD
   { true >&"$1"; } 2>/dev/null || return 1
-  "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import handoff_gate
+  "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import handoff_gate
 sys.exit(0 if handoff_gate.inherited_hold(only=(int(sys.argv[2]),)) is not None else 1)' "$LAB_ROOT/lib" "$1" 2>/dev/null
 }
 # The handoff check (bin/metacomputer's handoff_hold_unless_user): lib/handoff.py guard --user-ok, with this VM's
@@ -800,11 +800,11 @@ mc_sa() { # NAME -> MC_SA: the runner's --storage for it (MC_LOC, a caller's own
 }
 lume_json() { mc_sa "$1"; "$LUME" get "$1" --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null; }
 lume_field() { # NAME FIELD
-  lume_json "$1" | "$PY" -c 'import json,sys
+  lume_json "$1" | "$PY" -I -c 'import json,sys
 d=json.load(sys.stdin); d=d[0] if isinstance(d,list) else d
 v=d.get(sys.argv[1]); print("" if v is None else v)' "$2" 2>/dev/null
 }
-vm_exists() { mc_sa "$1"; "$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null | "$PY" -c 'import json,sys
+vm_exists() { mc_sa "$1"; "$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null | "$PY" -I -c 'import json,sys
 names=[v.get("name") for v in json.load(sys.stdin)]
 sys.exit(0 if sys.argv[1] in names else 1)' "$1"; }
 # NAME -> "present" or "absent"; status 1 (nothing printed) when Lume's list can't be had or read. Unlike
@@ -813,7 +813,7 @@ vm_lookup() {
   local out
   mc_sa "$1"
   out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || return 1
-  printf '%s' "$out" | "$PY" -c 'import json, sys
+  printf '%s' "$out" | "$PY" -I -c 'import json, sys
 try:
     names = {v["name"] for v in json.load(sys.stdin)}
 except Exception:
@@ -825,7 +825,7 @@ vm_info() {
   local out
   mc_sa "$1"
   out="$("$LUME" get "$1" --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || return 1
-  printf '%s' "$out" | "$PY" -c 'import json, sys
+  printf '%s' "$out" | "$PY" -I -c 'import json, sys
 try:
     d = json.load(sys.stdin)
 except Exception:
@@ -1015,7 +1015,7 @@ vm_dir() {
   n="$(printf '%s' "$path" | grep -c '')"
   [ "$n" = 1 ] || { echo "Lume's settings list the storage location '$loc' $n times (expected once)" >&2; return 1; }
   # Lume expands ~ to the account's home folder, whatever $HOME says.
-  home="$("$PY" -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')" || return 1
+  home="$("$PY" -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')" || return 1
   case "$path" in "~") path="$home" ;; "~/"*) path="$home/${path#\~/}" ;; esac
   case "$path" in /*) ;; *) echo "the storage location '$loc' isn't an absolute folder: $path" >&2; return 1 ;; esac
   path="$(cd "$path" 2>/dev/null && pwd -P)" || { echo "the storage location '$loc' isn't a folder" >&2; return 1; }
@@ -1042,7 +1042,7 @@ vm_dir_is() {
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
   for f in disk.img config.json; do [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] && [ -O "$dir/$f" ] || return 1; done
   mac="$(vm_info "$name" macAddress)" || return 1
-  "$PY" -c 'import json, sys
+  "$PY" -I -c 'import json, sys
 sys.exit(0 if str(json.load(open(sys.argv[1])).get("macAddress", "")).lower() == sys.argv[2].lower() else 1)' "$dir/config.json" "$mac" 2>/dev/null
 }
 # LOC: one of the runner's storage locations, checked now as a place for this VM's copies: listed once in the runner's
@@ -1233,7 +1233,7 @@ vm_change_lock() { # WHAT
 # (SECURITY.md).
 hold_fd_until_exit() { # FD
   local ok
-  ok="$("$PY" -c 'import os, select, sys
+  ok="$("$PY" -I -c 'import os, select, sys
 fd, pid = int(sys.argv[1]), int(sys.argv[2])
 os.fstat(fd)                                   # the descriptor to keep is open here, or this fails
 os.setsid()
@@ -1295,7 +1295,7 @@ daemonize() { # [--keep-fd N] LOGFILE CMD ARGS...: in its own session, with no d
   local keep=-1 log
   if [ "${1:-}" = --keep-fd ]; then keep="$2"; shift 2; fi
   log="$1"; shift
-  "$PY" -c 'import os,sys
+  "$PY" -I -c 'import os,sys
 keep=int(sys.argv[1])
 os.setsid()
 fd=os.open(sys.argv[2], os.O_WRONLY|os.O_CREAT|os.O_APPEND, 0o644)
@@ -1375,7 +1375,7 @@ netgw_start() { # MAC
   [ -S "$SOCK_DIR/net.sock" ] || { tail -5 "$LOG_DIR/netgw.log" >&2; die "the gateway (mcomp-netgw) did not start"; }
 }
 netgw_control() { # "lease MAC" | "probe IP:PORT"
-  "$PY" - "$SOCK_DIR/control.sock" "$1" <<'EOF'
+  "$PY" -I - "$SOCK_DIR/control.sock" "$1" <<'EOF'
 import socket, sys
 s = socket.socket(socket.AF_UNIX); s.settimeout(12)
 try:
@@ -1414,7 +1414,7 @@ vm_running_limit_ok() { # NAME
   local max out
   max="$(mc_guest max_running)"; [ -n "$max" ] || return 0
   out="$("$LUME" ls --format json 2>/dev/null)" || { MC_REFUSAL="couldn't list the VMs with $LUME, so it can't tell how many $(mc_guest label) VMs run"; return 1; }
-  out="$(printf '%s' "$out" | "$PY" -c 'import json, sys
+  out="$(printf '%s' "$out" | "$PY" -I -c 'import json, sys
 try:
     vms = json.load(sys.stdin)
 except ValueError:
@@ -1437,7 +1437,7 @@ vnc_file() { printf '%s' "$SSH_DIR/vnc-pass"; }
 # their owner can write to, unless they're sticky (/tmp); the file is read and created with no-follow
 # opens through a descriptor of that folder: written to a new 0600 file (exclusive), then renamed into place.
 vnc_file_io() {
-  "$PY" -c '
+  "$PY" -I -c '
 import os, secrets, stat, sys
 mode, d = sys.argv[1], sys.argv[2]
 uid, name = os.getuid(), "vnc-pass"

@@ -46,7 +46,7 @@ gs_macos_cli_strict() { # SUB ARGS...
 # The three consents as Cua Driver's own check sees them, as cua: "ACC REC CAP" (each yes, no or ?). The check gets
 # SECONDS (default 20) to answer, SSH included (bin/metacomputer run_until): one that doesn't is "? ? ?".
 gs_macos_consents_now() { # [SECONDS]
-  run_until $(( SECONDS + ${1:-20} )) gssh ops '/usr/local/bin/cua-driver permissions status --json' 2>/dev/null </dev/null | "$PY" -c 'import json, sys
+  run_until $(( SECONDS + ${1:-20} )) gssh ops '/usr/local/bin/cua-driver permissions status --json' 2>/dev/null </dev/null | "$PY" -I -c 'import json, sys
 try:
     d = json.loads(sys.stdin.read(1 << 20) or "{}")
 except ValueError:

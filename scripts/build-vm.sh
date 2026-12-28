@@ -7,7 +7,7 @@
 #
 #   scripts/build-vm.sh            refuses if the VM or baseline already exists
 #   scripts/build-vm.sh --replace  deletes and rebuilds the working VM AND baseline
-. "$(dirname "$0")/strictargs.sh"
+. "$(/usr/bin/dirname "$0")/strictargs.sh"
 # Nothing but --replace: anything else (an option it doesn't have, a word) is a usage error, before anything runs.
 if ! sa_check build-vm.sh "metacomputer build [--replace]" 0 0 "--replace" "" "$@"; then sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi   # usage only
 set -Eeuo pipefail
@@ -189,7 +189,7 @@ if mc_guest_has guest_vnc; then "$LAB_ROOT/bin/metacomputer" _vnc-install; fi
 gssh ops /opt/metacomputer/bin/guest-status > "$LOG_DIR/guest-status-$TS.json"
 # Every check the guest's manifest lists (health.build) must hold, not only its "ready": a guest firewall or a
 # marking that didn't come up fails the build.
-"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready: a check above failed (see the guest-status log)"
+"$PY" -I - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready: a check above failed (see the guest-status log)"
 import json, sys
 s = json.load(open(sys.argv[1]))
 for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)

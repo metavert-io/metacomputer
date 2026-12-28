@@ -151,7 +151,8 @@ def anonymous_latest(timeout=15):
         return None
     env = dict(git_env(), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")   # no rewrites, headers or helpers
     r = subprocess.run(["git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", PUBLIC_REPO, "v[0-9]*"],
-                       capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL,
+                       cwd="/")   # nor the settings of a repository this was started in
     tags = [ln.split("refs/tags/", 1)[1] for ln in r.stdout.splitlines() if "refs/tags/" in ln]
     tags = [t for t in tags if vkey(t)]
     return max(tags, key=vkey) if tags else None

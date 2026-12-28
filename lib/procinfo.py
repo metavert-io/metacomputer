@@ -60,8 +60,7 @@ class Proc(tuple):
 
 def _libc():
     import ctypes
-    import ctypes.util
-    return ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    return ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
 
 
 def _parse_kinfo(raw):

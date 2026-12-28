@@ -18,7 +18,7 @@ mkt_lookup() {
   # failures are caught inside the substitution (with set -E, install.sh's ERR trap would fire in it otherwise)
   out="$(claude plugin marketplace list --json 2>/dev/null </dev/null || echo __mcomp_failed__)"
   case "$out" in *__mcomp_failed__) echo error; return 0 ;; esac
-  printf '%s' "$out" | python3 -c 'import json, sys
+  printf '%s' "$out" | python3 -I -c 'import json, sys
 try:
     rows = json.load(sys.stdin)
 except ValueError:
@@ -46,7 +46,7 @@ plugin_lookup() {
   local out
   out="$(claude plugin list --json 2>/dev/null </dev/null || echo __mcomp_failed__)"
   case "$out" in *__mcomp_failed__) echo error; return 0 ;; esac
-  printf '%s' "$out" | python3 -c 'import json, sys
+  printf '%s' "$out" | python3 -I -c 'import json, sys
 try:
     rows = json.load(sys.stdin)
 except ValueError:

@@ -49,7 +49,7 @@ vm_settings_row() {
                    "${MC_T_WHERE[@]}" --timeout 2 2>/dev/null || echo unknown)"
         grep -q "^mcomp-$VM_NAME " "$SSH_DIR/known_hosts" 2>/dev/null || rstate="not set up"
       fi
-      "$PY" -c 'import json, sys
+      "$PY" -I -c 'import json, sys
 k = ["file", "kind", "vm", "baseline", "ssh_port", "vnc_port", "vault", "spool", "volumes", "ssh_dir", "run_dir", "log_dir",
      "place", "remote_state", "provider", "guest", "storage"]
 print(json.dumps(dict(zip(k, sys.argv[1:]), ok=True)))' \
@@ -234,7 +234,7 @@ vm_default_write() { # NAME [FILE]: config/default-vm (or FILE, an OS's: config/
   shown="config/$(basename "$f")"
   [ ! -d "$f" ] || [ -L "$f" ] || die "$shown is a folder, not the file metacomputer writes; nothing was changed (look at it, then remove it yourself)"
   tmp="$(mktemp "$LAB_ROOT/config/.default-vm.XXXXXX" 2>/dev/null)" || die "couldn't write $shown (no temporary file in config/); it was left as it was"
-  if printf '%s\n' "$1" > "$tmp" && "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$f"; then
+  if printf '%s\n' "$1" > "$tmp" && "$PY" -I -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$f"; then
     return 0
   fi
   rm -f "$tmp"
@@ -294,11 +294,11 @@ vm_default_os() { # OS NAME CLEAR(0|1) JSON(0|1)
 vm_default_os_said() { # JSON OS NAME LABEL CHANGE WORDS
   local where=""
   if [ -n "$3" ]; then
-    where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' \
+    where="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' \
              "$LAB_ROOT/lib" "${MC_DEFAULT_PLACE:-local}" 2>/dev/null)" || where="this Mac"
   fi
   if [ "$1" = 1 ]; then
-    "$PY" -c 'import json, sys
+    "$PY" -I -c 'import json, sys
 os_, n, label, change, place, where, words = sys.argv[1:8]
 print(json.dumps({"os": os_, "default": n or None, "place": place if n else None, "where": where or None,
                   "settings": label or None, "pointer": ("config/default-vm-" + os_) if n else None, "change": change,
@@ -314,7 +314,7 @@ vm_os_listing() {
   local tmp out
   tmp="$(mktemp "${TMPDIR:-/tmp}/mcomp-vms.XXXXXX")" || { printf 'metacomputer list --os shows them'; return 0; }
   vm_all_settings > "$tmp" 2>/dev/null
-  out="$("$PY" -c 'import json, sys
+  out="$("$PY" -I -c 'import json, sys
 sys.path.insert(0, sys.argv[2])
 from guestkit import about, registry
 rows = []
@@ -357,7 +357,7 @@ vm_default_os_show() { # OS JSON
     *) words="" ;;
   esac
   if [ "$json" = 1 ]; then
-    "$PY" -c 'import json, sys
+    "$PY" -I -c 'import json, sys
 sys.path.insert(0, sys.argv[10])
 import placement
 os_, n, label, pointer, err, pick, how, place, words = sys.argv[1:10]
@@ -377,7 +377,7 @@ print(json.dumps({"os": os_, "default": n or None, "pointer": pointer or None, "
     return 1
   fi
   if [ -n "$name" ]; then
-    local where; where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' "$LAB_ROOT/lib" "$place")"
+    local where; where="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' "$LAB_ROOT/lib" "$place")"
     printf '%s\n' "$name ($where, $slabel) is your default $label computer (config/default-vm-$os): --os $os acts on it."
   else
     printf '%s\n' "You have no default $label computer (config/default-vm-$os), so --os $os acts on $pick, $words. metacomputer default --os $os NAME chooses one."
@@ -387,10 +387,10 @@ print(json.dumps({"os": os_, "default": n or None, "pointer": pointer or None, "
 vm_default_said() { # JSON NAME LABEL WORDS CHANGE(set|unchanged|removed) POINTER; where it is: MC_DEFAULT_PLACE (mac
   # unless its settings say another place: a computer elsewhere)
   local where
-  where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' \
+  where="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' \
            "$LAB_ROOT/lib" "${MC_DEFAULT_PLACE:-local}" 2>/dev/null)" || where="this Mac"
   if [ "$1" = 1 ]; then
-    "$PY" -c 'import json, sys
+    "$PY" -I -c 'import json, sys
 n, label, change, pointer, place, where = sys.argv[1:7]
 print(json.dumps({"default": n, "place": place, "where": where, "settings": label, "pointer": pointer or None,
                   "change": change, "ok": True}))' "$2" "$3" "$5" "$6" "${MC_DEFAULT_PLACE:-local}" "${where:-this Mac}"
@@ -432,7 +432,7 @@ vm_default_show() { # JSON
   [ -z "${MC_ENV_CONFIG:-}" ] || env="MCOMP_CONFIG=$(mc_tilde "$MC_ENV_CONFIG")"
   [ -z "${MC_ENV_VM:-}" ] || env="MCOMP_VM=$MC_ENV_VM"
   if [ "$1" = 1 ]; then
-    "$PY" -c 'import json, sys
+    "$PY" -I -c 'import json, sys
 sys.path.insert(0, sys.argv[7])
 import placement
 n, label, pointer, err, env, place = sys.argv[1:7]
@@ -446,7 +446,7 @@ print(json.dumps({"default": n or None, "place": place if n and not err else Non
     printf '%s\n' "metacomputer: $err." "Commands that name no VM refuse until it's fixed (it never falls back to another VM): metacomputer default NAME chooses one (metacomputer list shows them; metacomputer default $(mc_main_identity | head -1) goes back to the main VM)." >&2
     return 1
   fi
-  local where; where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' "$LAB_ROOT/lib" "$place")"
+  local where; where="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' "$LAB_ROOT/lib" "$place")"
   if [ -n "$pointer" ]; then
     # This Mac's place is local (mac, its former name, too): only a computer elsewhere gets "not this Mac".
     local away=""
@@ -473,7 +473,7 @@ vm_create_free() {
   [ ! -e "$f" ] || die "config/vms/$name.env exists already: that VM's settings (metacomputer --vm $name ..., or vm delete $name)"
   rows="$(vm_all_settings)"
   # The name must be free everywhere: this checkout's settings and the runner (a VM, or its baseline).
-  printf '%s\n' "$rows" | "$PY" -c 'import json, sys
+  printf '%s\n' "$rows" | "$PY" -I -c 'import json, sys
 for line in sys.stdin:
     try: d = json.loads(line)
     except ValueError: continue
@@ -488,7 +488,7 @@ for line in sys.stdin:
   fi
   # Ports: the ones given, else the first free pair from 2300 (live view = SSH + 3700, like 2277/5977). Never one
   # another VM's settings here use, or that something on this Mac listens on.
-  used=" $(printf '%s\n' "$rows" | "$PY" -c 'import json, sys
+  used=" $(printf '%s\n' "$rows" | "$PY" -I -c 'import json, sys
 out = []
 for line in sys.stdin:
     try: d = json.loads(line)
@@ -521,7 +521,7 @@ print(" ".join(out))') "
 }
 # vm_create's lines for a VM on the Mac host `on` (its variables), once its settings read (config/hosts/HOST.env).
 vm_create_host_lines() {
-  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
+  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
 try: hosts.read_host(sys.argv[2])
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a"
   rlabel="the host $on"
@@ -697,7 +697,7 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--storage LOC] [--
       rprov=ubuntu-vm
       [ -n "$host" ] && [ -n "$huser" ] || die "your own server: --host ADDRESS --user YOUR_ACCOUNT (an account that signs in with a key and may use sudo)"
       [ -z "$size$idle$region" ] || die "--size, --region and --idle-stop are for a computer a provider makes; metacomputer never powers your own server off"
-      a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from cloud import transport
+      a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from cloud import transport
 try: print(transport.check_host(sys.argv[2])); transport.check_port(sys.argv[3] or 22)
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$host" "$hport")" || die "$a"
       host="$a"
@@ -723,7 +723,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$host" "$hport")"
       else
       # A provider that bills servers by the hour (lib/cloud/vps.py): its size and region checked, its defaults filled in.
       [ -z "$host$huser$hport" ] || die "--host, --user and --port are for your own server; the provider gives the computer its address"
-      a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud
+      a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud
 c = cloud.ADAPTERS[sys.argv[2]]
 try: print(c.size_of(sys.argv[3] or None), c.region_of(sys.argv[4] or None), c.manifest["label"], sep="\t")
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$region")" || die "$a"
@@ -1189,7 +1189,7 @@ vm_delete_remote() {
   fi
   if remote_made && [ "$hosted_first" = 0 ]; then
     local had=0
-    "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("instance") else 1)' "$RUN_DIR/remote.json" 2>/dev/null && had=1
+    "$PY" -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("instance") else 1)' "$RUN_DIR/remote.json" 2>/dev/null && had=1
     say "deleting what $(remote_where) has for $VM_NAME"
     remote_py delete --vm "$VM_NAME" --network-too $checked_provider || die "it wasn't deleted at $(remote_where) (above); its settings stay, so you can try again"
     [ "$had" = 0 ] || gone+=("its $( [ "${PROVIDER:-}" = mac-host ] && echo VM || mc_pv "${PROVIDER:-}" instance_word || echo instance) on $(remote_where)")
@@ -1212,7 +1212,7 @@ vm_delete_remote() {
     if [ -n "$a" ] && mc_pv_known "$a" && mc_pv_has host_idle "$a"; then "pv_${a//-/_}_host_idle" "${SSH_HOST:-}" "$forget"; fi
   fi
   if [ "$forget" = 1 ]; then
-    a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
+    a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
 try: print(hosts.read_host(sys.argv[2])["HOST_CONTROLLER"])
 except Exception: print("ID")' "$LAB_ROOT/lib" "${SSH_HOST:-}" 2>/dev/null || echo ID)"
     printf '%s\n' "Forgotten here only (--forget): $(remote_where) wasn't asked. If it's still there, it may keep $a-$VM_NAME: the" \
@@ -1300,7 +1300,7 @@ vm_delete_plan() {
   if [ "$del_vols" = 1 ]; then
     DP_VOLS="$(printf '%s' "${VOLUMES:-}" | tr ',' '\n' | sed 's/:.*//; s/^ *//; s/ *$//' | grep -v '^$' | tr '\n' ' ' || true)"
     # Every other settings file counts, refused ones by the VOLUMES they say; one whose volumes can't be read refuses.
-    w="$(printf '%s\n' "$DP_ROWS" | "$PY" -c 'import json, sys
+    w="$(printf '%s\n' "$DP_ROWS" | "$PY" -I -c 'import json, sys
 me, mine = sys.argv[1], set(sys.argv[2].split())
 for line in sys.stdin:
     try: d = json.loads(line)
@@ -1839,7 +1839,7 @@ vm_move_set_storage() {
   rm -f "$back"
 }
 vm_path() { case "$1" in "$LAB_ROOT"/*) printf '%s' "${1#"$LAB_ROOT"/}" ;; *) mc_tilde "$1" ;; esac; }
-vm_human() { "$PY" -c 'import sys
+vm_human() { "$PY" -I -c 'import sys
 try: n = int(sys.argv[1])
 except ValueError: print("size unknown"); sys.exit()
 print(f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB")' "${1:-x}"; }

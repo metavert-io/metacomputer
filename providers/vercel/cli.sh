@@ -6,7 +6,7 @@
 pv_vercel_vm_create() {
   [ -z "$host$huser$hport" ] || die "--host, --user and --port are for your own server; Vercel reaches a sandbox through its own API"
   opt_sandbox="${opt_sandbox:-$name}"
-  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; v = cloud.registry.module("vercel")
+  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud; v = cloud.registry.module("vercel")
 try: print(v.sandbox_of({"VERCEL_SANDBOX": sys.argv[2]}), v.Vercel.size_of(sys.argv[3] or None), v.Vercel.region_of(sys.argv[4] or None) or "-", sep="\t")
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$opt_sandbox" "$size" "$region")" || die "$a"
   IFS=$'\t' read -r opt_sandbox size region <<<"$a"; [ "$region" != - ] || region=""
@@ -21,7 +21,7 @@ pv_vercel_vm_billing() {
   # The rate, the plan's session cap and what a stop keeps, before anything is made (providers/vercel/adapter.py).
   local a p
   a="$(MCOMP_VM="$name" remote_py rates --vm "$name" 2>/dev/null || true)"
-  p="$(PROVIDER=vercel remote_py cloud status vercel --json 2>/dev/null | "$PY" -c 'import json, sys
+  p="$(PROVIDER=vercel remote_py cloud status vercel --json 2>/dev/null | "$PY" -I -c 'import json, sys
 try: d = json.load(sys.stdin)
 except ValueError: d = {}
 print(d.get("plan") or "")' 2>/dev/null || true)"
@@ -53,7 +53,7 @@ pv_vercel_net_status() {
   local j
   remote_can_ask || { printf '%s\n' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}" "  Vercel's network policy  not asked (no Vercel credentials in this command)"; return 0; }
   j="$(remote_py allow --vm "$VM_NAME" --show 2>/dev/null)" || die "couldn't read $VM_NAME's network policy from Vercel (above)"
-  "$PY" - "$j" "${EGRESS:-internet}" "$VM_NAME" "$MC_SETTINGS_LABEL" <<'PYEOF'
+  "$PY" -I - "$j" "${EGRESS:-internet}" "$VM_NAME" "$MC_SETTINGS_LABEL" <<'PYEOF'
 import json, sys
 d, setting, vm, label = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 kind, names = d.get("outside") or "unknown", d.get("allow") or []

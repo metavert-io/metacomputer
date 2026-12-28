@@ -697,6 +697,13 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `plugin.json` until the first tagged release (users track commits). Checks:
   `claude plugin validate .` and `python3 tests/test_plugin.py` (its only accepted
   warning: no version; it also checks the directory's file rules).
+- Nothing runs from the folder a command is started in (SECURITY.md "Started from any folder"; agents start the MCP
+  server in the project they're in): inline Python (`-c`, `-`, a here-document) always has `-I`, in what's sent to a VM
+  too; the C library is loaded as `ctypes.CDLL("/usr/lib/libSystem.B.dylib")`, never through `find_library`; git always
+  names its folder (`-C`, or `cwd=` in Python); every bash program sources `scripts/strictargs.sh` first, which leaves
+  the empty and relative entries of `PATH` and `PYTHONPATH` out (get.sh, run by itself, holds the same lines), and calls
+  what it needs before that by full path, as the launchers do throughout. `tests/test_any_folder.py` fails on a new place
+  that doesn't.
 - Before pushing: `scripts/check-public.sh -a` must report 0 findings.
 - Security promises in the docs (SECURITY.md, README, docs/, CHANGELOG) are pinned to the code by
   `tests/test_doc_claims.py`: a table of (doc, phrase, check against the code or `config/defaults.env`), plus
@@ -728,7 +735,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_payments`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws`, `test_vm_storage` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_payments`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws`, `test_vm_storage`, `test_any_folder` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and
