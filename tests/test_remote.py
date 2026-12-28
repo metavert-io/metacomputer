@@ -4089,8 +4089,10 @@ def remote_helpers():
 # lib/remote.py's stand-in for a build of a computer that's there already. The computer is a folder (FAKE_COMPUTER):
 # computer.json (its state, its plan, the questions that get no answer), var/ (its /var/lib/metacomputer) and ops.log
 # (each command asked of it, exec's marked with what it ran). exec and SSH really run what they're given, in there.
+# Its bootstrap fails, or (with "ssh" among what gets no answer) works, and from then on SSH signs in but no command
+# sent over it is answered.
 STANDIN_REMOTE = r'''
-import json, os, subprocess, sys
+import base64, json, os, subprocess, sys
 D = os.environ["FAKE_COMPUTER"]
 cmd, rest = sys.argv[1], sys.argv[2:]
 c = json.load(open(D + "/computer.json"))
@@ -4114,6 +4116,10 @@ elif cmd == "exec":
     log("exec bootstrap" if first else "exec look")
     if first:
         sys.stdin.read()
+        if "ssh" in c["fails"]:
+            key = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(32)
+            print("HOSTKEY ssh-ed25519 " + base64.b64encode(key).decode())
+            sys.exit(0)
         sys.exit("metacomputer: the bootstrap failed, as this test wants")
     if c["state"] != "awake":
         sys.exit("metacomputer: it doesn't run")
@@ -4144,6 +4150,9 @@ for a in "$@"; do last="$a"; done
 grep -q '"state": "awake"' "$D/computer.json" || exit 255
 case "$last" in
   true) exit 0 ;;
+esac
+! grep -q '"ssh"' "$D/computer.json" || exit 255
+case "$last" in
   *poweroff*) echo "ssh poweroff" >> "$D/ops.log"; exit 0 ;;
   *metacomputer/finalized*) echo "ssh look" >> "$D/ops.log"
     ! grep -q '"look"' "$D/computer.json" || exit 255
@@ -4227,6 +4236,7 @@ def build_again(td):
                 got["set up, stopped, no shutdown call"] = build(kind, "stopped", True, soft_stop="guest")
             else:
                 got["recorded"] = build(kind, "stopped", True, fails=["look"], record={"setup_done": "2026-12-01"})
+                got["SSH lost"] = build(kind, "awake", False, fails=["ssh"])
             return got
 
         from concurrent.futures import ThreadPoolExecutor
@@ -4277,15 +4287,23 @@ def build_again(td):
                 check(f"{kind}: a finished setup in this Mac's own record: it says set up already without starting or asking "
                       "the computer", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped" and g["ops"] == [],
                       g["seen"])
+                g = got["SSH lost"]
+                check(f"{kind}: set up again, its egress open for the setup's downloads, and then no answer over SSH: the "
+                      "build fails, sets its egress back, and doesn't say that nothing was changed", g["rc"] != 0
+                      and "exec bootstrap" in g["ops"] and not g["said_set_up"] and "nothing was changed" not in g["out"]
+                      and [o for o in g["ops"] if o.startswith("egress")] == ["egress --set internet --setup",
+                                                                               "egress --set off"], g["seen"])
     finally:
         b.close()
     # One place asks whether a computer is set up, and it takes only the computer's own two answers.
     build_src = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
     steps = {n: open(os.path.join(LAB, "providers", n, "build.sh")).read() for n in sorted(os.listdir(os.path.join(LAB, "providers")))
              if os.path.exists(os.path.join(LAB, "providers", n, "build.sh"))}
-    check("every provider with its own build steps asks whether its computer is set up through the build's one question",
+    check("every provider with its own build steps asks whether its computer is set up through the build's one question, "
+          "before its egress is opened and never after",
           set(steps) == {"cloudflare", "sprites", "vercel"} and not [n for n, t in steps.items() if "finalized" in t]
-          and all("check_unfinished exec" in t and "check_unfinished ssh" in t for t in steps.values())
+          and all("check_unfinished exec" in t and t.rindex("check_unfinished") < t.rindex("open_setup")
+                  < t.index("--set internet --setup") for t in steps.values())
           and build_src.count("FINISHED_ASK=") == 1, sorted(steps))
 
 

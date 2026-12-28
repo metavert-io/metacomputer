@@ -254,6 +254,7 @@ already_set_up() {
 }
 FINISHED_ASK='if test -f /var/lib/metacomputer/finalized; then echo finished; else echo unfinished; fi'
 check_unfinished() { # ssh | exec (its provider's channel): goes on only when the computer says its setup never finished
+  # (asked before the setup's egress is opened, never after: its other answers leave nothing to close)
   local said=""
   if [ "$1" = ssh ]; then said="$(gssh admin "$FINISHED_ASK" </dev/null)" || said=""
   else said="$(remote_py exec --vm "$VM_NAME" --timeout 60 -- sh -c "$FINISHED_ASK")" || said=""; fi

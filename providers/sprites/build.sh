@@ -46,7 +46,6 @@ pv_sprites_build_first_step() {
   remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"
   MC_T_USER=""
   wait_ssh admin 120 || die "metacomputer's own key doesn't sign in to the Sprite as $ADMIN_USER (through Fly's tunnel)"
-  [ "$RESUMING" = 0 ] || check_unfinished ssh
   keep_awake_start
   setup_deadline_check
   ARCH_SEEN="$(gssh admin 'dpkg --print-architecture')"

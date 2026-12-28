@@ -48,7 +48,6 @@ pv_vercel_build_first_step() {
   remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"
   MC_T_USER=""
   wait_ssh admin 120 || die "metacomputer's own key doesn't sign in to the sandbox as $ADMIN_USER (through the broker)"
-  [ "$RESUMING" = 0 ] || check_unfinished ssh
   keep_awake_start            # a connection held open: the broker keeps the session going while one is
   setup_deadline_check
   ARCH_SEEN="$(gssh admin 'dpkg --print-architecture')"
