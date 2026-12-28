@@ -5,8 +5,8 @@
 
 Claude's side opens a handoff (no terminal, as an agent's shell runs it) and waits. While it's open, an acting
 call through the hub (`metacomputer call`) is refused with "Paused: the user has the computer" and reaches nothing,
-reads still work, `metacomputer sh` is refused (with or without --override, and --read-only too: the user's own
---read-only at a pseudo-terminal runs), `put`, `ssh` and `rename` are refused (the user's own ssh runs), `secrets fill`,
+reads still work, `metacomputer sh` is refused (with or without --override; a --read-only script runs, confined: it can't
+reach the desktop), `put`, `ssh` and `rename` are refused (the user's own ssh runs), `secrets fill`,
 a fill naming another VM, `input-reset` (but `--check`) and `stop` are refused, `release` leaves it, and the
 session that asked can't say "done" for the user. Then the
 user's "done" (scripted at a pseudo-terminal, standing in for the user's own terminal) ends it: the waiting
@@ -276,13 +276,17 @@ def main():
         check("reads still work", r.returncode == 0, r.stderr[-300:])
         r = mc(env, "sh", "-c", "echo acting")
         r2 = mc(env, "sh", "--override", "-c", "echo acting")
-        r3 = mc(env, "sh", "--read-only", "-c", "echo reading")
-        check("sh is refused (125) with or without --override, and --read-only too (an agent session's script could "
-              "still reach the desktop)", r.returncode == 125 and r2.returncode == 125 and r3.returncode == 125
-              and "the user has the computer" in r.stderr + r.stdout and "reading" not in r3.stdout,
-              (r.returncode, r2.returncode, r3.returncode, r.stderr[-200:]))
+        check("sh is refused (125) with or without --override", r.returncode == 125 and r2.returncode == 125
+              and "the user has the computer" in r.stderr + r.stdout and "acting" not in r.stdout + r2.stdout,
+              (r.returncode, r2.returncode, r.stderr[-200:]))
+        r = mc(env, "sh", "--read-only", "-c", "echo reading; echo \"display=${DISPLAY:-none}\"; xdotool getmouselocation "
+               "2>&1 | head -1; test -S /tmp/.X11-unix/X0 && python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); "
+               "s.connect(\"/tmp/.X11-unix/X0\"); print(\"reached\")' 2>&1 | tail -1")
+        check("...but an agent's --read-only script runs, confined: it has no way to the desktop", r.returncode == 0
+              and "reading" in r.stdout and "display=none" in r.stdout and "reached" not in r.stdout,
+              (r.returncode, r.stdout[-300:], r.stderr[-200:]))
         rc, o, e = as_user(env, "sh", "--read-only", "-c", "echo reading")
-        check("...but the user's own --read-only run at their terminal goes ahead", rc == 0 and "reading" in o, (rc, o, e[-200:]))
+        check("...and so does the user's own at their terminal", rc == 0 and "reading" in o, (rc, o, e[-200:]))
         upf = os.path.join(td, "held.txt")
         open(upf, "w").write("x")
         r = mc(env, "put", upf)

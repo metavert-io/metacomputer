@@ -27,17 +27,20 @@ F  Folder volumes: read-write without .noindex refuses the start; a read-only fo
    VM writes (a .noindex folder in your home, next to a plain one that it does index; removed
    at the end); stop reports what the watcher did.
 S  S3 volumes, against `rclone serve s3` on 127.0.0.1 (a random port, throwaway keys, a temporary
-   folder; stopped at the end): keys stored through `volume keys` at security's own prompt (in a
-   pseudo-terminal), `volume test`, a file another computer put in the bucket reaches the VM at
-   start, a file the VM writes reaches the bucket on the interval, a file changed on both sides
-   keeps both copies (and a task.s3_conflict event), a write just before stop reaches the bucket
-   at stop; the keys appear in no process's arguments during a sync, in no file of the registry,
-   logs or events, not in rclone.conf and nowhere in the VM; `volume delete` removes them from
-   the Keychain. Only Keychain items this test made are touched.
+   folder; stopped at the end): keys stored through `volume keys` at security's own prompt (at a
+   terminal of its own, with no agent above it: tests/userterm.py), `volume test`, a file another
+   computer put in the bucket reaches the VM at start, a file the VM writes reaches the bucket on
+   the interval, a file changed on both sides keeps both copies (and a task.s3_conflict event), a
+   write just before stop reaches the bucket at stop; the keys appear in no process's arguments
+   during a sync, in no file of the registry, logs or events, not in rclone.conf and nowhere in the
+   VM; `volume delete` removes them from the Keychain. Only Keychain items this test made are
+   touched.
 """
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -50,7 +53,8 @@ TMP = tempfile.mkdtemp(prefix="mcst-vm-", dir="/private/tmp")
 STATE = os.path.join(TMP, "state")
 DATA = os.path.join(TMP, "data")
 results = []
-sys.path.insert(0, os.path.join(LAB, "lib"))
+sys.path[:0] = [os.path.join(LAB, "lib"), os.path.join(LAB, "tests")]
+import userterm  # noqa: E402
 from labconfig import GUEST_HOME as GH  # noqa: E402
 
 
@@ -469,16 +473,18 @@ def wait_for(fn, secs):
 
 
 def keys_at_prompt(cfg, name, kid, ksec):
-    """Run `volume keys` in a pseudo-terminal and answer security's prompts, as a person would."""
+    """Run `volume keys` as at the user's own terminal (no agent session above it, whatever runs this suite) and answer
+    security's prompts, as a person would."""
     import pty
     import select
+    argv = userterm.on_terminal(["/bin/sh", "-c", '"$@"; echo "[exit $?]"', "sh", BIN, "volume", "keys", name])
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(MCOMP_CONFIG=cfg, MCOMP_STORAGE_HOME=STATE)
-        os.execv(BIN, [BIN, "volume", "keys", name])
-    buf, answers = "", [kid, kid, ksec, ksec]
+        os.execv(argv[0], argv)
+    buf, answers, ended = "", [kid, kid, ksec, ksec], None
     end = time.time() + 60
-    while time.time() < end:
+    while time.time() < end and not ended:
         r, _, _ = select.select([fd], [], [], 1)
         if fd in r:
             try:
@@ -491,9 +497,12 @@ def keys_at_prompt(cfg, name, kid, ksec):
             if answers and buf.rstrip().lower().endswith(("item:", "password:")):
                 os.write(fd, (answers.pop(0) + "\n").encode())
                 buf += "\n[answered]\n"
-    _, status = os.waitpid(pid, 0)
+            ended = re.search(r"\[exit (\d+)\]", buf)
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    os.close(fd)
     clean = buf.replace(kid, "[kid]").replace(ksec, "[secret]")
-    return os.WEXITSTATUS(status) == 0 and not answers and "are in your login Keychain" in buf, clean
+    return bool(ended) and ended[1] == "0" and not answers and "are in your login Keychain" in buf, clean
 
 
 def mdfind_wait(token, control, rw, wait=180):

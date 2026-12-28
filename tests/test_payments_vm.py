@@ -260,8 +260,12 @@ def run(td, procs):
     fpid = wins[0]["pid"] if wins else None
     check("Firefox (human mode) on the test checkout", bool(fpid) and fwin, (la.text[-200:] if la else "", wins))
 
+    def read(**more):
+        """A read of that window, with time enough on a busy Mac: one cut off leaves parts of the page out."""
+        return call("get_window_state", dict({"pid": fpid, "window_id": fwin, "include_screenshot": False, "timeout_ms": 5000}, **more))
+
     def focus(label, role="entry"):
-        s_ = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False})
+        s_ = read()
         snap = re.search(r"snapshot_id=(s[0-9a-f]+)", s_.text)
         rows = re.findall(r"\[(\d+)\] " + re.escape(role) + r' "' + re.escape(label) + '"', s_.text)
         if snap and rows:
@@ -284,13 +288,13 @@ def run(td, procs):
         rcp, resp, textp = answer(pf)
         ok_parts.append(focused and rcp == 0 and resp.get("ok") is True or (part, focused, rcp, resp.get("reason")))
     check("human mode: the number and the expiry go into Firefox's focused fields as keys through the driver", ok_parts == [True, True], ok_parts + [u.text()[-900:]])
-    back = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False, "query": "Card number"})
+    back = read(query="Card number")
     check("a window read after the fill shows the field's number masked by the hub, never the number itself",
           "[card number hidden by metacomputer]" in json.dumps(back.raw) and NUMBER not in json.dumps(back.raw), back.text[-400:])
     focus("Place order", role="push button")
     seen = ""
     for _ in range(10):
-        seen = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False, "query": "Order placed"}).text
+        seen = read(query="Order placed").text
         if "Order placed" in seen:
             break
         time.sleep(0.5)

@@ -205,6 +205,11 @@ def agent_word(rec):
     return AGENT_NAMES.get(rec.get("agent"), DEFAULT_SHORT) if isinstance(rec, dict) else DEFAULT_SHORT
 
 
+def inside(who):
+    """An agent_word inside a sentence: "your agent" for one without a name of its own."""
+    return who.replace("Your", "your", 1) if who == AGENT_NAMES[owners.UNKNOWN_AGENT] else who
+
+
 def at_terminal():
     """The user's own terminal: standard input is a terminal and no agent session (any registered agent's) is above
     this process (owners.at_user_terminal). An agent can give its commands a pseudo-terminal, so a terminal alone isn't
@@ -481,7 +486,7 @@ def report(rec, as_json, hid=None):
         out(f"handoff cancelled after {took}{who}: stop this step and ask the user how to go on. Don't try the "
             "check again yourself.")
     elif s == "timed_out":
-        out(f"handoff ended at its time limit ({took}) with no answer: {agent_word(rec)}'s actions are no longer paused. "
+        out(f"handoff ended at its time limit ({took}) with no answer: {inside(agent_word(rec))}'s actions are no longer paused. "
             "Don't try the check yourself: tell the user it is still waiting for them, and ask how to go on "
             "(a new handoff when they're ready).")
     else:
@@ -515,16 +520,16 @@ def reset_line(reset, who):
                 "keyboard, run `metacomputer input-reset` in your own terminal (it runs while the handoff is open)."
                 + lv_also())
     if status == "failed":
-        return (f"Note: metacomputer couldn't remove {who}'s leftover virtual input devices ({detail}). If the live "
+        return (f"Note: metacomputer couldn't remove {inside(who)}'s leftover virtual input devices ({detail}). If the live "
                 "view ignores your mouse or keyboard, end the handoff (`metacomputer handoff cancel`) and run "
                 "`metacomputer input-reset` (in your own terminal it also runs while the handoff is open)." + lv_also())
     if status == "skipped":
         return None
-    said = (f"Removed {who}'s leftover virtual input devices ({detail} pair(s)), so the live view's mouse and keyboard "
+    said = (f"Removed {inside(who)}'s leftover virtual input devices ({detail} pair(s)), so the live view's mouse and keyboard "
             "reach every app.") if status == "removed" else None
     if still:
         return ((said + " ") if said else "") + (
-            f"One of {who}'s actions was still running then: if the live view ignores your mouse or keyboard, run "
+            f"One of {inside(who)}'s actions was still running then: if the live view ignores your mouse or keyboard, run "
             "`metacomputer input-reset` in your own terminal." + lv_also())
     return said
 
@@ -543,7 +548,7 @@ def instructions(rec, interactive, reset=("skipped", None, False), steps=None):
         out("  1. " + live_view_words())
         if elsewhere_words():
             out("     " + elsewhere_words())
-        out(f"  2. When you're done: {cli_words()} handoff done   (add --note \"...\" for anything {agent_word(rec)} "
+        out(f"  2. When you're done: {cli_words()} handoff done   (add --note \"...\" for anything {inside(agent_word(rec))} "
             "should know)")
         out(f"     To call it off:   {cli_words()} handoff cancel")
     if interactive:
@@ -572,7 +577,7 @@ def pending_reset(hid, rec, state):
             out(f"  {who}'s last action has ended, so its leftover virtual input devices were removed ({detail} pair(s)): "
                 "the live view's mouse and keyboard reach every app now.")
     elif status in ("failed", "unknown"):
-        out(f"  Note: metacomputer couldn't remove {who}'s leftover virtual input devices after its last action ended "
+        out(f"  Note: metacomputer couldn't remove {inside(who)}'s leftover virtual input devices after its last action ended "
             f"({detail}). If the live view ignores your mouse or keyboard, run `metacomputer input-reset` in your own "
             "terminal (it runs while the handoff is open)." + lv_also())
 
@@ -981,7 +986,7 @@ def panel_for_open():
     if not h or h.get("unreadable") or panel_off_reason() is not None:
         return 0
     if start_panel(h["id"]):
-        out(f"A panel on this Mac's screen hands the virtual computer back to {agent_word(h)} when you're done "
+        out(f"A panel on this Mac's screen hands the virtual computer back to {inside(agent_word(h))} when you're done "
             "(HANDBACK_PANEL).")
     return 0
 
@@ -1310,11 +1315,11 @@ def cmd_end(a, to):
     if new["status"] == "gone":
         out("Removed the handoff record that couldn't be read; acting calls aren't paused for it any more.")
     elif new["status"] == "timed_out":
-        out(f"That handoff had already reached its time limit, so {agent_word(new)}'s actions weren't paused any more.")
+        out(f"That handoff had already reached its time limit, so {inside(agent_word(new))}'s actions weren't paused any more.")
     elif new["status"] == "done":
-        out(f"Handed the virtual computer back to {agent_word(new)}" + (" with your note." if note else "."))
+        out(f"Handed the virtual computer back to {inside(agent_word(new))}" + (" with your note." if note else "."))
     else:
-        out(f"Cancelled the handoff: {agent_word(new)} stops this step and asks you how to go on.")
+        out(f"Cancelled the handoff: {inside(agent_word(new))} stops this step and asks you how to go on.")
     return EXIT_DONE
 
 

@@ -1976,6 +1976,7 @@ case "$1" in
 esac
 echo "start $*" >> "$VAULT_LOG"
 sleep "${STUB_FILL_S:-0}"
+n=0; while [ -n "$STUB_FILL_UNTIL" ] && [ ! -e "$STUB_FILL_UNTIL" ] && [ $((n += 1)) -lt 600 ]; do sleep 0.1; done
 if [ -n "$STUB_FILL_RC" ]; then echo "withdrawn $*" >> "$VAULT_LOG"; exit "$STUB_FILL_RC"; fi
 echo "sent $*" >> "$VAULT_LOG"
 echo '{"ok":true,"chars":8}'
@@ -2035,16 +2036,20 @@ def fill_checks():
     open(log, "w").close()
     # A fill that waits (for an approval, say) keeps the computer: a handoff can't open until it's done.
     open(log, "w").close()
-    p = subprocess.Popen([mc, "secrets", "fill", "site", "--field", "password"], env=dict(e, STUB_FILL_S="3"),
+    done = os.path.join(TD, "fill-may-end")
+    p = subprocess.Popen([mc, "secrets", "fill", "site", "--field", "password"], env=dict(e, STUB_FILL_UNTIL=done),
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    end = time.time() + 15
+    end = time.time() + 60
     while not any(x.startswith("start") for x in lines()) and time.time() < end:
         time.sleep(0.05)
     h = start("--why", "captcha", "--say", SAY, TEST_OPEN_WAIT="1")
-    time.sleep(1.8)
+    end = time.time() + 40
+    while h.poll() is None and owners.open_handoff() is None and time.time() < end:
+        time.sleep(0.05)
     opened_during = owners.open_handoff() is not None and not any(x.startswith("sent") for x in lines())
     rc_h, o_h, e_h = finish(h, 5) if h.poll() is not None else (None, "", "")
-    p.wait(30)
+    open(done, "w").close()
+    p.wait(60)
     if h.poll() is None:
         run("cancel", claude=SESSION_A)
         finish(h)
@@ -3859,14 +3864,17 @@ def dialog_checks():
         run("cancel", claude=SESSION_A)
         return finish(p)
 
-    p = opened(SAY, prompts=None)
-    time.sleep(1.5)
-    rc, o, e = end_it(p)
+    def without_dialog(prompts):
+        """What a handoff prints, a second after its instructions are out (a dialog would be there by then)."""
+        p = opened(SAY, prompts=prompts)
+        said = waiting(p)
+        time.sleep(1)
+        return said + end_it(p)[1]
+
+    o = without_dialog(None)
     check("INTERACTIVE_PROMPTS unset (off): no dialog, and the output says how to open the live view",
           not dfile("dialog.args") and "metacomputer view --open" in o and "A dialog" not in o, o)
-    p = opened(SAY, prompts="off")
-    time.sleep(1.5)
-    rc, o, e = end_it(p)
+    o = without_dialog("off")
     check("INTERACTIVE_PROMPTS=off: no dialog either", not dfile("dialog.args") and "A dialog" not in o, o)
 
     nasty = ('Tick "Verify" \\ then " & (do shell script "touch ' + os.path.join(vd, "canary") + '") & " '
@@ -3897,6 +3905,10 @@ def dialog_checks():
     check("...which the record decides (agent_word)", handoff.agent_word({"agent": "Codex"}) == "Codex"
           and handoff.agent_word({"agent": "Claude Code"}) == "Claude" and handoff.agent_word({}) == "Claude"
           and handoff.agent_word({"agent": "Evil\nname"}) == "Claude")
+    unnamed = handoff.agent_word({"agent": owners.UNKNOWN_AGENT})
+    lines = [handoff.reset_line((s, "2", still), unnamed) for s, still in (("removed", False), ("removed", True), ("failed", False))]
+    check("an agent without a name of its own: \"Your agent\" only where a sentence starts", unnamed == "Your agent"
+          and all("your agent's leftover virtual input devices" in x and "Your agent" not in x for x in lines), lines)
     long_say = "x" * 600
     check("the dialog's text is cleaned and capped (240 characters)", len(handoff.dialog_text(long_say)) == 240
           and handoff.dialog_text("a\x1b[31mb\nc") == "a [31mb c", handoff.dialog_text("a\x1b[31mb\nc"))

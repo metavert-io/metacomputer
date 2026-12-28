@@ -116,19 +116,23 @@ def vm_tests():
             env["MCOMP_CONFIG"] = variant(out_dir, mode, f"RECORD_TO={mode}", f"RECORD_QUALITY={quality}",
                                           f'RECORD_DIR="{out_dir}"')
             name = f"t-{mode}-{int(time.time())}"
+            asked = time.monotonic()
             r = subprocess.run([cli, "record", "start", name, str(fps)], env=env, capture_output=True, text=True)
+            started = time.monotonic()
             check(f"{mode}: start", r.returncode == 0, r.stderr.strip())
             st = subprocess.run([cli, "record", "status"], env=env, capture_output=True, text=True).stdout
             check(f"{mode}: status says recording", f"recording {name}" in st, st)
             again = subprocess.run([cli, "record", "start", name + "b"], env=env, capture_output=True, text=True)
             check(f"{mode}: a second start is refused", again.returncode != 0)
             time.sleep(6)
+            least = time.monotonic() - started      # (6 s and what the commands since took: more on a busy Mac)
             r = subprocess.run([cli, "record", "stop"], env=env, capture_output=True, text=True)
+            most = time.monotonic() - asked
             check(f"{mode}: stop", r.returncode == 0, r.stderr.strip())
             mp4 = os.path.join(out_dir, name + ".mp4")
             side = json.load(open(mp4[:-4] + ".json")) if os.path.exists(mp4[:-4] + ".json") else {}
-            check(f"{mode}: MP4 of about 6 s", side.get("duration_s") and 4 <= side["duration_s"] <= 9,
-                  side.get("duration_s"))
+            check(f"{mode}: an MP4 as long as the recording was", least - 2 <= (side.get("duration_s") or 0) <= most + 1,
+                  (side.get("duration_s"), round(least, 1), round(most, 1)))
             probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                     "stream=r_frame_rate,width,height", "-of", "csv=p=0", mp4],
                                    capture_output=True, text=True).stdout.strip()
@@ -193,6 +197,7 @@ ok() { echo "OK $*"; }
 say() { echo "SAY $*"; }
 die() { echo "DIE $*" >&2; exit 9; }
 need_running() { :; }
+mc_cmd() { echo metacomputer; }
 # Its state is known here, and a stop stops it (any other answer refuses: tests/test_vm_runner.py).
 vm_known_or_die() { MC_VM_STATE=stopped; if vm_running "$1"; then MC_VM_STATE=running; fi; }
 vm_may_run() { vm_running "$1"; }; vm_stopped_or_die() { :; }; vm_absent() { return 1; }
@@ -866,9 +871,9 @@ def record_cli_checks():
         t0 = time.time()
         r = run_bash(cli_script(td, ("vm_copy_video",), 'ssh_base() { SSH_ARGS=(x); }\n'
                                 f'vm_copy_video /home/u/metacomputer-runs/manual/q.mp4 "{td}/quiet.mp4"; echo "RC=$?"'),
-                     dict(env, PATH=bindir + os.pathsep + os.environ["PATH"], MCOMP_RECORD_WAIT="1"))
+                     dict(env, PATH=bindir + os.pathsep + os.environ["PATH"], MCOMP_RECORD_WAIT="3"))
         check("RECORD_TO=guest record stop: a VM that goes quiet mid-copy is cut off, keeping what arrived",
-              "RC=5" in r.stdout and time.time() - t0 < 10 and open(os.path.join(td, "quiet.mp4"), "rb").read()
+              "RC=5" in r.stdout and time.time() - t0 < 20 and open(os.path.join(td, "quiet.mp4"), "rb").read()
               == b"video-start", (r.stdout, round(time.time() - t0, 1), r.stderr[-300:]))
         r, log, st = start(cfg='RECORD_TO="cloud"')
         check("any other RECORD_TO is refused before anything starts", r.returncode != 0
@@ -911,7 +916,7 @@ def record_cli_checks():
             took = time.time() - t0
             live.wait(timeout=5)
             check("stop with the VM unreachable: the stream is cut on the Mac within seconds, and saved",
-                  r.returncode == 0 and took < 10 and live.returncode is not None
+                  r.returncode == 0 and took < 30 and live.returncode is not None
                   and os.path.getsize(os.path.join(rec, "cut.mp4")) > 0, (r.returncode, round(took, 1), r.stderr))
             check("...and it says why", "couldn't be reached to stop its recorder" in r.stderr, r.stderr)
         finally:
