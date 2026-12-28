@@ -99,7 +99,7 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   the boot script (sshd, the X server, the desktop) and the broker on your Mac. **A stop closes every program**: the
   desktop's programs are ended first (so they save), the disk is snapshotted while the container still runs (about 20
   s for a desktop's 1-2 GB), and only then is the container ended. Files and installed packages are kept; open apps are
-  closed (the boot script clears the locks they left). `start` and `stop` say so. If Cloudflare doesn't end the
+  closed (the boot script clears the locks they left, in every browser profile). `start` and `stop` say so. If Cloudflare doesn't end the
   container after the snapshot, `stop` says that, as an error: the disk is saved, the container still runs (`status`:
   stopping), and the Worker tries to end it again every minute; a `start` then ends it and starts from the snapshot, or,
   if it still won't end, takes it up again as it is.

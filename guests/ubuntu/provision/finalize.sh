@@ -3,9 +3,11 @@
 # after the host has verified the desktop, before the baseline snapshot.
 #  - replaces cloud-init's blanket NOPASSWD sudo with the narrow allowlist
 #  - turns cloud-init off (the seed disk is gone after provisioning)
-#  - clears caches and the cached user-data (it held the SSH host key)
-#  - removes cloud-init's bootstrap copies of the SSH keys from the homes, once sshd is
-#    shown to read the root-owned lists in /etc/ssh/metacomputer-keys/ instead
+#  - clears caches and the cached user-data (it held the SSH host key); on your own server
+#    both are yours, and stay
+#  - removes the first boot's copies of the SSH keys from the homes (each as its own
+#    account), once sshd is shown to read the root-owned lists in
+#    /etc/ssh/metacomputer-keys/ instead
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
@@ -17,14 +19,17 @@ case "$#:${1:-}" in 0:|1:*|2:*) ;; *) echo "finalize.sh: usage: $mc_usage (nothi
 set -Eeuo pipefail
 ADMIN="${1:-cuaadmin}"
 GUSER="${2:-cua}"
+rm -f /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf    # the bootstrap's: the setup's own settings are checked here
 for u in "$GUSER" "$ADMIN"; do
   f="/etc/ssh/metacomputer-keys/$u"
   [ -s "$f" ] && [ "$(stat -c '%u %a' "$f")" = "0 644" ] || { echo "finalize: $f isn't a root-owned key list"; exit 1; }
   # grep reads all of it (no -q): sshd mustn't die of SIGPIPE, which pipefail would count as a failure.
   sshd -T -C "user=$u,host=localhost,addr=127.0.0.1" | grep -x 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' >/dev/null \
     || { echo "finalize: sshd doesn't read $u's keys from /etc/ssh/metacomputer-keys"; exit 1; }
+  # As that account, never as root: ~/.ssh may be a link by now. (Its input isn't this script's, which is on ours.)
   home="$(getent passwd "$u" | cut -d: -f6)"
-  [ -n "$home" ] && rm -f "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"
+  [ -z "$home" ] || runuser -u "$u" -- rm -f "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2" </dev/null \
+    || echo "finalize: couldn't take the first boot's key list out of $u's home (sshd doesn't read it)"
 done
 # A VM set up over the internet: its setup sudo (bootstrap.sh) goes. On your own server, the account you set it
 # up from keeps its own sudo (cloud-init's rule for it stays); a VM a provider made has no such account.
@@ -51,10 +56,10 @@ fi
 visudo -c
 if sudo -l -U "$GUSER" 2>/dev/null | grep -q '(.*) .*ALL'; then echo "finalize: $GUSER can still use sudo"; exit 1; fi
 [ ! -d /etc/cloud ] || touch /etc/cloud/cloud-init.disabled     # a Fly Sprite has no cloud-init
-rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i \
+[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i \
       /var/lib/cloud/instances/*/user-data.txt /var/lib/cloud/instances/*/user-data.txt.i
 rm -rf /opt/metacomputer-payload
-apt-get -y clean
+[ -n "$OWNER" ] || apt-get -y clean
 # The setup's apt downloads end with it: EGRESS=off is off from now on (guest-firewall).
 if [ -e /etc/metacomputer/remote ]; then
   rm -f /etc/metacomputer/setup-egress

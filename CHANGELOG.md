@@ -54,6 +54,38 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A rented computer stays on while Claude works inside it** (the guest's `idle-stop`; docs/remote.md). Its idle stop
+  didn't see a tmux session nobody was connected to, which is what `metacomputer claude` runs Claude in there, and
+  powered the computer off after `IDLE_STOP` minutes, in the middle of the work. Any tmux session of the desktop's account
+  counts as use now, and so does a look that couldn't be made. A session left open keeps the computer on too: end it when
+  you're done (`metacomputer claude stop`). A computer you already have keeps its old idle stop: delete it and make it
+  again to get this one, or turn the old one off while Claude works in it (`metacomputer --vm NAME ssh admin 'sudo
+  metacomputer-admin idle off'`; `idle 15` turns it back on).
+- **`build` of a computer that's set up leaves it as it was** (`scripts/remote-build.sh`, the providers' `build.sh`;
+  docs/remote.md). Building a Vercel or Cloudflare computer again, one that was set up and running, said it was set up
+  already and then stopped it at once, with whatever ran in it; on Cloudflare a network error on the way was enough. Now
+  a build stops only a computer it started itself, and shuts it down as `stop` does when it's one of yours, set up. When
+  nothing answers whether a computer is set up or runs, at any provider, the build says it couldn't tell and changes
+  nothing. A computer whose finished setup is in this Mac's record isn't started to look.
+- **Browsers open again after a sandbox's stop** (the guest's new `desktop-prepare`; docs/vercel.md, docs/cloudflare.md,
+  docs/sprites.md). A browser that was open at a stop leaves a lock on its profile, and takes it for another computer's
+  afterwards. On Vercel, Chrome's stayed; on Cloudflare too, the page-mode profiles' and Firefox's kept ones; on a
+  Sprite, after a restore, every profile's, and the X server's own old lock could keep the desktop from coming back. A
+  start clears them all now, and LibreOffice's, when nothing of the desktop runs. A computer you already have keeps its
+  old start script: make it again to get this, or, with Chrome closed, clear its locks yourself (`metacomputer --vm NAME
+  sh -c 'rm -f ~/.config/google-chrome/Singleton* ~/.local/state/cua-driver/browser-profiles/*/Singleton*'`).
+- **Setting up your own server leaves alone what's on it** (the guest's `bootstrap.sh`, `provision.sh` and
+  `finalize.sh`, `scripts/remote-build.sh`; docs/remote.md "Your own server"). The setup removed every snap with its data
+  and some packages, switched services off and changed how the server updates itself, and nothing said so. It takes
+  nothing off now, and leaves services and updates as they are; a settings file of yours that it writes over is kept in
+  `/var/lib/metacomputer/replaced`. Before its first change it looks for what its firewall, SSH settings and desktop would
+  end there (a website, a database, a folder on a NAS, another account's SSH key and the like) and for what it can't work
+  with (an `AllowUsers` line without its accounts, say), and when it finds any it names it and stops with nothing changed.
+  docs/remote.md now says what the setup changes, and what taking it off again doesn't put back. What to do: read that
+  before you give metacomputer a server. Automatic updates aren't switched on for you there any more: when yours are off,
+  run `sudo apt update && sudo apt upgrade` now and then. On a server that an earlier version set up, `sudo rm
+  /etc/apt/preferences.d/metacomputer-no-snap` lets snapd be installed again (`build` does that too); the data of the
+  snaps it removed is only in your own backups.
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell
@@ -348,6 +380,17 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`vm create` copies `OCI_PYTHON` into a new computer's settings**, like this Mac's other choices: without it, a
   computer at Oracle Cloud didn't find Oracle's SDK. One made before this version needs the line in its own file,
   `config/vms/NAME.env`.
+
+### Security
+
+- **Setting a computer up does nothing as root in the desktop user's home** (the guest's `provision.sh`, `finalize.sh`
+  and `bootstrap.sh`, the sandboxes' own; SECURITY.md "A computer elsewhere"). A setup made files and folders there as
+  root, and changed their owner, along paths a program running in the desktop can change; on your own server, which can
+  be set up again after it's been used, that program could have gained more than the desktop's account may do. It's all
+  done as the desktop's account now, and SSH reads the accounts' keys from root's lists from the first step on. When
+  something in the home is in the way (a link, or a folder that account may not write in), the setup stops before it
+  installs anything and names it. What to do: update metacomputer before you set a server of yours up again. (A computer
+  a provider makes, and a VM on this Mac, are set up once.)
 
 ## [0.10.0] - 2026-12-23
 

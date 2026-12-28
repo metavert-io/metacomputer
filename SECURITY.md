@@ -2632,6 +2632,21 @@ provider's rules outside it where the provider enforces them, and no more than t
   your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall
   all`, which removes the network's dependency on the firewall before stopping it, so the network keeps running), with
   the same fresh check after.
+- **Your own server keeps what was on it.** Setup takes no package off it (apt is told to refuse whatever would), no
+  snap and no data, stops and switches off no service (an upgrade, and its one restart, can restart them), and leaves
+  how the server updates itself to you: when automatic updates are off, the desktop's packages and browsers get none
+  until you run `apt`. What its firewall, SSH settings and desktop would end (programs other computers can reach or that
+  talk to private addresses, folders and disks of other computers, a desktop, other accounts with an SSH key), it looks
+  for before its first change, and when there's any it names it and stops with nothing changed. It sees what's there at
+  that moment, not what runs now and then. What it does change, and what taking it off again doesn't put back, is in
+  [docs/remote.md](docs/remote.md#your-own-server).
+- **Root doesn't follow the desktop user.** What's in the desktop user's home, their runtime folder and `/tmp` is
+  theirs, and any program running as that user can put a link there. So on every Ubuntu computer the setup, a sandbox's
+  start and the end of the setup make, change and delete what they need there as that user, never as root: the files
+  and folders of the home (`provision.sh`'s `in_home`), what a stop left behind (`desktop-prepare`), and the key lists an
+  earlier setup's first step left in the homes. On a computer elsewhere no key list goes into a home at all: SSH reads
+  root's lists from the setup's first step on. A setup run again on a computer where something is in the way (a link, or
+  a folder that user may not write in) says what, and stops before it installs anything.
 - **Keys of its own, and a host key that's never trusted on first use.** Each computer has its own set of keys in
   `~/.ssh/metacomputer-NAME/` (0600), each limited to its job in the guest's root-owned key lists (the driver's key
   runs only the driver; the view key opens only the live view's forward). A provider's computer gets a host key made
@@ -2963,9 +2978,9 @@ the first connection, read over Vercel's authenticated API), with these differen
   and keeps the record and that journal while one isn't: a delete cut off is finished by the next try (found by
   review: the list was only in memory).
 - **A stop is a power cut for programs.** Files are kept; every program closes, and the next session starts from the
-  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and Firefox locks,
-  the session's runtime folder, which is on the disk there) and starts the desktop again. A session also ends at its
-  timeout, in use or not at the plan's cap (45 minutes on Hobby).
+  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and browser locks,
+  the session's runtime folder, which is on the disk there; all of it as the desktop user, never as root) and starts
+  the desktop again. A session also ends at its timeout, in use or not at the plan's cap (45 minutes on Hobby).
 - **Input is foreground only** (no `/dev/uinput` in a sandbox's kernel): the hub sends keys and typing (aimed at an
   element too) and pixel clicks in the foreground, and says so.
 - **Vercel holds what's in the VM**, as any provider does, and Vercel's own `ubuntu` account in it has sudo (the

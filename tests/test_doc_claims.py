@@ -3201,6 +3201,56 @@ CLAIMS = [
     ("SECURITY.md", r"one deleted and made again under the same name\s+is refused until it's bound again",
      lambda m: "readComputerID(computerIDPath(opsKey: t.binding.ops_key_path)) == want" in raw("vault/Guest.swift")
      and "computer_id: computerID" in raw("vault/Commands.swift") and '"identity", "--vm", ' not in raw("vault/Commands.swift")),
+    ("docs/remote.md", r"and no tmux session of the desktop's account, which is what Claude inside it runs in\), the guest powers itself "
+                       r"off\. A look that fails counts as use",
+     lambda m: (lambda f: "'tmux.*|ffmpeg'" in f and f.count("return 0; }") == 2 and "ss -Htn state established" in f)(
+         fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/idle-stop", "in_use"))
+     and '"$TMUX_BIN" -L "$SOCK"' in raw("lib/vm_claude_guest.sh")),
+    ("docs/remote.md", r"one\s+that runs keeps running, and one the build had to start to look is stopped again\. When the computer or its provider\s+"
+                       r"gives no answer, the build says it couldn't tell, and changes nothing either",
+     lambda m: (lambda s: s.count("WOKEN=1") == 1 and '[ "$WOKEN" != 1 ] || stop_again' in s and s.count("unfinished) SET_UP=no") == 1
+                and s.count("*) die \"couldn't tell whether") + s.count("die \"couldn't tell whether $VM_NAME is set up already") == 2)(
+         raw("scripts/remote-build.sh"))
+     and all("WOKEN" not in raw(f"providers/{n}/build.sh") and "check_unfinished exec" in raw(f"providers/{n}/build.sh")
+             for n in ("vercel", "cloudflare", "sprites"))),
+    ("SECURITY.md", r"the boot script clears what the old session left \(X, LibreOffice and browser locks, the session's runtime\s+folder, "
+                    r"which is on the disk there; all of it as the desktop user, never as root\)",
+     lambda m: stop_cleared()),
+    ("docs/vercel.md", r"LibreOffice and the browsers start clean, in every profile: the boot script clears the locks they left",
+     lambda m: stop_cleared()),
+    ("docs/cloudflare.md", r"the boot script clears the locks they left, in every browser profile", lambda m: stop_cleared()),
+    ("SECURITY.md", r"the setup, a sandbox's\s+start and the end of the setup make, change and delete what they need there as "
+                    r"that user, never as root", lambda m: home_as_its_user() and stop_cleared()),
+    ("SECURITY.md", r"On a computer elsewhere no key list goes into a home at all: SSH reads\s+root's lists from the setup's "
+                    r"first step on", lambda m: home_as_its_user()),
+    ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
+                        r"cleared so they open again", lambda m: stop_cleared()),
+    # Your own server: what its setup changes, leaves alone and looks for first.
+    ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
+    ("docs/remote.md", r"What these changes would end, or the setup can't work with, it names, and stops\s+with nothing changed: programs "
+                       r"that other computers can reach \(a website, a database, a VPN\), programs that talk to\s+private addresses, "
+                       r"folders and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH\s+key, SSH "
+                       r"settings that keep metacomputer's accounts out \(`AllowUsers`, say\), a DNS server at a private address that\s+"
+                       r"programs ask without `systemd-resolved`", lambda m: owner_looked_first()),
+    ("docs/remote.md", r"No other account, no\s+root, no passwords, and no forwarding",
+     lambda m: all(re.search(rf"^{x}$", raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf"), re.M) for x in (
+         "PermitRootLogin no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding no",
+         "AllowUsers cua cuaadmin mcfill mcproxy"))
+     and "AllowUsers $GUSER $AUSER mcfill mcproxy $OWNER/" in raw("guests/ubuntu/provision/provision.sh")),
+    ("docs/remote.md", r"its language becomes English \(`en_US.UTF-8`\), cloud-init is switched off, and a server\s+with less than 4 GB "
+                       r"of memory and no swap gets a 2 GB swap file",
+     lambda m: (lambda s: "update-locale LANG=en_US.UTF-8" in s and "touch /etc/cloud/cloud-init.disabled" in s
+                and "-lt 4000000 ]" in s and "fallocate -l 2G /swapfile" in s)(raw("guests/ubuntu/provision/provision.sh"))),
+    ("docs/remote.md", r"\*\*What that doesn't put back:\*\* the four accounts stay, locked, with their home folders, and so do the packages it"
+                       r"\s+installed and upgraded",
+     lambda m: (lambda s: "usermod -L -e 1" in s and not re.search(r"userdel|\bapt|dpkg|lightdm|set-default|cloud-init|swap|locale", s))(
+         "\n".join(ln for ln in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall").splitlines()
+                   if not ln.lstrip().startswith("#")))),
+    ("SECURITY.md", r"Setup takes no package off it \(apt is told to refuse whatever would\), no\s+snap and no data, stops and switches off "
+                    r"no service", lambda m: owner_keeps()),
+    ("SECURITY.md", r"it looks\s+for before its first change, and when there's any it names it and stops with nothing changed",
+     lambda m: owner_looked_first()),
+    ("CHANGELOG.md", r"It takes\s+nothing off now, and leaves services and updates as they are", lambda m: owner_keeps()),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
     ("SECURITY.md", r"Vultr's firewall filters only\s+what comes in \(SSH only\): nothing outside a Vultr computer limits what it sends",
      lambda m: cloud_provider("vultr").MANIFEST["outside_egress"] == {"enforced": False, "private_ranges": False,
@@ -3260,7 +3310,7 @@ CLAIMS = [
     # Amazon EC2 (docs/aws.md): what the shared build and the OS-aware layer promise for it
     ("docs/aws.md", r"As soon as the first boot answers over SSH, the\s+build turns it off at the instance",
      lambda m: (lambda rb: rb.index('wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}"') < rb.index(
-         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("test -f /var/lib/metacomputer/finalized"))(
+         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("\n    check_unfinished ssh\n"))(
          raw("scripts/remote-build.sh"))
      and '"after-first-boot": cmd_after_first_boot}[a.cmd](s, a)' in raw("lib/remote.py")
      and '"after-first-boot")' in raw("lib/remote.py").split("CHANGES = (", 1)[1].split("\n", 1)[0]),
@@ -6884,6 +6934,85 @@ def left_out_elsewhere():
             and '[ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac'
             in fn_src("scripts/vm-commands.sh", "vm_create_settings")
             and '$left_here (only for a VM on this Mac; $name has the defaults)" >&2' in fn_src("scripts/vm-commands.sh", "vm_create"))
+
+
+def home_as_its_user():
+    """Everything the setup does in the desktop user's home, it does as that user: in provision.sh nothing but in_home
+    (runuser) names a path below it, in finalize.sh the homes' key lists go as their own accounts, and no bootstrap puts
+    anything in a home: the maintenance account's list is root's own from there on. (Your own server's reads there, in
+    look_first, whether another account has a key; never the setup's own accounts.) tests/test_guests.py home_checks
+    runs whole setups and looks at what root did."""
+    prov, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
+    code = [ln for ln in prov.splitlines() if not ln.lstrip().startswith("#")]
+    named = [ln.strip() for ln in code if "/home" in ln and not ln.lstrip().startswith("echo ")]
+    look = fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
+    boots = [raw("guests/ubuntu/remote/bootstrap.sh").replace(look, ""),
+             *(raw(f"providers/{p}/guest/bootstrap.sh") for p in ("vercel", "cloudflare", "sprites"))]
+    return (len(named) == 5 and all(
+                'runuser -u "$GUSER" -- env HOME="/home/$GUSER" ' in ln or ln.startswith('install -d -o "$GUSER" -g "$GUSER" -m 0750 "/home/$GUSER" ')
+                or "$PAYLOAD" in ln for ln in named)
+            and not re.search(r'chown [^\n]*\$GUSER', "\n".join(code))
+            and 'why="$(trap - ERR; runuser -u "$GUSER" -- env HOME="/home/$GUSER" /bin/sh -c "$IN_HOME" in-home "$@" 2>&1)"' in prov
+            and 'runuser -u "$u" -- rm -f "$home/.ssh/authorized_keys"' in fin and fin.count("$home") == 3
+            and look != "" and '"$GUSER"|"$AUSER"|mcfill|mcproxy) case "$w" in' in look
+            and re.findall(r".*\$(?:home|f)\b.*", look) == [
+                '      *) for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do',
+                """           if [ -f "$f" ] && { grep -Eqs '^[[:space:]]*[^#[:space:]]' "$f" || [ $? != 1 ]; }; then"""]
+            and all("AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" in b and not re.search(r"\$home|/home|~/\.ssh", b) for b in boots))
+
+
+def owner_keeps():
+    """Your own server's setup takes nothing off it: whatever provision.sh purges, deletes, stops, switches off or sets
+    for updates, it does on a computer metacomputer made; on your own, apt refuses a removal and is asked first, and each
+    settings file is copied before it's written over; finalize.sh leaves the first boot's data and apt's cache
+    (tests/test_guests.py what_stays runs a whole setup and looks at what's there after it)."""
+    s, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
+    code = "\n".join(ln for ln in s.splitlines() if not ln.lstrip().startswith("#"))
+    at = [s.find(x) for x in (
+        'OWNER=""; [ "$TARGET" != remote ] || OWNER="$(head -n 1 /etc/metacomputer/owner', '[ -z "$OWNER" ] || APT+=(-o APT::Get::Remove=false ',
+        """if [ -n "$OWNER" ]; then\n  step "snaps: this server's own, left as they are"\nelse\n""", '"${APT[@]}" purge snapd', "rm -rf /snap ",
+        "\nfi\n", "\n  keep_replaced\n", 'cp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /', "\n  owner_packages\n",
+        '"${APT[@]}" upgrade --with-new-pkgs', 'purge_unwanted() {\n  [ -z "$OWNER" ] || return 0\n  "${APT[@]}" purge light-locker',
+        """elif [ -n "$OWNER" ]; then\n  step "services and automatic updates: this server's own, left as they are"\nelse\nstep "trim services""",
+        'systemctl disable --now "$unit"', "systemctl enable unattended-upgrades.service")]
+    at[5] = s.find("\nfi\n", at[4])         # the end of the snaps' step
+    return (-1 not in at and at == sorted(at) and len(re.findall(r"\bpurge (?:snapd|light)|autoremove|rm -rf /snap|full-upgrade", code)) == 5
+            and '[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt' in fin and '[ -n "$OWNER" ] || apt-get -y clean' in fin)
+
+
+def owner_looked_first():
+    """bootstrap.sh on your own server: the look (look_first) comes before its first change (/run/sshd aside, which
+    reading sshd's settings needs), and whatever it finds stops it there; the build then says that nothing was changed
+    (tests/test_guests.py first_look_checks runs it on servers that do each of these)."""
+    boot = raw("guests/ubuntu/remote/bootstrap.sh")
+    before, mark, after = boot.partition("\nCHANGED=yes\n")
+    changes = [ln for ln in before.splitlines() if re.match(
+        r"\s*(?:install|rm|cp|mv|ln|mkdir|touch|useradd|usermod|passwd|gpasswd|apt-get|systemctl (?!is-)|sed -i)\b", ln)]
+    return (mark != "" and '\n[ -z "$OWNER" ] || look_first\n' in before and changes == ["install -d -m 0755 /run/sshd"]
+            and '[ -z "$FOUND" ] || fail ' in fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
+            and all(w in before for w in (
+                "programs that other computers can reach: ", "programs that talk to other computers: ", "folders of other computers: ",
+                "disks over the network", "what Tailscale serves", "a desktop of its own", "other accounts that sign in over SSH with a key: ",
+                "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: "))
+            and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
+
+
+def stop_cleared():
+    """What a stop left behind, at a sandbox's next start (the guest's desktop-prepare): the display's lock, the runtime
+    folder, LibreOffice's lock and those of every browser profile (the browsers' own folders and the ones their manifests
+    keep), removed as the desktop user and nowhere as root; each sandbox runs it before its X server."""
+    src = raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/desktop-prepare")
+    head, _, rest = src.partition("<<'USER'")
+    user, _, tail = rest.partition("\nUSER\n")
+    root = "\n".join(ln for ln in (head + tail).splitlines() if not ln.lstrip().startswith("#"))
+    stores = [json.loads(raw(f"browsers/{b}/manifest.json"))["profiles"].get("store") for b in ("firefox", "chrome")]
+    starts = [raw("providers/%s/guest/rootfs/opt/metacomputer/%s" % p) for p in
+              (("vercel", "vercel/boot"), ("cloudflare", "cloudflare/boot"), ("sprites", "sprite/xvfb-inner"))]
+    return (head.endswith('as_user sh -s "$D" "$RUN" ') and 'as_user() { runuser -u "$U" -- ' in root
+            and all(s and s in user for s in (*stores, ".mozilla/firefox", ".config/mozilla/firefox", ".config/google-chrome",
+                                              ".config/libreoffice/4/.lock", '"/tmp/.X$1-lock"', 'find "$2/" -xdev -mindepth 1 -delete'))
+            and re.findall(r"^.*(?:\brm\b|\bmv\b|-delete|unlink|rmdir).*$", root, re.M) == ['  as_user rm -rf "$X" 2>/dev/null || true']
+            and all(s.index('/opt/metacomputer/bin/desktop-prepare "$U" "$D"') < s.index("/usr/bin/Xvfb") for s in starts))
 
 
 def runner_storage_protected():

@@ -78,7 +78,8 @@ setup_deadline_check() {
 }
 SETUP_DONE=0       # finalized: from here nothing is undone on a failure
 ROLLED_BACK=0      # your own server's setup was taken back off (owner_check): its firewall stays off
-WOKEN=0            # an instance this build started to set it up again (it was stopped): stopped again on a failure
+WOKEN=0            # one that was stopped, started by this build to set it up again: stopped again unless that finishes
+SET_UP=""          # whether a computer that's there is set up, by its own answer: no, yes, or nothing known (yet)
 # The setup's egress ends on every failure, whatever happens to the computer after: its own firewall drops the
 # setup's downloads (the marker goes, the configured policy is loaded) and the provider's rules go back to EGRESS.
 # The marker also expires by itself (guest-firewall), so a computer this can't reach closes too.
@@ -131,11 +132,25 @@ cleanup_failed() { # RC
     return 0
   fi
   close_provider_setup_egress
-  if [ "$WOKEN" = 1 ]; then
-    say "the setup failed; stopping $VM_NAME again (this build started it)"
-    remote_py sleep --vm "$VM_NAME" --force >/dev/null && warn "it's stopped: $(stopped_bills)" \
-      || warn "it couldn't be stopped: it is RUNNING and billing at $WHERE (metacomputer --vm $VM_NAME stop --force)"
+  [ "$WOKEN" != 1 ] || stop_again
+}
+# What this build started, stopped again: at once when it's known not to be set up (nothing of yours is in it yet), else
+# as metacomputer stop does it: it shuts down (asked over SSH where its provider has no call for that), or keeps
+# running and that's said.
+stop_again() {
+  local how=--force hint=" --force"
+  if [ "$SET_UP" = no ]; then say "the setup failed; stopping $VM_NAME again (this build started it)"
+  else
+    say "stopping $VM_NAME again (this build started it)"
+    how=""; hint=""
+    if [ "$(plan soft_stop)" = guest ]; then
+      how=--asked
+      gssh admin true >/dev/null 2>&1 && { gssh admin 'sudo /usr/local/sbin/metacomputer-admin poweroff' >/dev/null 2>&1 || true; } \
+        || how=""         # (it can't be asked: without --asked nothing is stopped, and the reason is said)
+    fi
   fi
+  if remote_py sleep --vm "$VM_NAME" $how >/dev/null; then warn "it's stopped: $(stopped_bills)"
+  else warn "it couldn't be stopped: it may be RUNNING and billing at $WHERE (metacomputer --vm $VM_NAME stop$hint)"; fi
 }
 # A computer that sleeps by itself (the plan's keep_awake): one SSH connection held open while the build runs (it pauses
 # soon after its last connection closes, and its programs, the setup's included, with it). Through lib/proxywrap.py,
@@ -218,9 +233,47 @@ for k in admin ops mcp view fill proxy; do
 done
 HK_NAME="$(mc_hostkey_name)"
 
+# --- a computer that's there already ---------------------------------------------------------------------------
+# It's set up again only when it says it isn't set up, and stopped again only when this build started it. Both are
+# asked before anything is changed, and no answer (its provider's, or its own through SSH or its provider's channel)
+# is no answer: the build says so and stops there.
+RUNS=0             # it ran before this build
+look_running() { # RUNS, and WOKEN for one this build is about to start (before it does: a start that fails may have begun)
+  local st
+  st="$(remote_py status --vm "$VM_NAME" --json | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("state") or "")' 2>/dev/null)" || st=""
+  case "$st" in
+    awake) RUNS=1 ;;
+    starting|absent) ;;      # not this build's start; one that's gone: the start says so
+    stopped|stopping|asleep) WOKEN=1 ;;
+    *) die "couldn't tell whether $VM_NAME runs at $WHERE (no answer): nothing was changed. Look at it (metacomputer --vm $VM_NAME status), then run this again" ;;
+  esac
+}
+already_set_up() {
+  SET_UP=yes; BUILD_QUIET_EXIT=1; SETUP_OPEN=0       # nothing of a setup to close
+  die "$VM_NAME is set up already (metacomputer --vm $VM_NAME status). To set it up from scratch: metacomputer vm delete $VM_NAME, then vm create it again"
+}
+FINISHED_ASK='if test -f /var/lib/metacomputer/finalized; then echo finished; else echo unfinished; fi'
+check_unfinished() { # ssh | exec (its provider's channel): goes on only when the computer says its setup never finished
+  # (asked before the setup's egress is opened, never after: its other answers leave nothing to close)
+  local said=""
+  if [ "$1" = ssh ]; then said="$(gssh admin "$FINISHED_ASK" </dev/null)" || said=""
+  else said="$(remote_py exec --vm "$VM_NAME" --timeout 60 -- sh -c "$FINISHED_ASK")" || said=""; fi
+  case "$(printf '%s\n' "$said" | tail -n 1 | tr -d '\r')" in     # (a provider's command may say something first)
+    unfinished) SET_UP=no ;;
+    finished) already_set_up ;;
+    *) SETUP_OPEN=0
+       die "couldn't tell whether $VM_NAME is set up already (no answer from it): nothing was changed. Look at it (metacomputer --vm $VM_NAME status), then run this again" ;;
+  esac
+}
+
 # --- 1. the instance, or the owner's bootstrap -----------------------------------------------------------------
 STATE_HAS_INSTANCE=0
 [ "$KIND" = own ] || ! "$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("instance") else 1)' "$RUN_DIR/remote.json" 2>/dev/null || STATE_HAS_INSTANCE=1
+# A setup this Mac recorded as finished (lib/remote.py setup-done): said without starting or asking the computer (one
+# whose provider takes no more commands for it couldn't answer).
+[ "$STATE_HAS_INSTANCE" = 0 ] \
+  || ! "$PY" -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("setup_done") else 1)' "$RUN_DIR/remote.json" 2>/dev/null \
+  || already_set_up
 if [ "$KIND" = provider ]; then
   pv_build first_step         # the provider's own first step (its computer made, through its own channel)
 elif [ "$KIND" = made ]; then
@@ -239,11 +292,10 @@ elif [ "$KIND" = made ]; then
     remote_py create --vm "$VM_NAME" --op "$op" || die "the instance wasn't made (above); metacomputer --vm $VM_NAME status shows what's there"
     remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"
   else
-    say "the instance exists: setting it up again"
-    was="$(remote_py status --vm "$VM_NAME" --json 2>/dev/null | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("provider_state",""))' 2>/dev/null)"
+    say "the instance exists: setting it up again, if it isn't set up"
+    look_running
     open_setup
     remote_py wake --vm "$VM_NAME" >/dev/null || die "couldn't start the instance (above)"
-    [ "$was" = RUNNING ] || WOKEN=1
     RESUMING=1
   fi
   MC_T_USER=""   # its address is in its record now
@@ -254,11 +306,8 @@ elif [ "$KIND" = made ]; then
   # every build of it; nothing where the provider has no such step.
   afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die "couldn't finish $VM_NAME's first boot at $WHERE (above)"
   [ "$afb" = nothing ] || ok "after its first boot, at $WHERE: $(printf '%s' "$afb" | tr '\n' ' ')"
-  if gssh admin 'test -f /var/lib/metacomputer/finalized'; then
-    BUILD_QUIET_EXIT=1; SETUP_OPEN=0; WOKEN=0      # set up already: nothing of a setup to close, and it stays as it was
-    die "$VM_NAME is set up already (metacomputer --vm $VM_NAME status). To set it up from scratch: metacomputer vm delete $VM_NAME, then vm create it again"
-  fi
   if [ "$RESUMING" = 1 ]; then
+    check_unfinished ssh
     # Its identity, from its recorded instance and the host key pinned for it: a launch whose answer was lost (kept by
     # --keep-on-failure) never got one, and the vault binds nothing without it.
     remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity (its instance and pinned host key)"
@@ -321,19 +370,26 @@ else
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$BS"
   say "bootstrap on $SSH_HOST as $SETUP_USER (with sudo)"
   open_setup                # bootstrap.sh marks the setup's egress (EGRESS=off: package downloads) from here
+  # What it says is shown (why it stopped, too), but for its two lines for this script: HOSTKEY, printed last, and
+  # UNCHANGED, when it stopped before its first change.
+  for_people() { grep -Ev '^(HOSTKEY .*|UNCHANGED)$' || true; }
   if "${OWN[@]}" 'sudo -n true' </dev/null 2>/dev/null; then
-    out="$("${OWN[@]}" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" </dev/null)"
-    printf '%s\n' "$out" | grep -v '^HOSTKEY ' || true
+    out="$(trap - ERR; "${OWN[@]}" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" </dev/null)" || true
+    printf '%s\n' "$out" | for_people
   else
     [ -t 0 ] || die "sudo on $SSH_HOST asks $SETUP_USER for a password: run this in your own terminal, where you can type it"
     # sudo asks on the server's terminal (ssh -tt): its prompt shows here as it comes; the password isn't echoed.
     bs_out="$SOCK_DIR/bootstrap-$TS.out"
     ssh -tt "${MC_OWNER_OPTS[@]}" "$SETUP_USER@$SSH_HOST" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" \
-      | tr -d '\r' | tee "$bs_out" | grep -v '^HOSTKEY ' || true
+      | tr -d '\r' | tee "$bs_out" | for_people || true
     out="$(cat "$bs_out")"; rm -f "$bs_out"
   fi
+  case $'\n'"$out"$'\n' in
+    *$'\nUNCHANGED\n'*) SETUP_OPEN=0      # nothing of a setup to close
+      die "nothing was changed on $SSH_HOST: the reason is above" ;;
+  esac
   hk="$(printf '%s\n' "$out" | sed -n 's/^HOSTKEY \(ssh-ed25519 [A-Za-z0-9+/=]*\)$/\1/p' | tail -1)"
-  [ -n "$hk" ] || die "the bootstrap didn't report the server's host key; nothing was pinned"
+  [ -n "$hk" ] || die "the bootstrap on $SSH_HOST didn't finish (above); no host key was pinned"
   echo "$HK_NAME $hk" > "$KNOWN_HOSTS"; chmod 600 "$KNOWN_HOSTS"
   ok "host key pinned as $HK_NAME: $(ssh-keygen -lf "$KNOWN_HOSTS" | cut -d' ' -f2)"
   remote_py identity --vm "$VM_NAME" --write >/dev/null || die "couldn't record $VM_NAME's identity"

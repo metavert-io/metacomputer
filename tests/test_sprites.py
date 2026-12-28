@@ -660,12 +660,15 @@ def guest():
               and not any(_re.search(r"\b(runuser|su|setpriv)\b|sudo -u", ln) for ln in before)
               and "unshare -m" not in t, svc)
     inner = open(os.path.join(d, "xvfb-inner")).read()
-    check("xvfb-inner: the X cookie and the server as the desktop user, only inside the session (checked first)",
-          inner.index("sprite-hidden") < inner.index("xauth") and 'exec runuser -u "$U" -- /usr/bin/Xvfb' in inner)
+    check("xvfb-inner: what a restored checkpoint brought back cleared (desktop-prepare: run whole in tests/test_guests.py), then "
+          "the X cookie and the server as the desktop user, only inside the session (checked first)",
+          inner.index("sprite-hidden") < inner.index('/opt/metacomputer/bin/desktop-prepare "$U" "$D"') < inner.index("xauth")
+          and 'exec runuser -u "$U" -- /usr/bin/Xvfb' in inner)
     x = open(os.path.join(d, "svc-xvfb")).read()
-    check("svc-xvfb: /dev/shm enlarged and a stale X lock removed as root, then the server in the session",
-          "remount,size=2g /dev/shm" in x and "stale" in x and "exec /opt/metacomputer/sprite/in-session /opt/metacomputer/sprite/xvfb-inner" in x
-          and "-nolisten tcp" in inner)
+    check("svc-xvfb: /dev/shm enlarged as root, then the server in the session (its lock's process number is one of the "
+          "session's, so nothing is made of it here)",
+          "remount,size=2g /dev/shm" in x and "exec /opt/metacomputer/sprite/in-session /opt/metacomputer/sprite/xvfb-inner" in x
+          and ".X" not in x and "-nolisten tcp" in inner)
     svcs = open(os.path.join(d, "services")).read()
     check("services: session first, sshd and xvfb in it, desktop after xvfb",
           "mk session svc-session; mk sshd svc-sshd session" in svcs and "mk xvfb svc-xvfb session; mk desktop svc-desktop xvfb" in svcs)

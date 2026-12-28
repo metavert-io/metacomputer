@@ -24,7 +24,37 @@ else (its own firewall and, where the provider enforces them, the provider's rul
 ## Your own server
 
 Any Ubuntu 24.04 host (arm64 or amd64) you can sign in to with an SSH **key**, as an account that may use `sudo`.
-Give metacomputer a server of its own for this: setup takes it over (accounts, desktop, firewall, SSH settings).
+Give metacomputer a server of its own for this, one that does nothing else: its setup takes the server over.
+
+**What the setup changes on it.** Read this before you start:
+
+- **What comes in:** SSH only. Every other port closes, for your home network and your tailnet too.
+- **What goes out:** nothing to private addresses any more (your home network, a cloud's private network, your
+  tailnet), and nothing to the internet either with `--egress off`. (Only the server's own DNS, DHCP and clock still do.)
+- **Who signs in over SSH:** the account you set it up with and metacomputer's own, with a key. No other account, no
+  root, no passwords, and no forwarding.
+- **Accounts:** it makes `cua` (the desktop), `cuaadmin` (maintenance), `mcfill` and `mcproxy` (the vault's).
+- **Packages:** it upgrades the server's, which can restart services, and adds the desktop, the browsers, LibreOffice
+  and what they need, with Mozilla's package source (and Google's, for Chrome).
+- **How it starts:** it restarts once, and from then on starts into metacomputer's desktop. That's drawn in memory: a
+  screen plugged into the server doesn't show it.
+- **Language, cloud-init, swap:** its language becomes English (`en_US.UTF-8`), cloud-init is switched off, and a server
+  with less than 4 GB of memory and no swap gets a 2 GB swap file.
+
+**What it leaves alone:** every package that's there (it takes none off), snaps and their data, your services and their
+files, your firewall's own rules (metacomputer's come on top) and your account's `sudo`. How the server updates itself
+stays as you have it too: when automatic updates are off, the desktop and its browsers are updated only when you run
+`apt`. A settings file of yours that the setup writes over is kept in `/var/lib/metacomputer/replaced` (root's).
+
+**It looks before it changes anything.** What these changes would end, or the setup can't work with, it names, and stops
+with nothing changed: programs that other computers can reach (a website, a database, a VPN), programs that talk to
+private addresses, folders and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH
+key, SSH settings that keep metacomputer's accounts out (`AllowUsers`, say), a DNS server at a private address that
+programs ask without `systemd-resolved`. Stop, move or remove what it names and build again (`metacomputer --vm work
+build`), or take another server. It sees only what's there at that moment: not a copy to a NAS that runs at night, say,
+nor an account that signs in with a password. One thing it learns later, when its accounts, firewall and SSH settings
+are in place: whether the desktop's packages can go beside yours. If apt would have to take one of yours off, it names it
+and stops before any package is installed or upgraded (`vm delete work --remove-from-server` takes the rest off again).
 
 ```bash
 metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port 22] [--egress internet|off]
@@ -35,10 +65,10 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
      is the one checked), with a key only: it refuses to go on if your account would need a password to sign in,
      because setup turns password sign-in off;
   2. runs `guests/ubuntu/remote/bootstrap.sh` with `sudo` (if `sudo` asks your password, run it in your own terminal:
-     the prompt comes from your server, and the password isn't echoed). It loads the guest firewall first (SSH let in
-     on every port `sshd -T` says sshd listens on, and the one you gave with `--port`), then makes the accounts `cua`
-     (the desktop, no sudo) and `cuaadmin` (maintenance), each reached only with keys made on your Mac for this
-     computer, and reports the server's host key, which is pinned on your Mac as `mcomp-work`;
+     the prompt comes from your server, and the password isn't echoed). It looks first (above), then loads the guest
+     firewall (SSH let in on every port `sshd -T` says sshd listens on, and the one you gave with `--port`), then makes
+     the accounts `cua` (the desktop, no sudo) and `cuaadmin` (maintenance), each reached only with keys made on your
+     Mac for this computer, and reports the server's host key, which is pinned on your Mac as `mcomp-work`;
   3. signs in again with a fresh connection of your own, to check your access survived, then uses only the new keys:
      uploads the payload and runs the same setup as every VM (below).
 - **Your access is kept and checked.** Before any of its SSH settings can apply, the setup saves your server's own
@@ -59,8 +89,14 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   your `sudo`: `/opt/metacomputer/bin/remote-uninstall all` puts your SSH settings back, turns metacomputer's
   firewall off (the network's dependency on it first, so stopping it doesn't stop the network; its one nftables table
   and its service; other rules are untouched), turns the idle stop off, removes
-  its sudo rules, and locks its four accounts and removes their key lists (their home folders and the desktop's
-  packages stay); then a fresh connection of yours is checked before anything is removed here.
+  its sudo rules, and locks its four accounts and removes their key lists; then a fresh connection of yours is checked
+  before anything is removed here.
+- **What that doesn't put back:** the four accounts stay, locked, with their home folders, and so do the packages it
+  installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers.
+  The desktop's sign-in still starts with the server (`sudo systemctl set-default multi-user.target` and `sudo systemctl
+  disable lightdm` end that), cloud-init stays off (`sudo rm /etc/cloud/cloud-init.disabled` lets it run again), and the
+  language and the swap file stay as the setup made them. Your own files from before are in
+  `/var/lib/metacomputer/replaced`, under their paths, to copy back.
 
 ## Oracle Cloud (OCI)
 
@@ -140,8 +176,10 @@ is made until you agree (`vm create` shows the rate and what's kept first; `--ye
 handoff has the computer; `--override` goes ahead). `stop` asks the guest to shut down, then OCI stops the instance (a
 soft stop, which OCI turns into a hard one after 15 minutes; metacomputer waits that long and three minutes more; its
 disk stays); `stop --force` stops it at once, like pulling the power. With nothing using it for `IDLE_STOP` minutes (15 by default: no SSH
-connection, which includes the hub's, a recording or the live view's tunnel, and no inner Claude session), the guest
-powers itself off. **OCI doesn't count that as stopped**: the instance stays RUNNING, and a billed size is billed as
+connection, which includes the hub's, a recording or the live view's tunnel, and no tmux session of the desktop's
+account, which is what Claude inside it runs in), the guest
+powers itself off. A look that fails counts as use, and so does a tmux session left open: end the ones you're done with
+(`metacomputer claude stop`), or the computer stays on. **OCI doesn't count that as stopped**: the instance stays RUNNING, and a billed size is billed as
 running, until it's stopped through the API: `metacomputer stop` does that (a plain stop once the guest's console
 shows it's off). `start` of an instance that is RUNNING but doesn't answer reads its serial console first (the whole
 capture, through to its end): only when the guest's last words are its power-off (`reboot: Power down`) does it stop
@@ -348,13 +386,17 @@ nothing that's already right:
    LibreOffice, Cua Driver with its telemetry off, the vault's accounts (`mcfill`, `mcproxy`), the guest firewall and
    the idle stop. It reboots into the desktop, sets the live-view password, checks the desktop, then `finalize.sh`
    narrows `cuaadmin`'s sudo to `metacomputer-admin`, removes every other sudo rule the provider's image brought
-   (on a provider's computer; your own server keeps yours) and turns cloud-init off. (It's already off before that
+   (on a provider's computer; your own server keeps yours) and turns cloud-init off. A provider's computer also loses
+   snapd with its snaps and a few services such a desktop has no use for, and installs security updates by itself; your
+   own server keeps [what it has](#your-own-server). (Cloud-init is already off before that
    reboot: with the metadata service refused, a provider's datasource that can't tell the computer is the same one
    without it, as Vultr's can't, would take it for a new one and make new host keys, which the pinned key refuses.)
    On a provider's computer, `bootstrap.sh` also points apt at Ubuntu's own archive when the image's mirror is on the
    provider's private network (DigitalOcean's is, inside DigitalOcean), which the firewalls refuse. A provider's computer is set up
    once (delete it and make a new one to start over); your own server can be set up again with `build`, which runs
-   `bootstrap.sh` with your sudo again.
+   `bootstrap.sh` with your sudo again. `build` of a provider's computer that's set up says so and changes nothing: one
+   that runs keeps running, and one the build had to start to look is stopped again. When the computer or its provider
+   gives no answer, the build says it couldn't tell, and changes nothing either.
 
 ## What keeps it apart
 

@@ -77,8 +77,8 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **Start, and what a stop closes.** `metacomputer --vm work start` (with the credentials) starts a session from the
   latest snapshot (a few seconds), runs the boot script in it (sshd, the X server, the desktop, about 10 s) and the
   broker on your Mac. **A stop closes every program**: files and installed packages are kept, but open apps are closed
-  (LibreOffice and Firefox start clean: the boot script clears the locks they left; Firefox offers to restore its
-  tabs), and the sandbox's hostname changes. `start` says so.
+  (LibreOffice and the browsers start clean, in every profile: the boot script clears the locks they left; Firefox
+  offers to restore its tabs), and the sandbox's hostname changes. `start` says so.
 - **The idle stop is the session's timeout.** Vercel ends a session at its timeout, whatever's running. metacomputer
   keeps it `IDLE_STOP` minutes (15) ahead while anything of yours is connected (the hub, a command, the live view),
   renewing it once a minute of it is used (half of it for `IDLE_STOP=1`): the

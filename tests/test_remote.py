@@ -2692,6 +2692,113 @@ def uninstall_order():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def idle_stop_use():
+    """idle-stop's own text, run with stand-ins for the programs it asks (ss, pgrep, systemctl, logger) and a /proc of its
+    own: what counts as use, as Ubuntu 24.04 shows it, and never a power-off on a look that failed."""
+    print("\nidle-stop: what counts as use")
+    td = tempfile.mkdtemp(prefix="mcid-")
+    try:
+        fake = os.path.join(td, "bin")
+        for d in (fake, os.path.join(td, "etc"), os.path.join(td, "var"), os.path.join(td, "run")):
+            os.makedirs(d)
+        with open(os.path.join(td, "etc", "fill.conf"), "w") as f:
+            f.write("desktop_user=cua\n")
+        with open(os.path.join(td, "etc", "idle-stop"), "w") as f:
+            f.write("15\n")
+        open(os.path.join(td, "var", "provisioned"), "w").close()
+        # pgrep and ss as Ubuntu 24.04's: pgrep -x is the whole name, an extended pattern, by the process's own name
+        # (what a program calls itself, tmux's server "tmux: server"), 1 when nothing matched, 2 or 3 when it couldn't look.
+        for name, text in (
+                ("pgrep", f"#!{PY}\nimport re, sys\nT = {td!r}\n"
+                          "a = sys.argv[1:]\nuser = a[a.index('-u') + 1] if '-u' in a else None\n"
+                          "rest = [x for i, x in enumerate(a) if x not in ('-u', '-x') and not (i and a[i - 1] == '-u')]\n"
+                          "if open(T + '/broken').read() == 'pgrep': sys.exit(3)\n"
+                          "hit = 0\n"
+                          "for line in open(T + '/procs'):\n"
+                          "    pid, who, comm = line.rstrip('\\n').split('\\t')\n"
+                          "    if (user is None or who == user) and (not rest or (re.fullmatch if '-x' in a else re.search)(rest[0], comm)):\n"
+                          "        print(pid); hit = 1\n"
+                          "sys.exit(0 if hit else 1)\n"),
+                ("ss", f"#!/bin/sh\n[ \"$(cat {td}/broken)\" != ss ] || exit 1\n"
+                       f"case \"$*\" in \"-Htn state established ( sport = :22 )\") cat {td}/conns ;; *) exit 64 ;; esac\n"),
+                ("stat", f"#!{PY}\nimport os, sys\nassert sys.argv[1:3] == ['-c', '%Y']\nprint(int(os.stat(sys.argv[3]).st_mtime))\n"),
+                ("systemctl", f"#!/bin/sh\necho \"systemctl $*\" >> {td}/calls\n"),
+                ("logger", f"#!/bin/sh\necho \"logger $*\" >> {td}/calls\n")):
+            with open(os.path.join(fake, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(fake, name), 0o755)
+        src = open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "idle-stop")).read()
+        src = src.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={fake}:/usr/bin:/bin")
+        for real, own in (("/etc/metacomputer", "/etc"), ("/var/lib/metacomputer", "/var"), ("/run/metacomputer", "/run"),
+                          ("/proc/", "/proc/")):
+            src = src.replace(real, td + own)
+        script = os.path.join(td, "idle-stop")
+        with open(script, "w") as f:
+            f.write(src)
+        shell = "/bin/dash" if os.path.exists("/bin/dash") else "/bin/sh"      # Ubuntu's sh is dash
+
+        def run(verb="check", procs=(), conns="", broken="", idle=20):
+            """One look: procs are (account, the name the process shows, the file it runs); the last use IDLE minutes ago."""
+            shutil.rmtree(os.path.join(td, "proc"), ignore_errors=True)
+            with open(os.path.join(td, "procs"), "w") as f:
+                for i, (who, comm, exe) in enumerate(procs):
+                    pid = 4100 + i
+                    f.write(f"{pid}\t{who}\t{comm}\n")
+                    os.makedirs(os.path.join(td, "proc", str(pid)))
+                    os.symlink(exe, os.path.join(td, "proc", str(pid), "exe"))
+            for n, text in (("conns", conns), ("broken", broken)):
+                with open(os.path.join(td, n), "w") as f:
+                    f.write(text)
+            if os.path.exists(os.path.join(td, "calls")):
+                os.remove(os.path.join(td, "calls"))
+            stamp = os.path.join(td, "run", "idle-active")
+            open(stamp, "w").close()
+            then = time.time() - idle * 60
+            os.utime(stamp, (then, then))
+            r = subprocess.run([shell, script, verb], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=60)
+            calls = open(os.path.join(td, "calls")).read() if os.path.exists(os.path.join(td, "calls")) else ""
+            return r, calls, os.stat(stamp).st_mtime > then + 60
+
+        off, home = "systemctl poweroff", "/home/" + "cua"
+        shell_ = ("cua", "bash", "/usr/bin/bash")
+        tmux = ("cua", "tmux: server", "/usr/bin/tmux")
+        r, calls, used = run(procs=[shell_])
+        check("nothing uses it for its idle minutes: it powers off", r.returncode == 0 and off in calls and not used,
+              (r.returncode, r.stderr[-300:], calls))
+        r, calls, used = run(procs=[shell_], idle=3)
+        check("...not before they're over", r.returncode == 0 and off not in calls and not used, (r.stderr[-300:], calls))
+        r, calls, used = run(procs=[shell_, tmux])
+        check("a detached tmux session of the desktop user, nobody connected (its server's name on Ubuntu 24.04 is "
+              "\"tmux: server\"): in use, never powered off, and the idle minutes start again",
+              r.returncode == 0 and off not in calls and used, (r.returncode, r.stderr[-300:], calls, used))
+        r, _, _ = run("status", procs=[tmux])
+        check("...and idle-stop status says so", r.returncode == 0 and "in use now" in r.stdout, (r.stdout, r.stderr[-300:]))
+        for what, p in (("a server that calls itself something else", ("cua", "work", "/usr/bin/tmux")),
+                        ("one whose program an upgrade replaced", ("cua", "work", "/usr/bin/tmux (deleted)")),
+                        ("a tmux of another version, kept in the home", ("cua", "tmux-3.6: serv", home + "/bin/tmux-3.6")),
+                        ("one whose program file can't be told", ("cua", "tmux: server", "?")),
+                        ("a desktop recording", ("cua", "ffmpeg", "/usr/bin/ffmpeg"))):
+            r, calls, used = run(procs=[shell_, p])
+            check(f"...in use too: {what}", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
+        r, calls, used = run(procs=[shell_, ("cuaadmin", "tmux: server", "/usr/bin/tmux"),
+                                    ("cua", "python3", home + "/tmux/venv/bin/python3.12")])
+        check("...not another account's, nor a program that only lives in a folder of that name",
+              r.returncode == 0 and off in calls and not used, (r.stderr[-300:], calls, used))
+        r, calls, used = run(procs=[shell_], conns="0      0      10.0.0.5:22      203.0.113.9:51234\n")
+        check("an SSH connection: in use", r.returncode == 0 and off not in calls and used, (r.stderr[-300:], calls, used))
+        for what in ("ss", "pgrep"):
+            r, calls, used = run(procs=[shell_], broken=what)
+            s, _, _ = run("status", procs=[shell_], broken=what)
+            check(f"{what} can't look: what can't be told counts as use, so it stays on; the log and status say why",
+                  r.returncode == 0 and off not in calls and used and calls.count("logger ") == 1 and "couldn't" in calls
+                  and s.returncode == 0 and "couldn't" in s.stdout, (r.returncode, r.stderr[-300:], calls, used, s.stdout))
+            r, calls, used = run(procs=[shell_], broken=what)
+            check(f"...said once, not every minute ({what})", off not in calls and used and "logger" not in calls, calls)
+            run(procs=[shell_], idle=3)       # it can look again: a later failure is said again
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def credentials_children():
     """Item 2, as re-checked: no program lib/remote.py starts gets the provider's credentials (getconf for its lock
     folder, the settings resolver's bash): they leave its environment before anything runs, and go to the adapter."""
@@ -4066,7 +4173,7 @@ def review_resumed_failure(c):
             "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
             "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
             "elif cmd == 'status':",
-            "    print(json.dumps({'provider_state': 'STOPPED'}))",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
             "elif cmd == 'egress':",
             "    print('off')",
             ""]))
@@ -4081,9 +4188,10 @@ def review_resumed_failure(c):
                        env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="1"))
     ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
     check("a build that set up again an instance it found stopped, and failed: the provider's rules back to EGRESS=off "
-          "and the instance stopped again; nothing deleted or aborted (found by review: resumed instances kept the "
-          "setup's egress)", r.returncode != 0 and "wake --vm arm1" in ops and "egress --vm arm1 --set off" in ops
-          and "sleep --vm arm1 --force" in ops and ops.index("egress --vm arm1 --set off") < ops.index("sleep --vm arm1 --force")
+          "and the instance stopped again (shut down, not cut off: it never said whether it's set up); nothing deleted or "
+          "aborted (found by review: resumed instances kept the setup's egress)",
+          r.returncode != 0 and "wake --vm arm1" in ops and "egress --vm arm1 --set off" in ops
+          and "sleep --vm arm1" in ops and ops.index("egress --vm arm1 --set off") < ops.index("sleep --vm arm1")
           and not any(o.startswith(("abort", "delete")) for o in ops), (ops, r.stdout[-400:]))
     os.remove(os.path.join(rd, "remote.json"))
 
@@ -4105,7 +4213,7 @@ def review_resume_setup(c):
             "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
             "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
             "elif cmd == 'status':",
-            "    print(json.dumps({'provider_state': 'STOPPED'}))",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
             "elif cmd == 'egress':",
             "    print(sys.argv[-1] if '--set' in sys.argv else 'off')",
             ""]))
@@ -4114,7 +4222,7 @@ def review_resume_setup(c):
     os.makedirs(fakessh, exist_ok=True)
     with open(os.path.join(fakessh, "ssh"), "w") as f:      # it boots; it isn't finalized; nothing else answers
         f.write('#!/bin/sh\nfor a in "$@"; do last="$a"; done\ncase "$last" in true) exit 0 ;; '
-                '"test -f /var/lib/metacomputer/finalized") exit 1 ;; *) exit 255 ;; esac\n')
+                '*metacomputer/finalized*) echo unfinished ;; *) exit 255 ;; esac\n')
     os.chmod(os.path.join(fakessh, "ssh"), 0o755)
     rd = os.path.join(b.co, ".run-vms", "arm1")
     os.makedirs(rd, exist_ok=True)
@@ -4337,6 +4445,310 @@ def remote_helpers():
     finally:
         remote_mod.transport.check_host = orig
         srv.close()
+
+
+# lib/remote.py's stand-in for a build of a computer that's there already. The computer is a folder (FAKE_COMPUTER):
+# computer.json (its state, its plan, the questions that get no answer), var/ (its /var/lib/metacomputer) and ops.log
+# (each command asked of it, exec's marked with what it ran). exec and SSH really run what they're given, in there.
+# Its bootstrap fails, or (with "ssh" among what gets no answer) works, and from then on SSH signs in but no command
+# sent over it is answered.
+STANDIN_REMOTE = r'''
+import base64, json, os, subprocess, sys
+D = os.environ["FAKE_COMPUTER"]
+cmd, rest = sys.argv[1], sys.argv[2:]
+c = json.load(open(D + "/computer.json"))
+def log(what):
+    with open(D + "/ops.log", "a") as f:
+        f.write(what + "\n")
+def no_answer(what):
+    if what in c["fails"]:
+        sys.exit("metacomputer: the provider didn't answer")
+def state(word):
+    c["state"] = word
+    with open(D + "/computer.json", "w") as f:
+        json.dump(c, f)
+if cmd == "target":
+    sys.stdout.write("\0".join(["-p", "22", rest[rest.index("--user") + 1] + "@192.0.2.1"]) + "\0")
+elif cmd == "plan":
+    print(c["plan"])
+elif cmd == "exec":
+    argv = rest[rest.index("--") + 1:]
+    first = any("bootstrap.sh" in a for a in argv)
+    log("exec bootstrap" if first else "exec look")
+    if first:
+        sys.stdin.read()
+        if "ssh" in c["fails"]:
+            key = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(32)
+            print("HOSTKEY ssh-ed25519 " + base64.b64encode(key).decode())
+            sys.exit(0)
+        sys.exit("metacomputer: the bootstrap failed, as this test wants")
+    if c["state"] != "awake":
+        sys.exit("metacomputer: it doesn't run")
+    no_answer("look")
+    sys.exit(subprocess.run([a.replace("/var/lib/metacomputer", D + "/var") for a in argv]).returncode)
+else:
+    log(" ".join([cmd] + rest[2:]))         # without --vm NAME
+    if cmd in ("status", "state"):
+        no_answer("status")
+        print(json.dumps({"state": c["state"], "provider_state": {"awake": "RUNNING"}.get(c["state"], "STOPPED")})
+              if cmd == "status" else c["state"])
+    elif cmd == "wake":
+        state("awake")
+        no_answer("wake")                    # started, but the answer was lost
+    elif cmd == "sleep":
+        state("stopped")
+    elif cmd == "egress":
+        print(rest[-1] if "--set" in rest else "off")
+    elif cmd == "after-first-boot":
+        print("nothing")
+    elif cmd == "key-lists":
+        for k in ("keys-guest", "keys-admin"):
+            open(os.path.join(rest[-1], k), "w").close()
+'''
+STANDIN_SSH = r'''#!/bin/sh
+D="$FAKE_COMPUTER"
+for a in "$@"; do last="$a"; done
+grep -q '"state": "awake"' "$D/computer.json" || exit 255
+case "$last" in
+  true) exit 0 ;;
+esac
+! grep -q '"ssh"' "$D/computer.json" || exit 255
+case "$last" in
+  *poweroff*) echo "ssh poweroff" >> "$D/ops.log"; exit 0 ;;
+  *metacomputer/finalized*) echo "ssh look" >> "$D/ops.log"
+    ! grep -q '"look"' "$D/computer.json" || exit 255
+    exec /bin/sh -c "$(printf '%s' "$last" | sed "s|/var/lib/metacomputer|$D/var|g")" ;;
+esac
+exit 1
+'''
+
+
+def build_again(td):
+    """`build` of a computer that's there already, at each kind of provider: whether it's set up is its own answer, and
+    no answer stops the build with nothing changed; and only a computer this build started is stopped again."""
+    import test_multi_vm as tmv
+    print("\nbuilding a computer that's there already")
+    b = tmv.Box(td, "again")
+    try:
+        bind = os.path.join(td, "again-bin")
+        os.makedirs(bind)
+        for name, text in (("ssh", STANDIN_SSH), ("sprite", "#!/bin/sh\nexit 1\n")):
+            with open(os.path.join(bind, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(bind, name), 0o755)
+        path = f"{bind}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        own_steps = "kind=provider arch=x86_64 systemd=no cloud_init=no guest_firewall=no keep_awake=yes".split()
+        makes_vm = "kind=made arch=arm64 systemd=yes cloud_init=yes guest_firewall=yes keep_awake=no target=remote".split()
+        kinds = {
+            "vercel": (["--on", "vercel"], own_steps + ["target=vercel"],
+                       {"VERCEL_TOKEN": "t", "VERCEL_TEAM_ID": "t", "VERCEL_PROJECT_ID": "p"}),
+            "cloudflare": (["--on", "cloudflare"], own_steps + ["target=cloudflare"],
+                           {"CLOUDFLARE_API_TOKEN": "t", "CLOUDFLARE_ACCOUNT_ID": "a"}),
+            "sprites": (["--on", "sprites", "--org", "my-org"], own_steps + ["target=sprite"], {}),
+            "oci": (["--on", "oci", "--size", "arm-1x6"], makes_vm, {"OCI_USER": "u", "OCI_API_KEY_PEM": "k"})}
+        for kind, (args, _plan, _env) in kinds.items():
+            r = b.run("vm", "create", kind + "1", *args, "--no-build", "--yes", env=b.env(PATH=path))
+            check(f"(a computer's settings at {kind})", r.returncode == 0, r.stderr[-300:])
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(STANDIN_REMOTE)
+
+        def build(kind, state, set_up, fails=(), record=None, soft_stop="api"):
+            """One build: what it said, what it asked for, and the state it left the computer in."""
+            _args, plan, env = kinds[kind]
+            d = tempfile.mkdtemp(prefix=kind + "-", dir=td)
+            os.makedirs(os.path.join(d, "var"))
+            if set_up:
+                open(os.path.join(d, "var", "finalized"), "w").close()
+            with open(os.path.join(d, "computer.json"), "w") as f:
+                json.dump({"state": state, "fails": list(fails), "plan": "\n".join(
+                    plan + [f"label={kind}", "idle_stop=15", "egress=off", "outside=yes", "billing_stopped=storage",
+                            f"soft_stop={soft_stop}", f"provider={kind}", "resolvers=no"])}, f)
+            rd = os.path.join(b.co, ".run-vms", kind + "1")
+            os.makedirs(rd, exist_ok=True)
+            with open(os.path.join(rd, "remote.json"), "w") as f:
+                json.dump(dict({"instance": "i-there", "host": "192.0.2.1", "provider": kind}, **(record or {})), f)
+            r = b.run("--vm", kind + "1", "build", timeout=300,
+                      env=b.env(PATH=path, FAKE_COMPUTER=d, MCOMP_REMOTE_SSH_WAIT="1", **env))
+            log = os.path.join(d, "ops.log")
+            ops = open(log).read().splitlines() if os.path.exists(log) else []
+            after = json.load(open(os.path.join(d, "computer.json")))["state"]
+            out = r.stdout + r.stderr
+            return {"rc": r.returncode, "out": out, "ops": ops, "after": after,
+                    # what it changed: its egress, its accounts (the bootstrap), its record, or deleting it
+                    "changed": [o for o in ops if o.split()[0] in ("egress", "identity", "abort", "delete", "create",
+                                                                  "setup-done", "key-lists") or o == "exec bootstrap"],
+                    "slept": [o for o in ops if o.startswith("sleep")],
+                    "said_set_up": f"{kind}1 is set up already (" in out and "To set it up from scratch" in out,
+                    "couldnt_tell": "couldn't tell whether " in out, "seen": (r.returncode, ops, after, out[-500:])}
+
+        def sandbox(kind):
+            """One kind's builds, one after the other (one computer of each kind; the kinds side by side)."""
+            got = {}
+            got["set up, runs"] = build(kind, "awake", True)
+            got["no answer, runs"] = build(kind, "awake", True, fails=["look"])
+            got["not set up, runs"] = build(kind, "awake", False)
+            if kind != "sprites":            # a Sprite sleeps and wakes by itself: a build neither starts nor stops it
+                got["set up, stopped"] = build(kind, "stopped", True)
+                got["no answer, stopped"] = build(kind, "stopped", True, fails=["look"])
+                got["not set up, stopped"] = build(kind, "stopped", False)
+                got["no state"] = build(kind, "awake", False, fails=["status"])
+                got["start's answer lost"] = build(kind, "stopped", False, fails=["wake"])
+            if kind == "oci":
+                got["set up, stopped, no shutdown call"] = build(kind, "stopped", True, soft_stop="guest")
+            else:
+                got["recorded"] = build(kind, "stopped", True, fails=["look"], record={"setup_done": "2026-12-01"})
+                got["SSH lost"] = build(kind, "awake", False, fails=["ssh"])
+            return got
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(len(kinds)) as pool:
+            done = dict(zip(kinds, pool.map(sandbox, kinds)))
+        for kind, got in done.items():
+            g = got["set up, runs"]
+            check(f"{kind}: a computer that's set up and runs: the build says so, and it keeps running, nothing changed",
+                  g["rc"] != 0 and g["said_set_up"] and g["after"] == "awake" and not g["slept"] and not g["changed"], g["seen"])
+            g = got["no answer, runs"]
+            check(f"{kind}: whether it's set up gets no answer: the build says it couldn't tell (neither set up nor not), "
+                  "changes nothing, and a computer that ran keeps running", g["rc"] != 0 and g["couldnt_tell"]
+                  and not g["said_set_up"] and g["after"] == "awake" and not g["slept"] and not g["changed"], g["seen"])
+            g = got["not set up, runs"]
+            check(f"{kind}: one that ran before the build and isn't set up: a setup that fails leaves it running, its "
+                  "egress closed again", g["rc"] != 0 and not g["said_set_up"] and not g["couldnt_tell"]
+                  and g["after"] == "awake" and not g["slept"] and any(o.startswith("egress --set internet") for o in g["ops"])
+                  and [o for o in g["ops"] if o.startswith("egress")][-1] == "egress --set off", g["seen"])
+            if kind != "sprites":
+                g = got["set up, stopped"]
+                check(f"{kind}: a computer that's set up and stopped: the build says so, and it's stopped after, shut down "
+                      "rather than cut off", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped"
+                      and g["slept"] == ["sleep"] and not g["changed"], g["seen"])
+                g = got["no answer, stopped"]
+                check(f"{kind}: one the build started gives no answer: it says it couldn't tell, changes nothing, and it's "
+                      "stopped again, shut down rather than cut off", g["rc"] != 0 and g["couldnt_tell"]
+                      and not g["said_set_up"] and g["after"] == "stopped" and g["slept"] == ["sleep"] and not g["changed"],
+                      g["seen"])
+                g = got["not set up, stopped"]
+                check(f"{kind}: one the build started to set it up, and the setup fails: stopped again, once",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] == ["sleep --force"]
+                      and "this build started it" in g["out"], g["seen"])
+                g = got["no state"]
+                check(f"{kind}: whether it runs gets no answer: nothing is started, stopped or changed, and it says so",
+                      g["rc"] != 0 and g["couldnt_tell"] and g["ops"] == ["status --json"], g["seen"])
+                g = got["start's answer lost"]
+                check(f"{kind}: a start whose answer is lost: the computer is stopped again (it may be running)",
+                      g["rc"] != 0 and g["after"] == "stopped" and g["slept"] and not any(
+                          o.startswith("egress --set internet") for o in g["ops"]), g["seen"])
+            if kind == "oci":
+                g = got["set up, stopped, no shutdown call"]
+                check("a provider with no call that asks a computer to shut down: one the build only looked at is asked over "
+                      "SSH, never cut off", g["said_set_up"] and g["slept"] == ["sleep --asked"]
+                      and "ssh poweroff" in g["ops"] and g["ops"].index("ssh poweroff") < g["ops"].index("sleep --asked"),
+                      g["seen"])
+            else:
+                g = got["recorded"]
+                check(f"{kind}: a finished setup in this Mac's own record: it says set up already without starting or asking "
+                      "the computer", g["rc"] != 0 and g["said_set_up"] and g["after"] == "stopped" and g["ops"] == [],
+                      g["seen"])
+                g = got["SSH lost"]
+                check(f"{kind}: set up again, its egress open for the setup's downloads, and then no answer over SSH: the "
+                      "build fails, sets its egress back, and doesn't say that nothing was changed", g["rc"] != 0
+                      and "exec bootstrap" in g["ops"] and not g["said_set_up"] and "nothing was changed" not in g["out"]
+                      and [o for o in g["ops"] if o.startswith("egress")] == ["egress --set internet --setup",
+                                                                               "egress --set off"], g["seen"])
+    finally:
+        b.close()
+    # One place asks whether a computer is set up, and it takes only the computer's own two answers.
+    build_src = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
+    steps = {n: open(os.path.join(LAB, "providers", n, "build.sh")).read() for n in sorted(os.listdir(os.path.join(LAB, "providers")))
+             if os.path.exists(os.path.join(LAB, "providers", n, "build.sh"))}
+    check("every provider with its own build steps asks whether its computer is set up through the build's one question, "
+          "before its egress is opened and never after",
+          set(steps) == {"cloudflare", "sprites", "vercel"} and not [n for n, t in steps.items() if "finalized" in t]
+          and all("check_unfinished exec" in t and t.rindex("check_unfinished") < t.rindex("open_setup")
+                  < t.index("--set internet --setup") for t in steps.values())
+          and build_src.count("FINISHED_ASK=") == 1, sorted(steps))
+
+
+# Your own server's side of its bootstrap, stood in for: what it prints and how it ends are files (says, says.err,
+# status); signs is each sign-in with metacomputer's own key, which such a server hasn't got yet.
+STANDIN_OWN_SSH = r"""#!/bin/sh
+D="$FAKE_COMPUTER"
+for a in "$@"; do last="$a"; done
+case " $* " in *" jon@192.0.2.9 "*) ;; *) echo "$last" >> "$D/signs"; exit 255 ;; esac
+case "$last" in
+  true) exit 0 ;;
+  "sudo -n true") [ ! -e "$D/asks" ]; exit $? ;;
+  *"tar -xf -"*) exec cat > "$D/sent" ;;
+  *"/bootstrap.sh "*)
+    case " $* " in
+      *" -tt "*) cat "$D/says.err" "$D/says" | sed "s/\$/$(printf '\r')/" ;;
+      *) cat "$D/says.err" >&2; cat "$D/says" ;;
+    esac
+    exit "$(cat "$D/status")" ;;
+  *print-architecture*) echo arm64; exit 0 ;;
+esac
+exit 255
+"""
+
+
+def own_server_look(td):
+    """`build` on your own server, when its bootstrap stops there: before its first change (it says so in a line), or
+    after it. What a person reads, and what the build does next."""
+    import pty
+    import test_multi_vm as tmv
+    print("\nyour own server's bootstrap stops")
+    b = tmv.Box(td, "ownlook")
+    try:
+        bind = os.path.join(td, "ownlook-bin")
+        os.makedirs(bind)
+        with open(os.path.join(bind, "ssh"), "w") as f:
+            f.write(STANDIN_OWN_SSH)
+        os.chmod(os.path.join(bind, "ssh"), 0o755)
+        path = f"{bind}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+        r = b.run("vm", "create", "own3", "--on", "server", "--host", "192.0.2.9", "--user", "jon", "--no-build", "--yes")
+        check("(your own server's settings)", r.returncode == 0, r.stderr[-300:])
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(STANDIN_REMOTE)
+
+        def build(says, err, status, asks=False):
+            d = tempfile.mkdtemp(prefix="own-", dir=td)
+            for name, text in (("says", says), ("says.err", err), ("status", str(status)), ("computer.json", json.dumps(
+                    {"state": "awake", "fails": [], "plan": "\n".join(
+                        ["kind=own", "arch=detect", "label=your own server", "idle_stop=off", "egress=internet", "outside=no",
+                         "billing_stopped=none", "soft_stop=guest", "provider=ubuntu-vm", "resolvers=no"])}))):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+            if asks:
+                open(os.path.join(d, "asks"), "w").close()
+            m, s = pty.openpty()          # sudo that asks for a password needs a terminal
+            try:
+                r = subprocess.run([b.mc, "--vm", "own3", "build"], env=b.env(PATH=path, FAKE_COMPUTER=d,
+                                   MCOMP_REMOTE_SSH_WAIT="1"), stdin=s if asks else subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=120)
+            finally:
+                os.close(m)
+                os.close(s)
+            signs = os.path.join(d, "signs")
+            out = r.stdout + r.stderr
+            return {"rc": r.returncode, "out": out, "signs": open(signs).read() if os.path.exists(signs) else "",
+                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:])}
+
+        why = "bootstrap: the setup would end what's listed here, or can't work with it:\n  - nginx (80)\n"
+        for asks in (False, True):
+            how = " (sudo asks for its password, at your terminal)" if asks else ""
+            g = build("UNCHANGED\n", why, 1, asks)
+            check(f"stopped before its first change{how}: the build says what was found and that nothing was changed there, and "
+                  "ends: no setup's downloads to close, no sign-in with a key the server hasn't got",
+                  g["rc"] != 0 and "  - nginx (80)" in g["out"] and "nothing was changed on 192.0.2.9" in g["out"]
+                  and not g["signs"] and "downloads" not in g["out"] and not g["raw"], g["seen"])
+            check(f"...{'and ' if asks else ''}the bootstrap's own line about it isn't shown to a person{how}",
+                  "UNCHANGED" not in g["out"], g["seen"])
+            g = build("  accounts: cua\n", "bootstrap: SSH settings refused\n", 1, asks)
+            check(f"stopped later{how}: the build says that the bootstrap didn't finish, never that nothing was changed, and "
+                  "tries to end the setup's downloads there", g["rc"] != 0 and "SSH settings refused" in g["out"]
+                  and "the bootstrap on 192.0.2.9 didn't finish" in g["out"] and "nothing was changed" not in g["out"]
+                  and "rm -f /etc/metacomputer/setup-egress" in g["signs"] and not g["raw"], g["seen"])
+    finally:
+        b.close()
 
 
 def cli(td):
@@ -4930,6 +5342,7 @@ def main():
     proxywrap()
     guest_side()
     firewall()
+    idle_stop_use()
     oci_driver()
     vps_drivers()
     vps_journal()
@@ -4957,6 +5370,12 @@ def main():
     td = tempfile.mkdtemp(prefix="mcreview-")
     try:
         review(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    td = tempfile.mkdtemp(prefix="mcagain-")
+    try:
+        build_again(td)
+        own_server_look(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     td = tempfile.mkdtemp(prefix="mcown-", dir="/tmp")     # short: ssh's control socket paths are limited

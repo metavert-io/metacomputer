@@ -33,6 +33,8 @@ fail() { echo "bootstrap: $*" >&2; exit 1; }
 [ "$(dpkg --print-architecture)" = amd64 ] || fail "$(dpkg --print-architecture) isn't amd64 (Sprites are x86_64)"
 for f in keys-guest keys-admin rootfs/opt/metacomputer/sprite/svc-sshd; do [ -s "$DIR/$f" ] || fail "no $f in $DIR"; done
 [ -e /.sprite/api.sock ] || fail "this isn't a Sprite (no /.sprite/api.sock)"
+# Never again once the setup has finished: what follows opens the maintenance account's sudo for one.
+[ ! -e /var/lib/metacomputer/finalized ] || fail "this computer is set up already: nothing was changed"
 export DEBIAN_FRONTEND=noninteractive
 
 # The SSH server (Fly's image has none) and what the service scripts use (tini: the session's init).
@@ -54,19 +56,14 @@ for u in "$GUSER" "$AUSER"; do
 done
 for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done
 
-# The key lists, root-owned, outside the homes (sshd reads only these once the setup's settings are in), and the same
-# lines in the homes until then (finalize.sh removes those).
+# The key lists, root-owned, outside the homes: sshd reads only these, now and once the setup's settings are in.
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-keys
 install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$GUSER"
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
-for pair in "$GUSER:keys-guest" "$AUSER:keys-admin"; do
-  u="${pair%%:*}"; home="$(getent passwd "$u" | cut -d: -f6)"
-  install -d -o "$u" -g "$u" -m 0700 "$home/.ssh"
-  install -o "$u" -g "$u" -m 0600 "$DIR/${pair#*:}" "$home/.ssh/authorized_keys"
-done
 # Until the setup's own SSH settings (provision.sh): keys only, these two accounts, no forwarding.
 cat > /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf <<CONF
 # metacomputer bootstrap (Fly Sprites): until the setup's settings are in place (provision.sh removes this file).
+AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no

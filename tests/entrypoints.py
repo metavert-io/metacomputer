@@ -269,6 +269,7 @@ PROGRAMS = {
     "providers/cloudflare/broker.py": P("py", [["serve"]]),
     "providers/cloudflare/tunnel.py": P("py", [["relay", "--sock", "/tmp/mcomp-1-cloudflare/x.sock", "--worker", "box"],
                                                ["check", "--sock", "/tmp/mcomp-1-cloudflare/x.sock", "--worker", "box"]]),
+    G + "desktop-prepare": P("guard", [["cua", "0"]]),
     G + "desktop-record": P("guard", [["start", "n", "20", "standard", "off"], ["stream", "n", "20", "high", "auto"], ["stop"],
                                       ["status"]]),
     G + "driver-mcp": P("guard", [[]]),
