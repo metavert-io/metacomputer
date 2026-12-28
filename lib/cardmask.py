@@ -54,7 +54,7 @@ import string
 import threading
 import time
 
-from secretmask import CUE_KEYS, DRIVER_ID, VALUE_KEYS, field_name, media_bytes, media_fields
+from secretmask import CUE_KEYS, DRIVER_ID, VALUE_KEYS, apart, field_name, media_bytes, media_fields
 
 CARD_MASK = "[card number hidden by metacomputer]"
 EXP_MASK = "[card expiry hidden by metacomputer]"
@@ -283,37 +283,34 @@ def _cvc_rx(n):
 
 
 def mask(text, active=()):
-    """(text with card details masked, how many)."""
+    """(text with card details masked, how many). Looked for with the letters of its codes (a line break in JSON text, a
+    colour) set apart: a detail can start right after one, and no mask cuts one in two."""
     if not isinstance(text, str) or not text:
         return text, 0
-    total = 0
-    groups = _groups(text)
-    text, n = _replace(text, _card_spans(text, groups), CARD_MASK)
-    total += n
+    look, total = apart(text), 0
+
+    def hide(spans, as_what):
+        nonlocal text, look, total
+        plain = look is text
+        text, n = _replace(text, spans, as_what)
+        look = text if plain else _replace(look, spans, as_what)[0]
+        total += n
+    hide(_card_spans(look, _groups(look)), CARD_MASK)
     if active:
-        groups = _groups(text)
-        text, n = _replace(text, _active_card_spans(text, groups), CARD_MASK)
-        total += n
+        hide(_active_card_spans(look, _groups(look)), CARD_MASK)
     for hint in active:
-        groups = _groups(text)
-        text, n = _replace(text, _split_card_spans(text, groups), CARD_MASK)
-        total += n
+        hide(_split_card_spans(look, _groups(look)), CARD_MASK)
         if hint.get("exp"):
-            text, n = _replace(text, _shape_spans(text, _EXP, _EXP_CUE), EXP_MASK)
-            total += n
+            hide(_shape_spans(look, _EXP, _EXP_CUE), EXP_MASK)
         if isinstance(hint.get("name"), dict):
-            text, n = _replace(text, _name_spans(text, hint["name"]), NAME_MASK)
-            total += n
+            hide(_name_spans(look, hint["name"]), NAME_MASK)
         shape = hint.get("zip_shape")
         if isinstance(shape, str) and shape and re.fullmatch(r"[9A -]{2,12}", shape):
-            spans = (_shape_spans(text, _zip_regex(shape), _ZIP_CUE) if "A" in shape
-                     else _cue_spans(text, _zip_regex(shape, loose=True), _ZIP_CUE))
-            text, n = _replace(text, spans, ZIP_MASK)
-            total += n
+            hide(_shape_spans(look, _zip_regex(shape), _ZIP_CUE) if "A" in shape
+                 else _cue_spans(look, _zip_regex(shape, loose=True), _ZIP_CUE), ZIP_MASK)
         cl = hint.get("cvc_len")
         if cl in (3, 4):
-            text, n = _replace(text, _cue_spans(text, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
-            total += n
+            hide(_cue_spans(look, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
     return text, total
 
 

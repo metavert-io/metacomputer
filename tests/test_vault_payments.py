@@ -681,6 +681,25 @@ def offline_masks(td, cardmask, M):
     got = cardmask.mask_value({"text": json.dumps(seen)}, act)[0]["text"]
     check("...its numbers, the driver's own ids and an image's bytes in it stay, and it's still JSON",
           json.loads(got) == dict(seen, a=dict(seen["a"], value=cardmask.CVC_MASK)), got[:400])
+    # The letters JSON writes a line break or a character with aren't the text's: no mask starts in one, and none is missed
+    # right after one.
+    lettered = [{"cvc_len": 3, "exp": True, "zip_shape": z} for z in ("A9 9AA", "A9A 9A9")]
+    lines = [{"a": "Home\n1 2nd Street\t1 2nd"}, {"a": "\u0e0a5 x", "b": "x\n5A 5A5 y"}]
+    broken = []
+    for h in lettered:
+        for v in lines + [dict(v, expiry="11/30") for v in lines]:
+            t = cardmask.mask_value(json.dumps(v), [h])[0]
+            try:
+                same = json.loads(t) == dict(v, **({"expiry": cardmask.EXP_MASK} if "expiry" in v else {}))
+            except ValueError:
+                same = False
+            if not same:
+                broken.append(t)
+    check("JSON sent as text stays JSON, and what follows a line break in it is no part of a postal code", not broken, broken)
+    after = [(json.dumps({"a": "x\n4242 4242 4242 4242\ny"}), []), ("x \x1b[32m4242424242424242\x1b[0m", []),
+             (json.dumps({"rows": ["Security code", "\n123"], "expiry": "11/30"}), act), (json.dumps(["Expires", "\n11/30"]), act)]
+    left = [t for t in (cardmask.mask_value(t, a)[0] for t, a in after) if re.search("4242|123|11/30", t)]
+    check("...and a card detail right after one (or after a terminal's colour code) is masked", not left, left)
     png = b64.b64encode(b"\x89PNG" + b"\x00" * 40 + b"123 4242424242424242 11/30 94107").decode()
     ordinary = {"url": "https://shop.example:443/checkout/123", "ref": '[123] button "Place order"', "word": "abc123xyz",
                 "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "pid": 45663, "price": "Total $12.34",

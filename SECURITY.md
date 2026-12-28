@@ -4532,7 +4532,11 @@ no client connected, no call running, no recording, nothing held or shown.
   lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone, a driver's id or
   such a label, and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
   known format that covers only the start of the value leaves the rest to be judged too); digits alone are never a
-  labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
+  labelled secret, and a known format is still masked everywhere. A character written as a code (`\n` or `\u201c` in
+  JSON text, `%3D` in an address, a terminal's colour) isn't part of what follows it: a key, or a label, right after
+  one is found as after a space, the handle leaves the code's letters out, and no mask cuts a code in two. The value
+  after `password=` is masked up to the next space, quote, `;`, `&`, `<` or `>`, also past a character a random string
+  can't have (`!`, a dot); in JSON text that can take in the lines after it. In a command's output outside the hub (`sh`,
   `inspect`, `claude`, `task verify`) while a value is held or shown, every long random string leaves out a run of
   words, short numbers and extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
   pieces: a hex id, a hash, base64, a code in groups or of several long numbers (or of more than three numbers, or
@@ -5014,7 +5018,9 @@ words (initials and punctuation between them don't matter). A name counts howeve
 named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
 object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
 are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). When
-the first finds something, the second leaves the numbers in them that no name marks, and the driver's own ids. The hub
+the first finds something, the second leaves the numbers in them that no name marks, and the driver's own ids. A line
+break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
+a detail right after one is masked, and the text stays JSON. The hub
 leaves identifiers alone (element references, ports, words with digits in them) and never touches an
 image's or a sound's bytes (base64 or a data: URL), told by those bytes and never by a field's name or a type beside it.
 Text sent as base64 (a string that is base64 as a whole, a resource's blob among them, whatever type it says it is) is

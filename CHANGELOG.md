@@ -316,11 +316,15 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Keys a site made are looked for in every field** (`lib/secretmask.py`; SECURITY.md "Keys a site makes (capture)").
   One in a field named like an id, or written after two slashes, is masked like any other, and so is one that stands as
   the user's name in an address. Only the driver's own ids, by their exact form, the labels your agents give their own
-  sessions and cursors, and the host of an address are left as they are. A command line that `metacomputer inspect` cuts
-  short (`guests/ubuntu/guest_inspect.py`) ends at a whole word.
+  sessions and cursors, and the host of an address are left as they are. A key at the start of a line is found in JSON
+  text too, where the line break is written as `\n`, and so is one after a character an address writes as a code (`%3D`)
+  or after a terminal's colour; the handle holds the key without that code's letters. The end of a password after
+  `password=` no longer shows when it goes on after a `!` or a dot and a label stands on a line before it. A command
+  line that `metacomputer inspect` cuts short (`guests/ubuntu/guest_inspect.py`) ends at a whole word.
 - **Card details are masked however a page names their field** (`lib/cardmask.py`; SECURITY.md "Paying for things"):
   with hyphens, underscores or capitals in it, when it names two parts at once, and when the value is nested deeper in
-  it, however deep. JSON sent as text is checked by its fields' names and as text too, not as one or the other. A
+  it, however deep. JSON sent as text is checked by its fields' names and as text too, not as one or the other, and
+  stays valid JSON: a mask no longer cuts a line break written as `\n` in two. A
   picture or a sound is told by its own bytes, so text that calls itself one is checked like any other, and text sent
   as base64 is checked as that text. The bytes of another file in a text (a PDF as base64, in a page's data: URL, say)
   are no longer damaged while a purchase is open. For that, less counts as a card detail inside such data (64 or more

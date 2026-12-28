@@ -489,6 +489,20 @@ MUST_MASK_GUESSES = [
     ("...much longer", "customerportal" * 5 + "apisecret://" + LOWERNUM, LOWERNUM, ("strong", "output")),
     ("...a word with a web address's scheme at its end", "secret_https://" + LOWERNUM, LOWERNUM,
      ("normal", "strong", "output")),
+    ("a known format right after a line break in JSON text", json.dumps({"a": f"x\n{GHP}\ny"}), GHP, ("normal", "strong", "output")),
+    ("...a tab", json.dumps({"a": f"x\t{GHP}"}), GHP, ("normal", "strong", "output")),
+    ("...a character it writes as a code (a curly quote)", json.dumps({"a": f"\u201c{GHP}\u201d"}), GHP, ("normal", "strong", "output")),
+    ("...in JSON text inside JSON text", json.dumps(json.dumps({"a": f"x\n{GHP}\ny"})), GHP, ("normal", "strong", "output")),
+    ("...a byte as a program prints it", f"b'\\xe2\\x80\\x9c{GHP}'", GHP, ("normal", "strong", "output")),
+    ("...a terminal's colour code", f"x \x1b[1;32m{GHP}\x1b[0m", GHP, ("normal", "strong", "output")),
+    ("...one in JSON text", json.dumps({"a": f"x \x1b[32m{GHP}\x1b[0m"}), GHP, ("normal", "strong", "output")),
+    ("...an encoded character in an address", f"https://a.example/?next=%2Fcb%3Fv%3D{GHP}%26x%3D1", GHP, ("normal", "strong", "output")),
+    ("...and a labelled key there", f"https://a.example/?next=%2Fcb%3Ftoken%3D{SHORT22}%26x%3D1", SHORT22, ("normal", "strong", "output")),
+    ("a label that starts a line in JSON text", json.dumps({"a": f"A=1\nTOKEN: {SHORT22}\nB=2"}), SHORT22, ("normal", "strong", "output")),
+    ("...and one after a backslash (no line break's letter)", f"C:\\token {SHORT22}", SHORT22, ("normal", "strong", "output")),
+    ("...a known format after a backslash", "C:\\np" + "m_" + GHP[4:40], GHP[4:40], ("normal", "strong", "output")),
+    ("a password's rest, when a guess covers its name and its start (a label on the line before)",
+     f"API_KEY=1\nDB_PASSWORD={SHORT22}!tail99\nX=1", "tail99", ("normal", "strong", "output")),
     ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
      ("strong", "output")),
     ("a code in groups", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", ("strong", "output")),
@@ -557,6 +571,10 @@ MUST_NOT_MASK = [
     ("...in its words, below a label", "Secret key\n" + " ".join(f"{k}={v}" for k, v in DRIVER_IDS.items() if "token" not in k),
      ("normal", "strong", "output")),
     ("...under any other name", {"note": list(DRIVER_IDS.values())}, ("normal", "strong", "output")),
+    ("a commit three lines below a line that starts with a label, in JSON text as in plain text",
+     json.dumps({"a": f"Notes\nKeys are kept here\none\ntwo\ncommit {HEX40}"}), ("normal",)),
+    ("...each on a line of its own in JSON text", json.dumps({"note": "Ids:\n" + "\n".join(DRIVER_IDS.values())}),
+     ("normal", "strong", "output")),
 ]
 # The fields whose values are the driver's ids, modes and codes: judged by what's in them, never by these names (a
 # script's result and a page's fields can have any name).
@@ -576,6 +594,22 @@ def false_positive_checks():
         for mode in modes:
             found = secretmask.find_values([msg], strong=mode != "normal", words_ok=mode == "output")
             check(f"must not mask ({mode}): {what}", not found, found)
+    wrong = []
+    for said, key in ((f"x\n{GHP}\n", GHP), (f"password:\n{SHORT22}\t", SHORT22), (f"\u201c{GHP}\u201d", GHP), (f'"password={SHORT22}"', SHORT22),
+                      (f'"postgres://u:{SHORT22}@db.example.com/x"', f"postgres://u:{SHORT22}@db.example.com/x"),
+                      (f"x\npostgres://u:{SHORT22}@db.example.com/x y", f"postgres://u:{SHORT22}@db.example.com/x"),
+                      (f"next=%2Fcb%3Ftoken%3D{SHORT22}%26x%3D1", SHORT22), (f"next=%2Fcb%3Fv%3D{GHP}%26x%3D1", GHP)):
+        box = [json.dumps({"a": said})]
+        found = list(secretmask.find_values(box))
+        secretmask.mask_value(box)
+        try:
+            same = json.loads(box[0]) == {"a": said.replace(key, secretmask.MASK)}
+        except ValueError:
+            same = False
+        if found != [key] or not same:
+            wrong.append((found, box[0]))
+    check("in JSON sent as text, what's found is the key itself (no letter of a line break or of an address's %3D before it, "
+          "no backslash of a quote after it), and the masked text is still JSON", not wrong, wrong)
     missed = [k for k in ID_FIELDS if UNLABELLED not in secretmask.find_values({"result": {k: UNLABELLED}}, strong=True)]
     check("a random string in a field named like the driver's ids is masked on a rule's site and in a shield (its shape says "
           "whether it's an id, never its field's name)", not missed, missed)

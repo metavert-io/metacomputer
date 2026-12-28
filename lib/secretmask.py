@@ -167,6 +167,15 @@ _SCHEME = re.compile(r"(?:(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]{0,30}|(?<![_+.-])ht
 _HOST = re.compile(r"//[a-z0-9-]{0,63}(?:/|\Z)")
 _AUTHORITY_MAX = 256                      # (a host has at most 253 characters)
 _AUTHORITY = re.compile(r"[^\s/?#\"'<>\\]{0,%d}" % _AUTHORITY_MAX)
+# A character written as a code, whose letters and digits aren't the text's: a terminal's colour code; \n, \u201c or \x9c, as
+# JSON text and a program's own printing have them; %3D, as an address has it. A word ends before one, and one starts right
+# after it. Each with what stands in for it, as long as it is (a character that is no letter, digit or space).
+_BLANK = "\ufdd0"
+_CODES = [(re.compile(r"((?:\x1b|\\+(?:u001[bB]|x1[bB]|033|e))\[[0-9;]*)[A-Za-z]"), r"\1" + _BLANK),
+          (re.compile(r"(\\+)u[0-9A-Fa-f]{4}"), r"\1" + _BLANK * 5), (re.compile(r"(\\+)x[0-9A-Fa-f]{2}"), r"\1" + _BLANK * 3),
+          (re.compile(r"(\\+)[bfnrt]"), r"\1" + _BLANK)]
+_LINE_CODE = re.compile(r"(\\+)n")
+_ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
 # What image and sound files start with: a field is passed over only when its bytes are one of these.
@@ -187,6 +196,24 @@ def own_names(labels):
     return out
 
 
+def apart(text):
+    """text to look in: the letters and digits of its codes (_CODES) blanked, one for one, so every place in it stays the
+    same. The same object when it has none."""
+    if "\\" in text or "\x1b" in text:
+        for rx, blanked in _CODES:
+            text = rx.sub(blanked, text)
+    return text
+
+
+def _apart_too(text):
+    """The same, with an address's codes (%3D) blanked too."""
+    return _ENCODED.sub("%" + _BLANK * 2, apart(text)) if "%" in text else apart(text)
+
+
+def _last_lines(text):
+    return "\n".join(text.rsplit("\n", 3)[-3:])
+
+
 # --- the detectors (data) ---------------------------------------------------------------------------------------------
 class Detector:
     def __init__(self, data):
@@ -196,7 +223,21 @@ class Detector:
         self.site_wide = (int(data["site_wide"]["min_len"]), float(data["site_wide"]["min_bits"]))
 
     def known(self, text):
-        """[(start, end, kind)] of the known formats in text."""
+        """[(start, end, kind)] of the known formats in text, right after a code (apart, %3D) too. None starts in a code's
+        own letters, or ends with the backslash of a quote after it."""
+        look = _apart_too(text)
+        out = self._known(look)
+        if "\\" not in text and look == text:
+            return out
+
+        def whole(s, e):
+            while s < e and look[s] == _BLANK:
+                s += 1
+            return s, s + len(text[s:e].rstrip("\\")) if text[e:e + 1] in ("'", '"', "\\") else e
+        return list(dict.fromkeys((*whole(s, e), kind) for s, e, kind in
+                                  (out if look == text else out + self._known(text))))
+
+    def _known(self, text):
         out = []
         for kind, rx in self.formats:
             for m in rx.finditer(text):
@@ -212,9 +253,10 @@ class Detector:
         w = text[max(0, s - 160):s]
         if memo is not None and w in memo:
             return memo[w]
-        cut = [i for i, c in enumerate(w) if c == "\n"]
-        v = w[cut[-3] + 1:] if len(cut) >= 3 else w
-        out = bool(self.labels.search(v))
+        out = bool(self.labels.search(_last_lines(w)))
+        if not out:                                     # (JSON text's \n is a line's end here, too)
+            look = _apart_too(_LINE_CODE.sub("\\1\n", w))
+            out = look != w and bool(self.labels.search(_last_lines(look)))
         if memo is not None and len(memo) < MEMO_MAX:
             memo[w] = out
         return out
@@ -242,15 +284,26 @@ class Detector:
             i = bisect.bisect_right(starts, a) - 1
             return i >= 0 and reach[i] >= b
 
+        def before_known(a, b):
+            """Where in [a, b) a known format starts that goes on past b; b when none does."""
+            i = bisect.bisect_right(starts, a)
+            while i < len(known) and known[i][0] < b:
+                if known[i][1] > b:
+                    return known[i][0]
+                i += 1
+            return b
+
         def an_id(t, at):
             """Whether t (at in text) is one of the driver's ids, or stands in a label the agent chose itself."""
             return bool(DRIVER_ID.match(t)) or any(at >= n and text.startswith(label, at - n)
                                                     for label, n in names.get(t, ()))
-        for m in _TOKEN.finditer(text):
+        for m in _TOKEN.finditer(apart(text)):
             tok, start = m.group(), m.start()
             if tok.startswith("//"):
                 n = self._address(text, tok, start)
                 tok, start = tok[n:], start + n
+            # (DB_PASSWORD=value!more: the value a known format covers is masked whole, so only what's before it is judged)
+            tok = tok[:before_known(start, start + len(tok)) - start]
             if an_id(tok, start):
                 continue
             nv = _NAME_EQ.match(tok)
@@ -267,8 +320,8 @@ class Detector:
                 continue                # (a known format already masks it, or its whole value)
             for t, at, random_ok in cands:
                 kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)
-                if kind:
-                    out.append((at, at + len(t), kind))
+                if kind:                # (from after an address's code: its two characters count in the guess, not in the key)
+                    out.append((at + 2 if _ENCODED.match(text, at - 1) else at, at + len(t), kind))
                     break
         return out
 
