@@ -186,11 +186,17 @@ marker), and at a call's result after the bot check's marks.
   in a minute the rest are counted, with a few examples, in a summary line written
   when the minute ends, a driver connection closes or the hub stops) and waits for
   its socket. A client whose settings differ (another `ACTION_LOG`,
-  `DRIVER_MODE`, `COORD_GUARD`, …) is refused while others use the hub; when
-  it's alone the hub restarts with that client's settings.
-- **When it ends.** After `HUB_IDLE` (10 minutes) with no client, no call in
-  flight and no driver recording (it asks the driver before exiting while one
-  was started through it), on `metacomputer stop`, or on `metacomputer hub stop`.
+  `DRIVER_MODE`, `COORD_GUARD`, …) is refused while anything uses the hub, and
+  told what; otherwise the hub restarts with that client's settings. That's looked
+  at again when the restart is made: with something using the hub by then, the
+  restart is off (never kept for later) and the client asks again.
+- **When it ends.** After `HUB_IDLE` (10 minutes) with nothing using it, on
+  `metacomputer stop`, or on `metacomputer hub stop`. What uses it (`in_use`, the
+  same for idle exit, a restart for other settings and `hub stop --if-idle`): a
+  client, a call in flight or left running, a driver recording (it asks the driver
+  before exiting while one was started through it), and a key a site made that's
+  held or on display in a window (`metacomputer secrets held` lists them), which
+  would be dropped and its window's shield ended with the hub.
 - **Multiplexing.** Each client's JSON-RPC ids are rewritten on the way to the
   driver (`c<client>.<n>`) and restored on the way back, so each answer reaches
   only its client. `initialize`, `tools/list`, `ping` and `logging/setLevel` are

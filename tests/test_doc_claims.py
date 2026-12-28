@@ -2431,6 +2431,17 @@ CLAIMS = [
                     r"leased calls outlived their limit, and, with `MCP_HUB=off`, the end of the bridge's own connection "
                     r"once its last client has gone, whether the core's own teardown or the bridge's close ends it",
      lambda m: teardown_gated()),
+    ("SECURITY.md", r"The hub's own exit when idle \(`HUB_IDLE`\) and its restart for a client with other settings ask the "
+                    r"same, so a key isn't dropped, nor a window's display ended while it still shows one, because nobody was "
+                    r"connected: the hub stays until the hold has ended, and that client is refused and told what keeps it",
+     lambda m: one_question()),
+    ("architecture.md", r"with something using the hub by then, the restart is off \(never kept for later\)",
+     lambda m: one_question()),
+    ("architecture.md", r"What uses it \(`in_use`, the same for idle exit, a restart for other settings and `hub stop "
+                        r"--if-idle`\): a client, a call in flight or left running, a driver recording",
+     lambda m: one_question()),
+    ("docs/commands.md", r"The hub exits after this long with nothing using it: no client, no call or driver recording "
+                         r"running, no key a site made held or on display", lambda m: one_question()),
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
      lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
@@ -6823,6 +6834,25 @@ def claude_start_checks_handoff():
     return (pre.index("owners.open_handoff()") < pre.index('if not o["override"]:')
             and "raise Failed(EXIT_REFUSED, owners.handoff_refusal(handoff))" in pre
             and start.index("precheck(transport, o)") < start.index("get_token("))
+
+
+def one_question():
+    """Every stop of the hub that nobody asked for looks at one thing (mcp_hub.in_use), a held key and a window that shows
+    one included: `hub stop --if-idle`, idle exit and a restart for other settings, each when it's made too."""
+    hub = hub_src()
+    fn = lambda name: hub[hub.index(f"    def {name}("):hub.index("\n    def ", hub.index(f"    def {name}(") + 1)]  # noqa: E731
+    free = {"clients": [], "driver": {"pending": 0, "left_running": 0}, "recordings": 0, "secrets_held": 0,
+            "secrets_shown": False, "idle_s": 600}
+    uses = ({"clients": [{}]}, {"driver": {"pending": 1, "left_running": 0}}, {"driver": {"pending": 0, "left_running": 1}},
+            {"recordings": 1}, {"secrets_held": 1}, {"secrets_shown": True})
+    return (mcp_hub.in_use(free) is mcp_hub.idle_reason(free) is None
+            and all(mcp_hub.in_use(dict(free, **u)) and mcp_hub.idle_reason(dict(free, **u)) == mcp_hub.in_use(dict(free, **u))
+                    for u in uses)
+            and "or in_use(self.use_report()):\n            return 0.0" in fn("idle_for")
+            and "why = in_use(use)" in fn("on_hello") and "if self.server and not why:" in fn("on_hello")
+            and "used = in_use(self.hub.use_report())" in fn("_gated_stop")
+            and fn("_gated_stop").index("owners.acting()") < fn("_gated_stop").index("in_use(")
+            and "self.gated_why = None        # made now, or off" in hub)
 
 
 def teardown_gated():

@@ -4497,7 +4497,11 @@ screen stays masked when read again in its window, without a hold. **What stays 
 the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older
 code than this install (started before an update or a pull) and can't answer, the refusal says so and to run
 `metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:
-no client connected, no call running, no recording, nothing held or shown.
+no client connected, no call running, no recording, nothing held or shown. The hub's own exit when idle (`HUB_IDLE`) and
+its restart for a client with other settings ask the same, so a key isn't dropped, nor a window's display ended while it
+still shows one, because nobody was connected: the hub stays until the hold has ended, and that client is refused and
+told what keeps it. (On a cloud computer that pauses when nothing is connected, the hub's connection keeps it running
+meanwhile.)
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in

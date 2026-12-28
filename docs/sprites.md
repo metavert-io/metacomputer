@@ -61,7 +61,8 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 `secrets fill` and `token` (below). `list`, `--on sprites` and `default` know it.
 
 - **Sleep and wake.** The hub holds its SSH connection while it's used and lets go after `HUB_IDLE` (10 minutes) with
-  no client; about 10 s later Fly pauses the Sprite. `metacomputer stop` closes this Mac's connections now (the hub, a
+  nothing using it; about 10 s later Fly pauses the Sprite. (A key a site made uses it too, while it's held or a window
+  still shows it: `metacomputer secrets held` lists them.) `metacomputer stop` closes this Mac's connections now (the hub, a
   recording, the live view's tunnel, the vault's API proxy tunnel), and says so if one is still open. The next command wakes it, with Firefox and everything else as they were. Every
   connection's tunnel runs through `lib/proxywrap.py` (the vault's through `mcomp-vault _tunnel`), which ends Fly's
   `sprite proxy` when ssh goes: a tunnel left open would keep the Sprite awake, and billing.

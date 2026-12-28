@@ -726,6 +726,140 @@ def lifecycle_checks():
     r.stop()
 
 
+def own_stop_checks():
+    """The stops the hub decides on itself (idle exit, a restart for a client with other settings) wait for what `hub stop
+    --if-idle` waits for: a key a site made that's held, or on display, uses the hub like a client does. A restart that
+    can't be made when its turn comes is off, not kept for later."""
+    print("the hub's own stops: a held key, a shield, and a restart that can't be made")
+
+    def logged(r, words, n0=0):
+        with open(mcp_hub.paths(r.env)["log"]) as f:
+            f.seek(n0)
+            return words in f.read()
+
+    def stays(r, long_idle=False):
+        """Is the hub still up after its loop has looked three more times whether it's idle? long_idle: when its last use
+        was long ago."""
+        real, seen = r.hub.idle_for, []
+        if long_idle:
+            r.hub.last_activity = time.time() - 9999
+        r.hub.idle_for = lambda: seen.append(real()) or seen[-1]
+        try:
+            return wait_until(lambda: len(seen) >= 3 or not r.t.is_alive(), 20) and r.t.is_alive()
+        finally:
+            r.hub.idle_for = real
+
+    def refused(r):
+        """What a client with other settings is told; None when it's let in."""
+        try:
+            mcomp_sdk.Hub(env=dict(r.env, MCOMP_COORD_GUARD="off"), timeout=20).connect().close()
+        except mcp_hub.HubError as e:
+            return str(e)
+
+    def hold(cap):
+        cap.register("mc-example-value-0123456789", W, 50, None, "a password")
+        cap.displays.clear()                             # (held, and on display in no window)
+
+    def show(cap):
+        cap.register("mc-example-value-0123456789", W, 50, None, "a password")
+        cap.ttl = 0                                      # (past its time, but its window still shows it)
+
+    def let_go(cap):
+        cap.ttl = 0
+        cap.release()
+        cap.end()
+    kinds = {"a held value": hold, "a window that shows one": show,
+             "a `secrets capture --begin` shield": lambda cap: cap.begin(W, None, 60)}
+    for name, begin in kinds.items():
+        r = Running()
+        begin(r.hub.capture)
+        kept = stays(r, long_idle=True)
+        still = bool(r.hub.capture.held_values() or r.hub.capture.any_shield())
+        let_go(r.hub.capture)
+        r.t.join(20)
+        check(f"idle exit waits for {name}; the hub exits once that's over", kept and still and not r.t.is_alive()
+              and (r.server.why or "").startswith("idle"), (kept, still, r.server.why))
+
+    r = Running()
+    told, wrong = {}, []
+    for name, begin in kinds.items():
+        r.hub.capture.ttl = 300
+        begin(r.hub.capture)
+        told[name] = refused(r)
+        if not (told[name] and "coord_guard" in told[name] and "it holds a key a site made" in told[name]
+                and "secrets held`" in told[name] and r.t.is_alive()
+                and (r.hub.capture.held_values() or r.hub.capture.any_shield())):
+            wrong.append(name)
+        let_go(r.hub.capture)
+    check("a client with other settings doesn't restart a hub with " + ", ".join(kinds) + ": it's told what keeps it, and "
+          "how to list it", not wrong, (wrong, told))
+    h = client(r, session="rec")
+    h.call("start_recording", {})
+    h.close()
+    wait_until(lambda: not r.hub.active_clients(), 10)
+    msg = refused(r)
+    check("…nor one with a driver recording and no client (it says that, not that others use the hub)",
+          msg and "a recording is running" in msg and "other client" not in msg and r.t.is_alive(), msg)
+    h = client(r, session="rec")
+    h.call("stop_recording", {})
+    h.close()
+    wait_until(lambda: not r.hub.active_clients(), 10)
+    msg = refused(r)
+    r.t.join(10)
+    check("…and with nothing using it, it restarts", msg is None and not r.t.is_alive(), msg)
+    mcp_hub.stop_hub(r.env)
+
+    # Decided on as nothing used the hub; then something came before its turn.
+    r = Running()
+    h = client(r)
+    h.call("whoami", {})
+    n0 = os.path.getsize(mcp_hub.paths(r.env)["log"])
+    r.server.stop("settings changed", gated=True)
+    off = wait_until(lambda: not r.t.is_alive() or logged(r, "not stopping (settings changed): 1 client(s) connected", n0), 20)
+    try:
+        again = h.call("whoami", {}).structured.get("driver_pid")
+    except mcp_hub.HubError as e:
+        again = str(e)
+    h.close()
+    check("a client that came since the hub decided to restart for another's settings isn't cut off, and the restart isn't "
+          "made after it either", off and isinstance(again, int) and stays(r), (off, again, r.t.is_alive()))
+
+    hl = mcomp_sdk.Hub(env=r.env, kind="sdk", timeout=1).connect() if r.t.is_alive() else None
+    if hl is not None:
+        go = os.path.join(TD, "own-stop-slow")
+        hl.call("slow", {"until": go})                   # (given up on after a second; it still runs in the driver)
+        hl.close()
+        wait_until(lambda: not r.hub.active_clients(), 10)
+        n0 = os.path.getsize(mcp_hub.paths(r.env)["log"])
+        r.server.stop("settings changed", gated=True)
+        off = wait_until(lambda: not r.t.is_alive() or logged(r, "not stopping (settings changed): a call is still running",
+                                                              n0), 20)
+        open(go, "w").close()
+        ended = wait_until(lambda: not r.hub.pending, 20)
+        check("a restart put off by a call that's still running isn't made when the call ends", off and ended and stays(r),
+              (off, ended, r.t.is_alive()))
+    r.stop()
+    clear_claims()
+
+    r = Running()
+    real, tried = owners.acting, []
+
+    def busy(*_a, **_k):
+        tried.append(1)
+        raise TimeoutError("busy")
+    owners.acting = busy
+    try:
+        r.server.stop("settings changed", gated=True)
+        asked = wait_until(lambda: tried, 20)
+    finally:
+        owners.acting = real
+    check("a restart that can't have the dispatch lock is off (the client that wants it asks again)", asked and stays(r),
+          (asked, r.t.is_alive()))
+    r.stop()
+    mcp_hub.stop_hub(r.env)
+    clear_claims()
+
+
 def limit_checks():
     print("message limits and a client that stops reading")
     old = (mcp_hub.MAX_CLIENT_MSG, mcp_hub.MAX_UPSTREAM_MSG, mcp_hub.MAX_BACKLOG_MSGS, mcp_hub.MAX_BACKLOG_BYTES,
@@ -6557,6 +6691,7 @@ def main():
         multiplex_checks()
         session_checks()
         lifecycle_checks()
+        own_stop_checks()
         limit_checks()
         owner_checks()
         handoff_checks()

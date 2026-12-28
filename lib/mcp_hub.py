@@ -23,8 +23,9 @@ a Unix socket). The hub serves only peers that run as this user (LOCAL_PEERCRED 
 SO_PEERCRED), and a client checks the socket's folder and the hub's user id the
 same way before it sends anything. A lock on RUN_DIR/hub/hub.pid keeps it to one
 hub per VM. A client starts it when it isn't running; it exits after HUB_IDLE
-with no client, no recording and no call still running, or on
-`metacomputer stop` / `metacomputer hub stop`.
+with nothing using it (in_use: a client, a call still running, a recording, a key
+a site made that's held or on display), or on `metacomputer stop` / `metacomputer
+hub stop`.
 
 With MCP_HUB=off the same core runs inside each client process instead
 (lib/mcomp_sdk.py), with its own connection: today's direct path, the same guards.
@@ -1152,8 +1153,9 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             mine, theirs = self.settings, p["settings"]
             differs = sorted(k for k in set(mine) | set(theirs) if str(mine.get(k, "")) != str(theirs.get(k, "")))
             if differs:
-                others = [c for c in self.active_clients() if c is not client]
-                if self.server and not others and not self.pending and not self.recordings and self.held_for_handoff():
+                use = self.use_report(but=client)
+                why = in_use(use)
+                if self.server and not why and self.held_for_handoff():
                     client.send({"jsonrpc": "2.0", "id": mid, "error": {
                         "code": -32002, "data": {"code": "hub_settings_differ", "differs": differs},
                         "message": ("The metacomputer hub for this VM has other settings (" + ", ".join(differs) +
@@ -1161,17 +1163,24 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                                     "handoff): restarting it now could close what they're working in. Try again once "
                                     "the handoff has ended.")}})
                     return False
-                if self.server and not others and not self.pending and not self.recordings:
+                if self.server and not why:
                     client.send({"jsonrpc": "2.0", "id": mid, "error": {
                         "code": -32001, "message": "the hub is restarting with this client's settings",
                         "data": {"code": "hub_restarting", "differs": differs}}})
                     self.note(f"settings changed ({', '.join(differs)}); restarting for client pid {client.peer_pid}")
-                    self.server.stop("settings changed", gated=True)   # under the dispatch lock, if no handoff opened
+                    self.server.stop("settings changed", gated=True)   # under the dispatch lock, if still unused then
+                elif why and not use["clients"]:
+                    client.send({"jsonrpc": "2.0", "id": mid, "error": {
+                        "code": -32002, "data": {"code": "hub_settings_differ", "differs": differs},
+                        "message": (f"The metacomputer hub for this VM has other settings ({', '.join(differs)}) and can't "
+                                    f"restart with this client's now: {why}. Try again once that's over, or ask the user "
+                                    f"before running `{CLI} hub stop` (it ends a running call or recording and drops a "
+                                    "held key).")}})
                 else:
                     client.send({"jsonrpc": "2.0", "id": mid, "error": {
                         "code": -32002, "data": {"code": "hub_settings_differ", "differs": differs},
-                        "message": (f"The metacomputer hub for this VM serves {len(others)} other client(s) with different "
-                                    f"settings ({', '.join(differs)}). Let them finish, or ask the user before running "
+                        "message": (f"The metacomputer hub for this VM serves {len(use['clients'])} other client(s) with "
+                                    f"different settings ({', '.join(differs)}). Let them finish, or ask the user before running "
                                     f"`{CLI} hub stop` (it disconnects them).")}})
                 return False
         sess = p.get("session")
@@ -2845,8 +2854,17 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def busy(self):
         return bool(self.active_clients()) or bool(self.pending)
 
+    def use_report(self, but=None):
+        """What uses this hub now, as its status says it (what in_use reads). but: a client to leave out."""
+        self.capture.sweep()                         # a key past its time isn't held any more
+        return {"clients": [c.describe() for c in self.active_clients() if c is not but],
+                "driver": {"pending": len(self.pending),
+                           "left_running": sum(len(lease["keys"]) for lease in list(self.leases.values()))},
+                "secrets_held": len(self.capture.held_values()), "secrets_shown": self.capture.any_shield(),
+                "recordings": len(self.recordings)}
+
     def idle_for(self):
-        if self.busy() or self.recording_active():
+        if self.busy() or self.recording_active() or in_use(self.use_report()):
             return 0.0
         if self.held_for_handoff():
             self.last_activity = time.time()     # the idle time starts again once the handoff has ended
@@ -2854,17 +2872,18 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         return time.time() - self.last_activity
 
     def status(self):
+        use = self.use_report()
         return {"pid": self.pid, "mode": "local" if self.local else "hub", "vm": self.settings.get("vm_name"),
                 "started": self.started, "uptime_s": int(time.time() - self.started),
                 "idle_s": int(self.idle_for()) if not self.busy() else 0,
                 "idle_exit_s": int(self.server.idle_s) if self.server else None,
-                "clients": [c.describe() for c in self.active_clients()],
+                "clients": use["clients"],
                 "driver": {"connected": self.connected(), "since": self.up_since if self.connected() else None,
-                           "pending": len(self.pending),
+                           "pending": use["driver"]["pending"],
                            "acting": sum(1 for p in list(self.pending.values()) if p.get("acting")),
-                           "left_running": sum(len(lease["keys"]) for lease in list(self.leases.values()))},
-                "recordings": len(self.recordings), "coord_guard": "on" if self.coord_on else "off",
-                "secrets_held": len(self.capture.held_values()), "secrets_shown": self.capture.any_shield(),
+                           "left_running": use["driver"]["left_running"]},
+                "recordings": use["recordings"], "coord_guard": "on" if self.coord_on else "off",
+                "secrets_held": use["secrets_held"], "secrets_shown": use["secrets_shown"],
                 "key_guard": self.key_mode, "replay_guard": self.replay_mode,
                 "browser_pacing": self.settings["browser_pacing"],
                 "socket": None if self.local else self.paths["sock"], "lessons": lessons_status(self.env)}
@@ -3019,8 +3038,8 @@ class Server:
 
     def stop(self, why="stopped", gated=False):
         """Stop serving. gated: the hub's own decision (a restart for other settings; idle exit goes the same way): the
-        run loop makes it only under the dispatch lock with no handoff open, and keeps the lock through the
-        connection's end; with a handoff open, the restart is dropped and idle exit waits. An explicit stop (a
+        run loop makes it only under the dispatch lock with no handoff open and nothing using the hub, and keeps the
+        lock through the connection's end; else the restart is dropped and idle exit waits. An explicit stop (a
         signal: `metacomputer hub stop`, `metacomputer stop`, which look for a handoff themselves) isn't gated."""
         if gated:
             self.gated_why = why
@@ -3039,21 +3058,23 @@ class Server:
             return 0.0
 
     def _gated_stop(self, why):
-        """True once the stop is made: the dispatch lock held (until close()) and no handoff open."""
-        hold = contextlib.ExitStack()
+        """True once the stop is made: the dispatch lock held (until close()), no handoff open and nothing using the
+        hub (in_use; a client that came since counts). One that can't be made now is off, never kept for later: idle
+        exit is decided anew, and a client that still wants other settings asks again."""
+        idle, hold = why.startswith("idle"), contextlib.ExitStack()
         try:
             hold.enter_context(owners.acting())
+            used = in_use(self.hub.use_report())
+            if idle and not used and self._idle_for() < self.idle_s:
+                used = "it was used moments ago"
         except owners.HandoffOpen:
+            used = "the user has the computer (a handoff)"
+        except Exception as e:      # noqa: BLE001  (what can't be checked isn't stopped)
+            used = f"it couldn't be checked ({type(e).__name__})"
+        if used:
             hold.close()
-            if self.gated_why:
-                self.hub.note(f"not stopping ({self.gated_why}): the user has the computer (a handoff)")
-                self.gated_why = None
-            return False
-        except (OSError, TimeoutError):
-            hold.close()
-            return False
-        if self.hub.pending or self.hub.recordings or (why.startswith("idle") and self._idle_for() < self.idle_s):
-            hold.close()                         # it's no longer idle, or a call started meanwhile
+            if not idle:
+                self.hub.note(f"not stopping ({why}): {used}")
             return False
         self.teardown_hold, self.why, self.stopping = hold, why, True
         return True
@@ -3107,8 +3128,10 @@ class Server:
         try:
             while not self.stopping:
                 why = self.gated_why
-                if why and self._gated_stop(why):
-                    break
+                if why:
+                    self.gated_why = None        # made now, or off
+                    if self._gated_stop(why):
+                        break
                 try:
                     conn, _ = s.accept()
                 except socket.timeout:
@@ -3396,10 +3419,10 @@ IDLE_STOP_MIN_S = 5
 IDLE_STOP_LOCK_S = 10
 
 
-def idle_reason(st):
-    """Why a running hub (its own status report, as query_status returns it) isn't idle, or None when it is: no client
-    connected, no call pending or left running, no recording, no key a site made held or shown (its secrets_held and
-    secrets_shown), and nothing for IDLE_STOP_MIN_S."""
+def in_use(st):
+    """What uses a hub now, by its own report (query_status, use_report), or None: a client connected, a call pending or
+    left running, a recording, a key a site made held or shown (its secrets_held and secrets_shown). What every stop
+    nobody asked for looks at: `hub stop --if-idle` (idle_reason), idle exit, a restart for other settings."""
     if not isinstance(st, dict):
         return "its status couldn't be read"
     drv = st.get("driver") if isinstance(st.get("driver"), dict) else {}
@@ -3416,6 +3439,15 @@ def idle_reason(st):
         # (stopping it would drop a key a site made before it's captured; a hub from before this field says nothing)
         return secretmask.for_this_computer("it holds a key a site made, or a window shows one (`metacomputer secrets "
                                             "held` lists them)")
+    return None
+
+
+def idle_reason(st):
+    """Why a running hub (its own status report, as query_status returns it) isn't idle, or None when it is: nothing
+    uses it (in_use), and nothing has for IDLE_STOP_MIN_S."""
+    why = in_use(st)
+    if why:
+        return why
     idle = st.get("idle_s")
     if not isinstance(idle, (int, float)) or idle < IDLE_STOP_MIN_S:
         return "it was used moments ago"

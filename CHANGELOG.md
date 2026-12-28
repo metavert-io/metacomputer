@@ -299,6 +299,9 @@ All notable changes to metacomputer are recorded here. The format follows
   refused a batch with a step's mode written another way. What the hub checks before input (a browser that ignores
   background input, a computer that has none, input devices that were reset) reads the same mode, for the batch and for
   each of its steps.
+- **A restart of the hub for other settings no longer cuts off a client that connected meanwhile** (`lib/mcp_hub.py`).
+  What uses the hub is looked at again when the restart is made. If something does, the restart is off, instead of being
+  made as soon as no call is running, and the client that wanted it is told why when it asks again.
 
 ### Security
 
@@ -314,6 +317,12 @@ All notable changes to metacomputer are recorded here. The format follows
   computer's in tool, resource and prompt lists and in the handshake too, as in every other answer: fresh from the
   driver, from a saved copy, and in what the bridge answers before its first call. An answer the hub can't finish
   marking is withheld (the client gets only the hub's words), and the marking takes work in proportion to the answer.
+- **The hub stays while it holds a key a site made, or a window still shows one** (`lib/mcp_hub.py` in_use; SECURITY.md
+  "What holds the computer, and ending a hold"). Its exit when idle (`HUB_IDLE`) and its restart for a client with other
+  settings look at the same things as `metacomputer hub stop --if-idle` now, so neither drops the key or ends the
+  window's shield. That client is told what keeps the hub; `metacomputer secrets held` lists it, and `metacomputer secrets
+  release` ends it. On a cloud computer that pauses when nothing is connected, the hub's connection keeps it running
+  until then.
 
 ## [0.10.0] - 2026-12-23
 
