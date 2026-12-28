@@ -2458,6 +2458,8 @@ def first_look_checks(td):
     private = 'tcp   ESTAB  0      0             203.0.113.5:40112       10.0.0.9:5432 users:(("worker",pid=9,fd=3))\n'
     public = 'tcp   ESTAB  0      0             203.0.113.5:40114   198.51.100.9:443  users:(("worker",pid=9,fd=4))\n'
     logs = 'udp   ESTAB  0      0             203.0.113.5:40116   192.168.7.9:514  users:(("rsyslogd",pid=8,fd=6))\n'
+    asks = 'udp   ESTAB  0      0             203.0.113.5:40118   192.168.7.1:53   users:(("dnsmasq",pid=7,fd=12))\n'
+    resolver = 'tcp   ESTAB  0      0             203.0.113.5:40120   192.168.7.1:53   users:(("systemd-resolve",pid=601,fd=20))\n'
     kernel = "udp   UNCONN 0      0                       0.0.0.0:51820      0.0.0.0:*\n"
     odd = 'tcp   LISTEN 0      5                       0.0.0.0:8080       0.0.0.0:*    users:(("a\x1b[2Jb",pid=9,fd=3))\n'
     nfs = "192.168.1.20:/media /mnt/media nfs4 rw,vers=4.2,clientaddr=203.0.113.5,addr=192.168.1.20 0 0\n"
@@ -2479,6 +2481,10 @@ def first_look_checks(td):
         "a program that uses a database on the private network": (dict(sockets=private), ["worker", "10.0.0.9"]),
         "one that sends its log to another computer there": (dict(sockets=logs), ["rsyslogd", "192.168.7.9"]),
         "with EGRESS=off, a program that uses anything outside": (dict(sockets=public, egress="off"), ["worker", "198.51.100.9"]),
+        "a DNS server at home that programs ask themselves, not through systemd-resolved": (dict(files={
+            "/etc/resolv.conf": "# the router\nsearch lan\nnameserver 192.168.7.1\nnameserver 169.254.0.53\nnameserver 198.51.100.53\n"}),
+            ["DNS", "(192.168.7.1, 169.254.0.53)", "systemd-resolved"]),
+        "a resolver of its own that asks one at home": (dict(sockets=asks), ["dnsmasq", "192.168.7.1"]),
         "a folder of another machine's": (dict(files={"/proc/mounts": root + nfs}), ["/mnt/media", "192.168.1.20"]),
         "a disk over the network": (dict(files={"/sys/class/iscsi_session/session1/targetname": "iqn.2026-01.com.example:a\n"}), ["iSCSI"]),
         "a desktop of its own": (dict(prepare=link("/usr/lib/systemd/system/gdm3.service", unit)), ["gdm3"]),
@@ -2495,6 +2501,8 @@ def first_look_checks(td):
     passes = {
         "nothing but SSH": {}, "a folder of a machine on the internet": dict(files={"/proc/mounts": root + far}),
         "a program that uses something on the internet": dict(sockets=public),
+        "a DNS server on the internet that programs ask themselves": dict(files={"/etc/resolv.conf": "nameserver 198.51.100.53\n"}),
+        "systemd-resolved asking the router, over TCP": dict(sockets=resolver),
         "Tailscale, serving nothing": dict(answers={"tailscale serve status --json": "{}\n"}),
         "root's own SSH keys (its SSH sign-in ends: the page says so)": dict(files={"/root/.ssh/authorized_keys": key}),
         "the desktop of a setup that was taken off": dict(prepare=link("/usr/lib/systemd/system/lightdm.service", unit),

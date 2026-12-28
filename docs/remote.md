@@ -48,12 +48,13 @@ stays as you have it too: when automatic updates are off, the desktop and its br
 
 **It looks before it changes anything.** What these changes would end, it names, and stops with nothing changed:
 programs that other computers can reach (a website, a database, a VPN), programs that talk to private addresses, folders
-and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH key. Stop, move or remove what
-it names and build again (`metacomputer --vm work build`), or take another server. It sees only what's there at that
-moment: not a copy to a NAS that runs at night, say, nor an account that signs in with a password. One thing it learns
-later, when its accounts, firewall and SSH settings are in place: whether the desktop's packages can go beside yours. If
-apt would have to take one of yours off, it names it and stops before any package is installed or upgraded (`vm delete
-work --remove-from-server` takes the rest off again).
+and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH key, a DNS server at a private
+address that programs ask without `systemd-resolved`. Stop, move or remove what it names and build again (`metacomputer
+--vm work build`), or take another server. It sees only what's there at that moment: not a copy to a NAS that runs at
+night, say, nor an account that signs in with a password. One thing it learns later, when its accounts, firewall and SSH
+settings are in place: whether the desktop's packages can go beside yours. If apt would have to take one of yours off, it
+names it and stops before any package is installed or upgraded (`vm delete work --remove-from-server` takes the rest off
+again).
 
 ```bash
 metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port 22] [--egress internet|off]

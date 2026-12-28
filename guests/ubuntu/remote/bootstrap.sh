@@ -60,7 +60,7 @@ found() { [ -z "$1" ] || FOUND="$FOUND"$'\n'"  - $2"; }     # WHAT (nothing: not
 # awk's part: from lines of ss or /proc/mounts, who does what, said as "who (what, what); who (what)", eight each at most.
 LIST='
   function name(s) { if (!sub(/.*users:\(\("/, "", s)) return "a program without a name here"; sub(/".*/, "", s); return s }
-  function host(s) { sub(/:[^:]*$/, "", s); sub(/%.*/, "", s); gsub(/[][]/, "", s); sub(/^::ffff:/, "", s); return s }
+  function host(s) { sub(/:[^:]*$/, "", s); sub(/%.*/, "", s); gsub(/\[|\]/, "", s); sub(/^::ffff:/, "", s); return s }
   function port(s) { sub(/.*:/, "", s); return s }
   function itself(a) { return a ~ /^127\./ || a == "::1" }
   function cut(a) {          # an address the setup lets nothing out to
@@ -90,14 +90,19 @@ look_first() {
   got="$(tailscale serve status --json 2>/dev/null | tr -d '[:space:]' || true)"
   case "$got" in ''|'{}'|null) ;;
     *) found yes "what Tailscale serves (tailscale serve status lists it). The setup closes every port but SSH's" ;; esac
-  # Nor SSH sessions, a cloud's own programs at its metadata service (169.254: the setup ends that on purpose), and the
-  # resolver's, the clock's and the DHCP client's questions, which the setup lets out.
+  # Nor SSH sessions, a cloud's own programs at its metadata service (169.254: the setup ends that on purpose), and
+  # systemd-resolved's questions, the clock's and the DHCP client's, which the setup lets out.
   got="$(printf '%s\n' "$sockets" | list '
     $2 != "ESTAB" || $1 == "tcp" && index(ssh, " " port($5) " ") { next }
-    { to = host($6); p = port($6) }
-    itself(to) || to ~ /^169\.254\./ || $1 == "udp" && (p == 53 || p == 67 || p == 123 || p == 547) { next }
-    cut(to) { add(name($0), to) }')"
+    { to = host($6); p = port($6); who = name($0) }
+    itself(to) || to ~ /^169\.254\./ || p == 53 && who == "systemd-resolve" { next }
+    $1 == "udp" && (p == 67 || p == 123 || p == 547) { next }
+    cut(to) { add(who, to) }')"
   found "$got" "programs that talk to other computers: $got. The setup lets nothing out $out"
+  # Without systemd-resolved's own address there (127.0.0.53, as Ubuntu comes), every program asks for names itself.
+  got="$({ cat /etc/resolv.conf 2>/dev/null || true; } | list '
+    $1 == "nameserver" && !itself($2) && (cut($2) || $2 ~ /^169\.254\./) { add("/etc/resolv.conf", $2) }')"
+  found "$got" "a DNS server that programs ask themselves: $got. The setup lets only systemd-resolved's questions out $out"
   got="$(list '
     $3 !~ /^(nfs4?|cifs|smb3|ceph|fuse\.(sshfs|glusterfs))$/ { next }
     { to = $4; if (!sub(/.*,addr=/, "", to)) to = ""; sub(/,.*/, "", to) }

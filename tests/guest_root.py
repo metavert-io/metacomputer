@@ -68,6 +68,7 @@ class GuestRoot:
         self.write("/etc/environment", 'PATH="/usr/bin"\n')
         self.write("/etc/fstab", "")
         self.write("/etc/hosts", "127.0.0.1 localhost\n")
+        self.write("/etc/resolv.conf", "# Its stub, systemd-resolved's.\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n")
         self.write("/etc/passwd", f"root:x:0:0:root:{self.d}/root:/bin/bash\n")
         self.write("/etc/group", "root:x:0:\nsudo:x:27:\nautologin:x:900:\n")
         self.write("/proc/meminfo", "MemTotal:        8000000 kB\n")
