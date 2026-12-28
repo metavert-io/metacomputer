@@ -2801,13 +2801,13 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
   look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
   thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
-  may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, or you
-  drop it (`cloud teardown aws --forget`, at your own terminal). An allocation or a launch whose answer was lost is
-  never taken for nothing: it stays unresolved, with its region, said and listed until its tags show what it made (a host
-  that may be billing, an instance that may be on it) or, for a launch, its dedicated host is released. A host is claimed
-  (a `metacomputer-claim` tag, read back, and again before the launch) so two setups, on one Mac or two, never take one,
-  and no sweep releases one under a setup; the policy's `CreateTags` for it may set that tag alone, on a host already
-  tagged as metacomputer's.
+  may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
+  Mac released the host (its record says so), or when you drop it (`cloud teardown aws --forget`, at your own terminal).
+  An allocation or a launch whose answer was lost is never taken for nothing: it stays unresolved, with its region, said
+  and listed until its tags show what it made (a host that may be billing, an instance that may be on it) or, for a
+  launch, its dedicated host is released. A host is claimed (a `metacomputer-claim` tag, read back, and again before the
+  launch) so two setups, on one Mac or two, never take one, and no sweep releases one under a setup; the policy's
+  `CreateTags` for it may set that tag alone, on a host already tagged as metacomputer's.
 - **The host's own boundary, set up by your Mac.** Its own security group (SSH in only), network ACL (every private
   range refused both ways) and subnet, as a computer's; no key pair and no instance profile; IMDSv2 with a hop limit of
   1 until the setup is done (its VMs are a hop further), then the metadata service turned off at the instance and read

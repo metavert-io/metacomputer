@@ -98,4 +98,9 @@ SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be
 SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	if not known_here(api, name, rec):\n            raise Refused(unseen_words(name, rec))
 SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	unseen(R, name, rec, again)\n                    continue
 SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	if cut_off and isinstance(e, Unseen):\n            raise
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	    with R.mac_lock(LOCK):\n        for name, rec in records(R).items():\n            if rec.get("host") == hid and rec.get("region") == region:
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	released=lambda hid: note_released(R, api.region, hid))
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	tell(release_due(R, ad.api, keep))
+SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	if rec.get("host") and not is_released(rec):\n                if api.dedicated_host(rec["host"]) is not None:
+docs/aws.md	gone only once a command here released it, which its record\s+says from then on	adapter.py	            if ok and released is not None:\n                released(h["id"])
 docs/aws.md	drops\s+the record and what your Mac keeps of the host; it's refused while anything of it shows	machost.py	if shown:\n            raise Refused(f"operation {op} ({name}) has

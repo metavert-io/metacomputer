@@ -2891,13 +2891,13 @@ def mh_name_under_lock(td):
         fresh_records(R)
         real_swept = machost.swept
 
-        def meanwhile(ad, keep):
+        def meanwhile(R_, ad, keep):
             # another setup (another region) takes ec2-mac-1 while this one is between its choice and its lock
             import storage
             machost.write_rec(R, "ec2-mac-1", {"provider": "aws", "region": "us-west-2", "op": OP3, "state": "making",
                                                "pid": os.getpid(), "pstart": storage.proc_start(os.getpid()),
                                                "mac": machost.MAC_ID})
-            return real_swept(ad, keep)
+            return real_swept(R_, ad, keep)
         machost.swept = meanwhile
         try:
             rc, ans, err = pick(R, allocate_host=True)
@@ -3557,6 +3557,160 @@ def mh_own_region_down(td):
         nothing_here()
 
 
+def mh_release_noted(td):
+    # a dedicated host released by a command about another host: its own record says so, and goes, once EC2 shows nothing
+    # of it any more
+    day = datetime.timedelta(hours=25)
+    status = A(cmd="cloud", action="status", provider="aws")
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        def kept_beside(n=1):
+            """A new account: ec2-mac-1 ready with both its places taken, and N more hosts, ended and kept for their 24
+            hours, which are over now. The kept hosts' ids."""
+            h.__init__()
+            h.host_quota, h.scrub_reads = n + 1, 1
+            fresh_records(R)
+            on.clear()
+            for i in range(n + 1):
+                pick(R, allocate_host=True)
+                on[f"ec2-mac-{i + 1}"] = ["m1", "m2"]
+            for i in range(n):
+                on.pop(f"ec2-mac-{i + 2}")
+                pick(R, action="end", host=f"ec2-mac-{i + 2}")
+            h.now += day
+            return [machost.read_rec(R, f"ec2-mac-{i + 2}").get("host") for i in range(n)]
+
+        def host_removed():
+            on.clear()
+            return pick(R, action="end", host="ec2-mac-1")
+
+        def vm_placed():
+            on["ec2-mac-1"] = ["m1"]
+            return pick(R, vm_name="m2")
+
+        def says(name):
+            return machost.read_rec(R, name).get("host_state")
+
+        def later():
+            """The next command for Amazon EC2, once EC2 shows nothing of these hosts any more: what it said."""
+            for d in (h.hosts, h.ins, h.subnets, h.acls, h.sgs, h.vpcs, h.igws, h.rts):
+                d.clear()
+            return quiet(R.sweep_first, status)[1]
+        for what, does in (("host remove of another host", host_removed), ("a VM placed on another host", vm_placed)):
+            hid, = kept_beside()
+            rc, _a, err = does()
+            check(f"{what} releases a dedicated host whose 24 hours are over, says so, and notes it in that host's record",
+                  rc == 0 and h.hosts[hid]["state"] == "released" and f"released the dedicated host {hid}" in err
+                  and says("ec2-mac-2") == "released" and says("ec2-mac-1") in (None, "allocated"),
+                  (rc, err, machost.records(R)))
+            err = later()
+            check("...so once EC2 no longer shows it, its record goes, and nothing says that it may still bill",
+                  "ec2-mac-2" not in machost.records(R) and hid not in err, (err, machost.records(R)))
+
+        def refused():
+            h.fail["ReleaseHosts"] = (403, "UnauthorizedOperation", 1)
+
+        def not_done():
+            h.a_ReleaseHosts = lambda p: {"successful": [], "unsuccessful": [
+                {"error": {"code": "Client.InternalError", "message": "not now"}, "resourceId": p["HostId.1"]}]}
+
+        def unanswered():
+            h.drop["ReleaseHosts"] = 99
+        for what, breaks in (("EC2 refuses", refused), ("EC2 answers isn't done", not_done),
+                             ("gets no answer", unanswered)):
+            hid, = kept_beside()
+            breaks()
+            _rc, _a, err = vm_placed()
+            h.__dict__.pop("a_ReleaseHosts", None)
+            noted = says("ec2-mac-2")
+            said = later()
+            check(f"a release that {what} isn't noted: once EC2 shows nothing of the host, its record stays, and it's said "
+                  "that it may still bill", noted == "allocated" and hid in said and "would still bill" in said
+                  and says("ec2-mac-2") == "allocated", (noted, err, said, machost.records(R)))
+        hid, = kept_beside()
+        h.lose["ReleaseHosts"] = 1
+        _rc, _a, err = vm_placed()
+        check("a release EC2 took, but whose answer was lost (sent again, EC2 knows no such host to release): its state shows "
+              "it's released, and it's noted", h.hosts[hid]["state"] == "released" and says("ec2-mac-2") == "released"
+              and f"released the dedicated host {hid}" in err, (err, h.hosts, machost.records(R)))
+        first, second = kept_beside(2)
+        real = h.a_ReleaseHosts
+
+        def one_only(p):
+            if p["HostId.1"] == second:
+                raise Err("UnauthorizedOperation", "made up", 403)
+            return real(p)
+        h.a_ReleaseHosts = one_only
+        _rc, _a, err = vm_placed()
+        h.__dict__.pop("a_ReleaseHosts", None)
+        check("two hosts due, and an error at the second: the first one's release is noted all the same, the second's isn't",
+              h.hosts[first]["state"] == "released" and says("ec2-mac-2") == "released"
+              and h.hosts[second]["state"] != "released" and says("ec2-mac-3") == "allocated", (err, machost.records(R)))
+        # one dedicated host, set up twice within its 24 hours: two records name it
+        kept_beside(0)
+        host_removed()                      # (ended past its 24 hours: released, its record gone)
+        h.host_quota = 1
+        pick(R, allocate_host=True)
+        pick(R, action="end", host="ec2-mac-1")
+        pick(R)                             # the same host used again, as ec2-mac-2
+        same = [machost.read_rec(R, n).get("host") for n in ("ec2-mac-1", "ec2-mac-2")]
+        h.now += day
+        pick(R, action="end", host="ec2-mac-2")
+        left = sorted(machost.records(R)), says("ec2-mac-1")
+        err = later()
+        check("a dedicated host two records name, released as the second one's ended: noted in the first one's too, which goes "
+              "with no word that it may still bill", same[0] and same[0] == same[1] and left == (["ec2-mac-1"], "released")
+              and not machost.records(R) and same[0] not in err, (same, left, err, machost.records(R)))
+        # noted under the lock picks and ends take, and only where the record names that host in that region
+        hid, = kept_beside()
+        machost.write_rec(R, "ec2-mac-7", {"state": "ended", "region": "eu-west-1", "host": hid, "host_state": "allocated",
+                                           "op": OP3})
+        locked, under, real_lock, real_write = [], [], R.mac_lock, machost.write_rec
+
+        @contextlib.contextmanager
+        def lock(name):
+            with real_lock(name):
+                locked.append(name)
+                try:
+                    yield
+                finally:
+                    locked.pop()
+
+        def write(R_, name, rec):
+            under.extend([(name, list(locked))] if rec.get("host_state") == "released" else [])
+            return real_write(R_, name, rec)
+        R.mac_lock, machost.write_rec = lock, write
+        try:
+            vm_placed()
+        finally:
+            R.mac_lock, machost.write_rec = real_lock, real_write
+        check("...noted under the lock picks and ends take, and not in a record that names a host of that id in another region",
+              under == [("ec2-mac-2", [machost.LOCK])] and says("ec2-mac-7") == "allocated", (under, machost.records(R)))
+        # what's said of a released host whose clean-up isn't finished, or whose setup was cut off
+        hid, = kept_beside()
+        vm_placed()
+        rec = machost.read_rec(R, "ec2-mac-2")
+        machost.write_rec(R, "ec2-mac-2", dict(rec, abandon_error="made up"))
+        err = later()
+        row = next((x for x in machost.kept(R) if x["name"] == "ec2-mac-2"), {})
+        check("a released host whose clean-up isn't finished, and nothing of which is found: its record stays, says that the "
+              "host was released, and never that it may still bill", row.get("dedicated_host_released") is True
+              and "still bill" not in str(row) and "nothing of it bills" in str(row.get("clean_up"))
+              and "still bill" not in err, (row, err))
+        got, err = quiet(machost.forget, R, rec["op"])
+        check("...and dropping it says nothing of a host that may bill", got == "ec2-mac-2" and "may still be there" not in err
+              and "ec2-mac-2" not in machost.records(R), (got, err))
+        hid, = kept_beside()
+        rec = dict(machost.read_rec(R, "ec2-mac-2"), state="making", pid=dead_pid(), pstart="x", mac=machost.MAC_ID)
+        machost.write_rec(R, "ec2-mac-2", rec)
+        api.release_host(hid)
+        machost.note_released(R, REGION, hid)
+        _rc, err = quiet(R.sweep_first, status)
+        check("a cut-off setup whose dedicated host was released meanwhile: ended, saying so, not that the host stays "
+              "allocated", "was released already" in err and "stays allocated" not in err
+              and "ec2-mac-2" not in machost.records(R), (err, machost.records(R)))
+
+
 def mh_malformed_host_remove(td):
     # host remove of a host whose settings can't be read
     h = StandIn()
@@ -3657,7 +3811,8 @@ def mh_reservation_retry(td):
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
-                   mh_own_region_down, mh_malformed_host_remove, mh_hosted_billing, mh_reservations, mh_reservation_retry)
+                   mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
+                   mh_reservations, mh_reservation_retry)
 
 
 def manifest_options():

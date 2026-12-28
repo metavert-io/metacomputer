@@ -370,8 +370,9 @@ All notable changes to metacomputer are recorded here. The format follows
   record of a host that went on billing was dropped. Its settings, its key and its record now stay, and `host remove`,
   `cloud status aws` and `cloud teardown aws` say why and how to go on; its record keeps the account's number, to name
   it. If you've looked in the EC2 console and it isn't there: `metacomputer cloud teardown aws --forget OPERATION`, in
-  your own terminal. `host remove` without credentials now changes nothing, and a host's record that can't be read is
-  listed. If you use more than one AWS account, look once under Dedicated Hosts in each.
+  your own terminal. The record of a host that a command released says so, and goes by itself. `host remove` without
+  credentials now changes nothing, and a host's record that can't be read is listed. If you use more than one AWS
+  account, look once under Dedicated Hosts in each.
 - **`vm create` for a computer elsewhere works with `SSH_AUTH=cert` in this Mac's settings** (`scripts/vm-commands.sh`).
   It always failed: it copied the setting, which only a VM on this Mac can have, into the new computer's settings, where
   it's refused; for a VM on an EC2 Mac host, only after a host had been picked or set up. The certificates' settings are

@@ -504,13 +504,14 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   instance on it); an allocation that never shows is dropped only by `cloud teardown aws --forget OPERATION`, once
   nothing shows under its tags in the region it was asked for in.
 - **A host that isn't found isn't taken for gone.** Another AWS account's key gets the same "not found" for a host that
-  runs, and bills, in yours. So a host of this checkout's is gone only while something else recorded for it (its dedicated
-  host or its instance, which EC2 shows for a while after they end, its security group, its network) is still found with
-  the same key. Otherwise nothing is ended or forgotten: `host remove` refuses, the host's settings, its key and its
-  record stay as they were, and `cloud status aws` and `cloud teardown aws` say so, with the account it was made in when
-  the record has it. Run it again with the key it was made with. If you've looked in the EC2 console and nothing of it is
-  there (another Mac released it, say), `metacomputer cloud teardown aws --forget OPERATION`, in your own terminal, drops
-  the record and what your Mac keeps of the host; it's refused while anything of it shows.
+  runs, and bills, in yours. So a host of this checkout's is gone only once a command here released it, which its record
+  says from then on, or while something else recorded for it (its dedicated host or its instance, which EC2 shows for a
+  while after they end, its security group, its network) is still found with the same key. Otherwise nothing is ended or
+  forgotten: `host remove` refuses, the host's settings, its key and its record stay as they were, and `cloud status
+  aws` and `cloud teardown aws` say so, with the account it was made in when the record has it. Run it again with the
+  key it was made with. If you've looked in the EC2 console and nothing of it is there (another Mac released it, say),
+  `metacomputer cloud teardown aws --forget OPERATION`, in your own terminal, drops the record and what your Mac keeps
+  of the host; it's refused while anything of it shows.
 - `vm delete NAME --forget` (its host doesn't answer) ends nothing there: for the host's last VM it says the host keeps
   billing, and the command that ends it (`metacomputer host remove ec2-mac-N`, with the credentials).
 - A VM on an EC2 Mac host says what its host bills: `metacomputer --vm NAME status` and `rates` give the dedicated host's

@@ -1242,21 +1242,27 @@ class AWSAPI(API):
             return True, "released already"     # (it was there a moment ago)
         bad = [x for x in ec2.items(d.get("unsuccessful")) if isinstance(x, dict)]
         if bad or hid not in [x for x in ec2.items(d.get("successful")) if isinstance(x, str)]:
+            h = self.host_shown(hid)
+            if h is not None and h["state"] not in HOST_LIVE:
+                return True, "released already"     # (an earlier sending of this one took it, and its answer was lost)
             err = (bad[0].get("error") if bad and isinstance(bad[0].get("error"), dict) else {}) or {}
             return False, self.scrub(f"Amazon EC2 didn't release it ({err.get('code') or 'no reason given'}: "
                                      f"{err.get('message') or ''})".replace(": )", ")"))
         return True, "released"
 
-    def sweep_hosts(self, keep=()):
+    def sweep_hosts(self, keep=(), released=None):
         """Releases every dedicated host of metacomputer's in this region that has no instance and whose 24 hours are
         over, but those in `keep` (one a create is about to use) and those a setup has a live claim on (here or on
         another Mac: releasable). Each is read by its id again first (release_host), so it's safe to run any time and
-        again. [(id, released, why)] for each that was due."""
+        again. `released(id)` is called as soon as one is, whatever happens with the next. [(id, released, why)] for each
+        that was due."""
         out = []
         for h in self.hosts():
             if h["id"] in keep or not self.releasable(h):
                 continue
             ok, why = self.release_host(h["id"])
+            if ok and released is not None:
+                released(h["id"])
             out.append((h["id"], ok, why))
         return out
 
