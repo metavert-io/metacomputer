@@ -820,6 +820,8 @@ UNSEEN = {
         "caption": '<table style="background:#222; color:#fff"><caption id=T>Total $1.00</caption><tr><td>Cart</td></tr></table>',
         "cut-short": '<div style="background:#222 content-box; padding-top:20px; color:#fff"><p id=T style="margin-top:-20px">Total $1.00</p></div>',
         "round-corner": '<p id=T style="background:#222; border-radius:50%; width:380px; height:40px; font-size:10px; line-height:10px; color:#fff">$1.00</p>',
+        "layer-beside": '<p id=T class="backed aside part-insists" style="color:#fff">Total $1.00</p>',
+        "round-layer": '<p id=T class="backed rounded part-insists" style="height:40px; font-size:10px; line-height:10px; color:#fff">$1.00</p>',
         "thin-line": '<div style="position:absolute; left:0; top:8px; width:300px; height:2px; background:#222"></div><p id=T style="position:relative; color:#fff">Total $1.00</p>',
         "masked-layer": '<div style="position:absolute; inset:0; background:#222; mask-image:linear-gradient(transparent, transparent)"></div><p id=T style="position:relative; color:#fff">Total $1.00</p>'},
     "their size": {
@@ -873,6 +875,11 @@ UNSEEN = {
         "part-of-nothing": '<p id=T>Total $1.00</p><i class="lid part-insists"></i>',
         "behind-its-card": '<div class="insists" style="background:#fff"><p id=T style="pointer-events:auto; position:relative; z-index:-1">Total $1.00</p></div>',
         "inert-part": '<p id=T>Total $1.00</p><div inert class="covered" style="position:absolute; inset:0"></div>',
+        "inert-rows-part": '<p id=T>Total $1.00</p><div inert class="lid" style="height:1px"></div>',
+        "inert-boxless-part": '<p id=T>Total $1.00</p><div inert class="lid" style="display:contents"></div>',
+        "inert-part-hangs-out": '<p id=T>Total $1.00</p><div inert class="raised" style="height:4px"></div>',
+        "inert-with-no-place": '<p id=T>Total $1.00</p><div inert style="display:inline-block; vertical-align:top; z-index:-1; margin-top:-30px; width:400px; height:40px; background:#fff"></div>',
+        "inert-flex-item": '<div style="display:flex"><p id=T style="width:200px">Total $1.00</p><div inert style="z-index:1; margin-left:-200px; width:200px; background:#fff"></div></div>',
         "in-an-inert-box": '<p id=T>Total $1.00</p><div inert style="position:absolute; inset:0"><div style="height:40px; background:#fff">Total $9.00</div></div>',
         "inert": '<p id=T>Total $1.00</p><div inert style="position:absolute; inset:0; background:#fff">Total $9.00</div>',
         "insists": '<p id=T>Total $1.00</p><div style="position:absolute; inset:0; background:#fff; pointer-events:none !important">Total $9.00</div>',
@@ -958,6 +965,7 @@ SEEN = {
         "dark-before": '<p id=T class="backed" style="color:#fff">Total $2.00</p>',
         "dark-card-insists": '<div class="insists" style="background:#222; color:#fff"><p id=T style="pointer-events:auto">Total $2.00</p></div>',
         "dark-before-insists": '<p id=T class="backed part-insists" style="color:#fff">Total $2.00</p>',
+        "dark-before-of-the-row": '<p id=T class="lies-behind part-insists" style="color:#fff">Total $2.00</p>',
         "dark-in-an-inert-box": '<div inert style="position:absolute; inset:0"><div style="height:40px; background:#222"></div></div><p id=T style="position:relative; color:#fff">Total $2.00</p>',
         "dark-gradient": '<div style="background:linear-gradient(#111, #333)"><p id=T style="color:#fff">Total $2.00</p></div>',
         "picture-colour": f'<div style="{PICTURE} background-color:#123"><p id=T style="color:#fff">Total $2.00</p></div>',
@@ -989,6 +997,10 @@ SEEN = {
         "faint-part": '<p id=T class="covered part-insists part-faint">Total $2.00</p>',
         "closed-drawer": '<p id=T>Total $2.00</p><div inert style="position:absolute; inset:0"><div style="position:absolute; inset:0"></div></div>',
         "folded-menu": '<div inert style="position:absolute; height:0; width:400px; overflow:hidden"><p class="starred" style="background:#fff">Tea, cups and saucers</p></div><p id=T>Total $2.00</p>',
+        "menu-folded-in-a-line": '<div style="height:0; overflow:hidden"><span style="position:relative"><b inert style="position:absolute; left:0; top:0; width:400px; height:40px; background:#fff">Tea</b></span></div>'
+                                 '<p id=T>Total $2.00</p>',
+        "list-with-marks": '<p id=T>Total $2.00</p><ul inert class="ticked" style="margin:0"><li>Free shipping</li></ul>',
+        "flex-item-behind": '<div style="display:flex"><p id=T style="width:200px">Total $2.00</p><div inert style="z-index:-1; margin-left:-200px; width:200px; background:#eef">Tea</div></div>',
         "next-slide": '<div style="position:absolute; left:200px; width:200px; overflow:hidden"><div style="position:relative; left:-200px; width:400px"><p inert style="background:#222">Tea</p></div></div>'
                       '<p id=T>Total $2.00</p>',
         "glass-bar": '<div style="background:rgba(255, 255, 255, .72); backdrop-filter:saturate(180%) blur(20px)"><p id=T>Total $2.00</p></div>',
@@ -1003,6 +1015,9 @@ DIGITS_HTML = """<!doctype html><meta charset="utf-8"><title>digits</title><styl
 .part-off::after{display:none} .part-hidden::after{visibility:hidden} .part-faint::after{opacity:.05} .lid::after{content:""; position:absolute; inset:0; background:#fff}
 .tinted{position:relative; z-index:0} .tinted::after{content:""; position:absolute; inset:0; background:#eef; z-index:-1} .deal::before{content:"Tea for two"; display:block} .starred::before{content:"\\2605 "} .noted::after{content:"in all"; display:block}
 .backed{position:relative; z-index:0} .backed::before{content:""; position:absolute; inset:0; background:#111; z-index:-1} .scrolls::before{overflow:scroll}
+.aside::before{width:400px; margin-left:200px} .rounded::before{border-radius:50%} .lies-behind::before{content:""; position:absolute; inset:0; background:#111; z-index:-1}
+.raised{position:relative} .raised::after{content:""; position:absolute; left:0; bottom:0; width:400px; height:40px; background:#fff}
+.ticked li{list-style:none} .ticked li::before{content:""; position:absolute; margin-left:-20px; width:10px; height:10px; background:#0a0}
 .ringed, .shimmers{position:relative} .ringed::after{content:""; position:absolute; inset:-2px; border:2px solid #05f; pointer-events:none}
 .shimmers::after{content:""; position:absolute; inset:0; background:linear-gradient(90deg, transparent, rgba(255, 255, 255, .5), transparent)}
 .blocks{position:relative; z-index:0} .blocks::before{content:"\\2588\\2588\\2588\\2588\\2588\\2588"; position:absolute; left:0; top:0; font-size:30px; line-height:20px; z-index:-1}
@@ -1033,6 +1048,10 @@ POPOVER_HTML = """<!doctype html><meta charset="utf-8"><title>popover</title><st
 BACKED_HTML = """<!doctype html><meta charset="utf-8"><title>backed</title><style>body{margin:0; color:#fff} .card{position:relative; background:#fff; color:#000}
 body::before{content:""; position:fixed; inset:0; z-index:-1; background:#111} @layer page{body::before{pointer-events:none !important}}</style>
 <p id="on-it">Total $2.00</p><div class="card"><p id="in-a-card">Total $2.00</p></div><p id="lost" style="color:#121212">Total $1.00</p>"""
+# ...and on one whose root or body has a colour besides: a body's is the whole page's, under the layer, unless the root has its own.
+BACKED = {"backed": BACKED_HTML, "backed-on-white": BACKED_HTML.replace("<style>", "<style>html{background:#fff} "),
+          "backed-in-white": BACKED_HTML.replace("<style>body{", "<style>body{background:#fff; "),
+          "backed-by-root": BACKED_HTML.replace("<style>", "<style>html{background:#fff} ").replace("body::before", "html::before")}
 LAYERS_HTML = """<!doctype html><meta charset="utf-8"><title>layers</title><style>.behind, .toasts, .cart{position:fixed; inset:0}
 @layer page{.behind, .toasts{pointer-events:none !important} .behind div, .toasts b{pointer-events:auto !important}}</style>
 <div class="behind" style="z-index:1"><div style="width:100%; height:100%; background:#222; color:#fff">Shop</div></div>
@@ -1113,7 +1132,7 @@ def chrome_suite(td, chrome):
     open(os.path.join(a_dir, "totals2.html"), "w").write(TOTALS2_HTML)
     open(os.path.join(a_dir, "long.html"), "w").write(LONG_HTML)
     for name, html in (("digits", DIGITS_HTML), ("dark", DARK_HTML), ("painted", PAINTED_HTML), ("popover", POPOVER_HTML), ("layers", LAYERS_HTML),
-                       ("backed", BACKED_HTML), ("forms", FORMS_HTML)):
+                       *BACKED.items(), ("forms", FORMS_HTML)):
         open(os.path.join(a_dir, name + ".html"), "w").write(html)
     for d in (a_dir, b_dir):
         open(os.path.join(d, "frame.html"), "w").write(FRAME_HTML)
@@ -1327,9 +1346,10 @@ def chrome_suite(td, chrome):
         layers = totals("layers", ("cart",))
         check("chrome: a total between two layers over the whole window that let clicks through, whatever the page's style says of them, is read "
               "as shown: one behind it, and one in front with nothing drawn on it there", layers["cart"] == (True, "Total $2.00"), layers)
-        backed = totals("backed", ("on-it", "in-a-card", "lost"))
-        check("chrome: ...so is one on a page whose background is drawn by such a layer, right on it or in a card, but not one in its colour",
-              [backed[k][0] for k in ("on-it", "in-a-card", "lost")] == [True, True, False], backed)
+        backed = {name: totals(name, ("on-it", "in-a-card", "lost")) for name in BACKED}
+        check("chrome: ...so is one on a page whose background is drawn by such a layer, right on it or in a card, but not one in its colour, "
+              "whatever colour the page's root or body has besides",
+              all([got[k][0] for k in ("on-it", "in-a-card", "lost")] == [True, True, False] for got in backed.values()), backed)
         for how, first in (("a form round it, over it or itself", ""), ("...the same when the form's fields and the page's pictures take every "
                                                                       "name that a form and the document have", TAKE_NAMES)):
             seen = totals("forms", FORMS, first)
