@@ -56,11 +56,13 @@ folder (`providers/<name>/mint.py`).
 
 `metacomputer secrets mint --rules` shows the kinds set up (never a credential), the rules, and every key minted
 (names, ids, fingerprints, where it went, when it expires or is due). In your own terminal:
-- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it;
+- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it (one
+  that couldn't delete everything says what's done and what's left: run it again);
 - `metacomputer secrets mint resolve NS/NAME`: when a mint got no usable answer from the vendor (a timeout, a cut
   connection), a key may exist there that the vault can't name, so the name can't be minted again until you've looked
-  at the vendor (`mint --rules` says what for and when; delete any such key there) and run this (a rotation cut off
-  before the answer was recorded gets the key it was replacing back, with its destinations);
+  at the vendor (`mint --rules` says what for and when, and `secrets status` that there is one; delete any such key there)
+  and run this. Nothing else ends it: after a revoke it stays listed (a rotation cut off before the answer was recorded
+  gets the key it was replacing back, with its destinations);
 - `metacomputer secrets mint retry NS/NAME` finishes a delivery or a rotation's old-key delete when no rule covers it any
   more (an agent's retry needs a rule, as a mint does);
 - `metacomputer secrets rule remove ID` removes a mint rule (only you can);

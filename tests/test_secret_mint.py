@@ -25,6 +25,9 @@ made at run time (no file in the repository holds one). Covered:
   - asking once outside the rules (capture-policy --outside-rules ask), never for a rotation; a locked vault;
   - the Python an adapter runs with: every folder and link on the way to it root's, as it's named, and the program they
     lead to the one that's stored and run (a setup stored by an earlier version too);
+  - a key the vendor may have made is never forgotten: a mint cut off before its answer and then revoked, an earlier
+    version's records, an answer naming another target, a kind set up again or removed while a key is being made, a revoke
+    that stops halfway;
   - the admin credential and the minted values in no output, no log, no audit record, no event and no file the run
     made (but the owner's stores, which hold the minted values by design).
 
@@ -32,7 +35,9 @@ Run: python3 tests/test_secret_mint.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_mint.py   (skip building)
 """
 import datetime
+import fcntl
 import glob
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -658,7 +663,7 @@ class Vault:
             for want, say in answers:
                 p.expect(want)
                 if say is not None:
-                    p.send(say)
+                    p.send(say() if callable(say) else say)
             try:
                 rc = p.wait(wait)
             except AssertionError:          # (still waiting for an answer it shouldn't have asked for: a failure, never a refusal)
@@ -1180,6 +1185,16 @@ def cut_lines(name):
     return open(cut(name)).read().splitlines() if os.path.exists(cut(name)) else []
 
 
+def until(cond, seconds=60):
+    """Waits for COND, the sign that something has got there; whether it came within SECONDS."""
+    end = time.time() + seconds
+    while not cond():
+        if time.time() > end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def restart_unlock(v, **env):
     """The unlock process ended at its terminal, and another started with ENV's changes to its environment."""
     v.unlock.send("\x03")
@@ -1188,6 +1203,27 @@ def restart_unlock(v, **env):
     v.unlock.close()
     v.env.update(env)
     v.start_unlock()
+
+
+def cut_off(v, *argv):
+    """A mint whose unlock process is stopped while the vendor makes the key, before its answer is recorded."""
+    if os.path.exists(cut("started")):
+        os.remove(cut("started"))
+    n_made = len(cut_lines("made"))
+    open(cut("hold"), "w").close()
+    th = threading.Thread(target=lambda: v.mint(*argv))
+    th.start()
+    up = until(lambda: os.path.exists(cut("started")))
+    old = v.unlock
+    os.kill(old.pid, signal.SIGKILL)
+    os.waitpid(old.pid, 0)
+    outputs.append(old.text())
+    old.close()
+    th.join(60)
+    os.remove(cut("hold"))
+    made = until(lambda: len(cut_lines("made")) > n_made)       # (the vendor made it, and nobody heard)
+    v.start_unlock()
+    return up and made
 
 
 def fix_checks(v, store, deploy, flaky_flag, paths):
@@ -1556,15 +1592,41 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
               and "unknown" not in json.dumps(j) and r2.returncode == 0, (j, e, j2))
 
     cut_py = os.path.join(TD, "adapters", "cut.py")
+    tokens = {"now": rand(24)}
     CUT_SETUP = ["mint-setup", "cut-key", "--adapter", cut_py, "--python"]
 
-    def set_up(*args, python=PY, token=None):
-        """`mint setup cut-key` at the owner's terminal (TOKEN typed, or the credential kept)."""
-        return owner_tty(v, [*CUT_SETUP, python, *args], [("a token: ", token + "\n")] if token else ())
+    def set_up(*args, python=PY, token=None, meanwhile=None):
+        """`mint setup cut-key` at the owner's terminal (TOKEN typed, or the credential kept), MEANWHILE run before it's typed."""
+        def typed():
+            if meanwhile:
+                meanwhile()
+            return token + "\n"
+        if token:
+            tokens["before"], tokens["now"] = tokens["now"], token
+        return owner_tty(v, [*CUT_SETUP, python, *args], [("a token: ", typed)] if token else ())
+
+    def vendor_made(kid, target, token):
+        """A key the stand-in made for another target than the one asked for, as its own list has it."""
+        with open(cut("made"), "a") as f:
+            f.write(f"{kid} {hashlib.sha256(token.encode()).hexdigest()[:16]} {target}\n")
+
+    def possible(name):
+        return entry_of(v, name).get("unknowns") or []
+
+    def in_status(name):
+        """The possible keys of NAME that `secrets status --json` lists."""
+        return [x for x in json.loads(v.run("status", "--json").stdout or "{}").get("mint_unknowns", []) if x.get("name") == name]
+
+    def resolve(name):
+        """`mint resolve NAME`, answered yes (exit None when it has nothing to ask about)."""
+        try:
+            return owner_tty(v, ["mint-resolve", name], [("Type yes: ", "yes\n")])
+        except AssertionError as e:
+            return None, str(e)
 
     def _c0():
         open(cut_py, "w").write(CUT % (TD + "/",))
-        rc, out = set_up(token=rand(24))
+        rc, out = set_up(token=tokens["now"])
         rc2, out2 = owner_tty(v, ["rule", "add", "mint", "--kind", "cut-key", "--targets", "spy", "--names", "cut/*", "--to", "keys", "--to", "flaky",
                                   "--rotate", "--lifetime", "7d", "--passphrase"])
         check("(a stand-in of its own for what follows: its kind and a rotation rule into keys, then flaky)", rc == rc2 == 0, (out[-200:], out2[-200:]))
@@ -1627,10 +1689,211 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
             restart_unlock(v)
         check("(the suite's own Python again)", rc == 0, out[-200:])
 
+    def _set_race():
+        # What a setup keeps is worked out on the vault as it is when it's written, not as it was before the credential was typed.
+        box = {}
+        first = tokens["now"]
+        rc, out = set_up("--replace", token=rand(24), meanwhile=lambda: box.setdefault("r", v.mint("cut-key", "--for", "spy", "--as", "cut/RACE")))
+        r, j = box.get("r", (None, {}))
+        check("a key minted while you type a kind's new credential: mint setup says it keeps the earlier setup", r is not None and r.returncode == 0
+              and rc == 0 and "earlier setup (cut/RACE)" in out, (j, out[-400:]))
+        rc, out = owner_tty(v, ["mint-revoke", "cut/RACE"])
+        check("...and it's deleted at the vendor with the credential that made it", rc == 0 and j.get("key_id") in cut_lines("gone")
+              and first != tokens["now"], out[-300:])
+
+    def _remove_race():
+        # `mint remove` looks at the live keys as it takes the kind out, not at what it read before: a key minted meanwhile.
+        vfile, lock = os.path.join(VDIR, "vault.json"), os.path.join(VDIR, "vault.lock")
+        was = open(vfile, "rb").read()
+        r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/REMOVE")
+        now = open(vfile, "rb").read()
+        fd = os.open(lock, os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        open(vfile, "wb").write(was)
+        p = ts.Pty([v.bin, "mint-remove", "cut-key"], v.env)
+        p.expect("Vault passphrase")
+        p.send(PASS + "\n")
+        # It has read the vault once it waits for the vault's lock to write it.
+        waits = until(lambda: "vault.lock" in subprocess.run(["/usr/sbin/lsof", "-p", str(p.pid)], capture_output=True, text=True).stdout, 30)
+        open(vfile, "wb").write(now)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+        rc = p.wait(60)
+        out = p.text()
+        outputs.append(out)
+        p.close()
+        kinds = [k["kind"] for k in json.loads(v.run("mint-info", "--json").stdout or "{}").get("kinds", [])]
+        check("mint remove of a kind a key was minted with after it read the vault: refused, naming the key; the kind stays", r.returncode == 0
+              and waits and rc != 0 and "still live (cut/REMOVE)" in out and "cut-key" in kinds, (j, waits, out[-300:], kinds))
+        rc, out = owner_tty(v, ["mint-revoke", "cut/REMOVE"])
+        check("...which your revoke still deletes at the vendor", rc == 0 and j.get("key_id") in cut_lines("gone"), out[-300:])
+        rc, out = owner_tty(v, ["mint-remove", "cut-key"])
+        check("...and once every key of the kind is revoked and every possible one resolved, `mint remove` goes ahead", rc == 0, out[-300:])
+
+    def _cut_first():
+        # A first mint cut off before its answer, then revoked: the key the vendor may have made stays listed.
+        cut_ok = cut_off(v, "cut-key", "--for", "spy", "--as", "cut/FIRST")
+        e = entry_of(v, "cut/FIRST")
+        rc, out = owner_tty(v, ["mint-revoke", "cut/FIRST"])
+        r = v.run("mint-info")
+        line = next((x for x in r.stdout.splitlines() if x.startswith("  cut/FIRST ")), "")
+        kept = possible("cut/FIRST")
+        check("revoking a mint cut off before the vendor's answer keeps the key the vendor may have made: for what, its name there "
+              "and when, in mint --rules, and the revoke says to resolve it", cut_ok and e.get("state") == "pending" and rc == 0
+              and entry_of(v, "cut/FIRST").get("state") == "revoked" and len(kept) == 1 and kept == e.get("unknowns")
+              and kept[0]["vendor_name"].startswith("metacomputer cut/FIRST ") and "mint resolve cut/FIRST" in out
+              and "the vendor may hold a key for spy" in line and "still hold the deleted key's value" not in line, (e, kept, out[-400:], line))
+        st, text = in_status("cut/FIRST"), v.run("status").stdout
+        check("...so do `secrets status` and its --json", [(x.get("kind"), x.get("target"), x.get("vendor_name")) for x in st]
+              == [("cut-key", "spy", kept[0]["vendor_name"] if kept else None)] and "mint resolve cut/FIRST" in text, (st, text[-400:]))
+        r2, j2 = v.mint("cut-key", "--for", "spy", "--as", "cut/FIRST", "--rotate")
+        r3 = v.run("mint-retry", "cut/FIRST", "--json")
+        rc4, out4 = owner_tty(v, ["mint-revoke", "cut/FIRST"])
+        rc5, out5 = owner_tty(v, ["mint-remove", "cut-key"])
+        check("...and until you resolve it no new mint takes the name, no retry or second revoke drops it, and its kind can't be removed",
+              r2.returncode == 2 and "mint resolve cut/FIRST" in j2.get("reason", "") and r3.returncode == 2 and rc4 != 0
+              and "mint resolve cut/FIRST" in out4 and rc5 != 0 and "still live (cut/FIRST)" in out5 and possible("cut/FIRST") == kept,
+              (j2, r3.stdout[-200:], out4[-200:], out5[-300:]))
+        rc, out = resolve("cut/FIRST")
+        check("...mint resolve is what ends it", rc == 0 and not possible("cut/FIRST") and not in_status("cut/FIRST")
+              and "mint resolve cut/FIRST" not in v.run("status").stdout, (out[-300:], in_status("cut/FIRST")))
+
+    def _cut_rotation():
+        # The same for a rotation: the key it was replacing is deleted, the one that may exist stays listed.
+        r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/ROT")
+        cut_ok = cut_off(v, "cut-key", "--for", "spy", "--as", "cut/ROT", "--rotate")
+        rc, out = owner_tty(v, ["mint-revoke", "cut/ROT"])
+        e = entry_of(v, "cut/ROT")
+        check("revoking a rotation cut off before the vendor's answer deletes the key it was replacing (its destinations named) and "
+              "keeps the one that may exist", r.returncode == 0 and cut_ok and rc == 0 and j.get("key_id") in cut_lines("gone")
+              and "no longer works: flaky, keys." in out and "mint resolve cut/ROT" in out and e.get("state") == "revoked" and "old_key_id" not in e
+              and len(possible("cut/ROT")) == 1, (e, out[-500:]))
+        rc, out = resolve("cut/ROT")
+        check("...mint resolve ends that, and doesn't bring the deleted key back", rc == 0 and entry_of(v, "cut/ROT").get("state") == "revoked"
+              and not possible("cut/ROT"), out[-300:])
+
+    def _cut_older():
+        # Records an earlier version (or another) left: a mint with no answer and nothing listed, a state this one doesn't know.
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec = {"kind": "cut-key", "target": "spy", "targets": ["keys"], "dests": [], "created": now}
+        for name, more in (("cut/OLD1", {"state": "pending"}), ("cut/OLD2", {"state": "unknown"}), ("cut/OLD3", {"state": "minting"}),
+                           ("cut/OLD4", {"state": "active", "key_id": "9", "interrupted": "metacomputer cut/OLD4 " + now}),
+                           ("cut/OLD5", {"state": "rotating", "key_id": "9"})):
+            f = os.path.join(TD, "rec.json")
+            json.dump(dict(rec, vendor_name=f"metacomputer {name} {now}", **more), open(f, "w"))
+            rc0, _ = owner_tty(v, ["test-mint-record", name, f])
+            was = possible(name)
+            rc, out = owner_tty(v, ["mint-revoke", name])
+            e = entry_of(v, name)
+            rc2, out2 = resolve(name)
+            check(f"revoking a record another version left ({more['state']}{', a recovery note' if 'interrupted' in more else ''}"
+                  f"{', a key' if 'key_id' in more else ''}): the possible key stays listed until mint resolve", rc0 == 0 and rc == 0 and len(was) == 1
+                  and e.get("state") == "revoked" and [(x["target"], x["vendor_name"]) for x in e.get("unknowns", [])]
+                  == [(x["target"], x["vendor_name"]) for x in was] and rc2 == 0 and not possible(name), (was, e, out[-300:], out2[-200:]))
+
+    def _half():
+        # A revoke that stops halfway: what it deleted is written down, and never delivered.
+        r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/HALF")
+        first = j.get("key_id")
+        open(flaky_flag, "w").close()
+        r2, j2 = v.mint("cut-key", "--for", "spy", "--as", "cut/HALF", "--rotate")
+        os.remove(flaky_flag)
+        second = j2.get("key_id")
+        open(cut("fail"), "w").write(f"{first}\n")
+        rc, out = owner_tty(v, ["mint-revoke", "cut/HALF"])
+        e = entry_of(v, "cut/HALF")
+        check("a revoke whose second key the vendor doesn't delete: the first one's deletion is written down (revoked, the old key still "
+              "to go), and it says what's done, who holds a dead key and what to run", r.returncode == 0 and r2.returncode == 4 and first and second
+              and second in cut_lines("gone") and first not in cut_lines("gone") and rc == 4 and e.get("state") == "revoked"
+              and e.get("old_key_id") == first and f"key {second} deleted" in out and f"deleting key {first} failed" in out
+              and "run it again" in out.lower() and "still hold cut/HALF from a key that's deleted now" in out and "nothing was changed" not in out,
+              (j2, e, out[-700:]))
+        had = open(store_file(deploy, "cut/HALF")).read() if os.path.exists(store_file(deploy, "cut/HALF")) else ""
+        n = len(cut_lines("runs"))
+        r3 = v.run("mint-retry", "cut/HALF", "--json")
+        r4, j4 = v.mint("cut-key", "--for", "spy", "--as", "cut/HALF", "--rotate")
+        line = next((x for x in v.run("mint-info").stdout.splitlines() if x.startswith("  cut/HALF ")), "")
+        check("...a retry sends the deleted key nowhere, and a new mint waits: both, and mint --rules, name the owner's revoke", r3.returncode == 2
+              and "mint revoke cut/HALF" in r3.stdout and r4.returncode == 2 and "mint revoke cut/HALF" in j4.get("reason", "")
+              and "(mint revoke deletes it)" in line and len(cut_lines("runs")) == n
+              and open(store_file(deploy, "cut/HALF")).read() == had, (r3.stdout[-300:], j4, line))
+        os.remove(cut("fail"))
+        rc, out = owner_tty(v, ["mint-revoke", "cut/HALF"])
+        e = entry_of(v, "cut/HALF")
+        check("...run again, the revoke deletes the rest", rc == 0 and first in cut_lines("gone") and e.get("state") == "revoked"
+              and "old_key_id" not in e and "flaky" in out, (e, out[-400:]))
+
+    def _elsewhere():
+        # The vendor says it made the key for another target than the one asked for: never delivered as this one's.
+        n = len(cut_lines("runs"))
+        vendor_made("77", "other", tokens["now"])
+        json.dump({"outcome": "created", "key_id": "77", "target": "other", "value": "cutvalue" + rand(20)}, open(cut("answer.json"), "w"))
+        r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/ELSE")
+        os.remove(cut("answer.json"))
+        e = entry_of(v, "cut/ELSE")
+        check("a key the vendor made for another target than the one asked for: delivered nowhere, kept as unknown with its id, where "
+              "the vendor says it is", r.returncode == 4 and "mint resolve cut/ELSE" in j.get("reason", "") and "another target" in j.get("reason", "")
+              and "refused" not in j.get("reason", "") and not os.path.exists(store_file(store, "cut/ELSE")) and e.get("state") == "unknown"
+              and [(x["target"], x.get("key_id")) for x in e.get("unknowns", [])] == [("other", "77")] and len(cut_lines("runs")) == n + 1, (j, e))
+        rc, out = owner_tty(v, ["mint-revoke", "cut/ELSE"])
+        check("...and your revoke deletes it there", rc == 0 and "77" in cut_lines("gone") and not possible("cut/ELSE"), out[-300:])
+        for name, ans, what in (("cut/ELSE2", {"outcome": "created", "key_id": "78", "target": "Not a target!", "value": "cutvalue" + rand(20)},
+                                 "for one the vault can't record: kept with no id, so nothing is deleted in the wrong place"),
+                                ("cut/ELSE3", {"outcome": "not_created", "error": "bad_answer", "target": "other"},
+                                 "\"not made\", but for another target, and not deleted there: kept too")):
+            json.dump(ans, open(cut("answer.json"), "w"))
+            r, j = v.mint("cut-key", "--for", "spy", "--as", name)
+            os.remove(cut("answer.json"))
+            e = entry_of(v, name)
+            rc, out = resolve(name)
+            check(f"...{what}", r.returncode == 4 and "mint resolve " + name in j.get("reason", "") and "Not a target" not in r.stdout
+                  and not os.path.exists(store_file(store, name)) and e.get("state") == "unknown" and len(e.get("unknowns", [])) == 1
+                  and "key_id" not in e["unknowns"][0] and rc == 0, (j, e, out[-200:]))
+
+    def _late_setup():
+        # The kind set up again, or removed, after a mint was checked and before its record is reserved: nothing is made
+        # with a setup the vault no longer has. (A destination that takes its time to say whether the name is there.)
+        waiting, hold = os.path.join(TD, "gate-waits"), os.path.join(TD, "gate-hold")
+        gate = standin(os.path.join(TD, "dests", "gate"), f"""import os, sys, time
+if sys.argv[1] == "check":
+    open({waiting!r}, "w").close()
+    while os.path.exists({hold!r}):
+        time.sleep(0.02)
+    sys.exit(1)
+open(os.path.join({store!r}, sys.argv[2].replace("/", "__")), "w").write(sys.stdin.read())
+""")
+        owner_tty(v, ["dest", "add", "gate", "--run", gate, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}",
+                      "--stdin", "value"])
+        owner_tty(v, ["rule", "add", "mint", "--kind", "cut-key", "--targets", "spy", "--names", "gate/*", "--to", "gate", "--lifetime", "7d", "--passphrase"])
+        for name, what, change in (("gate/GONE", "removed", lambda: owner_tty(v, ["mint-remove", "cut-key"])),
+                                   ("gate/SET", "set up again with another credential", lambda: set_up("--replace", token=rand(24)))):
+            if os.path.exists(waiting):
+                os.remove(waiting)
+            open(hold, "w").close()
+            n, box = len(cut_lines("made")), {}
+            th = threading.Thread(target=lambda: box.setdefault("r", v.mint("cut-key", "--for", "spy", "--as", name)))
+            th.start()
+            up = until(lambda: os.path.exists(waiting))
+            rc, out = change()
+            os.remove(hold)
+            th.join(60)
+            r, j = box.get("r", (None, {}))
+            check(f"a kind {what} while a mint of it is being checked: nothing is made with the setup it had, and no record is left",
+                  up and rc == 0 and r is not None and r.returncode == 2 and "nothing was made" in j.get("reason", "") and len(cut_lines("made")) == n
+                  and not entry_of(v, name), (out[-300:], j, entry_of(v, name)))
+            if name == "gate/GONE":
+                set_up(token=rand(24))
+
     for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown"), (_p2, "P2: no answer field holding the minted value is recorded"), (_m3, "M3: a create stopped before its request went is not made"),
-                     (_c0, "the stand-in for what follows"), (_py, "the Python an adapter runs with"), (_py_end, "the suite's own Python again")):
+                     (_c0, "the stand-in for what follows"), (_late_setup, "a kind changed while a mint is checked"),
+                     (_py, "the Python an adapter runs with"), (_py_end, "the suite's own Python again"),
+                     (_set_race, "a key minted while a kind is set up again"), (_cut_first, "a mint cut off, then revoked"),
+                     (_cut_rotation, "a rotation cut off, then revoked"), (_cut_older, "another version's records, revoked"),
+                     (_half, "a revoke that stops halfway"), (_elsewhere, "a key made for another target"),
+                     (_remove_race, "a key minted while its kind is removed")):
         safe(title, f)
-        for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow"), os.path.join(TD, "spy-answer.json")):
+        for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow"), os.path.join(TD, "spy-answer.json"),
+                         cut("hold"), cut("fail"), cut("answer.json"), os.path.join(TD, "gate-hold")):
             if os.path.exists(leftover):      # (a group that stopped early leaves nothing for the next)
                 os.remove(leftover)
 

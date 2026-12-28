@@ -322,6 +322,14 @@ All notable changes to metacomputer are recorded here. The format follows
   they lead to is what `mint setup` keeps and what runs, not the name. macOS's own `/usr/bin/python3`, which only starts
   another Python, is refused. Kinds set up without `--python` go on as they are; one whose Python doesn't pass says to run
   `metacomputer secrets mint setup KIND --replace --keep-credential`.
+- **A key a mint may have made is never forgotten** (`vault/Mint.swift`; SECURITY.md "Keys made on the Mac (mint)"). Revoking a
+  mint that was cut off before its vendor answered dropped the note of the key that may exist there. It stays listed now,
+  with what it was for, its name at the vendor and when, in `mint --rules`, and `secrets status` says so too, until you've
+  looked there and run `mint resolve`. A revoke writes down each key it deletes, so one that stops halfway goes on when you
+  run it again. `mint setup --replace` and `mint remove` count a key minted while they waited for you, a mint makes nothing
+  once its kind was changed under it, and a key the vendor made for another target than the one asked for is kept as
+  unknown, never delivered. If you revoked a mint that got no answer before this version, look at the vendor for a key
+  named "metacomputer NS/NAME" and the time.
 
 ## [0.10.0] - 2026-12-23
 

@@ -1461,10 +1461,17 @@ final class UnlockServer {
     // MARK: status and list
 
     func opStatus() -> [String: Any] {
-        ["ok": true, "status": "ok", "unlocked": true, "since": isoTime(started), "expires": isoTime(expires),
-         "expires_in_s": remaining(), "confirm": confirmEach ? "each" : "session", "multiplexer": multiplexer ?? "none",
-         "pid": Int(getpid()), "build": Build.kind, "enclave": key.usesEnclave, "tokens": hub.live().count,
-         "touch_id": touchID, "requests": pendingRequests.count, "presence": requirePresence, "presence_why": presenceWhy]
+        var out: [String: Any] = [
+            "ok": true, "status": "ok", "unlocked": true, "since": isoTime(started), "expires": isoTime(expires),
+            "expires_in_s": remaining(), "confirm": confirmEach ? "each" : "session", "multiplexer": multiplexer ?? "none",
+            "pid": Int(getpid()), "build": Build.kind, "enclave": key.usesEnclave, "tokens": hub.live().count,
+            "touch_id": touchID, "requests": pendingRequests.count, "presence": requirePresence, "presence_why": presenceWhy]
+        // Keys a vendor may hold that no record can account for: the owner's to look for (`mint resolve`).
+        if let p = try? loadPayload(paths, key) {
+            let possible = mintPossibleKeys(p)
+            if !possible.isEmpty { out["mint_unknowns"] = possible }
+        }
+        return out
     }
 
     func opList() -> [String: Any] {

@@ -4596,10 +4596,10 @@ AWS, Cloudflare or Fly.io themselves.
   name: the same kind, target, id name and destinations (a narrower `--to` or another `--id-as` is refused), never a
   name another key or a capture holds. A retry is allowed the same way, and goes through the required audit sinks.
 - **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
-  unknown until you resolve it. Never a destination left holding a deleted key without saying so: a rotation deletes the
-  old key only once every destination that held it has the new one, a mint that reached no destination deletes its new
-  key again, and `mint revoke` names every destination still holding a deleted key. Mint, retry, revoke and resolve of
-  one name never overlap.
+  unknown until you resolve it, whatever else is done with its name before that (your own revoke included). Never a
+  destination left holding a deleted key without saying so: a rotation deletes the old key only once every destination
+  that held it has the new one, a mint that reached no destination deletes its new key again, and `mint revoke` names
+  every destination still holding a deleted key. Mint, retry, revoke and resolve of one name never overlap.
 
 Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
 talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
@@ -4631,7 +4631,9 @@ Cloudflare account or a Fly organization) has a generation; every key records th
 again with another credential or settings starts a new generation and keeps the earlier one's credential and settings,
 inside the vault, for as long as a key made with it is still live: a rotation or a revoke deletes each key with the
 setup that made it, so a vendor's "no such key" is proof it's gone. `mint remove KIND` is refused while a key made with
-it is still live.
+it is still live, or may be. Both go by the vault as it is when they write it, not as it was when you started typing,
+and a mint's record is reserved only while its kind is still set up as the mint read it: a key made at the same moment
+never loses what it's deleted with.
 
 **Mint rules are yours, made only at your own terminal.** `metacomputer secrets rule add mint --kind KIND --targets
 PATTERN ... --names NS/PATTERN ... --to DEST ... [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]
@@ -4662,7 +4664,8 @@ value, and everything is checked again on the vault as it is once you've answere
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
 every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
 name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
-before the vendor is asked; the adapter answers with an outcome:
+before the vendor is asked, and only while the kind's setup is still the one that was read; the adapter answers with an
+outcome:
 - **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
@@ -4670,13 +4673,14 @@ before the vendor is asked; the adapter answers with an outcome:
 - **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
   request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
-  that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
-  rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
-  id, the vault deletes that key at once (an AWS key IAM made for another user than the one asked for is deleted under
-  that user, by the adapter, or else listed under it); otherwise the name can't be minted again until you've looked at
-  the vendor and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped
-  before the answer was recorded leaves the name's record pending, which counts the same way; a record in a state this
-  version doesn't know counts as unknown too, never dropped.
+  that isn't a key the vault keeps, or a key for another target than the one asked for, whatever the adapter calls it):
+  a key may exist, so it's kept and never delivered: a first mint's record stays as `unknown`; on a rotation the earlier
+  key stays the current one and the possible key is listed with it. When the answer had a usable id, the vault deletes
+  that key at once (one for another target, like an AWS key IAM made for another user, is deleted there by the adapter, or
+  else listed under that target with its id); otherwise the name can't be minted again until you've looked at the vendor
+  and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped before the answer
+  was recorded leaves the name's record pending, which counts the same way; a record in a state this version doesn't know
+  counts as unknown too, never dropped.
 
 Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
@@ -4697,9 +4701,13 @@ command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAM
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
 holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked; for
-a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the current one, with
-its destinations.
+`--rotate`. Each deletion is written down as it's done, so a revoke that stops halfway goes on when you run it again, and
+nothing delivers a deleted key meanwhile. A key that may exist and has no id to delete it by (a mint cut off before its
+answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
+its name at the vendor and when; `secrets status` says there is one. Until you resolve it no mint takes the name, and its
+kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once
+you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the
+current one, with its destinations.
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a

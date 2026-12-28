@@ -4542,7 +4542,8 @@ CLAIMS = [
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
-     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" {\n            _ = restoreOld()' in raw("vault/Mint.swift")),
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            _ = restoreOld()'
+     in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
     ("SECURITY.md", r"the warning names only currency\s+codes, three letters: anything else in those fields is \"an invalid "
@@ -7758,7 +7759,8 @@ def mint_claims():
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
          and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Date().addingTimeInterval(captureDeliveryBudget)")),
         ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
-         lambda m: "var holders = e.dests + (e.reached ?? [:]).keys.sorted()" in mt and "if heldOld { holders += (e.old_dests ?? [])" in mt),
+         lambda m: 'var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []' in revoke
+         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke),
         ("SECURITY.md", r"whatever else it\s+sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",
          lambda m: set(re.findall(r'req\["([a-z_]+)"\]', fn("func opMint("))) == {"kind", "target", "name", "id_name", "dests", "rotate"}),
         ("SECURITY.md", r"replaces only the key this vault minted under that\s+name: the same kind, target, id name and destinations \(a narrower `--to` or another `--id-as` is refused\), never a\s+name another key or a capture holds",
@@ -7768,9 +7770,25 @@ def mint_claims():
         ("SECURITY.md", r"A retry is allowed the same way, and goes through the required audit sinks",
          lambda m: fn("func opMintRetry").index("coveringMintRule(p, kind: e.kind") < fn("func opMintRetry").index("ctx.sinkProblem(")
          < fn("func opMintRetry").index("return mintRetryCore(")),
-        ("SECURITY.md", r"a create that got no usable answer is kept as\s+unknown until you resolve it",
+        ("SECURITY.md", r"a create that got no usable answer is kept as unknown until you resolve it, whatever else is done with its name before "
+                        r"that \(your own revoke included\)",
          lambda m: 'e2.state = "unknown"' in mt and "o.unknowns = (o.unknowns ?? []) + [u]" in mt
-         and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt),
+         and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt
+         # (a revoke lists it before the state that said so goes; nothing but resolve clears the list)
+         and revoke.index("e.unknowns = possible.isEmpty ? nil : possible") < revoke.index("ctx.save(")
+         and mt.count("unknowns = nil") == resolve.count("unknowns = nil") > 0),
+        ("SECURITY.md", r"or a key for another target than the one asked for, whatever the adapter calls it\): a key may exist, so it's kept and never "
+                        r"delivered",
+         lambda m: 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {' in fn("func opMint(")
+         and fn("func opMint(").index("if otherTarget {") < fn("func opMint(").index('entry.state = "delivering"')),
+        ("SECURITY.md", r"Each deletion is written down as it's done, so a revoke that stops halfway goes on when you run it again, and nothing delivers "
+                        r"a deleted key meanwhile",
+         lambda m: re.search(r"change\(&e\)\s+write\(\)", revoke) and revoke.count("mintDeleteKey(") == 1
+         and 'case "revoked":' in fn("func opMintRetry") and 'if o.stateKnown == "revoked" && o.old_key_id != nil {' in fn("func planMint")),
+        ("SECURITY.md", r"stays listed with the revoked record in `mint --rules`: what it was for, its name at the vendor and when; `secrets status` "
+                        r"says there is one",
+         lambda m: "let unk = e.possibleKeys(name).map(\\.listing)" in fn("func mintedListing") and "let possible = mintPossibleKeys(p)" in srv
+         and '"mint_unknowns"' in raw("vault/Commands.swift")),
         ("SECURITY.md", r"Mint, retry, revoke and resolve of\s+one name never overlap",
          lambda m: "guard let lock = MintLock.take(paths, name, wait: 0)" in fn("func opMint(")
          and "MintLock.take(paths, name, wait: 0)" in fn("func opMintRetry")
@@ -7781,8 +7799,14 @@ def mint_claims():
          lambda m: "let a = runMintAdapter(kind, k, op: \"delete\", [\"target\": target, \"key_id\": keyID], gen: gen)" in mt
          and "guard let cfg = mintConfig(k, gen: gen) else {" in mt
          and "retired[g] = MintRetired(credential: b.credential, settings: b.settings, retired: isoTime())" in mt),
-        ("SECURITY.md", r"`mint remove KIND` is refused while a key made with\s+it is still live",
-         lambda m: "keys made with \\(kind) are still live" in fn("func cmdMintRemove")),
+        ("SECURITY.md", r"`mint remove KIND` is refused while a key made with it is still live, or may be",
+         lambda m: "keys made with \\(kind) are still live" in remove and "e.old_key_id != nil || e.hasUnknowns" in fn("func mintEntryLive")),
+        ("SECURITY.md", r"Both go by the vault as it is when they write it, not as it was when you started typing, and a mint's record is reserved only "
+                        r"while its kind is still set up as the mint read it",
+         lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+before = p\.mint_kinds\?\[kind\]\s+try mayReplace\(before\)", setup)
+         and re.search(r"try updateVault\(paths, key\) \{ p in\s+guard p\.mint_kinds\?\[kind\] != nil else", remove)
+         and "when: { q in q.mint_kinds?[kind].map { $0.gen == k.gen } == true })" in fn("func opMint(")
+         and "guard when(q) else { return }" in mt),
         ("SECURITY.md", r"refuses without a terminal or under an agent session, the unlock process checks the same before its\s+dialog",
          lambda m: 'try requireTTY("rule add mint")' in mt and 'try requireTTY("mint setup")' in mt
          and 'try requireTTY("mint revoke")' in mt and 'try requireTTY("mint remove")' in mt and 'try requireTTY("mint resolve")' in mt),
@@ -7798,7 +7822,7 @@ def mint_claims():
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
         ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked",
-         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev) else') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

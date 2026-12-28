@@ -1346,7 +1346,7 @@ func cmdStatus(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if !bioDetail.isEmpty { out["biometry_detail"] = bioDetail }
     if let res = try? request(paths, ["op": "status"], timeout: 10), res["ok"] as? Bool == true {
         out["unlocked"] = true
-        for k in ["expires", "expires_in_s", "confirm", "pid", "since", "multiplexer", "tokens", "presence", "presence_why"] { if let v = res[k] { out[k] = v } }
+        for k in ["expires", "expires_in_s", "confirm", "pid", "since", "multiplexer", "tokens", "presence", "presence_why", "mint_unknowns"] { if let v = res[k] { out[k] = v } }
     } else {
         // Locked: the default here (the vault's own setting, inside it, and an unlock flag can change it).
         // (The vault's own setting and whether it has seen Touch ID enrolled are inside it: either can only turn it on,
@@ -1372,6 +1372,10 @@ func cmdStatus(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     } else if let on = out["presence_default"] as? Bool {
         oprint("approvals: " + (on ? "presence mode by default here" : "typed by default here") + " (\(out["presence_why"] ?? "?"); "
                + "`secrets presence on|off|auto` or an unlock flag changes it)")
+    }
+    for n in Set((out["mint_unknowns"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }).sorted() {
+        oprint(clean("mint:     a mint of \(n) got no usable answer, so the vendor may hold a key for it: look there (`metacomputer secrets mint --rules` "
+                     + "says where), then `metacomputer secrets mint resolve \(n)`", max: 500))
     }
     oprint("file:     \(paths.vault)")
     oprint("socket:   \(paths.socket)")
