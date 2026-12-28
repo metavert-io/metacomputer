@@ -211,6 +211,8 @@ def guest_box(name):
         setattr(h, const, getattr(h, const, "").replace("/run/metacomputer", os.path.join(d, "run")))
     h.desktop_user = lambda: types.SimpleNamespace(pw_dir=home, pw_uid=os.getuid(), pw_gid=os.getgid())
     h.mounted_at = lambda path: k.at(path) is not None
+    h.mount_id_at = lambda path: str(id(k.at(path))) if k.at(path) else None
+    h.mount_id_of = lambda fd: str(id(k.trees[fd]))
     h.vfs_root = lambda: os.open(os.path.join(d, "vfs"), h.DIR_FLAGS)
     h.host_holds_read_only = lambda sfd: True
     h.root_disk, h.extra_disks, h.dev_size = (lambda: "vda"), (lambda root, labels: ["vdb"]), lambda dev: 1 << 26
@@ -260,6 +262,40 @@ def test_guest_mounts():
           all(m["flags"] == (6 if m["what"] == "/dev/vdb" else 7) for m in left), left)
     check("...nor does the helper say it's mounted where it isn't: it refuses, and leaves neither mounted",
           isinstance(said, str) and left == [], (said, left))
+
+    # Both parents change places once both are mounted: each path has a mount then, the other one.
+    h, k, d, home = guest_box("cross")
+
+    def cross(what):
+        if what == "docs":
+            for old, new in (("a", "aside"), ("b", "a"), ("aside", "b")):
+                os.rename(f"{home}/{old}", f"{home}/{new}")
+    k.after = cross
+    try:
+        said = h.attach(guest_plan_of(home, "b/x", "a/x"))
+    except h.Refused as e:
+        said = str(e)
+    left = [m["what"] for _, m in k.on]
+    check("...nor where another mount of its own is at the path by then: it refuses, and leaves neither mounted",
+          isinstance(said, str) and "was moved" in said and left == [], (said, left))
+
+    # What it reads of the kernel for that: the mount at a path (the topmost, where one is on another), and the one a
+    # descriptor is on.
+    h, proc = helper(), os.path.join(TMP, "proc")
+    os.makedirs(os.path.join(proc, "fdinfo"))
+    h.PROC = proc
+    with open(os.path.join(proc, "mountinfo"), "w") as f:
+        f.write("22 1 254:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw\n"
+                "91 22 0:52 /docs /home/cua/my\\040docs ro,nosuid,nodev shared:9 - virtiofs share rw\n"
+                "88 85 254:32 / /data rw,nosuid,nodev,noatime shared:8 - ext4 /dev/vdc rw\n"
+                "85 22 254:16 / /data rw,nosuid,nodev,noatime shared:7 - ext4 /dev/vdb rw\n")
+    for n, text in (("7", "pos:\t0\nflags:\t012100000\nmnt_id:\t88\nino:\t2\n"), ("8", "pos:\t0\n")):
+        with open(os.path.join(proc, "fdinfo", n), "w") as f:
+            f.write(text)
+    got = [h.mount_id_at(p) for p in ("/data", "/home/cua/my docs", "/", "/dat", "/data/x")]
+    check("(which mount is at a path, as the kernel lists them: the topmost of two)", got == ["88", "91", "22", None, None], got)
+    got = h.mount_id_of(7), h.mount_id_of(8)
+    check("(...and which one a descriptor is on; where the kernel doesn't say, none at any path)", got == ("88", ""), got)
 
     # The next item fails, and by then the first one's folder has been moved aside, a link to the system's in its place.
     h, k, d, home = guest_box("undo")

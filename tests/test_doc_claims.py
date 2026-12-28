@@ -217,7 +217,8 @@ def made_files_told():
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
-    point twice or unmounts one by its path, and one that isn't where the plan has it fails the attach."""
+    point twice or unmounts one by its path, and one that isn't where the plan has it (told by the mount's id, not by a mount
+    being there) fails the attach."""
     h = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper"
     put, att = py_top_fn(h, "put_mount"), py_top_fn(h, "attach")
     kinds = [py_top_fn(h, f) for f in ("attach_disk", "attach_refdisk", "attach_folder")]
@@ -226,7 +227,7 @@ def guest_mounts_held():
             and all(f.count("open_mountpoint(") == 1 and f.count("put_mount(fd, ") == 1 for f in kinds)
             and all("MS_NODEV" in f and "MS_NOSUID" in f and "umount" not in f for f in kinds)
             and 'sys_umount(f"/proc/self/fd/{mfd}", MNT_DETACH)' in att and raw(h).count("sys_umount(") == 3
-            and 0 < att.find('if not mounted_at(it["mount"]):') < att.find("stuck = undo()") < att.find("still mounted"))
+            and 0 < att.find('if mount_id_at(it["mount"]) != mount_id_of(mfd):') < att.find("stuck = undo()") < att.find("still mounted"))
 
 
 def left_running_held():
