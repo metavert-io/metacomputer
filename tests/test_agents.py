@@ -312,6 +312,8 @@ LINT_ALLOW = [
      "an agent"),
     ("lib/hubguards/coordinate.py", "# moves only the agent-cursor overlay, not input",
      "the coordinate guard, as above"),
+    ("lib/hubguards/targets.py", '("session", "cursor_id")', "the driver's own argument: the id of an agent's pointer on "
+     "the VM's screen, as above"),
     # The MCP Bundle format's own key (scripts/build-mcpb.py --check mirrors its strict 0.3 schema, every key in it)
     ("scripts/build-mcpb.py", '"compatibility": ({"claude_desktop": str,',
      "a key of the MCP Bundle format's 0.3 schema itself (compatibility.claude_desktop, a host's version range), which "
@@ -346,6 +348,9 @@ LINT_ALLOW = [
      "environment names, as above (a rule of the guest's, kept as it is)"),
     ("lib/vm_shell_guest.py", "16 MCOMP_CLAUDE_*, CLAUDE_* or ANTHROPIC_* names, text values without NUL",
      "the guest shell's allowed environment names, as above (its message)"),
+    ("lib/capture_gate.py", "`claude` (the inner Claude's screens)", "`metacomputer claude` among the commands whose "
+     "output is masked, and what it prints: the screens of the agent it runs"),
+    ("lib/secretmask.py", "`inspect`, `claude`, `task", "`metacomputer claude` in the same list of commands"),
     # learn's other features that run Claude Code itself
     ("lib/learn.py", '"claude-draft": "drafted by Claude from counts only"', "a lesson's source as --draft-with-claude "
      "records it (the lessons' format) and how `learn review` says it"),
