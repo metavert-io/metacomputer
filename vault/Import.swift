@@ -231,24 +231,34 @@ func sqliteRows(_ db: OpaquePointer, _ sql: String) throws -> [[String: Any]] {
 struct ImportedLogin {
     var origins: [String]
     var username: String
-    var password: String
+    var password: String            // in a dry run of Chrome's, its encrypted form: the same for the same password
     var totp: String?
     var title: String?
+    var repeats: [ImportedLogin] = []   // the earlier ones for the same first site and username (dedupe)
+    var wanted = true               // false: for none of the --site hosts (it still counts when two logins disagree)
 }
 
 /// The most sites one imported login keeps (the first ones listed): a login for more is cut to these, so one
 /// cell of a file can't make a secret, or the audit record naming its sites, without bound.
 let maxOriginsPerLogin = 20
 
-/// The origins a URL from a saved login stands for (https only; http for localhost or 127.0.0.1 with a port),
-/// at most maxOriginsPerLogin + 1 of them (the caller says when a login had more).
-func originsOf(_ raw: String) -> [String] {
+/// The origin one saved address stands for (https only; http for localhost or 127.0.0.1 with a port). Only its scheme and
+/// host are read: whatever follows them (a path may hold commas, spaces, whole other addresses) never names a site. nil
+/// too with a backslash before the path, where a browser ends the host and other programs don't.
+func originOf(_ address: String) -> String? {
+    let s = address.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let r = s.range(of: #"^https?://[^/?#\\]{1,2048}(?=[/?#]|$)"#, options: [.regularExpression, .caseInsensitive]),
+          let u = URLComponents(string: String(s[r])), let scheme = u.scheme, let host = u.host, !host.isEmpty else { return nil }
+    return canonicalOrigin("\(scheme)://\(host)" + (u.port.map { ":\($0)" } ?? ""))
+}
+
+/// The origins a saved login's address cell stands for, at most maxOriginsPerLogin + 1 of them (the caller says when a
+/// login had more). A cell is one address, unless its format lists several in one (`list`): there a new one begins only
+/// where a whole http(s):// starts after a comma, so no other part of an address can give its password another site.
+func originsOf(_ cell: String, list: Bool) -> [String] {
     var out: [String] = []
-    for part in raw.split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == " " }) {
-        guard part.utf8.count <= 2048, let u = URLComponents(string: String(part)), let scheme = u.scheme?.lowercased(),
-              let host = u.host, !host.isEmpty else { continue }
-        let o = canonicalOrigin("\(scheme)://\(host)" + (u.port.map { ":\($0)" } ?? ""))
-        if let o, !out.contains(o) { out.append(o) }
+    for part in list ? cell.split(separator: ",").map(String.init) : [cell] {
+        if let o = originOf(part), !out.contains(o) { out.append(o) }
         if out.count > maxOriginsPerLogin { break }
     }
     return out
@@ -268,19 +278,24 @@ struct ImportSummary {
     mutating func skip(_ why: String) { skipped[why, default: 0] += 1 }
 }
 
-/// Keep one login per (origin, username): the last one read wins.
+/// Keep one login per (origin, username): the last one read wins, with the earlier ones in its `repeats`.
 func dedupe(_ s: inout ImportSummary) {
     var seen: [String: Int] = [:]
-    var out: [ImportedLogin] = []
+    var out: [[ImportedLogin]] = []
     for l in s.logins {
         let k = (l.origins.first ?? "") + "\n" + l.username
-        if let i = seen[k] { out[i] = l; s.skip("a repeat of another login (the last one is kept)") } else { seen[k] = out.count; out.append(l) }
+        if let i = seen[k] { out[i].append(l); s.skip("a repeat of another login (the last one is kept)") } else { seen[k] = out.count; out.append([l]) }
     }
-    s.logins = out
+    s.logins = out.map { same in
+        var last = same[same.count - 1]
+        last.repeats = Array(same.dropLast())
+        return last
+    }
 }
 
 /// Chrome's saved passwords from a copy of the profile's Login Data. With decrypt false (a dry run),
-/// the passwords aren't opened, and no key is asked for.
+/// the passwords aren't opened, and no key is asked for: Chrome encrypts the same password the same way, which is enough
+/// to tell whether two logins have the same one.
 func chromeLogins(profile: String, decrypt: Bool) throws -> ImportSummary {
     let path = try chromeUserDataDir() + "/" + profile + "/Login Data"
     guard fileExists(path) else { throw VaultError("no Chrome profile \"\(profile)\" with saved passwords (\(tildePath(path)))") }
@@ -300,12 +315,14 @@ func chromeLogins(profile: String, decrypt: Bool) throws -> ImportSummary {
             if (r["blacklisted_by_user"] as? Int64 ?? 0) != 0 { s.skip("a 'never save' entry"); continue }
             let url = r["origin_url"] as? String ?? ""
             if url.hasPrefix("android://") { s.skip("an app's login, not a website's"); continue }
-            let origins = capOrigins(originsOf(url), &s)
+            let origins = capOrigins(originsOf(url, list: false), &s)
             guard !origins.isEmpty else { s.skip("not an https site"); continue }
             let user = r["username_value"] as? String ?? ""
+            let sealed = r["password_value"] as? [UInt8] ?? []
             var pass = ""
+            guard !sealed.isEmpty else { s.skip("an empty password"); continue }
             if decrypt {
-                guard var plain = chromeDecrypt(r["password_value"] as? [UInt8] ?? [], key: key) else {
+                guard var plain = chromeDecrypt(sealed, key: key) else {
                     s.skip("a password this program can't open (not Chrome's v10 format)"); continue
                 }
                 defer { wipe(&plain) }
@@ -314,8 +331,11 @@ func chromeLogins(profile: String, decrypt: Bool) throws -> ImportSummary {
                 }
                 guard !t.isEmpty else { s.skip("an empty password"); continue }
                 pass = t
-            } else if (r["password_value"] as? [UInt8] ?? []).isEmpty {
-                s.skip("an empty password"); continue
+            } else {
+                guard sealed.starts(with: Array("v10".utf8)) else {
+                    s.skip("a password this program can't open (not Chrome's v10 format)"); continue
+                }
+                pass = sealed.map { String(format: "%02x", $0) }.joined()
             }
             s.logins.append(ImportedLogin(origins: origins, username: user, password: pass, totp: nil, title: nil))
         }
@@ -376,13 +396,14 @@ func csvLogins(_ path: String) throws -> (ImportSummary, String) {
     let otpC = col(["login_totp", "otpauth", "totp", "one-time password"])
     let typeC = h.contains("login_uri") ? col(["type"]) : nil
     let titleC = col(["name", "title"])
-    let format = h.contains("login_uri") ? "Bitwarden" : (h.contains("otpauth") ? (h.contains("favorite") ? "1Password" : "Passwords app") : "Chrome")
+    let severalSites = h.contains("login_uri")      // Bitwarden's: all of a login's addresses in one cell, comma after comma
+    let format = severalSites ? "Bitwarden" : (h.contains("otpauth") ? (h.contains("favorite") ? "1Password" : "Passwords app") : "Chrome")
     var s = ImportSummary()
     for r in rows {
         func v(_ c: Int?) -> String { c.flatMap { $0 < r.count ? r[$0] : nil } ?? "" }
         s.read += 1
         if let t = typeC, !v(t).isEmpty, v(t).lowercased() != "login" { s.skip("not a login (a note, card or identity)"); continue }
-        let origins = capOrigins(originsOf(v(urlC)), &s)
+        let origins = capOrigins(originsOf(v(urlC), list: severalSites), &s)
         guard !origins.isEmpty else { s.skip("not an https site"); continue }
         let pass = v(passC)
         guard !pass.isEmpty, pass.utf8.count <= 4096 else { s.skip(pass.isEmpty ? "an empty password" : "a password over 4096 bytes"); continue }
@@ -395,23 +416,186 @@ func csvLogins(_ path: String) throws -> (ImportSummary, String) {
     return (s, format)
 }
 
+/// `base`, else base-2, base-3... when taken: the base cut so the number always fits a name's 64 characters.
+func freeName(_ base: String, _ taken: Set<String>) -> String {
+    var name = base, n = 2
+    while taken.contains(name) || !validName(name) { name = String(base.prefix(63 - String(n).count)) + "-\(n)"; n += 1 }
+    return name
+}
+
 /// A secret name for a site: its host, made a valid name, with -2, -3... when taken.
-func importName(_ origin: String, _ taken: Set<String>, suffix: String = "") -> String {
+func importName(_ origin: String, _ taken: Set<String>) -> String {
     var base = originHost(origin).lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") }
     if base.isEmpty || base.hasPrefix("-") { base = "login" + base }
-    base = String(base.prefix(60 - suffix.count)) + suffix
-    var name = base, n = 2
-    while taken.contains(name) || !validName(name) { name = String(base.prefix(58 - suffix.count)) + "-\(n)"; n += 1 }
-    return name
+    return freeName(String(base.prefix(60)), taken)
 }
 
 /// A new 2FA code's name: its login's name with -otp (then -otp-2, -otp-3... when taken), so which account it
 /// belongs to reads off the name as well as its totp_for.
-func totpImportName(_ login: String, _ taken: Set<String>) -> String {
-    let base = String(login.prefix(56)) + "-otp"
-    var name = base, n = 2
-    while taken.contains(name) || !validName(name) { name = base + "-\(n)"; n += 1 }
-    return name
+func totpImportName(_ login: String, _ taken: Set<String>) -> String { freeName(String(login.prefix(56)) + "-otp", taken) }
+
+/// What an import does with a login or a 2FA code (`left`: a stored one it matched and may not change).
+enum ImportOutcome: String { case new, updated, unchanged, left }
+
+/// One line of an import's summary, and what it changes in the vault.
+struct ImportEntry {
+    var what: ImportOutcome
+    var names: [String]             // the login's; several when an imported one matches several stored ones
+    var origins: [String]           // the stored login's own sites (a new one's: those it was saved for)
+    var username: String
+    var password = ""               // new, updated: what goes in
+    var why = ""                    // left: the reason
+    var notAdded: [String] = []     // sites it was saved for that the stored login doesn't cover
+    var codes: [ImportCode] = []
+}
+
+/// A 2FA code that comes with a login.
+struct ImportCode {
+    var what: ImportOutcome
+    var name: String, seed: String, origins: [String]
+    var why = ""
+}
+
+/// What an import does with each login, judged against the secrets the vault holds. It never widens where a password goes:
+/// a stored login gets a new one only when that one password was saved for every site it covers. Two imported logins with
+/// different passwords, or one that matches two stored logins, change nothing about them. `compare` false (a dry run):
+/// `secrets` has no values, so `updated` means "if its password is a new one".
+func planImport(_ s: inout ImportSummary, _ secrets: [String: Secret], compare: Bool) -> [ImportEntry] {
+    var stored: [String: [String]] = [:], codesOf: [String: [String]] = [:]    // "SITE\nUSERNAME": its logins; a login's id: its codes
+    for (name, x) in secrets {
+        if x.kind == "password" { for o in Set(x.origins) { stored[o + "\n" + (x.username ?? ""), default: []].append(name) } }
+        if x.kind == "totp", let id = x.totp_for { codesOf[id, default: []].append(name) }
+    }
+    // The stored logins each imported one matches: the one that holds it already, else each with a site of it; none when no
+    // stored login has its first site (it comes in as a new one).
+    let matched: [[String]] = s.logins.map { l in
+        let found = Set(l.origins.flatMap { stored[$0 + "\n" + l.username] ?? [] }).sorted()
+        if compare, let holder = found.first(where: { secrets[$0]!.value == l.password && Set(l.origins).isSubset(of: secrets[$0]!.origins) }) { return [holder] }
+        return stored[l.origins[0] + "\n" + l.username] == nil ? [] : found
+    }
+    var claims: [String: [ImportedLogin]] = [:], shared: [String: [String]] = [:]
+    for (l, m) in zip(s.logins, matched) {
+        if m.count == 1 { claims[m[0], default: []].append(l) } else { for n in m { shared[n] = m } }
+    }
+    var taken = Set(secrets.keys), said: Set<[String]> = [], out: [ImportEntry] = []
+    for (l, m) in zip(s.logins, matched) where l.wanted {
+        guard let first = m.first else {
+            let name = importName(l.origins[0], taken)
+            taken.insert(name)
+            out.append(ImportEntry(what: .new, names: [name], origins: l.origins, username: l.username, password: l.password,
+                                   codes: planCodes([l], login: name, own: [], secrets, &taken, &s)))
+            continue
+        }
+        // One entry per stored login, whatever number of imported ones are its. One that any of them shares with another
+        // stored login is left.
+        let names = m.count > 1 ? m : (shared[first] ?? m)
+        guard said.insert(names).inserted else { continue }
+        if names.count > 1 {
+            out.append(ImportEntry(what: .left, names: names, origins: l.origins, username: l.username, why: "the imported login matches each of them"))
+            continue
+        }
+        let x = secrets[first]!, own = claims[first] ?? []
+        let all = own.flatMap { [$0] + $0.repeats }, sites = Set(all.flatMap(\.origins))
+        let missing = x.origins.filter { !sites.contains($0) }
+        var e = ImportEntry(what: .updated, names: names, origins: x.origins, username: l.username, password: l.password)
+        if compare && own.allSatisfy({ $0.password == x.value }) {
+            e.what = .unchanged
+        } else if Set(all.map(\.password)).count > 1 {
+            e.what = .left
+            e.why = "the imported logins have different passwords"
+        } else if !missing.isEmpty {
+            e.what = .left
+            e.why = "the imported login isn't for " + missing.joined(separator: " ")
+        }
+        if e.what != .left {
+            for o in own.flatMap(\.origins) where !x.origins.contains(o) && !e.notAdded.contains(o) { e.notAdded.append(o) }
+            e.codes = planCodes(own, login: first, own: compare ? (x.id.flatMap { codesOf[$0] } ?? []) : nil, secrets, &taken, &s)
+        }
+        out.append(e)
+    }
+    return out
+}
+
+/// The 2FA codes that come with one login's imported logins. `own`: the codes recorded as that login's (totp_for: the
+/// login's id), nil when a dry run can't know them. Only such a code is replaced, never another account's, not even one
+/// whose login had this name before; and, like a password, only by the one seed saved for every site it covers.
+func planCodes(_ logins: [ImportedLogin], login: String, own: [String]?, _ secrets: [String: Secret], _ taken: inout Set<String>,
+               _ s: inout ImportSummary) -> [ImportCode] {
+    func base32(_ l: ImportedLogin) -> String? {
+        guard let t = l.totp, var bytes = try? parseTOTPSeed(t) else { return nil }
+        defer { wipe(&bytes) }
+        return base32Encode(bytes)
+    }
+    var seeds: [(seed: String, origins: [String])] = []
+    for l in logins where l.totp != nil {
+        if let b = base32(l) {
+            seeds.append((b, l.origins))
+        } else {
+            s.skip("a 2FA seed this vault can't use (only SHA1, 6-digit, 30-second codes); the login itself comes in")
+        }
+    }
+    guard !seeds.isEmpty else { return [] }
+    guard let own else { return [ImportCode(what: .updated, name: "", seed: "", origins: [])] }
+    if own.count > 1 {
+        s.skip("a 2FA seed for a login with more than one 2FA code already recorded as its own (left as they are; the login itself comes in)")
+        return []
+    }
+    guard let name = own.first, let x = secrets[name] else {
+        var out: [ImportCode] = []
+        for (seed, origins) in seeds where !out.contains(where: { $0.seed == seed }) {
+            let name = totpImportName(login, taken)
+            taken.insert(name)
+            out.append(ImportCode(what: .new, name: name, seed: seed, origins: [origins[0]]))
+        }
+        return out
+    }
+    var c = ImportCode(what: .updated, name: name, seed: seeds[0].seed, origins: x.origins)
+    let missing = x.origins.filter { o in !seeds.contains { $0.origins.contains(o) } }
+    if seeds.allSatisfy({ $0.seed == x.value }) {
+        c.what = .unchanged
+    } else if Set(logins.flatMap { [$0] + $0.repeats }.compactMap(base32)).count > 1 {
+        c.what = .left
+        c.why = "the imported logins have different 2FA codes"
+    } else if !missing.isEmpty {
+        c.what = .left
+        c.why = "the imported 2FA code isn't for " + missing.joined(separator: " ")
+    }
+    return [c]
+}
+
+/// The summary's lines: one per login, and one per 2FA code that's left. Every site is said (nothing is cut short here):
+/// it's where the person sees what each password goes to.
+func importLines(_ entries: [ImportEntry], dry: Bool) -> [String] {
+    func line(_ what: ImportOutcome, _ names: String, _ why: String, _ rest: String) -> String {
+        let word = dry ? (what == .new ? "would import" : (what == .left ? "would leave" : "would update")) : what.rawValue
+        return clean("  \(word.padding(toLength: 12, withPad: " ", startingAt: 0)) \(names)\(why.isEmpty ? "" : ": " + why)  \(rest)", max: 1 << 20)
+    }
+    return entries.flatMap { e -> [String] in
+        let user = e.username.isEmpty ? "" : "  " + maskUsername(e.username)
+        let codes = e.codes.filter { $0.what != .left }.map { "  + 2FA code" + ($0.name.isEmpty ? "" : " as " + $0.name) }.joined()
+        let more = e.notAdded.isEmpty ? "" : "  (not added: \(e.notAdded.joined(separator: " ")))"
+        return [line(e.what, e.names.joined(separator: ", "), e.why, e.origins.joined(separator: " ") + user + codes + more)]
+            + e.codes.filter { $0.what == .left }.map { line(.left, $0.name, $0.why, $0.origins.joined(separator: " ")) }
+    }
+}
+
+/// What an unlocked vault lists (names, kinds, sites and usernames, never a value), for a dry run to compare with; nil
+/// while it's locked.
+func listedSecrets(_ paths: Paths) throws -> [String: Secret]? {
+    let res: [String: Any]
+    do { res = try request(paths, ["op": "list"], timeout: 15) } catch ClientError.locked { return nil }
+    guard res["ok"] as? Bool == true, let all = res["secrets"] as? [[String: Any]] else {
+        throw VaultError(res["reason"] as? String ?? "the unlock process didn't say what the vault holds")
+    }
+    var out: [String: Secret] = [:]
+    for x in all {
+        guard let name = x["name"] as? String, let kind = x["kind"] as? String, let origins = x["origins"] as? [String] else {
+            throw VaultError("the unlock process didn't say what the vault holds")
+        }
+        out[name] = Secret(kind: kind, value: "", username: x["username"] as? String, origins: origins, approval: "each", created: "",
+                           rotated: nil, last_used: nil, uses: 0, projects: nil, api_host: nil, api_header: nil, api_path_prefix: nil)
+    }
+    return out
 }
 
 /// `import-passwords --browser chrome [--profile NAME] | --csv FILE [--site HOST ...] [--dry-run]`
@@ -433,12 +617,7 @@ func cmdImportPasswords(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     installPromptSignalHandlers()
     // The vault first (a dry run doesn't open it), then the source: for Chrome, macOS asks about its key.
     var key: VaultKey?
-    var existing: Payload?
-    if !dry {
-        let (k, p) = try unlockKey(paths)
-        key = k
-        existing = p
-    }
+    if !dry { key = try unlockKey(paths).0 }
     defer { key?.wipeKey() }
     var summary: ImportSummary
     let source: String
@@ -451,115 +630,87 @@ func cmdImportPasswords(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         summary = try chromeLogins(profile: profile, decrypt: !dry)
         source = "Chrome (profile \(profile))"
     }
-    defer { for i in summary.logins.indices { summary.logins[i].password = "" } }
+    defer { summary.logins = [] }
     if !sites.isEmpty {
-        let before = summary.logins.count
-        summary.logins = summary.logins.filter { l in
-            l.origins.contains { o in let h = originHost(o); return sites.contains { h == $0 || h.hasSuffix("." + $0) } }
-        }
-        for _ in 0..<(before - summary.logins.count) { summary.skip("not one of the --site hosts") }
-    }
-    oprint(clean("\(source): \(summary.read) entries read, \(summary.logins.count) logins to bring in", max: 300))
-    var taken = Set((existing?.secrets.keys).map(Array.init) ?? [])
-    var planned: [(String, String, ImportedLogin, String?, String)] = []   // (status, name, login, totp name, login id)
-    for l in summary.logins {
-        let o = l.origins[0]
-        let match = existing?.secrets.first { $0.value.kind == "password" && $0.value.origins.contains(o) && ($0.value.username ?? "") == l.username }
-        var status = "new", name: String
-        // The login's own id, which never changes and is never reused (a name is: after a delete, the next import may
-        // take it). A login from before ids existed gets one now.
-        var loginID = newSecretID()
-        if let m = match {
-            name = m.key
-            status = (m.value.value == l.password) ? "unchanged" : "updated"
-            if let i = m.value.id { loginID = i }
-        } else {
-            name = importName(o, taken)
-            taken.insert(name)
-        }
-        var totpName: String?
-        if let seed = l.totp, (try? parseTOTPSeed(seed)) == nil {
-            summary.skip("a 2FA seed this vault can't use (only SHA1, 6-digit, 30-second codes); the login itself comes in")
-        } else if l.totp != nil {
-            // Only the code recorded as this login's own (totp_for: the login's id) is replaced: never another account's,
-            // not even one whose login had this name before.
-            let mine = (existing?.secrets ?? [:]).filter { $0.value.kind == "totp" && $0.value.totp_for == loginID }.map(\.key).sorted()
-            if mine.count > 1 {
-                summary.skip("a 2FA seed for a login with more than one 2FA code already recorded as its own (left as they are; the login itself comes in)")
-            } else if let t = mine.first {
-                totpName = t
-            } else {
-                totpName = totpImportName(name, taken.union([name]))
-                taken.insert(totpName!)
+        for i in summary.logins.indices {
+            let hosts = summary.logins[i].origins.map(originHost)
+            if !hosts.contains(where: { h in sites.contains { h == $0 || h.hasSuffix("." + $0) } }) {
+                summary.logins[i].wanted = false
+                summary.skip("not one of the --site hosts")
             }
         }
-        planned.append((dry ? "would import" : status, name, l, totpName, loginID))
     }
-    for (status, name, l, totpName, _) in planned {
-        oprint(clean("  \(status.padding(toLength: 12, withPad: " ", startingAt: 0)) \(name)  \(l.origins.joined(separator: " "))"
-                     + (l.username.isEmpty ? "" : "  \(maskUsername(l.username))") + (totpName.map { "  + 2FA code as \($0)" } ?? ""), max: 400))
+    oprint(clean("\(source): \(summary.read) entries read, \(summary.logins.filter(\.wanted).count) logins to bring in", max: 300))
+    func say(_ entries: [ImportEntry]) {
+        for l in importLines(entries, dry: dry) { oprint(l) }
+        for (why, n) in summary.skipped.sorted(by: { $0.key < $1.key }) { oprint("  skipped     \(n): \(why)") }
     }
-    for (why, n) in summary.skipped.sorted(by: { $0.key < $1.key }) { oprint("  skipped     \(n): \(why)") }
     if dry {
-        oprint("Dry run: nothing was read from the passwords themselves, and nothing was saved. Run it again without --dry-run to import (it asks for the vault passphrase).")
+        let held = try listedSecrets(paths)
+        say(planImport(&summary, held ?? [:], compare: false))
+        oprint((held == nil ? "Dry run: nothing was saved, and nothing was compared with the vault (it's locked)."
+                            : "Dry run: nothing was saved. A login the vault already has changes only if its password is a new one.")
+               + " Run it again without --dry-run to import (it asks for the vault passphrase).")
         return Exit.ok
     }
     guard let key else { return Exit.failed }
-    var counts: [String: Int] = [:], totpBad = 0
-    var totpChanges: [(String, String, String, String, String)] = []   // (op, totp name, login name, login id, origin)
+    var entries: [ImportEntry] = [], records: [[String: Any]] = []
     let now = isoTime()
+    func newGen() -> String { randomBytes(8).map { String(format: "%02x", $0) }.joined() }
+    // Planned on what the vault holds as it's written: a secret made or changed since the passphrase was typed counts.
     try updateVault(paths, key) { p in
-        for (status, name, l, totpName, loginID) in planned {
-            counts[status, default: 0] += 1
-            if status == "new" {
-                p.secrets[name] = Secret(kind: "password", value: l.password, username: l.username.isEmpty ? nil : l.username, origins: l.origins,
+        entries = planImport(&summary, p.secrets, compare: true)
+        for e in entries where e.what != .left {
+            let name = e.names[0]
+            if e.what == .new {
+                p.secrets[name] = Secret(kind: "password", value: e.password, username: e.username.isEmpty ? nil : e.username, origins: e.origins,
                                          approval: "each", created: now, rotated: nil, last_used: nil, uses: 0, projects: nil,
-                                         api_host: nil, api_header: nil, api_path_prefix: nil, gen: randomBytes(8).map { String(format: "%02x", $0) }.joined(),
-                                         id: loginID)
+                                         api_host: nil, api_header: nil, api_path_prefix: nil, gen: newGen(), id: newSecretID())
             } else if p.secrets[name]?.id == nil {
-                p.secrets[name]?.id = loginID
+                p.secrets[name]?.id = newSecretID()     // a login from before ids existed gets one now
             }
-            if status == "updated" {
-                p.secrets[name]?.value = l.password
+            if e.what == .updated {
+                p.secrets[name]?.value = e.password
                 p.secrets[name]?.rotated = now
-                p.secrets[name]?.gen = randomBytes(8).map { String(format: "%02x", $0) }.joined()
+                p.secrets[name]?.gen = newGen()
             }
-            if let seed = l.totp, let tn = totpName {
-                guard var bytes = try? parseTOTPSeed(seed) else { totpBad += 1; continue }
-                defer { wipe(&bytes) }
-                let b32 = base32Encode(bytes)
-                if p.secrets[tn] == nil {
-                    p.secrets[tn] = Secret(kind: "totp", value: b32, username: nil, origins: [l.origins[0]], approval: "each", created: now,
-                                           rotated: nil, last_used: nil, uses: 0, projects: nil, api_host: nil, api_header: nil,
-                                           api_path_prefix: nil, gen: randomBytes(8).map { String(format: "%02x", $0) }.joined(),
-                                           totp_for: loginID, id: newSecretID())
-                    totpChanges.append(("set", tn, name, loginID, l.origins[0]))
-                } else if p.secrets[tn]?.kind == "totp", p.secrets[tn]?.totp_for == loginID, p.secrets[tn]?.value != b32 {
-                    p.secrets[tn]?.value = b32
-                    p.secrets[tn]?.rotated = now
-                    p.secrets[tn]?.gen = randomBytes(8).map { String(format: "%02x", $0) }.joined()
-                    totpChanges.append(("rotate", tn, name, loginID, l.origins[0]))
+            guard let login = p.secrets[name], let loginID = login.id else { continue }
+            if e.what != .unchanged {
+                var rec: [String: Any] = ["op": e.what == .new ? "set" : "rotate", "result": "ok", "name": name, "kind": "password",
+                                          "approval_mode": login.approval, "origins": login.origins, "imported_from": source]
+                if !e.username.isEmpty { rec["username_hint"] = maskUsername(e.username) }
+                records.append(rec)
+            }
+            // Every 2FA code made or replaced has its own record, whether or not its login changed.
+            for c in e.codes where c.what == .new || c.what == .updated {
+                if c.what == .new {
+                    p.secrets[c.name] = Secret(kind: "totp", value: c.seed, username: nil, origins: c.origins, approval: "each", created: now,
+                                               rotated: nil, last_used: nil, uses: 0, projects: nil, api_host: nil, api_header: nil,
+                                               api_path_prefix: nil, gen: newGen(), totp_for: loginID, id: newSecretID())
+                } else {
+                    p.secrets[c.name]?.value = c.seed
+                    p.secrets[c.name]?.rotated = now
+                    p.secrets[c.name]?.gen = newGen()
                 }
+                records.append(["op": c.what == .new ? "set" : "rotate", "result": "ok", "name": c.name, "kind": "totp",
+                                "approval_mode": p.secrets[c.name]?.approval ?? "each", "origins": c.origins, "totp_for": name,
+                                "totp_for_id": loginID, "imported_from": source])
             }
         }
     }
     let ak = vaultAuditKey(paths, key)
-    for (status, name, l, _, _) in planned where status != "unchanged" {
-        var rec: [String: Any] = ["op": status == "new" ? "set" : "rotate", "result": "ok", "name": name, "kind": "password",
-                                  "approval_mode": "each", "origins": l.origins, "imported_from": source]
-        if !l.username.isEmpty { rec["username_hint"] = maskUsername(l.username) }
-        audit(paths, rec, macKey: ak)
-    }
-    // Every 2FA code made or replaced has its own record, whether or not its login changed.
-    for (op, tn, login, loginID, origin) in totpChanges {
-        audit(paths, ["op": op, "result": "ok", "name": tn, "kind": "totp", "approval_mode": "each", "origins": [origin],
-                      "totp_for": login, "totp_for_id": loginID, "imported_from": source], macKey: ak)
-    }
-    audit(paths, ["op": "import_passwords", "result": "ok", "source": source, "new": counts["new"] ?? 0, "updated": counts["updated"] ?? 0,
-                  "unchanged": counts["unchanged"] ?? 0, "totp_changed": totpChanges.count, "skipped": summary.skipped.values.reduce(0, +)], macKey: ak)
-    oprint("Imported \(counts["new"] ?? 0) new, updated \(counts["updated"] ?? 0), left \(counts["unchanged"] ?? 0) as they were"
-           + (totpBad > 0 ? "; \(totpBad) 2FA seed(s) skipped (only SHA1, 6-digit, 30-second codes are supported)" : "") + ".")
-    oprint("Every imported login asks before each use. `metacomputer secrets policy NAME --approval session` relaxes one; `rule add` allows one project for a while.")
+    for rec in records { audit(paths, rec, macKey: ak) }
+    // Counted by stored login: several imported ones can be one's, and one can match several.
+    func count(_ what: ImportOutcome) -> Int { Set(entries.filter { $0.what == what }.flatMap(\.names)).count }
+    let codes = entries.flatMap(\.codes)
+    audit(paths, ["op": "import_passwords", "result": "ok", "source": source, "new": count(.new), "updated": count(.updated),
+                  "unchanged": count(.unchanged), "left": count(.left), "totp_changed": codes.filter { $0.what == .new || $0.what == .updated }.count,
+                  "skipped": summary.skipped.values.reduce(0, +)], macKey: ak)
+    say(entries)
+    oprint("Imported \(count(.new)) new, updated \(count(.updated)), left \(count(.unchanged) + count(.left)) as they were.")
+    if count(.left) > 0 { oprint("To change a login that was left: `metacomputer secrets set NAME --kind password --origin https://SITE --username USER --replace`.") }
+    if codes.contains(where: { $0.what == .left }) { oprint("To change a 2FA code that was left: `metacomputer secrets set NAME --kind totp --origin https://SITE --replace`.") }
+    if count(.new) > 0 { oprint("Every new login asks before each use. `metacomputer secrets policy NAME --approval session` relaxes one; `rule add` allows one project for a while.") }
     return Exit.ok
 }
 

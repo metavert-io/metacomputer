@@ -299,13 +299,15 @@ you add `--replace` (see [Rotate keys and keep an audit trail](#rotate-keys-and-
 Or bring the logins you already have, in your own terminal:
 
 ```bash
-metacomputer secrets import-passwords --browser chrome --dry-run   # what would come in: sites, masked usernames
+metacomputer secrets import-passwords --browser chrome --dry-run   # what it would do: sites, masked usernames
 metacomputer secrets import-passwords --browser chrome             # macOS asks about Chrome's key: Allow (once)
 metacomputer secrets import-passwords --csv ~/Downloads/passwords.csv   # Chrome, Passwords app, 1Password or Bitwarden export
 metacomputer secrets import-session --browser chrome --site github.com --name gh --to-profile work   # one site's cookies
 ```
 
 Imported logins ask before every use until you relax them (`policy NAME --approval session`).
+Importing again updates a password that changed. A stored login whose sites have different
+passwords now is left as it is, and the summary says which one and how to change it yourself.
 A one-time-code column in a Passwords app, 1Password or Bitwarden export comes in as a 2FA
 secret too.
 `import-session` brings a site's cookies, not its localStorage, sealed for a page-mode Chrome

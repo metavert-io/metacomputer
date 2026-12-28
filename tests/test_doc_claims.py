@@ -1450,6 +1450,22 @@ CLAIMS = [
      and "!clientMayWrite(e)" in raw(SINKS) and "clientMayWrite(e)" in raw(SERVER)),
     ("SECURITY.md", r"The built-in list \(`vault/Approvals\.swift`\)",
      lambda m: idp_table_matches()),
+    # Imports (vault/Import.swift): one address, one site; one plan for the dry run and the write, made on what's stored then
+    ("SECURITY.md", r"Only Bitwarden's exports list several addresses in one cell, and there a new one begins only where a whole "
+                    r"`https://` or `http://` starts after a comma",
+     lambda m: 'let severalSites = h.contains("login_uri")' in raw(IMPORT) and "originsOf(v(urlC), list: severalSites)" in raw(IMPORT)
+     and "originsOf(url, list: false)" in raw(IMPORT) and raw(IMPORT).count("originsOf(") == 3
+     and 'for part in list ? cell.split(separator: ",").map(String.init) : [cell] {' in raw(IMPORT)
+     and r'#"^https?://[^/?#\\]{1,2048}(?=[/?#]|$)"#' in raw(IMPORT)),
+    ("SECURITY.md", r"A stored login gets a new password only when that one password was saved for every site the login covers\*\*",
+     lambda m: "} else if Set(all.map(\\.password)).count > 1 {" in raw(IMPORT)
+     and "let missing = x.origins.filter { !sites.contains($0) }" in raw(IMPORT) and "} else if !missing.isEmpty {" in raw(IMPORT)
+     and "if names.count > 1 {" in raw(IMPORT) and raw(IMPORT).count(".value = e.password") == 1),
+    ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
+     lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
+    ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
+     lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
+     and "say(planImport(&summary, held ?? [:], compare: false))" in raw(IMPORT)),
     # The API proxy (vault/Proxy.swift, vault/Commands.swift, vault/Server.swift)
     ("SECURITY.md", r"holds at most (\d+) connections from one VM at once",
      lambda m: int(m[1]) == swift_num(PROXY, r"var slots = (\d+)")),

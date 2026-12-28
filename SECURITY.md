@@ -3696,10 +3696,13 @@ dies, the vault stops the request:
 
 All of these run in your own terminal and ask for the vault passphrase, like `set`; the
 values go from their source into the encrypted vault and nowhere else. The output names
-sites, counts, proposed secret names and masked usernames (`a***@example.com`) only, and
-`--dry-run` shows that much without opening the vault (or, for Chrome, the passwords).
-Everything imported starts at `each`: every use asks until you relax it (`policy`, or a
-rule).
+sites, counts, secret names and masked usernames (`a***@example.com`) only. `--dry-run` says
+what an import of passwords would do without asking for the passphrase (or opening Chrome's
+passwords): with the vault unlocked, it asks the unlock process which logins there are and
+says which would come in, which would be updated if their password is a new one, and which
+would be left and why; with it locked, it says that nothing was compared.
+Everything an import makes starts at `each`: every use asks until you relax it (`policy`, or
+a rule). A login it updates keeps the approval you gave it.
 
 **Saved passwords from Chrome**, `import-passwords --browser chrome [--profile NAME]
 [--site HOST ...]`:
@@ -3718,6 +3721,23 @@ rule).
   table (a view or a virtual table, which would run a query of the file's choosing, is
   refused), no value may pass 16 MB, and reading stops with nothing imported after 200,000
   rows, 256 MB of values or 60 seconds, or if the query ends early for any reason.
+
+**What an import may change** (Chrome's passwords and CSV exports alike). It never widens where
+a password goes:
+- **An address names one site**, by its scheme and host, whatever its path holds. Only
+  Bitwarden's exports list several addresses in one cell, and there a new one begins only
+  where a whole `https://` or `http://` starts after a comma. An address whose own path has a
+  comma and then another whole address can't be told from two there: look at the sites the
+  import prints for each login, every one of them (`--dry-run` first).
+- **A stored login gets a new password only when that one password was saved for every site
+  the login covers** (several saved logins with the same password count together). Otherwise
+  it's left as it is, and the summary names it and says why: its saved logins have different
+  passwords, the saved one isn't for one of its sites, or it matches another stored login
+  too. `set NAME ... --replace` changes such a login by hand. Only the password changes, never
+  the sites: one that the saved login has and the stored one doesn't is said as not added. A
+  login's 2FA code is held to the same.
+- **What the vault holds is read again when the import writes**, so a secret made or changed
+  while it waited (for macOS's question, say) is never overwritten.
 
 **CSV exports**, `import-passwords --csv FILE`: Chrome's (`name,url,username,password,note`),
 the macOS Passwords app's (`Title,URL,Username,Password,Notes,OTPAuth`), 1Password's

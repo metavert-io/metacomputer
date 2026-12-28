@@ -3687,7 +3687,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (60 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (89 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -3697,6 +3697,18 @@ release build contains neither switch. It covers:
   (what's skipped and why), the decrypted value reaching a fill, a re-import that changes
   nothing, a changed password updated as a rotation, `--site`, `--profile`, the wrong key, and
   a `logins` that is a view over a recursive query (refused before any row is read);
+- **one address, one site:** addresses whose paths hold commas, spaces, line breaks and other
+  whole addresses, from Chrome and each kind of CSV, and where a Bitwarden cell starts a new
+  one; no login gets the other site;
+- **stored logins an import may not change:** two saved passwords for one login's two sites
+  (also with `--site` naming one), one saved for only one of them, a saved login that matches
+  two stored ones, two entries for one site: each is left with its password as it was (read back
+  by a fill) and named with why; the same new password for every site updates it once, recorded
+  with its own sites and approval; a site it doesn't cover isn't added; its 2FA code likewise;
+- **the dry run** against the real run after it, the vault unlocked: the same logins by the same
+  names and for the same reasons; locked, it says it compared nothing;
+- a secret made while an import waits for the vault's lock keeps its name and value, and 1,001
+  logins for one long host each get a name that fits;
 - **CSV exports** from Chrome (a password with a comma, quotes and a line break), the
   Passwords app (OTPAuth becoming a TOTP secret that fills the current code, an unsupported
   one skipped), 1Password and Bitwarden (several URIs, its TOTP, notes skipped); a login with

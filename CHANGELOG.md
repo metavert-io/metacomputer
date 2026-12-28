@@ -307,6 +307,16 @@ All notable changes to metacomputer are recorded here. The format follows
   request from the VM with a `#` in its address, a `.` or `..` segment with a `;` parameter, or a character a URL can't
   hold as it is (`[`, `{`, `"`) is refused, and its answer says why. A program that sent such a character as it is had it
   escaped by the proxy before: it has to percent-encode it itself now (`%5B` for `[`).
+- **An import gives a password only the sites it was saved for** (`vault/Import.swift`; SECURITY.md "Bringing logins in: Chrome,
+  CSV exports, a site's cookies"). `secrets import-passwords` takes each saved address as one site, whatever its path holds;
+  only Bitwarden's exports, which list several addresses in one cell, name several. If you imported logins before, look at the
+  sites `secrets list` shows for them, and set one that has a site it shouldn't again with the right ones (`secrets set NAME
+  --kind password --origin https://SITE --username USER --replace`).
+- **Importing again never puts one site's password on another site's login** (`vault/Import.swift`). A stored login's password
+  changes only when the new one was saved for every site that login covers. One that doesn't fit is left as it is, and the
+  summary names it and says why and what to run to change it yourself. `--dry-run` says the same beforehand, comparing with
+  what's stored while the vault is unlocked. An update keeps the login's approval and is recorded with it and its own sites, a
+  secret made while an import waits is no longer overwritten, and very many logins for one long host no longer hang it.
 
 ## [0.10.0] - 2026-12-23
 

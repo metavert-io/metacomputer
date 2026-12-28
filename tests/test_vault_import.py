@@ -14,10 +14,12 @@ Run: python3 tests/test_vault_import.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build [MCOMP_VAULT_REL_BIN=/path/to/release-build] python3 tests/test_vault_import.py
 """
 import base64
+import fcntl
 import hashlib
 import json
 import os
 import pwd
+import re
 import shlex
 import shutil
 import signal
@@ -45,7 +47,8 @@ SEED2 = "GEZDGNBVGY3TQOJQ"
 PW_TW = "Dummy-tw-pass-10"
 LEAK = "SECRET-FROM-GUEST-7731"
 SEED3 = "MFRGGZDFMZTWQ2LK"
-VALUES = [PASS, CHROME_KEY, PW_GH, PW_GH2, PW_EX, PW_LOCAL, PW_NEW, *CSV_PW, COOKIE_GH, COOKIE_LOCAL, COOKIE_SID, SEED, SEED2, SEED3, PW_TW, LEAK]
+PW = [f"Dummy-plan-pass-{i}" for i in range(10)]
+VALUES = [PASS, CHROME_KEY, PW_GH, PW_GH2, PW_EX, PW_LOCAL, PW_NEW, *CSV_PW, COOKIE_GH, COOKIE_LOCAL, COOKIE_SID, SEED, SEED2, SEED3, PW_TW, LEAK, *PW]
 outputs = []
 OPENSSL = shutil.which("openssl") or "/usr/bin/openssl"
 
@@ -285,12 +288,13 @@ def run(td, procs):
     rc, out = tty([BIN, "import-passwords", "--browser", "chrome", "--dry-run"], [("Dry run", None)])
     check("--dry-run: sites, masked usernames, proposed names and what's skipped; no passphrase asked, nothing saved",
           rc == 0 and "https://github.com" in out and "a***@example.com" in out and "github.com-2" in out and "Vault passphrase" not in out
-          and "not an https site" in out and "an app's login" in out and "'never save'" in out and vault_raw() == before
-          and "a.person@example.com" not in out, out)
+          and "not an https site" in out and "an app's login" in out and "'never save'" in out and "can't open" in out
+          and vault_raw() == before and "a.person@example.com" not in out, out)
+    check("...and while the vault is locked it says that it didn't compare with what's stored", "it's locked" in out, out[-400:])
     rc, out = tty([BIN, "import-passwords", "--browser", "chrome"], [("Vault passphrase", PASS + "\n")])
     check("import from Chrome: 4 new logins, the v11 one and the others skipped, values never shown", rc == 0
           and "Imported 4 new" in out and "can't open" in out and not any(v in out for v in VALUES), out)
-    u = ts.Pty([BIN, "unlock", "--for", "10m", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="6"))
+    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="6"))
     procs.append(u)
     u.expect("Vault passphrase: ")
     u.send(PASS + "\n")
@@ -497,6 +501,201 @@ def run(td, procs):
     bad = csv_file("bad.csv", "a,b\n1,2\n")
     rc, out = tty([BIN, "import-passwords", "--csv", bad], [("Vault passphrase", PASS + "\n")])
     check("a CSV without url and password columns is refused", rc != 0 and "no url and password columns" in out, out)
+
+    # --- one address stays one address: a password never gets a site it wasn't saved for ----------------------------
+    def chrome_import(rows, *args):
+        make_login_data(os.path.join(chrome, "Profile 5", "Login Data"), rows)
+        return tty([BIN, "import-passwords", "--browser", "chrome", "--profile", "Profile 5", *args],
+                   [("Dry run", None)] if "--dry-run" in args else [("Vault passphrase", PASS + "\n")])
+
+    def csv_import(name, text, *args):
+        return tty([BIN, "import-passwords", "--csv", csv_file(name, text), *args],
+                   [("Dry run", None)] if "--dry-run" in args else [("Vault passphrase", PASS + "\n")])
+
+    def sites_of(user):
+        """The sites of every stored login of this username."""
+        return sorted(x["origins"] for x in secrets().values() if x["kind"] == "password" and x.get("username") == user)
+
+    BW_HEAD = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n"
+    HTTPS = "https://%s.example"
+    rc, out = chrome_import([("https://comma.example/x/,https://evil.example/", "comma-user", PW[0], 0),
+                             ("https://space.example/x https://evil.example/", "space-user", PW[0], 0),
+                             ("https://line.example/x\nhttps://evil.example/", "line-user", PW[0], 0),
+                             ("https://back.example\\@evil.example/", "back-user", PW[0], 0)])
+    got = {u_: sites_of(f"{u_}-user") for u_ in ("comma", "space", "line", "back")}
+    check("a Chrome login's address is one address: a comma, a space or a line break in its path adds no site; one a browser and "
+          "this program read differently (a backslash before the path) doesn't come in", rc == 0
+          and got == {**{u_: [[HTTPS % u_]] for u_ in ("comma", "space", "line")}, "back": []} and "1: not an https site" in out, (got, out))
+    url = '"https://{0}.example/x/,https://evil.example/ https://evil.example/"'
+    for fmt, user, text in (
+            ("a Chrome", "csvone", "name,url,username,password,note\n" + f"x,{url.format('csvone')},csvone-user,{PW[0]},\n"),
+            ("a Passwords app", "appone", "Title,URL,Username,Password,Notes,OTPAuth\n" + f"x,{url.format('appone')},appone-user,{PW[0]},,\n"),
+            ("a 1Password", "opone", "Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes\n"
+             + f"x,{url.format('opone')},opone-user,{PW[0]},,false,false,,\n")):
+        rc, out = csv_import(f"{user}.csv", text)
+        check(f"...and so is {fmt} CSV's", rc == 0 and sites_of(f"{user}-user") == [[HTTPS % user]], (sites_of(f"{user}-user"), out))
+    cells = [("bwa", "https://bwa.example/x,y,https://bwb.example/", ["bwa", "bwb"]),
+             ("bwc", "https://bwc.example/login next,evil.example", ["bwc"]),
+             ("bwd", "https://bwd.example,evil.example", ["bwd"]),
+             ("bwe", "https://bwe.example/x https://evil.example/", ["bwe"]),
+             ("bwf", "https://bwf.example/x\nhttps://evil.example/", ["bwf"]),
+             ("bwg", "https://bwg.example/, HTTPS://BWH.example/,http://plain.example/", ["bwg", "bwh"])]
+    rc, out = csv_import("lists.csv", BW_HEAD + "".join(f',,login,x,,,0,"{c}",{u_}-user,{PW[0]},\n' for u_, c, _ in cells))
+    got = {u_: sites_of(f"{u_}-user") for u_, _, _ in cells}
+    check("a Bitwarden cell lists several addresses: a new one begins only where a whole https:// or http:// starts after a comma",
+          rc == 0 and got == {u_: [[HTTPS % x for x in want]] for u_, _, want in cells}, (got, out))
+    check("no login got the other site", not [n for n, x in secrets().items() if any("evil" in o for o in x["origins"])])
+
+    # --- at most one change per stored login, and only a password that was saved for all of its sites ---------------
+    def stored(name, origins, password, username="jane", *more):
+        return tty([BIN, "set", name, "--kind", "password", *[x for o in origins for x in ("--origin", o)], "--username", username, *more],
+                   [("Vault passphrase", PASS + "\n"), (f"Password for {name}", password + "\n"), ("same password again", password + "\n")])
+
+    def value_of(name):
+        """The stored password, as a fill sends it (the question answered when one comes)."""
+        if secrets()[name]["approval"] == "each":
+            proc_ = background("fill", name, "--vm", "ivm", "--field", "password")
+            u.expect(f"Type {name} to allow")
+            u.send(name + "\n")
+            finish(proc_)
+        else:
+            client("fill", name, "--vm", "ivm", "--field", "password")
+        return json.loads(calls()[-1]["stdin"]).get("value")
+
+    def lines(out):
+        """The summary's lines: {what: [the names or reason after it]}."""
+        got_ = {}
+        for m in re.finditer(r"^  (new|updated|unchanged|left|would import|would update|would leave)\s+(\S.*?)\r*$", out, re.M):
+            got_.setdefault(m[1], []).append(m[2])
+        return got_
+
+    def rotations(name):
+        return [x for x in (json.loads(l) for l in open(alog)) if x.get("op") == "rotate" and x.get("name") == name]
+
+    A, B = HTTPS % "both-a", HTTPS % "both-b"
+    rc, out = stored("jane-both", [A, B], PW[1])
+    check("a stored login for two sites", rc == 0, out)
+    two_passwords = [(A + "/", "jane", PW[2], 0), (B + "/", "jane", PW[3], 0)]
+    for args in ((), ("--site", "both-a.example")):
+        rc, out = chrome_import(two_passwords, *args)
+        got = lines(out)
+        check("two saved passwords for one stored login's two sites: neither goes in, the summary names it and says why and what "
+              "to run" + (f" ({' '.join(args)} hides neither)" if args else ""), rc == 0 and "updated" not in got
+              and [x for x in got.get("left", []) if x.startswith("jane-both: ") and "different passwords" in x]
+              and "Imported 0 new, updated 0, left 1 as they were" in out and "metacomputer secrets set NAME" in out
+              and "--replace" in out and not rotations("jane-both"), out)
+    check("...its password is what it was", value_of("jane-both") == PW[1])
+    rc, out = chrome_import([(A + "/", "jane", PW[2], 0)])
+    check("a new password saved for one of a stored login's two sites: left as it is, and the other site is named", rc == 0
+          and [x for x in lines(out).get("left", []) if x.startswith("jane-both: ") and f"isn't for {B}" in x] and not rotations("jane-both"), out)
+    rc, out = chrome_import([(A + "/", "jane", PW[2], 0), (B + "/", "jane", PW[2], 0)])
+    rec = rotations("jane-both")
+    check("the same new password saved for both: one update, recorded with the login's own sites and approval, and it isn't said "
+          "to ask before each use", rc == 0 and len(lines(out).get("updated", [])) == 1 and "Imported 0 new, updated 1, left 0" in out
+          and len(rec) == 1 and rec[0].get("origins") == [A, B] and rec[0].get("approval_mode") == "session"
+          and "asks before each use" not in out, (out, rec))
+    check("...that's its password now, and its sites are the same", value_of("jane-both") == PW[2] and secrets()["jane-both"]["origins"] == [A, B])
+    rc, out = chrome_import([(A + "/", "jane", PW[2], 0), (B + "/", "jane", PW[2], 0)])
+    check("...and the same import again changes nothing", rc == 0 and "Imported 0 new, updated 0, left 1 as they were" in out
+          and "left" not in lines(out) and len(rotations("jane-both")) == 1, out)
+
+    T1, T2 = HTTPS % "twice", HTTPS % "twice-more"
+    stored("jane-one", [T1], PW[1])
+    stored("jane-two", [T1, T2], PW[2])
+    rc, out = chrome_import([(T1 + "/", "jane", PW[3], 0), (T2 + "/", "jane", PW[3], 0)])
+    check("two stored logins that match: neither changes, and both are named", rc == 0 and "updated" not in lines(out)
+          and [x for x in lines(out).get("left", []) if x.startswith("jane-one, jane-two: ")] and "Imported 0 new" in out
+          and not rotations("jane-one") and not rotations("jane-two"), out)
+    check("...each keeps its password", (value_of("jane-one"), value_of("jane-two")) == (PW[1], PW[2]))
+    rc, out = chrome_import([(T1 + "/", "jane", PW[2], 0)])
+    check("...one that already has the imported password for that site is unchanged, with nothing to do", rc == 0
+          and [x for x in lines(out).get("unchanged", []) if x.startswith("jane-two ")] and "left" not in lines(out), out)
+
+    R = HTTPS % "repeat"
+    rc, out = chrome_import([(R + "/a", "jane", PW[4], 0), (R + "/b", "jane", PW[5], 0)])
+    check("two saved logins for one site and username the vault doesn't have: the last one comes in, as before", rc == 0
+          and "Imported 1 new" in out and "a repeat of another login (the last one is kept)" in out and value_of("repeat.example") == PW[5], out)
+    rc, out = chrome_import([(R + "/a", "jane", PW[4], 0), (R + "/b", "jane", PW[5], 0)])
+    check("...the same again: unchanged", rc == 0 and "Imported 0 new, updated 0, left 1 as they were" in out and "left" not in lines(out), out)
+    rc, out = chrome_import([(R + "/a", "jane", PW[4], 0), (R + "/b", "jane", PW[6], 0)])
+    check("...with a new password in one of them: left, since they differ", rc == 0
+          and [x for x in lines(out).get("left", []) if x.startswith("repeat.example: ") and "different passwords" in x]
+          and not rotations("repeat.example"), out)
+
+    X = HTTPS % "extra"
+    bw = lambda name, sites, password, seed="": csv_import(name, BW_HEAD + f',,login,x,,,0,"{",".join(o + "/" for o in sites)}",jane,{password},{seed}\n')  # noqa: E731
+    rc, out = bw("extra.csv", [R, X], PW[7])
+    rec = rotations("repeat.example")
+    check("a login saved for more sites than the stored one: its password is updated, the other site is named and not added, "
+          "and the record holds the stored login's sites", rc == 0 and [x for x in lines(out).get("updated", []) if x.startswith("repeat.example ")
+          and f"not added: {X}" in x] and len(rec) == 1 and rec[0].get("origins") == [R] and secrets()["repeat.example"]["origins"] == [R], (out, rec))
+
+    # A 2FA code is held to the same: jane-both's own code is for one of its sites, and the other site's seed isn't it.
+    seeds = "Title,URL,Username,Password,Notes,OTPAuth\n"
+    rc, out = csv_import("code-a.csv", seeds + f"x,{A}/,jane,{PW[2]},,{SEED}\n")
+    made = secrets().get("jane-both-otp", {})
+    rc2, out2 = csv_import("code-b.csv", seeds + f"x,{B}/,jane,{PW[2]},,{SEED2}\n")
+    check("a stored login's 2FA code isn't replaced by one saved for its other site: the summary names it", rc == rc2 == 0
+          and made.get("origins") == [A] and [x for x in lines(out2).get("left", []) if x.startswith("jane-both-otp: ") and A in x]
+          and not rotations("jane-both-otp"), (out, out2))
+    rc, out = csv_import("code-ab.csv", seeds + f"x,{A}/,jane,{PW[2]},,{SEED2}\nx,{A}/login,jane,{PW[2]},,{SEED3}\n")
+    check("...nor when two imported logins have different ones for it", rc == 0
+          and [x for x in lines(out).get("left", []) if x.startswith("jane-both-otp: ") and "different" in x] and not rotations("jane-both-otp"), out)
+    rc, out = csv_import("code-a2.csv", seeds + f"x,{A}/,jane,{PW[2]},,{SEED2}\n")
+    check("...one new seed saved for its site does replace it", rc == 0 and len(rotations("jane-both-otp")) == 1
+          and rotations("jane-both-otp")[0].get("origins") == [A], out)
+
+    # The dry run says what the real one does: while the vault is unlocked it knows the stored logins' names and sites.
+    both = csv_file("dry.csv", "name,url,username,password,note\n" + "".join(f"x,{o}/,jane,{w},\n" for o, w in (
+        (HTTPS % "dry-new", PW[8]), (A, PW[3]), (T1, PW[3]), (R, PW[8]))))
+    before = vault_raw()
+    rc, out = tty([BIN, "import-passwords", "--csv", both, "--dry-run"], [("Dry run", None)])
+    rc2, out2 = tty([BIN, "import-passwords", "--csv", both], [("Vault passphrase", PASS + "\n")])
+    d, w = lines(out), lines(out2)
+    heads = lambda got_, what: [re.split(r":? ", re.sub(r"(jane-one), ", r"\1,", x), maxsplit=1)[0] for x in got_.get(what, [])]  # noqa: E731
+    check("--dry-run, the vault unlocked: the same new, updated and left logins, by the same names, as the real run after it; no "
+          "passphrase asked and nothing saved", rc == rc2 == 0 and "Vault passphrase" not in out
+          and heads(d, "would import") == heads(w, "new") == ["dry-new.example"] and heads(d, "would update") == heads(w, "updated") == ["repeat.example"]
+          and heads(d, "would leave") == heads(w, "left") == ["jane-both", "jane-one,jane-two"], (out, out2))
+    check("...with the same reasons", d.get("would leave") == w.get("left"), (d, w))
+
+    # Names run out of room for their number before they run out: 1,001 logins for one long host, each with a 2FA code.
+    long_csv = csv_file("long.csv", seeds + "".join(f"x,https://{'h' * 56}.example/,user-{i},{PW[0]},,{SEED}\n" for i in range(1001)))
+    p = ts.Pty([BIN, "import-passwords", "--csv", long_csv, "--dry-run"], env)
+    try:
+        rc = p.wait(120)
+    except AssertionError as e:
+        rc = str(e)
+    p.close()
+    names = re.findall(r"^  would import (\S+)  .*  \+ 2FA code as (\S+?)\r*$", p.text(), re.M)      # (a full terminal repeats a \r)
+    names = [n for pair in names for n in pair]
+    check("1,001 logins with 2FA codes for one long host: each gets a name of its own, at most 64 characters", rc == 0
+          and len(names) == len(set(names)) == 2002 and max(map(len, names)) <= 64, (rc, len(names), p.text()[-300:]))
+
+    # What's stored is looked at when the import writes, not when it started (another `set` may finish in between).
+    race = csv_file("race.csv", f"name,url,username,password,note\nx,https://race.example/,jane,{PW[8]},\n")
+    lock_path, vfile = os.path.join(vdir, "vault.lock"), os.path.join(vdir, "vault.json")
+    was = open(vfile, "rb").read()
+    rc, out = stored("race.example", [HTTPS % "other"], PW[9])
+    now = open(vfile, "rb").read()
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    open(vfile, "wb").write(was)
+    p = ts.Pty([BIN, "import-passwords", "--csv", race], env)
+    p.expect("Vault passphrase")
+    p.send(PASS + "\n")
+    p.expect("logins to bring in")          # it has read the vault once by now, and waits for its lock to write
+    open(vfile, "wb").write(now)
+    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    os.close(lock_fd)
+    rc2 = p.wait(60)
+    out = p.text()
+    outputs.append(out)
+    p.close()
+    s = secrets()
+    check("a secret made while the import waited keeps its name and value: the imported login gets a name of its own", rc == rc2 == 0
+          and s.get("race.example", {}).get("origins") == [HTTPS % "other"] and s.get("race.example-2", {}).get("origins") == [HTTPS % "race"]
+          and value_of("race.example") == PW[9], (out, sorted(n for n in s if n.startswith("race"))))
 
     # --- import-session: a site's cookies ------------------------------------------------------------------
     r = client("import-session", "--browser", "chrome", "--site", "github.com", "--name", "gh", "--vm", "ivm", "--to-profile", "work")
