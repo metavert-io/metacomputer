@@ -3253,15 +3253,35 @@ CLAIMS = [
      lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "dump") for x in ('[program, "-T", "-ddd", *args, "-h"', '"-C",'))
      and "def could_apply" not in raw("lib/hostkit/doctor.py") and "glob" not in raw("lib/hostkit/doctor.py")
      and 'SSHD = "/usr/sbin/sshd"' in raw("lib/hostkit/doctor.py")),
-    ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this checkout has computers on the host",
+    ("SECURITY.md", r"An answer that proves nothing \(a dropped connection, none in (\d+) seconds, the agent's own refusal, a checkout or\s+"
+                    r"Python that isn't there, a reading of sshd's settings that couldn't be made\) never counts as set up, and leaves the\s+key",
+     lambda m: re.search(rf"^CHECK_S = {m.group(1)}\b", raw("lib/hostkit/hosts.py"), re.M)
+     and 'elif v["verdict"] == "remove":\n            drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
+     and py_top_fn("lib/hostkit/hosts.py", "cmd_add").count("drop_key(") == 1
+     and py_top_fn("lib/hostkit/hosts.py", "cmd_add").find('if v["verdict"] == "remove":')
+     < py_top_fn("lib/hostkit/hosts.py", "cmd_add").find("drop_key(name)")
+     < py_top_fn("lib/hostkit/hosts.py", "cmd_add").find('if v["verdict"] != "ok":')
+     and py_top_fn("lib/hostkit/hosts.py", "check_agent").count('found("remove"') == 3
+     and py_top_fn("lib/hostkit/hosts.py", "check_agent").count('found("ok"') == 1
+     and "in ANSWERS:" in raw("tests/test_hosts.py")),
+    ("docs/hosts.md", r"The connection drops once the key got in, or no answer in (\d+) seconds \| Nothing either way \| The key stays\. Try again",
+     lambda m: re.search(rf"^CHECK_S = {m.group(1)}\b", raw("lib/hostkit/hosts.py"), re.M)
+     and "timeout=CHECK_S" in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'if rc == 255:\n        return found("again"' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'if rc is None:\n        return found("again"' in py_top_fn("lib/hostkit/hosts.py", "check_agent")),
+    ("docs/hosts.md", r"Run on a host that's set up already, it changes none of its settings \(which provider made it, for one a provider did\)",
+     lambda m: "keep = {k: h[k] for k in OPTIONAL if k in h}" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and "write_host(name, {**keep, " in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and 'OPTIONAL = ("HOST_PROVIDER",)' in raw("lib/hostkit/hosts.py")),
+    ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this\s+checkout has computers on the host",
      lambda m: "drop_key(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
      and 'drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
      and "kept" not in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
     ("SECURITY.md", r"`host add` and `host status` refuse a host with one \(or with no findings at all\), whether\s+the probe got through or not",
-     lambda m: 'if stops or not isinstance(ans.get("checks"), list) or not ans["checks"]:' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
-     and py_top_fn("lib/hostkit/hosts.py", "check_agent").find("if stops or") < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('if ans.get("env_from_client"):')
+     lambda m: all(0 < py_top_fn("lib/hostkit/hosts.py", "check_agent").find(x) < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('return found("ok"')
+                   for x in ("if proof:", 'if ans.get("env_from_client"):', "if stops:", "if not checks:"))
      and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
-     and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken"}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken", "unsure": True}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if set(_keywords(crit)) - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
@@ -3373,7 +3393,8 @@ CLAIMS = [
                 and '(its source)" 8 || lrc=$?' in f)(fn_src("guests/macos/cli.sh", "gs_macos_clone_from"))),
     ("docs/hosts.md", r"Only once the host has deleted it does this Mac let go of it: its identity",
      lambda m: (lambda f: 0 < f.find('remote_py delete --vm "$VM_NAME" --network-too \\') < f.find("remote_py identity --vm \"$VM_NAME\" --remove")
-                < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"') and f.find("hosted_first=1") > 0)
+                < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"')
+                and f.rfind("remote_py delete ") < f.find("remote_py identity "))
      (fn_src("scripts/vm-commands.sh", "vm_delete_remote"))
      and (lambda f: f.find('for label in sorted(n[len(pre):] for n in here if n.startswith(pre)):') < f.find('run_cli(["vm", "delete", hname'))
      (py_top_fn("lib/hostkit/agent.py", "_delete"))),
@@ -3836,6 +3857,62 @@ CLAIMS = [
     ("SECURITY.md", r"one deleted and made again under the same name\s+is refused until it's bound again",
      lambda m: "readComputerID(computerIDPath(opsKey: t.binding.ops_key_path)) == want" in raw("vault/Guest.swift")
      and "computer_id: computerID" in raw("vault/Commands.swift") and '"identity", "--vm", ' not in raw("vault/Commands.swift")),
+    ("docs/remote.md", r"and no tmux session of the desktop's account, which is what Claude inside it runs in\), the guest powers itself "
+                       r"off\. A look that fails counts as use",
+     lambda m: (lambda f: "'tmux.*|ffmpeg'" in f and f.count("return 0; }") == 2 and "ss -Htn state established" in f)(
+         fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/idle-stop", "in_use"))
+     and '"$TMUX_BIN" -L "$SOCK"' in raw("lib/vm_claude_guest.sh")),
+    ("docs/remote.md", r"one\s+that runs keeps running, and one the build had to start to look is stopped again\. When the computer or its provider\s+"
+                       r"gives no answer, the build says it couldn't tell, and changes nothing either",
+     lambda m: (lambda s: s.count("WOKEN=1") == 1 and '[ "$WOKEN" != 1 ] || stop_again' in s and s.count("unfinished) SET_UP=no") == 1
+                and s.count("*) die \"couldn't tell whether") + s.count("die \"couldn't tell whether $VM_NAME is set up already") == 2)(
+         raw("scripts/remote-build.sh"))
+     and all("WOKEN" not in raw(f"providers/{n}/build.sh") and "check_unfinished exec" in raw(f"providers/{n}/build.sh")
+             for n in ("vercel", "cloudflare", "sprites"))),
+    ("SECURITY.md", r"the boot script clears what the old session left \(X, LibreOffice and browser locks, the session's runtime\s+folder, "
+                    r"which is on the disk there; all of it as the desktop user, never as root\)",
+     lambda m: stop_cleared()),
+    ("docs/vercel.md", r"LibreOffice and the browsers start clean, in every profile: the boot script clears the locks they left",
+     lambda m: stop_cleared()),
+    ("docs/cloudflare.md", r"the boot script clears the locks they left, in every browser profile", lambda m: stop_cleared()),
+    ("SECURITY.md", r"the setup, a sandbox's\s+start and the end of the setup make, change and delete what they need there as "
+                    r"that user, never as root", lambda m: home_as_its_user() and stop_cleared()),
+    ("SECURITY.md", r"On a computer elsewhere no key list goes into a home at all: SSH reads\s+root's lists from the setup's "
+                    r"first step on", lambda m: home_as_its_user()),
+    ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
+                        r"cleared so they open again", lambda m: stop_cleared()),
+    # Your own server: what its setup changes, leaves alone and looks for first.
+    ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
+    ("docs/remote.md", r"What these changes would end, or the setup can't work with, it names, and stops\s+with nothing changed: programs "
+                       r"that other computers can reach \(a website, a database, a VPN\), programs that talk to\s+private addresses, "
+                       r"folders and disks of other computers, what Tailscale serves, a desktop, other accounts with an SSH\s+key, SSH "
+                       r"settings that keep metacomputer's accounts out \(`AllowUsers`, say\) or password sign-in on\s+"
+                       r"\(`PasswordAuthentication yes` in a file that sshd reads before `10-metacomputer\.conf`, or in a `Match` block\), "
+                       r"a DNS\s+server at a private address that programs ask without `systemd-resolved`", lambda m: owner_looked_first()),
+    ("docs/remote.md", r"No other account, no\s+root, no passwords, and no forwarding",
+     lambda m: all(re.search(rf"^{x}$", raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf"), re.M) for x in (
+         "PermitRootLogin no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "AllowTcpForwarding no",
+         "AllowUsers cua cuaadmin mcfill mcproxy"))
+     and "AllowUsers $GUSER $AUSER mcfill mcproxy $OWNER/" in raw("guests/ubuntu/provision/provision.sh")),
+    ("docs/remote.md", r"its language becomes English \(`en_US.UTF-8`\), cloud-init is switched off, and a server\s+with less than 4 GB "
+                       r"of memory and no swap gets a 2 GB swap file",
+     lambda m: (lambda s: "update-locale LANG=en_US.UTF-8" in s and "touch /etc/cloud/cloud-init.disabled" in s
+                and "-lt 4000000 ]" in s and "fallocate -l 2G /swapfile" in s)(raw("guests/ubuntu/provision/provision.sh"))),
+    ("docs/remote.md", r"\*\*What that doesn't put back:\*\* the four accounts stay, locked, with their home folders, and so do the packages it"
+                       r"\s+installed and upgraded",
+     lambda m: (lambda s: "usermod -L -e 1" in s and not re.search(r"userdel|\bapt|dpkg|lightdm|set-default|cloud-init|swap|locale", s))(
+         "\n".join(ln for ln in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall").splitlines()
+                   if not ln.lstrip().startswith("#")))),
+    ("docs/remote.md", r"Your own files from before are beside\s+`/var/lib/metacomputer/replaced`, in a folder with the date in its name "
+                       r"\(the command says which\), under their paths",
+     lambda m: (lambda s: 'to="$REPLACED-$(date +%Y%m%d-%H%M%S)"\n      mv "$REPLACED" "$to"\n      echo ' in s
+                and "in $to, to copy back" in s and "\nREPLACED=/var/lib/metacomputer/replaced\n" in s)(
+         raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall"))),
+    ("SECURITY.md", r"Setup takes no package off it \(apt is told to refuse whatever would\), no\s+snap and no data, stops and switches off "
+                    r"no service", lambda m: owner_keeps()),
+    ("SECURITY.md", r"it looks\s+for before its first change, and when there's any it names it and stops with nothing changed",
+     lambda m: owner_looked_first()),
+    ("CHANGELOG.md", r"It takes\s+nothing off now, and leaves services and updates as they are", lambda m: owner_keeps()),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
     ("SECURITY.md", r"Vultr's firewall filters only\s+what comes in \(SSH only\): nothing outside a Vultr computer limits what it sends",
      lambda m: cloud_provider("vultr").MANIFEST["outside_egress"] == {"enforced": False, "private_ranges": False,
@@ -3895,7 +3972,7 @@ CLAIMS = [
     # Amazon EC2 (docs/aws.md): what the shared build and the OS-aware layer promise for it
     ("docs/aws.md", r"As soon as the first boot answers over SSH, the\s+build turns it off at the instance",
      lambda m: (lambda rb: rb.index('wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}"') < rb.index(
-         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("test -f /var/lib/metacomputer/finalized"))(
+         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("\n    check_unfinished ssh\n"))(
          raw("scripts/remote-build.sh"))
      and '"after-first-boot": cmd_after_first_boot}[a.cmd](s, a)' in raw("lib/remote.py")
      and '"after-first-boot")' in raw("lib/remote.py").split("CHANGES = (", 1)[1].split("\n", 1)[0]),
@@ -3903,6 +3980,23 @@ CLAIMS = [
      lambda m: '"api_host": tuple(f"ec2.{r}.amazonaws.com" for r in REGIONS),' in raw("providers/aws/manifest.py")
      and "host = f\"ec2.{region}.amazonaws.com\"" in raw("providers/aws/adapter.py").replace("self.host", "host")
      and 'if not url.startswith("https://") or host not in HOSTS:' in raw("lib/provider_http.py")),
+    ("docs/aws.md", r"`cloud status aws` and `cloud teardown aws` cover every other region something recorded on your Mac was made in too, and say which each thing is in",
+     lambda m: (lambda cc, ir, od: 'if args.action in ("status", "teardown"):\n        regions, unread = other_regions(a)' in cc
+                and "rest = in_regions(a, regions, what_is_there)" in cc
+                and "rest = [unasked.get(r) or in_regions(a, [r], delete_shared_unused)[0] for r in regions]" in cc
+                and "dict(fn(a.in_region(region)), region=region)" in ir
+                and "h.regions_here(" in od and "unresolved_launches()" in od and "labconfig.computers(LAB)" in od)(
+         *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "in_regions", "other_regions")))
+     and "return machost.regions(R)" in raw("providers/aws/remote.py")),
+    ("docs/aws.md", r"A region that can't be asked is said, and the command\s+fails once the rest is done\. When it's the one the command works in, `cloud status aws` still lists the others, and\s+`cloud teardown aws` deletes no network in any: it lists what's in the others too, with the command for one alone",
+     lambda m: (lambda cc, ts: 'return 1 if unread or any("error" in r for r in (here, *rest)) else 0' in py_top_fn("lib/remote.py", "cloud_answer")
+                and "file=sys.stderr" in py_top_fn("lib/remote.py", "not_asked")
+                and all("not_asked(a, " in py_top_fn("lib/remote.py", f).split("except (AdapterError, Refused) as e:", 1)[1]
+                        for f in ("in_regions", "own_region"))
+                and "here = own_region(a, regions, what_is_there)" in cc
+                and cc.index("teardown_stopped(a, regions, here)") < cc.index("with network_lock(a.name):")
+                and "in_regions(a, regions, what_is_there)" in ts and 'cloud_command(a.in_region(r), "teardown")' in ts)(
+         *(py_top_fn("lib/remote.py", f) for f in ("cmd_cloud", "teardown_stopped")))),
     ("docs/commands.md", r"`vm create --on\s+PLACE --os OS` refuses an operating system the place doesn't offer before anything is written, naming the places\s+that do",
      lambda m: (lambda vc: vc.index('os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}"') < vc.index(
          '"gs_${os}_cli_create_check"') < vc.index('f="$MC_VMS_DIR/$name.env"'))(raw("scripts/vm-commands.sh"))
@@ -3953,7 +4047,7 @@ CLAIMS = [
      lambda m: "if not getattr(args, \"checked_provider\", False):" in py_top_fn("lib/remote.py", "cmd_delete")
      and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
-     and 'out["unresolved_launches"]' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and '"unresolved_launches": [e for e in unresolved_launches()' in py_top_fn("lib/remote.py", "cmd_cloud")
      and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and 'remote_py delete --vm "$VM_NAME" --network-too $checked_provider' in raw("scripts/vm-commands.sh")
@@ -3967,6 +4061,43 @@ CLAIMS = [
      and 'user_tty || die "metacomputer cloud $* deletes' in raw("bin/metacomputer")
      and __import__("sessionvm").classify("cloud", ["teardown", "hetzner"]) == "act"
      and __import__("sessionvm").classify("vm", ["delete", "x", "--checked-provider"]) == "act"),
+    ("SECURITY.md", r"None is written down, but for the ones that say only which account,\s+project or region they're for",
+     lambda m: (lambda cli, names: not [k for p in names for k in cli(p)["account"] if re.search(r"TOKEN|KEY|SECRET|PEM|USER", k)]
+                and cli("oci")["account"] == ("OCI_REGION", "OCI_TENANCY", "OCI_COMPARTMENT"))(
+         __import__("cloud.manifests", fromlist=["cli"]).cli, __import__("cloud.registry", fromlist=["PROVIDERS"]).PROVIDERS)
+     and 'manifests.cli(prov)["account"]' in py_top_fn("lib/remote.py", "account_settings")
+     and "for k in account_settings(prov)}" in py_top_fn("lib/remote.py", "account_now")
+     and '"made_in": account_now(a.name)' in py_top_fn("lib/remote.py", "where_made")),
+    ("SECURITY.md", r"A command whose settings say another one than the computer's record .{0,90}? is refused before the provider is asked",
+     lambda m: 'check_account(s["VM_NAME"], cls, state or {})' in py_top_fn("lib/remote.py", "adapter_for")
+     and py_top_fn("lib/remote.py", "adapter_for").index("check_account(") < py_top_fn("lib/remote.py", "adapter_for").index("return cloud.adapter(")
+     and "**where_made(a)))" in py_top_fn("lib/remote.py", "cmd_create")),
+    ("SECURITY.md", r"a server\s+that isn't found is gone only while something else recorded for that computer \(its firewall, its key\) is still found\s+with the same credentials, or this Mac saw it end",
+     lambda m: 'return bool(a.witness(s["VM_NAME"], st))' in py_top_fn("lib/remote.py", "gone_here")
+     and 'if iid is not None and iid in (st.get("ended") or []):' in py_top_fn("lib/remote.py", "gone_here")
+     and "return bool(names) and all(k in was and was[k] == here.get(k) for k in names)" in py_top_fn("lib/remote.py", "same_account")
+     and all(c in py_top_fn("lib/remote.py", f) for f, c in (
+         ("cmd_delete", 'if recorded is None and not gone_here(s, st, a, st["instance"]):'),
+         ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
+         ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
+     and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
+    ("docs/remote.md", r"\*\*What your Mac saw end is gone\*\*, whatever a later command's credentials find: the record keeps the server's "
+                       r"id from\s+the moment its provider has deleted it",
+     lambda m: (lambda f: -1 < f.find('a.api.wait_state(iid, "TERMINATED"') < f.find('note_ended(rd, iid, cur.get("op"))'))(
+         py_top_fn("lib/remote.py", "end_instance"))
+     and 'st["made_instance"] = iid' in py_top_fn("lib/remote.py", "note_ended")
+     and all("R.note_ended(rd, " in raw(f"providers/{p}/remote.py") and c in raw(f"providers/{p}/adapter.py") for p, c in (
+         ("vercel", "self.api.delete(sandbox)\n            if ended is not None:\n                ended()"),
+         ("cloudflare", "rest.delete_script(worker)\n            if ended is not None:\n                ended()"),
+         ("sprites", 'self.destroy(name, st["instance"], ended)')))
+     and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
+    ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
+     lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
+         py_top_fn("lib/remote.py", "let_go"))),
+    ("docs/remote.md", r"`vm delete` asks the provider first\. Until the provider has deleted the computer, everything on your Mac stays as it was",
+     lambda m: (lambda f: f.rfind("remote_py delete ") < f.find("  events_watcher_stop\n") < f.find("remote_py identity ")
+                < f.find('"$VAULT_BIN" revoke') < f.find('"$VAULT_BIN" lock') < f.find('rm -f "$settings_file"'))(
+         fn_src("scripts/vm-commands.sh", "vm_delete_remote"))),
     ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation",
      lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
@@ -3996,8 +4127,21 @@ CLAIMS = [
      and raw("scripts/remote-build.sh").count("resolv.conf") == 1
      and 'got["udp"] != want' in raw("providers/digitalocean/adapter.py") and "_vpc_ranges(f.get(" not in raw("providers/digitalocean/adapter.py")
      and 'return str(net) if net.version == 4 and net.prefixlen == 32 and private(str(net)) else None' in raw("providers/digitalocean/adapter.py")),
-    ("SECURITY.md", r"`SSH_AUTH=cert` \(refused: its certificates name the Mac's gateway address\)",
-     lambda m: "SSH_AUTH=cert isn't available for a computer reached over SSH" in raw("scripts/lib.sh")),
+    ("SECURITY.md", r"`SSH_AUTH=cert` \(refused: its certificates name the Mac's gateway address; `vm create` leaves it out of a "
+                    r"new computer's settings and says so, and the computer has static keys of its own\)",
+     lambda m: "SSH_AUTH=cert isn't available for a computer reached over SSH" in raw("scripts/lib.sh") and left_out_elsewhere()),
+    ("SECURITY.md", r"With certificates, for a VM on this Mac \(a computer elsewhere keeps static keys, whatever this Mac's "
+                    r"setting says\)",
+     lambda m: "SSH_AUTH=cert isn't available for a computer reached over SSH" in raw("scripts/lib.sh") and left_out_elsewhere()),
+    ("docs/commands.md", r"for a computer elsewhere, not `SSH_AUTH=cert` and its settings, which work only for a VM on this "
+                         r"Mac: it says which it left out", lambda m: left_out_elsewhere()),
+    ("docs/remote.md", r"with it in this Mac's settings, `vm create` leaves it out of the new computer's, says so",
+     lambda m: left_out_elsewhere()),
+    ("SECURITY.md", r"Every other check of `vm create`, loading the new VM's settings included, runs before a host is picked or "
+                    r"set up, and a create that fails after a host was set up for it ends that host",
+     lambda m: (lambda f: 0 < f.find("vm_create_host_lines unpicked; vm_create_settings ) || exit $?")
+                < f.find('_vm_mac_host" pick') < f.find("trap vm_create_mh_abort EXIT"))(fn_src("scripts/vm-commands.sh", "vm_create"))
+     and 'mc_load_settings "$name" ""' in fn_src("scripts/vm-commands.sh", "vm_create_settings")),
     ("SECURITY.md", r"Its name, baseline \(always `NAME-baseline`\), previous baseline and checkpoint names may not be another VM's",
      lambda m: 'BASELINE_NAME must be $VM_NAME-baseline' in raw("scripts/lib.sh") and "def check_identity" in raw("lib/vms.py")
      and 'raise Refused(f"the name {n} is {owner}' in raw("lib/vms.py")),
@@ -5647,7 +5791,7 @@ CLAIMS = [
     ("docs/remote.md", r"a group no computer's record on this Mac names, another Mac's or one whose record is gone, is never deleted on\s+its name",
      lambda m: "is never deleted on its name" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "pending = a.api.nsg_names()" in py_top_fn("lib/remote.py", "cmd_cloud")
-     and "ops=ops))" in py_top_fn("lib/remote.py", "cmd_create")
+     and "launching=op, ops=ops, " in py_top_fn("lib/remote.py", "cmd_create")
      and '"ops": mine.get("ops") or [op]' in py_top_fn("lib/remote.py", "cmd_create")),
     ("docs/remote.md", r"its\s+first rules, written after it's read again once the create's wait is over",
      lambda m: (lambda mk: mk.index("self.oci.wait_until(") < mk.index("who = self.nsg_owner(g.id)")
@@ -7709,6 +7853,98 @@ def fn_src(path, name):
     """One shell function's source (NAME() { ... } at the start of a line, to the first } alone on one)."""
     m = re.search(r"^%s\(\) \{.*?^\}$" % re.escape(name), raw(path), re.S | re.M)
     return m.group(0) if m else ""
+
+
+def left_out_elsewhere():
+    """scripts/vm-commands.sh: vm create for a computer elsewhere (rprov) writes none of the settings that work only for a
+    VM on this Mac, and says which it left out."""
+    return ('\nVM_HERE_KEYS="SSH_AUTH SSH_CERT_TTL SSH_CA_KEY"\n' in raw("scripts/vm-commands.sh")
+            and '[ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac'
+            in fn_src("scripts/vm-commands.sh", "vm_create_settings")
+            and '$left_here (only for a VM on this Mac; $name has the defaults)" >&2' in fn_src("scripts/vm-commands.sh", "vm_create"))
+
+
+def home_as_its_user():
+    """Everything the setup does in the desktop user's home, it does as that user: in provision.sh nothing but in_home
+    (runuser) names a path below it, in finalize.sh the homes' key lists go as their own accounts, and no bootstrap puts
+    anything in a home: the maintenance account's list is root's own from there on. (Your own server's reads there, in
+    look_first, whether another account has a key; never the setup's own accounts.) tests/test_guests.py home_checks
+    runs whole setups and looks at what root did."""
+    prov, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
+    code = [ln for ln in prov.splitlines() if not ln.lstrip().startswith("#")]
+    named = [ln.strip() for ln in code if "/home" in ln and not ln.lstrip().startswith("echo ")]
+    look = fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
+    boots = [raw("guests/ubuntu/remote/bootstrap.sh").replace(look, ""),
+             *(raw(f"providers/{p}/guest/bootstrap.sh") for p in ("vercel", "cloudflare", "sprites"))]
+    return (len(named) == 5 and all(
+                'runuser -u "$GUSER" -- env HOME="/home/$GUSER" ' in ln or ln.startswith('install -d -o "$GUSER" -g "$GUSER" -m 0750 "/home/$GUSER" ')
+                or "$PAYLOAD" in ln for ln in named)
+            and not re.search(r'chown [^\n]*\$GUSER', "\n".join(code))
+            and 'why="$(trap - ERR; runuser -u "$GUSER" -- env HOME="/home/$GUSER" /bin/sh -c "$IN_HOME" in-home "$@" 2>&1)"' in prov
+            and 'runuser -u "$u" -- rm -f "$home/.ssh/authorized_keys"' in fin and fin.count("$home") == 3
+            and look != "" and '"$GUSER"|"$AUSER"|mcfill|mcproxy) case "$w" in' in look
+            and re.findall(r".*\$(?:home|f)\b.*", look) == [
+                '      *) for f in "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2"; do',
+                """           if [ -f "$f" ] && { grep -Eqs '^[[:space:]]*[^#[:space:]]' "$f" || [ $? != 1 ]; }; then"""]
+            and all("AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" in b and not re.search(r"\$home|/home|~/\.ssh", b) for b in boots))
+
+
+def owner_keeps():
+    """Your own server's setup takes nothing off it: whatever provision.sh purges, deletes, stops, switches off or sets
+    for updates, it does on a computer metacomputer made; on your own, apt refuses a removal and is asked first, and each
+    settings file is copied before it's written over; finalize.sh leaves the first boot's data and apt's cache
+    (tests/test_guests.py what_stays runs a whole setup and looks at what's there after it)."""
+    s, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
+    code = "\n".join(ln for ln in s.splitlines() if not ln.lstrip().startswith("#"))
+    at = [s.find(x) for x in (
+        'OWNER=""; [ "$TARGET" != remote ] || OWNER="$(head -n 1 /etc/metacomputer/owner', '[ -z "$OWNER" ] || APT+=(-o APT::Get::Remove=false ',
+        """if [ -n "$OWNER" ]; then\n  step "snaps: this server's own, left as they are"\nelse\n""", '"${APT[@]}" purge snapd', "rm -rf /snap ",
+        "\nfi\n", "\n  keep_replaced\n", 'cp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /', "\n  owner_packages\n",
+        '"${APT[@]}" upgrade --with-new-pkgs', 'purge_unwanted() {\n  [ -z "$OWNER" ] || return 0\n  "${APT[@]}" purge light-locker',
+        """elif [ -n "$OWNER" ]; then\n  step "services and automatic updates: this server's own, left as they are"\nelse\nstep "trim services""",
+        'systemctl disable --now "$unit"', "systemctl enable unattended-upgrades.service")]
+    at[5] = s.find("\nfi\n", at[4])         # the end of the snaps' step
+    return (-1 not in at and at == sorted(at) and len(re.findall(r"\bpurge (?:snapd|light)|autoremove|rm -rf /snap|full-upgrade", code)) == 5
+            and '[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt' in fin and '[ -n "$OWNER" ] || apt-get -y clean' in fin)
+
+
+def owner_looked_first():
+    """bootstrap.sh on your own server: the look (look_first) comes before its first change (/run/sshd aside, which
+    reading sshd's settings needs, and the copy of them it asks sshd about, in the bootstrap's own folder, gone again
+    after), and whatever it finds stops it there; the build then says that nothing was changed
+    (tests/test_guests.py first_look_checks runs it on servers that do each of these)."""
+    boot = raw("guests/ubuntu/remote/bootstrap.sh")
+    before, mark, after = boot.partition("\nCHANGED=yes\n")
+    changes = [ln for ln in before.splitlines() if re.match(
+        r"\s*(?:install|rm|cp|mv|ln|mkdir|touch|useradd|usermod|passwd|gpasswd|apt-get|systemctl (?!is-)|sed -i)\b", ln)]
+    return (mark != "" and '\n[ -z "$OWNER" ] || look_first\n' in before
+            and [ln.partition("  #")[0].rstrip() for ln in changes] == [
+                "install -d -m 0755 /run/sshd", '  mkdir -p "$w/sshd_config.d"', '  rm -rf "$w"'] and '\n  w="$DIR/look"\n' in before
+            and '[ -z "$FOUND" ] || fail ' in fn_src("guests/ubuntu/remote/bootstrap.sh", "look_first")
+            and all(w in before for w in (
+                "programs that other computers can reach: ", "programs that talk to other computers: ", "folders of other computers: ",
+                "disks over the network", "what Tailscale serves", "a desktop of its own", "other accounts that sign in over SSH with a key: ",
+                "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: ",
+                "SSH sign-in with a password, which the server's own settings would keep on "))
+            and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
+
+
+def stop_cleared():
+    """What a stop left behind, at a sandbox's next start (the guest's desktop-prepare): the display's lock, the runtime
+    folder, LibreOffice's lock and those of every browser profile (the browsers' own folders and the ones their manifests
+    keep), removed as the desktop user and nowhere as root; each sandbox runs it before its X server."""
+    src = raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/desktop-prepare")
+    head, _, rest = src.partition("<<'USER'")
+    user, _, tail = rest.partition("\nUSER\n")
+    root = "\n".join(ln for ln in (head + tail).splitlines() if not ln.lstrip().startswith("#"))
+    stores = [json.loads(raw(f"browsers/{b}/manifest.json"))["profiles"].get("store") for b in ("firefox", "chrome")]
+    starts = [raw("providers/%s/guest/rootfs/opt/metacomputer/%s" % p) for p in
+              (("vercel", "vercel/boot"), ("cloudflare", "cloudflare/boot"), ("sprites", "sprite/xvfb-inner"))]
+    return (head.endswith('as_user sh -s "$D" "$RUN" ') and 'as_user() { runuser -u "$U" -- ' in root
+            and all(s and s in user for s in (*stores, ".mozilla/firefox", ".config/mozilla/firefox", ".config/google-chrome",
+                                              ".config/libreoffice/4/.lock", '"/tmp/.X$1-lock"', 'find "$2/" -xdev -mindepth 1 -delete'))
+            and re.findall(r"^.*(?:\brm\b|\bmv\b|-delete|unlink|rmdir).*$", root, re.M) == ['  as_user rm -rf "$X" 2>/dev/null || true']
+            and all(s.index('/opt/metacomputer/bin/desktop-prepare "$U" "$D"') < s.index("/usr/bin/Xvfb") for s in starts))
 
 
 def runner_storage_protected():

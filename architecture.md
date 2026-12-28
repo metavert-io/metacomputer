@@ -1182,7 +1182,8 @@ otherwise).
   `scripts/remote-build.sh` sets it up the same way wherever it is: a provider's computer
   boots with cloud-init user-data (`guests/ubuntu/guest.py`: the host key made here, no default
   account, `guests/ubuntu/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over
-  your own SSH; then the payload goes up over SSH and `provision.sh` runs with
+  your own SSH (it looks first for what the setup would end there, and stops if there's
+  any); then the payload goes up over SSH and `provision.sh` runs with
   `MCOMP_TARGET=remote` (Xorg's dummy driver, `guest-firewall`, `idle-stop`, the live view
   on `127.0.0.1`), followed by the reboot, the checks and `finalize.sh`, as on the Mac.
   `bin/metacomputer` routes `start`, `stop`, `build`, `status` and `view` to their remote

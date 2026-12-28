@@ -686,6 +686,9 @@ the CLI checks run in a copy of the checkout with its own HOME and a fake runner
   monotonic timer and `end-setup`; abort deleting only the network and group by the OCIDs it recorded (a
   replacement survives); an I/O error making the journal durable refusing the launch, fsync where F_FULLFSYNC
   isn't supported.
+- `build` of a computer that's there already, at each kind of provider (set up or not, running or stopped, no answer from
+  it or its provider, SSH lost once its egress is open): what it says, whether the computer runs after it, and its egress
+  closed again; and of your own server whose bootstrap stops, before its first change or after it.
 
 The live path (a real VM elsewhere) is run by hand: `metacomputer --vm NAME build`, then the GUI suite and
 `tests/test_vault_vm.py` with `MCOMP_CONFIG=config/vms/NAME.env`; for Oracle Cloud, with its credentials in the
@@ -2008,7 +2011,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
   list; nothing for a refused one).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
-  few seconds). The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
+  few minutes, most of it whole setups of a stand-in guest).
+  The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
   of them), each with its manifest and page; every manifest is sound and the parts it names are in its folder (its
   payload, setup, finalize, bootstrap, firewall, snapshot program, and the programs it says it provides, in its
   payload's rootfs), and a hostile or broken manifest is refused naming its field (a label with a command, a package
@@ -2051,6 +2055,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   closed. Its live check on a running computer is `metacomputer sh --read-only --timeout 120 --file
   tests/live/read_only_confine_check.sh` (77 checks): one line per check, `ALL PASSED` or the number that failed; it
   leaves two processes for the run's end to stop, which `pgrep -af mcomp-outlive` must not find afterwards.
+  The Ubuntu guest's setup, run whole and as it is in a folder that stands in for the computer's root
+  (`tests/guest_root.py`: each absolute path moved under it, a stand-in for whatever changes a system, and a note of what
+  root itself did where the desktop user can put a link; apt, systemd and nftables only answer, so a real computer's own
+  run stays a check by hand): `bootstrap.sh`, `provision.sh` and `finalize.sh` for each kind of computer, nothing done as
+  root in the home; the same again with links planted there, and on a server that an earlier version set up; your own
+  server's snaps, services, updates and settings after a setup, a package that would be pushed out, and what its bootstrap
+  looks for before the first change, one thing at a time; a finished computer refused by each provider's bootstrap; and
+  each sandbox's start after a stop, with every browser profile's lock and the X server's left behind.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile

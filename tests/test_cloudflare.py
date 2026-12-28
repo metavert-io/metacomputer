@@ -29,6 +29,7 @@ the computer's control Worker. No VM, no network, no Cloudflare account.
   command-line rules, sshd on port 2222, provision.sh's cloudflare target.
 """
 import base64
+import contextlib
 import hashlib
 import hmac
 import io
@@ -234,7 +235,8 @@ class CF:
     """Cloudflare in memory: its REST API (provider_http send's signature), the registries and each Worker's
     workers.dev address (wire.https's signature). Every call logged."""
 
-    def __init__(self):
+    def __init__(self, account=ACCOUNT, sub=SUB):
+        self.account, self.sub = account, sub
         self.scripts, self.namespaces, self.apps, self.dos = {}, {}, {}, {}
         self.log, self.reg_log = [], []
         self.prepare = ["pending", "ready"]
@@ -249,6 +251,8 @@ class CF:
         self.upload_location_host = None
         self.nonces = set()
         self.on_prepare = None                # called at each image-preparation poll (another create racing this one)
+        self.cut_after = None                 # (method, path) after whose answer nothing is reached any more
+        self.cut = False
 
     # REST
     def http(self, method, url, headers, body=None, timeout=60):
@@ -256,10 +260,14 @@ class CF:
         assert headers.get("Authorization") == f"Bearer {TOKEN}"
         path, _, qs = url[len("https://api.cloudflare.com/client/v4"):].partition("?")
         self.log.append((method, path, qs, body, dict(headers)))
-        pre = f"/accounts/{ACCOUNT}"
+        pre = f"/accounts/{self.account}"
         assert path.startswith(pre), path
         p = path[len(pre):]
+        self.cut = self.cut and self.cut_after is not None
+        if self.cut:
+            raise OSError("the network went")
         st, obj = self.route(method, p, qs, body, headers)
+        self.cut = (method, p) == self.cut_after
         return st, {}, json.dumps(obj).encode()
 
     def ok(self, result):
@@ -271,7 +279,7 @@ class CF:
     def route(self, method, p, qs, body, headers):
         m = re.fullmatch(r"/workers/scripts/([a-z0-9-]+)(/settings|/subdomain)?", p)
         if p == "/workers/subdomain":
-            return self.ok({"subdomain": SUB})
+            return self.ok({"subdomain": self.sub})
         if p == "/workers/scripts" and method == "GET":
             return self.ok([{"id": n} for n in self.scripts])
         if m and m.group(2) == "/settings":
@@ -337,7 +345,7 @@ class CF:
     # registries and workers.dev
     def send(self, host, method, path, headers, body=None, timeout=60, cap=1 << 24):
         self.reg_log.append((host, method, path, dict(headers)))
-        if host.endswith(f".{SUB}.workers.dev"):
+        if host.endswith(f".{self.sub}.workers.dev"):
             worker = host.split(".")[0]
             if worker not in self.scripts:
                 return 404, {}, b"<html>nothing here</html>"
@@ -368,11 +376,11 @@ class CF:
             want = "Basic " + base64.b64encode(f"v1:{self.pw}".encode()).decode()
             if headers.get("Authorization") != want:
                 return 401, {}, b"{}"
-            m = re.fullmatch(rf"/v2/{ACCOUNT}/([a-z0-9.-]+)/(manifests|blobs|tags)/?(.*)", path.split("?")[0])
+            m = re.fullmatch(rf"/v2/{self.account}/([a-z0-9.-]+)/(manifests|blobs|tags)/?(.*)", path.split("?")[0])
             if path == "/v2/gc/layers":
                 return 200, {}, b'{"deleted":[]}'
             if not m:
-                if re.fullmatch(rf"/v2/{ACCOUNT}/[a-z0-9.-]+/blobs/uploads/u1", path.split("?")[0]) and method == "PUT":
+                if re.fullmatch(rf"/v2/{self.account}/[a-z0-9.-]+/blobs/uploads/u1", path.split("?")[0]) and method == "PUT":
                     d = path.split("digest=")[1]
                     assert hashlib.sha256(body).hexdigest() == d.split(":")[1]
                     self.blobs.add(d)
@@ -381,7 +389,7 @@ class CF:
             repo, kind, rest = m.groups()
             r = self.repos.setdefault(repo, {})
             if kind == "blobs" and rest == "uploads/" and method == "POST":
-                loc = f"/v2/{ACCOUNT}/{repo}/blobs/uploads/u1"
+                loc = f"/v2/{self.account}/{repo}/blobs/uploads/u1"
                 if self.upload_location_host:
                     loc = f"https://{self.upload_location_host}{loc}"
                 return 202, {"location": loc}, b""
@@ -440,7 +448,7 @@ def parse_multipart(ctype, body):
 
 
 def rest_on(c):
-    return capi.API(env=dict(CREDS), http=c.http, sleep=lambda s: None)
+    return capi.API(env=dict(CREDS, CLOUDFLARE_ACCOUNT_ID=c.account), http=c.http, sleep=lambda s: None)
 
 
 def computer(name="box", **extra):
@@ -1007,7 +1015,8 @@ def hooks_tests(td):
               and "metacomputer-foreign" in c2.scripts, e)
         box4 = Box(td, "never")
         a4 = cf.Cloudflare({"never": box4.s}, {}, **hooks.provider_kw(remote, box4.s))
-        remote.write_state(box4.rd, {"launching": OP, "worker_sent": "metacomputer-never"})
+        remote.write_state(box4.rd, {"launching": OP, "worker_sent": "metacomputer-never",
+                                     "made_in": {"CLOUDFLARE_ACCOUNT_ID": ACCOUNT}})
         t0 = time.monotonic()
         hooks.abort(remote, box4.s, a4, box4.rd, remote.read_state(box4.rd), OP, keep=False)
         check("abort of a launch that never shows: looked for over the whole window, then nothing to delete",
@@ -1113,6 +1122,124 @@ def hooks_tests(td):
         hooks.API_FACTORY = hooks.WORKER_FACTORY = hooks.BROKER_FACTORY = None
         bk.ask = real_ask
         hooks.LOST_GAP_S, hooks.VISIBILITY_WINDOW_S = old_gap, old_window
+        remote.CREDS.clear()
+
+
+def whose_account(td):
+    """A control Worker that isn't found is gone only in the account it was made in: in another one it goes on."""
+    print("\nwith another account's credentials")
+    where = {"CLOUDFLARE_ACCOUNT_ID": ACCOUNT}
+    OTHER, OP2 = "cd" * 16, "b" * 32
+    kept = {k: getattr(hooks, k) for k in ("API_FACTORY", "WORKER_FACTORY", "start_broker", "LOST_GAP_S",
+                                           "VISIBILITY_WINDOW_S")}
+    old_digest, cf.IMAGE_DIGEST = cf.IMAGE_DIGEST, FAKE_DIGEST
+    real_ask, bk.ask = bk.ask, lambda sock, req, timeout=5.0: None
+    hooks.start_broker, hooks.LOST_GAP_S, hooks.VISIBILITY_WINDOW_S = lambda *a, **k: "started", 0.01, 0.05
+    mine = [None]
+    hooks.WORKER_FACTORY = lambda url, key: wire.Worker(url, key, send=mine[0].send)      # (its own address: always its own)
+
+    def use(c):
+        remote.CREDS.clear()
+        remote.CREDS.update(CREDS, CLOUDFLARE_ACCOUNT_ID=c.account)
+        hooks.API_FACTORY = lambda creds: (rest_on(c), images.Registries(rest_on(c), send=c.send))
+
+    def run(fn, s, **kw):
+        """(what it returned, its standard output, its standard error, the refusal it raised or "")."""
+        args = type("A", (), dict({"op": None, "keep": False, "network_too": False, "checked_provider": False, "force": False,
+                                   "asked": False, "json": True, "offline": False}, **kw))()
+        out, err, rc, why = io.StringIO(), io.StringIO(), None, ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = fn(s, args)
+            except (remote.Refused, AdapterError) as e:
+                why = str(e) or type(e).__name__
+            except Exception as e:      # noqa: BLE001
+                why = f"WRONG {type(e).__name__}: {e}"
+        return rc, out.getvalue(), err.getvalue(), why
+
+    def cant_tell(why, name):
+        return all(w in why for w in ("with these credentials", f"vm delete {name} --checked-provider", "own terminal"))
+
+    def writes(c):
+        return [x[:2] for x in c.log if x[0] != "GET"]
+    try:
+        box, c, journals = Box(td, "acct"), CF(), []
+        mine[0] = c
+        c.on_prepare = lambda c_: journals.append(remote.read_state(box.rd))
+        use(c)
+        rc, _o, _e, why = run(remote.cmd_create, box.s, op=OP)
+        rec = remote.read_state(box.rd)
+        check("the account a control Worker is made in is in its journal before it's made, and in its record; the token isn't",
+              rc == 0 and journals and all(j.get("made_in") == where for j in journals) and rec.get("made_in") == where
+              and TOKEN not in json.dumps(rec), (why, journals, rec))
+        other = CF(OTHER, "other-sub")
+        use(other)
+        for what, fn, kw in (("vm delete", remote.cmd_delete, {"network_too": True}),
+                             ("vm delete --checked-provider", remote.cmd_delete, {"checked_provider": True}),
+                             ("a failed build's clean-up", remote.cmd_abort, {"op": OP})):
+            rc, _o, _e, why = run(fn, box.s, **kw)
+            check(f"{what} with another account's credentials: refused before anything is asked, naming the setting and what "
+                  "it was", rc is None and f"CLOUDFLARE_ACCOUNT_ID={ACCOUNT}" in why and OTHER not in why and not other.log
+                  and remote.read_state(box.rd) == rec, (rc, why, other.log))
+        got = [run(fn, box.s) for fn in (remote.cmd_sleep, remote.cmd_wake, remote.cmd_status)]
+        check("...stop, start and status go on: they ask the computer's own Worker, with its own key", not other.log
+              and all(r[0] == 0 and not r[3] for r in got) and '"awake"' in got[2][1], got)
+        # A record from before the account was kept: the Worker's address names the account.
+        old = {k: v for k, v in remote.read_state(box.rd).items() if k != "made_in"}
+        remote.write_state(box.rd, old)
+        for what, fn, kw in (("vm delete", remote.cmd_delete, {}), ("a failed build's clean-up", remote.cmd_abort, {"op": OP})):
+            rc, _o, _e, why = run(fn, box.s, **kw)
+            check(f"an older record, {what} with another account's credentials: not found isn't gone. Refused, saying how to go "
+                  "on, and the record stays", rc is None and cant_tell(why, "acct") and remote.read_state(box.rd) == old
+                  and not writes(other) and "metacomputer-acct" in c.scripts, (rc, why))
+        rc, _o, err, why = run(remote.cmd_delete, box.s, checked_provider=True)
+        check("...vm delete --checked-provider lets go of it here only, and says what to do if it was there after all",
+              rc == 0 and not remote.read_state(box.rd).get("instance") and not writes(other)
+              and "metacomputer-acct" in c.scripts and "delete it at Cloudflare" in err, (rc, why, err))
+        remote.write_state(box.rd, old)
+        use(c)
+        del c.scripts["metacomputer-acct"]
+        rc, _o, _e, why = run(remote.cmd_delete, box.s)
+        check("...and one deleted by hand, asked in its own account (the address recorded for it is that account's): vm delete "
+              "finishes", rc == 0 and not remote.read_state(box.rd).get("instance"), (rc, why))
+        # A launch whose upload got no answer, looked for in another account.
+        box, c, other = Box(td, "acct2"), CF(), CF(OTHER, "other-sub")
+        mine[0], c.lose_upload = c, True
+        use(c)
+        run(remote.cmd_create, box.s, op=OP)
+        lost = remote.read_state(box.rd)
+        old = {k: v for k, v in lost.items() if k != "made_in"}
+        remote.write_state(box.rd, old)
+        use(other)
+        for what, fn, kw in (("vm create", remote.cmd_create, {"op": OP2}), ("vm delete", remote.cmd_delete, {}),
+                             ("a failed build's clean-up", remote.cmd_abort, {"op": OP})):
+            rc, _o, _e, why = run(fn, box.s, **kw)
+            check(f"{what} over an older launch with no answer, with another account's credentials: refused, nothing made there "
+                  "and the journal kept", lost.get("worker_sent") and lost.get("made_in") == where and rc is None
+                  and cant_tell(why, "acct2") and not writes(other) and remote.read_state(box.rd) == old,
+                  (rc, why, writes(other), remote.read_state(box.rd)))
+        # That launch's Worker found and deleted, and the command cut off there (the connection went): its journal names no
+        # account, and nothing of it is left to find, but this Mac saw it end.
+        for n, (what, first, then, kw) in enumerate((
+                ("vm delete", remote.cmd_delete, remote.cmd_delete, {}),
+                ("vm create", remote.cmd_create, remote.cmd_create, {"op": OP2}),
+                ("vm create after a vm delete", remote.cmd_delete, remote.cmd_create, {"op": OP2}),
+                ("a failed build's clean-up", remote.cmd_abort, remote.cmd_abort, {"op": OP}))):
+            box, c = Box(td, f"acct-cut{n}"), CF()
+            mine[0], c.lose_upload = c, True
+            use(c)
+            run(remote.cmd_create, box.s, op=OP)
+            remote.write_state(box.rd, {k: v for k, v in remote.read_state(box.rd).items() if k != "made_in"})
+            c.lose_upload, c.cut_after = False, ("DELETE", "/workers/scripts/metacomputer-" + box.s["VM_NAME"])
+            _rc, _o, _e, why = run(first, box.s, **kw)
+            gone, c.cut_after = not c.scripts, None
+            rc, _o, _e, why2 = run(then, box.s, **kw)
+            check(f"{what} over an older launch with no answer, cut off right after its Worker was deleted: the next one "
+                  "finishes", gone and "the network went" in why and rc == 0, (why, gone, rc, why2, remote.read_state(box.rd)))
+    finally:
+        for k, v in kept.items():
+            setattr(hooks, k, v)
+        cf.IMAGE_DIGEST, bk.ask = old_digest, real_ask
         remote.CREDS.clear()
 
 
@@ -1531,6 +1658,7 @@ def main():
         api_and_images()
         adapter()
         hooks_tests(td)
+        whose_account(td)
         broker_tests(td)
         credentials_off_env()
         guest(td)

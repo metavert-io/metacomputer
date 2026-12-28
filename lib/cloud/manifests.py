@@ -9,6 +9,9 @@ A provider's CLI is a dict, checked by check_cli():
     credentials        the environment variables its credentials come in: taken off every program's environment but
                        lib/remote.py's (none: it keeps its own sign-in)
     not_secret         those that aren't secrets (a region's name may be in a message)
+    account            those that say which account, project or region its computers are made in: names and numbers,
+                       never a secret. They're kept in each computer's record, and a later command with others is
+                       refused (lib/remote.py; none: the credentials don't say)
     credential_words   how a message names them (default: the variables, by name)
     ask_needs          the variables that must be set for it to be asked from here (default: credentials); a provider
                        whose providers/<name>/cli.sh has pv_<name>_can_ask decides that itself
@@ -36,9 +39,9 @@ and CODEOWNERS: check_cli() holds each to a whitelist of its own (lib/gensafe.py
 nothing until every provider's passes it and capabilities.check_manifest."""
 from . import registry
 
-KEYS = {"owners", "place_words", "docs", "credentials", "not_secret", "credential_words", "ask_needs", "python",
-        "copy_settings", "api_host", "transport", "transport_settings", "create_options", "cloud_options", "teardown",
-        "idle_stop_default", "words", "create_flags", "mac_host_os"}
+KEYS = {"owners", "place_words", "docs", "credentials", "not_secret", "account", "credential_words", "ask_needs",
+        "python", "copy_settings", "api_host", "transport", "transport_settings", "create_options", "cloud_options",
+        "teardown", "idle_stop_default", "words", "create_flags", "mac_host_os"}
 # The words a provider may give for shared messages, each in place of the shared one:
 #   vm_create_confirm  vm create's question before it makes the computer
 #   instance_word      what vm delete calls the computer at the provider ("instance" otherwise)
@@ -59,7 +62,7 @@ def cli(name):
     creds = tuple(raw.get("credentials") or ())
     out = {"owners": tuple(raw.get("owners") or ()), "place_words": raw.get("place_words") or m["place"],
            "docs": raw.get("docs") or "docs/remote.md", "credentials": creds,
-           "not_secret": tuple(raw.get("not_secret") or ()),
+           "not_secret": tuple(raw.get("not_secret") or ()), "account": tuple(raw.get("account") or ()),
            "credential_words": raw.get("credential_words") or (" ".join(creds) or "its credentials"),
            "ask_needs": tuple(raw.get("ask_needs") or creds), "python": raw.get("python"),
            "copy_settings": tuple(raw.get("copy_settings") or ((raw["python"],) if raw.get("python") else ())),
@@ -89,11 +92,12 @@ def check_cli(name):
     opt = re.compile(r"--[a-z][a-z0-9-]{1,30}")
     if gensafe.owners(c["owners"]):
         bad.append("CLI owners: one or more GitHub @names (@login or @org/team)")
-    for k in ("credentials", "not_secret", "ask_needs", "copy_settings", "transport_settings"):
+    for k in ("credentials", "not_secret", "account", "ask_needs", "copy_settings", "transport_settings"):
         if not all(isinstance(v, str) and env.fullmatch(v) for v in c[k]):
             bad.append(f"CLI {k}: environment variables' names")
-    if not set(c["not_secret"]) <= set(c["credentials"]):
-        bad.append("CLI not_secret: only names of its credentials")
+    for k in ("not_secret", "account"):
+        if not set(c[k]) <= set(c["credentials"]):
+            bad.append(f"CLI {k}: only names of its credentials")
     if c["python"] is not None and not env.fullmatch(str(c["python"])):
         bad.append("CLI python: a setting's name")
     if c["transport"] is not None and not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", str(c["transport"])):

@@ -879,7 +879,7 @@ metadata and private networks, and its live view is reached only through SSH
 ([docs/remote.md](docs/remote.md)):
 
 ```bash
-metacomputer vm create box --on server --host 203.0.113.5 --user ubuntu   # your server, set up over your SSH
+metacomputer vm create box --on server --host 203.0.113.5 --user ubuntu   # your server: it's taken over (read docs/remote.md first)
 metacomputer vm create arm1 --on oci --size arm-2x12                       # with OCI_* in the environment
 metacomputer vm create arm2 --on hetzner                                    # with HCLOUD_TOKEN (Arm, cax11)
 metacomputer vm create x86a --on digitalocean --region nyc3                 # with DIGITALOCEAN_TOKEN

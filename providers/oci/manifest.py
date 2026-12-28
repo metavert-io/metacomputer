@@ -36,6 +36,7 @@ CLI = {
     "place_words": "oci (Oracle Cloud)",
     "credentials": ENV_KEYS,
     "not_secret": ("OCI_REGION",),
+    "account": ("OCI_REGION", "OCI_TENANCY", "OCI_COMPARTMENT"),
     "credential_words": "OCI_*",
     "ask_needs": ("OCI_USER", "OCI_API_KEY_PEM"),
     "python": "OCI_PYTHON",

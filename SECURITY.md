@@ -272,7 +272,8 @@ VM's pinned host key on every connection.
 ## SSH certificates (`SSH_AUTH=cert`)
 
 By default the Mac reaches the VM with two static keys, `ops` (a shell) and
-`mcp` (only Cua Driver), both in `$SSH_DIR`. With certificates:
+`mcp` (only Cua Driver), both in `$SSH_DIR`. With certificates, for a VM on this
+Mac (a computer elsewhere keeps static keys, whatever this Mac's setting says):
 
 - A CA key, `$SSH_DIR/ca`, is created on first use.
 - Every connection gets a fresh key and a certificate for one role, valid for
@@ -2540,11 +2541,15 @@ boundaries:
 - **The line checked, and removed when it's pre-empted.** `host add` takes the host as set up only when its `hello`
   comes from the agent (its protocol and this controller's id), a probe variable this Mac sends doesn't get through
   the host's sshd, and the agent's own reading of that sshd's settings finds nothing in the way. When this Mac's key
-  got in and any of these fails (a `ForceCommand` or `Match` block answering instead, a `ChrootDirectory`, another key
-  source, or an sshd whose `AcceptEnv` passes the controller's variables to the login shell before the line), it says
-  REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it; `host status` deletes the key
-  too. The key goes even when this checkout has computers on the host: they can't be reached until the host is safe
-  and `host add` makes a new key and line.
+  got in and what came back is proof that the line isn't safe there (that reading found something, or the probe
+  variable got through) or that something else answers it (a `ForceCommand` or `Match` block, a `ChrootDirectory`,
+  another key source, a login shell that takes the request for a program), it says REMOVE THE LINE NOW first, deletes
+  this Mac's key for the host and doesn't save it; `host status` deletes the key too. The key goes even when this
+  checkout has computers on the host: they can't be reached until the host is safe and `host add` makes a new key and
+  line. An answer that proves nothing (a dropped connection, none in 60 seconds, the agent's own refusal, a checkout or
+  Python that isn't there, a reading of sshd's settings that couldn't be made) never counts as set up, and leaves the
+  key where it is, so a line that something stands in front of can still be used from here until an answer shows it
+  ([docs/hosts.md](docs/hosts.md#what-comes-back-and-what-it-means) lists every answer).
   `host doctor` on the host asks its sshd for the same (`sshd -T`, no root) and checks the login shell.
 - **Nothing the login shell reads may come from the controller.** The login shell runs before the line's `env -i`,
   so a variable it reads is a way in (`BASH_ENV=$(command)` runs in bash with no file of the controller's). The agent
@@ -2559,7 +2564,7 @@ boundaries:
   not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
   not the address checked), and a login shell other than `/bin/zsh`,
   `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
-  the probe got through or not.
+  the probe got through or not; what it only couldn't tell leaves this Mac's key for the host.
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
@@ -2705,6 +2710,21 @@ provider's rules outside it where the provider enforces them, and no more than t
   your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall
   all`, which removes the network's dependency on the firewall before stopping it, so the network keeps running), with
   the same fresh check after.
+- **Your own server keeps what was on it.** Setup takes no package off it (apt is told to refuse whatever would), no
+  snap and no data, stops and switches off no service (an upgrade, and its one restart, can restart them), and leaves
+  how the server updates itself to you: when automatic updates are off, the desktop's packages and browsers get none
+  until you run `apt`. What its firewall, SSH settings and desktop would end (programs other computers can reach or that
+  talk to private addresses, folders and disks of other computers, a desktop, other accounts with an SSH key), it looks
+  for before its first change, and when there's any it names it and stops with nothing changed. It sees what's there at
+  that moment, not what runs now and then. What it does change, and what taking it off again doesn't put back, is in
+  [docs/remote.md](docs/remote.md#your-own-server).
+- **Root doesn't follow the desktop user.** What's in the desktop user's home, their runtime folder and `/tmp` is
+  theirs, and any program running as that user can put a link there. So on every Ubuntu computer the setup, a sandbox's
+  start and the end of the setup make, change and delete what they need there as that user, never as root: the files
+  and folders of the home (`provision.sh`'s `in_home`), what a stop left behind (`desktop-prepare`), and the key lists an
+  earlier setup's first step left in the homes. On a computer elsewhere no key list goes into a home at all: SSH reads
+  root's lists from the setup's first step on. A setup run again on a computer where something is in the way (a link, or
+  a folder that user may not write in) says what, and stops before it installs anything.
 - **Keys of its own, and a host key that's never trusted on first use.** Each computer has its own set of keys in
   `~/.ssh/metacomputer-NAME/` (0600), each limited to its job in the guest's root-owned key lists (the driver's key
   runs only the driver; the view key opens only the live view's forward). A provider's computer gets a host key made
@@ -2721,7 +2741,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   of the environment before anything else runs; `lib/remote.py`, the one program that calls OCI, is started with
   them, and nothing else metacomputer starts is (the hub, ssh, the helpers, the build's own commands). `lib/remote.py`
   takes them out of its own environment first and hands them to the adapter as a value, so nothing it starts either
-  (getconf, the settings resolver, ssh) gets them. What a provider says in an error (Hetzner Cloud, DigitalOcean,
+  (getconf, the settings resolver, ssh) gets them. None is written down, but for the ones that say only which account,
+  project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
+  (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
   error inside a successful answer (Hetzner's failed actions) too.
   Everything it makes is in the one compartment you name, tagged
@@ -2737,8 +2759,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   binding and the identity beside the computer's keys still name it, when the request arrives, again just before it's
   forwarded (its body may take minutes), and every second while its answer streams; otherwise the token is revoked,
   nothing (more) is sent and the tunnel is closed. A binding that names another computer gets a new tunnel, and the
-  tokens made for the computer before are pruned. `vm delete` removes the identity, revokes the VM's tokens in
-  whatever vault it uses, and locks the computer's own vault. A computer set up again (kept after a failed setup,
+  tokens made for the computer before are pruned. Once its provider has deleted the computer, `vm delete` removes the
+  identity, revokes the VM's tokens in whatever vault it uses, and locks the computer's own vault; one the provider
+  refused leaves all three as they were. A computer set up again (kept after a failed setup,
   even one whose launch answer was lost) gets its identity before its setup can finish; the setup refuses to finish
   without one.
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
@@ -2754,7 +2777,13 @@ provider's rules outside it where the provider enforces them, and no more than t
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. `net egress` (and DigitalOcean's
+  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
+  A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
+  project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
+  that isn't found is gone only while something else recorded for that computer (its firewall, its key) is still found
+  with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
+  and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
   read by its id and marked for its operation. Every error from a provider's
   facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
@@ -2778,7 +2807,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
   and billing (`stop --force` halts it), and nothing is started on a guess.
-- **What isn't there yet:** `SSH_AUTH=cert` (refused: its certificates name the Mac's gateway address), snapshots and
+- **What isn't there yet:** `SSH_AUTH=cert` (refused: its certificates name the Mac's gateway address; `vm create`
+  leaves it out of a new computer's settings and says so, and the computer has static keys of its own), snapshots and
   `reset`, volumes and Mac folders, and the event watcher's health checks. Your own server's other software and
   accounts are yours to keep apart; give metacomputer a server of its own.
 
@@ -2808,7 +2838,8 @@ over SSH only. What's its own:
   way out that only the guest's firewall closes.
 - **The access key reaches one program and is never sent.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
   `AWS_SESSION_TOKEN` come only from the command's environment (never `~/.aws` or a profile), are taken off it as the
-  other providers' are, and reach only `lib/remote.py`; each request is signed with the secret (Signature Version 4)
+  other providers' are, and reach only `lib/remote.py` (a computer's record keeps the region it was made in and the
+  account's number, as EC2's answers give them: never the key); each request is signed with the secret (Signature Version 4)
   and goes only to the region's own API address (`ec2.REGION.amazonaws.com`, on `lib/provider_http.py`'s allowlist),
   over HTTPS, never following a redirect. EC2's errors are printed only with the key's ID, the secret, the session
   token and anything credential-shaped removed; an answer with a document type or entity declaration is refused by the
@@ -2840,17 +2871,21 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
 - **Spending is your step, at your own terminal.** A dedicated host bills 24 hours at least. `vm create` says the
   estimate first and allocates only with `--allocate-host` (never implied by `--yes`), and refuses that flag from an
   agent or a script (`owners.at_user_terminal`, as `cloud teardown`): a flag an agent can type isn't the person's OK to
-  spend. A host already allocated is used without it. Every other check of `vm create` runs before a host is picked or
-  set up, and a create that fails after a host was set up for it ends that host. A host is released only with nothing
-  on it, past its 24 hours, by its id after reading it again, only one tagged as metacomputer's, and never while a setup
-  has a live claim on it.
+  spend. A host already allocated is used without it. Every other check of `vm create`, loading the new VM's settings
+  included, runs before a host is picked or set up, and a create that fails after a host was set up for it ends that
+  host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
+  tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). An allocation or a launch whose answer was lost is
-  never taken for nothing: it stays unresolved, with its region, said and listed until its tags show what it made (a host
-  that may be billing, an instance that may be on it) or, for a launch, its dedicated host is released. A host is claimed
-  (a `metacomputer-claim` tag, read back, and again before the launch) so two setups, on one Mac or two, never take one,
-  and no sweep releases one under a setup; the policy's `CreateTags` for it may set that tag alone, on a host already
-  tagged as metacomputer's.
+  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
+  thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
+  may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
+  Mac released the host (its record says so), or when you drop it (`cloud teardown aws --forget`, at your own terminal).
+  An allocation or a launch whose answer was lost is never taken for nothing: it stays unresolved, with its region, said
+  and listed until its tags show what it made (a host that may be billing, an instance that may be on it) or, for a
+  launch, its dedicated host is released. A host is claimed (a `metacomputer-claim` tag, read back, and again before the
+  launch) so two setups, on one Mac or two, never take one, and no sweep releases one under a setup; the policy's
+  `CreateTags` for it may set that tag alone, on a host already tagged as metacomputer's.
 - **The host's own boundary, set up by your Mac.** Its own security group (SSH in only), network ACL (every private
   range refused both ways) and subnet, as a computer's; no key pair and no instance profile; IMDSv2 with a hop limit of
   1 until the setup is done (its VMs are a hop further), then the metadata service turned off at the instance and read
@@ -2965,7 +3000,8 @@ the first connection, read over Vercel's authenticated API), with these differen
   account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
   it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
   command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
-  printed or logged. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
+  printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
+  command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the
   providers above).
 - **Vercel's agent port is refused to every account but root.** Every sandbox has a listener on tcp 23456, on every
@@ -3020,9 +3056,9 @@ the first connection, read over Vercel's authenticated API), with these differen
   and keeps the record and that journal while one isn't: a delete cut off is finished by the next try (found by
   review: the list was only in memory).
 - **A stop is a power cut for programs.** Files are kept; every program closes, and the next session starts from the
-  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and Firefox locks,
-  the session's runtime folder, which is on the disk there) and starts the desktop again. A session also ends at its
-  timeout, in use or not at the plan's cap (45 minutes on Hobby).
+  snapshot with a new hostname: the boot script clears what the old session left (X, LibreOffice and browser locks,
+  the session's runtime folder, which is on the disk there; all of it as the desktop user, never as root) and starts
+  the desktop again. A session also ends at its timeout, in use or not at the plan's cap (45 minutes on Hobby).
 - **Input is foreground only** (no `/dev/uinput` in a sandbox's kernel): the hub sends keys and typing (aimed at an
   element too) and pixel clicks in the foreground, and says so.
 - **Vercel holds what's in the VM**, as any provider does, and Vercel's own `ubuntu` account in it has sudo (the
@@ -3039,7 +3075,8 @@ Worker's signed channel), with these differences:
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing
   (as every provider's credentials are) and reach `lib/remote.py` only: never the broker, ssh, the hub, the vault, a
-  file, an argument, a log or the container. Everything else (start, stop, checkpoints, the egress, the boot script,
+  file, an argument, a log or the container. (But for the ID, which isn't a secret: the computer's record on the Mac,
+  0600, keeps it, and a `vm delete` with another account's is refused, naming it.) Everything else (start, stop, checkpoints, the egress, the boot script,
   the logs, each SSH connection) uses **the computer's own key**: 64 random hex digits made on the Mac by `vm create`,
   kept 0600 beside its SSH keys (`~/.ssh/metacomputer-NAME/cloudflare-key`, refused if it's a link or readable by
   anyone else), uploaded once as the Worker's secret, read only by `lib/remote.py`, and handed to the computer's

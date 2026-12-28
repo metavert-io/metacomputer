@@ -73,6 +73,38 @@ All notable changes to metacomputer are recorded here. The format follows
   slept for a second or so and sent it a signal now wait until it says it's up; those that say a command returns at once
   give it far longer than it needs, and far less than what it mustn't wait for; and the suites that commit and then clone
   turn git's background maintenance off in their own repositories.
+- **A rented computer stays on while Claude works inside it** (the guest's `idle-stop`; docs/remote.md). Its idle stop
+  didn't see a tmux session nobody was connected to, which is what `metacomputer claude` runs Claude in there, and
+  powered the computer off after `IDLE_STOP` minutes, in the middle of the work. Any tmux session of the desktop's account
+  counts as use now, and so does a look that couldn't be made. A session left open keeps the computer on too: end it when
+  you're done (`metacomputer claude stop`). A computer you already have keeps its old idle stop: delete it and make it
+  again to get this one, or turn the old one off while Claude works in it (`metacomputer --vm NAME ssh admin 'sudo
+  metacomputer-admin idle off'`; `idle 15` turns it back on).
+- **`build` of a computer that's set up leaves it as it was** (`scripts/remote-build.sh`, the providers' `build.sh`;
+  docs/remote.md). Building a Vercel or Cloudflare computer again, one that was set up and running, said it was set up
+  already and then stopped it at once, with whatever ran in it; on Cloudflare a network error on the way was enough. Now
+  a build stops only a computer it started itself, and shuts it down as `stop` does when it's one of yours, set up. When
+  nothing answers whether a computer is set up or runs, at any provider, the build says it couldn't tell and changes
+  nothing. A computer whose finished setup is in this Mac's record isn't started to look.
+- **Browsers open again after a sandbox's stop** (the guest's new `desktop-prepare`; docs/vercel.md, docs/cloudflare.md,
+  docs/sprites.md). A browser that was open at a stop leaves a lock on its profile, and takes it for another computer's
+  afterwards. On Vercel, Chrome's stayed; on Cloudflare too, the page-mode profiles' and Firefox's kept ones; on a
+  Sprite, after a restore, every profile's, and the X server's own old lock could keep the desktop from coming back. A
+  start clears them all now, and LibreOffice's, when nothing of the desktop runs. A computer you already have keeps its
+  old start script: make it again to get this, or, with Chrome closed, clear its locks yourself (`metacomputer --vm NAME
+  sh -c 'rm -f ~/.config/google-chrome/Singleton* ~/.local/state/cua-driver/browser-profiles/*/Singleton*'`).
+- **Setting up your own server leaves alone what's on it** (the guest's `bootstrap.sh`, `provision.sh` and
+  `finalize.sh`, `scripts/remote-build.sh`; docs/remote.md "Your own server"). The setup removed every snap with its data
+  and some packages, switched services off and changed how the server updates itself, and nothing said so. It takes
+  nothing off now, and leaves services and updates as they are; a settings file of yours that it writes over is kept in
+  `/var/lib/metacomputer/replaced`. Before its first change it looks for what its firewall, SSH settings and desktop would
+  end there (a website, a database, a folder on a NAS, another account's SSH key and the like) and for what it can't work
+  with (an `AllowUsers` line without its accounts, say), and when it finds any it names it and stops with nothing changed.
+  docs/remote.md now says what the setup changes, and what taking it off again doesn't put back. What to do: read that
+  before you give metacomputer a server. Automatic updates aren't switched on for you there any more: when yours are off,
+  run `sudo apt update && sudo apt upgrade` now and then. On a server that an earlier version set up, `sudo rm
+  /etc/apt/preferences.d/metacomputer-no-snap` lets snapd be installed again (`build` does that too); the data of the
+  snaps it removed is only in your own backups.
 - **The action log is signed to its end however its connection ends** (`lib/actionlog.py`, `lib/mcp_relay.py`,
   `lib/mcp_hub.py`; SECURITY.md "Signed action log"). A connection the hub had to kill (its driver stopped reading, or
   its relay took longer than 3 seconds to sign) left its log without a final signature, which `actions verify` can't tell
@@ -333,6 +365,64 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **This Mac's key for a Mac host is deleted only on proof** (`lib/hostkit/hosts.py`, `lib/hostkit/doctor.py`;
+  docs/hosts.md, "What comes back, and what it means"). One dropped connection, one slow answer or an agent that couldn't
+  list the host's VMs made `host status` and `host add` say REMOVE THE LINE NOW and delete the key; getting back in took
+  the host's owner and a new line. That now happens only when the answer shows that the line isn't safe there, or that
+  something else answers it. Anything else leaves the key, says what came back, and says to try again. One thing is weaker
+  than before: when the host's own check of its SSH settings couldn't be made, or its answer has none, the host still
+  isn't taken as set up, but the key stays. An EC2 Mac host's setup also asks again for a minute before it gives up a host
+  that has been paid for.
+- **A Mac host a provider made stays that provider's** (`lib/hostkit/hosts.py`). `host add` run again on an EC2 Mac host
+  dropped the setting that says who made it, so `host remove` only forgot it here, and `status` and `rates` said nothing
+  was billed, while it went on billing. `host add` now keeps every setting, and a host that lost this one is its
+  provider's again. When such a host's line turns out unsafe, its settings stay, with the command that ends the host.
+- **A computer that isn't found with the credentials you gave isn't taken for deleted** (`lib/remote.py`, each
+  provider's adapter; docs/remote.md, "Gone, or only not found"). A provider says "not found" of a server in another
+  account, project or region too, so `vm delete` run with other credentials forgot a computer that went on running, and
+  billing. A computer's record now keeps where it was made (Oracle Cloud's region, tenancy and compartment, Vercel's
+  team and project, Cloudflare's account ID; never a key or a token), and a command for another one is refused, naming
+  what to put back. An EC2 computer is looked for in the region it was made in, whatever its settings say since. Where
+  the credentials don't say whose they are, and for every computer made before this version, a server that isn't found
+  counts as gone only while something else recorded for it (its firewall, its key) is still found, or once your Mac has
+  seen it end: a `vm delete` that's cut off after that is finished by the next one, and at Fly a delete that gets no
+  answer is followed by a look for the Sprite. Otherwise `status` says `unknown`, and `start`, `stop`, `vm delete` and a
+  failed build's clean-up change nothing and say why. If you deleted a server and its firewall by hand: `metacomputer vm
+  delete NAME --checked-provider`, in your own terminal. If you use more than one account, project or region at a
+  provider, look there once for a server you thought was deleted.
+- **`vm delete` changes nothing on your Mac until the provider has deleted the computer** (`scripts/vm-commands.sh`). It
+  removed the computer's identity and API tokens and locked its vault first, so when the provider refused, or couldn't
+  be reached, the computer went on running cut off from its vault.
+- **A firewall that isn't there is no longer read as `EGRESS=off`** (`lib/cloud/vps.py`): for a DigitalOcean Droplet
+  whose firewall was deleted, `net status` says `unknown` for what's enforced outside, not `off`.
+- **An answer from Vercel or Fly without the sandbox, snapshot or Sprite asked for is an error**, not "there is none"
+  (`providers/vercel/api.py`, `providers/sprites/cli.py`).
+- **An EC2 Mac host is looked after whatever region your commands work in** (`providers/aws/machost.py`,
+  `providers/aws/remote.py`, `lib/remote.py`; docs/aws.md). For a host set up outside `AWS_REGION`'s region, the commands
+  metacomputer printed (`cloud teardown aws`, `cloud status aws`, `--forget`) worked in another one: they didn't list or
+  release the host, which went on billing after its 24 hours. `cloud status aws` and `cloud teardown aws` now cover every
+  region something recorded on your Mac was made in, and say which each thing is in; the first command that asks EC2 once
+  a host is due releases it, wherever it is; `--forget` finds its record in any region; and a command printed for one
+  region names it. When one of those regions can't be asked, the two commands do the rest, say so and exit 1; when it's
+  the one they work in, `cloud status aws` still lists the others, and `cloud teardown aws` deletes no network, lists
+  them too and gives the command for one alone. If you've ever ended an EC2 Mac host outside your usual region, run
+  `metacomputer cloud status aws` now: it lists what's still there.
+- **An EC2 Mac host that isn't found isn't taken for gone.** Another AWS account's key finds none of it either, and the
+  record of a host that went on billing was dropped. Its settings, its key and its record now stay, and `host remove`,
+  `cloud status aws` and `cloud teardown aws` say why and how to go on; its record keeps the account's number, to name
+  it. If you've looked in the EC2 console and it isn't there: `metacomputer cloud teardown aws --forget OPERATION`, in
+  your own terminal. The record of a host that a command released says so, and goes by itself. `host remove` without
+  credentials now changes nothing, and a host's record that can't be read is listed. If you use more than one AWS
+  account, look once under Dedicated Hosts in each.
+- **`vm create` for a computer elsewhere works with `SSH_AUTH=cert` in this Mac's settings** (`scripts/vm-commands.sh`).
+  It always failed: it copied the setting, which only a VM on this Mac can have, into the new computer's settings, where
+  it's refused; for a VM on an EC2 Mac host, only after a host had been picked or set up. The certificates' settings are
+  now left out (such a computer has key files of its own), and `vm create` names what it left out for any computer
+  elsewhere, as it does for a VM on this Mac. A new VM's settings are also written and loaded once before an EC2 Mac
+  host is picked or set up for it, so settings that would be refused cost nothing.
+- **`vm create` copies `OCI_PYTHON` into a new computer's settings**, like this Mac's other choices: without it, a
+  computer at Oracle Cloud didn't find Oracle's SDK. One made before this version needs the line in its own file,
+  `config/vms/NAME.env`.
 - **A computer is called stopped only once it has stopped** (`scripts/lib.sh` vm_stopped_or_die, `lib/remote.py`;
   SECURITY.md "More than one VM"). `stop` could say `stopped`, and let the VM's storage go, while the VM ran on or its
   state couldn't be read; `reset`, `restore`, `baseline`, `vm delete` and `build --replace` could then go on with it
@@ -460,6 +550,12 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **Setting a computer up does nothing as root in the desktop user's home** (the guest's `provision.sh`, `finalize.sh`
+  and `bootstrap.sh`, the sandboxes' own; SECURITY.md "A computer elsewhere"). Every file and folder there is made and
+  changed as the desktop's account, and SSH reads the accounts' keys from root's lists from the first step on. When
+  something in the home is in the way (a link, or a folder that account may not write in), the setup stops before it
+  installs anything and names it. What to do: update metacomputer before you set up a server of yours again that has been
+  used. (A computer a provider makes, and a VM on this Mac, are set up once.)
 - **The API proxy sends a key only to the path it checked** (`vault/Proxy.swift`; SECURITY.md "API keys: short-lived tokens
   through a proxy"). What `--api-path-prefix` allows is now held to the address that's really sent, byte for byte. A
   request from the VM with a `#` in its address, a `.` or `..` segment with a `;` parameter, or a character a URL can't

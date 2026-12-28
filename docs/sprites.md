@@ -37,7 +37,7 @@ organization is refused (metacomputer never takes over a Sprite it didn't make).
 The build (`metacomputer --vm work build`, about 5 minutes):
 
 1. **The Sprite**, through Fly's API, journaled first: a build that fails or is interrupted deletes what it made and
-   nothing else (a launch whose answer was lost is found by its name and the time it was made; an older Sprite of that
+   nothing else (a launch whose answer was lost is found by the label its Sprite was made with; any other Sprite of that
    name is never touched). `build --keep-on-failure` keeps it instead.
 2. **Its network policy**, every name allowed while it's set up (the packages it downloads), then `EGRESS` at the end,
    read back. metacomputer always sets one: Fly enforces nothing for a Sprite without one.
@@ -72,7 +72,8 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   computer, while the user has the computer (`metacomputer handoff`) or another session is using it (`--override`
   goes ahead). **A restore restarts the Sprite's programs**:
   the desktop comes back as its services (about half a minute), but apps that were open are closed and every
-  connection is cut, so launch them again afterwards. Files come back exactly as they were.
+  connection is cut, so launch them again afterwards. Files come back exactly as they were, but for the locks of the
+  programs that ran (the X server's, LibreOffice's, every browser profile's), cleared so they open again.
 - **Input is foreground only.** A Sprite's kernel has no `/dev/uinput`, so the driver has no virtual devices for
   background input. The hub sends keys, typing and pixel clicks in the foreground (the desktop's own pointer and
   keyboard, XTEST) and says so in the result, keys and typing aimed at an element too; clicks on an element
@@ -139,6 +140,11 @@ unanswered). There's no firewall in the guest: this is the one layer, and the ma
 - **Fly's sign-in stays Fly's.** metacomputer runs the `sprite` command with only `HOME`, `PATH` and `LANG`, never
   sees its token, and runs `sprite exec` with `--no-port-forward` (it would otherwise forward ports a command opens
   in the Sprite to your Mac).
+- **Another sign-in isn't taken for a deleted Sprite.** One that isn't found is gone only when this sign-in can list the
+  organization it was made in (never told of `personal`, which every Fly account calls its own organization), or when
+  metacomputer saw it go, which the computer's record says from then on (when a delete gets no answer, it looks for the
+  Sprite again, for up to half a minute). Otherwise `vm delete` changes nothing until you sign in as before, or say
+  you've looked ([gone, or only not found](remote.md#gone-or-only-not-found)).
 
 ## What it costs
 

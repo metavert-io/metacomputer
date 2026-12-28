@@ -34,6 +34,8 @@ for f in keys-guest keys-admin rootfs/opt/metacomputer/vercel/boot rootfs/opt/me
   [ -s "$DIR/$f" ] || fail "no $f in $DIR"
 done
 [ -S /run/vercel/share/init.sock ] || fail "this isn't a Vercel sandbox (no /run/vercel/share/init.sock)"
+# Never again once the setup has finished: what follows opens the maintenance account's sudo for one.
+[ ! -e /var/lib/metacomputer/finalized ] || fail "this computer is set up already: nothing was changed"
 export DEBIAN_FRONTEND=noninteractive
 
 # The SSH server, Python for the relay, and nftables for the agent port's block (Vercel's image has none of them).
@@ -56,19 +58,14 @@ for u in "$GUSER" "$AUSER"; do
 done
 for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done
 
-# The key lists, root-owned, outside the homes (sshd reads only these once the setup's settings are in), and the same
-# lines in the homes until then (finalize.sh removes those).
+# The key lists, root-owned, outside the homes: sshd reads only these, now and once the setup's settings are in.
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-keys
 install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$GUSER"
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
-for pair in "$GUSER:keys-guest" "$AUSER:keys-admin"; do
-  u="${pair%%:*}"; home="$(getent passwd "$u" | cut -d: -f6)"
-  install -d -o "$u" -g "$u" -m 0700 "$home/.ssh"
-  install -o "$u" -g "$u" -m 0600 "$DIR/${pair#*:}" "$home/.ssh/authorized_keys"
-done
 # Until the setup's own SSH settings (provision.sh): keys only, these two accounts, no forwarding.
 cat > /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf <<CONF
 # metacomputer bootstrap (Vercel Sandbox): until the setup's settings are in place (provision.sh removes this file).
+AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
@@ -85,7 +82,9 @@ visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 sshd -t || fail "sshd refused its settings"
 # The boot script: Vercel's agent port kept from every account but root, then sshd (not the desktop: it isn't
-# installed yet). The Mac runs it at every session from now on.
+# installed yet, or, from a setup that was cut off, it's set up again first: provision.sh sets this mark at its end).
+# The Mac runs it at every session from now on.
+rm -f /var/lib/metacomputer/provisioned
 /opt/metacomputer/vercel/boot || fail "the boot script failed (above)"
 echo "bootstrap: accounts $GUSER and $AUSER ready; sshd on the sandbox's loopback; Vercel's agent port blocked for all but root"
 echo "HOSTKEY $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
