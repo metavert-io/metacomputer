@@ -3198,6 +3198,10 @@ CLAIMS = [
     ("docs/vercel.md", r"LibreOffice and the browsers start clean, in every profile: the boot script clears the locks they left",
      lambda m: stop_cleared()),
     ("docs/cloudflare.md", r"the boot script clears the locks they left, in every browser profile", lambda m: stop_cleared()),
+    ("SECURITY.md", r"the setup, a sandbox's\s+start and the end of the setup make, change and delete what they need there as "
+                    r"that user, never as root", lambda m: home_as_its_user() and stop_cleared()),
+    ("SECURITY.md", r"On a computer elsewhere no key list goes into a home at all: SSH reads\s+root's lists from the setup's "
+                    r"first step on", lambda m: home_as_its_user()),
     ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
                         r"cleared so they open again", lambda m: stop_cleared()),
     # The hourly providers (docs/remote.md "Hetzner Cloud, DigitalOcean and Vultr"; lib/cloud/vps.py and its drivers).
@@ -6824,6 +6828,24 @@ def fn_src(path, name):
     """One shell function's source (NAME() { ... } at the start of a line, to the first } alone on one)."""
     m = re.search(r"^%s\(\) \{.*?^\}$" % re.escape(name), raw(path), re.S | re.M)
     return m.group(0) if m else ""
+
+
+def home_as_its_user():
+    """Everything the setup does in the desktop user's home, it does as that user: in provision.sh nothing but in_home
+    (runuser) names a path below it, in finalize.sh the homes' key lists go as their own accounts, and no bootstrap puts
+    anything in a home: the maintenance account's list is root's own from there on (tests/test_guests.py home_checks
+    runs whole setups and looks at what root did)."""
+    prov, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
+    code = [ln for ln in prov.splitlines() if not ln.lstrip().startswith("#")]
+    named = [ln.strip() for ln in code if "/home" in ln and not ln.lstrip().startswith("echo ")]
+    boots = [raw("guests/ubuntu/remote/bootstrap.sh"), *(raw(f"providers/{p}/guest/bootstrap.sh") for p in ("vercel", "cloudflare", "sprites"))]
+    return (len(named) == 5 and all(
+                'runuser -u "$GUSER" -- env HOME="/home/$GUSER" ' in ln or ln.startswith('install -d -o "$GUSER" -g "$GUSER" -m 0750 "/home/$GUSER" ')
+                or "$PAYLOAD" in ln for ln in named)
+            and not re.search(r'chown [^\n]*\$GUSER', "\n".join(code))
+            and 'why="$(trap - ERR; runuser -u "$GUSER" -- env HOME="/home/$GUSER" /bin/sh -c "$IN_HOME" in-home "$@" 2>&1)"' in prov
+            and 'runuser -u "$u" -- rm -f "$home/.ssh/authorized_keys"' in fin and fin.count("$home") == 3
+            and all("AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" in b and not re.search(r"\$home|/home|~/\.ssh", b) for b in boots))
 
 
 def stop_cleared():

@@ -56,19 +56,14 @@ for u in "$GUSER" "$AUSER"; do
 done
 for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done
 
-# The key lists, root-owned, outside the homes (sshd reads only these once the setup's settings are in), and the same
-# lines in the homes until then (finalize.sh removes those).
+# The key lists, root-owned, outside the homes: sshd reads only these, now and once the setup's settings are in.
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-keys
 install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$GUSER"
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
-for pair in "$GUSER:keys-guest" "$AUSER:keys-admin"; do
-  u="${pair%%:*}"; home="$(getent passwd "$u" | cut -d: -f6)"
-  install -d -o "$u" -g "$u" -m 0700 "$home/.ssh"
-  install -o "$u" -g "$u" -m 0600 "$DIR/${pair#*:}" "$home/.ssh/authorized_keys"
-done
 # Until the setup's own SSH settings (provision.sh): keys only, these two accounts, no forwarding.
 cat > /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf <<CONF
 # metacomputer bootstrap (Fly Sprites): until the setup's settings are in place (provision.sh removes this file).
+AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no

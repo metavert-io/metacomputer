@@ -71,16 +71,17 @@ if [ -z "$OWNER" ]; then
   passwd -l root >/dev/null
 fi
 
-# The key lists, root-owned, outside the homes (sshd reads only these once the setup has installed its settings),
-# and the same lines in the homes until then (finalize.sh removes those).
+# The key lists, root-owned, outside the homes: sshd reads only these once the setup has installed its settings, and the
+# maintenance account's from now on (its Match block here, which finalize.sh takes out again). Nothing goes in a home:
+# on a server that's set up again, what's at a path in the desktop user's home is theirs to choose.
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-keys
 install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$GUSER"
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
-for pair in "$GUSER:keys-guest" "$AUSER:keys-admin"; do
-  u="${pair%%:*}"; home="$(getent passwd "$u" | cut -d: -f6)"
-  install -d -o "$u" -g "$u" -m 0700 "$home/.ssh"
-  install -o "$u" -g "$u" -m 0600 "$DIR/${pair#*:}" "$home/.ssh/authorized_keys"
-done
+CONF=/etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf
+printf '%s\n' "# metacomputer bootstrap: $AUSER's keys, until the setup ends (finalize.sh removes this file)." \
+  "Match User $AUSER" "	AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" "Match all" > "$CONF"
+sshd -T -C "user=$AUSER,host=localhost,addr=127.0.0.1" | grep -x 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' >/dev/null \
+  || { rm -f "$CONF"; fail "sshd doesn't take $AUSER's keys from $CONF: /etc/ssh/sshd_config needs its line 'Include /etc/ssh/sshd_config.d/*.conf' at the top, as Ubuntu's has it"; }
 
 # Full sudo for the maintenance account until the setup ends: finalize.sh replaces it with the narrow rule. Run again
 # (your own server: you run it, with your sudo, to set the server up again), it opens that window again.
@@ -89,7 +90,7 @@ printf '%s\n' "# metacomputer setup (bootstrap.sh): removed by finalize.sh when 
 chmod 0440 /etc/sudoers.d/89-metacomputer-setup
 visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -z "$OWNER" ] || printf '%s\n' "$OWNER" > /etc/metacomputer/owner
-# sshd reads the accounts' home key files until the setup's settings are in place: let it now.
+# sshd reads the maintenance account's list from here on.
 sshd -t
 systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
 [ -s /etc/ssh/ssh_host_ed25519_key.pub ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key

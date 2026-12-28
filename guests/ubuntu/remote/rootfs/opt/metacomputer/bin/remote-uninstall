@@ -3,7 +3,8 @@
 #   remote-uninstall rollback   what a setup that would lock its owner out is undone with: its SSH settings (the
 #                               server's own, saved before the setup changed them, put back), its firewall (the
 #                               service off and disabled, the network's dependency on it removed, its one nftables
-#                               table deleted), then sshd checked and reloaded
+#                               table deleted), then sshd checked and reloaded. The bootstrap's lines for cuaadmin
+#                               stay (09-metacomputer-bootstrap.conf): the Mac reads what went wrong as that account
 #   remote-uninstall all        rollback, then the idle stop off, metacomputer's sudo rules removed, and its accounts
 #                               (cua, cuaadmin, mcfill, mcproxy) locked with their key lists removed. Their home
 #                               folders and the desktop's packages stay (remove them yourself if you want)
@@ -55,6 +56,7 @@ firewall_off() {
 case "${1:-}" in
   rollback) firewall_off; ssh_back ;;
   all)
+    rm -f /etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf
     firewall_off; ssh_back
     systemctl disable --now metacomputer-idle.timer 2>/dev/null || true
     rm -f /etc/sudoers.d/89-metacomputer-setup /etc/sudoers.d/90-metacomputer

@@ -2627,6 +2627,13 @@ provider's rules outside it where the provider enforces them, and no more than t
   your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall
   all`, which removes the network's dependency on the firewall before stopping it, so the network keeps running), with
   the same fresh check after.
+- **Root doesn't follow the desktop user.** What's in the desktop user's home, their runtime folder and `/tmp` is
+  theirs, and any program running as that user can put a link there. So on every Ubuntu computer the setup, a sandbox's
+  start and the end of the setup make, change and delete what they need there as that user, never as root: the files
+  and folders of the home (`provision.sh`'s `in_home`), what a stop left behind (`desktop-prepare`), and the key lists an
+  earlier setup's first step left in the homes. On a computer elsewhere no key list goes into a home at all: SSH reads
+  root's lists from the setup's first step on. A setup run again on a computer where something is in the way (a link, or
+  a folder that user may not write in) says what, and stops before it installs anything.
 - **Keys of its own, and a host key that's never trusted on first use.** Each computer has its own set of keys in
   `~/.ssh/metacomputer-NAME/` (0600), each limited to its job in the guest's root-owned key lists (the driver's key
   runs only the driver; the view key opens only the live view's forward). A provider's computer gets a host key made

@@ -315,6 +315,17 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **Setting a computer up does nothing as root in the desktop user's home** (the guest's `provision.sh`, `finalize.sh`
+  and `bootstrap.sh`, the sandboxes' own; SECURITY.md "A computer elsewhere"). A setup made files and folders there as
+  root, and changed their owner, along paths a program running in the desktop can change; on your own server, which can
+  be set up again after it's been used, that program could have gained more than the desktop's account may do. It's all
+  done as the desktop's account now, and SSH reads the accounts' keys from root's lists from the first step on. When
+  something in the home is in the way (a link, or a folder that account may not write in), the setup stops before it
+  installs anything and names it. What to do: update metacomputer before you set a server of yours up again. (A computer
+  a provider makes, and a VM on this Mac, are set up once.)
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

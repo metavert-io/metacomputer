@@ -117,6 +117,43 @@ systemctl stop snapd.service snapd.socket snapd.seeded.service 2>/dev/null || tr
 "${APT[@]}" purge snapd lxd-installer 2>/dev/null || true
 rm -rf /snap /var/snap /var/lib/snapd /root/snap
 
+# The desktop user's home is theirs: on a computer that's set up again, anything in it may be a link by now, and root
+# would follow it. So root touches nothing below it: each folder and file there is made as that user, a file from its
+# text on standard input, and what that user can't write stays as it is and is named.
+IN_HOME='
+what="$1" f="$2" mode="$3"
+umask 022
+cd "$HOME" || exit 1
+folder() { [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]; }
+make() {
+  if [ "$what" = dir ]; then
+    [ -d "$f" ] || { mkdir -p "$f" && chmod "$mode" "$f"; } || return 1
+    folder "$f"; return
+  fi
+  [ "$what" = file ] || [ ! -e "$f" ] || return 0
+  [ -L "$f" ] || [ ! -d "$f" ] || return 1
+  mkdir -p "$(dirname "$f")" && new="$(mktemp "$f.XXXXXX")" || return 1
+  if cat > "$new" && chmod "$mode" "$new" && { [ ! -L "$f" ] || rm -f "$f"; } && mv -f "$new" "$f"; then return 0; fi
+  rm -f "$new"; return 1
+}
+said="$(make 2>&1)" && exit 0
+at="" rest="$f/"
+[ "$what" = dir ] || rest="$(dirname "$f")/"
+while [ -n "$rest" ]; do
+  at="$at${at:+/}${rest%%/*}"; rest="${rest#*/}"
+  [ -e "$at" ] || [ -L "$at" ] || break
+  folder "$at" || { echo "$HOME/$at is in the way (a link, or a folder that user may not write in)"; exit 1; }
+done
+[ "$what" = dir ] || [ ! -d "$f" ] || said="$HOME/$f is in the way (a folder)"
+echo "$said"; exit 1
+'
+in_home() { # dir|file|new PATH-IN-THE-HOME MODE   (new: a file, only when there's none; a folder that's there keeps its mode)
+  local why                     # (the ERR trap would run in the $(...) too: the caller decides what a failure is)
+  why="$(trap - ERR; runuser -u "$GUSER" -- env HOME="/home/$GUSER" /bin/sh -c "$IN_HOME" in-home "$@" 2>&1)" && return 0
+  echo "couldn't write /home/$GUSER/$2 as $GUSER: $why"
+  return 1
+}
+
 step "install the guest file tree"
 # SSH key lists first: root-owned, outside every home (10-metacomputer.conf: AuthorizedKeysFile
 # /etc/ssh/metacomputer-keys/%u), in place before that file is and so before anything (an
@@ -129,8 +166,10 @@ for pair in "$GUSER:keys-guest" "$AUSER:keys-admin"; do
   install -o root -g root -m 0644 "$PAYLOAD/${pair#*:}" "/etc/ssh/metacomputer-keys/${pair%%:*}"
 done
 # rootfs/ mirrors target paths. The payload tarball was extracted with
-# --no-same-owner, so everything copied here is root-owned; the desktop
-# user's home is re-owned below.
+# --no-same-owner, so everything copied here is root-owned. What it has for
+# the desktop user's home stays in the payload: that user makes it, below.
+HOME_FILES="$PAYLOAD/home"
+if [ -d "$PAYLOAD/rootfs/home" ]; then rm -rf "$HOME_FILES"; mv "$PAYLOAD/rootfs/home" "$HOME_FILES"; fi
 # A VM reached over the internet: its firewall, idle stop, the live view's SSH tunnel and a display in memory. Its SSH
 # settings and firewall go in here, before any package is upgraded (an openssh-server upgrade restarts sshd with the
 # settings it finds): the server's own SSH settings are saved first (remote-uninstall rollback puts them back), your
@@ -143,7 +182,7 @@ remote_ssh_and_firewall() {
     install -d -m 0755 /var/lib/metacomputer/rollback/sshd_config.d
     for f in /etc/ssh/sshd_config.d/*; do
       [ -f "$f" ] || continue
-      case "$(basename "$f")" in 1[0-9]-metacomputer*|20-metacomputer*) ;; *) cp -p "$f" /var/lib/metacomputer/rollback/sshd_config.d/ ;; esac
+      case "$(basename "$f")" in 09-metacomputer*|1[0-9]-metacomputer*|20-metacomputer*) ;; *) cp -p "$f" /var/lib/metacomputer/rollback/sshd_config.d/ ;; esac
     done
   fi
   cp -r --preserve=mode,timestamps "$PAYLOAD/remote/rootfs/." /
@@ -238,7 +277,23 @@ cloudflare_ssh() {
   chmod 0644 /etc/metacomputer/vnc-listen /etc/metacomputer/cloudflare.env /etc/metacomputer/egress
 }
 if [ "$TARGET" = cloudflare ]; then cloudflare_ssh; fi
-chown -R "$GUSER:$GUSER" "/home/$GUSER"
+
+step "the desktop user's home (made as $GUSER: its settings and folders)"
+install -d -o "$GUSER" -g "$GUSER" -m 0750 "/home/$GUSER"        # the home itself is an entry of /home, which is root's
+blocked=no
+in_home dir metacomputer-runs 0755 || blocked=yes
+in_home dir Documents 0755 || blocked=yes
+in_home dir .config/metacomputer 0700 || blocked=yes
+in_home dir .config/libreoffice/4/user 0700 || blocked=yes
+[ "${MCOMP_VIRTUAL_AUDIO:-off}" != on ] || in_home dir .config/pulse 0755 || blocked=yes
+# Desktop-user config shipped in rootfs/home/$GUSER (xfconf, autostart, mime).
+for f in $(cd "$HOME_FILES/$GUSER" && find . -type f | sed 's|^\./||' | sort); do
+  in_home file "$f" 0644 < "$HOME_FILES/$GUSER/$f" || blocked=yes
+done
+if [ "$blocked" = yes ]; then
+  echo "the setup writes nothing in /home/$GUSER as root, so it stops here: give what's in the way (above) another name, then build again"
+  false
+fi
 install -d -m 0755 /etc/apt/keyrings
 # Only the pinned key (scripts/pin-gpg-key.sh on the Mac); mozilla.sources names it in Signed-By.
 install -m 0644 "$PAYLOAD/mozilla-repo-signing-key.gpg" /etc/apt/keyrings/packages.mozilla.org.asc
@@ -465,15 +520,13 @@ if [ "${MCOMP_VIRTUAL_AUDIO:-off}" = on ]; then
   # so the only sink is this null sink, and desktop-record captures its monitor.
   "${APT[@]}" install --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
   purge_unwanted
-  install -d -o "$GUSER" -g "$GUSER" -m 0755 "/home/$GUSER/.config/pulse"
-  cat > "/home/$GUSER/.config/pulse/default.pa" <<'PA'
+  in_home file .config/pulse/default.pa 0644 <<'PA'
 # metacomputer (VIRTUAL_AUDIO=on): the system defaults plus a sound card that plays
 # into nothing. Desktop recordings capture its monitor (metacomputer.monitor).
 .include /etc/pulse/default.pa
 load-module module-null-sink sink_name=metacomputer sink_properties=device.description=Virtual-sound-card
 set-default-sink metacomputer
 PA
-  chown "$GUSER:$GUSER" "/home/$GUSER/.config/pulse/default.pa"
   # ALSA-only programs (PortAudio in Audacity, aplay) play through PulseAudio too.
   printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > /etc/asound.conf
   dpkg-query -W -f='${Package} ${Version}\n' pulseaudio libasound2-plugins | tee -a "$STATE/package-versions.txt"
@@ -497,22 +550,14 @@ ldd /usr/local/bin/cua-driver | grep -i 'not found' && { echo "missing shared li
 step "users, groups, permissions"
 getent group autologin >/dev/null || groupadd -r autologin
 usermod -aG autologin,input,video,audio "$GUSER"
-install -d -o "$GUSER" -g "$GUSER" -m 0750 "/home/$GUSER"
-install -d -o "$GUSER" -g "$GUSER" -m 0755 "/home/$GUSER/metacomputer-runs" "/home/$GUSER/Documents"
-# Desktop-user config shipped in rootfs/home/$GUSER (xfconf, autostart, mime).
-chown -R "$GUSER:$GUSER" "/home/$GUSER"
-install -d -m 0700 -o "$GUSER" -g "$GUSER" "/home/$GUSER/.config/metacomputer"
 # XFCE panel: seed the default layout so first login has no "which panel?" prompt.
-PANEL_XML="/home/$GUSER/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
-if [ ! -f "$PANEL_XML" ] && [ -f /etc/xdg/xfce4/panel/default.xml ]; then
-  install -o "$GUSER" -g "$GUSER" -m 0644 /etc/xdg/xfce4/panel/default.xml "$PANEL_XML"
+if [ -f /etc/xdg/xfce4/panel/default.xml ]; then
+  in_home new .config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml 0644 < /etc/xdg/xfce4/panel/default.xml
 fi
 # LibreOffice: no tip-of-the-day / what's-new / format nags on first start.
 LO_VER="$(dpkg-query -W -f='${Version}' libreoffice-core | sed -E 's/^[0-9]+://; s/^([0-9]+\.[0-9]+).*/\1/')"
-LO_DIR="/home/$GUSER/.config/libreoffice/4/user"
-install -d -o "$GUSER" -g "$GUSER" -m 0700 "$LO_DIR"
-sed "s/@LO_VERSION@/$LO_VER/g" "$PAYLOAD/templates/registrymodifications.xcu" > "$LO_DIR/registrymodifications.xcu"
-chown -R "$GUSER:$GUSER" "/home/$GUSER/.config/libreoffice"
+sed "s/@LO_VERSION@/$LO_VER/g" "$PAYLOAD/templates/registrymodifications.xcu" > "$PAYLOAD/registrymodifications.xcu"
+in_home file .config/libreoffice/4/user/registrymodifications.xcu 0644 < "$PAYLOAD/registrymodifications.xcu"
 chmod 0755 /opt/metacomputer/bin/* /usr/local/sbin/metacomputer-admin
 chown root:root /usr/local/sbin/metacomputer-admin
 chown -R root:root /opt/metacomputer

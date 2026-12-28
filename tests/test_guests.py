@@ -2132,12 +2132,184 @@ def resumed_checks(td):
               rc == 0 and "HOSTKEY ssh-ed25519 " in said and not g.calls("Xvfb"), (rc, said[-400:]))
 
 
+# Each kind of computer the setup knows: provision.sh's word for it (MCOMP_TARGET), and the provider whose own bootstrap
+# comes first (a sandbox). made: a computer a provider made; own: the user's own server, set up from the account jon.
+KINDS = {"lume": ("lume", None), "made": ("remote", None), "own": ("remote", None), "sprites": ("sprite", "sprites"),
+         "vercel": ("vercel", "vercel"), "cloudflare": ("cloudflare", "cloudflare")}
+
+
+class WholeSetup:
+    """A computer of a kind, set up as the build does it: bootstrap, provision, finalize, each run whole; each says its
+    exit status, what it printed and what root itself did on the desktop user's side."""
+
+    def __init__(self, td, kind):
+        self.kind, (self.target, self.provider) = kind, KINDS[kind]
+        self.g = guest_root.GuestRoot(td, arch="amd64" if self.provider else "arm64")
+        if kind == "lume":              # its first-boot program made the accounts
+            self.g.account("cua", 1001)
+            self.g.account("cuaadmin", 1002)
+        elif kind == "own":
+            self.g.account("jon", 1000)
+
+    def _run(self, *a):
+        for f in os.listdir(self.g.p("/etc/sudoers.d")):      # root writes a file nobody may write (0440), as in a guest
+            os.chmod(self.g.p("/etc/sudoers.d/" + f), 0o640)
+        self.g.note()
+        rc, said = self.g.run(*a)
+        return rc, said, self.g.by_root()
+
+    def bootstrap(self):
+        if self.kind == "lume":
+            return 0, "", []
+        if self.provider:
+            return self._run(f"providers/{self.provider}/guest/bootstrap.sh", self.g.provider(self.provider))
+        d = "/run/metacomputer-bootstrap"
+        self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "bootstrap.sh"), d + "/bootstrap.sh")
+        self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall"),
+                    d + "/guest-firewall")
+        for n in ("keys-guest", "keys-admin"):
+            self.g.write(f"{d}/{n}", f"restrict,pty ssh-ed25519 AAAA {n}\n")
+        self.g.write(d + "/egress", "internet\n")
+        return self._run("guests/ubuntu/remote/bootstrap.sh", d, *(["jon", "22"] if self.kind == "own" else []))
+
+    def provision(self):
+        d = self.g.payload(self.target, self.provider, **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
+        return self._run(f"exec bash {d}/provision.sh {d}\n")
+
+    def finalize(self):
+        return self._run("guests/ubuntu/provision/finalize.sh", "cuaadmin", "cua")
+
+    def keys_from(self, who):
+        """Where sshd takes an account's keys from, by its own word."""
+        out = self.g.run(f"sshd -T -C user={who},host=localhost,addr=127.0.0.1\n")[1]
+        return next((ln.split(" ", 1)[1] for ln in out.splitlines() if ln.startswith("authorizedkeysfile ")), None)
+
+
+def home_checks(td):
+    """The desktop user's home, their runtime folder and /tmp are theirs: root makes, changes and deletes nothing there,
+    in any kind of computer's setup, the first time or again."""
+    print("\na whole setup: nothing root does goes along a path the desktop user controls")
+    lists = "/etc/ssh/metacomputer-keys/%u"
+    shipped = os.path.join(guest_root.UBUNTU, "provision", "rootfs", "home", "cua")
+    files = {os.path.relpath(os.path.join(dp, f), shipped) for dp, _dns, fns in os.walk(shipped) for f in fns}
+    xcu, panel = ".config/libreoffice/4/user/registrymodifications.xcu", ".config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+
+    def first(kind):
+        s = WholeSetup(td, kind)
+        g = s.g
+        rc1, said1, root1 = s.bootstrap()
+        reads = s.keys_from("cuaadmin") if kind != "lume" else lists
+        homes = [f"/home/{u}/.ssh" for u in ("cua", "cuaadmin") if os.path.lexists(g.p(f"/home/{u}/.ssh"))]
+        check(f"{kind}: the bootstrap leaves both homes alone: sshd takes the maintenance account's keys from root's list already",
+              rc1 == 0 and not root1 and not homes and reads == lists, (rc1, root1, homes, reads, said1[-300:] if rc1 else ""))
+        for u in ("cua", "cuaadmin"):   # as an older version's bootstrap (or the first-boot program) left them
+            g.write(f"/home/{u}/.ssh/authorized_keys", "restrict,pty ssh-ed25519 AAAA old\n")
+            g.owned(f"/home/{u}/.ssh", g_uid[u])
+            g.owned(f"/home/{u}/.ssh/authorized_keys", g_uid[u])
+        rc2, said2, root2 = s.provision()
+        check(f"{kind}: the setup makes nothing in the home as root", rc2 == 0 and not root2, (rc2, root2, said2[-400:] if rc2 else ""))
+        wrong = [f for f in files if g.read("/home/cua/" + f) != open(os.path.join(shipped, f)).read()]
+        lo = g.read("/home/cua/" + xcu) or ""
+        made = {d: oct(stat.S_IMODE(os.stat(g.p("/home/cua/" + d)).st_mode)) if os.path.isdir(g.p("/home/cua/" + d)) else None
+                for d in (".", "metacomputer-runs", "Documents", ".config/metacomputer", ".config/libreoffice/4/user", ".config/pulse")}
+        others = sorted({g.owner(os.path.join(dp, n).replace(g.d, "")) for dp, dns, fns in os.walk(g.p("/home/cua")) for n in dns + fns})
+        there = {os.path.relpath(os.path.join(dp, n), g.p("/home/cua")) for dp, _d, fns in os.walk(g.p("/home/cua")) for n in fns}
+        left = sorted(there - files - {xcu, panel, ".config/pulse/default.pa", ".ssh/authorized_keys"})
+        check(f"{kind}: ...and it's all there, the desktop user's own: their settings, the panel's, LibreOffice's, the sound "
+              "card's, the folders with their modes",
+              len(files) >= 9 and not wrong and "24.2" in lo and "@LO_VERSION@" not in lo and g.read("/home/cua/" + panel) == "<panel/>\n"
+              and "module-null-sink" in (g.read("/home/cua/.config/pulse/default.pa") or "") and others == [1001] and not left
+              and made == {".": "0o750", "metacomputer-runs": "0o755", "Documents": "0o755", ".config/metacomputer": "0o700",
+                           ".config/libreoffice/4/user": "0o700", ".config/pulse": "0o755"}, (wrong, lo[:80], others, made, left))
+        rc3, said3, root3 = s.finalize()
+        stay = [u for u in ("cua", "cuaadmin") if os.path.lexists(g.p(f"/home/{u}/.ssh/authorized_keys"))]
+        conf = sorted(os.listdir(g.p("/etc/ssh/sshd_config.d")))
+        check(f"{kind}: the end of the setup takes key lists out of the homes as their own accounts, and sshd reads root's",
+              rc3 == 0 and not root3 and not stay and "09-metacomputer-bootstrap.conf" not in conf
+              and [s.keys_from(u) for u in ("cua", "cuaadmin")] == [lists, lists], (rc3, root3, stay, conf, said3[-300:] if rc3 else ""))
+        return s
+
+    def again(s):
+        """The user's own server, set up again with links in the desktop user's home that lead to what's root's."""
+        g = s.g
+        secret = {"keep": "root's\n", "authorized_keys": "ssh-ed25519 AAAA jon\n"}
+        for n, text in secret.items():
+            g.write("/root/private/" + n, text, 0o600)
+        os.chmod(g.p("/root/private"), 0o700)
+        kept = os.path.join(td, "kept")
+
+        def untouched():
+            d = "/root/private"
+            return ({n: g.read(f"{d}/{n}") for n in sorted(os.listdir(g.p(d)))} == secret
+                    and [stat.S_IMODE(os.stat(g.p(f)).st_mode) for f in (d, d + "/keep")] == [0o700, 0o600]
+                    and {g.owner(f) for f in (d, d + "/keep", d + "/authorized_keys")} == {0})
+
+        def planted(links, step):
+            """step() with each link in place of what's there; then what was there is put back."""
+            for i, (at, to) in enumerate(links.items()):
+                at = g.p("/home/cua/" + at)
+                os.makedirs(kept, exist_ok=True)
+                if os.path.lexists(at):
+                    os.rename(at, os.path.join(kept, str(i)))
+                if to is None:              # a folder of the home that isn't the user's to write
+                    os.mkdir(at, 0o555)
+                else:
+                    os.symlink(g.p(to), at)
+            got = step()
+            for i, at in enumerate(links):
+                at = g.p("/home/cua/" + at)
+                if os.path.islink(at):
+                    os.unlink(at)
+                elif os.path.isdir(at) and not os.listdir(at):
+                    os.rmdir(at)
+                if os.path.lexists(os.path.join(kept, str(i))) and not os.path.lexists(at):
+                    os.rename(os.path.join(kept, str(i)), at)
+            shutil.rmtree(kept, ignore_errors=True)
+            return got
+
+        inside = {".ssh": "/root/private", ".config/mimeapps.list": "/root/private/keep", xcu: "/root/private/keep",
+                  ".config/pulse/default.pa": "/root/private/keep", panel: "/root/private/none"}
+        got = planted(inside, lambda: [step() for step in (s.bootstrap, s.provision, s.finalize)])
+        check("own: set up again with links to root's folder and files planted in the home (~/.ssh, a settings file): it goes "
+              "through, and what's root's is as it was", [x[0] for x in got] == [0, 0, 0] and untouched()
+              and not any(x[2] for x in got), ([x[0] for x in got], untouched(), [x[2] for x in got], got[-1][1][-300:]))
+        for links in ({".config": "/root/private"},
+                      {".config/libreoffice": "/root/private", ".config/pulse": "/root/private", ".config/metacomputer": "/root/private",
+                       ".cua-driver": None, "Documents": "/root/private", "metacomputer-runs": "/root/private"}):
+            rc, said, root = planted(links, s.provision)
+            quiet = [at for at in links if f"/home/cua/{at} is in the way" not in said]
+            pkgs = [c for c in g.calls("apt-get") if {"install", "upgrade", "full-upgrade"} & set(c.split())]
+            check(f"own: {', '.join('~/' + x for x in links)} leading to what isn't the desktop user's: the setup stops before it "
+                  "installs anything, names each, and what's root's is as it was",
+                  rc != 0 and not quiet and untouched() and not root and not pkgs and said.count("PROVISION FAILED") == 1,
+                  (rc, quiet, untouched(), root, pkgs, said[-700:]))
+        # Taken off again: what went wrong can still be read as the maintenance account after a rollback; after `all`,
+        # nothing of the SSH settings is left.
+        def ours():
+            return [f for f in sorted(os.listdir(g.p("/etc/ssh/sshd_config.d"))) if "metacomputer" in f]
+        uninstall = "exec sh /opt/metacomputer/bin/remote-uninstall "
+        first_step = s.bootstrap()[0]
+        got = [g.run(uninstall + "rollback\n")[0], ours(), s.keys_from("cuaadmin"), s.keys_from("jon"), s.keys_from("cua")]
+        homes = ".ssh/authorized_keys .ssh/authorized_keys2"
+        check("own: a rollback puts the server's own SSH settings back, and keeps the maintenance account's keys (the Mac reads "
+              "the setup's log as it)", [first_step, *got] == [0, 0, ["09-metacomputer-bootstrap.conf"], lists, homes, homes], got)
+        got = [g.run(uninstall + "all\n")[0], ours(), s.keys_from("cuaadmin")]
+        check("own: taken off whole, none of the setup's SSH settings stays", got == [0, [], homes], got)
+
+    g_uid = {"cua": 1001, "cuaadmin": 1002}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(len(KINDS)) as pool:
+        done = dict(zip(KINDS, pool.map(first, KINDS)))
+    again(done["own"])
+
+
 def root_checks():
     td = tempfile.mkdtemp(prefix="mcroot-")
     try:
         finished_checks(td)
         resumed_checks(td)
         stale_lock_checks(td)
+        home_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
