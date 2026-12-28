@@ -248,7 +248,7 @@ gs_macos_cli_approve() {
   echo "  Press Return here to close $VM_NAME's window and save the computer as it is now (its baseline). q, Return: stop"
   echo "  here (the approvals stay on; this command takes the baseline later)."
   line=""
-  gs_macos_tty_read "" || true
+  gs_macos_tty_read "" || line=q        # (Ctrl-D, or a terminal that's gone: nobody pressed Return)
   case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos approve takes it (the approvals stay on)" ;; esac
   [ "$did_none" = 0 ] || gs_macos_approver_remove
   gs_macos_after_setup
@@ -322,7 +322,7 @@ gs_macos_approve_hosted() {
   echo "  there (it restarts). q, Return: stop here (the approvals stay on; metacomputer --vm $VM_NAME macos baseline"
   echo "  takes it later)."
   line=""
-  gs_macos_tty_read "" || true
+  gs_macos_tty_read "" || line=q        # (Ctrl-D, or a terminal that's gone: nobody pressed Return)
   case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos baseline takes it (the approvals stay on)" ;; esac
   "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" \
     || die "$(remote_where) didn't take the baseline (above); the approvals are on in $VM_NAME: metacomputer --vm $VM_NAME macos baseline tries again"

@@ -696,6 +696,24 @@ def leaving_checks():
         rc, words = b.agent()
         check("...then an agent's command isn't held any more (the computer is off)", rc != 4 and "off" in words, (rc, words))
 
+        # Only Return takes the baseline: an end of input at that question is nobody's answer.
+        for what, leave, env in (("Ctrl-D", lambda t: t.type("\x04"), {}),
+                                 ("its terminal closed, with nothing to say so (nohup)", lambda t: t.close(),
+                                  {"NO_HANGUP": "1"})):
+            b.off()
+            b.set_consents(NONE_ON)
+            t = b.approve(env=b.env(**env))
+            b.set_consents(ALL_ON)
+            asked = t.read(60, "Press Return here to close")
+            leave(t)
+            got = t.finish()
+            b.set_consents(NONE_ON)
+            kept = not any(c[:1] in (["clone"], ["delete"]) for c in b.runner_calls())
+            check(f"{what} at the last question isn't Return: no baseline is taken, and the setup run ends as with q",
+                  asked and got == 1 and kept and b.ended() == ["held"] and not b.runs() and not os.path.exists(b.sitting)
+                  and (what != "Ctrl-D" or "stopped before the baseline" in t.text),
+                  (asked, got, b.runner_calls()[-6:], b.ended(), b.runs(), t.text[-600:]))
+
         b.off()
         t = b.approve()
         write(b.stuck, "")
