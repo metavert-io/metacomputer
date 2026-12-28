@@ -174,7 +174,10 @@ Two limits:
   and in `.cache/rclone-v*` rclone's signed sums, its keys and the pinned zip)
   and a `config/local.env` whose settings only set values (storage's
   `STORAGE_DIR`, `VOLUMES`, `REFDISKS`, `S3_SYNC_INTERVAL` and
-  `S3_BACKUP_MAX_GB` among them). Refused: git settings beyond a plain
+  `S3_BACKUP_MAX_GB` among them): each line is blank, a comment or one plain
+  `NAME=value`, and a number, a port, a size or a time has to look like one, in
+  quotes or not. `setup` names the line it can't take, never what's on it.
+  Refused: git settings beyond a plain
   clone's, git hooks, files git doesn't know, build outputs (`vendor/`,
   `.cache/cua-src`, `.cache/mcomp-vm`, `__pycache__`, and the rclone program
   unpacked from its zip, which is checked only against a digest kept beside

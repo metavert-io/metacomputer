@@ -295,6 +295,15 @@ All notable changes to metacomputer are recorded here. The format follows
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
 
+### Security
+
+- **`setup` from the plugin reads a checkout's settings file exactly as bash will** (`get.sh --confirm`;
+  docs/install.md). Each line has to be blank, a comment or one plain `NAME=value` with no control characters, and a
+  number, a port, a size or a time has to look like one, in quotes too: some files that did more than set values passed
+  before. When it refuses, it names the line and what's wrong with it, never what the line holds. Settings files as
+  install.sh writes them, with accents or spaces in quotes, go on working, and it now takes the example's newer settings
+  (`REPLAY_GUARD`, `BOT_CHECK`, `UPDATE_CHECK` and the like), which it used to refuse.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

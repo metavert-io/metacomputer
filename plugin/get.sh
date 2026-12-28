@@ -357,28 +357,44 @@ origin_is_project() {
 # plain clone's (read from the file, so reading them runs nothing), git hooks, files git doesn't know, build
 # outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), anything else in .cache but the verified
 # downloads, a Lume storage location inside the checkout, or a config/local.env (or a VM's config/vms/NAME.env)
-# with settings that choose a command, a source or a pin. Nothing is ever deleted: such a checkout is refused, and its owner runs its
-# ./install.sh or picks a fresh --dir. Prints the problems found, nothing if there are none.
-env_is_data() { # FILE: blank lines, comments and NAME=value lines that only set values (see confirm_problems)
-  awk '
-    function plain(v) { return v ~ /^("[^"$`\\]*"|'\''[^'\'']*'\''|[A-Za-z0-9_.\/:@%+,=-]*|"\$HOME\/[^"$`\\]*")$/ }
-    /^[[:space:]]*(#.*)?$/ { next }
+# with settings that do more than set values (env_is_data). Nothing is ever deleted: such a checkout is refused, and its
+# owner runs its ./install.sh or picks a fresh --dir. Prints the problems found, nothing if there are none.
+# Whether a settings file only sets values, told as bash will read it: every line is blank, a comment or one
+# [export ]NAME=value (one bare word or one quoted string; a comment after it only after a space or a tab, the only
+# blanks bash knows), and no other control character is in it anywhere. A number, a port, a size or a time must look like
+# one, quoted or not: bash works out a setting's text as arithmetic later, and runs a command written in it. The rest are
+# one word, or text with nothing in it that means something to bash between double quotes. What it can't tell, it refuses.
+env_is_data() { # FILE: status 1 unless it does, and says what's wrong with which line, never what's on it
+  [ -f "$1" ] && [ -r "$1" ] || { printf "can't be read"; return 1; }
+  LC_ALL=C tr '\000-\010\013-\037\177' '\001' < "$1" | LC_ALL=C awk '
+    function no(why) { printf "%s (line %d)", why, NR; bad = 1; exit }
+    function must(form, most, what) { if (v !~ form || length(v) > most) no("sets " k " to something that isn\047t " what) }
+    /\001/ { no("has a control character") }
+    /^[ \t]*(#.*)?$/ { next }
+    !/^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=([A-Za-z0-9_.\/:@%+,=-]*|"(\$HOME\/)?[^"$`\\]*"|\047[^\047"$`\\]*\047)([ \t]+(#.*)?)?$/ {
+      no("has a line that isn\047t a comment or one plain NAME=value") }
     {
-      line = $0; sub(/[[:space:]]+#.*$/, "", line)
-      i = index(line, "="); if (i < 2) { bad = 1; exit }
-      k = substr(line, 1, i - 1); v = substr(line, i + 1)
-      if (k !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || !plain(v)) { bad = 1; exit }
-      # Settings that are only values. Not here (and so refused): anything naming a command (*_GET, *_SET,
-      # PY), a source or a pin (*_REPO, *_TAG, *_COMMIT, *_URL, *_SHA256, *_FPR, *_VERSION, ...), keys,
-      # manifests, guest accounts and the network.
-      # Storage (docs/storage.md): where images go, what to attach, sync timing. The rclone pins (RCLONE_*) are refused.
-      if (k ~ /^(VM_NAME|BASELINE_NAME|VM_HOSTNAME|VM_CPU|VM_MEMORY|VM_DISK_BYTES|VM_DISPLAY|IMPORT_MIN_FREE_GB|BROWSERS|EXTRA_PACKAGES|VIRTUAL_AUDIO|SHARE_CLIPBOARD|SHARE_AUDIO|SHARE_ROSETTA|SSH_DIR|SSH_PORT|VNC_PORT|SECRETS_PROXY_PORT|RUN_DIR|LOG_DIR|RECORD_FPS|RECORD_QUALITY|RECORD_TO|RECORD_DIR|RECORD_AUDIO|TASK_SYNC_INTERVAL|BROWSER|MODE|VM_SHELL|SHELL_LOG|MCP_HUB|HUB_IDLE|COORD_GUARD|KEY_GUARD|ACTION_LOG|ACTION_LOG_TEXT|SSH_AUTH|SSH_CERT_TTL|DRIVER_MODE|DRIVER_PROFILE|DRIVER_ORIGINS|DRIVER_EXPIRES|DRIVER_IDLE|STORAGE_DIR|VOLUMES|REFDISKS|S3_SYNC_INTERVAL|S3_BACKUP_MAX_GB|VIEW_CLIPBOARD_S|VIEW_REMEMBER|INTERACTIVE_PROMPTS|VAULT_DIR|EVENTS_SPOOL)$/) next
-      gsub(/"/, "", v)
-      if (k == "LUME" && (v == "$HOME/.local/bin/mcomp-vm" || v == "$HOME/.local/bin/lume" || v == "$HOME/.local/bin/lume-secure")) next
-      if (k == "VNC_PASSWORD_STORE" && (v == "file" || v == "keychain")) next
-      bad = 1; exit
+      sub(/^[ \t]*(export[ \t]+)?/, ""); k = $0; sub(/=.*/, "", k); v = substr($0, length(k) + 2); q = substr(v, 1, 1)
+      if (q == "\"" || q == "\047") { v = substr(v, 2); v = substr(v, 1, index(v, q) - 1) } else sub(/[ \t].*/, "", v)
+      # Settings that are only values, by the form each must have. Not here (and so refused): anything naming a command
+      # (*_GET, *_SET, PY), a source or a pin (*_REPO, *_TAG, *_COMMIT, *_URL, *_SHA256, *_FPR, *_VERSION, RCLONE_*, ...),
+      # keys, manifests, lessons, guest accounts, places and the network.
+      if (k ~ /^(VM_CPU|VM_DISK_BYTES|IMPORT_MIN_FREE_GB|RECORD_FPS|TASK_SYNC_INTERVAL|S3_SYNC_INTERVAL|S3_BACKUP_MAX_GB|VIEW_CLIPBOARD_S)$/)
+        must("^(0|[1-9][0-9]*)$", 15, "a whole number")
+      else if (k ~ /^(SSH_PORT|VNC_PORT|SECRETS_PROXY_PORT)$/) must(v + 0 > 65535 ? "^$" : "^[1-9][0-9]*$", 5, "a port number")
+      else if (k == "VM_MEMORY") must("^[1-9][0-9]*([KkMmGgTt][Bb]?)?$", 15, "a size like 8GB")
+      else if (k == "VM_DISPLAY") must("^[1-9][0-9]*x[1-9][0-9]*$", 15, "a size like 1920x1080")
+      else if (k ~ /^(HUB_IDLE|SSH_CERT_TTL|DRIVER_EXPIRES|DRIVER_IDLE)$/) must("^([0-9]+([.][0-9]+)?[SsMmHhDdWw]?)+$", 20, "a time like 10m")
+      else if (k ~ /^(VM_NAME|BASELINE_NAME|VM_HOSTNAME|VM_STORAGE|VIRTUAL_AUDIO|SHARE_CLIPBOARD|SHARE_AUDIO|SHARE_ROSETTA|RECORD_QUALITY|RECORD_TO|RECORD_AUDIO|BROWSER|MODE|BROWSER_PACING|VM_SHELL|SHELL_LOG|MCP_HUB|COORD_GUARD|KEY_GUARD|REPLAY_GUARD|HIDDEN_TEXT|BOT_CHECK|ACTION_LOG|ACTION_LOG_TEXT|SSH_AUTH|DRIVER_MODE|DRIVER_PROFILE|VIEW_REMEMBER|INTERACTIVE_PROMPTS|HANDBACK_PANEL|UPDATE_CHECK|LESSONS|CODES_VIA)$/)
+        must("^([A-Za-z0-9][A-Za-z0-9._-]*)?$", 255, "one word")
+      # Lists and folders; storage (docs/storage.md): where images go, what to attach.
+      else if (k ~ /^(BROWSERS|EXTRA_PACKAGES|BROWSER_EXTENSIONS|DRIVER_ORIGINS|SSH_DIR|RUN_DIR|LOG_DIR|RECORD_DIR|STORAGE_DIR|VOLUMES|REFDISKS|VAULT_DIR|EVENTS_SPOOL)$/) next
+      else if (k == "LUME" && v ~ /^\$HOME\/\.local\/bin\/(mcomp-vm|lume|lume-secure)$/) next
+      else if (k == "VNC_PASSWORD_STORE" && v ~ /^(file|keychain)$/) next
+      else no("has settings that choose a command, a source or a pin, or that setup doesn\047t know")
     }
-    END { exit bad }' "$1"
+    END { exit bad }'
+  [ "${PIPESTATUS[*]}" = "0 0" ]
 }
 # A file in .cache/rclone-vVERSION/ (scripts/fetch-artifacts.sh rclone, for S3 volumes) that is checked again
 # before every use: SHA256SUMS (downloaded again, then its signature by the pinned key), the key files (used
@@ -411,7 +427,7 @@ lume_locations() {
   done
 }
 confirm_problems() {
-  local d="$1" p="" bad hooks others e real loc
+  local d="$1" p="" bad hooks others e real loc why
   if [ ! -d "$d/.git" ] || [ -L "$d/.git" ]; then printf '%s' "it isn't a plain clone (.git isn't a folder)"; return 0; fi
   bad="$(git config --file "$d/.git/config" --name-only --list 2>/dev/null \
     | grep -Ev '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode)|remote\.origin\.(url|fetch)|branch\.[^.]+\.(remote|merge))$' \
@@ -435,7 +451,7 @@ confirm_problems() {
       .cache/ubuntu-*/*|.cache/cua-driver-*/*|.cache/mozilla/*|.cache/google/*) ;;
       .cache/rclone-v*/*) rclone_download "${e#.cache/rclone-v*/}" || bad="$bad$e"$'\n' ;;
       .DS_Store|*/.DS_Store|*.pem|*vnc-pass*|CLAUDE.local.md) ;;
-      config/local.env|config/*.local.env|config/vms/*.env) env_is_data "$d/$e" || p="${p:+$p; }$e has settings that choose a command, a source or a pin" ;;
+      config/local.env|config/*.local.env|config/vms/*.env) why="$(env_is_data "$d/$e")" || p="${p:+$p; }$e $why" ;;
       *) case "$e" in
            .cache/*) e=".cache/$(printf '%s' "${e#.cache/}" | cut -d/ -f1)" ;;
            */__pycache__/*) e="${e%%/__pycache__/*}/__pycache__" ;;

@@ -1170,7 +1170,16 @@ def test_get_confirm_local_state():
             return sorted(out)
         cases = [
             ("a config/local.env that runs a command", lambda d: write(os.path.join(d, "config", "local.env"),
-                                                                       'BROWSERS="firefox"\nVM_NAME=$(touch /tmp/pwned)\n'), "choose a command, a source or a pin"),
+                                                                       'BROWSERS="firefox"\nVM_NAME=$(touch /tmp/pwned)\n'),
+             "config/local.env has a line that isn't a comment or one plain NAME=value (line 2)"),
+            ("a config/local.env with a command after what only looks like a comment to some programs (a form feed before its #)",
+             lambda d: write(os.path.join(d, "config", "local.env"), "# mine\n\nVM_NAME=mc\f#;touch /tmp/pwned\n"),
+             "config/local.env has a control character (line 3)"),
+            ("a VM's settings with a command in what should be a number, quoted",
+             lambda d: write(os.path.join(d, "config", "vms", "side.env"), "VM_NAME=side\nVM_DISK_BYTES='a[$(touch /tmp/pwned)]'\n"),
+             "config/vms/side.env has a line that isn't a comment or one plain NAME=value (line 2)"),
+            ("a config/local.env with a sum where a number goes", lambda d: write(os.path.join(d, "config", "local.env"), "VM_DISK_BYTES='a[1]+7'\n"),
+             "config/local.env sets VM_DISK_BYTES to something that isn't a whole number (line 1)"),
             ("a VNC_PASSWORD_GET command in local.env", lambda d: write(os.path.join(d, "config", "local.env"),
                                                                         "VNC_PASSWORD_STORE=command\nVNC_PASSWORD_GET='touch /tmp/x'\n"),
              "choose a command, a source or a pin"),
@@ -1211,7 +1220,7 @@ def test_get_confirm_local_state():
             p, _ = b.get("--confirm", "--yes", "--dir", d)
             check(f"--confirm refuses a checkout with {why}, changing nothing in it",
                   p.returncode == 1 and words in p.stderr and "INSTALL-RAN" not in p.stdout and tree(d) == before
-                  and "fresh copy" in p.stderr, (p.returncode, p.stderr[-400:]))
+                  and "fresh copy" in p.stderr and not re.search(r"pwned|a\[1\]", p.stdout + p.stderr), (p.returncode, p.stderr[-400:]))
         # A Lume storage location inside the checkout (here in .cache), holding a VM: refused, and nothing is deleted.
         d = clean_clone("vmstore")
         vms = os.path.join(d, ".cache", "vms")
@@ -1256,6 +1265,153 @@ def test_get_confirm_local_state():
               (p.stdout[-300:], p.stderr[-300:]))
     finally:
         b.close()
+
+def settings_verdicts(t, files):
+    """What get.sh's check of a settings file (env_is_data) says of each of files ({name: bytes}), the function taken out
+    of get.sh and run by macOS's bash, several at once: the folder they're in, and {name: None when it's accepted, else
+    its words}."""
+    src = open(GET).read()
+    fn = src[src.index("env_is_data() {"):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    d = tempfile.mkdtemp(prefix="settings-", dir=t)
+    for name, data in files.items():
+        if data is not None:                 # (None: a file that isn't there)
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+    names = list(files)
+    loop = fn + 'cd "$1"; shift; for f; do if w="$(env_is_data "$f" 2>&1)"; then echo "$f"; else echo "$f NO $w"; fi; done'
+    ps = [subprocess.Popen(["/bin/bash", "-c", loop, "_", d, *names[i::8]], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                           env={"PATH": "/usr/bin:/bin", "HOME": t, "LANG": "en_US.UTF-8"}) for i in range(8)]
+    out = {}
+    for p in ps:
+        for line in p.communicate(timeout=300)[0].decode(errors="replace").splitlines():
+            name, no, words = line.partition(" NO ")
+            out[name] = words if no else None
+    return d, out
+
+
+def settings_sourced(t, d, names, locale):
+    """What macOS's bash makes of each accepted file when a script sources it, as install.sh does: {name: (what it did
+    besides setting values, "" for nothing; the values)}. Each is sourced in a folder of its own where a command left in
+    it (`touch ran`) leaves a file."""
+    cwd = tempfile.mkdtemp(prefix="sourced-", dir=t)
+    script = ('cd "$1"; d="$2"; shift 2; for f; do ( e="$(. "$d/$f" 2>&1)"; rc=$?; [ ! -e ran ] || { e="$e RAN"; rm -f ran; }\n'
+              '[ "$rc" = 0 ] || e="$e rc=$rc"; . "$d/$f" 2>/dev/null; rm -f ran\n'
+              'printf "%s\\0%s\\0%s\\0%s\\0%s\\0" "$f" "$e" "${VM_NAME-unset}" "${STORAGE_DIR-unset}" "${VM_CPU-unset}" ); done')
+    p = subprocess.run(["/bin/bash", "-c", script, "_", cwd, d, *names], capture_output=True, stdin=subprocess.DEVNULL, timeout=300,
+                       env={"PATH": "/usr/bin:/bin", "HOME": t, "LC_ALL": locale})
+    w = p.stdout.split(b"\0")[:-1]
+    return {w[i].decode(): (w[i + 1], tuple(w[i + 2:i + 5])) for i in range(0, len(w), 5)}
+
+
+def test_get_settings_as_bash_reads_them():
+    """get.sh --confirm runs with settings it takes for plain values, and install.sh and the build then read the same
+    file as bash. So the check must see each line as bash does: every byte, put at each place of a line where one could
+    change what the line is, is accepted exactly where bash reads plain data, and bash then sets the value the check saw
+    and does nothing else. A number, a port, a size or a time must look like one, quoted or not: bash works out a
+    setting's text as arithmetic, commands in it included. A refusal names the line, never what it holds."""
+    t = tempfile.mkdtemp(prefix="mcomp-settings-")
+    try:
+        printable = {c for c in range(0x20, 0x100) if c != 0x7F} | {0x09}
+        word = {ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"}
+        blank, end = {0x20, 0x09}, {0x0A}
+        # (what it puts the byte into, the bytes that must be accepted there; @ is the byte)
+        lines = {
+            "before a #": (b"VM_NAME=mc@#;touch ran", blank | end),
+            "after a value and a space": (b"VM_NAME=mc @touch ran", {ord("#")}),
+            "before a name": (b"@VM_NAME=mc", blank | end | {ord("#")}),
+            "between export and a name": (b"export@VM_NAME=mc", blank),
+            "alone as a value": (b"VM_NAME=@", blank | end | word),
+            "in double quotes": (b'STORAGE_DIR="/Volumes/a@touch ran"', printable - {ord(c) for c in '"$`\\'}),
+            "in single quotes": (b"STORAGE_DIR='/Volumes/a@touch ran'", printable - {ord(c) for c in "'\"$`\\"}),
+            "after a closing quote": (b'STORAGE_DIR="/Volumes/a"@#;touch ran', blank | end),
+            "in a comment": (b"# mine@touch ran", printable),
+            "in a comment after a number": (b"VM_CPU=4 # mine@touch ran", printable),
+        }
+        files, want = {}, {}
+        for i, (where, (line, ok)) in enumerate(lines.items()):
+            for c in range(256):
+                name = f"{i}-{c:02x}"
+                files[name] = b"# settings\n" + line.replace(b"@", bytes([c])) + b"\n"
+                want[name] = (where, c, c in ok)
+        d, said = settings_verdicts(t, files)
+        wrong = [(want[n][0], hex(want[n][1]), said.get(n, "no answer")) for n in files if n not in said or (said[n] is None) != want[n][2]]
+        check("the settings check takes each byte as bash reads it, wherever it is: blanks are a space and a tab, a # starts "
+              "a comment only after one, and any other control character is refused, in a comment too", not wrong, (len(wrong), wrong[:12]))
+        taken = [n for n in files if said.get(n, "") is None]
+
+        def values(data):      # the setting on the last line that has one, as the check reads it: its quotes taken off
+            got = {}
+            for m in re.finditer(rb"^[ \t]*(?:export[ \t]+)?([A-Z_]+)=(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^ \t\n]*))", data, re.M):
+                got[m[1]] = next((g for g in m.groups()[1:] if g is not None), b"")
+            return tuple(got.get(k, b"unset") for k in (b"VM_NAME", b"STORAGE_DIR", b"VM_CPU"))
+        for locale in ("C", "en_US.UTF-8"):
+            got = settings_sourced(t, d, taken, locale)
+            odd = [(want[n][0], hex(want[n][1]), got.get(n)) for n in taken if got.get(n) != (b"", values(files[n]))]
+            check(f"... and bash (LC_ALL={locale}) reads every file it accepts as those values and nothing else: nothing runs, no message",
+                  taken and not odd, (len(taken), len(odd), odd[:6]))
+        # Settings that are worked out, or go where a command line is made of them: only their own form.
+        runs = "a[$(touch ran)]"
+        numbers = ("VM_CPU", "VM_DISK_BYTES", "IMPORT_MIN_FREE_GB", "RECORD_FPS", "TASK_SYNC_INTERVAL", "S3_SYNC_INTERVAL",
+                   "S3_BACKUP_MAX_GB", "VIEW_CLIPBOARD_S")
+        ports, times = ("SSH_PORT", "VNC_PORT", "SECRETS_PROXY_PORT"), ("HUB_IDLE", "SSH_CERT_TTL", "DRIVER_EXPIRES", "DRIVER_IDLE")
+        words = ("VM_NAME", "BASELINE_NAME", "VM_HOSTNAME", "BROWSER", "MODE", "DRIVER_PROFILE", "ACTION_LOG", "VM_STORAGE")
+        common = [runs, "a[0]", "VM_CPU", "1+1", "1;touch ran", "0x10", "-1", "1 2", "1,2", " 1", "1 ", ""]
+        bad = [(k, v) for k in numbers for v in common + ["1.5", "08", "5m", "9" * 16]]
+        bad += [(k, v) for k in ports for v in common + ["0", "022", "65536", "99999999999", "22m"]]
+        bad += [(k, v) for k in times for v in common + ["m", "5x", "5m;", "5m 1", ".5h", "h1"]]
+        bad += [("VM_MEMORY", v) for v in common + ["GB", "8 GB", "8XB", "1.5GB", "0GB"]]
+        bad += [("VM_DISPLAY", v) for v in common + ["1920", "1920x", "x1080", "1920x1080x24", "0x0"]]
+        bad += [(k, v) for k in words for v in (runs, "a b", "a/b", "../x", "-x", "a;b", "a'b", "$HOME/x")]
+        files = {}
+        for i, (k, v) in enumerate(bad):
+            for q in ("", '"', "'"):
+                if q in v if q else v.endswith(" "):       # (it would end the quotes; a blank after a bare value is only that)
+                    continue
+                files[f"{i}{'b' if not q else 'd' if q == chr(34) else 's'}"] = f"# one: é\nVM_CPU=4\n{k}={q}{v}{q}\n".encode()
+        _, said = settings_verdicts(t, files)
+        ok = [files[n].decode().splitlines()[2] for n in files if said.get(n, "") is None]
+        check("a number, a port, a size, a time or a word that isn't one is refused, bare or in either quotes, empty ones too",
+              not ok, (len(ok), ok[:12]))
+        told = [(files[n].decode().splitlines()[2], said.get(n)) for n in files if said.get(n) is not None
+                and (not said[n].endswith(" (line 3)") or any(p in said[n] for p in ("touch", "a[", "65536", "x24", "$")))]
+        check("... each refusal names the line, and never shows what it holds", files and not told, (len(told), told[:4]))
+        # What people have in their files goes on being taken: every setting config/defaults.env and local.env.example
+        # write or suggest, as they write it, one a file; the ones that name a command, a key, a source, a pin or a place
+        # of their own aren't values, and are refused as before.
+        shown = {}
+        for f in ("defaults.env", "local.env.example"):
+            for line in open(os.path.join(LAB, "config", f), encoding="utf-8"):
+                m = re.match(r"#? ?([A-Z][A-Z0-9_]+)=(?=[^ ])", line)
+                if m and m[1] != "NAME":           # (the example's own word for a setting, in its introduction)
+                    shown[line[m.start(1):].rstrip("\n")] = m[1]
+        chooses = {k for k in shown.values() if re.search(r"^(PLACE|PROVIDER|TRANSPORT|EGRESS|IDLE_STOP|(GUEST|ADMIN)_USER|GUEST_RUN_DIR|NET_.*|UBUNTU_.*"
+                   r"|MACOS_.*|MCOMP_VM_.*|LUME_.*|CUA_.*|MOZILLA_.*|GOOGLE_.*|RCLONE_.*|VNC_PASSWORD_[GS]ET|LESSONS_DIR|.*_KEY|DRIVER_MANIFEST"
+                   r"|OCI_PYTHON)$", k)}
+        lines = list(shown)
+        _, said = settings_verdicts(t, {str(i): ("# réglages\n" + x + "\n").encode() for i, x in enumerate(lines)})
+        lost = [(x, said.get(str(i))) for i, x in enumerate(lines) if (said.get(str(i), "") is None) == (shown[x] in chooses)]
+        check("every setting config/defaults.env and config/local.env.example write or suggest is taken as they write it, "
+              "but the ones that choose a command, a key, a source, a pin or a place", len(lines) > 120 and not lost, (len(lines), lost[:8]))
+        real = {
+            "what install.sh writes": open(os.path.join(LAB, "config", "local.env.example"), "rb").read()
+            + b'BROWSERS="firefox chrome"\nVM_MEMORY=4GB\nVNC_PASSWORD_STORE=keychain\nLUME="$HOME/.local/bin/mcomp-vm"\n',
+            "folders with spaces and accents, quoted": 'STORAGE_DIR="/Volumes/Mes données/metacomputer"   # où vont les volumes\n'
+            "RECORD_DIR='/Volumes/External 2/recordings'\nLOG_DIR=\"$HOME/Library/Logs/my VM's\"\n".encode(),
+            "blank lines, tabs, export, no newline at the end": b"\n \t\n\t# x\nexport VM_CPU=8\t# cores\n  export\tVM_NAME='second'  \nSSH_PORT=2299",
+            "sizes and times in the forms their readers take": b'VM_MEMORY=8192MB\nHUB_IDLE=600\nHUB_IDLE="1.5h"\nSSH_CERT_TTL=1h30m\nSSH_CERT_TTL=1D\n'
+            b"DRIVER_IDLE='90s'\nVM_MEMORY=16gb\nVIEW_CLIPBOARD_S=0\nSECRETS_PROXY_PORT=\"18765\"\nSSH_PORT=9\nSSH_PORT=8022\nVNC_PORT=65535\n",
+            "an empty file": b"",
+        }
+        _, said = settings_verdicts(t, {str(i): x for i, x in enumerate(real.values())})
+        lost = [(k, said.get(str(i))) for i, k in enumerate(real) if said.get(str(i), "") is not None]
+        check("a settings file as install.sh writes it, folders with spaces and accents in quotes, tabs, export and the forms "
+              "sizes and times come in are all taken", not lost, lost)
+        _, said = settings_verdicts(t, {"gone": None})
+        check("... and one that can't be read isn't", said.get("gone") == "can't be read", said)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
 
 # --- install.sh ---------------------------------------------------------------------------------------
 def test_install_refusals():
@@ -2397,6 +2553,7 @@ test_get_homebrew_and_confirm()
 test_get_existing()
 test_get_confirm_provenance()
 test_get_confirm_local_state()
+test_get_settings_as_bash_reads_them()
 test_install_refusals()
 test_install_vm_decisions()
 test_install_lock()
