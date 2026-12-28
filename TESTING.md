@@ -3902,6 +3902,10 @@ run time.
   rotation that reaches only some destinations (the old key kept), `mint retry` finishing it and then deleting the old
   key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as interrupted,
   cleared by `mint revoke`); revoke naming the destinations; asking once outside the rules, never for a rotation;
+- **the Python an adapter runs with,** checked as a person's build does (where the Command Line Tools are installed): one
+  reached through a link or a folder of this account's, and macOS's own `/usr/bin/python3`, refused before the
+  passphrase; the Command Line Tools' stored, and run, as the program its links lead to; a setup stored under the path it
+  was named by, going on or refused by the same check;
 - **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
   on its standard input; an adapter changed since setup is refused; a locked vault is exit 3; a create the vault's
   locking stops before the adapter runs (MCOMP_VAULT_TEST_LOCK_BEFORE_MINT) is not made, leaves no record, and the same

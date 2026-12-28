@@ -132,7 +132,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   sends it to the capture destinations, under mint rules only the user makes. An adapter is one file in its provider's
   folder, standard library only (everything that sees the admin credential is what the vault pinned: its path and
   SHA-256 at `mint setup`), run by the unlock process alone (or the owner's terminal: revoke, resolve, an owner's retry)
-  with a Python only root can change (`mintPythonProblem`: program, folders and installation) as `PYTHON -I -S -B -c
+  with a Python only root can change (`mintPython`: every folder and link on the way as it's named, the program they lead
+  to and its installation; what it returns is what was checked and what runs, never the name) as `PYTHON -I -S -B -c
   BYTES run` (the checked bytes, never the file again) from `/` with the vault's fixed environment, the request (the
   admin credential in it) on its standard input and one answer on its standard output: an outcome (created, not_created,
   unknown; deleted, gone, failed, unknown) and a code from its CODES, never a vendor's words (the vault writes its own:

@@ -39,10 +39,11 @@ folder (`providers/<name>/mint.py`).
    runs it, asks for the vault passphrase, then for each part of the admin credential, typed hidden (a long token, over
    a terminal's 1,024-byte line, is read whole). The credential stays inside the vault and goes only to that adapter.
    The Python must be one only root can change: Apple's Command Line Tools' (`xcode-select --install` if you don't have
-   them), which `mint setup` uses; Homebrew's, writable by your account, is refused. After an update that changes an
-   adapter, mints are refused until you run it again with `--replace --keep-credential`. Setting a kind up again with
-   another credential or settings keeps the earlier ones, inside the vault, for the keys made with them, so those are
-   still rotated or revoked with what made them.
+   them), which `mint setup` uses; Homebrew's, writable by your account, is refused, and so are a link of yours to
+   another one and macOS's own `/usr/bin/python3`, which only starts another. After an update that changes an adapter,
+   or one that gives the Command Line Tools another Python, mints are refused until you run it again with `--replace
+   --keep-credential`. Setting a kind up again with another credential or settings keeps the earlier ones, inside the
+   vault, for the keys made with them, so those are still rotated or revoked with what made them.
 3. **A mint rule:**
    ```
    metacomputer secrets rule add mint --kind KIND --targets 'PATTERN' --names 'myapp/PATTERN' --to keys \

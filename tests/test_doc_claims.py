@@ -7692,6 +7692,10 @@ def mint_claims():
     vault/Mint.swift, vault/Store.swift, vault/Server.swift, lib/mint.py. (Each adapter's own promises are in its
     provider's claims.tsv.)"""
     mt, st, cap, srv = raw("vault/Mint.swift"), raw("vault/Store.swift"), raw("vault/Capture.swift"), raw("vault/Server.swift")
+    # Each of the owner's commands whole, its own inner functions too (fn stops at the first).
+    setup, remove, revoke, resolve = (mt[mt.index(a):mt.index(b)] for a, b in (
+        ("func cmdMintSetup(", "func cmdMintRemove("), ("func cmdMintRemove(", "func cmdMintRevoke("),
+        ("func cmdMintRevoke(", "func cmdMintResolve("), ("func cmdMintResolve(", "func cmdMintRuleAdd(")))
 
     def fn(name):
         i = mt.index(name)
@@ -7702,17 +7706,30 @@ def mint_claims():
     vendor = re.compile(r"(?<![a-z])(aws|amazon|iam|cloudflare|fly|sprites?)(?![a-z])", re.I)
     return [
         ("SECURITY.md", r"It runs in isolated mode \(no `PYTHON\*` variable, no user or site packages\), from `/`,\s+with the vault's fixed environment",
-         lambda m: 'runProcess(k.python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
+         lambda m: 'runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
          and 'maxStdout: 1 << 20, cwd: "/")' in mt),
         ("SECURITY.md", r"within (\d+) seconds, its\s+output read up to 1 MiB and its error output dropped",
          lambda m: f"let mintAdapterTimeout: TimeInterval = {m[1]}" in mt and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in fn("func runMintAdapter")),
         ("SECURITY.md", r"At each run the vault reads\s+the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file\s+is opened again after the check",
          lambda m: "guard sha256Hex(b) == k.adapter_sha256" in fn("func mintAdapterSource") and "String(validating: b, as: UTF8.self)" in fn("func mintAdapterSource")
          and fn("func runMintAdapter").index("mintAdapterSource(kind, k)") < fn("func runMintAdapter").index('"-c", src')),
-        ("SECURITY.md", r"which must be one only root can\s+change: the program, every folder above it and its whole installation \(`sys.prefix`'s tree\) owned by root and\s+writable by no other account, checked at setup and again at every run",
-         lambda m: "if let w = rootOnlyPathProblem(real)" in fn("func mintPythonProblem") and "rootOnlyTreeProblem(pre)" in fn("func mintPythonProblem")
-         and "if let w = mintPythonProblem(k.python, prefix: k.prefix)" in fn("func runMintAdapter")
-         and "guard st.st_uid == 0 else" in fn("func rootOnlyPathProblem") and "guard st.st_uid == 0 else" in fn("func rootOnlyTreeProblem")),
+        ("SECURITY.md", r"which must be one only root can change: every folder and every link on the way to it, as it's named and on to where each "
+                        r"link leads, the program at the end of that way, and the whole installation it's a part of \(`sys.prefix`'s tree\), all "
+                        r"owned by root and writable by no other account, checked at setup and again at every run",
+         lambda m: "if let w = rootOnlyProblem(next, st) { return (nil, w) }" in fn("func rootOnlyPath(")
+         and "destinationOfSymbolicLink(atPath: next)" in fn("func rootOnlyPath(") and "guard st.st_uid == 0 else" in fn("func rootOnlyProblem(")
+         and "if let w = rootOnlyProblem(full, st) { return w }" in fn("func rootOnlyTreeProblem(")
+         and "let (found, why) = rootOnlyPath(python)" in fn("func mintPython(") and "rootOnlyPath(pre).why ?? rootOnlyTreeProblem(pre)" in fn("func mintPython(")
+         and "if let w = mintPython(python, prefix: prefix).why { throw" in setup
+         and "let (py, whyPy) = mintKindPython(kind, k)" in fn("func runMintAdapter")),
+        ("SECURITY.md", r"That program is what's kept and what runs, never the name it was given by",
+         lambda m: "guard let python = py else { return" in fn("func runMintAdapter") and "k.python" not in fn("func runMintAdapter")
+         and "guard let python = found else { throw" in setup and "adapter_sha256: sha256Hex(bytes), python: python," in setup),
+        ("SECURITY.md", r"neither is macOS's own `/usr/bin/python3`, which only starts another Python",
+         lambda m: 'guard real.hasPrefix(pre + "/") else { return (nil, "\\(real) only starts another Python' in fn("func mintPython(")),
+        ("SECURITY.md", r"A kind whose Python doesn't pass is refused until you set it up again",
+         lambda m: "mintKindPython(kind, k).why ?? mintAdapterSource(kind, k).1" in fn("func mintAdapterProblem")
+         and "if let why = mintAdapterProblem(r.kind, k) { return .refuse(" in mt),
         ("SECURITY.md", r"An adapter changed\s+since setup is refused until you set the kind up again",
          lambda m: "if let why = mintAdapterProblem(r.kind, k) { return .refuse(" in mt),
         ("SECURITY.md", r"an adapter answers with an outcome and one of a fixed set of codes, the\s+vault writes its own words for each, and a vendor's own error text reaches nothing",

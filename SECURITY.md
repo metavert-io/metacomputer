@@ -4608,11 +4608,14 @@ lies about what it did. The hardening below still narrows what such code can rea
 **How adapters run, and why there.** Each kind's adapter is one Python file in its provider's folder
 (`providers/<name>/mint.py`), with the standard library only. `metacomputer secrets mint setup KIND` (your terminal, the
 passphrase) pins it (its real path and its SHA-256) and the Python that runs it, which must be one only root can
-change: the program, every folder above it and its whole installation (`sys.prefix`'s tree) owned by root and
-writable by no other account, checked at setup and again at every run. Apple's Command Line Tools' Python is one
-(`metacomputer secrets mint setup` uses it); Homebrew's, writable by your account, isn't. At each run the vault reads
-the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file
-is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
+change: every folder and every link on the way to it, as it's named and on to where each link leads, the program at the
+end of that way, and the whole installation it's a part of (`sys.prefix`'s tree), all owned by root and writable by no
+other account, checked at setup and again at every run. That program is what's kept and what runs, never the name it was
+given by. Apple's Command Line Tools' Python is one (`metacomputer secrets mint setup` uses it); Homebrew's, writable by
+your account, isn't, and neither is macOS's own `/usr/bin/python3`, which only starts another Python, one that files of
+your account can choose. A kind whose Python doesn't pass is refused until you set it up again. At each run the vault
+reads the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no
+file is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
 with the vault's fixed environment (`PATH`, `HOME`, the C locale), in its own process group, within 90 seconds, its
 output read up to 1 MiB and its error output dropped; the request (the admin credential among it) goes on its standard
 input, one answer (an outcome and a code, or the key's id and value) comes on its standard output. An adapter changed

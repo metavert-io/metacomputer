@@ -361,10 +361,14 @@ func testLegacyTOTPLink(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     return Exit.ok
 }
 
-/// Test builds only: a mint record written as given (FILE: its JSON), as another version of the vault might have left it.
+/// Test builds only: a mint record written as given (FILE: its JSON), or the Python a kind was set up with (PATH, as
+/// named), as another version of the vault might have left it.
 func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
-    guard argv.count == 2, validCaptureName(argv[0]) else { throw usageError("usage: test-mint-record NS/NAME FILE.json") }
-    let e = try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
+    let kind = argv.count == 3 && argv[0] == "--python" ? argv[1] : nil
+    guard kind != nil || argv.count == 2 && validCaptureName(argv[0]) else {
+        throw usageError("usage: test-mint-record NS/NAME FILE.json | test-mint-record --python KIND PATH")
+    }
+    let e = kind != nil ? nil : try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
     try requireTTY("test-mint-record")
     installPromptSignalHandlers()
     _ = try readHeader(paths)
@@ -372,11 +376,12 @@ func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     defer { wipe(&pass) }
     let (key, _) = try openWithPassphrase(paths, pass)
     try updateVault(paths, key) { p in
+        if let k = kind { p.mint_kinds?[k]?.python = argv[2]; return }
         var m = p.minted ?? [:]
         m[argv[0]] = e
         p.minted = m
     }
-    oprint("wrote \(argv[0])'s mint record")
+    oprint("wrote \(kind ?? argv[0])'s record")
     return Exit.ok
 }
 #endif

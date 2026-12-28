@@ -5,8 +5,9 @@
 // which alone decides:
 //  - a kind is made by an adapter the owner set up at their own terminal (`mint setup KIND`, the passphrase): one file
 //    in its provider's folder, pinned by its real path and its SHA-256, run with a Python that only root can change
-//    (owned by root, writable by no other account, its folders and its whole installation too), in isolated mode
-//    (-I -S -B), from /, with the vault's fixed environment, the pinned bytes themselves as its program (-c: no file is
+//    (owned by root, writable by no other account, every folder and link on the way to it and its whole installation
+//    too: what they lead to is the program that's checked, kept and run), in isolated mode (-I -S -B), from /, with the
+//    vault's fixed environment, the pinned bytes themselves as its program (-c: no file is
 //    opened again after the check), the request (the admin credential among it) on its standard input and one answer
 //    on its standard output. The admin credential lives inside the vault (mint_kinds, never a secret that fills or
 //    makes tokens), reaches only that program, and is never in an answer, a record, an argument or the environment;
@@ -66,7 +67,7 @@ struct MintKind: Codable {
     var spec: MintSpec
     var adapter: String             // its real path when set up
     var adapter_sha256: String      // ...and its contents then: a changed adapter is refused until it's set up again
-    var python: String              // the interpreter, as named (an absolute path)
+    var python: String              // the program that runs it (mintPython's; an earlier version kept its path as named)
     var credential: [String: String]
     var settings: [String: String]
     var templates: [String: String]? = nil   // name -> the owner's template, as JSON text
@@ -206,19 +207,39 @@ func mintMaxLifetime(_ s: MintSpec) -> Int { min(maxMintLifetime, s.max_lifetime
 
 // MARK: - the Python and the adapter's bytes
 
-/// Why PATH, or a folder above it, could be changed by an account other than root: each must be owned by root and
-/// writable by no group (but wheel) and no other account. nil when only root can change any of it.
-func rootOnlyPathProblem(_ path: String) -> String? {
-    var p = path
-    while true {
-        var st = stat()
-        guard lstat(p, &st) == 0 else { return "\(p) can't be read" }
-        guard st.st_uid == 0 else { return "\(p) isn't owned by root" }
-        if st.st_mode & 0o002 != 0 || (st.st_mode & 0o020 != 0 && st.st_gid != 0) { return "\(p) can be changed by others" }
-        if p == "/" { return nil }
-        p = (p as NSString).deletingLastPathComponent
-        if p.isEmpty { p = "/" }
+/// Why what's at PATH (ST: its lstat) could be changed by an account other than root: it must be owned by root and writable
+/// by no group (but wheel) and no other account. A link's own mode says nothing (it changes only with its folder).
+func rootOnlyProblem(_ path: String, _ st: stat) -> String? {
+    guard st.st_uid == 0 else { return "\(path) isn't owned by root" }
+    if (st.st_mode & S_IFMT) != S_IFLNK && (st.st_mode & 0o002 != 0 || (st.st_mode & 0o020 != 0 && st.st_gid != 0)) {
+        return "\(path) can be changed by others"
     }
+    return nil
+}
+
+/// Where PATH leads, once only root can change any of the way there: every folder it names, every link it goes through
+/// and every folder on the way to that link's target, and what's at the end; else why not. The names and links are
+/// followed here one at a time, so what's returned holds no link and is what was checked.
+func rootOnlyPath(_ path: String) -> (real: String?, why: String?) {
+    var real = "/", links = 0
+    var left = path.split(separator: "/").map(String.init)
+    var st = stat()
+    guard path.hasPrefix("/"), lstat("/", &st) == 0 else { return (nil, "\(path) can't be read") }
+    if let w = rootOnlyProblem("/", st) { return (nil, w) }
+    while !left.isEmpty {
+        let name = left.removeFirst()
+        if name == "." { continue }
+        if name == ".." { real = (real as NSString).deletingLastPathComponent; continue }
+        let next = (real == "/" ? "" : real) + "/" + name
+        guard lstat(next, &st) == 0 else { return (nil, "\(next) can't be read") }
+        if let w = rootOnlyProblem(next, st) { return (nil, w) }
+        guard (st.st_mode & S_IFMT) == S_IFLNK else { real = next; continue }
+        links += 1
+        guard links <= 32, let to = try? FileManager.default.destinationOfSymbolicLink(atPath: next) else { return (nil, "\(next) can't be followed") }
+        if to.hasPrefix("/") { real = "/" }
+        left = to.split(separator: "/").map(String.init) + left
+    }
+    return (real, nil)
 }
 
 /// Why something in DIR's tree (links not followed) could be changed by an account other than root, or nil.
@@ -231,27 +252,38 @@ func rootOnlyTreeProblem(_ dir: String, limit: Int = 50_000) -> String? {
         var st = stat()
         let full = dir + "/" + rel
         guard lstat(full, &st) == 0 else { return "\(full) can't be read" }
-        guard st.st_uid == 0 else { return "\(full) isn't owned by root" }
-        if (st.st_mode & S_IFMT) != S_IFLNK && (st.st_mode & 0o002 != 0 || (st.st_mode & 0o020 != 0 && st.st_gid != 0)) {
-            return "\(full) can be changed by others"
-        }
+        if let w = rootOnlyProblem(full, st) { return w }
     }
     return nil
 }
 
-/// Why a Python can't run an adapter: unless only root can change it (the program, its folders and its installation),
-/// a program running as this account could change what holds the admin credential. nil when it may.
-func mintPythonProblem(_ python: String, prefix: String?) -> String? {
-    guard python.hasPrefix("/"), let real = realPath(python), access(real, X_OK) == 0 else { return "\(python) can't be run" }
+/// The program an adapter runs with, from the Python named, or why there's none: unless only root can change it, the way
+/// to it and its installation (PREFIX; nil before setup has asked it), a program running as this account could change
+/// what gets the admin credential. It must be a part of that installation: one that isn't (macOS's own /usr/bin/python3)
+/// only starts another Python, and which one is this account's to change. What's returned is what was checked, so it's
+/// what runs, never the name given.
+func mintPython(_ python: String, prefix: String?) -> (run: String?, why: String?) {
+    guard python.hasPrefix("/"), access(python, X_OK) == 0 else { return (nil, "\(python) can't be run") }
     #if MCOMP_VAULT_TESTING
     // Test builds only: the test suites' own Python (a user's), as the capture destinations run theirs.
-    if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_MINT_ANY_PYTHON"] == "1" { return runPathProblem(real) }
-    #endif
-    if let w = rootOnlyPathProblem(real) { return "the Python must be one only root can change: \(w)" }
-    if let pre = prefix {
-        if let w = rootOnlyPathProblem(pre) ?? rootOnlyTreeProblem(pre) { return "the Python's installation must be one only root can change: \(w)" }
+    if ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_MINT_ANY_PYTHON"] == "1", let real = realPath(python) {
+        let w = runPathProblem(real)
+        return (w == nil ? real : nil, w)
     }
-    return nil
+    #endif
+    let (found, why) = rootOnlyPath(python)
+    guard let real = found else { return (nil, "the Python must be one only root can change: \(why ?? python)") }
+    if let pre = prefix {
+        guard real.hasPrefix(pre + "/") else { return (nil, "\(real) only starts another Python, which could be changed (now it's the one in \(pre))") }
+        if let w = rootOnlyPath(pre).why ?? rootOnlyTreeProblem(pre) { return (nil, "the Python's installation must be one only root can change: \(w)") }
+    }
+    return (real, nil)
+}
+
+/// The program KIND's adapter runs with, checked again as setup checked it, or why it can't run.
+func mintKindPython(_ kind: String, _ k: MintKind) -> (run: String?, why: String?) {
+    let (run, why) = mintPython(k.python, prefix: k.prefix)
+    return (run, why.map { "\($0): set the kind up again (`metacomputer secrets mint setup \(kind) --replace --keep-credential`, your own terminal)" })
 }
 
 /// The adapter's bytes, read once and checked against the pin (and its folders: owned by this account or root, writable
@@ -269,8 +301,7 @@ func mintAdapterSource(_ kind: String, _ k: MintKind) -> (String?, String?) {
 
 /// Why a kind's adapter can't run (its Python, its pin), or nil.
 func mintAdapterProblem(_ kind: String, _ k: MintKind) -> String? {
-    if let w = mintPythonProblem(k.python, prefix: k.prefix) { return w }
-    return mintAdapterSource(kind, k).1
+    mintKindPython(kind, k).why ?? mintAdapterSource(kind, k).1
 }
 
 /// The template a kind with templates sends for TARGET, as JSON.
@@ -335,7 +366,8 @@ func runMintAdapter(_ kind: String, _ k: MintKind, op: String, _ extra: [String:
                     timeout: TimeInterval = mintAdapterTimeout) -> MintAnswer {
     let acting = op == "create" || op == "delete"
     let refusedOutcome = op == "create" ? "not_created" : (op == "delete" ? "failed" : "error")
-    if let w = mintPythonProblem(k.python, prefix: k.prefix) { return MintAnswer(outcome: refusedOutcome, why: w) }
+    let (py, whyPy) = mintKindPython(kind, k)
+    guard let python = py else { return MintAnswer(outcome: refusedOutcome, why: whyPy) }
     let (srcOpt, why) = mintAdapterSource(kind, k)
     guard let src = srcOpt else { return MintAnswer(outcome: refusedOutcome, why: why) }
     guard let cfg = mintConfig(k, gen: gen) else {
@@ -357,7 +389,7 @@ func runMintAdapter(_ kind: String, _ k: MintKind, op: String, _ extra: [String:
     // A stand-in for the vault starting to lock right before the adapter runs (a lock answered during an earlier step).
     if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_LOCK_BEFORE_MINT"], fileExists(f) { testLockNow?() }
     #endif
-    var r = runProcess(k.python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,
+    var r = runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,
                        maxStdout: 1 << 20, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
     let lost = acting ? "unknown" : "error"
@@ -1427,22 +1459,23 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     if let w = runPathProblem(adapter) { throw VaultError("not set up: the adapter: \(w)") }
     guard clean(pyGiven, max: 4096) == pyGiven else { throw VaultError("--python \(pyGiven): not a program that runs") }
-    // The Python: only root may change it (the program and its folders), checked before it runs at all; then its
-    // installation (its whole tree), from where it says it is.
-    if let w = mintPythonProblem(pyGiven, prefix: nil) { throw VaultError("not set up: \(w) (the Command Line Tools' Python is one: xcode-select --install)") }
-    var probe = runProcess(pyGiven, ["-I", "-S", "-B", "-c", "import sys,json;print(json.dumps({'prefix': sys.prefix, 'v': list(sys.version_info[:2])}))"],
+    // The Python: only root may change it (the program it leads to, and every folder and link on the way), checked before
+    // it runs at all; then its installation (its whole tree), from where it says it is. That program is what's kept.
+    let (found, whyNot) = mintPython(pyGiven, prefix: nil)
+    guard let python = found else { throw VaultError("not set up: \(whyNot ?? pyGiven) (the Command Line Tools' Python is one: xcode-select --install)") }
+    var probe = runProcess(python, ["-I", "-S", "-B", "-c", "import sys,json;print(json.dumps({'prefix': sys.prefix, 'v': list(sys.version_info[:2])}))"],
                            env: helperEnv(), stdin: [], timeout: 30, maxStdout: 4096, cwd: "/")
     defer { wipe(&probe.stdout); wipe(&probe.stderr) }
     guard probe.status == 0, let info = parseJSONObject(probe.stdout), let pre = info["prefix"] as? String, let prefix = realPath(pre),
           let v = info["v"] as? [NSNumber], v.count == 2, (v[0].intValue, v[1].intValue) >= (3, 9) else {
         throw VaultError("not set up: \(pyGiven) isn't a Python 3.9 or later that says where it's installed")
     }
-    if let w = mintPythonProblem(pyGiven, prefix: prefix) { throw VaultError("not set up: \(w)") }
+    if let w = mintPython(python, prefix: prefix).why { throw VaultError("not set up: \(w) (without --python, the Command Line Tools' Python runs it)") }
     let bytes = try readFileBytes(adapter, max: maxAdapterBytes + 1)
     guard bytes.count <= maxAdapterBytes else { throw VaultError("not set up: the adapter is larger than \(maxAdapterBytes) bytes") }
     var k = MintKind(spec: MintSpec(label: "", target: "", target_pattern: "^$", key_id_pattern: "^$", credential: [], settings: [],
                                     templates: false, expiry: false, id_is_credential: false, max_lifetime_s: nil),
-                     adapter: adapter, adapter_sha256: sha256Hex(bytes), python: pyGiven, credential: [:], settings: [:], created: isoTime())
+                     adapter: adapter, adapter_sha256: sha256Hex(bytes), python: python, credential: [:], settings: [:], created: isoTime())
     k.prefix = prefix
     // What it makes, as it says itself (the pinned bytes, run the way the vault will run them).
     let desc = runMintAdapter(kind, k, op: "describe", [:], timeout: 30)
@@ -1484,7 +1517,7 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         }
         k.templates = out
     }
-    oprint(clean("Set up \(kind): \(spec.label). Targets: \(spec.target). The adapter \(adapter) (SHA-256 \(String(k.adapter_sha256.prefix(16)))…), run with \(pyGiven)"
+    oprint(clean("Set up \(kind): \(spec.label). Targets: \(spec.target). The adapter \(adapter) (SHA-256 \(String(k.adapter_sha256.prefix(16)))…), run with \(python)"
                  + (k.settings.isEmpty ? "" : "; settings " + k.settings.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
                  + ((k.templates?.keys.sorted()).map { "; templates \($0.joined(separator: ", "))" } ?? "")
                  + ". Your vault passphrase confirms it.", max: 2000))
@@ -1526,7 +1559,7 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     k.created = isoTime()
     try updateVault(paths, key) { p in var m = p.mint_kinds ?? [:]; m[kind] = k; p.mint_kinds = m }
     var rec: [String: Any] = ["op": before == nil ? "mint_setup" : "mint_replace", "result": "ok", "kind": kind, "adapter": adapter,
-                              "adapter_sha256": k.adapter_sha256, "python": pyGiven, "settings": k.settings,
+                              "adapter_sha256": k.adapter_sha256, "python": python, "settings": k.settings,
                               "credential_kept": a.has("keep-credential"), "new_generation": k.gen != before?.gen]
     if let t = k.templates { rec["templates"] = t.keys.sorted() }
     audit(paths, rec, macKey: vaultAuditKey(paths, key))
