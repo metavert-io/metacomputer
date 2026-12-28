@@ -397,7 +397,7 @@ def ambiguity(td):
 
 def hint_words(td):
     """The command a hint names this VM with (scripts/lib.sh mc_cmd, lib/handoff.py cli_words in Python, and install.sh's
-    vm_cmd) reaches this VM, whatever computer a command that names none would reach."""
+    own_cmd) reaches this VM, whatever computer a command that names none would reach."""
     b = Box(td, "hints")
     try:
         b.settings("config/local.env", "VM_NAME=metacomputer\n")
@@ -408,8 +408,8 @@ def hint_words(td):
         script = ('MCOMP_VM_ARG="$1"; . "$2/scripts/lib.sh"; export_options; echo "SH $(mc_cmd)"; cd "$2/lib"; '
                   '"$PY" -B -c "import handoff; print(\'PY \' + handoff.cli_words())"')
         with open(os.path.join(LAB, "install.sh"), encoding="utf-8") as f:
-            installer = re.search(r"^vm_cmd\(\) \{.*?^\}\n", f.read(), re.M | re.S).group(0) + (
-                'ROOT="$1"; CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"; . "$CONF"; PY311="$2"; echo "IN $(vm_cmd)"')
+            installer = re.search(r"^own_cmd\(\) \{.*?^\}\n", f.read(), re.M | re.S).group(0) + (
+                'ROOT="$1"; CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"; . "$CONF"; PY311="$2"; echo "IN $(own_cmd)"')
         pointer = os.path.join(b.co, "config", "default-vm")
         for what, arg, config, default, want in (
                 ("the main VM, no default computer chosen", "", None, None, "metacomputer"),

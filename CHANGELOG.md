@@ -365,6 +365,20 @@ All notable changes to metacomputer are recorded here. The format follows
   It now goes on to the next when EC2 says the zone is full, says so again to the same request (which would name the
   instance, had there been one), and the operation's tag shows none, so never a second one. Each zone has a subnet and
   network ACL of its own; with every zone full it names them.
+- **`SSH_CERT_TTL` is read as ssh-keygen reads it** (`scripts/lib.sh`). With `SSH_AUTH=cert`, `90` (seconds) counted as
+  five minutes here, so a command's later connections could come with a certificate that had run out, and `1h30m` or
+  `08m` ended a command at its second connection. For a lifetime this can't work out (`1h30m`, `1d`) each connection now
+  gets a new certificate.
+- **`vm create --on sprites` refuses a path to Fly's command that nothing could use afterwards** (`SPRITE_CLI`,
+  `providers/sprites`; docs/sprites.md). With a space or the like in it, the computer's settings were written and then no
+  command could reach it. It says so before anything is made, and what to do: put the command itself (a copy, not a
+  link) in a folder without spaces, and set `SPRITE_CLI` to its path there.
+- **Setup checks the computer it set up, not your default one** (`get.sh`, `install.sh`, `scripts/build-vm.sh`;
+  docs/commands.md, "More than one VM"). With another computer as your default (`metacomputer default NAME`), the check
+  after an install started, read or tested that one, and the self-test closes windows. It's always this checkout's own
+  computer now, from an agent's session that holds another one too, and what setup says to run next names it
+  (`metacomputer --vm NAME ...`) while another is your default. A default whose settings are gone no longer stops an
+  install.
 - **A human-mode fill works on a page whose address holds another address** (`vault/Human.swift`). A sign-in page like
   `example.com/login?next=https://...` was refused in Firefox and in a normally started Chrome, as if the address bar
   didn't name the page's site.
@@ -556,6 +570,34 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Security
 
+- **`setup` from the plugin compares every file with a new copy of the repository** (`get.sh --confirm`;
+  docs/install.md). When the folder already holds a checkout, it no longer asks that checkout's own git which files are
+  the project's: it downloads a new copy (about 5 MB, into a temporary folder) and names each file that's changed, missing
+  or not the project's before anything in the checkout runs. It also refuses a checkout with files in its `.git` that make
+  git read or run something else. One you've used goes ahead as before, its settings, recordings, logs and caches kept,
+  now also when a recording or a note has an accent in its name.
+- **`setup` from the plugin reads a checkout's settings file exactly as bash will** (`get.sh --confirm`;
+  docs/install.md). Each line has to be blank, a comment or one plain `NAME=value` with no control characters, and a
+  number, a port, a size or a time has to look like one, in quotes too: some files that did more than set values passed
+  before. When it refuses, it names the line and what's wrong with it, never what the line holds. Settings files as
+  install.sh writes them, with accents or spaces in quotes, go on working, and it now takes the example's newer settings
+  (`REPLAY_GUARD`, `BOT_CHECK`, `UPDATE_CHECK` and the like), which it used to refuse.
+- **A setting is checked again where it's used, whoever wrote the settings file** (`scripts/lib.sh`,
+  `scripts/build-vm.sh`, `scripts/remote-build.sh`, `guests/*/build.sh`, `bin/metacomputer`). The numbers a build, a
+  recording or the live view works with (`VM_DISK_BYTES`, `MCOMP_RECORD_WAIT` and the like) have to be whole numbers, and
+  what goes into a new computer's setup (its accounts, ports, packages and versions) plain characters. One that isn't is
+  refused by name, and a build refuses before it changes anything, `build --replace` included. Setup's disk-space check
+  never reads part of a folder's name as a number either, and what `install.sh` is told on its command line
+  (`--replace-vm`, `--no-claude`), the space it says a build needs and how its steps went aren't the settings file's to
+  change.
+- **Setup asks a repository the same from any folder** (`get.sh`, `install.sh`, `scripts/build-tools.sh`;
+  docs/install.md). Its git runs from `/`, so the git settings of the folder you start it in no longer count, nor do the
+  shell's `GIT_*` variables. Your own `~/.gitconfig` does: if you set `GIT_SSH_COMMAND` or `GIT_SSL_CAINFO`, put it there
+  (`core.sshCommand`, `http.sslCAInfo`). `setup` from the plugin also refuses a checkout whose git settings it can't read,
+  and one with settings beyond a plain clone's before any command they name runs.
+- **The daily check for a newer release takes no git settings from the folder you're in** (`lib/update.py`;
+  docs/commands.md, `UPDATE_CHECK`). `metacomputer status` starts it from wherever you are; it now runs from `/`, and as
+  before with none of your own git settings or credentials.
 - **The vault never takes an agent for you at your terminal** (`vault/Mint.swift`, `vault/Server.swift`; SECURITY.md,
   "Keys made on the Mac (mint)"). Who may ask for a mint or capture rule, or renew another requester's token without a
   question, goes by the program that asks as well as by what's above it.

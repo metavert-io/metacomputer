@@ -66,6 +66,12 @@
 #   7. builds the VM: about 1.5 GB of downloads, then a few minutes unattended
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+# git, here and in what this runs, gets none of the caller's GIT_* variables: GIT_DIR alone would point it at another
+# repository.
+unset ${!GIT_@}
+# Everything here is about this checkout's own computer, config/local.env's (or MCOMP_CONFIG's), whichever one
+# config/default-vm makes the default for other commands: every step leaves that out.
+export MCOMP_NO_DEFAULT_VM=1
 YES=0; CHROME=""; BUILD=""; UNINSTALL=0; LUME_CHOICE=""; REPLACE_VM=0; FRESH_SOURCES=0
 SWITCH=0; ALLOW_DOWNGRADE=0; ONLY_AGENTS=0
 # The command-line rules every metacomputer program follows (scripts/strictargs.sh): each option once, nothing else.
@@ -199,6 +205,15 @@ on_error() { # LINE COMMAND
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"   # this Mac's settings (MCOMP_CONFIG: another file, as scripts/lib.sh reads it)
+# Reads them, once in a run. What this script was told on its command line (PLUGIN: an agent's own option), where it is
+# and how the agents' steps went are copies while it does, so no line in them changes those.
+read_settings() {
+  local n u names="ROOT CONF YES CHROME BUILD UNINSTALL LUME_CHOICE REPLACE_VM FRESH_SOURCES SWITCH ALLOW_DOWNGRADE ONLY_AGENTS PLUGIN UNINSTALL_FAILED"
+  for n in $MC_AGENT_FLAGS; do u="$(agent_upper "$n")"; names="$names $u ONLY_$u ${u}_TRIED ${u}_FAILED"; done
+  for n in $names; do local "$n=${!n-}"; done
+  # shellcheck source=/dev/null
+  [ ! -f "$CONF" ] || . "$CONF"
+}
 # install.sh sets up config/local.env's VM; a VM chosen by name in the environment would send its steps elsewhere.
 [ -z "${MCOMP_VM:-}" ] || die "MCOMP_VM is set ($MCOMP_VM): install.sh sets up this Mac's main VM (config/local.env). Unset MCOMP_VM and run it again; a second VM is: metacomputer vm create NAME"
 
@@ -449,8 +464,8 @@ if [ "$UNINSTALL" = 1 ]; then
   [ -f "$HOME/.local/share/metacomputer/bin/mcomp-vault" ] && rm "$HOME/.local/share/metacomputer/bin/mcomp-vault" \
     && ok "removed the secrets vault program (your vault file stays: ~/Library/Application Support/metacomputer)"
   for a in $MC_AGENT_FLAGS; do if declare -F "ag_${a}_uninstall_rest" >/dev/null; then "ag_${a}_uninstall_rest"; fi; done
-  # shellcheck source=/dev/null
-  . "$ROOT/config/defaults.env"; [ -f "$CONF" ] && . "$CONF"
+  # shellcheck source=config/defaults.env
+  . "$ROOT/config/defaults.env"; read_settings
   # The runner this checkout uses (LUME in config/local.env; mcomp-vm by default), found as
   # scripts/lib.sh finds it: lume-secure, mcomp-vm's former name, while LUME's isn't installed.
   runner="${LUME:-$HOME/.local/bin/mcomp-vm}"
@@ -611,10 +626,6 @@ major="$(sw_vers -productVersion | cut -d. -f1)"
 [ "$major" -ge 14 ] || die "needs macOS 14 or later (this is $(sw_vers -productVersion))" \
   "Update macOS (System Settings > General > Software Update), then run ./install.sh again."
 ok "macOS $(sw_vers -productVersion) on Apple silicon"
-# Free space, on the disks that will hold it (measured: the VM and its clean snapshot about 5 GB, which grow as
-# the VM is used; the checkout's downloads and build caches about 1 GB): VM_FS_GB where Lume keeps VMs and
-# CHECKOUT_FS_GB under this checkout; their sum when that's one disk.
-VM_FS_GB=10; CHECKOUT_FS_GB=2
 mem_gb=$(( $(sysctl -n hw.memsize) / 1073741824 ))
 ok "${mem_gb} GB of memory"
 
@@ -625,11 +636,17 @@ ok "${mem_gb} GB of memory"
 # (LUME_SECURE_REPO, _TAG, _COMMIT): those still count; the new names win over them.
 pin_repo="$MCOMP_VM_REPO" pin_tag="$MCOMP_VM_TAG" pin_commit="$MCOMP_VM_COMMIT"
 unset MCOMP_VM_REPO MCOMP_VM_TAG MCOMP_VM_COMMIT
-# shellcheck source=/dev/null
-[ ! -f "$CONF" ] || . "$CONF"
+# They're read here and not again, before what this script works out from here on, so no line in them changes that either.
+read_settings
 MCOMP_VM_REPO="${MCOMP_VM_REPO:-${LUME_SECURE_REPO:-$pin_repo}}"
 MCOMP_VM_TAG="${MCOMP_VM_TAG:-${LUME_SECURE_TAG:-$pin_tag}}"
 MCOMP_VM_COMMIT="${MCOMP_VM_COMMIT:-${LUME_SECURE_COMMIT:-$pin_commit}}"
+# A folder (not a URL or host:path) is one from here, where this was started: git_net's git runs from /.
+case "${MCOMP_VM_REPO%%/*}" in ''|*:*) ;; *) MCOMP_VM_REPO="$PWD/$MCOMP_VM_REPO" ;; esac
+# Free space, on the disks that will hold it (measured: the VM and its clean snapshot about 5 GB, which grow as
+# the VM is used; the checkout's downloads and build caches about 1 GB): VM_FS_GB where Lume keeps VMs and
+# CHECKOUT_FS_GB under this checkout; their sum when that's one disk.
+VM_FS_GB=10; CHECKOUT_FS_GB=2
 
 # Apple's Command Line Tools, checked without running /usr/bin/git, swift or python3: without the
 # tools, those are stand-ins that open Apple's install dialog.
@@ -652,6 +669,22 @@ report_vm_built() {
   local f="${MCOMP_INSTALL_REPORT:-}"
   [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || return 0
   printf 'vm_built=1\n' >> "$f" 2>/dev/null || true
+}
+# The command to type for this VM, by scripts/lib.sh mc_cmd's rule: a bare one reaches the computer config/default-vm
+# names, so it names this one while that's another, or can't be read.
+own_cmd() {
+  local ptr="$ROOT/config/default-vm" default="" dir
+  if [ -n "${MCOMP_CONFIG:-}" ]; then
+    dir="$(cd "$(dirname "$CONF")" 2>/dev/null && pwd -P)" || dir="$(dirname "$CONF")"
+    printf 'MCOMP_CONFIG=%q metacomputer' "$dir/$(basename "$CONF")"; return 0
+  fi
+  if [ -e "$ptr" ] || [ -L "$ptr" ]; then
+    default="?"
+    if [ -n "${PY311:-}" ] || tool_ok python3; then
+      default="$("${PY311:-python3}" -I -B "$ROOT/lib/defaultvm.py" read "$ptr" 2>/dev/null || echo "?")"
+    fi
+  fi
+  case "$default" in ""|"$VM_NAME") printf 'metacomputer' ;; *) printf 'metacomputer --vm %s' "$VM_NAME" ;; esac
 }
 account_home() { # Lume's ~: the account's home folder, whatever $HOME says; status 1 if it can't be told
   local h; h="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
@@ -694,23 +727,25 @@ vm_storage_dir() {
   [ -z "$want" ] || [ -d "$path" ] || return 1
   printf '%s' "$path"
 }
-# Free space on every disk this run writes to: each "PATH GB WHAT" in SPACE_NEED, summed per disk (one disk
-# holding several needs them all). Refuses, naming the disk's folders, when one falls short.
+# Free space on every disk this run writes to: each "GB FOLDER|WHAT" in SPACE_NEED (the number first, so nothing in a
+# folder's name is ever read as one), summed per disk (one disk holding several needs them all). Refuses, naming the
+# disk's folders, when one falls short.
 space_check() {
-  local line path gb what dev free devs="" dv sum names
+  local line path gb what dev free room devs="" dv sum names
   local -a rows=()
   for line in "${SPACE_NEED[@]}"; do
-    path="${line%%|*}"; line="${line#*|}"; gb="${line%%|*}"; what="${line#*|}"
+    gb="${line%% *}"; line="${line#* }"; path="${line%|*}"; what="${line##*|}"
     read -r dev free <<<"$(fs_of "$path")"
     [ -n "${free:-}" ] || die "couldn't read the free space for $what ($(tildify "$path"))"
-    rows+=("$dev|$free|$gb|$what ($(tildify "$path"))")
+    rows+=("$gb $free $dev $what ($(tildify "$path"))")
     case " $devs " in *" $dev "*) ;; *) devs="$devs $dev" ;; esac
   done
   for dv in $devs; do
     sum=0; names=""; free=0
     for line in "${rows[@]}"; do
-      [ "${line%%|*}" = "$dv" ] || continue
-      line="${line#*|}"; free="${line%%|*}"; line="${line#*|}"; sum=$(( sum + ${line%%|*} )); names="${names:+$names, }${line#*|}"
+      read -r gb room dev what <<<"$line"
+      [ "$dev" = "$dv" ] || continue
+      free="$room"; sum=$(( sum + gb )); names="${names:+$names, }$what"
     done
     [ "$free" -ge "$sum" ] || die "only $free GB free on the disk that holds $names; this run needs $sum GB there." \
       "The VM and its clean snapshot take about 5 GB and grow as it's used; downloads, build caches and tools take a few GB more." \
@@ -719,12 +754,13 @@ space_check() {
   done
 }
 # git that also works for a private fork or mirror: when plain git can't reach it, retry with the
-# GitHub CLI's credentials (gh auth login), if gh is installed and logged in.
+# GitHub CLI's credentials (gh auth login), if gh is installed and logged in. From /, never with the settings of the
+# folder this is run from.
 git_net() {
   local gh
-  GIT_TERMINAL_PROMPT=0 git "$@" && return 0
+  GIT_TERMINAL_PROMPT=0 git -C / "$@" && return 0
   gh="$(command -v gh)" && "$gh" auth status >/dev/null 2>&1 || return 1
-  GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c "credential.helper=!'$gh' auth git-credential" "$@"
+  GIT_TERMINAL_PROMPT=0 git -C / -c credential.helper= -c "credential.helper=!'$gh' auth git-credential" "$@"
 }
 # The builds of mcomp-vm, the host tools and the vault print hundreds of lines (Swift's compiler warnings, Go's
 # downloads) that are harmless and nothing to act on. quiet_build sends all of it, both streams, to a log in this
@@ -792,22 +828,6 @@ lume_have=0; lume_ready && lume_have=1
 # States: none | built | interrupted | nobaseline | snapshotonly (the baseline, no VM) | unknown
 VM_MARKER="${RUN_DIR:-$ROOT/.run}/build-unfinished-$VM_NAME"
 vm_only_snapshot() { grep -q '^built=' "$VM_MARKER" 2>/dev/null; }    # its build finished the VM, not its snapshot
-# The command to type for this VM, by scripts/lib.sh mc_cmd's rule: a bare one reaches the computer config/default-vm
-# names, so it names this one while that's another, or can't be read.
-vm_cmd() {
-  local ptr="$ROOT/config/default-vm" default="" dir
-  if [ -n "${MCOMP_CONFIG:-}" ]; then
-    dir="$(cd "$(dirname "$CONF")" 2>/dev/null && pwd -P)" || dir="$(dirname "$CONF")"
-    printf 'MCOMP_CONFIG=%q metacomputer' "$dir/$(basename "$CONF")"; return 0
-  fi
-  if [ -e "$ptr" ] || [ -L "$ptr" ]; then
-    default="?"
-    if [ -n "${PY311:-}" ] || tool_ok python3; then
-      default="$("${PY311:-python3}" -I -B "$ROOT/lib/defaultvm.py" read "$ptr" 2>/dev/null || echo "?")"
-    fi
-  fi
-  case "$default" in ""|"$VM_NAME") printf 'metacomputer' ;; *) printf 'metacomputer --vm %s' "$VM_NAME" ;; esac
-}
 vm_lookup() { # RUNNER -> the state of VM_NAME and BASELINE_NAME (in its storage location, VM_STORAGE, when it has one:
   # one that can't be told, or whose drive isn't connected, is unknown, never "none")
   local out
@@ -866,15 +886,15 @@ SPACE_NEED=()
 if [ "$build_vm" = 1 ]; then
   vm_store="$(vm_storage_dir)" || die "couldn't tell where Lume will keep the VM (its settings didn't say, or couldn't be read); nothing was changed." \
     "Check '$([ -n "$vm_runner" ] && echo "$vm_runner" || echo mcomp-vm) config get' (or ~/.config/lume/config.yaml), then run ./install.sh again, or use --no-build for now."
-  SPACE_NEED+=("$vm_store|$VM_FS_GB|the VM, where Lume keeps VMs" "$ROOT|$CHECKOUT_FS_GB|downloads, in this checkout")
+  SPACE_NEED+=("$VM_FS_GB $vm_store|the VM, where Lume keeps VMs" "$CHECKOUT_FS_GB $ROOT|downloads, in this checkout")
 elif [ "$lume_have" = 0 ] || [ "$tools_ok" = 0 ]; then
-  SPACE_NEED+=("$ROOT|1|sources and tools built in this checkout")
+  SPACE_NEED+=("1 $ROOT|sources and tools built in this checkout")
 fi
 if [ "$build_vm" = 1 ] || [ "$lume_have" = 0 ] || [ "$vault_ok" = 1 ] || [ "$tools_ok" = 0 ]; then
-  SPACE_NEED+=("$HOME|1|build caches and tools, in your home folder" "${TMPDIR:-/tmp}|1|temporary files")
-  [ "$lume_have" = 1 ] || SPACE_NEED+=("/tmp|1|mcomp-vm's build")
+  SPACE_NEED+=("1 $HOME|build caches and tools, in your home folder" "1 ${TMPDIR:-/tmp}|temporary files")
+  [ "$lume_have" = 1 ] || SPACE_NEED+=("1 /tmp|mcomp-vm's build")
 fi
-if [ ${#need[@]} -gt 0 ]; then SPACE_NEED+=("$(brew --prefix 2>/dev/null || echo /opt/homebrew)|2|Homebrew's packages"); fi
+if [ ${#need[@]} -gt 0 ]; then SPACE_NEED+=("2 $(brew --prefix 2>/dev/null || echo /opt/homebrew)|Homebrew's packages"); fi
 [ ${#SPACE_NEED[@]} = 0 ] || space_check
 if [ ${#need[@]} -gt 0 ] || [ "$lume_have" = 0 ] || [ "$build_vm" = 1 ] || [ "$tools_ok" = 0 ]; then
   curl -fsS -m 15 -o /dev/null https://github.com 2>/dev/null || die "can't reach github.com, and this run downloads from it." \
@@ -920,9 +940,9 @@ case "$vm_state:$build_vm:$vm_replace" in
   *:1:1) todo+=("${b}delete${o} the VM $VM_NAME and its clean snapshot (--replace-vm), with everything in them: files, apps and sign-ins (a running VM's recordings are copied to this Mac first); then build them again: about 1.5 GB of downloads, then a few minutes") ;;
   interrupted:0:*) todo+=("leave the VM $VM_NAME alone: an earlier build of it didn't finish (--replace-vm rebuilds it)") ;;
   nobaseline:0:*) todo+=("leave the VM $VM_NAME alone: it has no clean snapshot and may hold your work (see the last step)") ;;
-  snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there ($(vm_cmd) reset restores it)") ;;
+  snapshotonly:0:*) todo+=("leave the VM alone: $VM_NAME is missing, its clean snapshot is there ($(own_cmd) reset restores it)") ;;
   unknown:*) todo+=("leave the VM alone (Lume couldn't list the VMs)") ;;
-  *) todo+=("not build the VM yet (--no-build; later: $(vm_cmd) build)") ;;
+  *) todo+=("not build the VM yet (--no-build; later: $(own_cmd) build)") ;;
 esac
 existing_checks main
 echo "  This run will:"
@@ -1025,8 +1045,6 @@ if ! grep -qx "$lume_line" "$CONF"; then
   { grep -v '^LUME=' "$CONF"; echo "$lume_line"; } > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
   ok "Lume: $LUME_BIN"
 fi
-# shellcheck source=/dev/null
-. "$CONF"
 
 # --- 5. the agents (lib/agentkit/registry.py's, in its order) ------------------------------------------------------
 step "Coding agents"
@@ -1046,20 +1064,20 @@ fi
 step "The virtual computer ($VM_NAME)" "$([ "$build_vm" = 1 ] && echo "about 3 minutes on a fast connection, 10 or more on a slow one; about 1.5 GB of downloads" || echo "no build")"
 FAIL_HINT=("The VM build stopped; its log is the newest build-*.log in ${LOG_DIR:-$ROOT/logs}."
            "Finished downloads are kept. To delete the unfinished VM and build it again: ./install.sh --replace-vm"
-           "If provisioning failed inside the VM, the VM is left running so you can look: $(vm_cmd) ssh admin")
+           "If provisioning failed inside the VM, the VM is left running so you can look: $(own_cmd) ssh admin")
 # metacomputer build [--replace]. A build that stops before it begins (no build marker: a refusal, such as settings whose
 # folders are another VM's, or a failed download) makes and deletes no VM, so --replace-vm and the VM to look at aren't
 # offered; its own message says why it stopped. Nor are they when only the snapshot of the VM it made is missing.
 vm_build() {
   local rc=0
-  # config/local.env's VM, whichever computer config/default-vm makes the default for other commands.
-  MCOMP_NO_DEFAULT_VM=1 "$ROOT/bin/metacomputer" build "$@" || rc=$?
+  # MCOMP_EXPECT_VM: it's this VM that's meant, so an agent's session that holds another one isn't in the way.
+  MCOMP_EXPECT_VM="$VM_NAME" "$ROOT/bin/metacomputer" build "$@" || rc=$?
   [ "$rc" != 0 ] || return 0
   if [ ! -e "$VM_MARKER" ]; then
     FAIL_HINT=("The VM build stopped before it began, so no VM was made or deleted; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs}).")
   elif vm_only_snapshot; then
     FAIL_HINT=("$VM_NAME is built, but its clean snapshot wasn't made; the reason is above (and in the newest build-*.log in ${LOG_DIR:-$ROOT/logs})."
-               "To make it, once the VM has stopped: $(vm_cmd) baseline")
+               "To make it, once the VM has stopped: $(own_cmd) baseline")
   fi
   return "$rc"
 }
@@ -1067,16 +1085,16 @@ if [ "$BUILD" = no ]; then
   # --no-build: whatever the VM's state, it's left as it is and this run succeeds; say what's there.
   case "$vm_state" in
     built) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;
-    none) echo "  Build it later with: $(vm_cmd) build" ;;
+    none) echo "  Build it later with: $(own_cmd) build" ;;
     interrupted) warn "left as it is (--no-build): an earlier build of $VM_NAME didn't finish; when you're ready: ./install.sh --replace-vm" ;;
-    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it, and make one, with $(vm_cmd) baseline" ;;
-    snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with $(vm_cmd) reset" ;;
+    nobaseline) warn "left as it is (--no-build): $VM_NAME has no clean snapshot (it may hold your work); keep it, and make one, with $(own_cmd) baseline" ;;
+    snapshotonly) warn "left as it is (--no-build): $VM_NAME is missing, its clean snapshot is there; restore it with $(own_cmd) reset" ;;
     *) warn "left as it is (--no-build): Lume couldn't list the VMs" ;;
   esac
 else
   if [ "$build_vm" = 1 ]; then
     vm_store_now="$(vm_storage_dir)" || die "couldn't tell where $LUME_BIN keeps VMs ('$LUME_BIN config get'); nothing was built"
-    if [ "$vm_store_now" != "${vm_store:-}" ]; then SPACE_NEED=("$vm_store_now|$VM_FS_GB|the VM, where Lume keeps VMs"); space_check; fi
+    if [ "$vm_store_now" != "${vm_store:-}" ]; then SPACE_NEED=("$VM_FS_GB $vm_store_now|the VM, where Lume keeps VMs"); space_check; fi
   fi
   case "$vm_state:$build_vm:$vm_replace" in
     built:0:*) ok "already built (and its clean snapshot $BASELINE_NAME)" ;;
@@ -1094,15 +1112,15 @@ else
           "Everything else is set up." ;;
     nobaseline:*)
       ! vm_only_snapshot || die "$VM_NAME is built, but its clean snapshot ($BASELINE_NAME) wasn't made; it was left as it is." \
-          "To make it from the VM as it is now, once it has stopped: $(vm_cmd) baseline" \
+          "To make it from the VM as it is now, once it has stopped: $(own_cmd) baseline" \
           "To delete the VM and build a new one: ./install.sh --replace-vm"
       die "$VM_NAME exists without its clean snapshot ($BASELINE_NAME), and nothing says a build of it was under way," \
           "so it may hold your work: it was left as it is." \
-          "To keep it and make its current state the clean snapshot: $(vm_cmd) baseline" \
+          "To keep it and make its current state the clean snapshot: $(own_cmd) baseline" \
           "To delete it and build a new one: ./install.sh --replace-vm" ;;
     snapshotonly:*)
       die "$VM_NAME is missing, but its clean snapshot $BASELINE_NAME is there; it was left as it is." \
-          "To restore the VM from the snapshot: $(vm_cmd) reset" \
+          "To restore the VM from the snapshot: $(own_cmd) reset" \
           "To delete the snapshot and build both again: ./install.sh --replace-vm" ;;
     *) die "couldn't list the VMs with ${vm_runner:-the runner}; the VM was left alone" ;;
   esac
@@ -1113,7 +1131,7 @@ FAIL_HINT=()
 echo
 echo "${b}==> Done${o}"
 for t in ${STAGE_TIMES[@]+"${STAGE_TIMES[@]}"}; do [ "${t##*|}" -lt 5 ] || printf '  %-58s %s\n' "${t%|*}" "$(dur "${t##*|}")"; done
-mc="$(vm_cmd)"
+mc="$(own_cmd)"
 for t in "$mc start|boot the VM (about 12 s)" "$mc status|check every layer; exit code 0 means ready" \
          "$mc view|watch or take over the desktop" "metacomputer help|everything else"; do
   printf '  %-*s%s\n' $((${#mc} + 12)) "${t%%|*}" "${t#*|}"

@@ -786,6 +786,7 @@ gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_
       "  A copy of $opt_from's approved baseline: an APFS clone with its own keys, about a minute; no download, no approvals." >&2
     return 0
   fi
+  mc_number MACOS_IPSW_GB "${MACOS_IPSW_GB:-26}"
   printf '%s\n' "metacomputer: a macOS VM: Apple silicon; macOS allows at most 2 macOS VMs running on a Mac at once." \
     "  The build installs from Apple's restore image (about ${MACOS_IPSW_GB:-26} GB the first time, kept for later builds: about $(( ${MACOS_IPSW_GB:-26} * 1000 / 20 / 60 )) minutes at 20 MB/s), then takes about 10 minutes." \
     "  Then $(if [ "${hosted:-0}" = 1 ]; then echo "you approve Cua Driver once, from this Mac through its live view (metacomputer --vm NAME macos approve)"; else echo "the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)"; fi)." >&2

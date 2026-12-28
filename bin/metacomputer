@@ -2252,6 +2252,7 @@ do_record() {
         # variable: a recorder that writes without end can't grow this shell. Its own exit status decides, within
         # MCOMP_RECORD_WAIT seconds (60): a VM that never answers is cut off (run_until).
         local wait_s="${MCOMP_RECORD_WAIT:-60}" src
+        mc_number MCOMP_RECORD_WAIT "$wait_s"
         run_until $((SECONDS + wait_s)) gssh ops "/opt/metacomputer/bin/desktop-record start '$name' $fps $quality $audio" | term_safe
         src="${PIPESTATUS[0]}"
         [ "$src" != 124 ] || die "could not start recording: the VM's recorder didn't answer within $wait_s s (if it started anyway, metacomputer record stop copies what it made)"
@@ -2355,6 +2356,7 @@ do_record() {
         echo "recording $(sed -n 's/^name=//p' "$state") ($(sed -n 's/^mode=//p' "$state"), to $(sed -n 's/^dir=//p' "$state"))"
       else
         # Streamed escaped as it comes, within MCOMP_RECORD_WAIT seconds (60): a VM that never answers is cut off.
+        mc_number MCOMP_RECORD_WAIT "${MCOMP_RECORD_WAIT:-60}"
         run_until $((SECONDS + ${MCOMP_RECORD_WAIT:-60})) gssh ops /opt/metacomputer/bin/desktop-record status | term_safe
         [ "${PIPESTATUS[0]}" != 124 ] || die "the VM's recorder didn't answer within ${MCOMP_RECORD_WAIT:-60} s"
       fi ;;
@@ -3088,6 +3090,7 @@ vnc_password_get() {
              sh -c "$VNC_PASSWORD_GET" </dev/null 2>/dev/null ;;
     keychain) vnc_file_io read 2>/dev/null && return 0
               [[ "$VM_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+              mc_number MCOMP_KEYCHAIN_WAIT "${MCOMP_KEYCHAIN_WAIT:-20}"
               run_until $(( SECONDS + ${MCOMP_KEYCHAIN_WAIT:-20} )) \
                 security find-generic-password -s "$VNC_KEYCHAIN_SERVICE" -a "$VM_NAME" -w </dev/null 2>/dev/null ;;
     *) vnc_file_io read 2>/dev/null ;;
@@ -3415,6 +3418,7 @@ run_until() {
 # writes for one VM apart in the first place.
 vnc_keychain_put() {
   local pw="$1" kc tag deadline
+  mc_number MCOMP_KEYCHAIN_WAIT "${MCOMP_KEYCHAIN_WAIT:-20}"
   deadline=$(( SECONDS + ${MCOMP_KEYCHAIN_WAIT:-20} ))
   [[ "$VM_NAME" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$pw" =~ ^[A-Za-z0-9]+$ ]] || return 1
   tag="mcomp-$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 20)"
@@ -3463,6 +3467,7 @@ do_vnc_install() { # make sure a live-view password exists in the configured sto
   vnc_push "$pw"
 }
 vnc_push() { # PASSWORD -> the VM, on ssh's stdin, within MCOMP_VNC_PUSH_WAIT seconds (a VM that holds it open can't stall a build)
+  mc_number MCOMP_VNC_PUSH_WAIT "${MCOMP_VNC_PUSH_WAIT:-120}"
   printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass; pkill -x x11vnc; /opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
     || die "could not install the VNC password"
   ok "live view enabled on 127.0.0.1:$VNC_PORT (password: $(vnc_password_hint))"

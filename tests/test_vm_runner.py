@@ -643,15 +643,15 @@ def install_cases(td):
     write(os.path.join(fakebin, "git"),
           "#!/bin/sh\n"
           f"echo \"$*\" >> '{calls}'\n"
-          "case \"$1\" in\n"
-          "  clone) for a; do dest=\"$a\"; done; mkdir -p \"$dest\"\n"
+          "case \" $* \" in\n"
+          "  *\" clone \"*) for a; do dest=\"$a\"; done; mkdir -p \"$dest\"\n"
           "    printf '#!/bin/sh\\nmkdir -p \"$HOME/.local/bin\" \"$HOME/.local/share/%s\"\\n"
           "printf \"#!/bin/sh\\\\necho --no-host-sharing\\\\n\" > \"$HOME/.local/bin/%s\"\\n"
           "chmod +x \"$HOME/.local/bin/%s\"\\n"
           # what the build prints, and how it ends (a test's script, sourced last)
           "[ -z \"${FAKE_BUILD_OUTPUT:-}\" ] || . \"$FAKE_BUILD_OUTPUT\"\\n' \"$FAKE_RUNNER\" \"$FAKE_RUNNER\" \"$FAKE_RUNNER\" > \"$dest/install.sh\"\n"
           "    chmod +x \"$dest/install.sh\" ;;\n"
-          "  -C) echo \"$FAKE_HEAD\" ;;\n"
+          "  *\" rev-parse \"*) echo \"$FAKE_HEAD\" ;;\n"
           "esac\n", 0o755)
     for t in ("xcode-select", "swift", "curl", "go", "gpg", "ffmpeg", "python3"):
         write(os.path.join(fakebin, t), "#!/bin/sh\necho /fake\n", 0o755)

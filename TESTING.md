@@ -601,8 +601,10 @@ Sprites API's answers in a file under its HOME.
   desktop's account; sshd on the loopback, DNS over HTTPS off), each operation's check of the Sprite's id, lost
   launches only by their operation's label, network policy changes judged on where they end, byte caps on what Fly's
   command prints, and the CLI in a copy of
-  the checkout: `vm create --on sprites`, `ssh_base`, `net status|egress|allow|remove|clear` (widening only at your
-  own terminal), checkpoints, `stop`, `cloud status`, `vm delete`.
+  the checkout: `vm create --on sprites` (a path to Fly's command that the adapter won't run is refused before anything
+  is made or written, and what it says to do instead passes the adapter's rule and the vault's), `ssh_base`,
+  `net status|egress|allow|remove|clear` (widening only at your own terminal), checkpoints, `stop`, `cloud status`,
+  `vm delete`.
 
 The vault's side (a binding with `--tunnel`: the program pinned, ssh's ProxyCommand through `mcomp-vault _tunnel`, a
 changed program refused) is in `tests/test_secrets.py`.
@@ -1347,7 +1349,8 @@ runner) is a stub on `PATH` that logs its calls (one JSON line each, written who
 append, so stubs running at once never split each other's; checked first), in a temporary home, with its own
 lock folder (`MCOMP_LOCK_DIR`) and account home (so the real `~/.config/lume` is never
 read). git is the real one behind a wrapper that refuses network URLs (with
-`GIT_ALLOW_PROTOCOL=file`), so every repository is a local folder. One check uses the
+`GIT_ALLOW_PROTOCOL=file`), so every repository is a local folder (one test serves its own on
+this Mac's loopback). One check uses the
 real `security`, on a throwaway keychain that exists only inside a temporary home
 (skipped where `security` doesn't keep to that home).
 - `get.sh`: `--help`; option errors exit 2; cut off anywhere before its last line it
@@ -1365,12 +1368,29 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   tracked files, logs, run state, verified downloads and value-only settings is used;
   git settings beyond a plain clone's, hooks, unknown files, build outputs, other
   `.cache` entries, a Lume storage location inside it (tested with VMs stored in its
-  `.cache`, with and without `--no-build`) and settings that choose a command, a source
-  or a pin are refused, every file kept; install.sh then gets `--fresh-sources`. Storage:
+  `.cache`, with and without `--no-build`, and with its path in another case) and settings that
+  choose a command, a source or a pin are refused, every file kept; install.sh then gets
+  `--fresh-sources`. Every file is compared with a new copy of the repository: checkouts whose own `.git`
+  keeps quiet about a file that isn't the project's, or makes git read or run something else (by a name in
+  another case or letter too, where the disk takes it for the one git opens), are refused with nothing of
+  them run, and a copy or a comparison that fails, warns or is of another commit stops setup. An earlier release in
+  use (settings, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
+  repository among its logs, and the default branch before any release go ahead, their files kept. Storage:
   rclone's verified download (signed sums, keys, the pinned zip) and the value-only storage
   settings are accepted; the unpacked rclone program (in its folder or below it) and every
-  `RCLONE_*` pin or source are refused. Homebrew: never without a terminal; on a terminal (a pty) its
+  `RCLONE_*` pin or source are refused. What `--confirm` takes for a settings file that only sets values is
+  then sourced by bash: it sets what was read and runs nothing; every form bash reads otherwise is refused
+  with its line. Homebrew: never without a terminal; on a terminal (a pty) its
   installer is downloaded whole first and a cut-off download never runs.
+- git from any folder: the questions `get.sh`, `install.sh` and `scripts/build-tools.sh` ask a repository, with
+  the scripts' own functions, from folders (and environments) whose git settings name a command, another
+  repository or a header: none of it counts, where plain git does all three. No script asks with a git of its own.
+- Settings where they're used: every sum with a setting in it, in every shell file, has its check before it
+  (found by reading them), and what a build writes for a new computer's setup is plain text in quotes; a build
+  refuses before it changes anything. A settings file with a line for each of install.sh's options, the agents'
+  included, and for each thing it works out itself (found by reading it) changes nothing it does, nor what an
+  uninstall does, and the space a build needs is the same on the disk the runner names once it's installed. A folder
+  in `MCOMP_VM_REPO` or `LUME_SECURE_REPO` is looked for from where install.sh is started.
 - The health check never acts on a VM the run kept: install.sh reports a VM it built
   (`vm_built=1` in the file get.sh names in `MCOMP_INSTALL_REPORT`; never through a
   link, never after a failed build, never for a kept VM), and only then does get.sh run
@@ -1378,6 +1398,11 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   `list_windows` (every call checked against the hub's `READ_ONLY` list), `start` only
   when it's stopped, and no test when the read-only check fails; a report file from
   the environment is ignored, and get.sh's own is removed.
+- It acts on the computer that run set up, with another one the user's default (`config/default-vm`) and from an
+  agent's session that holds another: every command it runs, new VM or kept, running or stopped. install.sh leaves the
+  default out too (one whose settings are gone doesn't stop the tools' build), and what both say to run next names
+  the VM while another is the default: no message of theirs, or of `scripts/build-vm.sh`, writes out a command that
+  would act on the default instead (found by reading them).
 - Locks: killing the install that holds the lock while its child works doesn't free
   it, and it's free once everything has exited; a daemon started under a lock doesn't
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save
@@ -1946,7 +1971,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   nothing; main moves forward to the latest release (a detached checkout to it) and install.sh runs; local changes,
   another branch and going back are refused; services on older code are restarted, a VM on an earlier gateway only
   when allowed (and not when another session holds it), a vault is asked to be bound again, a VM built from other
-  guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check.
+  guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check,
+  which asks the project's repository the same from any folder (tests/git_folders.py: folders whose git settings name a
+  command, another repository or a header, which plain git does as told; test_install asks setup's questions from them).
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
   and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree

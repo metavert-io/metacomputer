@@ -3404,6 +3404,15 @@ CLAIMS = [
      lambda m: "if ! mc_read_default; then\n    why+=(" in fn_src("scripts/vm-commands.sh", "vm_delete_plan")),
     ("docs/commands.md", r"the main VM, chosen because there's no default, as\s+`MCOMP_NO_DEFAULT_VM=1`\), so a default set meanwhile never moves a build",
      lambda m: 'elif [ -z "${MCOMP_CONFIG:-}" ]; then\n  export MCOMP_NO_DEFAULT_VM=1\nfi' in raw("scripts/lib.sh")),
+    ("docs/commands.md", r"`setup`, `update`, `version`,\s+`each`'s `main`, `install\.sh` and `get\.sh`, the health check it ends with included, always\s+"
+                         r"mean `config/local\.env`'s VM, whatever the default is",
+     lambda m: re.search(r"^  default\|help\|-h\|--help\|setup\|update\|version\|host\) MC_DEFAULT_MODE=off ;;", raw("bin/metacomputer"), re.M)
+     and 'env["MCOMP_NO_DEFAULT_VM"] = "1"' in raw("lib/each.py")
+     and 0 < raw("install.sh").find("\nexport MCOMP_NO_DEFAULT_VM=1\n") < raw("install.sh").find('\n. "$ROOT/scripts/strictargs.sh"\n')
+     and 0 < fn_src("get.sh", "main").find("\n  export MCOMP_NO_DEFAULT_VM=1\n") < fn_src("get.sh", "main").find("\n  install\n  health\n")),
+    ("docs/install.md", r"Always the computer this setup is about, never another one you made your default",
+     lambda m: 0 < fn_src("get.sh", "health").find("\n  own_vm\n") < fn_src("get.sh", "health").find('"$mc" ')
+     and 'export MCOMP_EXPECT_VM="$vm"' in fn_src("get.sh", "own_vm")),
     ("docs/commands.md", r"It holds `NAME`'s lock \(the one a build or `vm delete` of it holds\) from the check to the write",
      lambda m: 0 < fn_src("scripts/vm-commands.sh", "vm_default").find('lock_hold "$(vm_lock_name "$name")"')
      < fn_src("scripts/vm-commands.sh", "vm_default").find('mc_load_settings "$name"')
@@ -5101,12 +5110,35 @@ CLAIMS = [
      lambda m: 'go = restart == "yes" or (t is not None and ask(t,' in raw("lib/update.py")
      and 'mc(vm, "stop", timeout=300, expect=pin)' in raw("lib/update.py") and "--override" not in raw("lib/update.py")
      and raw("bin/metacomputer").count("expect_guard   # a caller that confirmed which VM (metacomputer update) named it") == 2),
-    ("docs/commands.md", r"it asks the project's public GitHub repository for its release tags, without credentials, and only for a checkout of the project",
+    ("docs/commands.md", r"it asks the project's public GitHub repository for its release tags, without credentials or any git settings "
+                         r"\(yours, or those of the folder you're in\), and only for a checkout of the project",
      lambda m: '"git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", PUBLIC_REPO' in raw("lib/update.py")
      and 'if PROJECT_SLUG not in origin:' in raw("lib/update.py") and 'GIT_TERMINAL_PROMPT="0"' in raw("lib/update.py")
-     and "urllib" not in raw("lib/update.py")),
+     and "urllib" not in raw("lib/update.py")
+     and all(x in function_src("lib/update.py", "anonymous_latest") for x in
+             ('dict(git_env(), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")', 'env=env, cwd="/"'))),
     ("config/defaults.env", r"UPDATE_CHECK=(\w+) # on: metacomputer status says when a newer release is out",
      lambda m: m[1] == "on" and D["UPDATE_CHECK"] == "on"),
+    # Setup (get.sh, install.sh; tests/test_install.py runs both of these)
+    ("docs/install.md", r"each line is blank, a comment or one plain `NAME=value`, and a number, a port, a size or a time has to look like "
+                        r"one, in quotes or not\. `setup` names the line it can't take, never what's on it",
+     lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
+                and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
+     (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
+                        r"before anything in the checkout runs",
+     lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')
+                < f.find('\n    [ -z "$why" ] || refuse "$why" ') < f.find("\n    return 0\n  fi\n  if [ -e ")
+                and "clone -q --no-checkout " in c and '"$REPO" "$tmp/copy"' in c and '= "$REF_COMMIT" ] || ' in c
+                and 'copy "$1" status --porcelain -z --no-renames --untracked-files=all --ignored ' in c)
+     (sh_function("get.sh", "checkout"), raw("get.sh").split("\ncopy_problems() (")[1].split("\n)\n")[0])
+     and re.search(r"\n  checkout\n  install\n", raw("get.sh"))
+     and "**`setup` from the plugin compares every file with a new copy of the repository**" in doc("CHANGELOG.md")),
+    ("docs/install.md", r"Setup runs git from `/`, so the git settings of the folder you're in \(a project you just unpacked, say\) don't count, "
+                        r"and neither do the shell's `GIT_\*` variables",
+     lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
+     and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
+     and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
@@ -5307,6 +5339,14 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
+    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing\. "
+                        r"(Put the command itself \(a copy, not a link\) in a folder without spaces, and set `SPRITE_CLI` to its path there): "
+                        r"the vault goes by the path a link leads to",
+     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")
+     and "let tp = URL(fileURLWithPath: absolutePath(t)).resolvingSymlinksInPath().path\n" in raw("vault/Commands.swift")
+     and m[1][1:] in doc("CHANGELOG.md")
+     and m[1].replace("`", "") in "".join(re.findall(r'"([^"\n]*)"', function_src("providers/sprites/adapter.py", "cli_path")))),
     ("docs/sprites.md", r"one that exists already in the organization is refused \(metacomputer never takes over a Sprite it didn't make\)",
      lambda m: 'if self.cli.info(org, sprite) is not None:' in raw("providers/sprites/adapter.py")
      and 'if cur is not None and cur.get("id") != st["instance"]:' in raw("providers/sprites/adapter.py")

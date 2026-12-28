@@ -385,7 +385,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   never another VM; what a command chose is passed on to its children, the main VM as `MCOMP_NO_DEFAULT_VM=1`;
   `default NAME` holds NAME's VM lock; `lib/labconfig.py` resolves it with lib.sh's `mc_load_settings`);
   `MCOMP_NO_DEFAULT_VM=1` leaves it out, and what means the main VM (`setup`, `update`, `version`, `each`'s main,
-  install.sh's build) leaves it out too. Places and providers: `lib/placement.py` (`--on`, `list`) and `lib/cloud/` (the framework: the adapter interface,
+  install.sh, get.sh and its health check) leaves it out too. Places and providers: `lib/placement.py` (`--on`, `list`) and `lib/cloud/` (the framework: the adapter interface,
   manifests, `PERSIST`, the feature map, the transport, the shared VPS base, the stand-ins, and the registry, an explicit
   list; `local-lume` hands actions to the existing commands, never reroutes them; each manifest's `os` says which guest
   operating systems a place offers, with what differs for each: `capabilities.for_os`, and `lib/placement.py os-ok`,
@@ -692,13 +692,14 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   (`install.sh`'s local marketplace) or from a GitHub install's copy. With no checkout, its only other action, in a
   copy inside Claude Code's plugin folder or Codex's plugin cache (`$CODEX_HOME/plugins/cache`), is `setup`: `/bin/bash` with the `get.sh` at that copy's root, with
   `--confirm` and an allowlist of options; never let a variable or option pick another script or repository (with
-  `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
+  `--confirm`, get.sh uses an existing checkout only when it's a clean one of the project's repository, every file compared with a
+  new copy: what a checkout's own `.git` says of its files proves nothing). Keep `..` out of plugin.json and the launcher (the directory refuses a path that climbs out).
 - Installers never delete a VM on their own: a VM without its baseline is replaced only
   with `install.sh --replace-vm` (never implied by `--yes`; it runs `build --replace --yes`, since its own plan said
   what goes). `build --replace` asks, naming the VM, and deletes only after what `reset` does first (bin/metacomputer
   `save_and_stop`, through `_build-save`; from the VM of a build that didn't finish, marked, never called built and
   without a baseline, it goes on without what can't be copied); the VM's keys and `known_hosts` change only after that. What says to build, reset,
-  restore or re-baseline a VM names it (`mc_cmd`, `handoff.cli_words()`; install.sh's `vm_cmd`), never a bare
+  restore or re-baseline a VM names it (`mc_cmd`, `handoff.cli_words()`; install.sh's `own_cmd`), never a bare
   `metacomputer build --replace`. What the Mac keeps of a
   finished VM is written before the build stops it for its baseline (scripts/build-vm.sh section 7): a VM that doesn't
   stop is a finished one, and `metacomputer baseline` ends that build (`build_over`). Lookups that fail (the VM

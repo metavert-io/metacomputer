@@ -190,8 +190,10 @@ vm_copy_video() { echo "COPY $*" >> "$TD/calls"; [ "${FAKE_VM:-up}" = down ] && 
 
 
 def cli_script(td, funcs, body, defaults=True, cfg=""):
-    """A bash script: the shipped defaults (or none), a config, stand-ins, the real functions, then body."""
+    """A bash script: the shipped defaults (or none), a config, stand-ins, the real functions (with scripts/lib.sh's check
+    of a number), then body."""
     src = open(CLI).read()
+    number = function(open(os.path.join(LAB, "scripts", "lib.sh")).read(), "mc_number")
     lab = os.path.join(td, "lab")
     os.makedirs(os.path.join(lab, "recordings"), exist_ok=True)
     if not os.path.exists(os.path.join(lab, "lib")):
@@ -206,7 +208,7 @@ def cli_script(td, funcs, body, defaults=True, cfg=""):
         cfg,
         f'LAB_ROOT="{lab}"; RUN_DIR="{td}/run"; LOG_DIR="{td}/logs"; VM_NAME=t; PY="{sys.executable}"; SELF=/bin/true',
         'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"',
-        STUBS, *(function(src, f) for f in funcs), body])
+        STUBS, number, *(function(src, f) for f in funcs), body])
 
 
 def run_bash(script, env=None, timeout=60):
@@ -816,6 +818,15 @@ def record_cli_checks():
             check(f"RECORD_TO=guest {what}: a VM that never answers is cut off at the deadline, and it says so",
                   r.returncode != 0 and time.time() - t0 < 10 and "didn't answer within 2 s" in r.stderr
                   and not os.path.exists(state), (r.returncode, round(time.time() - t0, 1), r.stderr[-300:]))
+            # The wait is worked out with the clock: one that isn't a number is refused, never run.
+            if os.path.exists(calls):
+                os.remove(calls)
+            r = run_bash(cli_script(td, funcs, f"do_record {args}", cfg="RECORD_TO=guest"),
+                         dict(env, MCOMP_RECORD_WAIT=f"a[$(touch {td}/ran)]"))
+            check(f"RECORD_TO=guest {what}: a wait that isn't a number (MCOMP_RECORD_WAIT) is refused by name before the VM is "
+                  "asked, and nothing in it runs", r.returncode == 9 and "DIE MCOMP_RECORD_WAIT " in r.stderr and "touch" not in r.stderr
+                  and not os.path.exists(calls) and not os.path.exists(state) and not os.path.exists(os.path.join(td, "ran")),
+                  (r.returncode, r.stderr[-300:]))
         bindir = os.path.join(td, "quietbin")
         os.makedirs(bindir, exist_ok=True)
         with open(os.path.join(bindir, "ssh"), "w") as f:

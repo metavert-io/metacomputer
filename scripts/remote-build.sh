@@ -65,6 +65,7 @@ ABORT_OP=""
 SETUP_OPEN=0       # the setup's egress may be open (EGRESS=off: package downloads inside, public addresses outside)
 SETUP_OPENED_AT=0  # when (this build's own elapsed time, $SECONDS) it was opened
 SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"   # how long it may stay open, on this Mac's clock, whatever the guest's
+mc_number MCOMP_SETUP_DEADLINE_S "$SETUP_DEADLINE_S"
 RESUMING=0         # setting up again an instance this computer already has (kept after a failed setup)
 GUEST_FIREWALL=yes # its own firewall is a layer there (the plan's guest_firewall; read below)
 KEEP_AWAKE=no      # a connection held open while it's set up (the plan's keep_awake: one that sleeps by itself)
@@ -184,6 +185,9 @@ esac
 pkg_re="$(mc_guest package_name)"   # the guest's package names (its manifest's pattern)
 for p in $EXTRA_PACKAGES; do [[ "$p" =~ $pkg_re ]] || die "EXTRA_PACKAGES: '$p' is not $(mc_guest article) $(mc_guest label) package name"; done
 for b in $BROWSERS; do case "$b" in firefox|chrome|webkit) ;; *) die "BROWSERS: '$b' isn't firefox, chrome or webkit" ;; esac; done
+case "${VIRTUAL_AUDIO:-off}" in on|off) ;; *) die "VIRTUAL_AUDIO must be on or off" ;; esac
+for e in ${BROWSER_EXTENSIONS:-}; do case "$e" in ublock|consent-o-matic) ;; *) die "BROWSER_EXTENSIONS: '$e' isn't ublock or consent-o-matic" ;; esac; done
+mc_build_settings_check
 [ -z "${VOLUMES:-}${REFDISKS:-}" ] || die "VOLUMES and REFDISKS reach only a VM on this Mac for now; remove them from $MC_SETTINGS_LABEL"
 PLAN="$(remote_py plan --vm "$VM_NAME")" || die "can't set up $VM_NAME (above)"
 plan() { printf '%s\n' "$PLAN" | sed -n "s/^$1=//p" | head -1; }
@@ -422,18 +426,20 @@ cp "$CACHE_DIR/mozilla/pinned-key.asc" "$P/payload/mozilla-repo-signing-key.gpg"
 case " $BROWSERS " in *" chrome "*) cp "$CACHE_DIR/google/pinned-key.asc" "$P/payload/google-linux-signing-key.pub" ;; esac
 cp "$SSH_DIR/fill.pub" "$SSH_DIR/proxy.pub" "$P/payload/"
 remote_py key-lists --vm "$VM_NAME" --dir "$P/payload" || die "couldn't write the key lists"
+# provision.sh reads this one as shell, as root: plain characters only (scripts/lib.sh mc_env_line).
 {
-  echo "GUEST_USER=$GUEST_USER"; echo "ADMIN_USER=$ADMIN_USER"
-  echo "CUA_DRIVER_VERSION=$CUA_DRIVER_VERSION"; echo "CUA_DRIVER_TARBALL=$CUA_DRIVER_TARBALL"
-  echo "CUA_DRIVER_SHA256=$CUA_DRIVER_SHA256"; echo "CUA_SRC_COMMIT=$CUA_SRC_COMMIT"; echo "BUILD_ID=$TS"
-  echo "MCOMP_TARGET=$(plan_or target remote)"; echo "MCOMP_GUEST_ARCH=$([ "$ARCH" = x86_64 ] && echo amd64 || echo arm64)"
-  echo "MCOMP_SSH_PORT=${SSH_HOST_PORT:-22}"
-  echo "MCOMP_EGRESS=$(plan egress)"; echo "MCOMP_IDLE_STOP=$(plan idle_stop)"
-  echo "MCOMP_BROWSERS=\"$BROWSERS\""
-  echo "MCOMP_EXTRA_PACKAGES=\"$(echo $EXTRA_PACKAGES)\""
-  echo "MCOMP_BROWSER_EXTENSIONS=\"$(echo ${BROWSER_EXTENSIONS:-})\""
-  echo "MCOMP_VIRTUAL_AUDIO=${VIRTUAL_AUDIO:-off}"
-  echo "SECRETS_PROXY_PORT=${SECRETS_PROXY_PORT:-18765}"
+  mc_env_line GUEST_USER "$GUEST_USER"; mc_env_line ADMIN_USER "$ADMIN_USER"
+  mc_env_line CUA_DRIVER_VERSION "$CUA_DRIVER_VERSION"; mc_env_line CUA_DRIVER_TARBALL "$CUA_DRIVER_TARBALL"
+  mc_env_line CUA_DRIVER_SHA256 "$CUA_DRIVER_SHA256"; mc_env_line CUA_SRC_COMMIT "$CUA_SRC_COMMIT"; mc_env_line BUILD_ID "$TS"
+  mc_env_line MCOMP_TARGET "$(plan_or target remote)"
+  mc_env_line MCOMP_GUEST_ARCH "$([ "$ARCH" = x86_64 ] && echo amd64 || echo arm64)"
+  mc_env_line MCOMP_SSH_PORT "${SSH_HOST_PORT:-22}"
+  mc_env_line MCOMP_EGRESS "$(plan egress)"; mc_env_line MCOMP_IDLE_STOP "$(plan idle_stop)"
+  mc_env_line MCOMP_BROWSERS "$(echo $BROWSERS)"
+  mc_env_line MCOMP_EXTRA_PACKAGES "$(echo $EXTRA_PACKAGES)"
+  mc_env_line MCOMP_BROWSER_EXTENSIONS "$(echo ${BROWSER_EXTENSIONS:-})"
+  mc_env_line MCOMP_VIRTUAL_AUDIO "${VIRTUAL_AUDIO:-off}"
+  mc_env_line SECRETS_PROXY_PORT "${SECRETS_PROXY_PORT:-18765}"
 } > "$P/payload/versions.env"
 (cd "$P/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --exclude __pycache__ --uid 0 --gid 0 -czf ../payload.tgz .)
 ok "payload: $(du -h "$P/payload.tgz" | cut -f1) ($CUA_DRIVER_TARBALL, sha256 checked)"
