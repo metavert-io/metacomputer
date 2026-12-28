@@ -667,7 +667,7 @@ def test_get_from_any_folder():
                             ("another repository in its place", [(f"url.{other}.insteadOf", repo)])):
             write(config, plain + git_settings(pairs))
             p, _ = b.get("--dry-run", "--repo", repo, cwd=project, STUB_GIT_PROTOCOLS="file:ssh")
-            check(f"get.sh in a folder whose git settings have {what}: the repository it was given is asked, and nothing of the folder's runs",
+            check(f"get.sh in a folder whose git settings have {what}: the repository it was given is asked, and no command of theirs runs",
                   p.returncode == 0 and f"release v0.11.0, commit {commit[:12]}" in p.stdout and not os.path.exists(b.t + "/ran"),
                   (p.returncode, p.stdout[-300:], p.stderr[-300:], os.path.exists(b.t + "/ran")))
         write(config, plain)
@@ -767,7 +767,7 @@ def test_get_health_other_default():
               and log == ["status --json", "start", "status", "call list_windows {}"] and "(a read-only check)" in out, (rc, log, out[-900:]))
         # (its name comes from `metacomputer where`: here the real one)
         write(b.env["MCOMP_CONFIG"], f'VM_NAME=mctest\nRUN_DIR="{b.t}/run"\nLOG_DIR="{b.t}/logs"\nSSH_DIR="{b.t}/keys"\n')
-        own_vm = re.search(r"^own_vm\(\) \{\n.*?^\}\n", open(GET).read(), re.M | re.S).group(0)
+        own_vm = "".join(re.findall(r"^own_vm\(\) \{\n.*?^\}\n", open(GET).read(), re.M | re.S))
         p, _ = b.run(["/bin/bash", "-uc", f'DRY=0; DIR={shlex.quote(LAB)}\n{own_vm}own_vm; echo "$MCOMP_EXPECT_VM"'])
         check("... by the name metacomputer gives it", p.stdout == "mctest\n", p.stdout + p.stderr)
         rc, log, out = go(STUB_BUILT="1", STUB_MC_FAIL="start")

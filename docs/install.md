@@ -29,10 +29,10 @@ You can read the script before you run it: download it, read it, then run
 `bash get.sh`. The top of the file says what it does. It never asks for or
 stores your password, and it never runs `sudo` itself.
 
-Run it from any folder. Setup runs git from `/`, so the git settings of the
-folder you're in (a project you just unpacked, say) don't count, and neither do
-the shell's `GIT_*` variables. Your own `~/.gitconfig` does: if git here needs
-its own SSH command or certificate, set it there.
+Setup runs git from `/`, so the git settings of the folder you're in (a project
+you just unpacked, say) don't count, and neither do the shell's `GIT_*`
+variables. Your own `~/.gitconfig` does: if git here needs its own SSH command
+or certificate, set it there.
 
 ### What happens
 
