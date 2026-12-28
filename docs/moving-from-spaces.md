@@ -12,9 +12,9 @@ written from scratch. The compatibility described here covers names only: comman
 and audit event names, matched to Keyvault's public documentation so that your habits
 carry over. Nothing here talks to Spaces, and nothing needs a Cua account.
 
-**In v0.2.0 there are no `request_site_login` or `teleport_browser_session` MCP tools.**
-Claude signs in by running `metacomputer secrets login` or `fill` itself, under the same
-approvals (below, "Signing in"). A point release will add the two tools.
+**There are no `request_site_login` or `teleport_browser_session` MCP tools.** Claude signs
+in by running `metacomputer secrets fill` or `login` itself, under the same approvals
+(below, "Signing in").
 
 ## At a glance
 
@@ -31,10 +31,10 @@ approvals (below, "Signing in"). A point release will add the two tools.
 | `cua keyvault deny ID` | `metacomputer secrets deny ID` |
 | Unlocking an item (no prompt for it) | `metacomputer secrets policy NAME --approval session` |
 | An unattended rule for a site and an agent, with an expiry | `metacomputer secrets rule add --site https://S --project DIR --for 8h` (or `--secret NAME`, `--session NAME`); `rule list`, `rule remove ID` |
-| MCP `request_site_login` | not in v0.2.0: Claude runs `metacomputer secrets login` (below, "Signing in"); a point release adds the tool |
-| MCP `teleport_browser_session` | not in v0.2.0: Claude runs `metacomputer secrets session load NAME --site S` (below); a point release adds the tool |
+| MCP `request_site_login` | no such tool: Claude runs `metacomputer secrets fill` or `login` (below, "Signing in") |
+| MCP `teleport_browser_session` | no such tool: Claude runs `metacomputer secrets session load NAME --site S` (below) |
 | MCP `teleport_app` | not applicable (below) |
-| SDK `space.request_site_login(url, options)` | not in v0.2.0; a script runs `metacomputer secrets login` the same way |
+| SDK `space.request_site_login(url, options)` | no such call: a script runs `metacomputer secrets login` the same way |
 | Audit `login.request`, `login.authorize`, `login.fill`, `login.denied` | the same names, in each record's `event` field beside metacomputer's own `op`; in webhook sinks as the CloudEvents extension `mcompevent`, in OTLP as `metacomputer.event` |
 | Recovery key | `metacomputer secrets recover` with the recovery key `init` printed |
 
@@ -42,19 +42,20 @@ approvals (below, "Signing in"). A point release will add the two tools.
 
 Claude follows skills/metacomputer/SECRETS.md, which comes with the plugin:
 
-1. It opens page-mode Chrome on the sign-in page (`browser_prepare`, then
-   `browser_navigate`) and reads the page to find the fields.
-2. It runs `metacomputer secrets login NAME --username-selector CSS --password-selector CSS`.
-   It can add `--origin https://site` to allow only one of a login's sites, and
-   `--browser-pid PID` to allow only the Chrome it opened. A page that asks only for the
-   username takes `fill NAME --field username`, and a 2FA code takes `fill NAME --field otp`.
-3. The vault checks both fields in the VM, on the login's exact origin, and asks you:
+1. It opens the sign-in page in the VM's Firefox (human mode), which sites flag as automated
+   less often than a Chrome driven through DevTools.
+2. It clicks into the username field and runs `metacomputer secrets fill NAME --field username
+   --human`, then the same for the password; a 2FA code takes `--field otp`. In page-mode
+   Chrome, `metacomputer secrets login NAME --username-selector CSS --password-selector CSS`
+   fills both fields under one approval; it can add `--origin https://site` to allow only one
+   of a login's sites, and `--browser-pid PID` to allow only the Chrome it opened.
+3. The vault checks each field in the VM, on the login's exact origin, and asks you:
    - in the unlock terminal;
    - or with `metacomputer secrets approve ID` (Touch ID or your login password; the
      request id is in the unlock terminal and in `secrets requests`).
 
-   It then types the values through its own fill account. Claude gets back the site, a
-   masked username and the number of characters typed, never a value.
+   It then types the value itself. Claude gets back the site and the number of characters
+   typed, never a value.
 4. Claude submits the form itself and checks the page.
 
 A session you imported with `import-session` loads the same way, as
@@ -68,7 +69,7 @@ question still waiting is withdrawn, and no further step starts.
 ## What's the same
 
 - Everything you import asks before every use by default (`each`), and one approval
-  covers one use (a sign-in's username and password together). A secret you add yourself
+  covers one use (a field; with `login`, the username and password together). A secret you add yourself
   with `set` doesn't ask once the vault is unlocked, unless you give it `--approval each`
   (or later `policy NAME --approval each`, or unlock with `--confirm each`).
 - Approving with Touch ID or your login password, from any terminal (`approve ID`). With
@@ -125,7 +126,8 @@ question still waiting is withdrawn, and no further step starts.
   write passwords into the VM's Chrome.
 - **A session's lifetime.** Loaded cookies stay in the driver profile until you delete it
   (`metacomputer browser profiles --delete NAME`) or reset the VM.
-- **Relays and remote Spaces.** Everything runs on your Mac.
+- **Relays.** The vault runs on your Mac and nowhere else. A computer on another Mac or in a
+  cloud gets its fills from there too, so your Mac has to be on.
 - **The Keyvault page in the Spaces app** (items per app, site icons, "Disable Keyvault").
   `metacomputer secrets list`, `requests`, `rule list` and `audit` cover the same ground
   in a terminal.

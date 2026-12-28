@@ -49,6 +49,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 sys.path.insert(0, os.path.join(LAB, "tests"))
 import events  # noqa: E402
 import hostile_manifests  # noqa: E402  (every manifest value that reaches a generated file, tried with what breaks out)
+from waits import written  # noqa: E402
 
 EV = os.path.join(LAB, "lib", "events.py")
 PY = sys.executable
@@ -2427,9 +2428,12 @@ def main():
                                                                   "attempts": 0, "next": time.time() + 3600,
                                                                   "state": "pending"}}}, fh)
         r_pend = cli("needs-watcher", env=iso)
+        ran = os.path.join(TD, "iso", "events-state", f"watch-{events.vm_name()}.json")     # saved by each cycle
+        os.remove(ran)
         wpr = subprocess.Popen([PY, EV, "watch"], env=iso, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(4)
-        alive = wpr.poll() is None
+        cycled = written(ran)
+        time.sleep(2)                       # (one that wouldn't stay goes right after its first cycle)
+        alive = cycled and wpr.poll() is None
         wpr.terminate()
         wpr.wait(timeout=30)
         check("B6 the watcher is needed (and stays) while an announcement waits, even with no sinks; not otherwise",

@@ -5656,9 +5656,10 @@ something waits for you:
   `MCOMP_VAULT_LOCAL_AUTH=noninteractive` keeps it from appearing at all.
 - **On the screen.** Password fields show dots. Usernames, one-time codes and text
   values are visible on the VM's screen, in screenshots and in recordings.
-- **Page-mode Chrome only.** Fills need Chrome that the driver started with
-  `browser_prepare`, which has a DevTools port. Firefox and Chrome in human mode
-  (the normal profile) aren't supported.
+- **Two kinds of browser.** A fill goes into page-mode Chrome, which the driver started
+  with `browser_prepare` and which has a DevTools port, or, with `--human`, into the
+  focused field of the VM's Firefox or of a Chrome started normally ("Human-mode fills"
+  above). `login`, a relay, a sign-in link and a `text` secret need page-mode Chrome.
 - **Telling profiles apart is self-reported.** With `--profile P`, the fill account
   asks each DevTools for its browser's command line and reads `--user-data-dir` from
   it. It uses `SystemInfo.getInfo` first, then the browser's process id with
@@ -5666,11 +5667,12 @@ something waits for you:
   route answered. Without a profile (or `--browser-pid`), it matches tabs by site only,
   across every Chrome. Wherever it looks, two or more tabs on the site are refused, never
   chosen between by which one is focused or visible.
-- **`SSH_AUTH=cert`.** Fills and API tokens use their own accounts and work. Sealed sessions sign in
-  with the static `ops` key, which a VM on certificates refuses, so for now they need
-  `SSH_AUTH=key`: `metacomputer secrets session save|load` refuses at once under `cert`
-  (before anyone is asked to approve), and the vault names the cause if the VM refuses
-  the key anyway (a VM still on certificates after the setting changed back).
+- **`SSH_AUTH=cert`.** Page-mode fills and API tokens use their own accounts and work. Sealed
+  sessions and human-mode fills sign in with the static `ops` key, which a VM on certificates
+  refuses, so for now they need `SSH_AUTH=key`: `metacomputer secrets session save|load`
+  refuses at once under `cert`, a human-mode fill at its check in the VM (both before anyone
+  is asked to approve), and the vault names the cause when the VM refuses the key (a VM still
+  on certificates after the setting changed back, too).
   Getting a short-lived certificate for the vault, as `bin/metacomputer` does, is the
   way to lift this later.
 - **The local audit log isn't secret, and only partly tamper-evident.** It names your

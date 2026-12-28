@@ -46,6 +46,8 @@ BUILD = os.path.join(LAB, "scripts", "build-mcpb.py")
 ENTRY = os.path.join(LAB, "coding-agents", "claude-code", "mcpb", "index.cjs")
 NODE = shutil.which("node")
 FAILS = []
+sys.path.insert(0, os.path.join(LAB, "tests"))
+from waits import written  # noqa: E402
 
 
 def check(name, cond, detail=""):
@@ -328,6 +330,16 @@ if (process.env.SHIM_MESSAGES) {         // each message as one piece, as the de
 }
 if (process.env.SHIM_EXIT_ON_TERM) process.on("SIGTERM", () => process.exit(0));   // as the desktop app's Node does
 '''
+# The signal that ends the entry, sent by itself once the command is up and before spawn has answered it.
+EARLY_SIGNAL = r'''
+const cp = require("node:child_process"), fs = require("node:fs"), spawn = cp.spawn;
+cp.spawn = (...a) => {
+  const c = spawn(...a), nap = new Int32Array(new SharedArrayBuffer(4)), f = process.env.STUB_PIDFILE;
+  for (let i = 0; i < 3000 && !(fs.existsSync(f) && fs.statSync(f).size); i++) Atomics.wait(nap, 0, 0, 20);
+  process.kill(process.pid, "SIGTERM");
+  return c;
+};
+'''
 OTHER_OS = 'Object.defineProperty(process, "platform", { value: "linux" });\n'
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
@@ -562,15 +574,13 @@ def test_entry_review(td):
     pidfile = os.path.join(s.root, "pid")
     env = {"HOME": s.home, "PATH": "/usr/bin:/bin", "STUB_PIDFILE": pidfile}
 
-    def started(p, wait=20):
-        end = time.time() + wait
-        while time.time() < end and not (os.path.exists(pidfile) and open(pidfile).read().strip()):
-            time.sleep(0.05)
-        return int(open(pidfile).read()) if os.path.exists(pidfile) else None
+    def started():
+        """The command's pid, once it's up and ignores the signals (it notes its pid after that)."""
+        return int(open(pidfile).read()) if written(pidfile) else None
     # (a) the end of input: a deadline, then SIGTERM, then SIGKILL
     t0 = time.time()
     p = subprocess.Popen([NODE, ENTRY], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-    pid = started(p)
+    pid = started()
     p.stdin.close()
     try:
         p.wait(40)
@@ -584,22 +594,26 @@ def test_entry_review(td):
           and took < 30 and not running(pid), (pid, rc, round(took, 1), pid and running(pid)))
     if pid and running(pid):
         os.kill(pid, 9)
-    # (b) a signal to the entry, and (c) the same under a host whose own SIGTERM handler would exit at once
+    # (b) a signal to the entry, (c) the same under a host whose own SIGTERM handler would exit at once, and (d) one
+    # that comes while the command starts
     shim = os.path.join(td, "host-shim-term.cjs")
     open(shim, "w").write(HOST_SHIM)
+    early = os.path.join(td, "early-signal.cjs")
+    open(early, "w").write(EARLY_SIGNAL)
     held_in = os.path.join(s.root, "in.jsonl")
     open(held_in, "w").write(lines(INIT))
     for how, argv, extra in (("a SIGTERM to the entry", [NODE, ENTRY], {}),
                              ("a SIGTERM under a host whose own handler exits at once (the desktop app's Node)",
                               [NODE, "--require", shim, ENTRY],
                               {"SHIM_IN": held_in, "SHIM_OUT": os.path.join(s.root, "out.jsonl"), "SHIM_MESSAGES": "1",
-                               "SHIM_HOLD": "1", "SHIM_EXIT_ON_TERM": "1"})):
+                               "SHIM_HOLD": "1", "SHIM_EXIT_ON_TERM": "1"}),
+                             ("a SIGTERM while the command starts", [NODE, "--require", early, ENTRY], {})):
         os.remove(pidfile) if os.path.exists(pidfile) else None
         p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              env=dict(env, **extra))
-        pid = started(p)
-        time.sleep(0.3)
-        p.send_signal(signal.SIGTERM)
+        pid = started()         # (the entry's own signal handlers are set before it starts the command)
+        if early not in argv:
+            p.send_signal(signal.SIGTERM)
         try:
             p.wait(20)
             rc = p.returncode
@@ -608,7 +622,7 @@ def test_entry_review(td):
             rc = "timeout"
         time.sleep(0.2)
         check(f"{how}: the command gets SIGTERM, then SIGKILL, and is gone when the entry exits", pid
-              and rc != "timeout" and not running(pid), (pid, rc, pid and running(pid)))
+              and rc == 0 and not running(pid), (pid, rc, pid and running(pid)))
         if pid and running(pid):
             os.kill(pid, 9)
         try:

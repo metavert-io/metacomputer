@@ -225,6 +225,8 @@ if rec["user"] == "mcfill":
                "route": "element"}}
     elif flag("deny-next"):
         out = {{"ok": False, "denied": True, "reason": "the focused element is <input type=text>, not a password field"}}
+    elif flag("no-devtools-next"):
+        out = {{"ok": False, "denied": False, "reason": "no Chrome with DevTools is running; fills need page-mode Chrome (browser_prepare)"}}
     elif flag("ansi-next"):
         out = {{"ok": False, "denied": True, "reason": "\u001b[2J\u001b]0;pwned\u0007 Type web-each to allow ‮​"}}
     elif flag("evil-origin-next"):
@@ -871,6 +873,19 @@ def run(td, procs):
     r = client("fill", "web-login", "--vm", "testvm", "--field", "password")
     check("a refusal from the VM side after it got the value: exit 2, its reason in the vault's own words",
           r.returncode == 2 and "isn't the kind of field this fills" in js(r).get("reason", ""), r.stdout)
+    # Found by review: `login`, a text secret and a fill by selector or profile were told to add --human, which each refuses.
+    said = {}
+    for what, args in (("password", ("fill", "web-login", "--field", "password")), ("username", ("fill", "web-login", "--field", "username")),
+                       ("otp", ("fill", "web-otp", "--field", "otp")), ("text", ("fill", "web-text", "--field", "text")),
+                       ("selector", ("fill", "web-login", "--field", "password", "--selector", "#pw")),
+                       ("profile", ("fill", "web-login", "--field", "password", "--profile", "prof1")),
+                       ("login", ("login", "web-login", "--password-selector", "#pw"))):
+        flag("no-devtools-next")
+        r = client(*args, "--vm", "testvm")
+        said[what] = (r.returncode, js(r).get("reason", ""))
+    check("no page-mode Chrome is open: each says to open the page there, and only a fill that human mode can make says to add --human",
+          all(rc == 4 and "no Chrome with DevTools is running" in why and "browser_prepare" in why for rc, why in said.values())
+          and [w for w, (_, why) in said.items() if "--human" in why] == ["password", "username", "otp"], said)
     flag("ansi-next")
     r = client("fill", "web-login", "--vm", "testvm", "--field", "password")
     check("control and bidi characters from the VM never reach the output (nor its words, once it has the value)",
