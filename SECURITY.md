@@ -4843,7 +4843,10 @@ a purchase sends one.
    and anything else refuses it: it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase (`incl.
    VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full stop. CUR
    is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code it
-   supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   supports; with both, they must name one currency (`¥1,200 JPY`, `$7.50 CAD`). A symbol that several currencies share
+   is never settled by the card's caps, which say nothing about the page: `¥` alone, yen or yuan, refuses the total, and
+   `$` alone is read as US dollars, worth more than any other dollar the vault supports, except for a card whose caps
+   are in another dollar currency, where it refuses the total too. Any other word, number, symbol, punctuation, currency, or a
    character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
    symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
    `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`); without a currency only a number with two decimals is an

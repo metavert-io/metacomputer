@@ -116,7 +116,9 @@ support, only a part of the price ("Sub-total", "Sub total", "Items total"), or 
 but `[currency] number [currency]` and one phrase (`incl. VAT`, `tax included`, `2 items`, ...): the whole line must
 match, so `$1.2345`, `$1e3`, `1 USD million`, `$5 hundred`, `$10 x 100` and `$12.34, GBP` are refused, never read as
 $1.00 or $12.34, while `Total $12.34`, `Total: USD 12.34`, `Total €1 234,56`, `Total $12.34 incl. VAT` and `Total $12 2
-items` read. The page is read by whole lines: every line that says "total" or "due" (`Subtotal` too) must be the
+items` read. A sign that several currencies share isn't guessed: `¥1,200` is refused unless the page says which it means
+beside it (`¥1,200 JPY`), and a plain `$` is read as US dollars, or refused for a card whose caps are in another dollar
+currency (there `$7.50 CAD` or `CA$7.50` reads). The page is read by whole lines: every line that says "total" or "due" (`Subtotal` too) must be the
 label alone with its amount (on the line, or exactly the next line) or a part of the price the same way (`Subtotal
 $10.00`, `Tax total`, `Total savings`), and exactly one line may be the label. Anything else is refused and handed to
 you: `Free shipping. Total $999.00`, `Total: tax included`, `Total summary`, `Due today $10.00`, a one-line `Subtotal

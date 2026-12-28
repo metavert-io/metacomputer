@@ -308,6 +308,11 @@ All notable changes to metacomputer are recorded here. The format follows
   agents"). What a purchase reads of either is bounded now, and so is the time `secrets lock` and the unlock's end may
   have to wait for it. A rules file of more than 2,000 lines or 2,000 sentences is "can't tell", like one past 256 KiB,
   and a sentence past 300 characters is never a permission.
+- **A price's currency is never guessed from the card** (`vault/Payments.swift`; docs/payments.md, "A purchase, step by
+  step"). Yen and yuan share the sign `¥`, and a plain `$` can be several dollars, so the currency of the card's caps no
+  longer settles what a page means. `¥1,200` is refused, and so is a plain `$` for a card whose caps are in another
+  dollar currency than USD, unless the page says which it is beside the amount: `¥1,200 JPY` and `$7.50 CAD` read now.
+  Any other plain `$` still reads as US dollars.
 
 ## [0.10.0] - 2026-12-23
 

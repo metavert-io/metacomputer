@@ -1956,6 +1956,31 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F3, F12: a zero total is refused (a purchase of nothing can't pad the spending record)", r.returncode == 2 and "zero" in js(r.stdout).get("reason", ""),
               r.stdout[-300:])
+        # A sign that several currencies share: the caps' currency says nothing about the page's.
+        rc, out = card_tty("yencard", ["--label", "Yen Card", "--pay", "agent", "--currency", "JPY", "--max-purchase", "5000"], number=NUMBER2)
+        got = {}
+        for txt in ("Total \u00a51,200", "Total \u00a51,200 CNY", "Total \u00a51,200 JPY"):
+            sflag("read-text", txt)
+            r = client("pay", "yencard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            got[txt] = (r.returncode, js(r.stdout).get("reason", ""), js(r.stdout).get("total"))
+            client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("an agent card with caps in JPY at a page that says \u00a51,200 pays nothing: yen and yuan share the sign, and the page doesn't "
+              "say which; with CNY beside it the caps can't be checked, and with JPY it pays",
+              rc == 0 and got["Total \u00a51,200"][0] == 2 and "could be CNY or JPY" in got["Total \u00a51,200"][1]
+              and got["Total \u00a51,200 CNY"][0] == 2 and "the total is in CNY" in got["Total \u00a51,200 CNY"][1]
+              and got["Total \u00a51,200 JPY"] == (0, "", "JPY 1200"), (out[-300:], got))
+        rc, out = tty([BIN, "policy", "yencard", "--no-caps"], [("Vault passphrase", PASS + "\n")])
+        rc2, out2 = tty([BIN, "policy", "yencard", "--currency", "HKD", "--max-purchase", "500"], [("Vault passphrase", PASS + "\n")])
+        got = {}
+        for txt in ("Total $400.00", "Total $400.00 USD", "Total $400.00 HKD"):
+            sflag("read-text", txt)
+            r = client("pay", "yencard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            got[txt] = (r.returncode, js(r.stdout).get("reason", ""), js(r.stdout).get("total"))
+            client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("the same with caps in HKD and a page that says $400.00, which could be US dollars",
+              rc == 0 and rc2 == 0 and got["Total $400.00"][0] == 2 and "could be another dollar than the HKD" in got["Total $400.00"][1]
+              and got["Total $400.00 USD"][0] == 2 and "the total is in USD" in got["Total $400.00 USD"][1]
+              and got["Total $400.00 HKD"] == (0, "", "HKD 400.00"), (out[-300:], out2[-300:], got))
 
     # --- 8. human mode: the total after its label, then the focused field ------------------------------------------------------
     with section('8. human mode: the total after its label, then the focused f'):
@@ -2966,11 +2991,11 @@ def run(td, procs):
         sflag("read-text", "Total $1.00")
         shapes3 = ["Total $1e+3", "Total $1E+3", "Total $1e-3", "Total $1.5e+3", "Total $1\u200b234.00", "Total $1\u200d234",
                    "Total $1\u2060234", "Total $1\ufeff234", "Total $1\u00ad234", "Total $12.34\u200b5", "Total $12 2 items",
-                   "Total JPY 1200 2 items", "Total \u00a51,200 2 items", "Total $12  3 items", "Total $1 234"]
+                   "Total JPY 1200 2 items", "Total \u00a51,200 JPY 2 items", "Total $12  3 items", "Total $1 234"]
         check("T3: an agent card at a page whose total has a signed exponent ($1e+3, $1E+3, $1e-3) or an invisible character "
               "inside its number (a zero-width space, a word joiner, a soft hyphen) pays nothing: refused, never read as $1.00; "
               "a whole amount followed by a count reads as it says ($2 2 items: USD 2.00); and the selftest's shapes "
-              "($12 2 items, JPY 1200 2 items, \u00a51,200 2 items read; $1 234 reads USD 1,234.00, a grouped number)",
+              "($12 2 items, JPY 1200 2 items, \u00a51,200 JPY 2 items read; $1 234 reads USD 1,234.00, a grouped number)",
               all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad3.values())
               and r3b.returncode == 0 and js(r3b.stdout).get("total") == "USD 2.00"
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes3),
@@ -3013,7 +3038,7 @@ def run(td, procs):
                    "Total $12.34 2 items\u034f", "Total 12.34USD", "Total $12.34: 2 items", "Total 12.34 USD"]
         check("T8: an agent card at a page whose total has invisible combining marks or variation selectors inside its number, "
               "or an invisible character inside an exponent, pays nothing: refused, never read as $1.00; and the selftest's "
-              "shapes ($12USD and 12.34USD refused, 12.34 USD read)",
+              "shapes ($12USD, 12.34USD and 12.34 USD read)",
               all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad8t.values())
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes8),
               (bad8t, [ascii(t) for t in shapes8 if f"PASS  page total '{t}'" not in st.stdout]))

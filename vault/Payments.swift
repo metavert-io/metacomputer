@@ -223,33 +223,42 @@ func trimmedSpaces(_ line: String) -> String {
 /// Where a line ends, before anything is matched: no pattern ever reads across one.
 let amountLineBreaks: Set<Unicode.Scalar> = ["\n", "\r", "\u{2028}", "\u{2029}", "\u{0085}", "\u{000B}", "\u{000C}"]
 
-/// What a currency token names: (code, why not). A "$" alone is the card's caps currency when that's a dollar currency,
-/// else USD; a code must be an ISO 4217 code this supports.
-func amountCurrency(_ token: String, cardCurrency: String?) -> (String?, String?) {
-    switch token {
-    case "€": return ("EUR", nil)
-    case "£": return ("GBP", nil)
-    case "¥": return ("JPY", nil)
-    case "₹": return ("INR", nil)
-    case "US$": return ("USD", nil)
-    case "CA$", "C$": return ("CAD", nil)
-    case "A$", "AU$": return ("AUD", nil)
-    case "NZ$": return ("NZD", nil)
-    case "HK$": return ("HKD", nil)
-    case "S$": return ("SGD", nil)
-    case "$": return (cardCurrency.map { dollarCurrencies.contains($0) ? $0 : "USD" } ?? "USD", nil)
-    default:
-        guard iso4217Codes.contains(token) else { return (nil, "its amount can't be read one way only (\"\(token)\" isn't a currency)") }
-        guard knownCurrencies.contains(token) else { return (nil, "it's in \(token), a currency this doesn't support") }
-        return (token, nil)
+/// The supported currencies each sign the amount grammar reads can stand for.
+let signCurrencies: [String: Set<String>] = ["€": ["EUR"], "£": ["GBP"], "₹": ["INR"], "¥": ["JPY", "CNY"], "$": dollarCurrencies,
+                                             "US$": ["USD"], "CA$": ["CAD"], "C$": ["CAD"], "A$": ["AUD"], "AU$": ["AUD"],
+                                             "NZ$": ["NZD"], "HK$": ["HKD"], "S$": ["SGD"]]
+
+/// The currency an amount's tokens name, a sign or an ISO 4217 code before the number, after it or both: (code, why
+/// not). A code must be one this supports, and a sign beside it one of that currency's. A sign alone counts only when it
+/// stands for one currency: "¥" is yen or yuan, some twenty times apart, and the card's caps say nothing about the page.
+/// A bare "$" is USD: what it mostly means, and the most any dollar here is worth, so a cap in USD holds whichever it is.
+/// For a card whose caps are in another dollar currency that would be a guess too, so there the page must say which.
+func amountCurrency(_ tokens: [String], cardCurrency: String?) -> (String?, String?) {
+    let codes = Set(tokens.filter { signCurrencies[$0] == nil }), signs = Set(tokens.filter { signCurrencies[$0] != nil })
+    guard codes.count <= 1, signs.count <= 1 else { return (nil, "it names two currencies") }
+    if let code = codes.first {
+        guard signs.allSatisfy({ signCurrencies[$0]!.contains(code) }) else { return (nil, "it names two currencies") }
+        guard iso4217Codes.contains(code) else { return (nil, "its amount can't be read one way only (\"\(code)\" isn't a currency)") }
+        guard knownCurrencies.contains(code) else { return (nil, "it's in \(code), a currency this doesn't support") }
+        return (code, nil)
     }
+    guard let sign = signs.first else { return (nil, nil) }
+    let could = signCurrencies[sign]!.sorted()
+    if could.count == 1 { return (could[0], nil) }
+    if sign == "$" {
+        guard let own = cardCurrency, own != "USD", dollarCurrencies.contains(own) else { return ("USD", nil) }
+        return (nil, "its \"$\" could be another dollar than the \(own) the card's caps are in, and the page doesn't say which")
+    }
+    return (nil, "its \"\(sign)\" could be \(could.joined(separator: " or ")), and the page doesn't say which")
 }
 
 /// The amount on a total's line: (amount, why not). What follows the label on its line, or the next non-empty line
 /// (parsePageTotal), must match a tiny grammar, and nothing else may be on it:
 ///   [CUR] NUMBER [CUR] [one phrase: "incl. VAT", "incl. tax", "including VAT", "tax included", "VAT included",
 ///   "N item(s)", "(N item(s))"] [.]
-/// CUR is one listed currency symbol or one upper-case ISO 4217 code this supports; with both, they must be the same one.
+/// CUR is one listed currency symbol or one upper-case ISO 4217 code this supports; with both, they must name one
+/// currency (amountCurrency). `allowZero`: a part of the price, which is only passed over, so it may be zero and a sign on
+/// it needn't say which of its currencies it means.
 /// Any other word, number, symbol, punctuation, currency, or a character outside printable ASCII, the listed spaces and
 /// the listed currency symbols refuses it ("$1.2 K", "1 USD million", "1 € 234.00", "$12.34, GBP", "$1e3", "$12.34 2").
 /// Without a currency, only a number written with a 2-digit fraction is an amount; any other refuses ("Total 1000").
@@ -280,15 +289,15 @@ func amountLine(_ line: String, cardCurrency: String?, allowZero: Bool = false) 
     if let count = g(4) ?? g(5), count.count == 3, !matches(num, "[.,][0-9]{1,2}$") {
         return (nil, "its amount can't be read one way only (its item count could be part of the number)")
     }
-    if let a = g(1), let b = g(3), a != b, !(a == "€" && b == "EUR"), !(a == "EUR" && b == "€") {
-        return (nil, "it names two currencies")
+    let tokens = [g(1), g(3)].compactMap { $0 }
+    if allowZero, tokens.count == 1, let could = signCurrencies[tokens[0]], could.count > 1 {
+        guard let c = could.sorted().first(where: { pageNumber(num, currency: $0) != nil }), let v = pageNumber(num, currency: c), v <= 1_000_000_000 else {
+            return (nil, "its amount can't be read one way only")
+        }
+        return (Money(minor: v, currency: c), nil)
     }
-    var cur: String? = nil
-    if let token = g(1) ?? g(3) {
-        let (c, why) = amountCurrency(token, cardCurrency: cardCurrency)
-        guard let cc = c else { return (nil, why) }
-        cur = cc
-    }
+    let (cur, why) = amountCurrency(tokens, cardCurrency: cardCurrency)
+    if let why { return (nil, why) }
     if cur == nil && !matches(num, "[.,][0-9]{2}$") { return (nil, "its amount can't be read one way only (its amount has no currency and no cents)") }
     guard let v = pageNumber(num, currency: cur), v <= 1_000_000_000 else { return (nil, "its amount can't be read one way only") }
     guard v > 0 || allowZero else { return (nil, "its amount is zero") }
@@ -929,8 +938,21 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
           && cardExpiry("13/30", now: ref) == nil && cardExpiry("01/27", now: ref) != nil)
     let totals: [(String, String?, Int?, String?)] = [
         ("Total $12.34", nil, 1234, "USD"), ("Total: €1.234,56", nil, 123456, "EUR"), ("Subtotal $10.00 Tax $0.80 Total $10.80", nil, nil, nil),
-        ("Order total 12.34", "USD", nil, nil), ("2 items", "USD", nil, nil), ("$10.00 or $12.00", nil, nil, nil), ("Total ¥1,200", nil, 1200, "JPY"),
-        ("Total CA$5.00", "USD", 500, "CAD"), ("Total USD 1,000", nil, 100000, "USD"), ("Total $7.50", "CAD", 750, "CAD"), ("Total £3", nil, 300, "GBP"),
+        ("Order total 12.34", "USD", nil, nil), ("2 items", "USD", nil, nil), ("$10.00 or $12.00", nil, nil, nil),
+        ("Total CA$5.00", "USD", 500, "CAD"), ("Total USD 1,000", nil, 100000, "USD"), ("Total £3", nil, 300, "GBP"),
+        // A sign that several currencies share is never settled by the card's caps: the code beside it says which. A bare
+        // "$" is USD, but not for a card whose caps are in another dollar currency.
+        ("Total ¥1,200", nil, nil, nil), ("Total ¥1,200", "JPY", nil, nil), ("Total ¥1,200", "CNY", nil, nil), ("Total 1,200 ¥", "JPY", nil, nil),
+        ("Total:\n¥1,200\nPay now", "JPY", nil, nil),
+        ("Total ¥1,200 JPY", nil, 1200, "JPY"), ("Total ¥1,200.00 CNY", "JPY", 120000, "CNY"), ("Total JPY 1,200 ¥", "CNY", 1200, "JPY"),
+        ("Total ¥1,200 KRW", nil, nil, nil), ("Total ¥12.34 USD", nil, nil, nil),
+        ("Total $7.50", "CAD", nil, nil), ("Total $400", "HKD", nil, nil), ("Total 7.50 $", "MXN", nil, nil), ("Total $7.50", "EUR", 750, "USD"),
+        ("Total $7.50 CAD", "CAD", 750, "CAD"), ("Total CA$7.50", "CAD", 750, "CAD"), ("Total $7.50 USD", nil, 750, "USD"), ("Total $7.50 TWD", nil, 750, "TWD"),
+        ("Total $7.50 EUR", nil, nil, nil), ("Total $7.50 COP", nil, nil, nil), ("Total CA$7.50 USD", nil, nil, nil), ("Total CA$7.50 CAD", nil, 750, "CAD"),
+        ("Total £12 GBP", nil, 1200, "GBP"), ("Total USD 7.50 $", nil, 750, "USD"),
+        // ...and a part of the price, which is only passed over, needn't say which.
+        ("Subtotal ¥1,000\nTax total ¥200\nTotal ¥1,200 JPY", nil, 1200, "JPY"), ("Subtotal $7.00\nTotal $7.50 CAD", "CAD", 750, "CAD"),
+        ("Shipping ¥1,000.50\nTotal ¥1,200.00 CNY", "CNY", 120000, "CNY"),
         ("Total 1.234", "USD", nil, nil), ("Grand total: 42.00 EUR", nil, nil, nil), ("Total $100.00 Total savings $1.00", nil, nil, nil), ("Total $100.00\nTotal savings $1.00", nil, nil, nil), ("Sub-total $90.00 Total $100.00", nil, nil, nil),
         ("Sub total $90.00", nil, nil, nil), ("Sub\u{2011}total $90.00", nil, nil, nil), ("Total $5.00 Total $5.00", nil, nil, nil), ("Items total $9.00 Total $9.50", nil, nil, nil),
         ("Total BHD 4.00", "USD", nil, nil), ("Total $0.00", nil, nil, nil), ("Total $5.00 ... Total $6.00", nil, nil, nil), ("Total VAT 12.00", nil, nil, nil),
@@ -952,7 +974,7 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total $1e+3", nil, nil, nil), ("Total $1E+3", nil, nil, nil), ("Total $1e-3", nil, nil, nil), ("Total $1.5e+3", nil, nil, nil),
         ("Total $1\u{200B}234.00", nil, nil, nil), ("Total $1\u{200D}234", nil, nil, nil), ("Total $1\u{2060}234", nil, nil, nil),
         ("Total $1\u{FEFF}234", nil, nil, nil), ("Total $1\u{00AD}234", nil, nil, nil), ("Total $12.34\u{200B}5", nil, nil, nil),
-        ("Total $12 2 items", nil, 1200, "USD"), ("Total JPY 1200 2 items", nil, 1200, "JPY"), ("Total \u{00A5}1,200 2 items", nil, 1200, "JPY"),
+        ("Total $12 2 items", nil, 1200, "USD"), ("Total JPY 1200 2 items", nil, 1200, "JPY"), ("Total \u{00A5}1,200 JPY 2 items", nil, 1200, "JPY"),
         ("Total $12  3 items", nil, 1200, "USD"), ("Total $1 234", nil, 123400, "USD"),
         // ...and positive evidence only: invisible characters in any number refuse it, a second number reads only as an
         // item count, for a decimal, a whole or a grouped amount alike.
@@ -962,9 +984,9 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total $12, 2 items", nil, 1200, "USD"), ("Total JPY 1200, 2 items", nil, 1200, "JPY"), ("Total \u{20AC}1 234 2 items", nil, 123400, "EUR"),
         ("Total $12.34 2 items.", nil, 1234, "USD"), ("Total $12.34 (2 items)", nil, 1234, "USD"),
         // ...an allow-list for what follows the number: a combining or invisible character of any kind, a variation
-        // selector, a letter right after it, refuse it.
+        // selector, a letter right after it that isn't its currency's code, refuse it.
         ("Total $1\u{034F}\u{034F}234.00", nil, nil, nil), ("Total $1\u{FE0F}\u{FE0F}234.00", nil, nil, nil), ("Total $1e\u{200B}3", nil, nil, nil),
-        ("Total $12USD", nil, nil, nil), ("Total $1\u{0301}234.00", nil, nil, nil), ("Total $12.34 2 items\u{034F}", nil, nil, nil),
+        ("Total $12USD", nil, 1200, "USD"), ("Total $1\u{0301}234.00", nil, nil, nil), ("Total $12.34 2 items\u{034F}", nil, nil, nil),
         ("Total $12.34: 2 items", nil, 1234, "USD"),
         // ...and at the input: any character outside printable ASCII, the listed spaces and the known currency symbols
         // refuses the total; a run of spaces is one separator (a second currency past two spaces is still a second one);
@@ -1072,6 +1094,10 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         let (m, _) = parsePageTotal([text], cardCurrency: cur)
         check("page total '\(text)'", m?.minor == want && m?.currency == wantCur)
     }
+    check("page totals: every sign the grammar reads, beside each currency it can stand for, reads as that currency",
+          signCurrencies.allSatisfy { sign, could in could.allSatisfy { c in
+              ["\(sign)5,000 \(c)", "\(c) 5,000 \(sign)"].allSatisfy { parsePageTotal(["Total \($0)"], cardCurrency: nil).0?.currency == c }
+          } })
     // Nothing read past the window after the label, nor past the end of a page's text cut at relayTextMax.
     let pad = { (n: Int, c: String) in String(repeating: c, count: n) }
     let windowed = ["Total" + pad(1022, " ") + "$1000.00", "Total $1.5" + pad(1020, " ") + "million", "Total $12.34" + pad(1020, " ") + "GBP",

@@ -1050,6 +1050,17 @@ def amount_runs_on():
             and "if cut || texts.contains(where: { reachesCap($0, relayTextMax) }) {" in pt
             and "if texts.count > 20 {" in pt and "if toRead.count > 50 {" in pt)
 
+def shared_signs_not_guessed():
+    """A currency sign alone counts only when it stands for one of the supported currencies ("¥" is two); a bare "$" is USD,
+    never the caps' own dollar; a code beside a sign must be one of that sign's."""
+    p = raw("vault/Payments.swift")
+    f = p[p.index("func amountCurrency("):p.index("/// The amount on a total's line")]
+    return ('"¥": ["JPY", "CNY"], "$": dollarCurrencies,' in p and "if could.count == 1 { return (could[0], nil) }" in f
+            and 'guard let own = cardCurrency, own != "USD", dollarCurrencies.contains(own) else { return ("USD", nil) }' in f
+            and f.count("cardCurrency") == 2 and "guard signs.allSatisfy({ signCurrencies[$0]!.contains(code) }) else {" in f
+            and all(f'("Total {t}", {c}, nil, nil)' in p for t, c in (("¥1,200", '"JPY"'), ("$7.50", '"CAD"'), ("$400", '"HKD"'))))
+
+
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
     counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
@@ -4652,6 +4663,14 @@ CLAIMS = [
                     r"exactly `\[CUR\] NUMBER \[CUR\]`, optionally followed by one phrase .*? Any other word, number, symbol, "
                     r"punctuation, currency, or a\s+character outside printable ASCII, the listed spaces .*? and those\s+symbols refuses it",
      lambda m: amount_runs_on()),
+    ("SECURITY.md", r"A symbol that several currencies share\s+is never settled by the card's caps, which say nothing about the page: "
+                    r"`¥` alone, yen or yuan, refuses the total, and\s+`\$` alone is read as US dollars, worth more than any other "
+                    r"dollar the vault supports, except for a card whose caps\s+are in another dollar currency, where it refuses the total too",
+     lambda m: shared_signs_not_guessed()),
+    ("docs/payments.md", r"`¥1,200` is refused unless the page says which it means\s+beside it \(`¥1,200 JPY`\), and a plain `\$` is "
+                         r"read as US dollars, or refused for a card whose caps are in another dollar\s+currency \(there `\$7\.50 CAD` "
+                         r"or `CA\$7\.50` reads\)",
+     lambda m: shared_signs_not_guessed()),
     ("SECURITY.md", r"Either way the text is read\s+by whole lines, never around a match .*? the label is one of a fixed set\s+"
                     r"\(`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total\s+"
                     r"or Total payable; default Total; nothing else, .*? Every line that says \"total\" or \"due\" anywhere, in any case "
