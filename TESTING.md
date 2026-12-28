@@ -1902,7 +1902,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   nothing; main moves forward to the latest release (a detached checkout to it) and install.sh runs; local changes,
   another branch and going back are refused; services on older code are restarted, a VM on an earlier gateway only
   when allowed (and not when another session holds it), a vault is asked to be bound again, a VM built from other
-  guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check.
+  guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check,
+  which asks the project's repository the same from any folder (tests/git_folders.py: folders whose git settings name a
+  command, another repository or a header, which plain git does as told; test_install asks setup's questions from them).
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
   and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree

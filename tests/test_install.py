@@ -34,10 +34,8 @@ file), so repositories are local folders (one test's are on this Mac's loopback)
   file, keeps a usable earlier file (made 0600), and never writes through a link; `view` says how to read it.
 - metacomputer setup in a checkout with no terminal asks for --yes; the installers name no one's machine.
 """
-import base64
 import concurrent.futures
 import fcntl
-import http.server
 import json
 import os
 import pty
@@ -49,7 +47,6 @@ import subprocess
 import sys
 import tempfile
 import termios
-import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,6 +55,7 @@ INSTALL = os.path.join(LAB, "install.sh")
 CLI = os.path.join(LAB, "bin", "metacomputer")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import userterm  # noqa: E402
+from git_folders import HARMS, WAYS, Shelf, git_settings, hostile_folder  # noqa: E402
 
 # Commands only metacomputer itself (a build) or the user at their own terminal may run: run here as the user, at a
 # pseudo-terminal no agent session is above (tests/userterm.py).
@@ -572,107 +570,6 @@ def git_part(rel):
         r"^(?:unset \$\{!GIT_@\}|(?:git_local|git_net|G)\(\) \{(?:.*\}|[\s\S]*?^\}))$", src, re.M))
 
 
-class Shelf:
-    """Repositories over HTTP on this Mac's loopback: real.git, another one (other.git), and private.git, which is real.git
-    for who knows its password. The commit each has, and the X-Folder headers that came with a request."""
-
-    def __init__(self, t):
-        www, self.headers, self.commit = os.path.join(t, "www"), [], {}
-        for name in ("real", "other"):
-            work, bare = os.path.join(t, name), os.path.join(www, name + ".git")
-            make_repo(work, tags=["v1.0.0"])
-            git("-C", work, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", name)
-            git("-C", work, "tag", "v1.1.0")
-            git("clone", "-q", "--bare", work, bare)
-            git("-C", bare, "update-server-info")
-            self.commit[name] = git("-C", work, "rev-parse", "HEAD")
-        os.symlink("real.git", os.path.join(www, "private.git"))
-        shelf, password = self, "Basic " + base64.b64encode(b"me:mine").decode()
-
-        class Handler(http.server.SimpleHTTPRequestHandler):
-            def __init__(self, *a, **k):
-                super().__init__(*a, directory=www, **k)
-
-            def log_message(self, *a):
-                pass
-
-            def do_GET(self):
-                shelf.headers.append(self.headers.get("X-Folder"))
-                if self.path.startswith("/private.git/") and self.headers.get("Authorization") != password:
-                    self.send_response(401)
-                    self.send_header("WWW-Authenticate", 'Basic realm="x"')
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                else:
-                    super().do_GET()
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}/"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
-def git_settings(pairs):
-    """(key, value) pairs as a git settings file has them."""
-    out = ""
-    for k, v in pairs:
-        section, name = k.split(".", 1)[0], k.rsplit(".", 1)[1]
-        part, v = k[len(section) + 1:-len(name) - 1], v.replace("\\", "\\\\").replace('"', '\\"')
-        out += f'[{section}' + (f' "{part}"' if part else "") + f']\n\t{name} = "{v}"\n'
-    return out
-
-
-# What git settings can do to a question, and each way a folder or the environment gives git settings.
-HARMS = ("a command for ssh, and the address turned into an ssh one", "another repository in its place", "a header for every request",
-         "a credential helper", "a settings file it includes")
-WAYS = ("a .git folder", "a folder below one", "a .git file", "a bare repository's own files", "GIT_DIR", "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS")
-
-
-def hostile_folder(d, shelf, harm, way):
-    """A folder d for one of HARMS given in one of WAYS: (the repository to ask about, the folder to ask from, the
-    environment to ask with). d/ran is there once a command of its settings ran; its header is d's name."""
-    ssh = [("url.ssh://folder.invalid/.insteadOf", shelf.url), ("core.sshCommand", f"touch '{d}/ran'; false")]
-    pairs = {HARMS[0]: ssh, HARMS[1]: [(f"url.{shelf.url}other.git.insteadOf", shelf.url + "real.git")],
-             HARMS[2]: [("http.extraHeader", "X-Folder: " + os.path.basename(d))],
-             HARMS[3]: [("credential.helper", f"!touch '{d}/ran'; false")], HARMS[4]: [("include.path", d + "/more")]}[harm]
-    write(d + "/more", git_settings(ssh))
-    write(d + "/settings", git_settings(pairs))
-    os.makedirs(d + "/empty")
-    from_dir, env = d + "/empty", {}
-
-    def repository(p):   # as little as git takes for one
-        write(p + "/HEAD", "ref: refs/heads/main\n")
-        write(p + "/config", "[core]\n\trepositoryformatversion = 0\n" + git_settings(pairs))
-        os.makedirs(p + "/objects")
-        os.makedirs(p + "/refs")
-    if way in ("a .git folder", "a folder below one", "GIT_DIR"):
-        repository(d + "/project/.git")
-        os.makedirs(d + "/project/src/deep")
-        if way == "GIT_DIR":
-            env = {"GIT_DIR": d + "/project/.git"}
-        else:
-            from_dir = d + ("/project" if way == "a .git folder" else "/project/src/deep")
-    elif way == "a .git file":
-        repository(d + "/elsewhere")
-        write(d + "/project/.git", "gitdir: ../elsewhere\n")
-        from_dir = d + "/project"
-    elif way == "a bare repository's own files":
-        repository(d + "/project")
-        from_dir = d + "/project"
-    elif way == "GIT_CONFIG_COUNT":
-        env = {"GIT_CONFIG_COUNT": str(len(pairs))}
-        for i, (k, v) in enumerate(pairs):
-            env.update({f"GIT_CONFIG_KEY_{i}": k, f"GIT_CONFIG_VALUE_{i}": v})
-    elif way == "GIT_CONFIG_PARAMETERS":
-        env = {"GIT_CONFIG_PARAMETERS": " ".join("'%s'='%s'" % (k, v.replace("'", "'\\''")) for k, v in pairs)}
-    else:
-        env = {way: d + "/settings"}
-    return ("private.git" if harm == HARMS[3] else "real.git"), from_dir, env
-
-
 def test_git_from_any_folder():
     """The questions get.sh, install.sh and build-tools.sh ask a repository, with the scripts' own functions: neither the
     settings of the folder they're run from nor any the environment gives git run a command, answer for another
@@ -702,7 +599,7 @@ def test_git_from_any_folder():
             n, who, harm, way = job
             d = os.path.join(t, f"f{n}")
             repo, from_dir, env = hostile_folder(d, shelf, harm, way)
-            return who, harm, way, ask(who, d, shelf.url + repo, from_dir, env)
+            return who, harm, way, ask(who, d, repo, from_dir, env)
         jobs = [(n, *x) for n, x in enumerate((who, harm, way) for who in asks for harm in HARMS for way in WAYS)]
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             out = list(pool.map(one, jobs))

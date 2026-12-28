@@ -320,6 +320,9 @@ All notable changes to metacomputer are recorded here. The format follows
   shell's `GIT_*` variables. Your own `~/.gitconfig` does: if you set `GIT_SSH_COMMAND` or `GIT_SSL_CAINFO`, put it there
   (`core.sshCommand`, `http.sslCAInfo`). `setup` from the plugin also refuses a checkout whose git settings it can't read,
   and one with settings beyond a plain clone's before any command they name runs.
+- **The daily check for a newer release takes no git settings from the folder you're in** (`lib/update.py`;
+  docs/commands.md, `UPDATE_CHECK`). `metacomputer status` starts it from wherever you are; it now runs from `/`, and as
+  before with none of your own git settings or credentials.
 
 ## [0.10.0] - 2026-12-23
 

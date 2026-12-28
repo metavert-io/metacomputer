@@ -149,9 +149,11 @@ def anonymous_latest(timeout=15):
     origin = git("remote", "get-url", "origin", check=False)
     if PROJECT_SLUG not in origin:
         return None
-    env = dict(git_env(), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")   # no rewrites, headers or helpers
+    # No rewrites, headers or helpers: none of the user's settings, and from /, none of the folder status was run in
+    # either (git takes the settings of the folder it runs in, a project's own included).
+    env = dict(git_env(), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
     r = subprocess.run(["git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", PUBLIC_REPO, "v[0-9]*"],
-                       capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, timeout=timeout, env=env, cwd="/", stdin=subprocess.DEVNULL)
     tags = [ln.split("refs/tags/", 1)[1] for ln in r.stdout.splitlines() if "refs/tags/" in ln]
     tags = [t for t in tags if vkey(t)]
     return max(tags, key=vkey) if tags else None
@@ -697,7 +699,7 @@ def status_line():
 
 
 def spawn_refresh():
-    """The daily check, detached, one at a time (a claim file younger than 10 minutes means one is running)."""
+    """The daily check, detached and from /, one at a time (a claim file younger than 10 minutes means one is running)."""
     try:
         os.makedirs(os.path.dirname(CHECK_CLAIM), mode=0o700, exist_ok=True)
         try:
@@ -707,7 +709,7 @@ def spawn_refresh():
         except FileNotFoundError:
             pass
         os.close(os.open(CHECK_CLAIM, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_refresh-check"], stdin=subprocess.DEVNULL,
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_refresh-check"], stdin=subprocess.DEVNULL, cwd="/",
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=git_env())
     except OSError:
         pass

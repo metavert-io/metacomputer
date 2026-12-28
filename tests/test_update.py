@@ -5,14 +5,19 @@ says what's new and changes nothing; `update` moves main forward to the latest r
 it) and runs install.sh; local changes, another branch and going back are refused. The after-install step: the hub
 and the watcher on older code are stopped (and the watcher started), a VM on an earlier gateway is restarted only
 when allowed, a vault is asked to be bound again when the gateway changed, a VM built from other guest files gets a
-rebuild note, and what's installed is recorded. status's update line comes from a daily check."""
+rebuild note, and what's installed is recorded. status's update line comes from a daily check, which asks the same
+from any folder (its repositories are on this Mac's loopback)."""
+import concurrent.futures
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+
+import git_folders
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(HERE)
@@ -408,7 +413,71 @@ write(cache, json.dumps({"checked": time.time() - 2 * 86400, "latest": "v0.3.0"}
 out = status(old_co)
 check("a check older than a day: a new one starts in the background (status doesn't wait for it)", "STARTED 1" in out, out)
 
+# The check itself, from a project's folder: status is asked from anywhere, and git takes the settings of the folder it
+# runs in. The project's public address is a repository on the loopback here (its newest release v1.1.0): the git below,
+# the real one, says so for that question alone, and only where the folder's own settings don't.
 src = open(os.path.join(LAB, "lib", "update.py")).read()
+PUBLIC = re.search(r'^PUBLIC_REPO = "(https://.+)"$', src, re.M)[1]
+shelf = git_folders.Shelf(TD)
+bins = os.path.join(TD, "bins")
+write(os.path.join(bins, "git"), f'''#!/bin/bash
+export GIT_ALLOW_PROTOCOL=file:http:ssh
+printf '%s %s\\n' "$(pwd -P)" "$*" >> "$STUB_D/calls"
+case " $* " in *" ls-remote "*) set -- -c "url.{shelf.url}real.git.insteadOf={PUBLIC}" "$@" ;; esac
+exec /usr/bin/git "$@"
+''', 0o755)
+write(os.path.join(bins, "ssh"), '#!/bin/bash\ntouch "$STUB_D/ran"\nexit 1\n', 0o755)
+ours = fresh("0.1.0")
+git("remote", "set-url", "origin", PUBLIC, cwd=ours)
+
+
+def asked(job):
+    """The project's releases, asked by plain git or by status with the day's check due, from a hostile folder: what else
+    that did, the newest release found, what status says next, and the folders the check's git calls ran in."""
+    n, who, harm, way = job
+    d = os.path.join(TD, f"folder{n}")
+    from_dir = git_folders.hostile_folder(d, shelf, harm, way, PUBLIC)[1]
+    home, says, ran_in = os.path.join(d, "home"), "", []
+    env = dict(GENV, HOME=home, PATH=bins + ":" + GENV["PATH"], STUB_D=d)
+    run = lambda *argv: subprocess.run(argv, cwd=from_dir, env=env, capture_output=True, text=True, timeout=60,
+                                       stdin=subprocess.DEVNULL).stdout
+    if who == "plain git":
+        latest = (re.findall(r"refs/tags/(v\S+)", run("git", "ls-remote", "--tags", "--refs", PUBLIC)) or [None])[-1]
+    else:
+        found = os.path.join(home, ".cache", "metacomputer", "update-check.json")
+        line = (sys.executable, os.path.join(ours, "lib", "update.py"), "_status-line")
+        run(*line)
+        end = time.time() + 60                # the answer is written once the check is over, and its claim goes last
+        while time.time() < end and (os.path.exists(found + ".running") or not os.path.exists(found)):
+            time.sleep(0.05)
+        latest = json.load(open(found))["latest"] if os.path.exists(found) else "no answer in 60 s"
+        ran_in = [c.split(" ")[0] for c in open(d + "/calls").read().splitlines()
+                  if " ls-remote " in c or c.endswith(" remote get-url origin")]
+        says = run(*line)
+    did = [w for w, yes in (("ran a command", os.path.exists(d + "/ran")),
+                            ("sent its header", os.path.basename(d) in shelf.headers),
+                            ("another repository's answer", latest == "v9.9.9")) if yes]
+    return who, harm, way, did, latest, says, ran_in
+
+
+jobs = [(n, *x) for n, x in enumerate((who, harm, way) for who in ("plain git", "status") for harm in git_folders.HARMS[:3]
+                                      for way in git_folders.FOLDER_WAYS)]
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    out = list(pool.map(asked, jobs))
+shelf.close()
+spared = [x[1:3] for x in out if x[0] == "plain git" and not x[3]]          # (a git may refuse a bare one by itself)
+check("plain git, asked for the project's releases from a folder with settings of its own, does what they say: a command, "
+      "another repository's answer, a header", {way for _, way in spared} <= {"a bare repository's own files"}, spared)
+days = [x for x in out if x[0] == "status"]
+check(f"the daily check asks the same whatever folder status is run in ({len(days)} of them): no git settings of that "
+      "folder's run a command, change who answers or go with the question",
+      all(x[3:5] == ([], "v1.1.0") for x in days), [x[1:5] for x in days])
+check("... so the newer release status names next is the project's",
+      all(x[5] == "update        v1.1.0 is out (this is v0.1.0): metacomputer update\n" for x in days), [x[5] for x in days])
+# (three calls: status's own look at the checkout, the check's, and its question)
+check("... and the check runs from /, holding on to no one's folder", all((len(x[6]), x[6].count("/")) == (3, 2) for x in days),
+      [x[6] for x in days][:3])
+
 check("update never moves main backwards (fast-forward only)", '"merge", "-q", "--ff-only"' in src)
 low = fresh("0.1.0")
 r = subprocess.run([sys.executable, os.path.join(low, "lib", "update.py"), "update", "--check"], capture_output=True, text=True,
