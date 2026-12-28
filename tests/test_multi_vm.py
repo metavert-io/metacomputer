@@ -37,7 +37,8 @@ with open(log, "a") as f:
 if os.environ.get("FAKE_LS_FAIL") and a[:1] == ["ls"]:
     sys.exit(1)
 if a[:1] == ["ls"]:
-    print(json.dumps(load()))
+    listed = dict(w.split("=") for w in os.environ.get("FAKE_LISTED", "").split())   # NAME=STATE: what the list says of it
+    print(json.dumps([dict(v, status=listed.get(v["name"], v["status"])) for v in load()]))
 elif a[:1] == ["get"]:
     d = [v for v in load() if v["name"] == a[1]]
     if not d:
@@ -2105,6 +2106,18 @@ def deleting(td):
         check("--force on a VM whose baseline runs: refused before the VM is stopped", r.returncode == 1
               and "the virtual computer runs-baseline is still running" in r.stderr and gone() == []
               and not any(ln.startswith("stop") for ln in open(b.log).read().splitlines()), (r.stderr[-400:], gone()))
+        b.set_vms(before)
+        # The runner's list and its answer about the one VM can differ (a busy Mac): it runs when that answer says so.
+        listed = b.env(FAKE_LISTED="runs=stopped")
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", env=listed)
+        check("a running VM the runner's list calls stopped: refused without --force, before anything of it ends",
+              r.returncode == 1 and "it's running" in r.stderr and gone() == []
+              and "stop runs" not in open(b.log).read(), (r.stderr[-400:], gone()))
+        r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force", env=listed)
+        check("...and with --force it's stopped, then deleted with its baseline", r.returncode == 0
+              and "stop runs --force" in open(b.log).read() and sorted(gone()) == ["runs", "runs-baseline"],
+              (r.stderr[-400:], gone()))
+        b.settings("config/vms/runs.env", "SSH_PORT=2402\nVNC_PORT=6102\n")
         b.set_vms(before)
         r = b.run("vm", "delete", "runs", "--confirm", "runs", "--force")
         log = open(b.log).read()

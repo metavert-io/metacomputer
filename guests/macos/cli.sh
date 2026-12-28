@@ -100,7 +100,8 @@ gs_macos_start_window() { # setup|view
   local why sock
   why="$("$PY" "$LAB_ROOT/lib/liveview.py" gui)" || die "the VM's window opens on this Mac's own screen, and $why. On the Mac's screen (in person, or through a remote-desktop app such as Screen Sharing or Jump Desktop), run this in Terminal there"
   vm_lock_or_die "metacomputer macos $1"
-  if vm_running "$VM_NAME"; then
+  vm_known_or_die "$VM_NAME" "opening its window"
+  if [ "$MC_VM_STATE" = running ]; then
     hub_stop
     say "stopping $VM_NAME to open its window on this Mac's screen"
     vm_stop "$VM_NAME"
@@ -655,7 +656,8 @@ gs_macos_cli_view() {
   if ! user_tty; then
     die "$VM_NAME runs without its window. Its live view is the window on this Mac's screen, which needs a restart (it closes its apps): ask the user to run metacomputer --vm $VM_NAME view --open in Terminal on the Mac's screen"
   fi
-  if vm_running "$VM_NAME"; then
+  vm_known_or_die "$VM_NAME" "opening its window"
+  if [ "$MC_VM_STATE" = running ]; then
     printf 'Restart %s with its window on this Mac'"'"'s screen? Its apps close. [y/N] ' "$VM_NAME"; read -r a </dev/tty || a=""
     case "$a" in y|Y) ;; *) echo "nothing was changed"; return 1 ;; esac
   fi

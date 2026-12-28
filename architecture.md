@@ -871,7 +871,9 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   the VM from the Mac: `vm_kill` runs `storage.py kill-vm` (the `lume run` pid from
   `RUN_DIR/lume.pid`, checked by its command line; SIGTERM, then SIGKILL) and then Lume's
   stop, each with a host deadline; the guest is never asked. An ordinary `vm_stop` sends the
-  guest's poweroff in the background, so its 90 s deadline holds.
+  guest's poweroff in the background, so its 90 s deadline holds. Before, during and after that wait only the
+  runner's `stopped` counts as stopped (`vm_may_run`, `vm_wait_stopped`): a look a busy runner can't answer leaves no
+  running VM unasked, and doesn't cut its request off.
 - **`stop`**, `reset`, `restore` and `baseline` stop the watcher, sync S3 volumes a last
   time and release the locks once the VM is off.
   `restore NAME` of a checkpoint taken `--with-volumes` first puts back each volume

@@ -2205,7 +2205,7 @@ def test_host_side_stop():
         os.chmod(lume, 0o755)
         act = "storage_abort" if what == "abort" else "MCOMP_STOP_DEADLINE=3 vm_stop stoptest"
         script = (f'. "{LAB}/scripts/lib.sh"\ndie() {{ exit 1; }}\nLUME="{lume}"\n'
-                  f'vm_running() {{ kill -0 {vmpid} 2>/dev/null; }}\n'
+                  f'vm_status() {{ if kill -0 {vmpid} 2>/dev/null; then echo running; else echo stopped; fi; }}\n'
                   f'gssh() {{ echo gssh >> "{calls}"; sleep 600; }}\nnetgw_stop() {{ :; }}\nstorage_release() {{ :; }}\n'
                   f'eval "$(sed -n \'/^storage_abort()/,/^}}/p\' "{LAB}/bin/metacomputer")"\n{act}\necho done >> "{calls}"\n')
         open(calls, "w").close()

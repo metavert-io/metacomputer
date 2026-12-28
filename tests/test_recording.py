@@ -162,7 +162,8 @@ say() { echo "SAY $*"; }
 die() { echo "DIE $*" >&2; exit 9; }
 need_running() { :; }
 # Its state is known here, and a stop stops it (any other answer refuses: tests/test_vm_runner.py).
-vm_known_or_die() { :; }; vm_stopped_or_die() { :; }; vm_absent() { return 1; }
+vm_known_or_die() { MC_VM_STATE=stopped; if vm_running "$1"; then MC_VM_STATE=running; fi; }
+vm_may_run() { vm_running "$1"; }; vm_stopped_or_die() { :; }; vm_absent() { return 1; }
 handoff_hold_unless_user() { HANDOFF_HELD=1; }   # the handoff hold: tests/test_handoff.py
 ssh_base() { SSH_ARGS=(-F /dev/null); }
 export_options() { :; }
@@ -891,7 +892,7 @@ def record_cli_checks():
             dead.wait()
             mkv(f"gone-{caller}")
             host_state(f"gone-{caller}", dead.pid)
-            r = run_bash(cli_script(td, funcs + ("finish_recording", "stopped_or_die", caller), stubs + body),
+            r = run_bash(cli_script(td, funcs + ("finish_recording", "save_and_stop", "stopped_or_die", caller), stubs + body),
                          dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
             check(f"{caller} with the VM already down still saves the recording it was streaming",
                   os.path.isfile(os.path.join(rec, f"gone-{caller}.mp4")) and not os.path.exists(state),

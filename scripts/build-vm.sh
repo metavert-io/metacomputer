@@ -78,7 +78,7 @@ mc_storage_need "not building $VM_NAME"
 # interrupted build, and even then it's replaced only on an explicit --replace-vm). It goes when the baseline exists.
 BUILD_MARKER="$RUN_DIR/build-unfinished-$VM_NAME"
 # A listing that fails is never "absent": nothing is created or deleted on a guess.
-found=" "       # which of the two are there
+found=" " vm_state=""       # which of the two are there, and whether the VM runs
 for vm in "$VM_NAME" "$BASELINE_NAME"; do
   st="$(vm_lookup "$vm")" || die "couldn't list the VMs with $LUME, so it can't tell whether $vm exists; nothing was changed"
   [ "$st" = present ] || continue
@@ -87,6 +87,7 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
   fi
   # --replace deletes it: never one whose state can't be told (it may be running; vm_status "unknown").
   vm_known_or_die "$vm" "deleting and rebuilding it (--replace)"
+  [ "$vm" != "$VM_NAME" ] || vm_state="$MC_VM_STATE"
   found="$found$vm "
 done
 was_found() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }
@@ -98,7 +99,7 @@ if [ "$found" != " " ] && [ $YES = 0 ]; then
     if was_found "$BASELINE_NAME"; then q="$q and its baseline '$BASELINE_NAME'"
     elif [ -f "$BUILD_MARKER" ]; then q="$q (a build that didn't finish)"; fi
     q="$q, then build again from scratch? Everything in the VM is lost: files, apps and sign-ins (volumes, and the recordings and results on this Mac, are kept"
-    if vm_running "$VM_NAME"; then q="$q; recordings still in the VM are copied here first)"
+    if [ "$vm_state" = running ]; then q="$q; recordings still in the VM are copied here first)"
     else q="$q; the VM is stopped, so recordings still inside it are not copied: start it and run $(mc_cmd) recordings --sync first to keep them)"; fi
   else
     q="Delete the baseline '$BASELINE_NAME', then build the VM and its baseline from scratch? ($VM_NAME isn't there: $(mc_cmd) reset makes it again from that baseline instead)"

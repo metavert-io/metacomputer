@@ -1271,8 +1271,9 @@ vm_delete_plan() {
   done <<< "$facts"
   [ -z "$DP_CKPTS" ] || die "$VM_NAME has checkpoints ($DP_CKPTS); delete them first (metacomputer --vm $VM_NAME checkpoint --delete NAME), or keep the VM. Nothing was deleted"
   # The runner's "stopped" while this VM's own run process still runs can't be told from running (vm_status "unknown"):
-  # never deleted then, --force or not (its stop below would be skipped, and a running VM deleted).
-  [ "$DP_VM" != present ] || vm_known_or_die "$VM_NAME" "deleting it" "Nothing was deleted"
+  # never deleted then, --force or not. Its state is what that look says, not the listing's: whether it's in use, and
+  # whether it's stopped first, go by it.
+  if [ "$DP_VM" = present ]; then vm_known_or_die "$VM_NAME" "deleting it" "Nothing was deleted"; DP_STATE="$MC_VM_STATE"; fi
   if [ "$DP_VM" = absent ] && [ "$DP_BASE" = absent ] && [ "$DP_PREV" = absent ] && [ -z "$settings_file" ]; then
     die "there's no VM $VM_NAME, no baseline $BASELINE_NAME and no settings file of its own to delete"
   fi

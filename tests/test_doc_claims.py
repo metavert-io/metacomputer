@@ -504,6 +504,26 @@ def kept_any_spelling():
             and src.count("keep_existing(src_fd, dst_fd, name, rel + name, report)") == 2)
 
 
+def stops_by_stopped():
+    """vm_stop and vm_kill go by the runner's "stopped" alone, before, during and after the wait: any other answer is a VM
+    that may run (tests/test_vm_stop.py gives them odd ones at each look)."""
+    stop, kill, wait, may = (fn_src("scripts/lib.sh", f) for f in ("vm_stop", "vm_kill", "vm_wait_stopped", "vm_may_run"))
+    return ("vm_running" not in stop + kill + wait + may and 'if vm_may_run "$name"; then' in stop and "poweroff" in stop
+            and stop.index("poweroff") < stop.index('vm_wait_stopped "$name" "$deadline"')
+            < stop.index('vm_wait_stopped "$name" 0 || vm_force_stop "$name"')
+            and 'if vm_may_run "$name"; then vm_force_stop "$name"; fi' in kill
+            and '[ "$(vm_status "$1")" != stopped ]' in wait and "stopped) return 1 ;; running|unknown) return 0 ;;" in may)
+
+
+def stopped_twice():
+    """vm_stopped_or_die looks again a second later, unless vm_stop saw the VM's run process (or it looked twice at this VM
+    before, in the same command)."""
+    ask, stop = fn_src("scripts/lib.sh", "vm_stopped_or_die"), fn_src("scripts/lib.sh", "vm_stop")
+    return ('*) if [ "$st" = stopped ]; then sleep 1; st="$(vm_settled_status "$1")"; fi ;;' in ask
+            and ask.index("sleep 1") < ask.index('[ "$st" = stopped ] || vm_state_die') < ask.index('MC_ONE_LOOK="${MC_ONE_LOOK:-} $1"')
+            and stop.count("MC_ONE_LOOK") == 2 and 'if vm_run_pid "$name" >/dev/null; then MC_ONE_LOOK=' in stop)
+
+
 def two_files_stay_two():
     """A file whose name another has on the Mac's disk is left out, named and never counted as copied: in a stream, onto
     what the Mac had, in the harness's copy, and in what `reset` asks before it deletes (tests/test_guest_import.py)."""
@@ -1668,7 +1688,7 @@ CLAIMS = [
     ("SECURITY.md", r"`metacomputer stop`, `reset`, `restore`, `baseline` and `build --replace` save what was streamed whether or "
                     r"not the VM is still running",
      lambda m: "( do_record stop )" in function_text("finish_recording") and sync_before_delete()
-     and function_text("save_and_stop").index("\n  finish_recording\n") < function_text("save_and_stop").index("vm_running")
+     and function_text("save_and_stop").index("\n  finish_recording\n") < function_text("save_and_stop").index("vm_known_or_die")
      and function_text("do_baseline").index("\n  finish_recording\n") < function_text("do_baseline").index("sync_or_stop")
      and function_text("do_stop").count("( do_record stop )") == 2),
     ("SECURITY.md", r"the Mac copies each finished one every `TASK_SYNC_INTERVAL` seconds \((\d+)\), once, and `task finish` "
@@ -2555,6 +2575,10 @@ CLAIMS = [
     ("SECURITY.md", r"After every stop, and before a VM, its baseline or a checkpoint is deleted, copied or replaced, its state is "
                     r"read again, and the command goes on only when the runner says it's stopped and the VM's own run process is gone",
      lambda m: stops_checked()),
+    ("SECURITY.md", r"a VM the runner gives any other answer about, or none, is asked to shut down, waited for, and powered off at "
+                    r"the deadline, as one that runs", lambda m: stops_by_stopped()),
+    ("SECURITY.md", r"of a VM whose run process the stop didn't see \(a copy, or one started by hand\) it must say so twice, a "
+                    r"second apart, before that VM is deleted, copied or replaced", lambda m: stopped_twice() and stops_checked()),
     ("SECURITY.md", r"For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host, says it did",
      lambda m: 'if state in ("stopped", "asleep", "absent"):' in py_top_fn("lib/remote.py", "say_stopped")
      and 'say_stopped(s["VM_NAME"], out.get("state")' in py_top_fn("lib/remote.py", "cmd_sleep")

@@ -2351,6 +2351,11 @@ another VM:
   only when the runner says it's stopped and the VM's own run process is gone. When it still
   runs, or that can't be told, the command ends there and says so: nothing of it is deleted,
   copied or replaced, and its storage locks, folder watcher and network gateway stay with it.
+  The stop goes by that word too: a VM the runner gives any other answer about, or none, is
+  asked to shut down, waited for, and powered off at the deadline, as one that runs. A runner
+  on a busy Mac can call a running VM stopped. So of a VM whose run process the stop didn't
+  see (a copy, or one started by hand) it must say so twice, a second apart, before that VM
+  is deleted, copied or replaced.
   For a computer elsewhere, `stop` says it stopped only when its provider, or its Mac host,
   says it did.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders

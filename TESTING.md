@@ -53,7 +53,7 @@ its own, so a second run in the same hub isn't refused as an ended session.
 
 ## The VM runner: `tests/test_vm_runner.py`
 
-`python3 tests/test_vm_runner.py` (42 checks) needs no VM: fake runners in a
+`python3 tests/test_vm_runner.py` (132 checks) needs no VM: fake runners in a
 temporary home, and `install.sh` run from a temporary copy of the checkout with
 a fake `git`.
 - `scripts/lib.sh` picks `~/.local/bin/mcomp-vm` by default. While the configured
@@ -76,6 +76,20 @@ a fake `git`.
 - `install.sh --uninstall` names the runner in use (mcomp-vm, lume-secure when
   that's the one installed, or standard Lume) and how to remove it, and mentions a
   lume-secure left beside mcomp-vm.
+- What the runner says of a VM: its "stopped" while the VM's own run process still runs is "unknown", and that, no
+  answer, or a word it doesn't know is never taken for stopped by what deletes, copies, replaces or stops the VM, or
+  starts it again (each refuses, and leaves its gateway and storage alone). A stop that doesn't work ends `stop`,
+  `reset`, `restore`, `baseline`, a checkpoint and a delete there, and every stop in the scripts is followed by a look
+  at the state. One look that gets no answer, whichever of a command's looks it is, changes nothing about what it does
+  for a running VM, or ends it.
+
+`python3 tests/test_vm_stop.py` (81 checks) runs `vm_stop`, `vm_force_stop` and `vm_kill` alone, with stand-ins for
+the runner and the guest, under the build's strict shell settings: a helper that has already ended or fails isn't a
+failed step; a guest that keeps the connection open is forced at the deadline; an answer that isn't "stopped" at the
+first look, during the wait or right after it doesn't leave the guest unasked, cut its request off or let its gateway
+go; a VM that isn't there, or a runner that isn't installed, isn't waited for. A running VM whose run process nothing
+here knows (a copy, one started by hand) isn't taken for stopped on one "stopped" of a runner too busy to look; one whose
+run process the stop saw end needs no second look.
 
 ## More than one VM: `tests/test_multi_vm.py`
 

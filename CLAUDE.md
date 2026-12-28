@@ -697,6 +697,9 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   copied, its state is read again and must say `stopped` (`vm_stopped_or_die`): one that
   still runs, or can't be told, ends the command, and its storage locks, folder watcher and
   gateway stay with it (`tests/test_vm_runner.py` finds a stop that nothing checks).
+  `vm_running`'s no isn't "stopped" (a busy runner may give no answer): what stops a VM, or
+  goes on without stopping it, asks `vm_may_run`, or goes by the one answer
+  `vm_known_or_die` passed with (`MC_VM_STATE`).
   Locks are flocks on descriptors 7/8 that children inherit (so
   they last as long as the work); `daemonize` closes them, so daemons never keep one.
   `get.sh --confirm` never deletes anything in a checkout: it refuses instead. Anything that names the tools
