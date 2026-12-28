@@ -3506,11 +3506,11 @@ CLAIMS = [
     ("skills/metacomputer/SKILL.md", r"a place \(\"a computer on this Mac\", \"the one in the cloud\"\) → the computer there, by where `list_computers` says each is",
      lambda m: placement.PROVIDERS and all(placement.at(p, placement.CLOUD) for p in placement.PROVIDERS)
      and '"place": v.get("place"), "where": v.get("where")' in raw("lib/mcp_lazy.py")),
-    ("skills/metacomputer/SKILL.md", r"`--on PLACE` before a command only checks the place: it never switches computers",
+    ("skills/metacomputer/SKILL.md", r"`--on PLACE` alone before a command only checks the place: it never switches computers",
      lambda m: on_only_checks()),
-    ("docs/commands.md", r"It checks the place and never switches computers: when the one there isn't the one the command would act on without "
-                         r"it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\)",
-     lambda m: on_only_checks()),
+    ("docs/commands.md", r"By itself it checks the place and never switches computers: when the one there isn't the one the command would act on "
+                         r"without it, the command is refused and names it \(`metacomputer --vm NAME \.\.\.`\); with `--os`, below, it narrows the choice",
+     lambda m: on_only_checks() and '[ -z "${MC_ON_ARG:-}" ] || args+=(--on "$MC_ON_ARG")' in raw("scripts/lib.sh")),
     ("skills/metacomputer/SECRETS.md", r"the VM takes only bounded driver sessions \(`DRIVER_MODE=bounded`\): only its `(\w+)` profile "
                                        r"\(`DRIVER_PROFILE`\) has page mode; with any other, hand the sign-in to the user",
      lambda m: page_profiles() == [m[1]] and "human-mode fills need a standard driver session" in raw(HUMAN)),
