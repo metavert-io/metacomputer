@@ -220,18 +220,29 @@ except OSError:
 rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 os._exit(rc if rc >= 0 else 128 - rc)
 """
-# ffmpeg's exit status when something ended it from outside (its own word for a signal it caught, or the signal's).
-ENDED_FROM_OUTSIDE = {255, *(128 + s for s in (signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTERM))}
+# ffmpeg's exit status when a signal ended it, and the one it gives itself both for a signal it caught and for a file that
+# macOS doesn't let it read or write ("Operation not permitted": its privacy settings, a locked file).
+ENDED_BY_SIGNAL = {128 + s for s in (signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTERM)}
+CAUGHT_OR_DENIED = 255
 
 
 def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False):
     """ffmpeg ARGS OUT, watched every FINALIZE_POLL seconds. None once it made OUT; else why there's none (OUT is
-    deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "space" (the Mac's free space came within
-    FINALIZE_GUARD of MIN_FREE: writes nobody claimed), "unchecked" (it can't be read: a drive gone), "size" (OUT past
-    LIMIT), "time" (more than SECONDS), "missing" (no ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once
-    this returns, nor once this program is gone (LEASH)."""
-    folder = os.path.dirname(os.path.abspath(out))
+    deleted): "interrupted" (STOP: Interrupts; or something ended ffmpeg), "denied" (it isn't allowed to read or write one
+    of its files), "space" (the Mac's free space came within FINALIZE_GUARD of MIN_FREE: writes nobody claimed),
+    "unchecked" (it can't be read: a drive gone), "size" (OUT past LIMIT), "time" (more than SECONDS), "missing" (no
+    ffmpeg, or one that doesn't run) or "failed". Nothing of it runs once this returns, nor once this program is gone
+    (LEASH)."""
     until = time.monotonic() + seconds if seconds else None
+    why = ffmpeg_once(args, out, min_free, stop, limit, until, quiet)
+    if why == "denied" and not os.path.lexists(out):        # (or a signal it caught: that one is over, so it's run again)
+        why = ffmpeg_once(args, out, min_free, stop, limit, until, quiet)
+    return why
+
+
+def ffmpeg_once(args, out, min_free, stop, limit, until, quiet):
+    """One run of run_ffmpeg's (UNTIL: when its time is over). "denied": or a signal ffmpeg caught."""
+    folder = os.path.dirname(os.path.abspath(out))
 
     def room():
         try:
@@ -264,7 +275,8 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
             import capture_gate
             why = ("interrupted" if stop.now() else
                    "missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else
-                   "interrupted" if proc.returncode < 0 or proc.returncode in ENDED_FROM_OUTSIDE else room() or "failed")
+                   "denied" if proc.returncode == CAUGHT_OR_DENIED else
+                   "interrupted" if proc.returncode < 0 or proc.returncode in ENDED_BY_SIGNAL else room() or "failed")
         return why
     finally:
         os.close(held)
@@ -276,6 +288,12 @@ def run_ffmpeg(args, out, min_free, stop, limit=None, seconds=None, quiet=False)
         if why is not None or proc is None or proc.returncode != 0:
             with contextlib.suppress(OSError):
                 os.unlink(out)
+
+
+def not_allowed():
+    """What to say of an ffmpeg that ended twice as it does when macOS doesn't let it read or write a file."""
+    return ("ffmpeg ended as it does when macOS doesn't let it read or write a file: System Settings > Privacy & Security > "
+            "Files and Folders, or a locked file or folder")
 
 
 def no_ffmpeg():
@@ -957,7 +975,7 @@ def finalize(mkv, mp4, min_free, stop):
             return 1
         words = {"interrupted": "it was interrupted", "size": "it grew past its size limit",
                  "limit": "it reached its size limit", "slow": "ffprobe took too long to check it",
-                 "missing": no_ffmpeg()}.get(why, "ffmpeg failed")
+                 "missing": no_ffmpeg(), "denied": not_allowed()}.get(why, "ffmpeg failed")
         print(f"metacomputer: not converted to MP4 ({words}); the partial MP4 is deleted and the .mkv is kept"
               + ("" if why == "interrupted" else " and plays as it is"), file=sys.stderr)
         return INTERRUPTED if why == "interrupted" else 1
@@ -1043,7 +1061,7 @@ def blank(a, stop):
     later = {"space": f"there isn't room for that above the {min_free / GIB:g} GiB this Mac keeps free (IMPORT_MIN_FREE_GB)",
              "unchecked": "its folder's free space can't be read (is the drive connected?)",
              "unread": "it can't be read or changed (is the drive connected?)",
-             "slow": "ffprobe took too long to check the blanked one", "missing": no_ffmpeg()}
+             "slow": "ffprobe took too long to check the blanked one", "missing": no_ffmpeg(), "denied": not_allowed()}
     if why not in later:
         try:
             os.unlink(a.file)

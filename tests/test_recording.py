@@ -2448,6 +2448,41 @@ def last_steps_checks():
               all(v[0] == 1 and "is the drive connected?" in v[1] and "deleted" not in v[1] and "kept" not in v[1] and v[2]
                   for v in got.values()), got)
 
+        # macOS doesn't let ffmpeg read or write a file (its privacy settings, a locked folder): ffmpeg ends as it does for a
+        # signal it caught, so it's run once more, and then it says that, not "interrupted", which would come back each time.
+        def finalized():
+            r = subprocess.run([sys.executable, REC, "finalize", mkv, mp4, "--min-free-gb", "0"], capture_output=True, text=True,
+                               env=env, timeout=120)
+            left = os.path.exists(mkv), os.path.exists(mp4)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(mp4)
+            return r.returncode, r.stderr, left
+
+        def allowed(got, rc):
+            return got[0] == rc and "Files and Folders" in got[1] and "interrupted" not in got[1]
+        once, got = os.path.join(td, "once"), {}
+        for name, how in (("denied", "exit 255"), ("a-signal", f'[ -e "{once}" ] || {{ : > "{once}"; exit 255; }}')):
+            stand_in("ffmpeg", only("*unfinished*", how, "ffmpeg"))
+            got[name] = [finalized()]
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(once)
+            got[name].append(blank(name))
+            os.remove(os.path.join(tools, "ffmpeg"))
+        denied, signalled = got["denied"], got["a-signal"]
+        check("ffmpeg isn't allowed to read or write a file: the .mkv is kept, a recording to blank waits, and both say so",
+              allowed(denied[0], 1) and denied[0][2] == (True, False) and allowed(denied[1], 3)
+              and denied[1][2] == [f".denied.{RID}.unfinished.mp4"], denied)
+        check("...and one that a signal ended is run again at once", signalled[0][0] == 0 and signalled[0][2] == (True, True)
+              and signalled[1][0] == 0 and signalled[1][2] == [f".a-signal.{RID}.unfinished.mp4"], signalled)
+        shutil.copy(video, private(rec, "shut", ext="mp4"))
+        os.chflags(rec, stat.UF_IMMUTABLE)
+        try:
+            got = finalized(), blank("shut", again=True)
+        finally:
+            os.chflags(rec, 0)
+        check("...so does the real ffmpeg in a locked folder", allowed(got[0], 1) and got[0][2] == (True, False)
+              and got[1][0] == 3 and got[1][2] == [f".shut.{RID}.unfinished.mp4"] and "interrupted" not in got[1][1], got)
+
         # A drive that keeps no rights: the recording gets its name all the same.
         real, f = os.chmod, private(rec, "plain", ext="mp4")
         shutil.copy(video, f)

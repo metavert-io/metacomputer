@@ -600,11 +600,11 @@ def stream_keeps_reserve():
 
 def finalize_keeps_reserve():
     """recording.py finalize claims its space (lib/storage.py's claims) before ffmpeg starts and watches the free space
-    and the MP4's size while it runs (run_ffmpeg, which blanks too); every copy from the VM and the stream count claims
+    and the MP4's size while it runs (ffmpeg_once, which blanks too); every copy from the VM and the stream count claims
     against the reserve."""
     import recording
     import inspect
-    fin, run = inspect.getsource(recording.finalize), inspect.getsource(recording.run_ffmpeg)
+    fin, run = inspect.getsource(recording.finalize), inspect.getsource(recording.ffmpeg_once)
     return (recording.FINALIZE_GUARD == 512 << 20 and recording.FINALIZE_POLL == 0.2
             and "space_claim(folder, limit + 2 * FINALIZE_GUARD, min_free" in fin and "run_ffmpeg([" in fin
             and "mp4, min_free, stop, limit=limit)" in fin
@@ -688,10 +688,11 @@ def asked_if_it_runs():
     import capture_gate
     import recording
     import inspect
-    run, bl = inspect.getsource(recording.run_ffmpeg), inspect.getsource(recording.blank)
+    run, bl = inspect.getsource(recording.ffmpeg_once), inspect.getsource(recording.blank)
     return ('"missing" if proc.returncode == 127 or not capture_gate.runs("ffmpeg") else' in run
             and "if not runs(exe," in inspect.getsource(capture_gate.ask_ffprobe)
-            and '"missing": no_ffmpeg()}' in bl and bl.index("if why not in later:") < bl.index("os.unlink(a.file)"))
+            and '"missing": no_ffmpeg(), "denied": not_allowed()}' in bl
+            and bl.index("if why not in later:") < bl.index("os.unlink(a.file)"))
 
 
 def waits_for_its_drive():
@@ -712,7 +713,7 @@ def nothing_goes_on():
     """ffmpeg runs under LEASH, which ends it once recording.py is gone; each step ends when record stop is gone."""
     import recording
     import inspect
-    rec, run = raw("bin/metacomputer"), inspect.getsource(recording.run_ffmpeg)
+    rec, run = raw("bin/metacomputer"), inspect.getsource(recording.ffmpeg_once)
     return ("LEASH, str(held)" in run and "os.killpg(0, signal.SIGKILL)" in recording.LEASH
             and all("--caller $$" in x for x in re.findall(
                 r'recording\.py" (?:finalize|blank|end-stream "\$state" --wait|save)(?:[^\n]*\\\n)*[^\n]*', rec)
