@@ -478,7 +478,7 @@ def approve_checks():
 # --- macos approve, left early ----------------------------------------------------------------------------------------
 # What a setup run needs of the stand-ins: a runner whose run lasts (its typing channel's socket, the state it had when
 # it ended: whether the owner's sitting still held the computer), a gateway, a guest that shuts down when asked.
-# FAKE_STUCK names a file that makes the run impossible to end while it's there.
+# FAKE_STUCK names a file that makes the run impossible to end while it's there; FAKE_OFF_S: how long it takes to end.
 SETUP_RUN = r"""elif a[:1] == ["run"] and a[1:2] != ["--help"]:
     import signal, socket, time
     def state_is(word):
@@ -492,6 +492,7 @@ SETUP_RUN = r"""elif a[:1] == ["run"] and a[1:2] != ["--help"]:
     def end(*_):
         if os.path.exists(os.environ["FAKE_STUCK"]):
             return
+        time.sleep(float(os.environ.get("FAKE_OFF_S") or 0))
         with open(log, "a") as f:
             f.write("run-ended " + ("held" if os.path.exists(os.environ["FAKE_SITTING"]) else "free") + "\n")
         state_is("stopped")
@@ -534,7 +535,12 @@ GUEST_OFF = r"""if "metacomputer-admin poweroff" in cmd:
         pass
     sys.exit(0)
 """
-AT_TERMINAL = ("import fcntl, os, sys, termios\nos.setsid()\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+# (The signals are a terminal's own again: a test started in the background, with &, ignores Ctrl-C, and what it starts
+# would too, for good: bash can't trap a signal that was ignored when it started.)
+AT_TERMINAL = ("import fcntl, os, signal, sys, termios\nos.setsid()\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+               "for s in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGPIPE):\n"
+               "    signal.signal(s, signal.SIG_DFL)\n"
+               "if os.environ.pop('NO_HANGUP', ''):\n    signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
                "os.dup2(0, 1)\nos.dup2(0, 2)\nos.execv(sys.argv[1], sys.argv[1:])\n")
 
 
@@ -666,11 +672,15 @@ def leaving_checks():
     b.set_consents(NONE_ON)
     t = None
     try:
-        for what, leave, rc in (("q", lambda t: t.type("q\n"), 1), ("Ctrl-C", lambda t: t.type("\x03"), 130),
-                                ("its terminal closed", lambda t: t.close(), 129),
-                                ("a kill", lambda t: os.kill(json.load(open(b.sitting))["pid"], signal.SIGTERM), 143)):
+        # (A macOS computer takes longer to shut down than the 5 s that approve waits for a line at a time.)
+        slow = {"FAKE_OFF_S": "7"}
+        for what, leave, rc, env in (
+                ("q", lambda t: t.type("q\n"), 1, {}), ("Ctrl-C", lambda t: t.type("\x03"), 130, slow),
+                ("its terminal closed", lambda t: t.close(), 129, slow),
+                ("its terminal closed, with nothing to say so (nohup)", lambda t: t.close(), 1, {"NO_HANGUP": "1"}),
+                ("a kill", lambda t: os.kill(json.load(open(b.sitting))["pid"], signal.SIGTERM), 143, slow)):
             b.off()
-            t = b.approve()
+            t = b.approve(env=b.env(**env))
             up = (b.runs(), any("--setup-typing-socket" in c and "--no-share-clipboard" not in c for c in b.runner_calls()),
                   b.agent())
             check(f"({what}: its setup run is open, with the typing channel and the shared clipboard, and an agent's read "
