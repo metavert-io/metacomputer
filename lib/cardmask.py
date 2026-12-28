@@ -404,6 +404,9 @@ def _set_aside(text):
     return _JSON_PIECES.sub(piece, text)
 
 
+_SMALL_POWER = re.compile(r"([+-]?)0*([0-9]{1,6})")
+
+
 def _card_in_number(n):
     """Whether a JSON number, as it's written, has a card number in it: before its point, after it or across it, or before
     it once its power is worked out (4.2e15; exactly, since a float keeps only some of the digits)."""
@@ -411,7 +414,8 @@ def _card_in_number(n):
         return False
     digits, _, power = n.lower().partition("e")
     before, _, after = digits.lstrip("-").partition(".")
-    every, at = before + after, len(before) + int(power or 0)
+    small = _SMALL_POWER.fullmatch(power)    # (with a larger one it's nothing or endless, to a float)
+    every, at = before + after, len(before) + (int(small[1] + small[2]) if small else 0)
     whole = (every[:max(at, 0)] + "0" * min(at - len(every), 20)).lstrip("0")
     return any(is_card(d) for d in (before, after, every, whole))
 
