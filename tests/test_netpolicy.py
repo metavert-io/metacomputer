@@ -264,6 +264,41 @@ def failure_checks():
     check("no absolute run folder: refused", rc == 3, out)
 
 
+def event_checks():
+    print("the events of a list")
+    run, logs = run_dir("v"), os.path.join(TD, "v-logs")
+    for do, args in ((net, ("allow", "--exact", "a.example.com", "b.example.com")), (net, ("allow", "--exact", "a.example.com")),
+                     (net_tty, ("allow", "--exact", "c.example.com")), (net, ("remove", "--exact", "a.example.com", "c.example.com")),
+                     (net, ("remove", "--exact", "a.example.com")), (net, ("remove", "--exact", "b.example.com")), (net_tty, ("clear",))):
+        do(run, *args, MCOMP_LOG_DIR=logs)
+
+    def sent(folder):       # how long it lasts aside: a provider's list has no end
+        with open(os.path.join(folder, "events.jsonl")) as f:
+            return [(e["type"], e["severity"], e["origin"], re.sub(r" until .*", "", e["message"]),
+                     {k: v for k, v in e["data"].items() if k not in ("minutes", "longer")}) for e in map(json.loads, f)]
+    here = sent(logs)
+    check("each change of a list is one event with its counts, never a name; a warning when it lets out more, and nothing "
+          "when the list stays as it was", [(t, s, d) for t, s, _o, _m, d in here] == [
+              ("net_allowlist_started", "info", {"names": 2}), ("net_allowlist_changed", "warn", {"names": 3, "added": 1}),
+              ("net_allowlist_changed", "info", {"names": 1, "removed": 2}), ("net_allowlist_changed", "info", {"names": 0, "removed": 1}),
+              ("net_allowlist_lifted", "warn", {"why": "cleared"})] and "example.com" not in open(os.path.join(logs, "events.jsonl")).read(), here)
+    # The same list, held by the provider of a computer elsewhere: what its adapter reads before and after each change.
+    a, b, c, there = "a.example.com", "b.example.com", "c.example.com", os.path.join(TD, "v-there")
+    seen = [{"outside": "internet"}, [a, b], [a, b], [a, b, c], [b], [b], {"outside": "off"}, {"outside": "internet"}]
+    seen = [dict({"setting": "internet"}, **(x if isinstance(x, dict) else {"outside": "allowlist", "allow": x})) for x in seen]
+    own = {"MCOMP_EVENTS_DIR": os.path.join(TD, "events"), "MCOMP_EVENTS_SPOOL": os.path.join(TD, "spool"), "MCOMP_LOG_DIR": there}
+    kept = {k: os.environ.get(k) for k in own}
+    os.environ.update(own)
+    try:
+        for i, (was, now) in enumerate(zip(seen, seen[1:])):
+            netpolicy.emit_elsewhere("box", was, now, cleared=i == len(seen) - 2)
+    finally:
+        for k, v in kept.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    check("...the same events, in the same words, for a list that a computer elsewhere has at its provider", sent(there) == here,
+          (sent(there), here))
+
+
 def end_checks():
     print("the end of a list")
     run = run_dir("e")
@@ -423,6 +458,7 @@ if __name__ == "__main__":
     print(f"(rules checked with {'the real mcomp-netgw' if GW == REAL_GW else 'a stand-in for the gateway'})")
     names_checks()
     allow_checks()
+    event_checks()
     failure_checks()
     end_checks()
     confirm_checks()

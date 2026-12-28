@@ -1333,11 +1333,15 @@ def cmd_egress(s, args):
         print("none: nothing outside the computer enforces its egress here (only its own firewall)")
         return 0
     if args.set:
-        h = hooks_for(a.name, "egress_check")
+        h, was = hooks_for(a.name, "egress_check"), None
         if h is not None:
+            was = a.egress(s["VM_NAME"])        # an allowlist of names may be in force there, and this ends it
             h.egress_check(sys.modules[__name__], s, a, st, args)
         check_firewall(s, st, a)
         out = a.apply_egress(s["VM_NAME"], args.set)
+        if was is not None:
+            import netpolicy
+            netpolicy.emit_elsewhere(s["VM_NAME"], was, out, cleared=True, setup=args.setup)
     else:
         out = a.egress(s["VM_NAME"])
     print(out.get("outside") or "unknown")

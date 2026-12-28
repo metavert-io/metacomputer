@@ -1570,7 +1570,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (261 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (264 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1608,6 +1608,7 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
 - the action log's `actions` events without arguments or typed text, one for each record (a killed relay's too; a sink added while a connection is open gets each from then on), a failed `actions verify`, and `web open-untrusted` findings by origin only;
 - the logs that commands write themselves (`sh`, `claude`, `secrets`, a refusal outside the hub, with this Mac's bash as the VM's): each record an event, once, holding only what docs/events.md says; a command doesn't wait for a sink that never answers, also when the process that sends them can't be started; with no sink for `actions`, no such process;
 - the bash helper, including a broken config that must not fail the command, and the exit hooks for `metacomputer secrets` ("vault locked") and builds;
+- every event that the shell code sends (bin/, scripts/, lib/, install.sh, get.sh, each provider's, guest's, agent's and payment rail's scripts): its family, type and severity tried on lib/events.py, and listed in docs/events.md; a call whose words can't be told from the script fails too. One that's refused doesn't disturb its command, and `events status` names it;
 - the review's fixes, one or more checks each:
   - malformed addresses in `open-untrusted`;
   - query redaction whatever the query holds, also without a scheme;
@@ -1957,7 +1958,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   pty, the rules file the gateway reads (no default reach, only the listed names, every refusal of
   config/netgw-rules.json kept, 0600), rules the gateway's own `-check-rules` refuses never replacing the ones in
   force (with the real mcomp-netgw when `vendor/bin` has it), list files that can't be read or are links stopping
-  `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring.
+  `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring;
+  the events of a list's changes (counts, no name, none for a change that changes nothing), and the same events, in the
+  same words, for a list that a computer elsewhere has at its provider. The suites of the providers that hold one run
+  `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends (tests/list_events.py:
+  a warning exactly when the adapter says the change lets out more; nothing for a refused one).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few seconds). The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
   of them), each with its manifest and page; every manifest is sound and the parts it names are in its folder (its

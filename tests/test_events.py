@@ -543,6 +543,64 @@ def command_logs(act):
           said == ["False False", "False False", "True False"], said)
 
 
+# Where the shell code is, and how it sends an event: scripts/lib.sh's emit_event FAMILY TYPE SEVERITY (or the program
+# itself, FAMILY TYPE --severity SEVERITY), the type a word, "$(...)" (what it echoes) or "$NAME" (what SHELL_GIVEN
+# finds that variable given in its file).
+SHELL_CODE = ("bin", "coding-agents", "get.sh", "guests", "install.sh", "lib", "payments", "providers", "scripts")
+SHELL_CALL = re.compile(r'\bemit_event\b(?!\(\))|/events\.py" emit\b(?! "\$fam")')          # (but emit_event's own)
+SHELL_EVENT = re.compile(r'(?:emit_event|/events\.py" emit)\s+(\w+)\s+(\w+|"\$\w+"|"\$\(.*?\)")\s+(?:--severity\s+)?(\w+)\s')
+SHELL_GIVEN = {'"$evtype"': r"\brestore_from .* (\w+)$"}
+
+
+def shell_events():
+    """What the shell code sends: {(family, type, severity): [FILE:LINE, ...]}, and the calls whose words can't be told."""
+    sent, unread = {}, []
+    for top in SHELL_CODE:
+        full = os.path.join(LAB, top)
+        for path in [full] if os.path.isfile(full) else [os.path.join(d, f) for d, _ds, fs in os.walk(full) for f in fs]:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            if not path.endswith((".sh", ".zsh")) and not re.match(r"#!.*sh\b", text):
+                continue
+            for m in SHELL_CALL.finditer(text):
+                if re.match(r"[ \t]*#", text[text.rfind("\n", 0, m.start()) + 1:]):
+                    continue                                                                   # (a comment's words)
+                at, call = f"{os.path.relpath(path, LAB)}:{text.count(chr(10), 0, m.start()) + 1}", SHELL_EVENT.match(text, m.start())
+                word = call[2] if call else ""
+                types = [word] if re.fullmatch(r"\w+", word) else re.findall(r"\becho (\w+)", word) or (
+                    re.findall(SHELL_GIVEN[word], text, re.M) if word in SHELL_GIVEN else [])
+                for t in types:
+                    sent.setdefault((call[1], t, call[3]), []).append(at)
+                if not types:
+                    unread.append(at)
+    return sent, unread
+
+
+def shell_sends(env):
+    """The events of the shell code's own are ones lib/events.py takes; one that isn't never disturbs its command, and
+    doesn't go unseen. env: a test computer's, for scripts/lib.sh."""
+    print("the events the shell code sends")
+    sent, unread = shell_events()
+    own = {"MCOMP_EVENTS_DIR": os.path.join(TD, "shell"), "MCOMP_LOG_DIR": os.path.join(TD, "shell", "logs")}
+    refused = {}
+    for (family, type_, severity), places in sorted(sent.items()):
+        r = cli("emit", family, type_, "--severity", severity, "--message", "x", "--quiet", env=own)
+        if r.returncode:
+            refused[f"{family} {type_} {severity}"] = places
+    check("every event that the shell code sends has a family, type and severity that lib/events.py takes",
+          len(sent) >= 10 and not refused and not unread, f"refused: {refused}; can't be told: {unread}")
+    page = open(os.path.join(LAB, "docs", "events.md"), encoding="utf-8").read().split("## CloudEvents types")[1].split("```")[1]
+    listed = {(family, t.strip()) for family, types in re.findall(r"metacomputer\.(\w+)\.\{([^}]*)\}", page) for t in types.split(",")}
+    check("...and docs/events.md lists it", {k[:2] for k in sent} <= listed, {k[:2] for k in sent} - listed)
+    r = subprocess.run(["bash", "-c", f'. "{LAB}/scripts/lib.sh"; emit_event security net_allowlist_changed info "text-mark" "" '
+                        'k=field-mark; emit_event lifecycle stopped warning "text-mark" ""; echo rc=$?'],
+                       capture_output=True, text=True, env=dict(env, **own), timeout=60)
+    said = cli("status", env=own).stdout
+    check("one that's refused (a type of metacomputer's own programs, a severity there isn't) never disturbs its command, and "
+          "`events status` names it", r.stdout == "rc=0\n" and not r.stderr and "security net_allowlist_changed info" in said
+          and "lifecycle stopped warning" in said and "-mark" not in said, (r.stdout, r.stderr, said))
+
+
 def late_sink(relays, fake, env):
     """A sink for `actions` added while a connection is open gets the connection's records from then on. relays: who sends
     them -> how that relay is run; fake: the stand-in server."""
@@ -2426,6 +2484,7 @@ def main():
         check("build-vm.sh's exit trap: done; failed (error); nothing for 'exists'; interrupted is info",
               btrap and rcs == [0, 1, 1, 130] and [(e["type"], e["severity"]) for e in new]
               == [("build_done", "info"), ("build_failed", "error"), ("build_failed", "info")], (rcs, new))
+        shell_sends(menv)
         r = subprocess.run([mc, "events", "watcher", "start"], capture_output=True, text=True, env=menv, timeout=60)
         pid = events.watcher_pid()
         check("events watcher start: a detached watcher, its pid in RUN_DIR", r.returncode == 0 and pid

@@ -696,6 +696,7 @@ def cmd_allow(R, s, a, st, args):
     lets out more than what's in force runs only at the user's own terminal."""
     if not st.get("instance"):
         raise R.Refused(f"{s['VM_NAME']} has no control Worker that this Mac knows of")
+    import netpolicy
     name, setting = s["VM_NAME"], (s.get("EGRESS") or "internet")
     cur = a.egress(name)
     kind, have = cur.get("outside"), list(cur.get("allow") or [])
@@ -720,6 +721,8 @@ def cmd_allow(R, s, a, st, args):
             new = cf.policy_for(allow=list(dict.fromkeys((have if kind == "allowlist" else []) + want)))
         require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
         out = a.set_policy(name, new)
+    if not args.show:
+        netpolicy.emit_elsewhere(name, cur, out, cleared=args.clear)
     if out.get("restarted"):
         start_broker(R, s, a, st)
     print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", []), "running": out.get("running"),

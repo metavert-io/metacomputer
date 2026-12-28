@@ -286,13 +286,43 @@ def gateway_running():
     return os.environ.get("MCOMP_NETGW_ALIVE") == "1"
 
 
-def emit(type_, message, data, severity=None):
+def emit(type_, message, data, severity=None, vm=None):
     """A security event (docs/events.md): counts and minutes only, never the names. Best effort, never fails."""
     try:
         import events
-        events.emit("security", type_, message, severity=severity, data=data, origin="cli")
+        events.emit("security", type_, message, severity=severity, data=data, vm=vm, origin="cli")
     except Exception:
         pass
+
+
+def emit_elsewhere(vm, was, now, cleared=False, setup=False):
+    """The same events for the list a computer elsewhere (vm) has at its provider, sent by the code that changed it.
+    was, now: what's in force before and after, as its adapter's egress() reads it; a list that stays as it was sends
+    nothing. cleared: the change ends the list (net clear, net egress). One that lets out more is a warning, as here,
+    and was made at the user's own terminal (the provider's hooks refuse it anywhere else) or by the setup."""
+    def names(p, emptied):                # a list whose last name was taken off lets nothing out until it's cleared
+        if p.get("outside") == "allowlist":
+            return set(p.get("allow") or [])
+        return set() if emptied and p.get("outside") == "off" else None
+    before, after = names(was, was.get("setting") != "off"), None if cleared else names(now, True)
+    if before == after:
+        return
+    if before is None:
+        wider = was.get("outside") not in ("internet", "open", "none")      # every name went out already
+    else:
+        wider = now.get("outside") != "off" if after is None else bool(after - before)
+    severity, where = "warn" if wider else "info", " at the terminal" if wider and not setup else ""
+    if before is None:
+        emit("net_allowlist_started", f"network allowlist started{where}: {len(after)} names", {"names": len(after)},
+             severity, vm)
+    elif after is None:
+        emit("net_allowlist_lifted", "network allowlist lifted" + where, {"why": "cleared"}, severity, vm)
+    elif wider:
+        emit("net_allowlist_changed", f"network allowlist widened{where}: {len(after)} names",
+             {"names": len(after), "added": len(after - before)}, severity, vm)
+    else:
+        emit("net_allowlist_changed", f"network allowlist narrowed: {len(after)} names",
+             {"names": len(after), "removed": len(before - after)}, severity, vm)
 
 
 def start_timer(p, expires):

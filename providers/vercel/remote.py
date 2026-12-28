@@ -499,6 +499,7 @@ def cmd_allow(R, s, a, st, args):
     force. A change whose resulting policy lets out more than the one in force only at the user's own terminal."""
     if not st.get("instance"):
         raise R.Refused(f"{s['VM_NAME']} has no sandbox that this Mac knows of")
+    import netpolicy
     name, setting = s["VM_NAME"], (s.get("EGRESS") or "internet")
     cur = a.egress(name)
     kind, have = cur.get("outside"), list(cur.get("allow") or [])
@@ -524,6 +525,8 @@ def cmd_allow(R, s, a, st, args):
         require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
         k_new, n_new = vc.policy_kind(new)
         out = a.set_egress(name, n_new, exact=True) if k_new == "allowlist" else a.apply_egress(name, "off")
+    if not args.show:
+        netpolicy.emit_elsewhere(name, cur, out, cleared=args.clear)
     print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", [])}, sort_keys=True))
     return 0
 
