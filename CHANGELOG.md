@@ -344,10 +344,11 @@ All notable changes to metacomputer are recorded here. The format follows
   then put those settings back and stop the VM, and `learn bench` waits for all of it. What a session leaves running when
   it ends by itself, or at its time limit, is ended before its task is checked. `run.json` says when a run was
   interrupted.
-- **What says to rebuild a VM names that VM** (`status`, `start`, `volume create`, `secrets bind`, `claude`, `update`,
-  the event for an interrupted build). Beside other VMs, some said `metacomputer build --replace`, which is the main or
-  default VM's; now it's `metacomputer --vm NAME build --replace`. So does the installer, in all it says to run for its
-  VM (`baseline`, `reset`, `build`, `ssh admin`, `start`), while another VM is your default computer.
+- **What says to rebuild or restore a VM names that VM** (`status`, `start`, `checkpoint`, `volume create`,
+  `secrets bind`, `claude`, `update`, the event for an interrupted build). Beside other VMs, some said
+  `metacomputer build --replace`, which is the main or default VM's; now it's `metacomputer --vm NAME build --replace`.
+  So does the installer, in all it says to run for its VM (`baseline`, `reset`, `build`, `ssh admin`, `start`), while
+  another VM is your default computer.
 - **`put .` copies the folder you're in, under its name, and `put` takes names that start with `-` or `@`**
   (`lib/guest_put.py`; docs/storage.md). `put .` and `put ..` sent everything and then failed the check, and with
   `--overwrite`, from a folder with no files in it, could empty the folder in the VM instead. Each item now has one name,

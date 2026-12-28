@@ -446,10 +446,12 @@ def hint_words(td):
                             "_", b.co], env=b.env(), capture_output=True, text=True, timeout=60)
         check("a VM without tmux, `claude`: the same", rebuild in r.stdout, (r.stdout[-300:], r.stderr[-300:]))
         files = mac_side_files()
-        bare = [f"{f}:{n}" for f in files for n, ln in enumerate(open(os.path.join(LAB, f), errors="replace"), 1)
-                if "metacomputer build --replace" in ln and not ln.lstrip().startswith("#")]
-        check("nothing that runs on this Mac says `metacomputer build --replace` without the VM's name", len(files) > 100
-              and not bare, (len(files), bare))
+        # (Usage, the name a lock is held under and what a place can do name no VM; the providers' own commands aren't covered.)
+        bare = [f"{f}:{n}" for f in files if not f.startswith("providers/") for n, ln in enumerate(open(os.path.join(LAB, f), errors="replace"), 1)
+                if re.search(r"metacomputer (build|reset|restore|baseline)\b", ln) and not ln.lstrip().startswith("#")
+                and not re.search(r'usage[=:]|vm_change_lock "|"reset": \(\("snapshots",\)', ln)]
+        check("no shared code that runs on this Mac says `metacomputer build`, `reset`, `restore` or `baseline` without the VM's name",
+              len(files) > 100 and not bare, (len(files), bare))
     finally:
         b.close()
 
