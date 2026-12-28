@@ -1176,17 +1176,22 @@ def run(td, procs):
           "the later one; with that line changed nothing shows it, and presence mode stays on", len(times) == 3
           and times[2] < times[0] and on_l is False and "older copy" not in text_l and on_m is True and "older copy" in text_m,
           (times, on_l, text_l[-300:], on_m, text_m[-300:]))
+    # A line that would be slow to read: a presence record's fields, and so many more that putting them in order takes seconds.
     v2_set("on")
     with open(log2, "a") as f:
-        f.write('{"hash":"x","op":"fill","pad":[' + "0," * (16 << 20) + '0],"seq":3}\n')
+        f.write('{"hash":"x","mac":"x","mode":"off","op":"presence","seq":3,' + ",".join(f'"k{i}":0' for i in range(1_500_000)) + "}\n")
     shutil.copy(v2_off, os.path.join(v2, "vault.json"))
-    uu = start_unlock(["--for", "5m", *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
-    used = subprocess.run(["ps", "-o", "time=", "-p", str(uu.pid)], capture_output=True, text=True).stdout.strip()
-    text_k = uu.text()
-    lock(uu)
-    seconds = sum(float(x) * 60 ** n for n, x in enumerate(reversed(used.split(":")))) if used else None
+    used, text_k = "", ""
+    try:
+        uu = start_unlock(["--for", "5m", *allow], dict(T, MCOMP_VAULT_TEST_BIOMETRY="none", **X))
+        used = subprocess.run(["ps", "-o", "time=", "-p", str(uu.pid)], capture_output=True, text=True).stdout.strip()
+        text_k = uu.text()
+        lock(uu)
+    except AssertionError as e:                                       # (not unlocked in time)
+        text_k = text_k or str(e)
+    seconds = sum(float(x) * 60 ** n for n, x in enumerate(reversed(used.split(":")))) if used else None     # its processor time
     check("...and a line longer than any record is passed over unread: it doesn't hold the unlock up, and the setting before it counts",
-          "older copy" in text_k and seconds is not None and seconds < 5, (used, text_k[-300:]))
+          "older copy" in text_k and seconds is not None and seconds < 3, (used, text_k[-300:]))
 
     # --- 7. a release build goes to the real framework: the stand-in doesn't approve it --------------------------
     # `selftest --local-auth` asks LocalAuthentication once, through the same function every approval uses, and
