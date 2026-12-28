@@ -1509,16 +1509,20 @@ def cmd_cloud(args):
                           f"cloud teardown {a.name} with that", file=sys.stderr)
             # Each is looked for where it was made (where_launched: its own region, at a provider asked one region at a
             # time), for the guard and the delete alike.
-            plan = []
+            plan, unasked = [], {}
             for e in mine:
                 try:
                     ea = where_launched(a, e, forget == e["op"])
                     rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
                     shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
-                except AdapterError:
+                except AdapterError as err:
                     if forget == e["op"] or e.get("region") not in regions:
                         raise
-                    continue    # another region, which can't be asked now: it stays listed, and in_regions says so
+                    # Another region, which couldn't be asked now: the launch stays listed, the network there stays for
+                    # it, and that region's row says why, even if it answers a moment later.
+                    unasked[e["region"]] = not_asked(a, e["region"], f"where operation {e['op']} ({e['computer']}) was "
+                                                     "launched, which stays listed", err)
+                    continue
                 if forget == e["op"] and shown:
                     raise Refused(f"operation {e['op']} has {len(shown)} {getattr(a, 'thing', 'instance')}(s) at "
                                   f"{a.manifest['label']}{' in ' + e['region'] if e.get('region') else ''} now "
@@ -1559,7 +1563,7 @@ def cmd_cloud(args):
                    "unresolved_left": [e["op"] for e in kept], **extra}
             if getattr(a, "REGIONAL_API", False):
                 out["region"] = a.api_region()
-            rest = in_regions(a, regions, delete_shared_unused)
+            rest = [unasked.get(r) or in_regions(a, [r], delete_shared_unused)[0] for r in regions]
     return cloud_answer(args, out, here, rest, unread)
 
 

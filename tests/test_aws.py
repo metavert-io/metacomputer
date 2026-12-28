@@ -3444,6 +3444,28 @@ def mh_other_regions(td):
         fresh_records(R)
 
 
+def mh_launch_not_asked(td):
+    # A lost launch in another region, which doesn't answer the look for it and answers everything after that
+    with far_mac(td, "launch") as (R, H, on, account, run):
+        east, west = account()
+        aws.AWSAPI(dict(R.CREDS), west, region="eu-west-1").make_network()
+        R.update_unresolved(lambda entries: [{"provider": "aws", "computer": "lost", "op": OP3, "since": "x", "look": "",
+                                              "region": "eu-west-1"}])
+        west.fail["DescribeInstances"] = (403, "UnauthorizedOperation", 1)
+        rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+        there = {x["region"]: x for x in out.get("other_regions", [])}
+        check("cloud teardown aws, a lost launch's region not answering the look for it and answering again right after: the "
+              "launch stays listed, its region's network stays, both are said, and the command fails", rc == 1
+              and "UnauthorizedOperation" in there.get("eu-west-1", {}).get("error", "") and west.vpcs
+              and out.get("unresolved_left") == [OP3] and [e["op"] for e in R.unresolved_launches()] == [OP3]
+              and "couldn't be asked in eu-west-1" in err and OP3 in err and "stays listed" in err, (rc, why, out, err))
+        rc, out, err, why = typed(R, run, "metacomputer cloud teardown aws")
+        there = {x["region"]: x for x in out.get("other_regions", [])}
+        check("...and the next one, which can look, finds nothing of it and deletes the network there", rc == 0
+              and "error" not in there.get("eu-west-1", {}) and not west.vpcs, (rc, why, out, err))
+        R.update_unresolved(lambda entries: [])
+
+
 def mh_own_region_down(td):
     # cloud status and teardown when the region the command works in is the one that can't be asked (EC2 down there, or a
     # policy for another region only): what's recorded elsewhere is said all the same, and nothing is deleted
@@ -3811,7 +3833,7 @@ def mh_reservation_retry(td):
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
-                   mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
+                   mh_launch_not_asked, mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
                    mh_reservations, mh_reservation_retry)
 
 
