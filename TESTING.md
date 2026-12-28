@@ -93,7 +93,7 @@ run process the stop saw end needs no second look.
 
 ## More than one VM: `tests/test_multi_vm.py`
 
-`python3 tests/test_multi_vm.py` (411 checks) needs no VM: a copy of the checkout
+`python3 tests/test_multi_vm.py` (534 checks) needs no VM: a copy of the checkout
 in a temporary folder (never this Mac's `config/local.env`, `config/vms/` or `config/default-vm`), a fake
 runner in a temporary HOME that logs every delete, a stand-in for the vault, and
 private folders for locks, events and per-VM vaults (`MCOMP_VMS_APP_DIR`). The fake runner keeps its VMs'
@@ -1737,7 +1737,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (128 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (134 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1756,6 +1756,10 @@ the rest. It checks:
   SIGTERM handling), a flooding command is cut off, an interrupted command
   stops the script, and a FIFO or `/dev/zero` link planted in the run folder
   changes nothing;
+- SIGINT, SIGTERM and SIGHUP are the caller's again after a run, also when its log
+  fails at the end; one that comes while the result is logged is passed on to the
+  caller, and one while the output is checked for secrets ends with 130, saying the
+  script had already ended;
 - the hostile VM: endless stdout, endless stderr and one endless line are cut
   off at the wire limit; a VM that stops reading stdin or never answers is
   given up at the deadline; 29 malformed answers (wrong types, exit code 256,
@@ -1813,7 +1817,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (144 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (151 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -1840,6 +1844,10 @@ checks:
 - `renew`: `secrets token renew ID [--ttl]` for the session's token and its new expiry
   recorded, a refused renewal (125, the vault's reason and the token's id, the expiry kept), no renewal after `stop` (6), and the
   warning on `send` and `status` when fewer than 10 minutes are left;
+- a stop while the user is asked for the token ends `start` (SIGINT, SIGTERM, SIGHUP) and
+  `renew` (SIGTERM) with 130, and an approval given later makes or renews nothing; one
+  while Claude Code is being installed revokes the token; one as the session's record is
+  written leaves the record, with which `stop --revoke` ends both;
 - the VM's text: field-like lines in a screen stay text, and a VM whose tmux hands
   back OSC 52, a screen clear or a bidi override has them shown escaped, plain and
   `--json`;
@@ -2012,7 +2020,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `--profile=DIR`, another spelling of the path or a relative path from its own working folder, and Chrome with
   `--user-data-dir`, block the delete; bad names
   are refused; a delete removes the profile without following a link inside it.
-- `python3 tests/test_guest_import.py` (54 checks; needs ffmpeg): files copied from the
+- `python3 tests/test_guest_import.py` (87 checks; needs ffmpeg): files copied from the
   VM (`lib/guest_import.py`). A fake `ssh` and Lume stand in for a hostile VM whose tar
   stream holds a link named `x-contact.png` pointing at a Mac file, a FIFO, a hard link,
   a device, a folder link with a file behind it, absolute and `..` names and names with
@@ -2021,6 +2029,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   finish` (which builds contact sheets), `get` and `recordings --sync`. A link already on
   the Mac where a file arrives is replaced, not written through; a stream cut off
   part-way keeps only whole files; `contact-sheet` refuses an output that's a link.
+  Two names the Mac's disk takes for one (another case, an accent written another way, a
+  file and a folder, one that's already on the Mac): the first stays, the other is left
+  out, named and not counted, and `get`, `recordings --sync` and a task's evidence say
+  that the copy isn't whole.
   Limits against a hostile stream: the size, free-space and entry limits; a GNU
   long-name or pax header claiming 100 MB is refused before its payload is read; a
   chain of extension headers, global pax headers past their cap and GNU sparse
@@ -2514,7 +2526,10 @@ results, window titles, app names, typed text, errors and the model's own text.
 ## Storage: `tests/test_storage.py`, `tests/test_storage_vm.py`
 
 `python3 tests/test_storage.py` needs no VM (about 10 s). It works in a temporary
-registry and data folder and checks: `VOLUMES` / `REFDISKS` parsing (default and custom
+registry and data folder and checks: the names `put` gives its items (`.`, `..`, a path
+that ends in `/`, a name that starts with `-` or `@`, a folder with no files, with and
+without `--overwrite`), with the VM's half refusing one that isn't an item's plain name (its
+deletes only written down there, in a sandbox that forbids them); `VOLUMES` / `REFDISKS` parsing (default and custom
 mount points; system folders, dot-folders and the home folder refused) and that the VM's
 helper agrees on every mount point; the folders that may never go into the VM (personal
 folders and their parents, Library and iCloud Drive, dot-folders, `SSH_DIR`, the checkout,

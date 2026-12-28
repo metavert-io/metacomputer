@@ -931,8 +931,8 @@ def test_stopped_runs():
         check("a task's time limit: a helper of the session that doesn't end when asked is ended too, before the check",
               rc == 0 and left == [] and asked[-2:] == STOPPED and not [a for a in asked if "still there" in a]
               and (rec.get("session") or {}).get("timed_out") is True, (rc, left, asked, out[-400:]))
-        rc, out, asked, left = go([sys.executable, "-B", "-c", drive, co, "", "short"], "ends")
-        rec = json.loads(text(os.path.join("results", "r", "short", "result.json")) or "{}")
+        rc, out, asked, left = go([sys.executable, "-B", "-c", drive, co, "", "calc-arith"], "ends")
+        rec = json.loads(text(os.path.join("results", "r", "calc-arith", "result.json")) or "{}")
         check("a session that ends by itself and leaves a helper behind: the same, and it counts as ended by itself",
               rc == 0 and left == [] and not [a for a in asked if "still there" in a] and put_back()
               and (rec.get("session") or {}).get("timed_out") is False and rec["session"].get("exit") == 0, (rc, left, asked, out[-400:]))
