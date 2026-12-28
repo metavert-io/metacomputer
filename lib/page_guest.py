@@ -458,15 +458,25 @@ def console_and_network(b, keep_query=False):
             "requests_total": len(timing), "slowest": [{"url": t["url"], "ms": t["ms"]} for t in slow]}
 
 
-PERF_JS = r"""(() => {
+# A form's fields, and a document's named forms and pictures, take the place of its own properties of the same name. So the
+# scripts for a page ask nothing right off an element or the document (el.name): of() reads and ask() calls what every element
+# has, whatever the page calls its fields.
+OWN_JS = r"""
+  const of = (el, name) => Reflect.get(Object.getPrototypeOf(el), name, el), ask = (el, name, ...a) => of(el, name).apply(el, a);
+  const tag = el => of(el, 'tagName').toUpperCase(), attr = (el, name) => ask(el, 'getAttribute', name) || '';
+  const find = (el, what) => Array.from(ask(el, 'querySelectorAll', what));"""
+
+PERF_JS = r"""(() => {""" + OWN_JS + r"""
   const n = performance.getEntriesByType('navigation')[0] || {};
   const lcp = (window.__mcompLCP || null);
   const r = x => (typeof x === 'number' ? Math.round(x) : null);
   return {ttfb_ms: r(n.responseStart), dom_content_loaded_ms: r(n.domContentLoadedEventEnd), load_ms: r(n.loadEventEnd),
           largest_contentful_paint_ms: r(lcp), transfer_bytes: r(n.transferSize),
           resources: performance.getEntriesByType('resource').length,
-          title: document.title, url: location.href};
+          title: of(document, 'title'), url: location.href};
 })()"""
+
+WIDER_JS = "(() => {" + OWN_JS + " return of(of(document, 'documentElement'), 'scrollWidth') > innerWidth + 1; })()"
 
 LCP_PRELOAD = ("try { new PerformanceObserver(l => { for (const e of l.getEntries()) window.__mcompLCP = e.startTime; })"
                ".observe({type: 'largest-contentful-paint', buffered: true}); } catch (e) {}")
@@ -488,11 +498,11 @@ try {
 } catch (e) {}
 """
 
-GPU_PROBE = r"""(async () => {
+GPU_PROBE = r"""(async () => {""" + OWN_JS + r"""
   const out = {webgl: null, webgl2: null, webgpu: null,
                page: window.__mcompGPU ? JSON.parse(JSON.stringify(window.__mcompGPU)) : null};   // before the probe's own calls
   for (const k of ['webgl', 'webgl2']) {
-    try { const c = document.createElement('canvas'); const gl = c.getContext(k);
+    try { const c = ask(document, 'createElement', 'canvas'); const gl = c.getContext(k);
       if (gl) { const e = gl.getExtension('WEBGL_debug_renderer_info');
         out[k] = {renderer: e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
                   version: gl.getParameter(gl.VERSION)}; } else out[k] = {unavailable: true}; }
@@ -510,59 +520,120 @@ GPU_PROBE = r"""(async () => {
   return out;
 })()"""
 
-READ_JS = r"""((max) => {
-  const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','NAV','FOOTER','HEADER','ASIDE','FORM','SVG','IFRAME','BUTTON']);
-  const score = el => { let t = 0; for (const p of el.querySelectorAll('p')) t += (p.innerText || '').length; return t; };
-  let root = document.querySelector('article') || document.querySelector('main') || document.querySelector('[role=main]');
-  if (!root) { let best = document.body, bs = 0;
-    for (const el of document.querySelectorAll('div,section')) { const s = score(el); if (s > bs) { bs = s; best = el; } }
-    root = best; }
-  const out = []; let n = 0;
-  const walk = el => {
-    if (n > max) return;
-    for (const c of el.children) {
-      if (skip.has(c.tagName) || c.hidden || c.getAttribute('aria-hidden') === 'true') continue;
-      const st = getComputedStyle(c); if (st.display === 'none' || st.visibility === 'hidden') continue;
-      const tag = c.tagName; const txt = (c.innerText || '').trim().replace(/\s+/g, ' ');
-      if (/^H[1-6]$/.test(tag)) { if (txt) { out.push('#'.repeat(+tag[1]) + ' ' + txt); n += txt.length; } }
-      else if (tag === 'P' || tag === 'BLOCKQUOTE' || tag === 'PRE' || tag === 'FIGCAPTION') { if (txt) { out.push((tag === 'BLOCKQUOTE' ? '> ' : '') + txt); n += txt.length; } }
-      else if (tag === 'LI') { if (txt) { out.push('- ' + txt); n += txt.length; } }
-      else if (tag === 'TABLE') { for (const r of c.querySelectorAll('tr')) { const cells = Array.from(r.children).map(x => (x.innerText || '').trim().replace(/\s+/g, ' ')); out.push('| ' + cells.join(' | ') + ' |'); n += cells.join('').length; } }
-      else walk(c);
+# The page's text as a person sees it, in reading order and each piece once: what stands right in a div, a section, a span or
+# an element of the page's own as well as in paragraphs, headings, lists and tables; what's in a form; and what's in an open
+# shadow root, with what's put in its slots where it shows. Text that runs on in one line stays together, and boxes with a gap
+# between them are read apart. Left out: what's hidden, menus, the page's own header, footer and side columns (an article's or a
+# section's are its text), buttons, and what's in fields.
+READ_JS = r"""((max) => {""" + OWN_JS + r"""
+  const SKIP = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|IFRAME|NAV|BUTTON|SELECT|TEXTAREA|DATALIST)$/;
+  const PHRASE = /^(A|ABBR|B|BDI|BDO|CITE|CODE|DATA|DEL|DFN|EM|FONT|I|INS|KBD|LABEL|MARK|OUTPUT|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|TIME|U|VAR)$/;
+  const tidy = t => String(t || '').trim().replace(/\s+/g, ' '), long = els => els.reduce((n, el) => n + tidy(of(el, 'innerText')).length, 0);
+  const main = find(document, 'article,main,[role=main]');        // the page's main part; if it marks none, a guess: what holds most of its paragraphs
+  let guess = null, bulk = Math.max(0, ...main.map(el => long([el])));
+  if (!main.length) for (const el of find(document, 'div,section')) { const s = long(find(el, 'p')); if (s > bulk) { bulk = s; guess = el; } }
+  let out = [], run = '', n = 0, plain = false, last = null, apart = false;       // last: where the last text ended; apart: a box began or ended since
+  const put = t => { if (t) { out.push(t); n += t.length; } };
+  const flush = () => { const t = run.replace(/ *\n */g, '\n').replace(/ +/g, ' ').replace(/\n{3,}/g, '\n\n').trim(); run = ''; put(t); };
+  const hidden = (el, st) => of(el, 'hidden') || attr(el, 'aria-hidden') === 'true' || st.display === 'none' || st.contentVisibility === 'hidden' ||
+    (st.opacity === '0' && /^(fixed|absolute)$/.test(st.position));        // a closed dialog or tooltip; in the page's flow it fades in when it's scrolled to
+  const shows = (el, top) => { for (; el !== top; el = of(el, 'parentNode')) if (hidden(el, getComputedStyle(el))) return false; return true; };
+  const kids = el => { const l = tag(el) === 'SLOT' ? ask(el, 'assignedNodes') : []; return l.length ? l : of(of(el, 'shadowRoot') || el, 'childNodes'); };
+  const gap = (a, b, size) =>         // more than a fifth of the letters' size between two texts of one line, or between two boxes
+    (apart || Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2) &&
+    Math.min(Math.abs(b.left - a.right), Math.abs(a.left - b.right)) > size / 5;
+  const words = el => {         // all of an element's text as one piece
+    const kept = [out, run, n, plain]; [out, run, plain] = [[], '', true]; walk(el, true); flush();
+    const t = tidy(out.join(' ')); [out, run, n, plain] = kept; return t; };
+  const links = el => {         // a row of nothing but links, beside a longer main part: a menu (a list of them in a part that's a guess is its text)
+    const l = find(el, 'a[href]'); let t = tidy(of(el, 'innerText'));
+    if (l.length < 3 || t.length >= bulk || (guess && ask(guess, 'contains', el) && find(el, 'li').length)) return false;
+    for (const a of l) t = t.replace(tidy(of(a, 'innerText')), ''); return !/[\p{L}\p{N}]/u.test(t); };
+  const table = (el, within) => {
+    const top = of(el, 'caption'); if (top && shows(top, el)) put(words(top));
+    const layout = find(el, 'table').some(x => shows(x, el));
+    for (const r of of(el, 'rows')) { if (n > max) return; const cells = Array.from(of(r, 'cells')).filter(c => shows(c, el));
+      if (layout) { for (const c of cells) { walk(c, within); flush(); } }        // its cells are read in turn
+      else { const t = cells.map(words); if (t.some(Boolean)) put('| ' + t.join(' | ') + ' |'); } } };
+  const walk = (el, within) => {
+    const own = getComputedStyle(el), box = /flex|grid/.test(own.display);
+    for (const c of kids(el)) {
+      if (n + run.length > max) return;
+      const type = of(c, 'nodeType');
+      if (type === 3) {
+        if (!c.data.trim()) { if (!box) run += ' '; continue; }
+        const r = new Range(); r.selectNodeContents(c); const at = ask(r, 'getClientRects');
+        if (own.visibility !== 'visible' || own.fontSize === '0px' || !at.length) continue;
+        const t = c.data.replace(/^pre|break-spaces/.test(own.whiteSpace) ? /[^\S\n]+/g : /\s+/g, ' ');
+        if (last && gap(last, at[0], parseFloat(own.fontSize))) run += ' ';
+        run += own.textTransform === 'uppercase' ? t.toUpperCase() : t; last = at[at.length - 1]; apart = false;
+        continue; }
+      if (type !== 1) continue;
+      const t = tag(c), st = getComputedStyle(c), role = attr(c, 'role');
+      if (t === 'BR') { run += '\n'; continue; }
+      if (hidden(c, st)) continue;
+      if (SKIP.test(t) || role === 'button') { run += ' '; continue; }
+      if (!within && (/^(HEADER|FOOTER|ASIDE)$/.test(t) || /^(banner|navigation|complementary|contentinfo)$/.test(role))) continue;
+      const inside = within || main.includes(c) || t === 'SECTION';
+      const typed = !plain && /^(H[1-6]|P|BLOCKQUOTE|PRE|FIGCAPTION|LI|TABLE)$/.test(t);
+      if (!typed && (/^(inline|contents|ruby|table-cell$)|math/.test(st.display) || (box && PHRASE.test(t)))) {
+        const edge = !/^(inline|contents|ruby.*)$/.test(st.display);
+        apart ||= edge; walk(c, inside); apart ||= edge;
+        continue; }
+      if (!inside && links(c)) continue;
+      flush();
+      if (typed && t === 'TABLE') table(c, inside);
+      else if (typed) { const w = words(c); if (w) put((/^H/.test(t) ? '#'.repeat(+t[1]) + ' ' : t === 'BLOCKQUOTE' ? '> ' : t === 'LI' ? '- ' : '') + w); }
+      else if (t === 'DETAILS' && !of(c, 'open')) { const s = Array.from(of(c, 'children')).find(x => tag(x) === 'SUMMARY'); if (s) walk(s, inside); }
+      else walk(c, inside);
+      flush();
     }
   };
-  walk(root);
+  walk(of(document, 'body') || of(document, 'documentElement'), false); flush();
   const text = out.join('\n\n');
-  return {title: document.title, url: location.href, lang: document.documentElement.lang || '',
-          text: text.slice(0, max), chars: text.length, links: document.links.length,
-          headings: Array.from(document.querySelectorAll('h1,h2,h3')).slice(0, 60).map(h => (h.innerText || '').trim().slice(0, 200))};
+  return {title: of(document, 'title'), url: location.href, lang: of(of(document, 'documentElement'), 'lang') || '',
+          text: text.slice(0, max), chars: text.length, links: of(document, 'links').length,
+          headings: find(document, 'h1,h2,h3').slice(0, 60).map(h => (of(h, 'innerText') || '').trim().slice(0, 200))};
 })"""
 
-ELEMENTS_JS = r"""(() => {
-  const els = []; let i = 0;
-  const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
+# How an element is named and whether it's shown: the same for the read that numbers it and for the action that finds it
+# again. was: what the read's record keeps of it and an action compares (never what's typed in it: a filled field stays
+# the same field), with the words a button or a link shows whatever it's named by.
+ELEMENT_JS = OWN_JS + r"""
+  const cut = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag(el));
   const label = el => {          // a field's name comes from its label and attributes, never from what's in it
-    if (el.labels && el.labels[0]) return el.labels[0].innerText;
-    const a = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') ||
-              el.getAttribute('name') || '';
+    const l = of(el, 'labels'); if (l && l[0]) return of(l[0], 'innerText');
+    const a = attr(el, 'aria-label') || attr(el, 'placeholder') || attr(el, 'title') || attr(el, 'name');
     if (a || field(el)) return a;
-    return el.innerText || '';
+    return of(el, 'innerText');
   };
-  const secretish = el => el.type === 'password' || /one-time-code/i.test(el.autocomplete || '');
-  for (const el of document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=link],[contenteditable=true]')) {
-    const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
-    if (r.width === 0 || r.height === 0 || st.visibility === 'hidden' || st.display === 'none') continue;
-    if (el.type === 'hidden') continue;
-    const ref = 'e' + (++i); el.setAttribute('data-mcomp-ref', ref);
-    els.push({ref, tag: el.tagName.toLowerCase(), type: (el.getAttribute('type') || '').toLowerCase(),
-              role: el.getAttribute('role') || '', name: String(label(el)).trim().replace(/\s+/g, ' ').slice(0, 200),
-              value: secretish(el) ? '' : String(el.value === undefined ? '' : el.value).slice(0, 200),
-              checked: !!el.checked, disabled: !!el.disabled,
-              options: el.tagName === 'SELECT' ? Array.from(el.options).slice(0, 50).map(o => o.text.slice(0, 80)) : undefined});
+  const named = el => ({tag: tag(el).toLowerCase(), type: attr(el, 'type').toLowerCase(), role: attr(el, 'role'), name: cut(label(el))});
+  const shown = el => { const r = ask(el, 'getBoundingClientRect'); const st = getComputedStyle(el);
+    return r.width !== 0 && r.height !== 0 && st.visibility !== 'hidden' && st.display !== 'none' && of(el, 'type') !== 'hidden'; };
+  const was = el => { const {tag: t, type, role, name} = named(el), edited = of(el, 'isContentEditable');
+    const words = !field(el) ? edited ? '' : of(el, 'innerText') : tag(el) === 'INPUT' && /^(submit|button|reset|image)$/.test(of(el, 'type')) ? of(el, 'value') : '';
+    return [t, type, role, edited ? attr(el, 'aria-label') : name, cut(words)]
+      .map(v => v.replace(/[\ud800-\udfff]/gu, '\ufffd')); };        // (half an emoji doesn't come back as it went)
+"""
+
+# Numbers what can be used on the page. Every earlier read's marks go first, and this read's carry its own id: an element
+# the page put away with an old mark and brings back is never taken for the one that has its number now.
+ELEMENTS_JS = r"""((read) => {
+  const els = []; let i = 0;""" + ELEMENT_JS + r"""
+  const secretish = el => of(el, 'type') === 'password' || /one-time-code/i.test(of(el, 'autocomplete') || '');
+  for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');
+  for (const el of find(document, 'a[href],button,input,select,textarea,[role=button],[role=link],[contenteditable=true]')) {
+    if (!shown(el)) continue;
+    const ref = 'e' + (++i); ask(el, 'setAttribute', 'data-mcomp-ref', ref + '-' + read);
+    els.push({ref, was: was(el), ...named(el),
+              value: secretish(el) ? '' : String(of(el, 'value') === undefined ? '' : of(el, 'value')).slice(0, 200),
+              checked: !!of(el, 'checked'), disabled: !!of(el, 'disabled'),
+              options: tag(el) === 'SELECT' ? Array.from(of(el, 'options')).slice(0, 50).map(o => of(o, 'text').slice(0, 80)) : undefined});
     if (els.length >= 400) break;
   }
-  return {title: document.title, url: location.href, elements: els};
-})()"""
+  return {title: of(document, 'title'), url: location.href, elements: els};
+})"""
 
 
 def gpu_summary(b, url, wait):
@@ -614,12 +685,12 @@ def run(action, a):
             out = {"screenshot": b.screenshot(f"{device or 'page'}-{engine}"), "timing": b.evaluate(PERF_JS),
                    "viewport": b.evaluate("({w: innerWidth, h: innerHeight, dpr: devicePixelRatio, "
                                           "touch: navigator.maxTouchPoints, ua: navigator.userAgent})"),
-                   "overflow_x": b.evaluate("document.documentElement.scrollWidth > innerWidth + 1")}
+                   "overflow_x": b.evaluate(WIDER_JS)}
         elif action == "page-open":
             b.emulate()
             b.navigate(url, wait)
-            out = b.evaluate(ELEMENTS_JS)
-            out["session"] = save_page(a.get("name") or "default", b)
+            out, read = read_elements(b)
+            out["session"] = save_page(a.get("name") or "default", b, read)
             keep = True
         else:
             raise Fail(f"unknown action {action}")
@@ -638,20 +709,30 @@ def state_path(name):
     return os.path.join(STATE_DIR, name + ".json")
 
 
-def save_page(name, b):
+def read_elements(b):
+    """The page's elements, each with its ref, and what the page's record keeps of this read: its id, and what each ref was."""
+    read = os.urandom(8).hex()
+    out = b.evaluate(f"({ELEMENTS_JS})({json.dumps(read)})")
+    return out, {"read": read, "refs": {e["ref"]: e.pop("was") for e in out["elements"]}}
+
+
+def save_page(name, b, read):
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    p = state_path(name)
     old = load_page(name, missing_ok=True)
     if old:
         close_page(old)
-    rec = {"name": name, "engine": b.engine, "port": b.port, "pid": b.proc.pid, "profile": b.profile, "ctx": b.ctx,
-           "started": int(time.time())}
+    write_page({"name": name, "engine": b.engine, "port": b.port, "pid": b.proc.pid, "profile": b.profile, "ctx": b.ctx,
+                "started": int(time.time()), **read})
+    end_session(b)                       # the browser stays; later calls connect again
+    return name
+
+
+def write_page(rec):
+    p = state_path(rec["name"])
     fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(rec, f)
     os.replace(p + ".tmp", p)
-    end_session(b)                       # the browser stays; later calls connect again
-    return name
 
 
 def end_session(b):
@@ -708,29 +789,37 @@ class Kept(Browser):
             self.ctx = tree["contexts"][0]["context"]
 
 
-SET_JS = r"""((ref, kind, value) => {
-  const el = document.querySelector('[data-mcomp-ref="' + ref + '"]');
-  if (!el) return {ok: false, why: 'no element ' + ref + ' (read the page again: web page read)'};
+# Acts on the one element that has a ref, and only while it's still what the last read said it was: the page can put a mark on
+# a second element, move it to another, or change the element itself.
+SET_JS = r"""((mark, before, ref, kind, value) => {""" + ELEMENT_JS + r"""
+  const put = (el, name, value) => Reflect.set(Object.getPrototypeOf(el), name, value, el);
+  const no = why => ({ok: false, why: why + ' (read the page again: web page read)'});
+  const all = find(document, '[data-mcomp-ref="' + mark + '"]'), el = all[0];
+  if (!el) return no('no element ' + ref);
+  if (all.length > 1) return no('more than one element has the ref ' + ref + ' now');
+  if (!shown(el)) return no(ref + ' is hidden now');
+  if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(ref + ' has changed since the page was read');
+  if (kind === 'look') return {ok: true};
   const secret = () => {
-    const lbl = [el.autocomplete, el.name, el.id, el.getAttribute('aria-label'), el.placeholder,
-                 el.labels && el.labels[0] ? el.labels[0].innerText : ''].join(' ');
-    return el.type === 'password' || /one-time-code|one[- ]?time|\botp\b|2fa|verification code|security code|passcode/i.test(lbl);
+    const l = of(el, 'labels'), lbl = [of(el, 'autocomplete'), of(el, 'name'), of(el, 'id'), attr(el, 'aria-label'), of(el, 'placeholder'),
+                                       l && l[0] ? of(l[0], 'innerText') : ''].join(' ');
+    return of(el, 'type') === 'password' || /one-time-code|one[- ]?time|\botp\b|2fa|verification code|security code|passcode/i.test(lbl);
   };
   const NO = {ok: false, why: 'a password or one-time-code field: fill it with metacomputer secrets fill --human (or secrets code), never web page fill'};
   if (kind !== 'click' && secret()) return NO;
-  el.scrollIntoView({block: 'center'}); el.focus();
+  ask(el, 'scrollIntoView', {block: 'center'}); ask(el, 'focus');
   if (kind !== 'click' && secret()) return NO;          // a page can change a field when it's focused
-  if (kind === 'click') { el.click(); return {ok: true}; }
-  if (kind === 'select') { const o = Array.from(el.options || []).find(o => o.text.trim() === value || o.value === value);
-    if (!o) return {ok: false, why: 'no such option'}; el.value = o.value; }
-  else if (el.isContentEditable) { el.textContent = value; }
-  else { const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  if (kind === 'click') { ask(el, 'click'); return {ok: true}; }
+  if (kind === 'select') { const o = Array.from(of(el, 'options') || []).find(o => of(o, 'text').trim() === value || of(o, 'value') === value);
+    if (!o) return {ok: false, why: 'no such option'}; put(el, 'value', of(o, 'value')); }
+  else if (of(el, 'isContentEditable')) { put(el, 'textContent', value); }
+  else { const proto = tag(el) === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const set = Object.getOwnPropertyDescriptor(proto, 'value').set; set.call(el, value); }
   if (kind !== 'click' && secret()) {                  // ...or while it's filled: take the value back out
-    try { if (el.isContentEditable) el.textContent = ''; else el.value = ''; } catch (e) {}
+    try { put(el, of(el, 'isContentEditable') ? 'textContent' : 'value', ''); } catch (e) {}
     return NO; }
-  el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
-  return {ok: true, value_now: el.type === 'password' ? '' : String(el.value === undefined ? el.textContent : el.value).slice(0, 200)};
+  for (const what of ['input', 'change']) ask(el, 'dispatchEvent', new Event(what, {bubbles: true}));
+  const now = of(el, 'value'); return {ok: true, value_now: of(el, 'type') === 'password' ? '' : String(now === undefined ? of(el, 'textContent') : now).slice(0, 200)};
 })"""
 
 
@@ -745,18 +834,25 @@ def page_action(action, a):
         ref = a.get("ref") or ""
         if action != "page-read" and not re.fullmatch(r"e\d{1,5}", ref):
             raise Fail("give an element's ref from web page read (like e12)")
+        refs = rec.get("refs") if isinstance(rec.get("refs"), dict) else {}        # (none in an earlier version's record)
+        if action != "page-read" and ref not in refs:
+            raise Fail(f"no element {ref} (read the page again: web page read)")
+        mark = f"{ref}-{rec.get('read')}"
+
+        def act(kind, value=""):
+            return k.evaluate(f"({SET_JS})({', '.join(json.dumps(x) for x in (mark, refs[ref], ref, kind, value))})")
         if action == "page-read":
-            out = k.evaluate(ELEMENTS_JS)
+            out, read = read_elements(k)
+            write_page({**rec, **read})
             if a.get("text"):
                 out["readable"] = k.evaluate(f"({READ_JS})({min(MAX_READ, int(a.get('max_chars', 20000)))})")
         elif action in ("page-fill", "page-select"):
             value = a.get("value")
             if not isinstance(value, str) or len(value) > 10000:
                 raise Fail("give the value as text (at most 10000 characters)")
-            out = k.evaluate(f"({SET_JS})({json.dumps(ref)}, {json.dumps('select' if action == 'page-select' else 'fill')}, "
-                             f"{json.dumps(value)})")
+            out = act("select" if action == "page-select" else "fill", value)
         elif action == "page-click":
-            out = k.evaluate(f"({SET_JS})({json.dumps(ref)}, 'click', '')")
+            out = act("click")
             k.sess.pump(float(a.get("wait", 1.5)))
         elif action == "page-upload":
             path = os.path.expanduser(a.get("path") or "")
@@ -764,12 +860,14 @@ def page_action(action, a):
                 raise Fail("give the full path of a file in the VM to upload")
             if k.engine != "firefox":
                 raise Fail("uploads through web page are for Firefox; Chrome has browser_set_input_files")
-            node = k.sess.send("browsingContext.locateNodes", {"context": k.ctx, "locator": {
-                "type": "css", "value": f'[data-mcomp-ref="{ref}"]'}}).get("nodes") or []
-            if not node:
-                raise Fail(f"no element {ref} (read the page again)")
-            k.sess.send("input.setFiles", {"context": k.ctx, "element": {"sharedId": node[0]["sharedId"]}, "files": [path]})
-            out = {"ok": True, "uploaded": os.path.basename(path)}
+            out = act("look")
+            if out.get("ok"):
+                node = k.sess.send("browsingContext.locateNodes", {"context": k.ctx, "locator": {
+                    "type": "css", "value": f'[data-mcomp-ref="{mark}"]'}}).get("nodes") or []
+                if len(node) != 1:
+                    raise Fail(f"{ref} isn't one element any more (read the page again: web page read)")
+                k.sess.send("input.setFiles", {"context": k.ctx, "element": {"sharedId": node[0]["sharedId"]}, "files": [path]})
+                out = {"ok": True, "uploaded": os.path.basename(path)}
         else:
             raise Fail(f"unknown action {action}")
         out["engine"] = k.engine

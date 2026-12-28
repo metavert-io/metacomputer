@@ -143,7 +143,7 @@ Each runs in its own throwaway browsers and writes `report.md`, `report.json` an
 | `metacomputer web a11y URL [--browser chrome\|firefox]` | an accessibility smoke check: unlabelled controls, images without text alternatives, missing headings, vague links. Chrome finds more |
 | `metacomputer web open-untrusted URL [--watch 10]` | "what does this link do / is it safe to open": server and in-page redirects, the final page, password prompts, downloads started (which stay in the VM). Nothing on the page is clicked |
 | `metacomputer web debug URL [--browser chrome\|firefox] [--device D]` | "why is my page broken / slow": console errors and warnings, uncaught errors, failed and slowest requests, timings (first byte, DOM ready, load, largest paint), a screenshot. Query strings are cut from URLs |
-| `metacomputer web read URL [--max-chars N]` | a long page you need to read: its main text as Markdown, far cheaper than reading the tree |
+| `metacomputer web read URL [--max-chars N]` | a long page you need to read: its text as Markdown, forms and tables too, far cheaper than reading the tree. Menus, the page's own header, footer and side columns, buttons and what's in fields are left out: read those from the tree |
 | `metacomputer web gpu [URL] [--browser chrome\|firefox\|both]` | "does my WebGL / WebGPU page run": the renderer, the WebGPU adapter, whether the page asked for one, GPU errors, a screenshot |
 | `metacomputer web responsive URL --device iphone-15,pixel-8,ipad-air` | phones and tablets: size, pixel ratio, touch and user agent emulated (Chrome; Firefox gets the size and ratio), and whether the page scrolls sideways |
 
@@ -156,8 +156,8 @@ Options: `--task NAME` puts the results in that task's folder, `--record` record
 ## Precise mode in Firefox: `metacomputer web page`
 
 1. `metacomputer web page open URL [--name N] [--device D] [--downloads ~/Downloads/x]` starts a Firefox of its own on the VM's desktop and lists the page's controls: `e12  input[text]  'Name'`.
-2. `web page fill REF VALUE`, `select REF OPTION`, `click REF`, `upload REF ~/file` act on them exactly (fills fire the page's input and change events).
-3. `web page read [--text]` lists them again (refs are renewed on each read) and, with `--text`, the main text. Check the outcome there.
+2. `web page fill REF VALUE`, `select REF OPTION`, `click REF`, `upload REF ~/file` act on them exactly (fills fire the page's input and change events). When a ref's control is gone, hidden or changed since the last read, they refuse and say to read the page again: do that, then use the new ref.
+3. `web page read [--text]` lists them again (each read gives out new refs; the earlier ones are no good after it) and, with `--text`, the page's text. Check the outcome there.
 4. `web page close` ends it. Each page is kept under its `--name` until then.
 
 It refuses password and one-time-code fields: those go through `metacomputer secrets fill --human` or `secrets code`. It shows as an automated browser, so sign-ins and account pages stay in human mode.

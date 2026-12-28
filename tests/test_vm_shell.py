@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import pty
+import select
 import selectors
 import shutil
 import signal
@@ -364,7 +365,8 @@ def env_for(td, **extra):
                MCOMP_ACTION_LOG_KEY=os.path.join(td, "keys", "action-log"), MCOMP_VM_NAME="testvm",
                MCOMP_GUEST_USER="cua", XDG_RUNTIME_DIR=os.path.join(td, "xdg"),
                MCOMP_SSH_PORT=str(SSH_PORT),   # this run's own: no other run's (or real) connection is this "VM"'s
-               MCOMP_SESSIONS_DIR=os.path.join(td, "sessions"))   # lib/sessionvm.py's records: never the account's
+               MCOMP_SESSIONS_DIR=os.path.join(td, "sessions"),   # lib/sessionvm.py's records: never the account's
+               MCOMP_EVENTS_DIR=os.path.join(td, "events"))       # ...nor its event sinks
     env.pop("DISPLAY", None)
     env.update({k: str(v) for k, v in extra.items()})
     return env
@@ -1122,6 +1124,152 @@ def signal_checks(td):
           deaf and p.returncode == 130 and gone(pidfile) and el < 15, (deaf, p.returncode, gone(pidfile), el))
 
 
+HANDLERS = r'''
+import json, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import vm_shell
+got, out = [], {}
+SIGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, lambda n, _f: got.append("TERM"))
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+mine = [signal.getsignal(s) for s in SIGS]
+o = {"cwd": "/", "timeout": 30, "max_output": 65536, "read_only": True, "override": False, "args": [],
+     "source": "command"}
+
+def run():
+    return vm_shell.run_guarded(o, ["bash", "-c"], b"echo ran", tool="probe")
+
+def back():
+    return [signal.getsignal(s) for s in SIGS] == mine
+
+res, code = run()
+out["after a run"] = [code, res.get("status"), back()]
+os.kill(os.getpid(), signal.SIGTERM)
+out["a later signal"] = list(got)
+# One that arrives while the result is logged: the run is over, so it's kept for the caller.
+log_result, log_close = vm_shell.Log.result, vm_shell.Log.close
+def result(self, *a):
+    os.kill(os.getpid(), signal.SIGTERM)
+    return log_result(self, *a)
+vm_shell.Log.result = result
+got.clear()
+res, code = run()
+out["while it was logged"] = [code, res.get("status"), res.get("_late"), list(got), back()]
+vm_shell.Log.result = log_result
+def full(self):
+    log_close(self)
+    raise OSError("disk full")
+vm_shell.Log.close = full
+try:
+    run()
+    out["a log that fails"] = "no error"
+except OSError:
+    out["a log that fails"] = back()
+print(json.dumps(out))
+'''
+
+STOPPED = r'''
+import os, pty, signal, sys
+sys.path.insert(0, sys.argv[1])
+import vm_shell
+sig, when = int(sys.argv[2]), sys.argv[3]
+mod, name = {"reading": (vm_shell, "read_script"), "before": (vm_shell, "settings")}.get(when, (vm_shell.capture_gate, "mask_text"))
+real = getattr(mod, name)
+def stopped(*a, **k):      # the signal comes as this is called: once a run is over, its output is checked for secrets (up to a minute)
+    if when == "terminal gone":           # writing there fails from now on
+        m, s = pty.openpty()
+        os.dup2(s, 1), os.dup2(s, 2), os.close(m)
+    os.kill(os.getpid(), sig)
+    return real(*a, **k)
+setattr(mod, name, stopped)
+if when == "again":                      # the run itself was stopped, and here's another as that's said
+    def execute(*a, **k):
+        raise KeyboardInterrupt
+    vm_shell.execute = execute
+sys.exit(vm_shell.main(sys.argv[4:]))
+'''
+SIGNALS = (("Ctrl-C", signal.SIGINT), ("SIGTERM", signal.SIGTERM), ("SIGHUP", signal.SIGHUP))
+
+
+def stopped(td, sig, when, *args, ignored=False, **env):
+    """`metacomputer sh ARGS` that gets SIG at WHEN (STOPPED, above), or that IGNORED it from the start, as under nohup."""
+    def signals():
+        for _n, s in SIGNALS:
+            signal.signal(s, signal.SIG_IGN if ignored and s == sig else signal.SIG_DFL)
+    return subprocess.run([sys.executable, "-c", STOPPED, os.path.join(LAB, "lib"), str(int(sig)), when, *cmd(td, args)[2:]],
+                          capture_output=True, text=True, timeout=120, env=env_for(td, **env), preexec_fn=signals)
+
+
+def ended(p, seconds):
+    """P's exit status, or None when it's still there after SECONDS (then it's killed)."""
+    try:
+        return p.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        return None
+
+
+def handler_checks(td):
+    """A run stops for a signal while it's in flight, and gives the caller's own handlers back: what the caller does
+    next (`metacomputer claude` waits minutes for an approval) can be stopped too."""
+    r = subprocess.run([sys.executable, "-c", HANDLERS, os.path.join(LAB, "lib")], capture_output=True, text=True,
+                       timeout=120, env=env_for(td, MCOMP_ACTION_LOG="on"))
+    d = js(r)
+    check("after a run, SIGINT, SIGTERM and SIGHUP are the caller's again", d.get("after a run") == [0, "exited", True],
+          (d, r.stderr[-300:]))
+    check("...and one that comes later reaches the caller's handler", d.get("a later signal") == ["TERM"], d)
+    check("one that comes while the result is logged doesn't cut that short; the caller is told", d.get(
+        "while it was logged") == [0, "exited", [int(signal.SIGTERM)], [], True], d)
+    check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") is True, d)
+    ran = os.path.join(td, "ran-stopped")
+    for name, sig in SIGNALS:
+        for when, says, never in (("while the output is checked", "had already ended", "wasn't run"),
+                                  ("before", "wasn't run", "ended")):
+            if os.path.exists(ran):
+                os.remove(ran)
+            r, j = (stopped(td, sig, when, *form, "-c", f"touch {ran}; echo SHOWN; exit 3") for form in ((), ("--json",)))
+            d = js(j)
+            check(f"{name} {when if when != 'before' else 'before the script is sent'}: exit 130, saying the script {says} "
+                  "(--json too: cancelled, interrupted); nothing of the output, no traceback",
+                  r.returncode == j.returncode == 130 and says in r.stderr and never not in r.stderr and r.stdout == ""
+                  and (d.get("status"), d.get("kind"), d.get("exit")) == ("cancelled", "interrupted", 130)
+                  and says in d.get("message", "") and "SHOWN" not in r.stderr + j.stdout + j.stderr
+                  and "Traceback" not in r.stderr + j.stderr and os.path.exists(ran) == (when != "before"),
+                  (r.returncode, r.stdout[-200:], r.stderr[-300:], j.returncode, j.stdout[-300:], j.stderr[-300:]))
+    r = stopped(td, signal.SIGHUP, "while the output is checked", "-c", "echo SHOWN; exit 3", ignored=True)
+    check("a SIGHUP the command ignores (nohup) changes nothing: the output and the script's own exit code", r.returncode == 3
+          and r.stdout == "SHOWN\n" and "interrupted" not in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
+    r = stopped(td, signal.SIGHUP, "terminal gone", "-c", "echo SHOWN")
+    check("a terminal that's gone, with nowhere left to say it: 130 all the same", r.returncode == 130, (r.returncode, r.stderr[-300:]))
+    r = stopped(td, signal.SIGTERM, "while its words are checked", "-c", "echo SHOWN", MCOMP_VM_SHELL="off")
+    check("a refused run stopped while it says so doesn't say its script had ended", r.returncode == 130 and "wasn't run" in r.stderr
+          and "ended" not in r.stderr, (r.returncode, r.stderr[-300:]))
+    r = stopped(td, signal.SIGINT, "again", "-c", "echo SHOWN")
+    check("a second Ctrl-C while a stopped run says so: still that the script was stopped in the VM", r.returncode == 130
+          and "is stopped too" in r.stderr and "Traceback" not in r.stderr, (r.returncode, r.stderr[-300:]))
+    r = stopped(td, signal.SIGINT, "reading", "--json", "-")
+    check("stopped while it reads the script: 130, and it wasn't run", r.returncode == 130 and "Traceback" not in r.stderr
+          and "wasn't run" in js(r).get("message", ""), (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+    r = stopped(td, signal.SIGINT, "reading", "-", "--", "--json")
+    u = sh(td, "--file", os.path.join(td, "no-such-script"), "--", "--json")
+    check("...and a --json that is the script's own argument asks for nothing: it's said in words, as is a script that isn't there",
+          r.returncode == 130 and u.returncode == 2 and r.stdout == u.stdout == "" and "wasn't run" in r.stderr
+          and "can't read" in u.stderr, (r.returncode, r.stdout, r.stderr[-300:], u.returncode, u.stdout, u.stderr[:300]))
+    got = {}
+    for name, sig in SIGNALS[:2]:           # the script's output fills the pipe, and what it wrote to stderr has no room left
+        p = subprocess.Popen(cmd(td, ["-c", "head -c 65536 /dev/zero | tr '\\0' x; head -c 4000 /dev/zero | tr '\\0' y >&2"]),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env_for(td),
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        select.select([p.stdout], [], [], 60)
+        time.sleep(1)
+        p.send_signal(sig)
+        got[name] = ended(p, 20)
+        p.stdout.close()
+    check("stopped while it prints into a pipe nobody reads: it ends, and waits for no reader", set(got.values()) == {130}, got)
+
+
 def signer_checks(td):
     """A signer that never answers counts as a failed signature, within a bound."""
     import shutil as _sh
@@ -1266,6 +1414,7 @@ def relay_owner_checks(td):
 
 def main():
     td = tempfile.mkdtemp(prefix="mcomp-sh-")
+    os.environ["MCOMP_EVENTS_DIR"] = os.path.join(td, "events")    # (the logs written here: never the account's event sinks)
     try:
         unit_checks()
         run_checks(td)
@@ -1275,6 +1424,7 @@ def main():
         log_checks(td)
         lifecycle_checks(td)
         signal_checks(td)
+        handler_checks(td)
         signer_checks(td)
         refresh_checks(td)
         relay_owner_checks(td)

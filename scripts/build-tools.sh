@@ -59,8 +59,10 @@ trap 'die "failed at ${BASH_SOURCE[0]##*/} line $LINENO: $BASH_COMMAND"' ERR
 command -v go >/dev/null || die "Go is required (brew install go)"
 mkdir -p "$BIN_DIR"
 export GOTOOLCHAIN=local CGO_ENABLED=0
-# git here never runs a checkout's hooks or file-system monitor.
-G() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# git here never runs a checkout's hooks or file-system monitor, and takes no settings from the folder this is run from (it
+# runs from /: a checkout is named with -C) or from the caller's GIT_* variables.
+unset ${!GIT_@}
+G() { git -C / -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 
 TMPS=()
 cleanup() { local d; for d in ${TMPS[@]+"${TMPS[@]}"}; do "$LAB/scripts/safe-rmtree.sh" --quiet "$d"; done; }
@@ -85,7 +87,7 @@ if [ "$REBUILD" = 1 ] || ! stamp_ok mcomp-netgw "$(netgw_src)"; then
   n=0
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    (cd "$tree" && G apply --whitespace=nowarn "$p") || die "patches/netgw/$(basename "$p") doesn't apply to cua-netgw at $CUA_SRC_COMMIT"
+    G -C "$tree" apply --whitespace=nowarn "$p" || die "patches/netgw/$(basename "$p") doesn't apply to cua-netgw at $CUA_SRC_COMMIT"
     n=$((n + 1))
   done <<< "$(netgw_patches)"
   [ "$n" -gt 0 ] || die "no patches in patches/netgw/: mcomp-netgw is cua-netgw with them applied"

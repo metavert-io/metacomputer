@@ -375,10 +375,8 @@ def explain(result):
     return KEYCHAIN_ERRORS.get(code, result[len("error "):][:120] if result.startswith("error ") else result[:120])
 
 
-def port_arg(argv):
-    if len(argv) >= 2 and argv[0] == "--port" and argv[1].isdigit() and 1 <= int(argv[1]) <= 65535:
-        return int(argv[1]), argv[2:]
-    return None, argv
+def port_arg(v):
+    return int(v) if v.isdigit() and 1 <= int(v) <= 65535 else None
 
 
 ORDER = {"on": 0, "ask": 1, "off": 2}
@@ -487,39 +485,32 @@ def forget(port, from_view=False):
 def main(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs           # its command line, by metacomputer's rules, before anything is done
-    strictargs.expect(argv, ["remember --port PORT [--from-view]", "refresh --port PORT", "remembered --port PORT [--json]",
-                             "forget --port PORT [--from-view]", "gui", "clip [--clear-after SECONDS]"], prog="liveview.py",
-                      usage=__doc__)
-    if argv[:1] in (["remember"], ["refresh"], ["remembered"], ["forget"]):
-        port, rest = port_arg(argv[1:])
-        extra = {"remembered": ["--json"], "remember": ["--from-view"], "forget": ["--from-view"]}
-        if port is None or rest not in ([], extra.get(argv[0], [])):
-            print(f"usage: liveview.py {argv[0]} --port PORT" + "".join(f" [{x}]" for x in extra.get(argv[0], [])),
-                  file=sys.stderr)
-            return 2
-        if argv[0] in ("remember", "refresh"):
-            return remember(port, "save" if argv[0] == "remember" else "refresh", bool(rest))
-        return remembered(port, bool(rest)) if argv[0] == "remembered" else forget(port, bool(rest))
-    if argv[:1] == ["gui"]:
+    p = strictargs.expect(argv, ["remember --port PORT [--from-view]", "refresh --port PORT", "remembered --port PORT [--json]",
+                                 "forget --port PORT [--from-view]", "gui", "clip [--clear-after SECONDS]"], prog="liveview.py",
+                          usage=__doc__)
+    cmd = p.words[0]
+    if cmd == "gui":
         why = gui_reason()
         if why:
             print(why)
             return 1
         return 0
-    if argv[:1] == ["clip"]:
+    if cmd == "clip":
         after = CLEAR_DEFAULT_S
-        if len(argv) == 3 and argv[1] == "--clear-after":
+        if "--clear-after" in p.opts:
             try:
-                after = max(0, min(int(argv[2]), 3600))
+                after = max(0, min(int(p.opts["--clear-after"]), 3600))
             except ValueError:
                 print("--clear-after takes seconds", file=sys.stderr)
                 return 2
-        elif len(argv) != 1:
-            print("usage: liveview.py clip [--clear-after SECONDS]", file=sys.stderr)
-            return 2
         return clip(after)
-    print(__doc__, file=sys.stderr)
-    return 2
+    port, from_view = port_arg(p.opts["--port"]), "--from-view" in p.opts
+    if port is None:
+        print(f"usage: liveview.py {cmd} --port PORT (1 to 65535)", file=sys.stderr)
+        return 2
+    if cmd in ("remember", "refresh"):
+        return remember(port, "save" if cmd == "remember" else "refresh", from_view)
+    return remembered(port, "--json" in p.opts) if cmd == "remembered" else forget(port, from_view)
 
 
 if __name__ == "__main__":

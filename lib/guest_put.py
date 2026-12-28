@@ -9,6 +9,8 @@ The transport is the one `put` always used: tar on the Mac (no Mac metadata or e
 attributes), over the ops SSH connection, into tar in the VM as the desktop user
 (--no-same-owner). On top of it:
 
+- each item has one name, the one it has in its own folder, for the checks, the hashes, tar and
+  the move (source): `.`, `..` and a path ending in / are the folder they reach;
 - everything lands first in a fresh hidden folder inside GUEST_DIR (.mcomp-put.XXXXXX);
 - every regular file is hashed (SHA-256) on the Mac before it's sent and again in the VM
   after it arrived; any difference, a missing file or an extra one, and nothing is put in
@@ -79,6 +81,9 @@ def rename_noreplace(a, b):
 
 def put(tmp, dest, overwrite, names):
     out = []
+    for name in names:       # before anything is moved or deleted: `.`, say, would be dest itself
+        if name in ("", ".", "..") or "/" in name:
+            raise OSError(f"{name!r} is not an item's name")
     for name in names:
         src = os.path.join(tmp, name)
         is_dir = os.path.isdir(src) and not os.path.islink(src)
@@ -117,10 +122,24 @@ class PutError(Exception):
     pass
 
 
-def host_hashes(path):
-    """{relative name as it lands in the staging folder: SHA-256} for every regular file of path
+def source(path):
+    """(folder, name) of an item to copy: the folder it's in and its name there, which is what lands in the VM. A path
+    that ends in /, /. or /.. names a folder without its name, so it's the folder it reaches, under that folder's own
+    name; any other last part is the item itself, a link included (tar sends it as one)."""
+    last = os.path.basename(path)
+    if last in ("", ".", ".."):
+        folder, name = os.path.split(os.path.realpath(path))
+    else:
+        folder, name = os.path.realpath(os.path.dirname(path) or "."), last
+    if not name:
+        raise PutError(f"{path} is the whole disk, which has no name to land under: name a file or folder on it")
+    return folder, name
+
+
+def host_hashes(folder, base):
+    """{relative name as it lands in the staging folder: SHA-256} for every regular file of an item (source)
     (links aren't followed and aren't hashed: tar sends them as links)."""
-    base = os.path.basename(os.path.normpath(path))
+    path = os.path.join(folder, base)
     out = {}
     st = os.lstat(path)
     if stat.S_ISREG(st.st_mode):
@@ -199,25 +218,24 @@ def put(ssh, files, to, overwrite, user):
     for f in files:
         if not os.path.lexists(f):
             raise PutError(f"no such file: {f}")
+    items = [source(f) for f in files]
+    names = [name for _, name in items]
+    for name in names:
+        if names.count(name) > 1:
+            raise PutError(f"two items named {name}: put them one at a time")
     hashes = {}
-    names = []
-    for f in files:
-        base = os.path.basename(os.path.normpath(f))
-        if base in names:
-            raise PutError(f"two items named {base}: put them one at a time")
-        names.append(base)
-        hashes.update(host_hashes(f))
+    for folder, name in items:
+        hashes.update(host_hashes(folder, name))
     rc, out, err = remote(ssh, f"mkdir -p -- {shlex.quote(dest)} && mktemp -d {shlex.quote(dest + '/.mcomp-put.XXXXXX')}")
     tmp = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
     if not tmp or os.path.dirname(tmp) != dest or not re.fullmatch(r"\.mcomp-put\.[A-Za-z0-9]{6}", os.path.basename(tmp)):
         raise PutError(f"cannot create {dest} in the guest ({esc(err.strip()[:200])})")
     done = False
     try:
-        for f in files:
-            src = os.path.abspath(f)
-            tar = subprocess.Popen(["tar", "--no-mac-metadata", "--no-xattrs", "-C", os.path.dirname(src) or "/",
-                                    "-cf", "-", os.path.basename(src)], stdout=subprocess.PIPE,
-                                   env=dict(os.environ, COPYFILE_DISABLE="1"))
+        for f, (folder, name) in zip(files, items):
+            # (./NAME: a name that starts with - or @ is a file, never an option or an archive to read)
+            tar = subprocess.Popen(["tar", "--no-mac-metadata", "--no-xattrs", "-C", folder, "-cf", "-", "--",
+                                    "./" + name], stdout=subprocess.PIPE, env=dict(os.environ, COPYFILE_DISABLE="1"))
             rc, _, err = remote(ssh, f"tar -C {shlex.quote(tmp)} --no-same-owner -xf -", stdin=tar.stdout)
             tar.stdout.close()
             if tar.wait() != 0 or rc != 0:

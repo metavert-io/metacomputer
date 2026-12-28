@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Keys a site made, for the commands that reach a computer outside the hub (SECURITY.md, "Keys a site makes
-(capture)"): `metacomputer sh` and `inspect` (their output masked), `shot`, `get` and `task finish` (refused while the
-hub holds a value or a window shows one), `record stop` (the stretches to blank) and the copies of recordings (the
-driver recordings a shield stopped left out).
+(capture)"): `metacomputer sh` and `inspect` (their output masked), `claude` (the inner Claude's screens) and `task
+verify` (what a check prints) likewise, `shot`, `get` and `task finish` (refused while the hub holds a value or a window
+shows one), `record stop` (the stretches to blank) and the copies of recordings (the driver recordings a shield stopped
+left out).
 
 The hub (lib/mcp_hub.py, metacomputer/capture's state and mask) is the authority: it holds the values and knows which
 windows show one. A command asks it over its socket, as a status connection, and never starts it: no hub running means
@@ -29,13 +30,17 @@ A hub that runs but can't answer, or a record that can't be read, refuses (fails
   capture_gate.py media-sweep DIR [--remove [--all-if-unknown]]
                                          the pictures and videos under DIR (a copy from the computer: their times are
                                          the computer's) made while a window showed a secret: exit 3 and listed, or
-                                         with --remove removed (they stay, quarantined, in the computer); 4 when
-                                         it can't be told, after removing every one with --all-if-unknown
+                                         with --remove removed (they stay, quarantined, in the computer), each named
+                                         with why on stderr; 4 when it can't be told, after removing every one with
+                                         --all-if-unknown. (A video whose length ffprobe can't read in time is listed.
+                                         With --remove, which is for files this Mac has already, it stays and is named,
+                                         the rest goes on, and it's a 4)
 """
 import json
 import os
 import posixpath
 import re
+import shutil
 import stat
 import sys
 import time
@@ -146,7 +151,7 @@ def stale_hint(env=None):
     """STALE_HUB when this computer's hub runs older code than this checkout (mcp_hub.runs_other_code), else ""."""
     try:
         import mcp_hub  # noqa: E402
-        return secretmask.for_this_computer(STALE_HUB) if mcp_hub.runs_other_code(env) else ""
+        return secretmask.for_this_computer(STALE_HUB, env) if mcp_hub.runs_other_code(env) else ""
     except Exception:       # noqa: BLE001  (the hint is extra)
         return ""
 
@@ -169,6 +174,43 @@ def record_refusal(what, held, shielded, why):
                                                    "vm": os.environ.get("MCOMP_VM_NAME", "")})
     except Exception:       # noqa: BLE001
         pass
+
+
+def cant_tell(e):
+    """What's said on stderr when it can't be told, or the check fails (E); returns why, for the action log."""
+    if isinstance(e, Unknown):
+        why = unknown_words(e)
+        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({why})",
+              file=sys.stderr)
+    else:
+        why = f"the check failed ({type(e).__name__})"
+        print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
+    return why
+
+
+def check(what, record=True, since=None):
+    """Whether a command that hands out pixels or files (WHAT) may go on: 0 when nothing is held or shown, nor was shown at
+    any time since SINCE (a picture is checked again once it's taken: lib/shot.py); REFUSED, or UNKNOWN when it can't be
+    told, with why on stderr and, with RECORD, in the action log."""
+    held = shielded = False
+    try:
+        held, shielded, why = live_why()
+        if since is not None and not shielded and any(b >= since for _a, b in all_spans()):
+            shielded, why = True, "A window showed one in the meantime."
+    except Exception as e:      # noqa: BLE001  (fail closed)
+        rc, why = UNKNOWN, cant_tell(e)
+    else:
+        if not (held or shielded):
+            return 0
+        rc, shows = REFUSED, ("a window shows a secret a site made (or a `secrets capture --begin` shield is on)" if shielded
+                              else "the hub holds a secret a site made (a live handle)")
+        print(f"{what} is refused while {shows} on this computer: pixels and files can't be masked. Capture "
+              "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
+              "once no window shows one and no handle is live, it works again." + (" " + why if why else ""),
+              file=sys.stderr)
+    if record:
+        record_refusal(what, held, shielded, why)
+    return rc
 
 
 def mask_text(texts, env=None, info=None):
@@ -237,37 +279,168 @@ def all_spans(env=None):
     return out
 
 
-# What pictures and videos start with (a screenshot, a recording): by their bytes, never their names.
-_MEDIA = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"\x1aE\xdf\xa3", b"BM")
+# Pictures and videos (a screenshot, a recording) by what they start with, never by their names. A video's word is the
+# format its length is read as (ffprobe is told it, so a file from the computer doesn't pick the reader it gets); "" is a
+# kind that doesn't say how long it is.
+PICTURE = "picture"
+_PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"BM")
+_STILLS = (b"heic", b"heix", b"heim", b"heis", b"mif1", b"avif")        # (one picture in a video's kind of file)
+_VIDEOS = ((b"\x1aE\xdf\xa3", "matroska"), (b"GIF8", "gif"), (b"FLV\x01", "flv"), (b"OggS", "ogg"),
+           (b"\x30\x26\xb2\x75\x8e\x66\xcf\x11", "asf"), (b"\0\0\x01\xba", "mpeg"), (b"DKIF", "ivf"),
+           (b"YUV4MPEG2 ", "yuv4mpegpipe"), (b"\0\0\x01\xb3", ""), (b"\0\0\0\x01\x67", ""), (b"\0\0\0\x01\x40\x01", ""))
+PROBE_S = 10                    # the longest ffprobe gets to read one video's length...
+PROBE_ALL_S = 120               # ...and those of a whole copy
+LAST_WRITE = 64 << 20           # bytes a second: a recording is written once more when it ends (an MP4's index moved first)
 
 
-def is_media(path):
+class NotNow(Exception):
+    """ffprobe couldn't be asked about a video, or didn't answer in time (slow): that says nothing about the video."""
+
+    def __init__(self, why, slow=False):
+        super().__init__(why)
+        self.slow = slow
+
+
+def media_kind(path):
+    """PICTURE, a video's format (_VIDEOS), or None for a file that's neither."""
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    if head.startswith(b"\x89PNG") and b"acTL" in head.split(b"IDAT")[0]:
+        return ""                       # (a PNG that moves says so before its first frame)
+    if head.startswith(_PICTURES):
+        return PICTURE
+    if head[4:8] == b"ftyp":
+        return PICTURE if head[8:12] in _STILLS else "mov"
+    if head[:4] == b"RIFF":
+        moves = head[12:16] == b"VP8X" and head[20:21] and head[20] & 2
+        return {b"AVI ": "avi", b"WEBP": "" if moves else PICTURE}.get(head[8:12])
+    if b"GGGGG" in (head[0:940:188], head[4:964:192]):
+        return "mpegts"                 # (a mark at the start of each of its packets)
+    return next((fmt for start, fmt in _VIDEOS if head.startswith(start)), None)
+
+
+def only_file(path, fmt):
+    """The words that hand a video to ffprobe or ffmpeg as what it is: a file of that format, and no other file or address,
+    whatever it says (left to itself, each takes one that lists others, or names a stream to join, at its word)."""
+    return ["-protocol_whitelist", "file", "-f", fmt, "-i", "file:" + os.path.abspath(path)]
+
+
+def runs(tool, most=None):
+    """Whether one of ffmpeg's programs runs on this Mac at all. Asked once it has failed: one that an upgrade broke, say,
+    fails whatever it's given, and that says nothing about the file."""
+    import boundedrun  # noqa: E402
     try:
-        with open(path, "rb") as f:
-            head = f.read(16)
-    except OSError:
-        return True                     # what can't be read is treated as one (the sweep fails closed)
-    return head.startswith(_MEDIA) or head[4:8] == b"ftyp" or (head[:4] == b"RIFF" and head[8:12] in (b"WEBP", b"AVI "))
+        return boundedrun.run([tool, "-version"], max_out=1 << 20, max_err=1 << 20, timeout=most or PROBE_S)[0] == 0
+    except (OSError, boundedrun.Overflow, boundedrun.Timeout):
+        return False
 
 
-def media_in_spans(top, env=None, margin=5.0, spans=None):
-    """The pictures and videos under top (no link followed) whose times fall in a shielded stretch (spans: those
-    stretches, else both records'; an empty-ended one, [(-inf, inf)], takes every picture and video)."""
-    sp = all_spans(env) if spans is None else spans
-    hits = []
-    for d, dirs, files in os.walk(top, followlinks=False):
+def ask_ffprobe(path, fmt, *show, until=None, most=None):
+    """What ffprobe says of a video of this format (media_kind; SHOW: what to show of it, and how), as text: None when it
+    can't read the file, or the file makes it say too much. NotNow when it couldn't tell: it takes MOST seconds at the most
+    (PROBE_S), and none once the time for several files ends (UNTIL)."""
+    if not fmt or fmt == PICTURE:
+        return None
+    import boundedrun  # noqa: E402
+    exe, left = shutil.which("ffprobe"), PROBE_S if most is None else most
+    if until is not None:
+        left = min(left, until - time.monotonic())
+    if not exe:
+        raise NotNow("ffprobe, which reads how long a video is, isn't on this Mac (brew install ffmpeg)")
+    if left <= 0:
+        raise NotNow("reading how long the videos are took too long", slow=True)
+    end = time.monotonic() + left
+    try:
+        rc, out, _err = boundedrun.run([exe, "-v", "quiet", *show, *only_file(path, fmt)], max_out=4096, timeout=left)
+    except boundedrun.Overflow:
+        return None
+    except boundedrun.Timeout:
+        raise NotNow("reading how long it is took too long", slow=True)
+    except OSError as e:
+        raise NotNow(f"ffprobe, which reads how long a video is, doesn't start ({type(e).__name__})")
+    if rc == 0:
+        return out.decode("utf-8", "replace")
+    if not runs(exe, max(1.0, min(PROBE_S, end - time.monotonic()))):
+        raise NotNow("ffprobe, which reads how long a video is, doesn't run on this Mac (brew reinstall ffmpeg)")
+    return None
+
+
+def video_length(path, fmt, until=None, most=None):
+    """How long a video is, in seconds, by ffprobe (ask_ffprobe); None when the file doesn't say. NotNow when ffprobe
+    couldn't tell."""
+    try:
+        seconds = float(ask_ffprobe(path, fmt, "-show_entries", "format=duration", "-of", "csv=p=0", until=until, most=most)
+                        or "")          # ("N/A" when the file doesn't say)
+    except ValueError:
+        return None
+    return seconds if 0 < seconds < float("inf") else None
+
+
+def media_files(top, unread):
+    """(path, its lstat, media_kind) of every picture and video under top, no link followed. unread(error) is called for a
+    folder or a file that can't be read; a file it returns for counts as a picture."""
+    def folder(e):
+        if not isinstance(e, FileNotFoundError):
+            unread(e)
+    for d, dirs, files in os.walk(top, onerror=folder, followlinks=False):
         dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
         for f in files:
-            p = os.path.join(d, f)
+            p, st = os.path.join(d, f), None
             try:
                 st = os.lstat(p)
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode) or not is_media(p):
-                continue
-            if any(a - margin <= st.st_mtime <= b + margin for a, b in sp):
-                hits.append(p)
+                kind = media_kind(p) if stat.S_ISREG(st.st_mode) else None
+            except FileNotFoundError:
+                continue                # (gone since its folder was read)
+            except OSError as e:
+                unread(e)
+                kind = PICTURE
+            if kind is not None:
+                yield p, st, kind
+
+
+def media_in_spans(top, env=None, margin=5.0, why=None, untold=None):
+    """The pictures and videos under top made during a shielded stretch (both records'), as paths: a picture by its time, a
+    video by the whole time it was recorded, from its length before its time to it. One whose length can't be read counts
+    when any stretch began before it ended. why (a dict) gets each one's reason. One that ffprobe couldn't be asked about,
+    or not in time, counts too: a new copy goes on without it. With untold (a dict; for files this Mac has already, which
+    may be all that's left of them) it isn't among the paths but in there, with the reason: nothing is deleted because
+    ffprobe is slow or missing. Unknown when a folder or a file can't be read."""
+    def unread(e):
+        raise Unknown(f"part of the copy can't be read ({type(e).__name__})")
+    sp, hits, until = all_spans(env), [], time.monotonic() + PROBE_ALL_S
+    for p, st, kind in media_files(top, unread):
+        end = st.st_mtime
+        begun = [(a, b) for a, b in sp if a - margin <= end]
+        if any(end <= b + margin for _a, b in begun):
+            reason = "made while a window showed a secret"
+        elif kind == PICTURE or not begun:
+            continue
+        else:
+            reason = "its length can't be read, and a window had shown a secret before it ended"
+            try:
+                length = video_length(p, kind, until)
+            except NotNow as e:
+                if untold is not None:
+                    untold[p] = str(e)
+                    continue
+                length, reason = None, f"{e}, and a window had shown a secret before it ended"
+            if length is not None:
+                started = end - length - st.st_size / LAST_WRITE
+                if not any(started <= b + margin for _a, b in begun):
+                    continue
+                reason = "a window showed a secret while it was being recorded"
+        hits.append(p)
+        if why is not None:
+            why[p] = reason
     return hits
+
+
+def left_out(rows, most=20):
+    """Lines for a person: each (name, why) of what a copy leaves out, the names escaped (the computer chose them)."""
+    from termsafe import escape_for_terminal  # noqa: E402
+    rows = list(rows)
+    lines = [f"  {escape_for_terminal(name)} ({why})" for name, why in rows[:most]]
+    return "\n".join(lines + ([f"  ... and {len(rows) - most} more"] if len(rows) > most else []))
 
 
 def guest_norm(path, home):
@@ -343,18 +516,7 @@ def main(argv):
     a = p.parse_args(argv)
     try:
         if a.cmd == "check":
-            held, shielded, words = live_why()
-            if held or shielded:
-                why = ("a window shows a secret a site made (or a `secrets capture --begin` shield is on)" if shielded
-                       else "the hub holds a secret a site made (a live handle)")
-                print(f"{a.what} is refused while {why} on this computer: pixels and files can't be masked. Capture "
-                      "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
-                      "once no window shows one and no handle is live, it works again." + (" " + words if words else ""),
-                      file=sys.stderr)
-                if not a.no_record:
-                    record_refusal(a.what, held, shielded, words)
-                return REFUSED
-            return 0
+            return check(a.what, record=not a.no_record)
         if a.cmd == "mask":
             data = sys.stdin.buffer.read(a.max_bytes + 1)
             if len(data) > a.max_bytes:
@@ -388,18 +550,30 @@ def main(argv):
         if a.cmd == "in-quarantine":
             return REFUSED if in_quarantine(a.path, a.home) else 0
         if a.cmd == "media-sweep":
-            unknown = None
+            unknown, why, untold = None, {}, {}
             try:
-                hits = media_in_spans(a.dir)
-            except Unknown as e:
+                # (The computer chooses how long ffprobe takes over a video, and so how many are left once the time is up:
+                # none of those this Mac has already goes for that. A new copy's do, before it lands: lib/guest_import.py.)
+                hits = media_in_spans(a.dir, why=why, untold=untold if a.remove else None)
+            except Exception as e:      # noqa: BLE001  (any failure of the check: it can't be told)
                 if not (a.remove and a.all_if_unknown):
                     raise
                 # It can't be told which were made while a secret showed: every picture and video goes (withheld).
-                unknown, hits = e, media_in_spans(a.dir, spans=[(float("-inf"), float("inf"))])
+                unknown = e if isinstance(e, Unknown) else Unknown(f"the check failed ({type(e).__name__})")
+                hits, untold = [p for p, _st, _kind in media_files(a.dir, lambda _e: None)], {}
+
+            def stay():
+                """4, naming the videos that stay because it can't be told now; 0 with none."""
+                if untold:
+                    print(f"{len(untold)} video(s) couldn't be checked for a secret a window showed while they were being "
+                          "recorded. They stay here; don't open or share them until this check has passed (run it again):\n"
+                          + left_out((os.path.relpath(p, a.dir), untold[p]) for p in untold), file=sys.stderr)
+                return UNKNOWN if untold else 0
             if not hits:
                 if unknown is not None:
                     raise unknown
-                return 0
+                return stay()
+            named = left_out((os.path.relpath(h, a.dir), why.get(h, "")) for h in hits)
             if a.remove:
                 # Through lib/safedelete.py (the one way a walk deletes on this Mac): the folder checked, its files
                 # unlinked through descriptors, never through a link.
@@ -409,28 +583,22 @@ def main(argv):
                     safedelete.prune_files(a.dir, lambda files: [rel for _m, _s, rel in files if rel in rels])
                 except Exception:   # noqa: BLE001  (safedelete.Refused, an OSError: fail closed)
                     return UNKNOWN
+                if any(os.path.lexists(h) for h in hits):
+                    return UNKNOWN
                 if unknown is not None:
                     print(f"removed every picture and video under {a.dir} ({len(hits)}): whether they were made while a "
                           "window showed a secret a site made can't be told now (they stay in the computer)",
                           file=sys.stderr)
                     raise unknown
-                if media_in_spans(a.dir):
-                    return UNKNOWN
-                print(f"removed {len(hits)} picture(s) or video(s) made while a window showed a secret a site made "
-                      "(they stay in the computer, quarantined)", file=sys.stderr)
-                return 0
+                print(f"removed {len(hits)} picture(s) or video(s) made, or maybe made, while a window showed a secret a "
+                      f"site made (they stay in the computer, quarantined):\n{named}", file=sys.stderr)
+                return stay()
             for h in hits[:50]:
                 print(h)
+            print(f"made, or maybe made, while a window showed a secret a site made:\n{named}", file=sys.stderr)
             return REFUSED
-    except Unknown as e:
-        why = unknown_words(e)
-        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({why})",
-              file=sys.stderr)
     except Exception as e:      # noqa: BLE001  (fail closed)
-        why = f"the check failed ({type(e).__name__})"
-        print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
-    if a.cmd == "check" and not a.no_record:
-        record_refusal(a.what, False, False, why)
+        cant_tell(e)
     return UNKNOWN
 
 

@@ -325,7 +325,7 @@ def command(R, s, a):
         return 0
     if c == "sleep":
         ans = ask(s, "stop", vm, *(["force"] if a.force else []), timeout=STEP_TIMEOUT_S, stream=True)
-        print(STATE.get(ans.get("state"), "unknown"))
+        R.say_stopped(vm, STATE.get(ans.get("state")), where(s))
         return 0
     if c == "delete":
         try:

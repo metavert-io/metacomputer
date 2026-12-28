@@ -21,14 +21,22 @@ account's process, arguments beyond ASCII, a process that ended between two read
 short name of an inexact process too (vis_c: ps's C-locale words, whatever bytes it holds), so no field can hold a
 newline or another row. tests/test_owners.py compares the two on this Mac's processes.
 
-CLI (scripts/lib.sh proc_field, where ps can't start):
+A record that stands for a running process (a storage lock, a space claim, the owner's sitting) keeps its pid and when the
+kernel says it started (start), and whether() says if that process still runs: the same one, gone, or it can't be told.
+Never by ps's lstart: those are words in the reader's locale and time zone, which differ between two programs on one Mac.
+
+CLI (scripts/lib.sh proc_field, where ps can't start; start and whether: the owner's sitting, guests/macos/cli.sh):
   procinfo.py command|comm|pgid|lstart PID   that field from the kernel, as `ps -ww -o FIELD= -p PID` prints it; exit
                                              1 when there's no such process, 3 when it can't be told exactly (nothing
                                              printed)
+  procinfo.py start PID                      when it started, as the kernel has it (start below); exit 1 when there's no
+                                             such process, 3 when it can't be told
+  procinfo.py whether PID START              same, gone or unknown: whether() below, START being what `start` printed
   procinfo.py commands                       `ps -axww -o command=`: every process's command line whose rendering is
                                              exactly ps's (another account's can't be read, and is left out)
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -338,6 +346,72 @@ def start(pid):
         return None
 
 
+# whether()'s answers.
+SAME, GONE, UNKNOWN = "same", "gone", "unknown"
+_KERNEL_FORM = re.compile(r"\d+\.\d{6}|jiffies\.\d+")                       # start()'s
+_C_FORM = re.compile(r"[A-Z][a-z]{2} ([A-Z][a-z]{2}) (\d{1,2}) (\d{2}):(\d{2}):(\d{2}) ([12]\d{3})")   # lstart_of's
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_CLOCK = re.compile(r"(?<!\d)\d{1,2}[:.](\d{2})[:.](\d{2})(?!\d)")
+_QUARTER = 15 * 60
+
+
+def whether(pid, recorded):
+    """Whether the process a record names (its pid, and when it started) still runs: "same"; "gone" (there's no such
+    process, or the pid is another's by now); or "unknown", when that can't be told: the kernel gives no start time for a
+    process that's there, or the record has no pid or no time that can be read. Unknown is never taken for either of the
+    others: what such a record holds stays held.
+
+    recorded is start()'s answer. Records older versions wrote have ps's lstart, in the locale and time zone of whoever
+    wrote it: the words ps has for this process here, or in the C locale, are the same process; words that can't be about
+    its start in any time zone (_other_moment) are another's; any others can't be told."""
+    if type(pid) is not int or pid <= 0:
+        return UNKNOWN
+    now = start(pid)
+    if now is None:
+        return GONE if no_process(pid) else UNKNOWN
+    words = " ".join(recorded.split()) if isinstance(recorded, str) else ""
+    if not words:
+        return UNKNOWN
+    if _KERNEL_FORM.fullmatch(words):
+        return SAME if words == now else GONE
+    sec = int(now.split(".")[0]) if not now.startswith("jiffies") else None
+    if sec is not None and words == " ".join(lstart_of(sec, {}).split()):
+        return SAME
+    try:
+        here = field(pid, "lstart", timeout=5) or ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        here = ""
+    if words == " ".join(here.split()):
+        return SAME
+    return GONE if sec is not None and _other_moment(words, sec) else UNKNOWN
+
+
+def no_process(pid):
+    """True only when it's certain that no process has this pid (kill's ESRCH: another account's process, which can't be
+    signalled, is there)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, OverflowError):
+        pass
+    return False
+
+
+def _other_moment(words, sec):
+    """Whether words, a start time some ps wrote, can't be about the moment sec, whatever its locale and time zone. Every
+    time zone is a whole number of quarter hours from UTC, at most 12 hours behind and 14 ahead: so the minutes and
+    seconds within the quarter hour are the same in all of them, and a time in the C locale's form is that near to sec.
+    False when it can't be told (no clock that can be read)."""
+    m = _C_FORM.fullmatch(words)
+    if m and m[1] in _MONTHS:
+        import calendar
+        ahead = calendar.timegm((int(m[6]), _MONTHS.index(m[1]) + 1, *map(int, m.group(2, 3, 4, 5)))) - sec
+        return ahead % _QUARTER != 0 or not -12 * 3600 <= ahead <= 14 * 3600
+    clock = _CLOCK.findall(words)
+    return len(clock) == 1 and (int(clock[0][0]) * 60 + int(clock[0][1]) - sec) % _QUARTER != 0
+
+
 def kernel_field(pid, field):
     """FIELD of one process from the kernel, as ps prints it: "" when there's no such process (ps prints nothing),
     None when it can't be told exactly."""
@@ -408,7 +482,8 @@ def commands():
 def main(argv_):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs           # its command line, by metacomputer's rules, before anything is read
-    got = strictargs.expect(argv_, ["command|comm|pgid|lstart PID", "commands"], prog="procinfo.py", usage=__doc__)
+    got = strictargs.expect(argv_, ["command|comm|pgid|lstart|start PID", "whether PID START", "commands"],
+                            prog="procinfo.py", usage=__doc__)
     if argv_[0] == "commands":
         lines = commands()
         if lines is None:
@@ -420,6 +495,15 @@ def main(argv_):
     if not pid.isdigit():
         print("procinfo.py: PID is a number", file=sys.stderr)
         return 2
+    if argv_[0] == "start":
+        out = start(int(pid))
+        if out is None:
+            return 1 if no_process(int(pid)) else 3
+        print(out)
+        return 0
+    if argv_[0] == "whether":
+        print(whether(int(pid), got.words[2]))
+        return 0
     out = kernel_field(int(pid), argv_[0])
     if out is None:
         return 3

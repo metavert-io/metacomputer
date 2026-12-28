@@ -62,9 +62,10 @@ def target_view(a):
 
 def steps_of(args):
     """(tool, args) for each run_steps step, in every step form. The args dict is the one the driver reads, so a
-    change to it (delivery_mode) changes the step; nothing is added to a step that didn't have it."""
-    out = []
-    for st in args.get("steps") or []:
+    change to it (delivery_mode) changes the step; nothing is added to a step that didn't have it. None for any other
+    call's `steps` (a drag's is a number: its moves)."""
+    out, steps = [], args.get("steps")
+    for st in steps if isinstance(steps, list) else ():
         if not isinstance(st, dict):
             continue
         if "tool" in st:
@@ -75,6 +76,14 @@ def steps_of(args):
                 if k not in ("wait_for", "expect", "timeout_ms") and isinstance(v, dict):
                     out.append((k, v))
     return out
+
+
+def labels_of(args):
+    """The labels a call names its driver sessions and cursors by: its own, its batch's steps' and its drags' (the agent's
+    own words: secretmask's CaptureState.know_labels)."""
+    objs = [args] + [a for _t, a in steps_of(args)]
+    objs += [d for a in objs for d in (a["drags"] if isinstance(a.get("drags"), list) else []) if isinstance(d, dict)]
+    return [a[k] for a in objs for k in ("session", "cursor_id") if isinstance(a.get(k), str)]
 
 
 def _num(v):

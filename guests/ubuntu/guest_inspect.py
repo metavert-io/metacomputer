@@ -32,6 +32,13 @@ def mask(s: str) -> str:
     return _TOKEN.sub(lambda m: m.group(0)[:4] + "…<masked>", s)
 
 
+def command_line(cmd: str) -> str:
+    """At most 200 characters of a masked command line. The word cut there is left out: a piece of a key isn't recognised
+    as one by the Mac, which masks the keys a site made in this answer."""
+    cmd = mask(cmd)
+    return cmd if len(cmd) <= 200 else re.sub(r"\S+\Z", "", cmd[:200]) + "…"
+
+
 def session_env() -> dict:
     env = dict(os.environ)
     try:
@@ -144,7 +151,7 @@ def _proc_rows():
             "ticks": int(r[11]) + int(r[12]),
             "started": boot + int(r[19]) / hz,
             "rss_mib": round(int(r[21]) * os.sysconf("SC_PAGE_SIZE") / 2**20, 1),
-            "command": mask(cmd)[:200],
+            "command": command_line(cmd),
         }
     return rows, hz
 

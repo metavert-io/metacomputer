@@ -66,7 +66,13 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   any file on the Mac just before a start or a checkpoint read it.
 - **Bound to the file that was made.** An image's path is recorded exactly as the kernel
   spells it (firmlinks mapped back, its case and Unicode form), so every comparison with
-  another item's path sees one spelling, together with the image's device and inode. Every
+  another item's path sees one spelling, together with its inode number and the drive it's on
+  (the UUID the drive itself holds; for a network drive without one, its type and what it's
+  mounted from). Those stay the same when a drive is connected again or the Mac restarts, as
+  the device number macOS gives a drive each time doesn't. When one of them is another one now,
+  the image itself says whose it is: a disk volume by the UUID of the filesystem on it, a
+  reference disk by its label. Where files keep their inode numbers for good (APFS, HFS+), one
+  with another number is another file, whatever is in it. Every
   later use (start, checkpoint, restore, resize, delete) walks that path from `/` one folder
   at a time, each opened without following a link, and checks the file at the end is still
   that image and still has that spelling: a folder in the path replaced by a link, the image
@@ -74,10 +80,17 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   `/System/Volumes/Data/Users/...`) is refused, never followed. There's no re-binding an
   item in place: one without a recorded identity (made by an earlier build of this
   feature) is refused with the way out, delete it and create it again.
+- **Made by an earlier version,** an item is recorded by that device number, not by its drive.
+  It goes on working, and its next start adds the drive. When the number is another one by
+  then, what's in the image decides, as above. An image nothing was ever saved on can't be told
+  that way: it's refused, with what to do (move the file away, delete the volume, create it
+  again).
 - **Deleting.** `volume delete NAME` deletes the image, its checkpoint snapshots and the
-  files on it (copy out what you need first). With `--keep-image` the image file stays where
-  it is, no longer a volume and no longer protected; it can't be attached again (create a
-  new volume instead).
+  files on it (copy out what you need first). All of them, the lock file beside the image
+  and the records of them are looked at before anything goes: where one is locked, or the
+  image can't be told to be the volume's, nothing is deleted. With `--keep-image` the image
+  file stays where it is, no longer a volume and no longer protected; it can't be attached
+  again (create a new volume instead).
 - **Survives** `reset`, `restore`, `baseline` and `build --replace`.
 - **Checkpoints.** `metacomputer checkpoint NAME --with-volumes` also snapshots every
   disk volume in `VOLUMES` (an APFS clone when the image is on APFS, which is instant
@@ -166,7 +179,10 @@ mount the folder if the Mac lets it.
   and only then is it reported (`security.storage_protection_failed`), so a report that
   fails, on a full disk say, can't keep the VM running. A folder or file the VM made
   unreadable or unwritable gets its owner's permission bits back so it can be checked. A
-  folder already over the limit isn't attached read-write at all.
+  folder already over the limit isn't attached read-write at all. What a program in the VM
+  removes or replaces while a pass is under way is no error: the next pass takes what's
+  there then. The watcher finishes only once the VM's process has certainly ended; while
+  the Mac can't say, it goes on.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space
@@ -219,11 +235,17 @@ An S3 volume is a folder volume whose folder is a local copy, on the Mac, of a b
 local copy (the *shared copy*) is a `.noindex` folder in `STORAGE_DIR/volumes/` (or
 `--dir`), visible in Finder. The VM sees only that folder; it never sees the bucket, the
 endpoint or the keys. Read-only and read-write work as for any folder volume, with the
-same watcher when it's read-write. The local copy may go inside a folder volume (it's
-meant to be shared), but not inside a folder a VM has read-write at the moment (it's
-reserved before it's made), nor where a VM has a folder, even read-only, that would hold
-its staging folder. Every sync checks it's still the folder that was created. One made by an
-earlier build, without that record, is refused: `volume delete NAME` removes its keys and
+same watcher when it's read-write. For one attached read-only the watcher only syncs. When
+it can't go on, the computer runs on, `task.s3_sync_failed` says so, and nothing syncs the
+volume until `stop`, or until you run `metacomputer start` again.
+
+The local copy may go inside a folder volume (it's meant to be shared), but not inside a
+folder a VM has read-write at the moment (it's reserved before it's made), nor where a VM
+has a folder, even read-only, that would hold its staging folder. Every sync checks it's
+still the folder that was created, by its drive and its inode number like an image. One an
+earlier version recorded by a device number that's another one by now is known by any file
+in it that's just as the last sync left it. When there is none, or for one made by an
+earlier build, without any such record, it's refused: `volume delete NAME` removes its keys and
 sync state (the bucket and the local copy stay); move the local copy aside, create the volume
 again, and its first sync brings the bucket's files back.
 
@@ -234,8 +256,8 @@ again, and its first sync brings the bucket's files back.
   sync copy and the bucket; the sync copy's changes come back to the shared copy.
   metacomputer exchanges the two copies itself, through descriptors:
   - the shared copy is opened once, after checking that it may still be shared and that
-    its path still leads to the folder that was created (same canonical path, device and
-    inode): a copy the VM replaced, or one reached through a parent it replaced, isn't
+    its path still leads to the folder that was created (same canonical path, drive and
+    inode number): a copy the VM replaced, or one reached through a parent it replaced, isn't
     synced (the sync fails and says so), never followed;
   - while the sync runs the copy is reserved, so no VM can attach a read-write folder
     around it until it's done;
@@ -245,7 +267,7 @@ again, and its first sync brings the bucket's files back.
   - each file is copied from the descriptor that was checked (an APFS clone when both
     copies are on one disk); one going into the shared copy is made in a staging folder
     beside it that no VM sees (`.NAME.mcstage.noindex`, on the same disk; made with the
-    volume, exclusively, and bound to its device and inode; it can't be shared, and a sync is
+    volume, exclusively, and bound to its inode number on the copy's drive; it can't be shared, and a sync is
     refused while any VM has a folder, even read-only, that holds it or is inside it),
     given the quarantine attribute through the descriptor metacomputer holds, and
     only then renamed into the shared copy in one step (folders it makes there too): a file
@@ -380,6 +402,18 @@ exists (an image on a drive that isn't connected refuses the start, saying which
 where), it isn't locked by another VM, the mount points are allowed, and the VM was
 built with storage support. Then the VM boots with the disks attached and mounts all
 of them or none; if anything fails, `start` stops the VM again and says why.
+
+On a computer that's running already, `start` only looks. With all of its storage still
+attached as it started, nothing changes; with none of it mounted (its system was
+restarted from inside), it's mounted again; anything else, and whatever keeps `start`
+from looking (a computer that doesn't answer, storage locks on the Mac that can't be
+read), is refused, saying so, and the computer is left running: save your work in it,
+then `metacomputer restart` checks and attaches its storage again. One thing still stops
+it: a read-write folder whose watcher can't run.
+
+A computer that runs without its network gateway is stopped by `start` and started anew.
+Its storage stays locked to it, and its folders watched, until it has stopped: when it
+doesn't, or the VM runner can't say, `start` refuses.
 
 - `metacomputer start --no-volumes` starts with nothing attached: a clean run.
 - In bounded mode (`DRIVER_MODE=bounded`), an item is attached only when the driver's
@@ -525,7 +559,9 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
 `metacomputer put HOST_PATH... [--to GUEST_DIR] [--overwrite]` copies files and
 folders into the VM (default `~/Inbox`) over the same tar-over-SSH transport as
 before (no Mac metadata or extended attributes; files owned by the desktop user):
-- each item lands first in a hidden folder inside `GUEST_DIR`;
+- each item lands under the name it has in its own folder. `put .`, `put ..` and a path
+  that ends in `/` copy the folder they reach, under that folder's own name;
+- it lands first in a hidden folder inside `GUEST_DIR`;
 - every regular file is hashed (SHA-256) on the Mac before it's sent and again in the
   VM; any difference, missing file or extra file, and nothing is put in place;
 - a name that's already taken is never overwritten: the copy lands as `name (1).ext`,
@@ -541,8 +577,8 @@ only a build installs. With `VOLUMES` or `REFDISKS` set, a VM built before it re
 to start, before it boots, and says to rebuild it (`metacomputer build --replace`:
 volumes and reference disks are outside the VM and are kept) or to start it with
 `--no-volumes`. `metacomputer status` says so too. The Mac knows from
-`SSH_DIR/guest-features`, which a build writes when it finishes, and the VM's helper
-is asked again before anything is mounted.
+`SSH_DIR/guest-features`, which a build writes once the VM is finished, and the VM's
+helper is asked again before anything is mounted.
 
 ## Seeing what's attached
 
@@ -610,10 +646,12 @@ What isn't offered:
   per shared folder, named after its last path component (`name (2)` for a repeat);
   the helper mounts it at `/run/metacomputer/vfs` (root only), checks that each
   read-only one really is read-only, and bind-mounts each at its mount point,
-  `nosuid,nodev`, read-only unless it's `rw`. It mounts
-  through descriptors opened without following links, undoes everything if one item
-  fails, and records what it mounted in `/run/metacomputer/storage.json`, which
-  `guest-status` reports.
+  `nosuid,nodev`, read-only unless it's `rw`. Each mount is made in a folder only root
+  gets into, its flags set there, and goes finished onto the folder opened for it (no
+  link followed), so moving the folders above it meanwhile changes neither what's
+  mounted nor how. If one item fails, or isn't where the plan has it in the end, the
+  rest are taken off again by the mounts themselves, not by their paths. What it mounted
+  is recorded in `/run/metacomputer/storage.json`, which `guest-status` reports.
 - For a read-write folder, `start` records what's in it before the VM boots
   (`RUN_DIR/storage-snap-NAME.json`, through descriptors), and the watcher starts from
   that, with the VM's process. Every folder attachment takes a record (read-write ones
@@ -627,12 +665,15 @@ What isn't offered:
 - What the VM's helper answers is read with a size cap (64 KiB) and a deadline, and so is
   everything `put` reads back; a VM that floods or stalls is cut off.
 - After `lume run` starts, every attached path must still lead to the file or folder that
-  was checked (same device and inode), or `start` stops the VM again.
+  was checked (same device and inode), or `start` stops the VM again. On a VM that was
+  running already it refuses instead, and asks the VM's helper only what's mounted (its
+  `status`): nothing is mounted over what's there.
 - In bounded mode the manifest is parsed as YAML (the subset manifests use; anything else,
   such as anchors, tags or duplicate keys, grants nothing), and permissions come only from
   `resources.files.read` and `.write`.
 - The lock files are in `~/.local/share/metacomputer/storage/locks/`; each names the VM,
-  its checkout and its process (with the process's start time, so a reused pid doesn't
+  its checkout and its process (with when the kernel says it started, the same in every
+  language and time zone, so a reused pid doesn't
   count; one whose start time can't be read isn't written: that `start` refuses), keyed by the item's canonical spelling, so two spellings of one image are one lock.
   `start` takes them before the VM boots, and `stop` (also `reset`, `restore`
   and `baseline`) lets go of them after it's off. They're read strictly wherever something is decided from them (a

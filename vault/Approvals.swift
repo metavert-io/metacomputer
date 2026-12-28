@@ -113,7 +113,9 @@ struct UnattendedRule: Codable {
     var targets: [String]? = nil    //   unchecked as a capture rule's), for these targets (patterns), each key with
     var lifetime_s: Int? = nil      //   this lifetime
 
-    var live: Bool { Date().timeIntervalSince1970 < expires_unix }
+    /// How long it still holds, in seconds (0 or less: it has ended).
+    var timeLeft: TimeInterval { min(expires_unix - Date().timeIntervalSince1970, ruleEnds.end(self).timeIntervalSinceNow) }
+    var live: Bool { timeLeft > 0 }
 
     func covers(use u: String, name: String, site s: String?, who: Requester) -> Bool {
         guard use == u, live, let p = who.project, who.claudePID != nil, insideAny(p, [project]) else { return false }
@@ -187,10 +189,72 @@ struct UnattendedRule: Codable {
         var d = record
         d["id"] = id
         d["created"] = created
-        d["expires_in_s"] = max(0, Int(expires_unix - Date().timeIntervalSince1970))
+        d["expires_in_s"] = max(0, Int(timeLeft))
         d["what"] = what
         return d
     }
+}
+
+/// When each unattended rule ends for this process, whatever the Mac's date is set to: a rule is kept with a date, so what's
+/// left of it is measured once, when the process first reads it (decryptPayload), and counted on the steady clock from there.
+/// A date set back later gives it no more time.
+final class RuleEnds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ends: [String: Moment] = [:]
+
+    func end(_ r: UnattendedRule) -> Moment {
+        lock.lock()
+        defer { lock.unlock() }
+        let rule = "\(r.id)|\(r.expires_unix)"
+        let e = ends[rule] ?? Moment().addingTimeInterval(r.expires_unix - Date().timeIntervalSince1970)
+        ends[rule] = e
+        return e
+    }
+}
+let ruleEnds = RuleEnds()
+
+extension Payload {
+    /// The unattended rules that let a use of this secret, or a load of this sealed session, go ahead without asking: those
+    /// that name it, and those for one of a login's sites.
+    func rulesCovering(secret name: String? = nil, session: String? = nil) -> [UnattendedRule] {
+        let sites = name.flatMap { secrets[$0]?.origins } ?? []
+        if let s = session, sessions[s]?.alwaysAsks == true { return [] }
+        return (rules ?? []).filter { r in
+            r.live && ((name != nil && r.secret == name) || (session != nil && r.session == session) || (r.use == "fill" && r.site.map(sites.contains) == true))
+        }
+    }
+
+    /// Take out the rules that name a secret or a sealed session that's gone, or whose name another account's has now: what
+    /// was allowed for the one never covers the other. The ids of those that still held.
+    mutating func dropRules(secret name: String? = nil, session: String? = nil) -> [String] {
+        let theirs = (rules ?? []).filter { (name != nil && $0.secret == name) || (session != nil && $0.session == session) }
+        if !theirs.isEmpty { rules = (rules ?? []).filter { r in !theirs.contains { $0.id == r.id } } }
+        return theirs.filter { $0.live }.map { $0.id }
+    }
+}
+
+/// The audit records of rules dropped with what they named, and the words for the person (empty: there were none).
+func recordDroppedRules(_ paths: Paths, _ key: VaultKey, _ ids: [String], why: String) -> String {
+    recordDroppedRules(ids, why: why) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
+}
+
+func recordDroppedRules(_ ids: [String], why: String, _ record: ([String: Any]) -> Void) -> String {
+    for id in ids { record(["op": "rule_remove", "result": "ok", "rule_id": id, "reason": why]) }
+    return ids.isEmpty ? "" : " The unattended rule\(ids.count == 1 ? "" : "s") that named it (\(ids.joined(separator: ", "))) went with it."
+}
+
+/// The same for a captured or minted key that took the name of another account's secret (Payload.storeCaptured).
+func recordRulesOfAnother(_ name: String, _ ids: [String], _ record: ([String: Any]) -> Void) -> String {
+    let said = recordDroppedRules(ids, why: "\(name) now holds another account", record)
+    return said.isEmpty ? "" : "\(name) now holds another account." + said
+}
+
+/// One line for each rule that still covers what was just made to ask, and how to end it.
+func stillCoveredWords(_ rules: [UnattendedRule]) -> String {
+    rules.map { r in
+        "\nRule \(r.id) (\(r.what)) still covers it without asking, for Claude Code sessions in \(tildePath(r.project)), until \(r.expires): "
+            + "`metacomputer secrets rule remove \(r.id)` ends it."
+    }.joined()
 }
 
 let maxRuleSeconds = 30 * 86400
@@ -271,6 +335,13 @@ enum Decision {
     case denied(String)                 // `deny ID`, or a refusal at the Touch ID dialog
     case noAnswer(String)               // nobody decided: no answer in time, the terminal closing, the vault locking, the
                                         // asker gone (recorded each:none, so the audit log never shows a no nobody gave)
+
+    var allows: Bool {
+        switch self {
+        case .terminal, .localAuth, .passphrase: return true
+        case .terminalNo, .denied, .noAnswer: return false
+        }
+    }
 }
 
 /// A use waiting for the person. Lives only while the unlock process waits for its answer.
@@ -502,34 +573,53 @@ func resolvePresence(flag: Bool?, setting: String?, biometry b: Biometry, detail
 }
 
 /// What the audit log says about presence: whether Touch ID was ever seen enrolled, and the last `presence on|off|auto`
-/// setting that is authenticated: its creation MAC checks out under the vault's audit key (only a command that opened
-/// the vault with the passphrase can make one) and it sits where the chain says (its seq follows the line before it and
-/// its prev is that line's hash, so a genuine old record copied to the end doesn't count). A vault file put back to an
-/// older copy (any program running as you can do that) loses both from inside the vault; the log, appended to
-/// separately, still has them. The caller only ever makes presence mode stricter with this: a Touch ID record, real
-/// or not, can only keep it on, and a setting counts only when it's authenticated. `unreadable`: the log is there but
-/// can't be read (or is over 1 GiB), which is never "it says nothing".
+/// setting that is authenticated: its line is exactly as the vault wrote it and its creation MAC checks out under the
+/// vault's audit key (only a command that opened the vault with the passphrase can make one). A genuine old record can be
+/// copied to the end, so the last line isn't always the last setting: one that would loosen the setting before it counts
+/// only when its time, under its MAC, is later than that of every setting before it. (One made after the Mac's clock was set
+/// back has an earlier time: it counts when its number is higher than theirs and the chain holds from the log's first line to
+/// it.) A stricter one always counts, and never lowers the highest number or the latest time. A vault file put back
+/// to an older copy (any program running as you can do that) loses both from inside the vault; the log, appended to
+/// separately, still has them. The caller only ever makes presence mode stricter with this: a Touch ID record, real or not,
+/// can only keep it on, and a setting counts only when it's authenticated. `unreadable`: the log is there but can't be read
+/// (or is over 1 GiB), which is never "it says nothing".
 func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, lastMode: String?, unreadable: Bool) {
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return (false, nil, fileExists(paths.audit)) }
-    var seen = false
-    var last: String?
-    var prevSeq: Int?
-    var prevHash: String?
+    let lines = bytes.split(separator: 0x0A)
     let marker = Array("\"op\":\"presence\"".utf8)
-    for raw in bytes.split(separator: 0x0A) {
+    var seen = false, broken = false
+    var last: String?
+    var top = 0, latest: Int64 = 0                  // the highest number and the latest time of the settings so far
+    for (i, raw) in lines.enumerated() where raw.count <= auditLineMax && raw.firstRange(of: marker) != nil {
         let line = Array(raw)
-        // Every line's place in the chain; only presence records are parsed in full.
-        guard line.count < 65536, let o = parseJSONObject(line) else { prevSeq = nil; prevHash = nil; continue }
-        let seq = (o["seq"] as? NSNumber)?.intValue
-        let hash = o["hash"] as? String
-        defer { prevSeq = seq; prevHash = hash }
-        guard line.firstRange(of: marker) != nil, o["op"] as? String == "presence", let mode = o["mode"] as? String else { continue }
+        guard let o = parseJSONObject(line), o["op"] as? String == "presence", let mode = o["mode"] as? String else { continue }
         if mode == "biometry_seen" { seen = true; continue }
         guard ["on", "off", "auto"].contains(mode), let k = macKey, let mac = o["mac"] as? String, mac == auditRecordMAC(k, o),
-              let s = seq, let ps = prevSeq, s == ps + 1, let p = o["prev"] as? String, p == prevHash, hash == eventHash(o) else { continue }
-        last = mode
+              let seq = auditSeq(o, macKey: k), auditLineAsWritten(line, o), o["hash"] as? String == eventHash(o) else { continue }
+        let at = Int64(epochNanos(o["ts"] as? String ?? "")) ?? 0
+        if let l = last, presenceRank(mode) <= presenceRank(l), at <= latest {
+            if seq > top && !broken { broken = !auditChainHolds(lines[...i], macKey: k) }
+            if seq <= top || broken { continue }
+        }
+        (last, top, latest) = (mode, max(top, seq), max(latest, at))
     }
     return (seen, last, false)
+}
+
+/// Whether the audit log's chain holds through these lines, its first ones: every record exactly as the vault wrote it, with
+/// the hash it says, numbered one more than the record before it and linked to it (or to the bytes of a line that isn't one).
+func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>, macKey: [UInt8]) -> Bool {
+    var before = 0, link = zeroHash
+    for raw in lines {
+        let line = Array(raw)
+        guard line.count <= auditLineMax, let e = parseJSONObject(line), let seq = auditSeq(e, macKey: macKey), let hash = e["hash"] as? String else {
+            link = sha256Hex(line)
+            continue
+        }
+        guard seq == before + 1, e["prev"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }
+        (before, link) = (seq, hash)
+    }
+    return true
 }
 
 /// How strict a presence setting is: on, then the default (auto), then off.
@@ -811,7 +901,11 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let id = a.positional[0]
         do {
             let res = try request(paths, ["op": "rule_remove", "id": id], timeout: 15)
-            if res["ok"] as? Bool == true { oprint("Removed rule \(id)."); return Exit.ok }
+            if res["ok"] as? Bool == true {
+                oprint("Removed rule \(id)." + (res["use"] as? String == "token"
+                    ? " An API token it allowed goes on until it expires: `metacomputer secrets tokens` lists them, `metacomputer secrets revoke ID` ends one." : ""))
+                return Exit.ok
+            }
             // A capture rule is removed only here, at your own terminal, with the passphrase: removing one weakens the
             // hub's masking on its site (capture-sites.json), so no program may do it (the unlock process refuses).
             if res["owner_only"] as? Bool != true {
@@ -945,9 +1039,13 @@ func cmdPolicy(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard let s = existing.secrets[name] else { throw VaultError("no secret named \(name)") }
     if s.kind == "card" || s.kind == "shop" { throw usageError("\(name) is a \(s.kind): its purchases follow --pay ask|agent and its caps (policy \(name) --pay ...)") }
     if at != nil && s.kind != "api" { throw usageError("--answer-timeout is for api secrets (\(name) is a \(s.kind) secret)") }
+    var covering: [UnattendedRule] = []
     try updateVault(paths, key) { p in
         if let ap { p.secrets[name]?.approval = ap }
+        // Made to ask, it's as a card's policy is: tokens and standing answers given before it end, their generation gone.
+        if ap == "each" { p.secrets[name]?.gen = newGen() }
         if at != nil { p.secrets[name]?.api_answer_timeout_s = timeout }
+        covering = p.rulesCovering(secret: name)
     }
     var rec: [String: Any] = ["op": "policy", "result": "ok", "name": name]
     if let ap { rec["approval_mode"] = ap }
@@ -957,7 +1055,8 @@ func cmdPolicy(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let idp = s.kind == "api" ? isIdentityProviderHost(originHost(s.api_host ?? "")) : s.origins.contains(where: isIdentityProviderOrigin)
         oprint(ap == "session"
                ? "Uses of \(name) no longer ask (unless the unlock says --confirm each)" + (idp ? "; on an identity provider's site they still ask, every time." : ".")
-               : "Every use of \(name) asks first.")
+               : (covering.isEmpty ? "Every use of \(name) asks first." : "Uses of \(name) ask first, unless an unattended rule covers them.")
+                   + " The approvals" + (s.kind == "api" ? " and API tokens" : "") + " already given for it have ended." + stillCoveredWords(covering))
     }
     if at != nil {
         oprint("Each proxied answer for \(name) may take up to \(durationWords(timeout ?? defaultAnswerTimeout))"
@@ -992,10 +1091,12 @@ func cmdCardPolicy(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
         if let fr = o.allowFrames { p.secrets[name]?.allowed_frames = fr.isEmpty ? nil : fr }
         p.secrets[name]?.gen = randomBytes(8).map { String(format: "%02x", $0) }.joined()
     }
-    let saved = (try? loadPayload(paths, key))?.secrets[name]
+    let after = try? loadPayload(paths, key)
+    let saved = after?.secrets[name]
     audit(paths, ["op": "policy", "result": "ok", "name": name, "label": saved?.card_label ?? name, "pay": saved?.pay ?? "ask",
                   "caps": saved?.caps?.words ?? "no caps"], macKey: vaultAuditKey(paths, key))
     oprint(payPolicyWords(name, saved, saving: "Changed"))
+    if let after, let saved, let w = uncountedWords(name, saved, after) { oprint(w) }
     if saved?.pay == "agent" && s.kind == "card" {
         if let w = reusableCardWarning(saved) { oprint(w) }
         oprint(virtualCardAdvice)

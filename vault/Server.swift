@@ -171,11 +171,13 @@ func sessionLoadScript(user: String, profile: String) -> String {
 
 // MARK: - the server
 
-/// A standing approval: for one kind of use of one secret or session, until the vault locks
-/// (claudePID nil) or until that Claude Code process (pid + start time) is gone.
+/// A standing approval: for one kind of use of one secret or session as it was then (its generation: replaced, deleted or
+/// made to ask, what has the name covers nothing), until the vault locks (claudePID nil) or until that Claude Code process
+/// (pid + start time) is gone.
 struct Grant {
     let kind: String
     let name: String
+    var gen: String
     let claudePID: pid_t?
     let claudeStart: Double?
 }
@@ -224,7 +226,8 @@ final class UnlockServer {
     let allowMultiplexer: Bool
     let touchID: Bool                   // unlock --touch-id: each question also shows the system's Touch ID / password dialog
     let started = Date()
-    let expires: Date
+    let seconds: Int                    // how long it was unlocked for
+    let expires: Moment
     let runner = GuestRunner()
     var promptTimeout = 120
     var grants: [Grant] = []
@@ -234,7 +237,7 @@ final class UnlockServer {
     var usedRequestIDs: Set<String> = []
     var deferred: [DeferredRequest] = []
     var heldConnections: [Int32] = []   // accepted while a step ran, unread: served in order once it ends (lockDuringStep)
-    var controlOnly: [(fd: Int32, since: Date)] = []    // past those: taken only for a control request (lockDuringStep)
+    var controlOnly: [(fd: Int32, since: Moment)] = []    // past those: taken only for a control request (lockDuringStep)
     // The connection of the fill, sign-in, session or token request being served, and whether its requester has gone
     // away or withdrawn it (requesterGone). Its answer is this process's acknowledgement that the work stopped.
     var requesterFD: Int32 = -1
@@ -260,7 +263,7 @@ final class UnlockServer {
     var maxWritten = 0              // the highest seq this process wrote: a lower or equal one again means the log was cut back
     let sinkLock = NSLock()
     var cursors: [String: Int] = [:]
-    var sinkNext: [String: Date] = [:]
+    var sinkNext: [String: Moment] = [:]
     var sinkShown: [String: String] = [:]
     var sinkFailures: [String: Int] = [:]
     var waitingBegins: Set<String> = []          // "id|hash" of begins waiting for their acknowledgements
@@ -284,7 +287,8 @@ final class UnlockServer {
         self.allowMultiplexer = allowMultiplexer
         self.touchID = touchID
         (self.requirePresence, self.presenceWhy, self.presenceWarning) = presence
-        self.expires = Date().addingTimeInterval(TimeInterval(seconds))
+        self.seconds = seconds
+        self.expires = Moment().addingTimeInterval(TimeInterval(seconds))
         // The person's own setting, as bin/metacomputer passed it to this unlock (the unlock always has their terminal).
         self.interactivePrompts = ProcessInfo.processInfo.environment["MCOMP_INTERACTIVE_PROMPTS"] == "on"
         #if MCOMP_VAULT_TESTING
@@ -302,7 +306,7 @@ final class UnlockServer {
     func remaining() -> Int { max(0, Int(expires.timeIntervalSinceNow)) }
 
     /// The vault is on its way to locking: `lock`, a signal, or its time is up. Nothing more is handed out or renewed.
-    var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }
+    var stopping: Bool { stopReason != nil || receivedSignal != 0 || Moment() >= expires }
     /// Why nothing more goes out (no value, no part, no program's input): the vault is locking. nil while it isn't.
     func stopProblem() -> String? {
         stopping ? "the vault is locking (it was locked, or its unlock ran out): nothing more was sent; unlock again and start again" : nil
@@ -323,13 +327,20 @@ final class UnlockServer {
 
     // MARK: approvals
 
-    func granted(_ kind: String, _ name: String, _ who: Requester) -> String? {
+    func granted(_ kind: String, _ name: String, _ gen: String, _ who: Requester) -> String? {
         grants.removeAll { g in g.claudePID != nil && !(Requester(clientPID: 0, clientExe: "", claudePID: g.claudePID, claudeStart: g.claudeStart, project: nil).claudeAlive) }
-        for g in grants where g.kind == kind && g.name == name {
+        for g in grants where g.kind == kind && g.name == name && g.gen == gen {
             if g.claudePID == nil { return "grant:unlock" }
             if g.claudePID == who.claudePID, let a = g.claudeStart, let b = who.claudeStart, abs(a - b) < 0.001 { return "grant:session" }
         }
         return nil
+    }
+
+    /// The generation of the secret, or for a session's use the sealed session, that has this name now (nil: none, or the
+    /// vault can't be read).
+    func generation(_ kind: String, _ name: String) -> String? {
+        guard let p = try? load() else { return nil }
+        return kind.hasPrefix("session_") ? sessionGen(p.sessions[name]) : p.secrets[name].map(secretGen)
     }
 
     /// The unattended rule that covers this use, if any (never for an identity provider: callers check).
@@ -357,13 +368,17 @@ final class UnlockServer {
     /// Code session, NAME unlock until the vault locks), `approve ID` with Touch ID / the login password or
     /// the passphrase, the Touch ID dialog itself with `unlock --touch-id`, or `deny ID`. An identity
     /// provider's use is allowed for that one use, whatever is typed. `use` and `summary` name the use in the
-    /// request list (`requests`), the dialog and the audit log.
+    /// request list (`requests`), the dialog and the audit log. `gen`: the generation of the secret or session the caller
+    /// read. When the vault has another by the time there's an answer, it isn't what the person was asked about: refused.
+    /// (nil: the caller checks what it needs again itself.)
     func approve(_ kind: String, _ name: String, _ question: String, _ who: Requester, vm: String, site: String?,
-                 use: String, summary: String, usernameHint: String? = nil, identityProvider: Bool = false,
+                 gen: String? = nil, use: String, summary: String, usernameHint: String? = nil, identityProvider: Bool = false,
                  proposedID: String? = nil, ruleUse: String? = nil, fixedID: String? = nil, singleUse: Bool = false,
                  forceLocalAuth: Bool = false, dialogSummary: String? = nil) -> ApprovalOutcome {
+        let changed = "\(name) was replaced, deleted or changed after this was asked for: ask again"
+        if let g = gen, g != generation(kind, name) { return ApprovalOutcome(yes: false, how: "each:none", why: changed) }
         if !identityProvider && !singleUse {
-            if let g = granted(kind, name, who) { return ApprovalOutcome(yes: true, how: g, why: "") }
+            if let g = gen, let how = granted(kind, name, g, who) { return ApprovalOutcome(yes: true, how: how, why: "") }
             if let ru = ruleUse, let r = coveringRule(ru, name: name, site: site, who) {
                 return ApprovalOutcome(yes: true, how: "rule:\(r.id)", why: "")
             }
@@ -414,6 +429,9 @@ final class UnlockServer {
             say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.")
         }
         let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)
+        if outcome.allows, let g = gen, g != generation(kind, name) {
+            return ApprovalOutcome(yes: false, how: "each:none", why: changed, requestID: id)
+        }
         var how: String
         var confirmed = "terminal"
         /// The scope chosen, as a grant where it reaches further than this use (never for an identity provider).
@@ -426,11 +444,11 @@ final class UnlockServer {
                 say(use == "pay" ? "  (a purchase: allowed for this one purchase only)" : "  (a one-time code or link: allowed for this use only)")
                 return oneUse
             case .unlock:
-                grants.append(Grant(kind: kind, name: name, claudePID: nil, claudeStart: nil))
+                if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g, claudePID: nil, claudeStart: nil)) }
                 return "each:unlock"
             case .session:
                 if let cp = who.claudePID {
-                    grants.append(Grant(kind: kind, name: name, claudePID: cp, claudeStart: who.claudeStart))
+                    if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g, claudePID: cp, claudeStart: who.claudeStart)) }
                     return "each:session"
                 }
                 say("  (not from a Claude Code session: allowed for this use only)")
@@ -497,7 +515,7 @@ final class UnlockServer {
             p.localAuth = scopedLocalAuth(p, .use)
             p.autoLocalAuth = true
         }
-        let deadline = Date().addingTimeInterval(TimeInterval(timeout))
+        let deadline = Moment().addingTimeInterval(TimeInterval(timeout))
         var line = [UInt8]()
         var stdinOpen = prompt != nil
         var result: Decision = .noAnswer("the vault is closing")
@@ -522,7 +540,7 @@ final class UnlockServer {
                 result = .noAnswer("withdrawn: the program that asked went away before it was decided")
                 return result
             }
-            if Date() >= deadline {
+            if Moment() >= deadline {
                 if promptOpen { eprint("\n  (no answer in \(timeout) s: not allowed)"); promptOpen = false } else {
                     say("  (no answer in \(timeout) s: not allowed)")
                 }
@@ -698,7 +716,7 @@ final class UnlockServer {
                 let c = accept(listenFD, nil, nil)
                 guard c >= 0 else { break }
                 _ = fcntl(c, F_SETFD, FD_CLOEXEC)
-                if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Date())) }
+                if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Moment())) }
             }
         }
         for c in heldConnections where controlDuringStep(c) == .answered {
@@ -707,7 +725,7 @@ final class UnlockServer {
         for (c, since) in controlOnly {
             let seen = controlDuringStep(c)
             if seen == .answered { controlOnly.removeAll { $0.fd == c }; continue }
-            if seen == .other || Date().timeIntervalSince(since) > 2 {
+            if seen == .other || Moment().timeIntervalSince(since) > 2 {
                 setTimeouts(c, seconds: 2)
                 reply(c, ["ok": false, "status": "error", "reason": "the vault is busy (a step is running and 16 requests wait for it): try again"])
                 close(c)
@@ -752,7 +770,7 @@ final class UnlockServer {
     func opRequests() -> [String: Any] {
         let waiting = pendingRequests.values.sorted { $0.created < $1.created }.map { $0.listing }
         // One-time code requests still open (waiting for a value, a fill or an approval), unless one is also a question above.
-        let codes = codeRequests.values.filter { !$0.final && pendingRequests[$0.id] == nil && Date() < $0.expires }
+        let codes = codeRequests.values.filter { !$0.final && pendingRequests[$0.id] == nil && Moment() < $0.expires }
             .sorted { $0.created < $1.created }.map { $0.listing }
         return ["ok": true, "status": "ok", "requests": waiting + codes]
     }
@@ -887,11 +905,11 @@ final class UnlockServer {
         }
         say("\(clockTime())  rule asked for: \(text) (from \(who.describe)); asking macOS for Touch ID or the login password")
         let la = startLocalAuth(text)
-        let deadline = Date().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining()))))
+        let deadline = Moment().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining()))))
         while !la.done {
             checkVault()
             codeExpirySweep()
-            if receivedSignal != 0 || stopReason != nil || Date() >= deadline { la.cancel(); break }
+            if receivedSignal != 0 || stopReason != nil || Moment() >= deadline { la.cancel(); break }
             serviceHeldDuringWait()
             var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
             if poll(&pfd, 1, 200) > 0, pfd.revents & Int16(POLLIN) != 0 {
@@ -938,19 +956,19 @@ final class UnlockServer {
             out["owner_only"] = true
             return out
         }
+        var gone: UnattendedRule?
         do {
-            var found = false
             try updateVault(paths, key) { p in
-                found = (p.rules ?? []).contains { $0.id == id }
+                gone = (p.rules ?? []).first { $0.id == id }
                 p.rules = (p.rules ?? []).filter { $0.id != id && $0.live }
             }
-            guard found else { return failed("no rule \(id)") }
+            guard gone != nil else { return failed("no rule \(id)") }
         } catch { return failed("cannot write the vault") }
         if let q = try? load() { writeCaptureSites(paths, q) }
         record(["op": "rule_remove", "result": "ok", "rule_id": id, "requester": who.record])
         say("\(clockTime())  rule \(id) removed (from \(who.describe))")
         flushSinks(force: true)
-        return ["ok": true, "status": "ok", "id": id]
+        return ["ok": true, "status": "ok", "id": id, "use": gone?.use ?? ""]
     }
 
     /// The events hook (needs_you): one JSON file per event in the shared spool, if it exists.
@@ -1016,7 +1034,7 @@ final class UnlockServer {
     /// Deliver to one sink (sinkLock held); notes tamper notices and acknowledged begins (by
     /// their id and hash, never just a seq). Returns the problem, if any, and whether it stopped
     /// at its deadline with more to send.
-    func deliver(_ name: String, _ sink: AuditSink, _ p: Payload, deadline: Date) -> (String?, Bool) {
+    func deliver(_ name: String, _ sink: AuditSink, _ p: Payload, deadline: Moment) -> (String?, Bool) {
         let k = sinkKey(name, sink)
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
@@ -1041,10 +1059,10 @@ final class UnlockServer {
     func flushSinks(force: Bool, onlyRequired: Bool = false, within seconds: Double = 20) -> [(String, String, Bool)] {
         guard sinkLock.lock(before: Date().addingTimeInterval(seconds)) else { return [] }
         defer { sinkLock.unlock() }
-        return flushLocked(force: force, onlyRequired: onlyRequired, deadline: Date().addingTimeInterval(seconds))
+        return flushLocked(force: force, onlyRequired: onlyRequired, deadline: Moment().addingTimeInterval(seconds))
     }
 
-    func flushLocked(force: Bool, onlyRequired: Bool, deadline: Date) -> [(String, String, Bool)] {
+    func flushLocked(force: Bool, onlyRequired: Bool, deadline: Moment) -> [(String, String, Bool)] {
         guard let p = try? load() else { return [] }
         let sinks = p.audit_sinks ?? [:]
         let live = Set(sinks.map { sinkKey($0.key, $0.value) })
@@ -1055,7 +1073,7 @@ final class UnlockServer {
         }
         if sinks.isEmpty { return [] }
         var behind: [(String, String, Bool)] = []
-        let last = lastAuditSeq(paths.audit)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
+        let last = lastAuditSeq(paths.audit, macKey: auditKey)      // nil: it can't be read, which each sink says (deliver), never "nothing to send"
         for name in sinks.keys.sorted() {
             let sink = sinks[name]!
             let k = sinkKey(name, sink)
@@ -1063,18 +1081,18 @@ final class UnlockServer {
             // Nothing new, and no attempt to repeat. After one that failed it's tried again even so, which clears its error
             // (a log that couldn't be read, and can be now).
             if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }
-            if !force, let next = sinkNext[k], next > Date() {
+            if !force, let next = sinkNext[k], next > Moment() {
                 behind.append((name, sinkShown[k] ?? "retrying", sink.required))
                 continue
             }
-            if receivedSignal != 0 || Date() >= deadline {
+            if receivedSignal != 0 || Moment() >= deadline {
                 behind.append((name, "not tried this round", sink.required))
                 continue
             }
             let (problem, incomplete) = deliver(name, sink, p, deadline: deadline)
             if let problem {
                 sinkFailures[k, default: 0] += 1
-                sinkNext[k] = Date().addingTimeInterval(min(60, pow(2, Double(min(sinkFailures[k]!, 6)))))
+                sinkNext[k] = Moment().addingTimeInterval(min(60, pow(2, Double(min(sinkFailures[k]!, 6)))))
                 if sinkShown[k] != problem {
                     say("\(clockTime())  audit sink \(name): can't deliver (\(problem)); retrying" + (sink.required ? "; uses are refused until it can" : ""))
                     sinkShown[k] = problem
@@ -1084,7 +1102,7 @@ final class UnlockServer {
                 if sinkShown[k] != nil { say("\(clockTime())  audit sink \(name): delivering again") }
                 sinkShown[k] = nil
                 sinkFailures[k] = 0
-                sinkNext[k] = incomplete ? Date() : nil   // more to send: the next tick goes on
+                sinkNext[k] = incomplete ? Moment() : nil   // more to send: the next tick goes on
                 if incomplete { behind.append((name, "more to send", sink.required)) }
             }
         }
@@ -1124,7 +1142,7 @@ final class UnlockServer {
             waitingBegins.remove(key)
             for k in Array(ackedBegins.keys) { ackedBegins[k]?.remove(key) }
         }
-        let behind = flushLocked(force: true, onlyRequired: true, deadline: Date().addingTimeInterval(20))
+        let behind = flushLocked(force: true, onlyRequired: true, deadline: Moment().addingTimeInterval(20))
         for name in required.keys.sorted() {
             let k = sinkKey(name, required[name]!)
             if ackedBegins[k]?.contains(key) == true { continue }
@@ -1147,10 +1165,10 @@ final class UnlockServer {
         guard sinkLock.lock(before: Date().addingTimeInterval(1)) else { return }
         defer { sinkLock.unlock() }
         let back = readable && !auditWasReadable
-        if size != auditSize || readable != auditWasReadable || sinkNext.values.contains(where: { $0 <= Date() }) {
+        if size != auditSize || readable != auditWasReadable || sinkNext.values.contains(where: { $0 <= Moment() }) {
             auditSize = size
             auditWasReadable = readable
-            _ = flushLocked(force: back, onlyRequired: false, deadline: Date().addingTimeInterval(5))
+            _ = flushLocked(force: back, onlyRequired: false, deadline: Moment().addingTimeInterval(5))
         }
     }
 
@@ -1191,7 +1209,7 @@ final class UnlockServer {
         signal(SIGTERM, h)
         signal(SIGHUP, h)
 
-        let mins = Int(expires.timeIntervalSince(started)) / 60
+        let mins = seconds / 60
         say("metacomputer secrets: unlocked until \(clockTime(expires))" + (mins > 0 ? " (\(mins) min)" : "")
             + (confirmEach ? "; every use asks here first" : "; secrets and sessions set to 'each' ask here first"))
         say("  Requests and their outcomes appear here (never values). Ctrl-C locks the vault.")
@@ -1242,7 +1260,7 @@ final class UnlockServer {
                 break
             }
             if let s = stopReason { why = s; break }
-            if Date() >= expires { why = "time is up"; break }
+            if Moment() >= expires { why = "time is up"; break }
             codeExpirySweep()
             purchaseSweep()
             // Requests that arrived while a question waited, in the order they came.
@@ -1327,7 +1345,7 @@ final class UnlockServer {
     }
 
     func dispatch(_ c: Int32, _ req: [String: Any], _ op: String, _ pid: Int32) {
-        if Date() >= expires || stopReason != nil || receivedSignal != 0 {
+        if Moment() >= expires || stopReason != nil || receivedSignal != 0 {
             reply(c, ["ok": false, "status": "locked", "reason": "the vault is locked"])
             return
         }
@@ -1461,10 +1479,17 @@ final class UnlockServer {
     // MARK: status and list
 
     func opStatus() -> [String: Any] {
-        ["ok": true, "status": "ok", "unlocked": true, "since": isoTime(started), "expires": isoTime(expires),
-         "expires_in_s": remaining(), "confirm": confirmEach ? "each" : "session", "multiplexer": multiplexer ?? "none",
-         "pid": Int(getpid()), "build": Build.kind, "enclave": key.usesEnclave, "tokens": hub.live().count,
-         "touch_id": touchID, "requests": pendingRequests.count, "presence": requirePresence, "presence_why": presenceWhy]
+        var out: [String: Any] = [
+            "ok": true, "status": "ok", "unlocked": true, "since": isoTime(started), "expires": isoTime(expires),
+            "expires_in_s": remaining(), "confirm": confirmEach ? "each" : "session", "multiplexer": multiplexer ?? "none",
+            "pid": Int(getpid()), "build": Build.kind, "enclave": key.usesEnclave, "tokens": hub.live().count,
+            "touch_id": touchID, "requests": pendingRequests.count, "presence": requirePresence, "presence_why": presenceWhy]
+        // Keys a vendor may hold that no record can account for: the owner's to look for (`mint resolve`).
+        if let p = try? loadPayload(paths, key) {
+            let possible = mintPossibleKeys(p)
+            if !possible.isEmpty { out["mint_unknowns"] = possible }
+        }
+        return out
     }
 
     func opList() -> [String: Any] {
@@ -1717,7 +1742,7 @@ final class UnlockServer {
                     let o = approve("fill", name, "  Fill \(name) (\(field)) into \(origin) on VM \(vm)"
                                     + (profile.map { ", Chrome profile \($0)" } ?? "")
                                     + (selector.map { ", selector '\(promptText($0, max: 80))'" } ?? "")
-                                    + "?\n  Asked by \(who.describe).", who, vm: vm, site: origin,
+                                    + "?\n  Asked by \(who.describe).", who, vm: vm, site: origin, gen: secretGen(s),
                                     use: "fill", summary: "fill \(name) (\(field)) into \(origin)", usernameHint: hint,
                                     identityProvider: idp, proposedID: proposed, ruleUse: "fill")
                     approval = o.how
@@ -1854,7 +1879,7 @@ final class UnlockServer {
         if idp || confirmEach || s.approval == "each" {
             let o = approve("fill", name, "  Sign in with \(name) (" + (userSel == nil ? "password" : "username and password") + ") on \(origin), VM \(vm)"
                             + (profile.map { ", Chrome profile \($0)" } ?? "") + "?\n  Asked by \(who.describe).", who, vm: vm, site: origin,
-                            use: "login", summary: "sign in with \(name) on \(origin)", usernameHint: hint, identityProvider: idp,
+                            gen: secretGen(s), use: "login", summary: "sign in with \(name) on \(origin)", usernameHint: hint, identityProvider: idp,
                             proposedID: req["request_id"] as? String, ruleUse: "fill")
             approval = o.how
             requestID = o.requestID
@@ -1929,7 +1954,7 @@ final class UnlockServer {
         if confirmEach || s.approval == "each" || idp {
             let minutes = max(1, min(ttlAsked, remaining()) / 60)
             let o = approve("token", name, "  Give the VM \(vm) a \(minutes)-minute token for \(name) (\(host))?\n  Asked by \(who.describe).",
-                            who, vm: vm, site: "https://\(host)", use: "token", summary: "a \(minutes)-minute API token for \(name) (\(host))",
+                            who, vm: vm, site: "https://\(host)", gen: secretGen(s), use: "token", summary: "a \(minutes)-minute API token for \(name) (\(host))",
                             identityProvider: idp, proposedID: req["request_id"] as? String, ruleUse: "token")
             approval = o.how
             if !o.yes { return finish("token", fields, denied(o.why), who, approval: approval, requestID: o.requestID) }
@@ -1971,7 +1996,7 @@ final class UnlockServer {
     }
 
     func opTokens() -> [String: Any] {
-        if let p = try? load() { hub.prune(p) }   // a secret replaced or deleted ends its tokens
+        if let p = try? load() { hub.prune(p) }   // a secret replaced, deleted or made to ask ends its tokens
         let list: [[String: Any]] = hub.live().map { t in
             var d: [String: Any] = ["id": t.id, "name": t.name, "vm": t.vm, "expires": isoTime(t.expires),
                                     "expires_in_s": max(0, Int(t.expires.timeIntervalSinceNow)), "requests": countClass(t.requests),
@@ -2083,13 +2108,14 @@ final class UnlockServer {
     }
 
     /// Who renews a token, in the vault's own words: `same`, the Claude Code session it was made for (same pid and start
-    /// time); `terminal`, you at a terminal (no Claude Code process among the client's parents, the client says its stdin
-    /// and stderr are a terminal, and the kernel puts it in a terminal's foreground); `other`, anyone else. The client's
-    /// --on-behalf-pid claim never counts. Attribution, not isolation: a program of yours can pose as either.
+    /// time); `terminal`, you at a terminal (no agent session among the client's parents, the client isn't one itself, it
+    /// says its stdin and stderr are a terminal, and the kernel puts it in a terminal's foreground: ownerTerminalPeer);
+    /// `other`, anyone else. The client's --on-behalf-pid claim never counts. Attribution, not isolation: a program of
+    /// yours can pose as either.
     func renewer(_ t: APIToken, _ who: Requester, interactive: Bool) -> String {
         if let mine = t.ownerClaudePID, let ms = t.ownerClaudeStart, who.claudePID == mine,
            let s = who.claudeStart, abs(s - ms) < 0.001 { return "same" }
-        if who.claudePID == nil && interactive && inTerminalForeground(who.clientPID) { return "terminal" }
+        if who.claudePID == nil && interactive && ownerTerminalPeer(who.clientPID) { return "terminal" }
         return "other"
     }
 
@@ -2103,18 +2129,18 @@ final class UnlockServer {
         do { p = try load() } catch let e as VaultError { return finish("renew", fields, e.code == Exit.locked ? lockedResult(e.message) : failed(e.message), who, approval: "-") } catch {
             return finish("renew", fields, failed("cannot read the vault"), who, approval: "-")
         }
-        // A token covers its secret as it was approved: a secret replaced or deleted since has ended it.
+        // A token covers its secret as it was approved: a secret replaced, deleted or made to ask since has ended it.
         guard let s = p.secrets[t.name], t.fits(s), let host = s.api_host else {
             _ = hub.revoke(t.id)
-            return finish("renew", fields, denied("\(t.name) changed since this token was made (set --replace or delete); get a new token"), who, approval: "-")
+            return finish("renew", fields, denied("\(t.name) changed since this token was made (set --replace, policy or delete); get a new token"), who, approval: "-")
         }
         if let why = projectProblem(t.name, s, who) { return finish("renew", fields, denied(why), who, approval: "-") }
         guard let target = target(p, t.vm) else { return finish("renew", fields, failed("VM \(t.vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
         // How far it could reach from now: the step asked (else the lifetime it was issued for), never past the unlock or
         // its own limit. Worked out again after any question, from the time then.
         let step = min(asked ?? t.ttl, tokenMaxTTL)
-        func reach() -> (Date, String?) {
-            let byStep = Date().addingTimeInterval(TimeInterval(step))
+        func reach() -> (Moment, String?) {
+            let byStep = Moment().addingTimeInterval(TimeInterval(step))
             let cap = min(expires, t.limit)
             if cap <= byStep { return (cap, expires <= t.limit ? "the vault's unlock ends at \(clockTime(expires))" : "a token lives at most \(durationWords(Int(hub.maxLifetime))) after it was made (this one until \(clockTime(t.limit)))") }
             return (byStep, nil)
@@ -2148,7 +2174,7 @@ final class UnlockServer {
             let minutes = max(1, Int(first.timeIntervalSinceNow) / 60)
             let whose = otherRequester ? "\n  It was made for \(t.ownerDescribe), not for whoever asks now." : ""
             let o = approve("token", t.name, "  Keep token \(t.id) for \(t.name) (\(host)) on VM \(t.vm) working for \(minutes) more minutes (until \(clockTime(first)))?\n  Asked by \(who.describe).\(whose)",
-                            who, vm: t.vm, site: "https://\(host)", use: "renew",
+                            who, vm: t.vm, site: "https://\(host)", gen: secretGen(s), use: "renew",
                             summary: "renew API token \(t.id) for \(t.name) (\(host)) for \(minutes) more minutes"
                                 + (otherRequester ? ", made for another requester" : ""),
                             identityProvider: idp, proposedID: proposedID, ruleUse: "token")
@@ -2198,7 +2224,7 @@ final class UnlockServer {
             let place = cursor(n, s)
             var d: [String: Any] = ["name": n, "kind": s.kind, "url": maskedURL(s.url), "required": s.required, "created": s.created,
                                     "headers": s.headers.compactMap { $0.first }, "delivered": place]
-            let waiting = sinkBacklog(paths, from: place)
+            let waiting = sinkBacklog(paths, from: place, macKey: auditKey)
             if let w = waiting { d["backlog"] = w }
             if let e = waiting == nil ? auditUnreadable : (sinkShown[sinkKey(n, s)] ?? st.error) { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
@@ -2218,49 +2244,61 @@ final class UnlockServer {
         }
         defer { sinkLock.unlock() }
         let k = sinkKey(name, s)
-        let (why, incomplete) = deliver(name, s, p, deadline: Date().addingTimeInterval(30))
+        let (why, incomplete) = deliver(name, s, p, deadline: Moment().addingTimeInterval(30))
         if let why {
             sinkShown[k] = why
-            if sinkNext[k] == nil { sinkNext[k] = Date() }     // the next tick goes on trying
+            if sinkNext[k] == nil { sinkNext[k] = Moment() }     // the next tick goes on trying
             return ["ok": false, "status": "error", "reason": why]
         }
         sinkShown[k] = nil
-        sinkNext[k] = incomplete ? Date() : nil
+        sinkNext[k] = incomplete ? Moment() : nil
         sinkFailures[k] = 0
         if incomplete { return ["ok": false, "status": "error", "reason": "more to send than fits one go; it goes on in the background"] }
         return ["ok": true, "status": "ok", "delivered": cursor(name, s)]
     }
 
     /// Every record's creation MAC and the chain, checked by the one process holding the audit
-    /// key, and reconciled with what this unlock remembers writing. Lines that aren't records,
-    /// an empty log, and a record this unlock wrote that's missing or changed are all problems.
-    /// Records up to the vault's migration boundary predate the audit key: counted as legacy.
+    /// key, and reconciled with what this unlock remembers writing. A log that's gone, that's empty
+    /// or that starts anywhere but at the first record, lines that aren't records, a line that
+    /// isn't exactly as the vault writes it, and a record this unlock wrote that's missing or changed
+    /// are all problems. Records up to the vault's migration boundary predate the audit key: counted
+    /// as legacy, with the lines from before the chain (no seq, no hash) at the log's start.
     func opAuditVerify() -> [String: Any] {
         guard let p = try? load() else { return ["ok": false, "status": "error", "reason": "cannot read the vault"] }
-        guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else {
+        let there = fileExists(paths.audit)
+        guard let bytes = there ? try? readFileBytes(paths.audit, max: auditReadMax) : [] else {
             return ["ok": false, "status": "error", "reason": auditUnreadable]
         }
         var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, line = 0
-        var prev: String?
+        var prev: String?           // what the next record links to: the last one's hash, or that of the bytes of a line that isn't one
         var bad: [String] = []
         var seen: [Int: String] = [:]
         let known = knownSnapshot()
         for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: false) {
             line += 1
             if l.isEmpty { continue }
-            guard let e = parseJSONObject(Array(l)) else { bad.append("line \(line) isn't a record"); continue }
-            guard let seq = (e["seq"] as? NSNumber)?.intValue, let h = e["hash"] as? String else {
+            let raw = Array(l)
+            let read = parseJSONObject(raw), number = read.flatMap { auditSeq($0, macKey: auditKey, following: lastSeq) }
+            guard let e = read, let seq = number, let h = e["hash"] as? String else {
                 // A line from before the chain existed is legacy only before the first chained record.
-                if total == 0 && lastSeq == 0 && p.legacyThrough >= 0 { legacy += 1 } else { bad.append("line \(line) has no seq or hash") }
+                if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else { bad.append("line \(line) isn't a record") }
+                prev = sha256Hex(raw)
+                lastSeq = number ?? lastSeq     // (one with a number and no hash isn't a record, but the vault's numbers go on from it)
                 continue
             }
             total += 1
-            if lastSeq != 0 && seq != lastSeq + 1 { bad.append("seq \(seq) follows \(lastSeq)") }
-            if h != eventHash(e) { bad.append("seq \(seq): its hash doesn't match") }
-            if let pr = prev, (e["prev"] as? String) != pr { bad.append("seq \(seq): doesn't link to the record before") }
+            let asWritten = auditLineAsWritten(raw, e), hashed = h == eventHash(e)
+            if !asWritten { bad.append("seq \(seq): isn't as the vault writes it (changed after it was written)") }
+            if !hashed { bad.append("seq \(seq): its hash doesn't match") }
+            if total == 1 && seq != 1 {
+                bad.append("the log starts at seq \(seq): the records before it are missing")
+            } else {
+                if total > 1 && seq != lastSeq + 1 { bad.append("seq \(seq) follows \(lastSeq)") }
+                if (e["prev"] as? String) != (prev ?? zeroHash) { bad.append("seq \(seq): doesn't link to the line before") }
+            }
             if let k = known[seq], k != h { bad.append("seq \(seq): not the record this unlock wrote") }
             if e.keys.contains("mac") {
-                if let m = e["mac"] as? String, m == auditRecordMAC(auditKey, e) { verified += 1 } else {
+                if let m = e["mac"] as? String, m == auditRecordMAC(auditKey, e) { verified += asWritten && hashed ? 1 : 0 } else {
                     bad.append("seq \(seq): fails its creation MAC")
                 }
             } else if seq <= p.legacyThrough {
@@ -2274,7 +2312,11 @@ final class UnlockServer {
             prev = h
             lastSeq = seq
         }
-        if total == 0 { bad.append("the log holds no records") }
+        if !there {
+            bad.append("the audit log isn't there: every unlock writes to it, so it was moved or deleted")
+        } else if total == 0 {
+            bad.append("the log holds no records")
+        }
         for (seq, h) in known.sorted(by: { $0.key < $1.key }) where seen[seq] != h {
             bad.append("seq \(seq), written by this unlock, is " + (seen[seq] == nil ? "missing" : "changed"))
         }
@@ -2323,7 +2365,8 @@ final class UnlockServer {
         // Saving always asks (unless a standing approval covers it): the agent starts it, and a saved login is a credential.
         let question = old.map { "  Replace the sealed session \(name) (saved \($0.saved_at) from VM \($0.vm), profile \($0.profile)) with profile \(profile) from VM \(vm)?" }
             ?? "  Save Chrome profile \(profile) from VM \(vm) as the sealed session \(name)?"
-        let o = approve("session_save", name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, use: "session_save",
+        let was = sessionGen(old)
+        let o = approve("session_save", name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: was, use: "session_save",
                         summary: (old == nil ? "save" : "replace the sealed session \(name) with") + " Chrome profile \(profile)" + (old == nil ? " as the sealed session \(name)" : ""),
                         proposedID: req["request_id"] as? String)
         let approval = o.how
@@ -2350,14 +2393,21 @@ final class UnlockServer {
             // recorded only as one of a few sizes (sizeBound).
             let bytes = sizeBound(archive.count)
             let a = archive
+            let gen = newGen()
             // Sealed and recorded under the vault's lock, with whatever session key is current then.
             try updateVault(paths, key) { p in
+                let current = p.sessions[name]
+                guard sessionGen(current) == was else {
+                    throw VaultError("\(name) was replaced, deleted or changed while the profile was read: nothing was saved, ask again")
+                }
                 guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
                 try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: a, aad: sessionAAD(name)))
                 // A replacement keeps every restrictive mark the session had.
                 p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
-                                               approval: old?.approval, identity_provider: old?.identity_provider)
+                                               approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
             }
+            // Standing answers go on covering the session through a save of its own; anything else that changes it ends them.
+            for i in grants.indices where grants[i].name == name && grants[i].kind.hasPrefix("session_") && grants[i].gen == was { grants[i].gen = gen }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {
             return finish("session_save", fields, failed(e.message), who, approval: approval)
@@ -2442,7 +2492,7 @@ final class UnlockServer {
             // A load into another VM always asks this time, whatever was granted before (and no rule covers it). An
             // answer given for some of a session's sites is kept for exactly those sites.
             let kind = (meta.vm != vm ? "session_load_elsewhere:\(vm)" : "session_load") + (only.map { "|sites=" + $0.joined(separator: ",") } ?? "")
-            let o = approve(kind, name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, use: "session_load",
+            let o = approve(kind, name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: sessionGen(meta), use: "session_load",
                             summary: "load the sealed session \(name) into profile \(profile)" + (only.map { " (only the cookies for \($0.joined(separator: ", ")))" } ?? ""),
                             identityProvider: idp,
                             proposedID: req["request_id"] as? String, ruleUse: (meta.vm == vm && !idp) ? "session_load" : nil)
@@ -2452,7 +2502,11 @@ final class UnlockServer {
                 return finish("session_load", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: approval)
             }
         }
-        guard var archive = openSession(p, name) else {
+        // The vault and the file it describes, read together as they are now: either may have changed while the question waited.
+        guard var archive = try? withFileLock(paths.lock, { () throws -> [UInt8]? in
+            let now = try load()
+            return sessionGen(now.sessions[name]) == sessionGen(meta) ? openSession(now, name) : nil
+        }) else {
             return finish("session_load", fields, failed("the sealed session file is missing or was changed"), who, approval: approval)
         }
         defer { wipe(&archive) }

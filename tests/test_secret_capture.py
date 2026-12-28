@@ -30,6 +30,7 @@ Run: python3 tests/test_secret_capture.py
 """
 import collections
 import concurrent.futures
+import contextlib
 import copy
 import glob
 import http.server
@@ -116,6 +117,7 @@ TOOLS = json.load(open(os.path.join(STATE, "tools.json")))
 PNG = "iVBORw0KGgo="
 PNG_LONG = "iVBORw0KGgo" + "A" * 85
 out = sys.stdout
+SESSIONS = []            # (the labels its callers gave, in a call or a batch's step)
 def log(m):
     with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
         f.write(json.dumps(m) + "\n")
@@ -170,6 +172,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "no such method"}})
         continue
     name, a = m["params"]["name"], m["params"].get("arguments") or {}
+    SESSIONS.extend(x["session"] for x in [a] + [s.get("args") or {} for s in a.get("steps") or []] if x.get("session"))
     W = world()
     w = W["windows"].get(str(a.get("window_id")))
     if name == "list_windows":
@@ -284,6 +287,13 @@ for line in sys.stdin:
     elif name == "get_recording_state":
         r = os.path.exists(os.path.join(STATE, "recording"))
         ok(mid, "state", {"recording": r, "video_active": r})
+    elif name in ("start_session", "get_session", "end_session"):
+        # (as the real driver: the label the caller gave, back in its answer)
+        ok(mid, "session '%s': active" % a.get("session"), {"session": a.get("session"), "implicit": False, "state": "active"})
+    elif name == "list_sessions":
+        seen = list(dict.fromkeys(SESSIONS + (W.get("sessions") or [])))
+        ok(mid, "%d session(s): %s" % (len(seen), ", ".join(seen)),
+           {"sessions": [{"session": x, "implicit": False, "state": "active"} for x in seen], "next_cursor": None})
     else:
         ok(mid, "%s ok" % name, {"ok": True})
 '''
@@ -387,19 +397,26 @@ def handle_in(text, near=None):
 # --- the detectors, alone -------------------------------------------------------------------------------------------
 # What must be masked: known formats, anywhere in any text (detector_checks).
 MUST_MASK = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLIVE, "a secret API key"),
+             ("rk" + SKLIVE[2:], "a secret API key"), ("np" + "m_" + GHP[4:40], "an API token"),
              ("wh" + "sec_" + "DummySigningSecretForTests12345", "a signing secret"),
              ("xo" + "xb-" + "1234567890-dummybottoken", "a chat app token"),
              ("sk-" + "ant-" + "dummyAnthropicStyleKey0123456789abcdefXYZ", "an AI API key"),
              ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterialForTestsOnly1234567890\n-----END PRIVATE KEY-----", "a private key (PEM)"),
+             ("AI" + "za" + "DummyCloudKeyForTests0123456789wxyz", "a cloud API key"),
+             ("S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi", "a mail API key"),
+             ("Fly" + "V1 fm2_" + "DummyDeployTokenForTests0123456789", "a deploy token"),
+             ("ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiJkdW1teSJ9" + ".DummySignatureForTests0123", "a signed token (JWT)"),
              ("postgres://app:" + "dummyPassw0rd9@db.example.com:5432/app", "a connection string")]
 # ...and what the guesses must still mask (false_positive_checks): (what, the message, the value, the modes it's masked
 # in: "normal" (a label nearby), "strong" (the hub's reads on a capture rule's site or in a --begin shield), "output"
 # (strong, in a command's output outside the hub: `sh` or `inspect` while a value is held or shown)).
 HEX40 = "da39a3ee5e6b4b0d" + "3255bfef95601890afd80709"
+LOWERNUM = "x7k2q9m4z8w1" + "v6t3r5p0n2b8h4c7"
 MIXED = "QwErTyUiOpAsDfGh" + "JkLzXcVbNmRaStUv"
 SHORT22 = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6U"
 LOWER = "xkqzvbnmwr" + "tplkjhgfdsq"
 R20 = "Q7xLm2Pz9W" + "k4Rt8Yh5Nc"
+LOWBITS = "d4b18005387a" + "3fc4cba200cf"          # random enough for a guess, but not with "u0000" before it
 R15 = "Ab3dE5fG" + "7hJ9kLm"
 TAIL31 = "wJalrXUtnF" + "EMI_K7MDENG_bPxRfiCY"
 TAIL20 = "MyExtraSe" + "cretPart99x"
@@ -414,6 +431,8 @@ DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of 
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
 B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+SLASHES = "dQm7Zx2" + "//Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0"            # base64 with two slashes in a row
+SLASHES_FIRST = "//" + "Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0dQm7"       # ...that starts with them
 MUST_MASK_GUESSES = [
     ("a labelled value", f"Secret access key\n{SECRET}", SECRET, ("normal", "strong")),
     ("a labelled value written name=value: the value", f"Client secret\nclient_value={SECRET}", SECRET, ("normal", "strong")),
@@ -454,6 +473,47 @@ MUST_MASK_GUESSES = [
     ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
     ("a UUID", f"request {UUID} done", UUID, ("strong",)),
     ("base64", f"blob {B64}", B64, ("strong",)),
+    ("a labelled base64 key with two slashes in a row", f"Secret access key: {SLASHES}", SLASHES, ("normal", "strong", "output")),
+    ("...with no label", f"x {SLASHES} y", SLASHES, ("strong", "output")),
+    ("...that starts with them", f"Secret access key: {SLASHES_FIRST}", SLASHES_FIRST, ("normal", "strong", "output")),
+    ("...right after its label's colon (no address)", f"key:{SLASHES_FIRST}", SLASHES_FIRST, ("normal", "strong", "output")),
+    ("a key after the host of an address (a host with no dot)", f"open http://localhost/reset/{UNLABELLED}", UNLABELLED,
+     ("strong", "output")),
+    ("...with a label", f"Reset token: http://localhost/reset/{SHORT22}", SHORT22, ("normal", "strong", "output")),
+    ("...in a file's address", f"file:///srv/{UNLABELLED}", UNLABELLED, ("strong", "output")),
+    ("a key before an address's @ (a user's name)", "https://" + LOWERNUM + "@host.example.com/x", LOWERNUM, ("strong", "output")),
+    ("...with a password after it", "https://" + LOWERNUM + ":x@git.example.com/r", LOWERNUM, ("strong", "output")),
+    ("...an empty one, below a label", "API key: https://" + LOWERNUM + ":@api.example.com/v1", LOWERNUM,
+     ("normal", "strong", "output")),
+    ("...with a dot in the user's name", "https://" + LOWERNUM + ".user@host.example.com/", LOWERNUM, ("strong", "output")),
+    ("...a hash, after a label", "token https://" + HEX40 + ":x@git.example.com/r", HEX40, ("normal", "strong", "output")),
+    ("...with a long password (a rest that isn't looked at whole)", "https://" + LOWERNUM + ":" + "x." * 200
+     + "@git.example.com/r", LOWERNUM, ("strong", "output")),
+    ("a label's own word before :// (it's no address's scheme)", "secret_value://" + LOWERNUM, LOWERNUM,
+     ("normal", "strong", "output")),
+    ("...another", "password_b64://" + LOWERNUM, LOWERNUM, ("normal", "strong", "output")),
+    ("...a word longer than a scheme", "customerportalproductionapisecret://" + LOWERNUM, LOWERNUM, ("strong", "output")),
+    ("...much longer", "customerportal" * 5 + "apisecret://" + LOWERNUM, LOWERNUM, ("strong", "output")),
+    ("...a word with a web address's scheme at its end", "secret_https://" + LOWERNUM, LOWERNUM,
+     ("normal", "strong", "output")),
+    ("a known format right after a line break in JSON text", json.dumps({"a": f"x\n{GHP}\ny"}), GHP, ("normal", "strong", "output")),
+    ("...a tab", json.dumps({"a": f"x\t{GHP}"}), GHP, ("normal", "strong", "output")),
+    ("...a character it writes as a code (a curly quote)", json.dumps({"a": f"\u201c{GHP}\u201d"}), GHP, ("normal", "strong", "output")),
+    ("...in JSON text inside JSON text", json.dumps(json.dumps({"a": f"x\n{GHP}\ny"})), GHP, ("normal", "strong", "output")),
+    ("...a byte as a program prints it", f"b'\\xe2\\x80\\x9c{GHP}'", GHP, ("normal", "strong", "output")),
+    ("...a terminal's colour code", f"x \x1b[1;32m{GHP}\x1b[0m", GHP, ("normal", "strong", "output")),
+    ("...one in JSON text", json.dumps({"a": f"x \x1b[32m{GHP}\x1b[0m"}), GHP, ("normal", "strong", "output")),
+    ("...an encoded character in an address", f"https://a.example/?next=%2Fcb%3Fv%3D{GHP}%26x%3D1", GHP, ("normal", "strong", "output")),
+    ("...and a labelled key there", f"https://a.example/?next=%2Fcb%3Ftoken%3D{SHORT22}%26x%3D1", SHORT22, ("normal", "strong", "output")),
+    ("a label that starts a line in JSON text", json.dumps({"a": f"A=1\nTOKEN: {SHORT22}\nB=2"}), SHORT22, ("normal", "strong", "output")),
+    ("...and one after a backslash (no line break's letter)", f"C:\\token {SHORT22}", SHORT22, ("normal", "strong", "output")),
+    ("...a known format after a backslash", "C:\\np" + "m_" + GHP[4:40], "np" + "m_" + GHP[4:40], ("normal", "strong", "output")),
+    ("a key that's long enough only with the letters of an address's code before it", f"API key: x%2F{R15}", R15,
+     ("normal", "strong", "output")),
+    ("...only without a code's letters, which could be the text's own", "x C:\\u0000" + LOWBITS, LOWBITS, ("strong", "output")),
+    ("...only with the known format after it", f"{SHORT22}=postgres://app:{BR9}@db.example.com/app", SHORT22, ("strong", "output")),
+    ("a password's rest, when a guess covers its name and its start (a label on the line before)",
+     f"API_KEY=1\nDB_PASSWORD={SHORT22}!tail99\nX=1", "tail99", ("normal", "strong", "output")),
     ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
      ("strong", "output")),
     ("a code in groups", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", ("strong", "output")),
@@ -464,6 +524,11 @@ MUST_MASK_GUESSES = [
     ("a file's name in a read on a rule's site or in a shield (a run of words is masked there)",
      "erdos-504-FG-" + "TASK3-claude.zip", "erdos-504-FG-" + "TASK3-claude", ("strong",)),
 ]
+# The driver's own ids, as it writes them.
+DRIVER_IDS = {"snapshot_id": "s0000001a", "element_token": "s0000001a:24", "ref": "p12:345", "tab_id": f"tab-{UUID}",
+              "target_id": f"bt-{UUID}", "continuation": f"bc-{UUID}",
+              "capture_id": "capture_4ce86a3b9f664f668bfc78e0bf9796e5_000000000000001f"}
+HOST_ID = "preview-7f3a9c2e41-build-2026"         # a host's name that looks random
 # What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
 # names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
 MUST_NOT_MASK = [
@@ -501,7 +566,96 @@ MUST_NOT_MASK = [
     ("a sha256 prefix", "sha256:9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", ("normal",)),
     ("a hex id", f"commit {HEX40}", ("normal",)),
     ("a UUID", f"request {UUID} done", ("normal",)),
+    ("an address's host: a long name, a random one, one with no dot, an extension's, none at all",
+     f"API keys: https://preview-7f3a9c2e41-build-2026.example.com/x https://{UUID}.example.com/a http://localhost/iam/home "
+     f"chrome-extension://{UUID}/popup.html file:///tmp/a.txt", ("normal", "strong", "output")),
+    ("...with a port, or an @ after the host (in its path, its query or its fragment), and an address that starts later "
+     "in a word",
+     f"API keys: https://{HOST_ID}:8443/x@y https://{HOST_ID}/@user https://{HOST_ID}?to=a@b.example "
+     f"https://{HOST_ID}.example.com#a@b url=https://{HOST_ID}/x (https://{HOST_ID}) /https://{HOST_ID}/x",
+     ("normal", "strong", "output")),
+    ("...a web address right after a terminal's colour code, or after text that puts no space before it",
+     f"API keys: \x1b[36mhttps://{HOST_ID}/x \u8be6\u89c1https://{HOST_ID}.example.com/x see%20http://{HOST_ID}:8080/",
+     ("normal", "strong", "output")),
+    ("the driver's own ids: a snapshot, an element, a page's ref, a tab, its browser, a continuation, a capture",
+     DRIVER_IDS, ("normal", "strong", "output")),
+    ("...in its words, below a label", "Secret key\n" + " ".join(f"{k}={v}" for k, v in DRIVER_IDS.items() if "token" not in k),
+     ("normal", "strong", "output")),
+    ("...under any other name", {"note": list(DRIVER_IDS.values())}, ("normal", "strong", "output")),
+    ("a commit three lines below a line that starts with a label, in JSON text as in plain text",
+     json.dumps({"a": f"Notes\nKeys are kept here\none\ntwo\ncommit {HEX40}"}), ("normal",)),
+    ("...each on a line of its own in JSON text", json.dumps({"note": "Ids:\n" + "\n".join(DRIVER_IDS.values())}),
+     ("normal", "strong", "output")),
+    ("words right after a terminal's colour code or a quote JSON writes as a code, below a label (the digits there are the code's)",
+     "API key: \x1b[32mconfiguration\x1b[0m \x1b[38;5;208mApplication-Settings-View\x1b[0m\n" + json.dumps(["\u201cenvironment\u201d"]),
+     ("normal", "strong", "output")),
+    ("...a file's name and a name=words pair there, in a command's output",
+     "\x1b[32mstatus=ok_active_value_12\x1b[0m \x1b[38;5;208mrelease-notes-v2-ab\x1b[0m\n" + json.dumps(["\u201crelease-notes-v2-ab"]),
+     ("output",)),
+    ("...a shorter pair, too", "\x1b[32mstatus=ok_active_val_12\x1b[0m " + json.dumps(["\u201cstatus=ok_active_v2"]), ("output",)),
+    ("...words long enough for a labelled key, but not random enough", "API key: \x1b[38;5;208mtest_session_111\x1b[0m",
+     ("normal", "strong", "output")),
+    ("...right after an address's code, below a label, with digits alone and a name=number pair",
+     f"API keys: https://a.example/?a=%3Dtab-{UUID}&b=%2F123456789012345&c=%3Fwindow_id=12345678901",
+     ("normal", "strong", "output")),
 ]
+# The fields whose values are the driver's ids, modes and codes: judged by what's in them, never by these names (a
+# script's result and a page's fields can have any name).
+ID_FIELDS = ("id", "code", "status", "ref", "node", "session", "snapshot", "snapshot_id", "element_token", "tab_id", "target_id",
+             "capture_id", "continuation", "frame", "mode", "role", "type", "app_name", "bundle_id", "tree_format", "mimeType",
+             "invalidated_snapshot_ids")
+
+
+# What can stand right before a key: backslashes of the text's own (a path's), characters that JSON or an address writes as
+# a code, and a code written out.
+OWN_BACKSLASHES = ("\\", "\\\\", "\\\\\\")
+WRITTEN_AS_CODES = ("\n", "\t", "\u201c", "%2F", "%0a", "\x1b[32m")
+CODES_WRITTEN_OUT = ("\\n", "\\\\n", "\\r", "\\u0041", "\\\\u0041", "\\x41", "\\x1b[1;32m", "\\u001b[32m")
+
+
+def after_code_checks():
+    print("# a key right after a backslash, a line break or a code: the key's own letters, or the code's")
+    kinds = {k for k, _rx in secretmask.detector().formats}
+    check("each known format has an example here", kinds - {k for _v, k in MUST_MASK} == {"a key in a connection string"},
+          kinds ^ {k for _v, k in MUST_MASK})
+    # (what comes first, what's between that and the key, the key, whether what's found is always the key alone)
+    keys = [("see C:", "", v, k != "a connection string") for v, k in MUST_MASK] + [("see C:", "password=", SHORT22, False)]
+    keys += [("API key: C:", "", v + SHORT22, False) for v in ("", "n", "r", "t", "b", "f", "u1a2b", "x9c")]
+
+    def written(s):
+        return json.dumps(s)[1:-1]
+    shown, wrong, broken = [], [], []
+    for lead, glue, key, alone in keys:
+        for before in (*OWN_BACKSLASHES, *WRITTEN_AS_CODES, *CODES_WRITTEN_OUT):
+            said = f"{lead}{before}{glue}{key} and more"
+            once = written(key)             # (in JSON text, all of it or a part, and in a row of the driver's tree)
+            for deep, t, w in ((0, said, key), (1, json.dumps({"a": said}), once), (1, json.dumps(said), once),
+                               (1, f"done: {json.dumps([said])} (1 row)", once), (1, f"- [12] text {json.dumps(said)}", once),
+                               (1, json.dumps([-1.5, True, None, said]), once),
+                               (2, json.dumps([json.dumps([said])]), written(once))):
+                for strong in (False, True):
+                    found = list(secretmask.find_values([t], strong=strong))
+                    if not any(w in v for v in found):
+                        shown.append((t, w, found))
+                    elif found != [w] and (alone or deep < 2 and before not in CODES_WRITTEN_OUT):
+                        wrong.append((t, w, found))
+                if t[0] in '{["':
+                    box = [t]
+                    secretmask.mask_value(box)
+                    try:
+                        json.loads(box[0])
+                    except ValueError:
+                        broken.append(box[0])
+    check("in plain text, in JSON text and in JSON inside it, every known format and a labelled value is masked whole, whether "
+          "its first letters could be a code's or a code stands before it", not shown, (len(shown), shown[:3]))
+    check("...what's found is the key alone: with the letter after a path's backslash, without a code's (where the text can't "
+          "say which, the longer of the two)", not wrong, (len(wrong), wrong[:3]))
+    check("...and text that was JSON still is", not broken, (len(broken), broken[:3]))
+    log = "".join(f"[{i}, main] up\n[12:{i}] ok\n[2026-12-28 10:{i}] x\n" for i in range(10, 40))
+    box = [log + json.dumps({"a": f"API key: x\n{SHORT22}"})]
+    secretmask.mask_value(box)
+    check("...after a log's lines with numbers in brackets, too", box == [log + json.dumps({"a": f"API key: x\n{secretmask.MASK}"})],
+          box[0][-120:])
 
 
 def false_positive_checks():
@@ -515,6 +669,34 @@ def false_positive_checks():
         for mode in modes:
             found = secretmask.find_values([msg], strong=mode != "normal", words_ok=mode == "output")
             check(f"must not mask ({mode}): {what}", not found, found)
+    wrong = []
+    for said, key in ((f"x\n{GHP}\n", GHP), (f"password:\n{SHORT22}\t", SHORT22), (f"\u201c{GHP}\u201d", GHP), (f'"password={SHORT22}"', SHORT22),
+                      (f'"postgres://u:{SHORT22}@db.example.com/x"', f"postgres://u:{SHORT22}@db.example.com/x"),
+                      (f"x\npostgres://u:{SHORT22}@db.example.com/x y", f"postgres://u:{SHORT22}@db.example.com/x"),
+                      (f"next=%2Fcb%3Ftoken%3D{SHORT22}%26x%3D1", SHORT22), (f"next=%2Fcb%3Fv%3D{GHP}%26x%3D1", GHP)):
+        box = [json.dumps({"a": said})]
+        found = list(secretmask.find_values(box))
+        secretmask.mask_value(box)
+        try:
+            same = json.loads(box[0]) == {"a": said.replace(key, secretmask.MASK)}
+        except ValueError:
+            same = False
+        if found != [key] or not same:
+            wrong.append((found, box[0]))
+    check("in JSON sent as text, what's found is the key itself (no letter of a line break or of an address's %3D before it, "
+          "no backslash of a quote after it), and the masked text is still JSON", not wrong, wrong)
+    began = time.process_time()
+    secretmask.mask_value(["\\" * 20_000 + "n"], strong=True)
+    secretmask.mask_value(['{"a": [' * 20_000 + "\\n" + UNLABELLED], strong=True)
+    secretmask.mask_value(["[1, " * 40_000 + "\\n" + UNLABELLED, "[" + "1, " * 60_000 + "\\n" + UNLABELLED], strong=True)
+    took = time.process_time() - began
+    check("a long run of backslashes, or of what looks like JSON and isn't, costs what its length does, not its square (a page can "
+          "send one)", took < 2, f"{took:.2f} s")
+    missed = [k for k in ID_FIELDS if UNLABELLED not in secretmask.find_values({"result": {k: UNLABELLED}}, strong=True)]
+    check("a random string in a field named like the driver's ids is masked on a rule's site and in a shield (its shape says "
+          "whether it's an id, never its field's name)", not missed, missed)
+    missed = [k for k in ID_FIELDS if SHORT22 not in secretmask.find_values({k: f"API key: {SHORT22}"})]
+    check("...and a labelled key inside one, anywhere", not missed, missed)
     st0 = secretmask.CaptureState("t", None, None)
     box = ["-rw-r--r-- 1 u u 1024 erdos-504-FG-TASK3-claude.zip\n" + UNLABELLED]
     st0.mask_texts(box, strong=True)
@@ -570,9 +752,9 @@ def false_positive_checks():
           and not st22.shielded(9), st22.status())
     big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORT22}{i}" for i in range(10000))}]}}
     st10 = secretmask.CaptureState("t", None, None, ttl=300)
-    t0_ = time.time()
+    t0_ = time.process_time()
     st10.mask_message(big, 7, 1, None)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     check("a message of 10,000 values is masked in time (no work per pair of values)", took < 20 and SHORT22 not in
           dumps(big), took)
     found = secretmask.find_values({"a": f"token={SECRET}", "b": f"Secret access key {SECRET}"})
@@ -580,9 +762,9 @@ def false_positive_checks():
           found)
     print("# review fixes, round 3: the cost of spans, every window's display")
     tt = "token=12345678 " * 100000 + "foo=bar_baz_qux_1 " * 100000
-    t0_ = time.time()
+    t0_ = time.process_time()
     secretmask.detector().spans(tt)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     check("spans of 100,000 known keys and 100,000 name=value tokens in one string: no work per pair (a bisect), each "
           "distinct token judged once", took < 5, took)
     print("# review fixes, round 4: what spans remembers is bounded; a padded token; a handle's longest text")
@@ -598,9 +780,9 @@ def false_positive_checks():
     import tracemalloc
     tracemalloc.start()
     base_ = tracemalloc.get_traced_memory()[0]
-    t0_ = time.time()
+    t0_ = time.process_time()
     secretmask.detector().spans(many)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     peak = tracemalloc.get_traced_memory()[1] - base_
     tracemalloc.stop()
     del many
@@ -762,10 +944,8 @@ def detector_checks():
              "CreateAccessKeyRequest, element s00000004:24, tab-4ce86a3b-9f66-4f66-8bfc-78e0bf9796e5")
     check("ordinary text, a URL, a word and the driver's own ids aren't masked, even strong",
           not secretmask.find_values([plain], strong=True), secretmask.find_values([plain], strong=True))
-    ids = {"tab_id": "tab-4ce86a3b-9f66-4f66-8bfc-78e0bf9796e5", "continuation": "c0ntinuati0nTokenXq9Zp2Wm7Lk4Jh8",
-           "element_token": "s00000004:24"}
-    check("the driver's own fields (a continuation token, a tab id) aren't masked by guesswork",
-          not secretmask.find_values(ids, strong=True))
+    check("the driver's own ids (a continuation, a tab) aren't masked by guesswork",
+          not secretmask.find_values(DRIVER_IDS, strong=True), secretmask.find_values(DRIVER_IDS, strong=True))
     box = ["a page says ⟦secret hfakeid: 40 chars⟧"]
     secretmask.replace_values(box, {}, lambda v: v)
     check("a page can't show something that reads as a handle (its brackets are taken out)", "⟦" not in box[0] and "⟧" not in box[0], box)
@@ -866,6 +1046,7 @@ def misc_checks():
     os.makedirs(os.path.dirname(sf))
     with open(sf, "w") as f:
         f.write(json.dumps({"event": "start", "id": "x", "t": 102.5}) + "\n" + json.dumps({"event": "end", "id": "x", "t": 102.6}) + "\n")
+    os.utime(sf, (110, 110))        # (written while the recording ran, as an earlier version writes it: no word on since when)
     r = subprocess.run([PY, os.path.join(LAB, "lib", "recording.py"), "blank", mp4, "--shields", sf, "--started", "100",
                         "--ended", "106"], capture_output=True, text=True)
 
@@ -2173,9 +2354,9 @@ def fix4_checks():
         for w in list(cap.displays):
             cap.displays.pop(w)
 
-        def with_register(value, strong=False, words_ok=False):
+        def with_register(value, **how):
             cap.register("plainvault" + "pass-42-y", W_RB, 61, None, "a value from the field")
-            return real_find(value, strong=strong, words_ok=words_ok)
+            return real_find(value, **how)
         secretmask.find_values = with_register
         try:
             n1, newly1, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n1", "result": {"content": [
@@ -2187,10 +2368,10 @@ def fix4_checks():
         r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n2", "result": {"content": [{"type": "text",
                                                                                         "text": f"key {AKID}"}]}})
 
-        def with_list(value, strong=False, words_ok=False):
+        def with_list(value, **how):
             with cap.lock:                      # (every window's display ended meanwhile: the owner, a list)
                 cap.displays.pop(None, None)
-            return real_find(value, strong=strong, words_ok=words_ok)
+            return real_find(value, **how)
         secretmask.find_values = with_list
         try:
             n3, newly3, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n3", "result": {"content": [
@@ -2518,9 +2699,9 @@ def fix6_shield_state_checks():
     lengths = {n for ls in idx[0].values() for n in ls}
     big = {"result": {"content": [{"type": "text", "text": "".join(
         random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
-    t0_ = time.time()
+    t0_ = time.process_time()
     hits, _raw = secretmask.find_held(big, idx, st._salt)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     print(f"MEASURE: a 1 MB read searched for {len(lengths)} lengths of value: {took:.2f} s")
     check(f"a 1 MB read is searched whole for every value every window's shield saw ({len(lengths)} lengths) in time",
           len(lengths) == 32 and not hits and took < 10, (len(lengths), took))
@@ -2536,9 +2717,9 @@ def fix6_shield_state_checks():
     check("a message past what it searches isn't passed on (Unfinished) and counts for nothing", refused
           and None in st.displays, st.status())
     st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
-    t0_ = time.time()
+    t0_ = time.process_time()
     st.mask_message({"result": {"content": [{"type": "text", "text": "token=12345678 " * 400000}]}}, None, 1, None)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     check("a result from no one window that repeats one value 400,000 times keeps it once, in time", took < 30
           and len(st.displays[None]["index"][1]) <= 2, took)
 
@@ -2766,16 +2947,16 @@ def fix7_shield_state_checks():
     st = shield(f"Secret access key {SHORT22}")
     vals = [f"v{i:08d}kq7x" for i in range(secretmask.MAX_DIGESTS)]
     kept = {v: st._forms_of(v) for v in vals}
-    t0_ = time.time()
+    t0_ = time.process_time()
     with st.lock:
         st._keep_values(st.displays[None], vals, kept)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     more = [f"w{i:08d}kq7x" for i in range(5000)]
     kept2 = {v: st._forms_of(v) for v in more}
-    t1_ = time.time()
+    t1_ = time.process_time()
     with st.lock:
         st._keep_values(st.displays[None], more, kept2)
-    took2 = time.time() - t1_
+    took2 = time.process_time() - t1_
     print(f"MEASURE: keeping {len(vals)} values under the lock: {took:.2f} s; 5,000 more past the limit: {took2:.3f} s")
     check("every window's shield keeps 65,536 values in linear time (under a second, the lock held that long at "
           "most), and past its limit it marks itself full and stops", took < 1.0 and took2 < 0.1
@@ -2804,13 +2985,13 @@ def fix7_shield_state_checks():
     with st.lock:
         st._keep_values(st.displays[None], big_vals, {v: st._forms_of(v) for v in big_vals})
     msg275 = {"result": {"content": [{"type": "text", "text": emoji * 68700}]}}
-    t0_ = time.time()
+    t0_ = time.process_time()
     try:
         st.mask_message(msg275, None, 1, None)
         refused = False
     except secretmask.Unfinished:
         refused = True
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     print(f"MEASURE: a {len(msg275['result']['content'][0]['text'].encode()) // 1024} KB message made to hit every "
           f"window's shield's prefilter at every position (32 lengths of 65,536 characters): {took:.2f} s to refuse")
     check("a message made to hash gigabytes (a prefix kept for 32 long values) stops at the byte budget and isn't "
@@ -5897,13 +6078,13 @@ def fix8_shield_state_checks():
         with st.lock:
             st._keep_values(st.displays[None], vals, {v: st._forms_of(v) for v in vals})
         msg = {"result": {"content": [{"type": "text", "text": ch * 65504}]}}
-        t0_ = time.time()
+        t0_ = time.process_time()
         try:
             st.mask_message(msg, None, 1, None)
             refused = False
         except secretmask.Unfinished:
             refused = True
-        times[name] = (refused, round(time.time() - t0_, 3))
+        times[name] = (refused, round(time.process_time() - t0_, 3))
     print(f"MEASURE: 32 kept values of 65,505..65,536 characters and a string of 65,504: refused in "
           f"{times['a'][1]} s ('a'), {times['U+1F600'][1]} s (U+1F600)")
     check("a string too short for any kept value but hitting its prefix everywhere is refused at the checks cap, "
@@ -5957,9 +6138,9 @@ def fix8_shield_state_checks():
     lengths = {n for ls in idx[0].values() for n in ls}
     big = {"result": {"content": [{"type": "text", "text": "".join(
         random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
-    t0_ = time.time()
+    t0_ = time.process_time()
     secretmask.find_held(big, idx, st._salt)
-    took = time.time() - t0_
+    took = time.process_time() - t0_
     print(f"MEASURE: {fitted} multiline quoted values with a backslash fit before every window's shield is full "
           f"({per} forms each, {per_len} lengths each, {len(lengths)} lengths in all); a 1 MB read searched for them: "
           f"{took:.2f} s")
@@ -6891,13 +7072,11 @@ def unit_fix_checks():
         check("a record that can't be written: the hub knows (record_ok false) and keeps its own spans, which the commands "
               "outside it ask for", s1["record_ok"] is False and s1["spans"] and s1["shielded"] and s1["held"], s1)
         check("...and a record that can't be read counts as a shield open", secretmask.open_shields(bad))
-        try:
-            secretmask.intervals(os.path.join(bad, secretmask.SHIELDS_FILE), 0, 10)
-            unreadable = False
-        except OSError:
-            unreadable = True
-        check("...and as a stretch to blank: recording.py blank blanks it all", unreadable
-              and "ranges = secretmask.intervals(os.devnull, a.started, a.ended, extra=whole)" in open(os.path.join(LAB, "lib", "recording.py")).read())
+        import argparse
+        import recording
+        got = recording.covered(argparse.Namespace(file=os.path.join(bad, "r.mp4"), started=100.0, ended=110.0, uncertain=0.0,
+                                                   shields=os.path.join(bad, secretmask.SHIELDS_FILE), from_duration=False))
+        check("...and as a stretch to blank: recording.py blank blanks it all", got == ([], True), got)
     safe("the shields' record that can't be written (audit 25)", _s11)
 
     def _s12():
@@ -7497,11 +7676,16 @@ def rec_script(td, body, cfg=""):
     for sub in os.listdir(LAB):          # the checkout's own files (lib/ reads config/, browsers/, guests/ ... beside it)
         if sub not in ("recordings", "results", ".run", "logs", ".git") and not os.path.exists(os.path.join(lab, sub)):
             os.symlink(os.path.join(LAB, sub), os.path.join(lab, sub))
-    funcs = ("record_dir", "record_sidecar", "record_blank", "capture_gate", "guest_drop_recording", "proc_tree",
-             "run_until", "record_args_ok", "record_stream_start", "do_record")
+    # Every recording function the command has, whatever they are, and the lock one record start or stop holds (real, in
+    # this test's own folder).
+    funcs = (*re.findall(r"^(record_\w+)\(\) \{", src, re.M), "capture_gate", "guest_drop_recording", "proc_tree",
+             "run_until", "do_record")
+    locks = open(os.path.join(LAB, "scripts", "lib.sh")).read()
     return "\n".join([f'TD="{td}"', f'. "{LAB}/config/defaults.env"', cfg,
                       f'LAB_ROOT="{lab}"; RUN_DIR="{td}/run"; LOG_DIR="{td}/logs"; VM_NAME=t; PY="{PY}"; SELF=/bin/true',
-                      'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"', REC_STUBS,
+                      f'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"; MCOMP_LOCK_DIR="{td}/locks"',
+                      REC_STUBS, *(rec_function(locks, f) for f in ("mc_lock_dir", "lock_fd_held", "lock_fd_take", "lock_hold",
+                                                                    "vm_lock_name")),
                       *(rec_function(src, f) for f in funcs), body])
 
 
@@ -7541,7 +7725,7 @@ def record_cli_fix_checks():
         env = dict(os.environ, MCOMP_RUN_DIR=run, MCOMP_EVENTS_DIR=os.path.join(td, "events"), FAKE_VIDEO=video)
         env.pop("MCOMP_CONFIG", None)
 
-        def run_stop(state_text, extra=None, cfg=""):
+        def run_stop(state_text, extra=None, cfg="", body="do_record stop"):
             calls = os.path.join(td, "calls")
             if os.path.exists(calls):
                 os.remove(calls)
@@ -7551,7 +7735,7 @@ def record_cli_fix_checks():
                     os.remove(st)
             else:
                 open(st, "w").write(state_text)
-            r = subprocess.run(["/bin/bash", "-c", rec_script(td, "do_record stop", cfg)], capture_output=True, text=True,
+            r = subprocess.run(["/bin/bash", "-c", rec_script(td, body, cfg)], capture_output=True, text=True,
                                timeout=300, stdin=subprocess.DEVNULL, env=dict(env, **(extra or {})))
             return r, (open(calls).read() if os.path.exists(calls) else "")
 
@@ -7587,6 +7771,54 @@ def record_cli_fix_checks():
         check("a recording with no state file and a slow copy: the stretch is blanked where it was, not shifted by the "
               "copy's time (re-check R3)", r.returncode == 0 and found and luma(found[0], 2.0) < 40,
               (r.stderr[-300:], found and luma(found[0], 2.0)))
+        # RECORD_TO=guest and a copy from the VM that failed part-way: checked and blanked like a whole one before it's
+        # kept, whether this Mac started the recording or not. The VM's own copy, which has all of it, is quarantined.
+        def cut_copy(name, sent, tracked, covered=True):
+            """`record stop` of a recording whose copy ended with an error after SENT (bytes) had arrived: what's kept."""
+            for old in (secretmask.QUARANTINE_FILE, "manual-recording"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(run, old))
+            part = os.path.join(td, "part.mp4")
+            with open(part, "wb") as fh:
+                fh.write(sent)
+            t = time.time()
+            shields(*((t - 11, t - 10.5) if covered else (t - 90, t - 80)))
+            st = f"name={name}\nmode=guest\ndir={rec}\nstarted={t - 12:.2f}\nfps=5\nquality=standard\n" if tracked else None
+            res, said_ = run_stop(st, {"REC_NAME": name, "FAKE_STOP": "guest", "FAKE_VIDEO": part}, cfg=f'RECORD_DIR="{rec}"',
+                                  body='vm_copy_video() { echo "COPY $*" >> "$TD/calls"; cp "$FAKE_VIDEO" "$2"; return 1; }\n'
+                                       "do_record stop")
+            kept = os.path.join(rec, name + ".mp4")
+            q = os.path.join(run, secretmask.QUARANTINE_FILE)
+            return {"rc": res.returncode, "said": res.stderr[-500:], "calls": said_[-700:],
+                    "luma": [luma(kept, x) for x in (1.2, 7)] if os.path.exists(kept) else None,
+                    "left": sorted(n for n in os.listdir(rec) if name in n), "state": os.path.exists(os.path.join(run, "manual-recording")),
+                    "quarantined": f"/home/u/metacomputer-runs/manual/{name}.mp4" in (open(q).read() if os.path.exists(q) else "")}
+
+        fast = os.path.join(td, "fast.mp4")      # (as the VM's recorder makes them, its index first; noise: as much each second)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=white:s=64x64:d=12:r=5,noise=alls=20:allf=t", "-c:v", "libx264", "-g", "5", "-pix_fmt", "yuv420p",
+                        "-movflags", "+faststart", fast], check=True, stdin=subprocess.DEVNULL)
+        whole = open(fast, "rb").read()
+        for tracked in (True, False):
+            mine = "one this Mac started" if tracked else "one it has no record of"
+            t = "a" if tracked else "b"
+            for what, sent, n in (("most of it", whole[:len(whole) * 3 // 4], "most"), ("all of it", whole, "all")):
+                g = cut_copy(f"cut{n}{t}", sent, tracked)
+                check(f"RECORD_TO=guest, {mine}, a copy that failed after {what} had arrived: what's kept is blanked where a "
+                      "secret was on screen, and it still says the copy failed", g["rc"] != 0 and g["luma"] and g["luma"][0] < 40
+                      and g["luma"][1] > 200 and "copy failed" in g["said"] and "reason=copy_failed" in g["calls"]
+                      and not g["state"], g)
+                check("...the VM's own copy, the only whole one, is quarantined there, not deleted", g["quarantined"]
+                      and "rm -f --" not in g["calls"], g)
+            g = cut_copy(f"cutfew{t}", whole[:600], tracked)
+            check(f"...{mine}, too little arrived to blank: removed here, the VM's copy quarantined, and both are said",
+                  g["rc"] != 0 and g["left"] == [] and g["quarantined"] and "was removed" in g["said"]
+                  and "quarantined" in g["said"] and "is kept" not in g["said"] and "reason=not_blanked" in g["calls"]
+                  and not g["state"], g)
+            g = cut_copy(f"cutfree{t}", whole[:len(whole) * 3 // 4], tracked, covered=False)
+            check(f"...{mine}, no secret was on screen: what arrived is kept as it is, and the VM's copy isn't quarantined",
+                  g["rc"] != 0 and g["left"] == [f"cutfree{t}.mp4"] and g["luma"][0] > 200 and not g["quarantined"]
+                  and "copy failed" in g["said"], g)
         # Host mode, no room to convert, and the .mkv can't be blanked: it's removed, and said so (never "kept").
         mkv = os.path.join(rec, "h1.mkv")
         open(mkv, "w").write("not a video")
@@ -7632,11 +7864,524 @@ def record_cli_fix_checks():
         rc_hub.stop()
 
 
+# --- the labels an agent gives its own sessions -----------------------------------------------------------------------
+OWN_LABELS = ("checkout-flow-2026-12-28-run3", "mcomp-20261228-101010-checkout", "run.checkout-2026-12-28-flow-b7")
+
+
+def own_label_checks():
+    print("# the labels an agent gives its own sessions and cursors: its own words, never taken for a secret by a guess")
+    names = secretmask.own_names([*OWN_LABELS, AKID])
+
+    def found(msg, names=names, **how):
+        return secretmask.find_values(msg, strong=True, names=names, **how)
+    said = [({"session": x, "state": "active"}, f"session '{x}' has ended", f"session={x} state=ending",
+             f"Secret key\n{x}", f"https://a.example/?s=%3D{x}") for x in OWN_LABELS]
+    check("a label the hub was told of isn't a long random string, nor a labelled secret, wherever an answer repeats it "
+          "(without being told, each is one)", not any(found(m, words_ok=w) for ms in said for m in ms for w in (False, True))
+          and all(found(m, names=None) for ms in said for m in ms), [found(m) for ms in said for m in ms])
+    check("...only as the whole label: a longer string with one in it, and a part of one on its own, are judged as ever",
+          len(found(f"{OWN_LABELS[0]}-{UNLABELLED}")) == 1 and len(found(OWN_LABELS[2][len("run."):])) == 1,
+          (found(f"{OWN_LABELS[0]}-{UNLABELLED}"), found(OWN_LABELS[2][len("run."):])))
+    check("...and a known format is one whatever the hub was told, as is a random string nobody told it of",
+          set(found({"session": AKID, "x": UNLABELLED})) == {AKID, UNLABELLED}, found({"session": AKID, "x": UNLABELLED}))
+
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.know_labels(OWN_LABELS)
+    st.begin(None, None, 600)
+    msg = {"result": {"structuredContent": {"sessions": [{"session": x} for x in OWN_LABELS]}}}
+    n, _made, _new = st.mask_message(msg, None, 1, None)
+    clean = n == 0 and all(x in dumps(msg) for x in OWN_LABELS) and not st.displays
+    box = ["\n".join(OWN_LABELS)]
+    st.mask_texts(box, strong=True, words_ok=False)
+    check("the hub's masks pass over them too, in a message (no window goes on display) and in a command's output",
+          clean and all(x in box[0] for x in OWN_LABELS), (dumps(msg), box))
+    st.register(OWN_LABELS[0], 9, 1, None, "a value from the field")
+    msg = {"result": {"structuredContent": {"sessions": [{"session": x} for x in OWN_LABELS]}}}
+    st.mask_message(msg, None, 1, None)
+    check("...but a value the hub holds is masked, label or not", OWN_LABELS[0] not in dumps(msg) and OWN_LABELS[1] in
+          dumps(msg), dumps(msg))
+
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    many = [f"checkout-flow-2026-12-28-run{i:04d}" for i in range(secretmask.MAX_LABELS + 44)]
+    for x in many:
+        st.know_labels([x, many[0], 7, None, "short", "x" * 65])
+    left = [x for x in many if not secretmask.find_values([x], strong=True, names=st.names)]
+    check(f"at most {secretmask.MAX_LABELS} labels are kept, the least recently used going first; none longer than a "
+          "label can be", left == [many[0], *many[-(secretmask.MAX_LABELS - 1):]]
+          and sum(len(v) for v in st.names.values()) == secretmask.MAX_LABELS, (len(left), left[:3], len(st.names)))
+
+    base_world()
+    r = Running()
+    h = None
+    try:
+        h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+        read(h, "list_windows", {})
+        r.hub.capture.begin(W_PLAIN, None, 600)         # (every answer from no one window is checked at full strength)
+        step = "nightly-2026-12-28-step-flow-9b"
+        got = [read(h, "start_session", {"session": OWN_LABELS[0]}), read(h, "get_session", {"session": OWN_LABELS[0]}),
+               read(h, "run_steps", {"session": OWN_LABELS[1], "steps": [
+                   {"tool": "press_key", "args": {"key": "Shift_L", "session": step}}]}),
+               read(h, "list_sessions", {}), read(h, "end_session", {"session": OWN_LABELS[2]})]
+        texts = [dumps(x.raw) for x in got]
+        check("in the hub, while a shield is on: the driver's answers name the sessions as the agent did, a batch's own "
+              "and its steps' too, and no window goes on display",
+              OWN_LABELS[0] in texts[0] and OWN_LABELS[0] in texts[1]
+              and all(x in texts[3] for x in (*OWN_LABELS[:2], step)) and OWN_LABELS[2] in texts[4]
+              and secretmask.OPEN not in "".join(texts) and not r.hub.capture.displays,
+              (texts, dict(r.hub.capture.displays)))
+        shot = read(h, "get_window_state", {"window_id": W_TERM, "pid": 52})
+        check("...so another window's screenshot still comes", len(shot.images) == 1, dumps(shot.raw)[:400])
+        world(sessions=[UNLABELLED])
+        got = read(h, "list_sessions", {})
+        check("...and a random string no call named a session by is masked there, and shields every window",
+              UNLABELLED not in dumps(got.raw) and OWN_LABELS[0] in dumps(got.raw) and None in r.hub.capture.displays,
+              dumps(got.raw)[:400])
+    finally:
+        if h is not None:
+            h.close()
+        r.stop()
+        world(sessions=[])
+def shields_record_checks():
+    """The hub's record of when a window showed a secret (RUN_DIR/capture-shields.jsonl): it says since when it's whole,
+    and keeps what a recording that isn't finished needs (lib/secretmask.py; lib/recording.py covered)."""
+    print("# the record of what was on screen: since when it's whole, and how long it's kept")
+    import argparse
+    import recording
+    day, start = 86400.0, 1_700_000_000.0
+    t = [start]
+    runs = []
+
+    def hub(run=None):
+        """A hub's state, with a record of its own (or another's: RUN)."""
+        if run is None:
+            run = os.path.join(TD, f"run-record{len(runs)}")
+            runs.append(run)
+        st = secretmask.CaptureState("t", run, None, clock=lambda: t[0])
+        return st, os.path.join(run, secretmask.SHIELDS_FILE)
+
+    def on(st, window=7):
+        st.displays[window] = {"since": t[0]}
+        st._sync_shields()
+
+    def off(st, window=7):
+        st.displays.pop(window)
+        st._sync_shields()
+
+    def shown(st, at, seconds=10, window=7):
+        t[0] = at
+        on(st, window)
+        t[0] = at + seconds
+        off(st, window)
+
+    def read(path):
+        with open(path) as f:
+            return [json.loads(line) for line in f]
+
+    def starts(path):
+        return [r["t"] for r in read(path) if r["event"] == "start"]
+
+    def recorded(path, started, ended):
+        """What recording.py blank would make black of a recording between these two."""
+        return recording.covered(argparse.Namespace(file="", started=started, ended=ended, uncertain=0.0, shields=path,
+                                                    from_duration=False))
+
+    saved = os.environ.get("MCOMP_RUN_DIR")
+    os.environ["MCOMP_RUN_DIR"] = os.path.join(TD, "run-record-none")      # (no hub to ask: the record alone)
+    try:
+        st, path = hub()
+        none = secretmask.recorded_since(path), recorded(path, start, start + 60)
+        shown(st, start + 20)
+        check("a record says since when it's whole: a new one from the start", none == (0.0, ([], False))
+              and [r["event"] for r in read(path)] == ["whole", "start", "end"] and secretmask.recorded_since(path) == 0
+              and recorded(path, start, start + 60) == ([(18.0, 32.0)], False) and os.stat(path).st_mode & 0o777 == 0o600,
+              (none, read(path), recorded(path, start, start + 60)))
+
+        # It can't be written for a while (something else is in its place), and a window shows a secret meanwhile.
+        os.rename(path, path + ".kept")
+        os.mkdir(path)
+        shown(st, start + 100)
+        t[0] = start + 200
+        on(st, 8)
+        failed = st.record_ok
+        os.rmdir(path)
+        os.rename(path + ".kept", path)
+        shown(st, start + 300, window=9)
+        got = recorded(path, start + 90, start + 400), recorded(path, start + 305, start + 330)
+        check("after a write that failed it's whole only from the next one on: a recording begun before that is covered "
+              "whole, one begun since goes by it, and a window still on display is in it", failed is False
+              and secretmask.recorded_since(path) == start + 300 and got[0][1] is True and got[1][1] is False
+              and start + 200 in starts(path) and start + 100 not in starts(path), (got, read(path)))
+
+        # ...and that hub ends before it can write again: the file says so itself.
+        st, path = hub()
+        shown(st, start)
+        os.chmod(path, 0o400)
+        shown(st, start + 100)
+        os.chmod(path, 0o600)
+        del st
+        unsaid = recorded(path, start + 90, start + 200)
+        shown(hub(os.path.dirname(path))[0], start + 300, window=9)
+        check("...also when that hub ended first: until another writes it nothing is known of it, and since then it's whole "
+              "from there on", unsaid == ([], True) and secretmask.recorded_since(path) == start + 300
+              and recorded(path, start + 250, start + 400)[1] is True and recorded(path, start + 303, start + 400)[1] is False,
+              (unsaid, read(path)))
+
+        st, path = hub()
+        shown(st, start)
+        t[0] = start + 50
+        on(st, 8)
+        os.remove(path)
+        shown(st, start + 60, window=9)
+        check("one that's gone while its hub runs is begun again: whole from then on, with what's on display now",
+              secretmask.recorded_since(path) == start + 60 and starts(path) == [start + 50, start + 60], read(path))
+
+        st, path = hub()
+        shown(st, start)
+        with open(path, "a") as f:
+            f.write('{"event": "end", "id": "x')                           # (the Mac went down in the middle of a line)
+        shown(hub(os.path.dirname(path))[0], start + 60, window=9)
+        lines = open(path).read().splitlines()
+        check("a line that was cut short takes nothing with it: the next one starts its own", len(lines) == 6
+              and [json.loads(x)["event"] for x in lines[4:]] == ["start", "end"]
+              and recorded(path, start, start + 100) == ([(0.0, 12.0), (58.0, 72.0)], False), lines)
+
+        # Once it's long, what's old leaves it, and it says so; never what a recording that isn't finished needs.
+        got = {}
+        for name, state, kept, since in (
+                ("no recording", None, [3 * day - 5, 5 * day], 3 * day),
+                ("one started two days earlier", f"name=r\nmode=host\nstarted={start + 1.5 * day:.2f}\n",
+                 [2 * day, 3 * day - 5, 5 * day], 1.5 * day - 300),
+                ("one whose start isn't known", f"name=r\nmode=guest\nstarted=auto\nstopping={start + 2.5 * day}\n"
+                 f"ended={start + 2.5 * day:.2f}\n", [2 * day, 3 * day - 5, 5 * day], 1.5 * day - 300)):
+            st, path = hub()
+            shown(st, start)
+            shown(st, start + 2 * day)
+            shown(st, start + 3 * day - 5)                                 # (open when two days ago began: all of it stays)
+            if state:
+                with open(os.path.join(os.path.dirname(path), secretmask.RECORDING_STATE), "w") as f:
+                    f.write(state)
+            st._prune_at = 1
+            shown(st, start + 5 * day)
+            got[name] = ([x - start for x in starts(path)], secretmask.recorded_since(path) - start)
+            if got[name] != (kept, since):
+                got[name] += ("expected", kept, since)
+        check("what's older than two days leaves it, unless a recording that isn't finished needs it, and it says since when "
+              "it's whole then", all(len(v) == 2 for v in got.values()), got)
+        st, path = hub()
+        shown(st, start)
+        shown(st, start + 15 * day)
+        with open(os.path.join(os.path.dirname(path), secretmask.RECORDING_STATE), "w") as f:
+            f.write(f"name=r\nmode=host\nstarted={start - day}\n")
+        st._prune_at = 1
+        shown(st, start + 40 * day)
+        check("...thirty days at the most: a recording older than that is covered whole", secretmask.recorded_since(path)
+              == start + 10 * day and starts(path) == [start + 15 * day, start + 40 * day]
+              and recorded(path, start - day, start + 60) == ([], True), read(path))
+        size = os.path.getsize(path)
+        shown(st, start + 40 * day + 60)
+        check("...and it's looked through again only once it has grown", os.path.getsize(path) > size
+              and st._prune_at > 200_000, (size, st._prune_at))
+
+        # A hub that went away with a window still on display: that goes on counting for a while, past the cut too.
+        gone = secretmask.BEAT_GRACE_S + secretmask.PREROLL_S
+        st, path = hub()
+        shown(st, start)
+        t[0] = start + 3 * day - gone - 1                                  # (one whose time is over when the cut comes)
+        on(st, 8)
+        st, _ = hub(os.path.dirname(path))
+        t[0] = start + 3 * day - 20
+        on(st, 9)
+        st, _ = hub(os.path.dirname(path))
+        st._prune_at = 1
+        shown(st, start + 5 * day)
+        got = [x - start for x in starts(path)], recorded(path, start + 3 * day + 5, start + 3 * day + 600)
+        check("a window whose hub went away while it was on display stays in it as long as it counts",
+              got == ([3 * day - 20, 5 * day], ([(0.0, gone - 20 + 2 - 5.0)], False)), got)
+
+        # An earlier version's says nothing of since when: at least the two days before it was last written, less the time
+        # such a window counts (it was cut away with the rest).
+        old = os.path.join(TD, "run-record-old.jsonl")
+
+        def earlier(*lines):
+            with open(old, "w") as f:
+                f.writelines(json.dumps(dict(zip(("event", "id", "t"), x))) + "\n" for x in lines)
+            os.utime(old, (start, start))
+            return secretmask.recorded_since(old) - start
+        got = (earlier(("start", "a", start - 60), ("end", "a", start - 50)),
+               earlier(("start", "a", start - 9 * day), ("end", "a", start - 8 * day), ("start", "b", start - 60)),
+               earlier(("end", "a", start - day), ("start", "b", start - 60)))
+        check("one of an earlier version goes back two days from its last line, further as far as it holds an end, and not "
+              "past an end whose beginning was cut away", got == (gone - 2 * day, gone - 8 * day, -day), got)
+        os.chmod(old, 0)
+        check("one that can't be read: the whole recording is covered", recorded(old, start, start + 60) == ([], True))
+    finally:
+        os.environ.pop("MCOMP_RUN_DIR") if saved is None else os.environ.__setitem__("MCOMP_RUN_DIR", saved)
+
+
+def copied_media_checks():
+    """The check of a copy from the computer (lib/capture_gate.py media_in_spans): a video is judged by the whole time it
+    was recorded, from its length before its time to it, and what's left out is named with why."""
+    print("# a copied video is judged by the whole time it was recorded, not only by when it ended")
+    import io
+    import tarfile
+    import capture_gate
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        print("SKIP copied videos: no ffmpeg")
+        return
+    run, src, top = (os.path.join(TD, d) for d in ("run-media", "media-src", "media-copy"))
+    for d in (run, src, top):
+        os.makedirs(d)
+    env, now = {"MCOMP_RUN_DIR": run, "MCOMP_MCP_HUB": "on"}, time.time()
+    gate, png = os.path.join(LAB, "lib", "capture_gate.py"), b"\x89PNG\r\n\x1a\nxxxx"
+
+    def shown(*spans):
+        """A window showed a secret from A to B seconds ago (each)."""
+        with open(os.path.join(run, secretmask.SHIELDS_FILE), "w") as f:
+            for i, (a, b) in enumerate(spans):
+                for event, t in (("start", a), ("end", b)):
+                    f.write(json.dumps({"event": event, "id": f"m{i}", "t": now - t, "window_id": 7}) + "\n")
+
+    def video(name, *how, pipe=False):
+        """A minute of video, a frame a second."""
+        with open(os.path.join(src, name), "wb") as out:
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                            "color=white:s=64x64:r=1:d=60", *how, "pipe:1" if pipe else out.name], check=True, stdout=out)
+
+    def copied(name, ended=100, data=None):
+        """The copy holds one file: this one, last written `ended` seconds ago."""
+        for f in os.listdir(top):
+            os.unlink(os.path.join(top, f))
+        p = os.path.join(top, name)
+        with open(p, "wb") as f:
+            f.write(open(os.path.join(src, name), "rb").read() if data is None else data)
+        os.utime(p, (now - ended, now - ended))
+        return p
+
+    def sweep(*args, **more):
+        return subprocess.run([PY, gate, "media-sweep", top, *args], env=dict(os.environ, MCOMP_RUN_DIR=run, **more),
+                              capture_output=True, text=True)
+
+    x264 = ("-c:v", "libx264", "-pix_fmt", "yuv420p")
+    for name, how in (("a.mp4", x264), ("a.mkv", x264), ("a.avi", x264), ("a.ts", x264), ("a.gif", ())):
+        video(name, *how)
+    video("piped.mkv", *x264, "-f", "matroska", pipe=True)
+    video("moving.png", "-f", "apng")
+    got = {}
+    for name in ("a.mp4", "a.mkv", "a.avi", "a.ts", "a.gif"):
+        p = copied(name)                                             # recorded from 160 to 100 seconds ago
+        got[name] = []
+        for spans in ((140, 130),), ((300, 200),), ((60, 50),):
+            shown(*spans)
+            got[name].append(capture_gate.media_in_spans(top, env) == [p])
+    check("a video that was being recorded while a window showed a secret is found, though it ended well after; one that "
+          "began after that, or ended before it, isn't", all(v == [True, False, False] for v in got.values()), got)
+    got = {}
+    for name, data in (("piped.mkv", None), ("moving.png", None), ("cut.mp4", open(os.path.join(src, "a.mp4"), "rb").read()[:900])):
+        p = copied(name, data=data)
+        got[name] = []
+        for spans in ((9000, 8900),), ((60, 50),):
+            shown(*spans)
+            got[name].append(capture_gate.media_in_spans(top, env) == [p])
+    check("a video whose length can't be read is found when a window had shown a secret at any time before it ended",
+          all(v == [True, False] for v in got.values()), got)
+
+    # ffprobe is asked only about what is a video by its bytes, told its format; not at all when nothing depends on it.
+    real, seen, bindir = shutil.which("ffprobe"), os.path.join(TD, "probed"), os.path.join(TD, "media-bin")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "ffprobe"), "w") as f:
+        f.write(f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{seen}'\n[ ! -e '{seen}.hang' ] || exec sleep 60\nexec '{real}' \"$@\"\n")
+    os.chmod(f.name, 0o755)
+    path = os.environ["PATH"]
+    os.environ["PATH"] = bindir + os.pathsep + path
+    try:
+        copied("a.mp4")
+        for name, data in (("notes.mp4", b"Minutes of the meeting\n" * 40), ("page.mkv", b"<!DOCTYPE html>" * 40),
+                           ("still.heic", b"\0\0\0\x18ftypheic" + b"\0" * 400), ("shot.png", png)):
+            open(os.path.join(top, name), "wb").write(data)
+            os.utime(os.path.join(top, name), (now - 100, now - 100))
+        shown((60, 50))
+        none = capture_gate.media_in_spans(top, env) == [] and not os.path.exists(seen)
+        shown((300, 200))
+        hits = capture_gate.media_in_spans(top, env)
+        asked = open(seen).read().splitlines() if os.path.exists(seen) else []
+        check("ffprobe is asked only about a file that is a video by its bytes, whatever the others are called, and told "
+              "its format; and only when a window had shown a secret before it ended", none and hits == []
+              and len(asked) == 1 and asked[0].endswith("a.mp4") and "-f mov " in asked[0], (none, hits, asked))
+
+        # What ffprobe can't say in time, or because it isn't here: left out of a new copy. What this Mac has already isn't
+        # deleted for it (it may be all that's left of it): the check names it, and fails.
+        why = {}
+        p = copied("a.mp4")
+        open(seen + ".hang", "w").close()
+        saved, capture_gate.PROBE_S = capture_gate.PROBE_S, 0.5
+        t0 = time.time()
+        try:
+            hits = capture_gate.media_in_spans(top, env, why=why)
+        finally:
+            capture_gate.PROBE_S = saved
+        check("a video ffprobe takes too long over is given up on: left out of a new copy, with the reason",
+              hits == [p] and "too long" in why.get(p, "") and time.time() - t0 < 30, (hits, why, time.time() - t0))
+        os.remove(seen + ".hang")
+
+        def timed(*args):
+            """media-sweep, with half a second for a video and one for all of them; the stand-in never answers for
+            those called slow."""
+            saved, was = (capture_gate.PROBE_S, capture_gate.PROBE_ALL_S), os.environ.get("MCOMP_RUN_DIR")
+            capture_gate.PROBE_S, capture_gate.PROBE_ALL_S = 0.5, 1.0
+            os.environ["MCOMP_RUN_DIR"], err = run, io.StringIO()
+            try:
+                with contextlib.redirect_stderr(err):
+                    rc = capture_gate.main(["media-sweep", top, "--remove", *args])
+            finally:
+                capture_gate.PROBE_S, capture_gate.PROBE_ALL_S = saved
+                os.environ.pop("MCOMP_RUN_DIR") if was is None else os.environ.__setitem__("MCOMP_RUN_DIR", was)
+            return rc, sorted(f for _d, _s, fs in os.walk(top) for f in fs), err.getvalue()
+
+        with open(os.path.join(bindir, "ffprobe"), "w") as f:
+            f.write(f"#!/bin/bash\ncase \"$*\" in *slow*) exec sleep 60 ;; esac\nexec '{real}' \"$@\"\n")
+        got = {}
+        for args in (), ("--all-if-unknown",):
+            shutil.rmtree(os.path.join(top, "turn-2"), ignore_errors=True)
+            copied("a.mp4")
+            os.makedirs(os.path.join(top, "turn-2"))
+            for name, src_, ago in (("slow1.mp4", "a.mp4", 100), ("slow2.mp4", "a.mp4", 100), ("turn-2/late.mp4", "a.mp4", 100),
+                                    ("turn-2/shown.png", "", 250), ("turn-2/other.png", "", 400)):
+                q = os.path.join(top, name)
+                with open(q, "wb") as f:
+                    f.write(open(os.path.join(src, src_), "rb").read() if src_ else png)
+                os.utime(q, (now - ago, now - ago))
+            got[args] = timed(*args)
+        rest = ["a.mp4", "late.mp4", "other.png", "slow1.mp4", "slow2.mp4"]
+        check("what this Mac has already: once a few videos have used up the time to read lengths, no video goes for it. Each "
+              "one it can't tell stays and is named with why, and the check fails; what a window did show goes",
+              all(v[0] == 4 and v[1] == rest and "slow1.mp4 (reading how long" in v[2] and "turn-2/late.mp4 (reading how long"
+                  in v[2] and "turn-2/shown.png (made while" in v[2] for v in got.values()), got)
+        for name in ("slow1.mp4", "slow2.mp4"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(os.path.join(top, name))
+        got = timed("--all-if-unknown")
+        check("...and once there's time for them again, the check passes, and they're still there",
+              got[:2] == (0, ["a.mp4", "late.mp4", "other.png"]), got)
+        shutil.rmtree(os.path.join(top, "turn-2"))
+        said = {}
+        for name, text in (("it doesn't run", "exit 1\n"), ("this file ends it", f"case \"$*\" in *a.mp4) kill -SEGV $$ ;; esac\n"
+                                                                                f"exec '{real}' \"$@\"\n")):
+            with open(os.path.join(bindir, "ffprobe"), "w") as f:
+                f.write("#!/bin/bash\n" + text)
+            why = {}
+            said[name] = capture_gate.media_in_spans(top, env, why=why), why.get(p, "")
+        check("...and one that ffprobe fails on: the reason says whether ffprobe doesn't run at all, or can't read this one",
+              all(v[0] == [p] for v in said.values()) and "doesn't run on this Mac" in said["it doesn't run"][1]
+              and "its length can't be read" in said["this file ends it"][1], said)
+        os.environ["PATH"] = "/usr/bin:/bin"
+        why = {}
+        hits = capture_gate.media_in_spans(top, env, why=why)
+        check("...and without ffprobe too", hits == [p] and "ffprobe" in why.get(p, ""), (hits, why))
+        got = {}
+        for args in ("--remove",), ("--remove", "--all-if-unknown"):
+            r = sweep(*args)
+            got[args] = r.returncode, os.path.exists(p), "a.mp4 (ffprobe" in r.stderr, r.stderr
+        check("...but one the Mac already had stays, in a task's copy too, and the check fails",
+              all(v[:3] == (4, True, True) for v in got.values()), got)
+        buf, dest = io.BytesIO(), os.path.join(TD, "gi-no-ffprobe")
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in (("./clip.mp4", open(os.path.join(src, "a.mp4"), "rb").read()), ("./shot.png", png),
+                               ("./action.json", b"{}")):
+                ti = tarfile.TarInfo(name)
+                ti.size, ti.mtime = len(data), now - 100
+                tf.addfile(ti, io.BytesIO(data))
+        r = subprocess.run([PY, os.path.join(LAB, "lib", "guest_import.py"), dest, "--sweep-media"], input=buf.getvalue(),
+                           capture_output=True, env=dict(os.environ, MCOMP_RUN_DIR=run))
+        check("...and a new copy goes on without the one it can't tell, never without what's beside it (the computer chooses "
+              "what a video costs ffprobe)", r.returncode == 0 and sorted(os.listdir(dest)) == ["action.json", "shot.png"]
+              and b"clip.mp4 (ffprobe" in r.stderr, (r.returncode, os.listdir(dest), r.stderr))
+    finally:
+        os.environ["PATH"] = path
+
+    # By name, with the reason, wherever something is left out.
+    buf, shot = io.BytesIO(), now - 135
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data, mt in (("./turn-1/clip.mp4", open(os.path.join(src, "a.mp4"), "rb").read(), now - 100),
+                               ("./turn-1/live.mkv", open(os.path.join(src, "piped.mkv"), "rb").read(), now - 100),
+                               ("./turn-1/shot.png", png, shot), ("./turn-1/action.json", b"{}", shot)):
+            ti = tarfile.TarInfo(name)
+            ti.size, ti.mtime = len(data), mt
+            tf.addfile(ti, io.BytesIO(data))
+    shown((140, 130))
+    dest = os.path.join(TD, "gi-named")
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "guest_import.py"), dest, "--sweep-media"], input=buf.getvalue(),
+                       capture_output=True, env=dict(os.environ, MCOMP_RUN_DIR=run))
+    said = {w[0]: w[1] for w in re.findall(r"^  (\S+) \((.*)\)$", r.stderr.decode(), re.M)}
+    check("a copy from the computer: the recording and the picture stay out, each named with why; the rest lands",
+          r.returncode == 0 and [f for _d, _s, fs in os.walk(dest) for f in fs] == ["action.json"]
+          and set(said) == {"turn-1/clip.mp4", "turn-1/live.mkv", "turn-1/shot.png"}
+          and "recorded" in said["turn-1/clip.mp4"] and "length can't be read" in said["turn-1/live.mkv"],
+          (r.returncode, said, r.stderr[-600:]))
+    p = copied("a.mp4")
+    r = sweep()
+    named = "a.mp4 (" in r.stderr
+    r2 = sweep("--remove")
+    check("media-sweep names it with why too, listing it (exit 3) and removing it", r.returncode == 3 and named
+          and r.stdout.split() == [p] and r2.returncode == 0 and "a.mp4 (" in r2.stderr and not os.path.exists(p),
+          (r.returncode, r.stderr, r2.returncode, r2.stderr))
+
+    # What can't be read isn't "nothing found".
+    p, shut = copied("shot.png", ended=135, data=png), os.path.join(top, "shut")
+    os.mkdir(shut)
+    open(os.path.join(shut, "b.png"), "wb").write(png)
+    os.chmod(shut, 0)
+    try:
+        r = sweep("--remove")
+        check("a folder that can't be read: whether it holds one can't be told (exit 4), and nothing is removed",
+              r.returncode == 4 and os.path.exists(p), (r.returncode, r.stderr))
+        r = sweep("--remove", "--all-if-unknown")
+        check("...with --all-if-unknown every picture and video that can be is", r.returncode == 4 and not os.path.exists(p),
+              (r.returncode, r.stderr))
+    finally:
+        os.chmod(shut, 0o755)
+    shutil.rmtree(shut)
+    p = copied("shot.png", data=png)
+    saved, err = capture_gate.all_spans, io.StringIO()
+
+    def broken(_env=None):
+        raise TypeError("a stretch that isn't two numbers")
+    capture_gate.all_spans = broken
+    try:
+        with contextlib.redirect_stderr(err):
+            rc = capture_gate.main(["media-sweep", top, "--remove", "--all-if-unknown"])
+    finally:
+        capture_gate.all_spans = saved
+    check("...and when the check fails in a way nobody thought of", rc == 4 and not os.path.exists(p)
+          and "isn't two numbers" not in err.getvalue(), (rc, err.getvalue()))
+
+    # The kinds, by their first bytes.
+    kinds = {}
+    for name, data in (("png", png), ("jpeg", b"\xff\xd8\xff\xe0" + b"\0" * 20), ("heic", b"\0\0\0\x18ftypheic"),
+                       ("avif", b"\0\0\0\x18ftypavif"), ("webp", b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 12),
+                       ("webp moving", b"RIFF\x10\0\0\0WEBPVP8X\x0a\0\0\0\x02" + b"\0" * 9),
+                       ("png moving", png[:8] + b"\0\0\0\x0dIHDR" + b"\0" * 17 + b"\0\0\0\x08acTL" + b"\0" * 12 + b"IDAT"),
+                       ("png that says acTL later", png[:8] + b"\0\0\0\x0dIHDR" + b"\0" * 17 + b"\0\0\0\x08IDATacTL"),
+                       ("avif moving", b"\0\0\0\x18ftypavis"), ("mov", b"\0\0\0\x14ftypqt  "), ("webm", b"\x1aE\xdf\xa3"),
+                       ("flv", b"FLV\x01\x05"), ("ogv", b"OggS\0\x02"), ("wmv", b"\x30\x26\xb2\x75\x8e\x66\xcf\x11"),
+                       ("mpg", b"\0\0\x01\xba"), ("h264", b"\0\0\0\x01\x67\x42"), ("m2ts", (b"\0" * 4 + b"G" + b"\0" * 187) * 8),
+                       ("text", b"Good things\n" * 90), ("empty", b""), ("wav", b"RIFF\x10\0\0\0WAVEfmt ")):
+        with open(os.path.join(top, "k"), "wb") as f:
+            f.write(data)
+        kinds[name] = capture_gate.media_kind(f.name)
+    pic = capture_gate.PICTURE
+    check("pictures, videos and what is neither, told by their bytes",
+          kinds == {"png": pic, "jpeg": pic, "heic": pic, "avif": pic, "webp": pic, "webp moving": "", "png moving": "",
+                    "png that says acTL later": pic, "avif moving": "mov", "mov": "mov", "webm": "matroska", "flv": "flv",
+                    "ogv": "ogg", "wmv": "asf", "mpg": "mpeg", "h264": "", "m2ts": "mpegts", "text": None, "empty": None,
+                    "wav": None}, kinds)
+
+
 def main():
     procs = []
     try:
         detector_checks()
         safe("what must be masked and what must not", false_positive_checks)
+        safe("a key after a backslash or a code", after_code_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")
@@ -7645,6 +8390,7 @@ def main():
             b = subprocess.run([os.path.join(LAB, "scripts", "build-vault.sh"), "--test", bin_], capture_output=True, text=True)
             check("build: the vault's test binary", b.returncode == 0, b.stderr[-800:])
         setup_driver()
+        safe("the labels an agent gives its own sessions", own_label_checks)
         v = Vault(bin_)
         store, deploy = vault_setup(v)
         v.start_unlock()
@@ -7657,6 +8403,8 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
+        safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
+        safe("a copied video, judged by the whole time it was recorded", copied_media_checks)
         safe("a --from capture's value in every form", taken_form_checks)
         safe("two --from captures at once, one place left", last_place_checks)
         safe("what holds the computer, and the owner's commands", owner_hold_checks)

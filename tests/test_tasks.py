@@ -27,6 +27,9 @@
   its process number.
 - `get`, `shot` and `task finish` refused while a window shows a key a site made (SECURITY.md "Keys a site makes
   (capture)"): each leaves its record in the signed action log and names the computer in what it says to run.
+- What a check prints is masked for such keys before it's cut to a detail and saved: a label on the line before counts, no
+  half of a key is left at a cut (the guest's own cut of a snippet item's detail too), and a detail that can't be checked is
+  a fixed sentence (the verdict stands). `task show` asks the hub of the computer the task ran on, whichever is selected.
 
 A copy of the checkout with its own HOME and the fake runner (tests/test_multi_vm.py's Box), a stand-in `ssh` first on
 PATH that runs the guest's commands in a folder of the test's own (its home), and small programs named `codex`
@@ -37,14 +40,17 @@ PATH that runs the guest's commands in a folder of the test's own (its home), an
 import fcntl
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import pty
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -266,6 +272,17 @@ def runner_checks():
           checkmod.outcome(checkmod.run(forged, "snippet", "C.add('x', 1, True)", 5), "snippet")[0] == "inconclusive")
     long = "x" * 500 + "\x1b]52;c;evil\x07" + "\u202e"
     res = checkmod.outcome(checkmod.run(tr, "script", f"printf '%s' '{long}'; exit 0", 5), "script")
+    sys.dont_write_bytecode, keep = True, sys.dont_write_bytecode
+    try:
+        spec = importlib.util.spec_from_file_location("guest_checklib", checkmod.CHECKLIB)
+        lib = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lib)
+    finally:
+        sys.dont_write_bytecode = keep
+    c = lib.Checks()
+    c.add("x", 1, True, "y" * 5000)
+    check("the characters the guest's helper keeps of an item's detail: the number the Mac takes for a cut one",
+          len(c.items[0]["detail"]) == lib.DETAIL_MAX == checkmod.ITEM_MAX, (len(c.items[0]["detail"]), checkmod.ITEM_MAX))
     check("a detail is one line of at most 200 characters, control and direction characters shown as ?",
           len(res[2]) <= 200 and "\x1b" not in res[2] and "\x07" not in res[2] and "\u202e" not in res[2], (len(res[2]), res[2][-20:]))
     res = checkmod.outcome(checkmod.run(tr, "script", "printf '\\033]52;c;x\\007a\\nb\\033[2J'; exit 0", 5), "script")
@@ -1625,6 +1642,255 @@ def gate_checks():
     b.close()
 
 
+# Made-up keys, joined from pieces (and put together in the guest: a contract holding one whole is refused).
+KEY_A, KEY_B = "gh" + "p_", "DummyTokenForTests0123456789abcdefABCD"       # a known format's
+BARE = "Zq9Xw2Lp7Mn4Bv8" + "Cr3Ty6Ud1Ef5Gh0Jk"                               # a random string: masked beside a label
+
+
+def masked_checks():
+    print("\nwhat a check prints is masked before it's cut and saved")
+
+    def leaked(text):
+        """Any 8 characters in a row of a key."""
+        return sorted({k[i:i + 8] for k in (KEY_A + KEY_B, BARE) for i in range(len(k) - 7) if k[i:i + 8] in text})
+    b = TaskBox("masked")
+    try:
+        lead = "word " * 37                 # (185 characters: a detail's 200 end inside the key after it)
+        # One line longer than the 16 KB the guest keeps of what a check prints: its kept end starts inside the key.
+        fill = ("word " * 3300)[:16384 - 2 - (len(BARE) - 6)]
+        scripts = {
+            "checks/format.sh": f"#!/bin/sh\na={KEY_A}\necho \"the page says ${{a}}{KEY_B} now\"\n",
+            "checks/label.sh": f"#!/bin/sh\necho 'Secret access key'\necho {BARE}\nexit 1\n",
+            "checks/cut.sh": f"#!/bin/sh\na={KEY_A}\necho \"{lead}${{a}}{KEY_B}\"\n",
+            "checks/stderr.sh": f"#!/bin/sh\necho 'API key: {BARE}' >&2\nexit 9\n",
+            "checks/slow.sh": f"#!/bin/sh\necho 'API key: {BARE}'\nsleep 30\n",
+            "checks/kept.py": f"#!/usr/bin/env python3\nprint('API key ' + {BARE!r} + ' ' + {fill!r})\n"}
+        text = 'goal = "g"\n' + "".join(f'[[check]]\nid = "{os.path.basename(p).split(".")[0]}"\nscript = "{p}"\ntimeout_s = 3\n'
+                                       for p in scripts)
+        text += ('[[check]]\nid = "item"\nsnippet = \'\'\'\nC.add("the new token", 1, True, "%s")\n\'\'\'\n' % BARE
+                 + '[[check]]\nid = "itemcut"\nsnippet = \'\'\'\nC.add("one", 1, True, "%s" + "token: %s")\n\'\'\'\n' % (lead[:175], BARE)
+                 + '[[check]]\nid = "raises"\nsnippet = \'\'\'\nraise ValueError("token: %s")\n\'\'\'\n' % BARE)
+        # A key with no label across the 200 characters the guest keeps of an item's detail; in the second, spaces the detail
+        # drops come before it, so the whole of it is shorter than a detail.
+        page, key = "word " * 34, f'"{KEY_A}" + "{KEY_B}" + " rest"'
+        text += (f'[[check]]\nid = "itemkey"\nsnippet = \'\'\'\nC.add("k", 1, False, "{page}" + {key})\n\'\'\'\n'
+                 f'[[check]]\nid = "itemgap"\nsnippet = \'\'\'\nC.add("k", 1, True, "page" + " " * 170 + {key})\n'
+                 'C.add("last", 1, True, "fine")\n\'\'\'\n')
+        # No answer from the guest: the end of what came back instead is kept (300 characters, here from inside the key).
+        back = f"bash: API key: {BARE} " + ("word " * 60)[:300 - 1 - (len(BARE) - 6)]
+        raw = checkmod.run(lambda c, d, t: (1, b"", back.encode()), "script", "x", 5)
+        res = checkmod.outcome(raw, "script", lambda pieces: "".join(p[0] for p in pieces).replace(BARE, "[hidden]"))
+        check("no answer from the guest: what came back is masked whole, before its end is taken", res[:2] == ("inconclusive", None)
+              and res[2].startswith("the guest gave no result (exit 1): ") and not leaked(res[2]) and "word word" in res[2], res)
+        check("...and the benchmark's error is what it was", checkmod.bench_result(raw)["error"]
+              == ("the guest gave no result (exit 1): " + back.strip()[-300:])[-400:], checkmod.bench_result(raw))
+        b.contract(text, name="keys.toml", scripts=scripts)
+        _rc, out, err = b.cli("task", "start", "keys", "--expect", "keys.toml")
+        name = name_of(out)
+        want = {"format": "passed", "label": "failed", "cut": "passed", "stderr": "inconclusive", "slow": "inconclusive",
+                "kept": "passed", "item": "passed", "itemcut": "passed", "raises": "inconclusive", "itemkey": "failed",
+                "itemgap": "passed"}
+        rc, out, err = b.cli("task", "verify", name)
+        v = b.verdict(name, 1)
+        got = {c["id"]: c["detail_untrusted"] for c in v["checks"]}
+        check("the checks' own results and exit don't depend on it", {c["id"]: c["result"] for c in v["checks"]} == want
+              and v["result"] == "failed" and rc == 1, ({c["id"]: c["result"] for c in v["checks"]}, rc))
+        check("no part of a key in the verdict's file or the printed answer: a known format, a label on the line before, a key "
+              "where the detail is cut or where the guest cut the output, standard error, a snippet's item and its error",
+              not leaked(json.dumps(v) + out + err), {k: x for k, x in got.items() if leaked(x)})
+        check("...the words around it stay, with a mask in its place", got["format"] == f"the page says {secretmask.MASK} now"
+              and got["label"] == secretmask.MASK and secretmask.MASK in got["item"] and "the new token: ok" in got["item"], got)
+        check("...a snippet item's detail that the guest cut in a key: the words before it stay, and the next item",
+              got["itemkey"].startswith("k: no (word word") and got["itemgap"] == "k: ok (page …); last: ok (fine)",
+              (got["itemkey"], got["itemgap"]))
+        rc, out, err = b.cli("task", "verify", name, "--json")
+        _rc, shown, _e = b.cli("task", "show", name, "--json")
+        _rc, plain, _e = b.cli("task", "show", name)
+        check("...nor with --json, nor in `task show`", rc == 1 and out.strip().startswith("{") and not leaked(out + err + shown + plain))
+        # A verdict an earlier version saved, with a key in a detail.
+        # A second one holds what it saved of an item the guest had cut, and of what came back instead of an answer (its
+        # end, from inside the key), each cut to a detail.
+        old = b.verdict(name, 1)
+        old["checks"][0]["detail_untrusted"] = f"the page says {KEY_A}{KEY_B} now"
+        write(os.path.join(b.results, name, "verdicts", "001.json"), json.dumps(old))
+        saved = [checkmod.clean_detail(f"k: no ({(page + KEY_A + KEY_B)[:200]})"),
+                 checkmod.clean_detail("the guest gave no result (exit 1): " + f"{BARE[-14:]} {'word ' * 57}"),
+                 "the guest gave no result (exit 1): bash: no such file"]
+        cut = b.verdict(name, 2)
+        for c, d in zip(cut["checks"], saved):
+            c["detail_untrusted"] = d
+        write(os.path.join(b.results, name, "verdicts", "002.json"), json.dumps(cut))
+        _rc, shown, _e = b.cli("task", "show", name, "--json")
+        _rc, plain, _e = b.cli("task", "show", name)
+        check("...nor from a verdict that has one in its file", not leaked(shown + plain) and secretmask.MASK in plain, leaked(shown + plain))
+        said = [c["detail_untrusted"] for c in json.loads(shown)["verdicts"][1]["checks"][:3]]
+        check("...nor a piece of one where that version cut: the words around it stay, and a detail that wasn't cut is as it was",
+              all(leaked(d) for d in saved[:2]) and not leaked(shown + plain) and said[0].startswith("k: no (word word")
+              and said[1].startswith("the guest gave no result (exit 1): ") and "word word" in said[1] and said[2] == saved[2], said)
+        # While a window shows a key, every long random string; and a hub that runs but doesn't answer.
+        t2 = 'goal = "g"\n[[check]]\nid = "bare"\nscript = "checks/bare.sh"\n'
+        b.contract(t2, name="bare.toml", scripts={"checks/bare.sh": f"#!/bin/sh\necho {BARE}\n"})
+        _rc, out, _e = b.cli("task", "start", "bare", "--expect", "bare.toml")
+        name = name_of(out)
+        _rc, s, _err = b.resolve("tvm")
+        rd = s["RUN_DIR"]
+        write(os.path.join(rd, secretmask.SHIELDS_FILE), json.dumps({"event": "start", "id": "s1", "t": time.time(),
+                                                                     "kind": "read"}) + "\n")
+        rc, out, _e = b.cli("task", "verify", name)
+        check("while a window shows a key: a random string with no label too, as in `sh`'s output", rc == 0
+              and b.verdict(name, 1)["checks"][0]["detail_untrusted"] == secretmask.MASK, b.verdict(name, 1)["checks"])
+        os.makedirs(os.path.join(rd, "hub"), mode=0o700, exist_ok=True)
+        with open(os.path.join(rd, "hub", "hub.pid"), "w") as f:
+            f.write(json.dumps({"pid": os.getpid(), "code": "0" * 64}))
+            f.flush()
+            fcntl.flock(f, fcntl.LOCK_EX)
+            rc, out, err = b.cli("task", "verify", name)
+        v = b.verdict(name, 2)
+        d = v["checks"][0]["detail_untrusted"]
+        check("a hub that runs and doesn't answer: the check still passes (exit 0), its words withheld, saying so", rc == 0
+              and v["result"] == "passed" and v["checks"][0]["exit"] == 0 and d.startswith("[withheld: ") and "couldn't check" in d
+              and "`metacomputer hub stop`" in err and not leaked(json.dumps(v) + out + err), (rc, d, err[-300:]))
+        # What masks them can't be loaded (a broken install).
+        import tasks as tasksmod
+        gate, real_err, said = sys.modules.get("capture_gate"), tasksmod.err, []
+        sys.modules["capture_gate"], tasksmod.err = None, said.append           # (importing it fails)
+        try:
+            mask = tasksmod.masker()
+            res = [checkmod.outcome({"ran": True, "rc": 0, "out": f"API key: {BARE}"}, "script", mask) for _ in range(2)]
+        except Exception as e:          # noqa: BLE001  (its own failure, not the verdict's)
+            res = type(e).__name__
+        finally:
+            tasksmod.err = real_err
+            del sys.modules["capture_gate"]
+            if gate is not None:
+                sys.modules["capture_gate"] = gate
+        check("...and when what masks them can't be loaded: the result stands, the words withheld, said once with the kind of "
+              "error it was", res == [("passed", 0, tasksmod.DETAIL_WITHHELD)] * 2 and len(said) == 1
+              and said[0].endswith(": ModuleNotFoundError") and not leaked(said[0]), (res, said))
+    finally:
+        b.close()
+
+
+def own_computer_checks():
+    print("\n`task show`: a task's saved words are masked by the hub of the computer it ran on, whichever is selected")
+    b = TaskBox("own")
+    hubs = {}
+
+    def hub_on(vm_name, holds=None):
+        """A computer's hub, one that runs (its lock held, other code in its record): it doesn't answer, or with holds it
+        does, hiding those words in what it's asked to mask."""
+        d = os.path.join(rd[vm_name], "hub")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        f = open(os.path.join(d, "hub.pid"), "w")
+        f.write(json.dumps({"pid": os.getpid(), "code": "0" * 64}))
+        f.flush()
+        fcntl.flock(f, fcntl.LOCK_EX)
+        hubs[vm_name] = [f]
+        if holds:
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(os.path.join(d, "sock"))
+            srv.listen(4)
+            hubs[vm_name].append(srv)
+            threading.Thread(target=answer, args=(srv, holds), daemon=True).start()
+
+    def answer(srv, holds):
+        while True:
+            try:
+                c, _a = srv.accept()
+            except OSError:                             # (closed: hub_off)
+                return
+            with c, c.makefile("rb") as lines:
+                for line in lines:
+                    m = json.loads(line)
+                    texts = (m.get("params") or {}).get("texts") or []
+                    for w in holds:
+                        texts = [t.replace(w, "[held by its own hub]") for t in texts]
+                    c.sendall(json.dumps({"jsonrpc": "2.0", "id": m.get("id"), "result": {"ok": True, "texts": texts}}).encode() + b"\n")
+
+    def hub_off(vm_name):
+        for f in hubs.pop(vm_name):
+            f.close()
+        for f in ("hub.pid", "sock"):
+            if os.path.lexists(os.path.join(rd[vm_name], "hub", f)):
+                os.remove(os.path.join(rd[vm_name], "hub", f))
+
+    def show(vm_name, name):
+        """(its two details, what was said on standard error) with the computer vm_name selected."""
+        rc, out, err = b.cli("--vm", vm_name, "task", "show", name, "--json")
+        rc2, plain, err2 = b.cli("--vm", vm_name, "task", "show", name)
+        d = [c["detail_untrusted"] for c in json.loads(out)["verdicts"][0]["checks"]] if rc == 0 else out
+        return d, err + err2 + ("" if rc == rc2 == 0 and all(x in plain for x in d) else f"\nexit {rc} and {rc2}: {plain}")
+    try:
+        other = b.settings("config/vms/other.env", f"VM_NAME=other\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        b.set_vms([vm(n, "running") for n in ("tvm", "other")] + [vm(n + "-baseline") for n in ("tvm", "other")])
+        rd = {n: b.resolve(n)[1]["RUN_DIR"] for n in ("tvm", "other")}
+        b.contract('goal = "g"\n' + "".join(f'[[check]]\nid = "{i}"\nscript = "checks/ok.sh"\n' for i in "ab"), name="two.toml",
+                   scripts={"checks/ok.sh": "#!/bin/sh\necho fine\n"})
+        name = {}
+        for n in ("tvm", "other"):
+            _rc, out, _e = b.cli("--vm", n, "task", "start", n, "--expect", "two.toml")
+            name[n] = name_of(out)
+            b.cli("--vm", n, "task", "verify", name[n])
+            v = b.verdict(name[n], 1)                   # (as an earlier version saved it)
+            for c, d in zip(v["checks"], (f"the page says {KEY_A}{KEY_B} now", f"a bare one {BARE} here")):
+                c["detail_untrusted"] = d
+            write(os.path.join(b.results, name[n], "verdicts", "001.json"), json.dumps(v))
+        FORMAT, bare = f"the page says {secretmask.MASK} now", f"a bare one {BARE} here"
+        withheld = "[withheld: "
+        got = show("tvm", name["other"])
+        check("no hub anywhere: a known format masked, the words around it and a random string with no label shown",
+              got == ([FORMAT, bare], ""), got)
+        hub_on("tvm")
+        got, mine = show("tvm", name["other"]), show("tvm", name["tvm"])
+        check("the selected computer's hub runs and doesn't answer: the other's task is shown as before",
+              got == ([FORMAT, bare], ""), got)
+        check("...and its own task's words are withheld", all(d.startswith(withheld) for d in mine[0]), mine)
+        got = show("other", name["tvm"])
+        check("...also with the other computer selected, and the command to restart that hub is the main computer's",
+              all(d.startswith(withheld) for d in got[0]) and "`metacomputer hub stop`" in got[1]
+              and "--vm other" not in got[1], got)
+        hub_off("tvm")
+        hub_on("other")
+        got = show("tvm", name["other"])
+        check("the task's own computer's hub runs and doesn't answer: withheld, and the command to restart it names that one",
+              all(d.startswith(withheld) for d in got[0]) and "`metacomputer --vm other hub stop`" in got[1]
+              and "`metacomputer hub stop`" not in got[1], got)
+        hub_off("other")
+        hub_on("other", [KEY_A + KEY_B, BARE])
+        got, mine = show("tvm", name["other"]), show("tvm", name["tvm"])
+        check("...one that answers: what it alone holds is hidden, in its own computer's words only",
+              got == (["the page says [held by its own hub] now", "a bare one [held by its own hub] here"], "")
+              and mine == ([FORMAT, bare], ""), (got, mine))
+        hub_off("other")
+        write(os.path.join(rd["other"], secretmask.SHIELDS_FILE), json.dumps({"event": "start", "id": "s1", "t": time.time(),
+                                                                              "kind": "read"}) + "\n")
+        got, mine = show("tvm", name["other"]), show("tvm", name["tvm"])
+        check("a window of the task's own computer shows a key: every long random string in its words, not in another's",
+              got == ([FORMAT, f"a bare one {secretmask.MASK} here"], "") and mine == ([FORMAT, bare], ""), (got, mine))
+        text = open(other).read()
+        write(other, text + 'LABEL="$(hostname)"\n')
+        got = show("tvm", name["other"])
+        check("the computers' settings can't be read without running them: withheld, saying so and never what they hold",
+              all(d.startswith(withheld) for d in got[0]) and "settings" in got[1] and "Unclear" in got[1]
+              and "hostname" not in got[1], got)
+        mine = show("tvm", name["tvm"])
+        check("...and the selected computer's own task doesn't need them", mine == ([FORMAT, bare], ""), mine)
+        os.remove(other)
+        got = show("tvm", name["other"])
+        check("a computer this checkout has no settings for any more: masked by the formats and labels alone",
+              got == ([FORMAT, bare], ""), got)
+        t = b.task(name["other"])
+        for vm_was in (None, 7):
+            t["vm"] = vm_was
+            write(os.path.join(b.results, name["other"], "task.json"), json.dumps(t))
+            got = show("tvm", name["other"])
+            check(f"a task that doesn't say which computer it ran on (vm {vm_was!r}): by the selected one's", got == ([FORMAT, bare], ""), got)
+    finally:
+        for n in list(hubs):
+            hub_off(n)
+        b.close()
+
+
 def same_second_checks():
     print("\nstarts of one name in one second: each its own task, with its own folders")
     b = TaskBox("twin")
@@ -1767,7 +2033,7 @@ def reused_pid_checks():
 
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
             scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks, same_second_checks, whole_verdict_checks,
-            reused_pid_checks]
+            reused_pid_checks, masked_checks, own_computer_checks]
 
 
 def main(argv):

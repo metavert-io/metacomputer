@@ -21,6 +21,11 @@ the gateway check working there; and every process whose name the kernel can't g
 unidentified agent (fail closed). A name that holds a newline and a row of its own (another account's process, whose
 short name the kernel gives: "\\n300 1 sh\\n") adds no row there, and a table that lists a pid twice is refused (can't
 tell): the agent above a command is found, or it can't be told; never "no agent".
+
+And whether the process of a record still runs (procinfo.whether, by the kernel's start time), in its three answers: the
+same process, gone (or its pid another's by now), and can't be told, which is never taken for either; for the records
+older versions wrote too, whose start is ps's words in the writer's locale and time zone. The owner's sitting
+(open_sitting) goes by it: a live command's record holds the computer in whatever words it was written.
 """
 import json
 import os
@@ -376,6 +381,236 @@ def procinfo_checks():
             p.wait()
 
 
+# --- whether a record's process still runs ----------------------------------------------------------------------------
+def ps_words(pid, **env):
+    """When pid started as ps writes it (what older records keep), in that environment's locale and time zone."""
+    return subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                          env=env).stdout.decode("utf-8", "replace").strip()
+
+
+def identity_checks():
+    """procinfo.whether: a process told apart by its pid and the kernel's start time. Three answers, and "unknown" stays
+    "unknown": a holder that can't be told about is never let go of, nor taken for a live one."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import procinfo
+    whether = getattr(procinfo, "whether", None)
+    if whether is None:
+        check("lib/procinfo.py tells whether a record's process still runs", False, "no procinfo.whether")
+        return
+    p = subprocess.Popen(["sleep", "300"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        start = procinfo.start(p.pid)
+        sec = int(start.split(".")[0])
+        check("a process and the kernel's start time: the same one", whether(p.pid, start) == "same", start)
+        check("...another start time: its pid is another process's by now", whether(p.pid, f"{sec - 1}.000001") == "gone"
+              and whether(p.pid, start[:-1] + str((int(start[-1]) + 1) % 10)) == "gone")
+        check("...launchd's too (another account's, which can't be signalled)", whether(1, procinfo.start(1)) == "same")
+        odd = {repr(r): whether(p.pid, r) for r in ("", " ", None, 0, sec, [], {}, "yesterday", "nan", start + "x",
+                                                    start.split(".")[0])}
+        odd.update({f"pid {n!r}": whether(n, start) for n in (0, -1, None, "", str(p.pid), True, 1.5, 2 ** 70, -(2 ** 70))})
+        check("a record with no usable pid or start time can't be told about", set(odd.values()) == {"unknown"}, odd)
+        real = procinfo.kernel_proc
+        procinfo.kernel_proc = lambda pid: None              # the kernel's answer can't be had
+        try:
+            unread = whether(p.pid, start), whether(p.pid, ps_words(p.pid, LC_ALL="C"))
+        finally:
+            procinfo.kernel_proc = real
+        check("a live process whose start can't be read can't be told about: never gone", unread == ("unknown", "unknown"),
+              unread)
+
+        # Older records: ps's words, written in one locale and time zone and read in another.
+        zones = ("America/New_York", "Asia/Kathmandu", "Pacific/Chatham", "Pacific/Kiritimati", "Etc/GMT+12")
+        locales = ("C", "en_US.UTF-8", "en_GB.UTF-8", "fr_FR.UTF-8", "de_DE.UTF-8", "ja_JP.UTF-8", "ko_KR.UTF-8",
+                   "ar_SA.UTF-8", "fi_FI.UTF-8", "et_EE.UTF-8", "zh_CN.UTF-8")
+        told = {(z, l): whether(p.pid, ps_words(p.pid, LC_ALL=l, TZ=z)) for z in zones for l in locales}
+        check("an older record of a live process (ps's words), whatever locale and time zone it was written in, never reads "
+              "as gone", "gone" not in told.values(), [k for k, v in told.items() if v == "gone"])
+        here = {k: v for k, v in os.environ.items() if k in ("TZ", "LANG") or k.startswith("LC_")}
+        check("...in this program's own, or the C locale's in its time zone, it's the same process",
+              whether(p.pid, ps_words(p.pid, **here)) == "same"
+              and whether(p.pid, "  " + ps_words(p.pid, LC_ALL="C", **({"TZ": here["TZ"]} if "TZ" in here else {}))
+                          .replace(" ", "  ")) == "same")
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import procinfo; "
+                "print(procinfo.whether(int(sys.argv[2]), sys.argv[3]))")
+        far = dict(os.environ, LC_ALL="fr_FR.UTF-8", TZ="Asia/Tokyo")
+        read = [subprocess.run([sys.executable, "-B", "-c", code, os.path.join(LAB, "lib"), str(p.pid), words], env=far,
+                               capture_output=True, text=True).stdout.strip()
+                for words in (ps_words(p.pid, LC_ALL="C", TZ="America/New_York"), ps_words(p.pid, LC_ALL="fr_FR.UTF-8",
+                                                                                         TZ="Asia/Tokyo"), start)]
+        check("...and read in another locale and time zone: can't be told from other words, the same from its own or the "
+              "kernel's time", read == ["unknown", "same", "same"], read)
+        c_words = lambda t: time.strftime("%a %b %e %H:%M:%S %Y", time.localtime(t))        # noqa: E731
+        other = {t: whether(p.pid, c_words(sec + t)) for t in (-1, 1, 60, -27 * 3600, 27 * 3600, 366 * 86400)}
+        other["2001"] = whether(p.pid, "Mon Jan  1 00:00:00 2001")
+        check("an older record of another moment (its pid used again since) reads as gone: no time zone makes those words "
+              "this process's start", set(other.values()) == {"gone"}, other)
+        fr = subprocess.run([sys.executable, "-c", "import locale, sys, time; locale.setlocale(locale.LC_ALL, 'fr_FR.UTF-8'); "
+                             "print(time.strftime('%c', time.localtime(int(sys.argv[1]))))", str(sec - 61)],
+                            capture_output=True, text=True).stdout.strip()
+        check("...in another locale's words too, by its minutes and seconds (every time zone is whole quarter hours from "
+              "the others)", bool(fr) and whether(p.pid, fr) == "gone", fr)
+
+        cli = [sys.executable, "-I", "-B", os.path.join(LAB, "lib", "procinfo.py"), "start"]
+        r = subprocess.run(cli + [str(p.pid)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="fr_FR.UTF-8"))
+        check("procinfo.py start PID: the kernel's start time, whatever the locale", r.returncode == 0
+              and r.stdout.strip() == start, (r.returncode, r.stdout, r.stderr[-200:]))
+    finally:
+        p.kill()
+        p.wait()
+    r = subprocess.run(cli + [str(p.pid)], capture_output=True, text=True)
+    check("...exit 1 and nothing printed when there's no such process", r.returncode == 1 and not r.stdout, r.returncode)
+    check("a process that ended is gone, whatever its record's words", {whether(p.pid, x) for x in (
+        start, "Mon Jan  1 00:00:00 2001", "2026\ub144 1\uc6d4 1\uc77c")} == {"gone"})
+
+
+# --- the owner's sitting ----------------------------------------------------------------------------------------------
+def sitting_checks():
+    """owners.open_sitting (`owners.py sitting`, which bin/metacomputer asks): the record of an approval step at the
+    owner's terminal holds the computer while that command runs, whatever language and time zone wrote it and read it,
+    wherever ps can't start, and while its setup run is still open after it. What can't be read or told holds too."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import owners
+    import procinfo
+    td = tempfile.mkdtemp(prefix="mcomp-sitting-")
+    path = os.path.join(td, "owners", "sitting")
+    os.makedirs(os.path.dirname(path))
+    was, owners.OWNERS_DIR = owners.OWNERS_DIR, os.path.dirname(path)
+    env = dict({k: v for k, v in os.environ.items() if k != "LANG" and not k.startswith("LC_")}, MCOMP_RUN_DIR=td)
+    cli = [sys.executable, "-B", os.path.join(LAB, "lib", "owners.py"), "sitting"]
+    sandbox = os.path.exists(SANDBOX_EXEC) and sandboxed(["/usr/bin/true"]).returncode == 0
+
+    def write(rec):
+        if os.path.lexists(path):
+            os.unlink(path)
+        with open(path, "wb") as f:
+            f.write(rec if isinstance(rec, bytes) else json.dumps(rec).encode())
+
+    def ask(argv=(), **e):
+        r = subprocess.run([*argv, *cli], env=dict(env, **e), capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout, r.stderr
+    cmd = subprocess.Popen(["sleep", "300"])                # the owner's command
+    setup = subprocess.Popen(["sleep", "300"])              # the setup run it opened (the VM's process)
+    try:
+        rc, out, err = ask()
+        check("no record: no sitting, by an exit code of its own (not Python's 1 for a check that failed)",
+              rc == 5 and not out and not err, (rc, out, err[-200:]))
+        rec = {"pid": cmd.pid, "start": " ".join(ps_words(cmd.pid, LC_ALL="C").split()),
+               "kernel_start": procinfo.start(cmd.pid), "what": "macos approve"}
+        write(rec)
+        got = ask(LC_ALL="fr_FR.UTF-8", TZ="Asia/Tokyo")
+        check("the owner's approval holds the computer for an agent in another language and time zone, saying why",
+              got[0] == 0 and "approving it at their own terminal (`metacomputer macos approve`)" in got[1], got)
+        # As versions before kept it: ps's words, in the owner's terminal's language.
+        for loc in ("en_GB.UTF-8", "fr_FR.UTF-8", "ja_JP.UTF-8"):
+            write({"pid": cmd.pid, "start": " ".join(ps_words(cmd.pid, LC_ALL=loc).split()), "what": "macos approve"})
+            got = ask()
+            check(f"...one an older version wrote in a terminal set to {loc} too, for an agent with no language set",
+                  got[0] == 0 and "approving it at their own terminal" in got[1], got)
+        got = ask(TZ="Pacific/Auckland")
+        check("...and for one in another time zone", got[0] == 0, got)
+        for what, r in (("this version's", rec), ("an older version's", {k: v for k, v in rec.items() if k != "kernel_start"})):
+            write(r)
+            if not sandbox:
+                print("SKIP the sitting where ps can't start (needs sandbox-exec)")
+                break
+            got = ask([SANDBOX_EXEC, "-p", ALLOW_ALL], LC_ALL="fr_FR.UTF-8")
+            check(f"...{what} record where ps can't start (a sandbox)", got[0] == 0, got)
+        real = procinfo.kernel_proc
+        procinfo.kernel_proc = lambda pid: None
+        try:
+            unsure = owners.open_sitting()
+        finally:
+            procinfo.kernel_proc = real
+        check("...and while its process can't be told about; the refusal says what the owner can do about a leftover",
+              unsure and path in owners.sitting_refusal(unsure) and str(cmd.pid) in owners.sitting_refusal(unsure), unsure)
+        write(dict(rec, kernel_start="1.000001"))
+        check("a record whose pid is another process's by now holds nothing", ask()[0] == 5)
+        write({"pid": cmd.pid, "start": "Mon Jan 1 00:00:00 2001", "what": "macos approve"})
+        check("...an older version's too", ask()[0] == 5)
+
+        write(dict(rec, run={"pid": setup.pid, "kernel_start": procinfo.start(setup.pid)}))
+        check("(a record that names the setup run too: held by the command, as before)",
+              owners.open_sitting() == {"pid": cmd.pid, "what": "macos approve"}, owners.open_sitting())
+        cmd.kill()
+        cmd.wait()
+        got = ask()
+        check("the command killed, its setup run still open (the clipboard and typing channel with it): held until that "
+              "closes, saying what the owner runs", got[0] == 0 and "still open" in got[1]
+              and "`metacomputer stop --force`" in got[1] and "reads included" in got[1], got)
+        setup.kill()
+        setup.wait()
+        check("...and once that has ended too, no sitting", ask()[0] == 5)
+
+        live = os.getpid()
+        for what, r in (("not JSON", b"{garbage"), ("a list", b"[1]"), ("a pid too large for one", b'{"pid": 1e999, "start": "x"}'),
+                        ("a pid that isn't a number", {"pid": "x", "start": "x"}), ("no start", {"pid": live}),
+                        ("text that isn't UTF-8", b'{"pid": 1, "start": "\xff"}'),
+                        ("a setup run that isn't one", {"pid": dead(), "start": "x", "run": 7}),
+                        ("larger than a record is", json.dumps(dict(rec, pad="x" * 5000)).encode()), ("a FIFO", None)):
+            if r is None:
+                os.unlink(path)
+                os.mkfifo(path)
+            else:
+                write(r)
+            rc, out, err = ask()
+            try:
+                later = owners.open_sitting(now=time.time() + owners.HANDOFF_MAX_S + 60)
+            except Exception as e:                          # noqa: BLE001  (a crash: exit 1, never "no sitting")
+                later = repr(e)
+            check(f"a record that isn't one ({what}) holds, for two hours from its last change, and no longer", rc == 0
+                  and "can't be read" in out and later is None, (rc, out[-200:], err[-200:], later))
+        if os.path.lexists(path):
+            os.unlink(path)
+        write(rec)
+        os.rename(path, path + ".real")
+        os.symlink(path + ".real", path)
+        rc, out, _ = ask()
+        check("...and a link to one", rc == 0 and "can't be read" in out, (rc, out[-200:]))
+    finally:
+        owners.OWNERS_DIR = was
+        for p in (cmd, setup):
+            p.kill()
+            p.wait()
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def unsignalled_checks():
+    """A live session's claim counts, and its file stays, for a program that may not signal its process (a sandbox that
+    limits signals): only a pid that no process has is a claim left behind."""
+    if not (os.path.exists(SANDBOX_EXEC) and sandboxed(["/usr/bin/true"]).returncode == 0):
+        print("SKIP claims read where signals are refused (needs sandbox-exec)")
+        return
+    td = tempfile.mkdtemp(prefix="mcomp-claims-")
+    d = os.path.join(td, "owners")
+    os.makedirs(d)
+    holder = subprocess.Popen(["sleep", "300"])
+    try:
+        gone = dead()
+        for pid in (holder.pid, gone):
+            with open(os.path.join(d, f"{pid}.json"), "w") as f:
+                json.dump({"bridge_pid": pid, "claude_pid": pid, "cwd": "/x", "started": time.time(),
+                           "last_call": time.time(), "last_tool": "click"}, f)
+        code = "import json, sys; sys.path.insert(0, sys.argv[1]); import owners; print(json.dumps([c['bridge_pid'] for c in owners.claims()]))"
+        r = subprocess.run([SANDBOX_EXEC, "-p", "(version 1)(allow default)(deny signal)", sys.executable, "-B", "-c", code,
+                            os.path.join(LAB, "lib")], env=dict(os.environ, MCOMP_RUN_DIR=td), capture_output=True,
+                           text=True, timeout=60)
+        check("another session's claim counts, and stays, where its process can't be signalled (a sandbox); one whose "
+              "process has ended goes", r.stdout.strip() == f"[{holder.pid}]" and os.listdir(d) == [f"{holder.pid}.json"],
+              (r.stdout, r.stderr[-300:], os.listdir(d)))
+    finally:
+        holder.kill()
+        holder.wait()
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def dead():
+    """The pid of a process that has ended."""
+    p = subprocess.Popen(["true"])
+    p.wait()
+    return p.pid
+
+
 # --- a name that forges a row ---------------------------------------------------------------------------------------
 def kinfo(procinfo, pid, ppid, uid, comm, start=1):
     """A process's record as kern.proc.all gives it (struct kinfo_proc), read back by lib/procinfo.py's own parser."""
@@ -624,6 +859,9 @@ def main():
     check("...nor is no terminal at all", r.returncode == 1, r.returncode)
 
     procinfo_checks()
+    identity_checks()
+    sitting_checks()
+    unsignalled_checks()
     forged_row_checks()
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")

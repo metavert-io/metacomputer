@@ -240,7 +240,7 @@ with your agent's normal tools.
 - **Web checks that need no model:** `web compare` (Firefox against Chrome),
   `web responsive` (several widths, with difference images against a past run, or
   phones and tablets with `--device`), `web a11y`, `web debug` (console errors,
-  failed and slow requests, timings), `web read` (a page's main text) and `web gpu`
+  failed and slow requests, timings), `web read` (a page's text) and `web gpu`
   (what WebGL and WebGPU a page gets).
 - **3D pages, honestly:** the browsers render on a real display, so what a canvas
   draws is what you'd see; but the VM has no GPU, so WebGL and WebGPU run in
@@ -827,7 +827,7 @@ they're here for when you want to yourself.
 | `agents`, `update [--check]` | Which coding agents are set up; move to the latest release |
 | `test`, `help` | Six recorded GUI checks; every command |
 
-`reset`, `restore`, `baseline` and deleting a checkpoint ask first, `vm delete`
+`reset`, `restore`, `baseline`, `build --replace` and deleting a checkpoint ask first, `vm delete`
 wants the VM's name typed, and the agent runs them only with your OK. [docs/commands.md](docs/commands.md) has every
 command and option.
 
@@ -879,7 +879,7 @@ metadata and private networks, and its live view is reached only through SSH
 ([docs/remote.md](docs/remote.md)):
 
 ```bash
-metacomputer vm create box --on server --host 203.0.113.5 --user ubuntu   # your server, set up over your SSH
+metacomputer vm create box --on server --host 203.0.113.5 --user ubuntu   # your server: it's taken over (read docs/remote.md first)
 metacomputer vm create arm1 --on oci --size arm-2x12                       # with OCI_* in the environment
 metacomputer vm create arm2 --on hetzner                                    # with HCLOUD_TOKEN (Arm, cax11)
 metacomputer vm create x86a --on digitalocean --region nyc3                 # with DIGITALOCEAN_TOKEN

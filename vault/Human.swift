@@ -119,7 +119,7 @@ def bar_origin(text, doc_url):
         raise Refused("the address bar can't be checked: the page reports no http(s) address")
     if not t or any(c.isspace() for c in t) or len(t) > 4096:
         raise Refused("the address bar shows no address (is it being edited?)")
-    if "://" in t:
+    if re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", t):      # a scheme at its start: a path or query may hold another address
         o = parse_origin(t)
         if not o:
             raise Refused("the address bar doesn't show an http(s) address")

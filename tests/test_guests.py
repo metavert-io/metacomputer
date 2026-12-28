@@ -12,6 +12,8 @@
   LINT_ALLOW, each for its reason).
 - macOS's own steps that no VM test reaches yet (macos_checks, macos_root_checks): their order and their
   commands' shape.
+- What the Ubuntu guest's scripts do as root (root_checks): run whole on this Mac, in a folder that stands in for the
+  computer's root (tests/guest_root.py).
 
   python3 tests/test_guests.py
 """
@@ -30,6 +32,8 @@ import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
+sys.path.insert(0, os.path.join(LAB, "tests"))
+import guest_root  # noqa: E402
 from guestkit import manifests, registry  # noqa: E402
 FAILS = []
 
@@ -616,6 +620,7 @@ held() { if MCOMP_RUN_DIR="$RUN_DIR" "$PY" "$LAB_ROOT/lib/owners.py" sitting >/d
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { :; }; ok() { :; }; warn() { :; }
 vm_exists() { return 0; }; user_tty() { return 0; }; mc_gs_load() { :; }
+vm_run_pid() { return 1; }; proc_field() { ps -o "$1=" -p "$2"; }          # (the window stood in for below has no process)
 gs_macos_run_display() { echo native; }
 gs_macos_help_has() { case ",${HELP:-type}," in *",$1,"*) return 0 ;; esac; return 1; }
 gs_macos_run_clipboard() { [ "${CLIP:-1}" = 1 ]; }
@@ -648,6 +653,51 @@ def macos_approve_run(scene, **env):
         steps = open(log).read().split("\n")
         left = os.path.exists(os.path.join(run, "owners", "sitting"))
     return r, [x for x in steps if x], left
+
+
+# The setup run's start (gs_macos_start_window, scripts/lib.sh vm_start) with the VM stood in for by a process, and a
+# signal that comes right as it's started, before anything has noted which process it is.
+MACOS_OPENING_HARNESS = r"""
+set -u
+LOG="$1"; RUN_DIR="$2"; LAB_ROOT="$3"; REAL_PY="$4"; LOG_DIR="$2"; SOCK_DIR="$2"; LUME=mcomp-vm
+. guests/macos/cli.sh
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=(); MC_RUN_STARTED=""; MC_RUN_VNC=(--vnc disabled); STORAGE_RUN_ARGS=(); MC_SA=()
+eval "$(sed -n '/^vm_start() {/,/^}/p' scripts/lib.sh)"
+PY=py; py() { case "$*" in *"liveview.py gui") return 0 ;; esac; "$REAL_PY" "$@"; }
+held() { if MCOMP_RUN_DIR="$RUN_DIR" "$REAL_PY" "$LAB_ROOT/lib/owners.py" sitting >/dev/null 2>&1; then echo held; else echo free; fi; }
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+for f in vm_lock_or_die mc_own_name netgw_start netgw_stop runner_vnc_args host_sharing_args mc_sa storage_release hub_stop; do
+  eval "$f() { :; }"
+done
+mc_storage_need() { :; }; vm_settled_status() { echo stopped; }; vm_running_limit_ok() { return 0; }; vm_mac() { echo aa; }
+vm_run_pid() { return 1; }; proc_field() { ps -o "$1=" -p "$2"; }; vm_dir() { echo "$RUN_DIR"; }
+vm_known_or_die() { MC_VM_STATE="$(vm_settled_status "$1")"; }
+vm_running() { [ -s "$LOG.vm" ] && kill -0 "$(cat "$LOG.vm")" 2>/dev/null; }
+daemonize() { sleep 300 >/dev/null 2>&1 & echo "$!" > "$LOG.vm"; kill -"$SIGNAL" $$; }
+vm_stop() { echo "stopped while $(held)" >> "$LOG"; kill "$(cat "$LOG.vm")"; wait "$(cat "$LOG.vm")" 2>/dev/null || true; }
+wait_ssh() { echo "went on" >> "$LOG"; }; wait_session() { :; }
+VM_NAME=mctest-x; MACOS_SETUP_HELP=type
+gs_macos_sitting_begin
+gs_macos_start_window setup
+echo "past the signal" >> "$LOG"
+"""
+
+
+def macos_opening_run(sig):
+    with tempfile.TemporaryDirectory(dir="/tmp") as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        r = subprocess.run(["/bin/bash", "-c", MACOS_OPENING_HARNESS, "harness", log, td, LAB, sys.executable], cwd=LAB,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                           env={**{k: v for k, v in os.environ.items() if k != "MCOMP_RUN_DIR"}, "SIGNAL": sig})
+        pid = int(open(log + ".vm").read())
+        try:
+            os.kill(pid, signal.SIGKILL)
+            left = True
+        except ProcessLookupError:
+            left = False
+        return r, open(log).read().split("\n")[:-1], left, os.path.exists(os.path.join(td, "owners", "sitting"))
 
 
 # `macos baseline`, its computer and terminal stood in for: each step logged, in order. TTY: 1 at the user's own
@@ -778,6 +828,11 @@ def macos_hold_checks():
           r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))
     r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=1)
     check("...and not when the open run shares it already", r.returncode == 0 and "window held" not in steps, steps)
+    for sig, rc in (("INT", 130), ("HUP", 129), ("TERM", 143)):
+        r, steps, run_left, left = macos_opening_run(sig)
+        check(f"SIG{sig} right as the setup run is started, before its process is noted: it's ended too, while the computer "
+              "is held, then let go", r.returncode == rc and steps == ["stopped while held"] and not run_left and not left,
+              (r.returncode, steps, run_left, left, r.stderr[-300:]))
     src = macos_src()
     a = macos_body(src, "gs_macos_after_setup")
     check("...and on success the approval lets go before the VM starts the usual way (its hub then starts on a call)",
@@ -1991,6 +2046,636 @@ def payload_archive_checks():
           listing)
 
 
+# --- what a guest's own scripts do there as root (run whole on this Mac: tests/guest_root.py) -----------------------
+def finished_checks(td):
+    """A sandbox's bootstrap opens the maintenance account's sudo for a setup: never again once the setup has finished."""
+    print("\na sandbox's bootstrap, run again on a computer that's set up")
+    for name in guest_root.SANDBOXES:
+        g = guest_root.GuestRoot(td, arch="amd64")
+        folder = g.provider(name)
+        g.write("/var/lib/metacomputer/finalized", "2026-12-28\n")
+        rc, said = g.run(f"providers/{name}/guest/bootstrap.sh", folder)
+        check(f"{name}: it says the computer is set up already, and changes nothing",
+              rc != 0 and "set up already: nothing was changed" in said and {c.split()[1] for c in g.calls()} <= {"id", "dpkg"}
+              and g.read("/etc/sudoers.d/89-metacomputer-setup") is None and not g.by_root(), (rc, said, g.calls()))
+
+
+HOME = "/home/" + "cua"      # the desktop user's
+
+# What a program leaves in its profile while it runs, and every profile metacomputer uses in the guest: the browser's own
+# (its default ones), and its manifest's store (profiles.store: the kept ones, the driver's).
+LEFT_BEHIND = {"firefox": (("lock", ".parentlock"), (".mozilla/firefox/k3.default-release", ".config/mozilla/firefox/x9.default")),
+               "chrome": (("SingletonLock", "SingletonSocket", "SingletonCookie"), (".config/google-chrome",)),
+               "webkit": ((), ())}      # GNOME Web keeps no lock on its profile
+
+
+def sandbox(td, name):
+    """A provider's computer whose setup has finished, stopped with its desktop running: its scripts in place, and what
+    the desktop's programs left on the disk. Returns the guest and what was left."""
+    from browserkit import registry as browsers
+    g = guest_root.GuestRoot(td, arch="amd64")
+    g.account("cua", 1001)
+    g.provider(name)
+    g.copy(os.path.join(LAB, "providers", name, "guest", "rootfs"), "/")
+    g.copy(os.path.join(guest_root.UBUNTU, "provision", "rootfs", "opt"), "/opt")
+    for f in ("opt/metacomputer/vercel/boot", "opt/metacomputer/cloudflare/boot"):
+        if os.path.exists(g.p("/" + f)):
+            os.chmod(g.p("/" + f), 0o755)
+    word = {"sprites": "sprite"}.get(name, name)
+    g.write(f"/etc/metacomputer/{word}.env", "GUEST_USER=cua\nDISPLAY_NUM=0\nSCREEN=1920x1080\n")
+    g.write("/var/lib/metacomputer/provisioned", "2026-12-01\n")
+    os.mkdir(g.p("/tmp/.X11-unix"))
+    os.chmod(g.p("/tmp/.X11-unix"), 0o1777)
+    g._socket("/tmp/.X11-unix/X0")
+    left = ["/tmp/.X0-lock", "/run/user/1001/metacomputer/session-ready", "/run/user/1001/pulse/pid",
+            HOME + "/.config/libreoffice/4/.lock", HOME + "/Documents/.~lock.plan.odt#"]
+    for b, (locks, own) in LEFT_BEHIND.items():
+        store = browsers.data(b)["profiles"].get("store")
+        for prof in [*own, *([store + "/work", store + "/shop"] if store else [])]:
+            left += [f"{HOME}/{prof}/{x}" for x in locks]
+            g.write(f"{HOME}/{prof}/prefs", "the profile's own\n")
+            g.write(f"{HOME}/{prof}/Default/lock", "a file of the profile's\n")
+    for f in left:                  # a browser's are links that lead nowhere: HOST-PID, another start's
+        os.makedirs(os.path.dirname(g.p(f)), exist_ok=True)
+        if os.path.basename(f) in ("lock", "SingletonLock", "SingletonSocket", "SingletonCookie"):
+            os.symlink("sandbox-a1b2-4711", g.p(f))
+        else:
+            g.write(f, "4711\n")
+    g.write(HOME + "/Documents/plan.odt", "the user's\n")
+    for f, uid in (("/run/user/1001", 1001), ("/tmp/.X0-lock", 1001), ("/tmp/.X11-unix", 0), ("/tmp/.X11-unix/X0", 1001)):
+        g.owned(f, uid)
+    g.note()
+    return g, left
+
+
+def start_desktop(g, name):
+    """The provider's own start of the desktop: its boot script, or a Sprite's two services, which start side by side."""
+    if name == "sprites":
+        d = "/opt/metacomputer/sprite"
+        return g.run(f"{d}/svc-desktop & {d}/svc-xvfb || exit 1\nwait $!\n")
+    return g.run(f"exec /opt/metacomputer/{name}/boot\n")
+
+
+def stale_lock_checks(td):
+    """What a stop leaves in the profiles keeps a browser from starting again: a sandbox's next start clears it."""
+    from browserkit import registry as browsers
+    print("\nwhat a stop left behind, at a sandbox's next start")
+    ours = {b for b in browsers.BROWSERS if "ubuntu" in browsers.data(b).get("guest", {})}
+    check("each browser of the guest's is known here by the locks it leaves (or that it leaves none)", ours == set(LEFT_BEHIND),
+          sorted(ours ^ set(LEFT_BEHIND)))
+
+    def one(name):
+        g, left = sandbox(td, name)
+        rc, said = start_desktop(g, name)
+        ready = g.read("/run/user/1001/metacomputer/session-ready") == "ready\n"
+        stays = [f for f in left if os.path.lexists(g.p(f)) and g.read(f) != "ready\n" and f != "/tmp/.X0-lock"]
+        kept = [f for b, (_l, own) in LEFT_BEHIND.items() for f in [p + "/prefs" for p in own] + [p + "/Default/lock" for p in own]
+                if g.read(HOME + "/" + f) is None]
+        check(f"{name}: the locks of every profile (the browsers' own, the kept ones, the driver's), LibreOffice's and the X "
+              "server's are gone, nothing else is, and the desktop starts", rc == 0 and ready and not stays and not kept
+              and g.read(HOME + "/Documents/plan.odt") == "the user's\n", (rc, stays, kept, said[-300:]))
+        check(f"{name}: ...all as the desktop user: root changed nothing in the home, the runtime folder or /tmp",
+              g.by_root() == [], g.by_root())
+        # Something of the desktop's runs (or that can't be told): what's there is in use.
+        g, left = sandbox(td, name)
+        out = []
+        for looks in ({"pgrep -x Xvfb": "31"}, {"pgrep -u cua -x": "32"}, {"pgrep -x Xvfb": [3, ""]}):
+            g.answers.update(looks)
+            out.append(g.run("exec /opt/metacomputer/bin/desktop-prepare cua 0\n")[0])
+            for k in looks:
+                del g.answers[k]
+        gone = [f for f in left if not os.path.lexists(g.p(f))]
+        check(f"{name}: nothing is cleared while a program of the desktop's runs, or when that can't be told",
+              out == [0, 0, 0] and not gone, (out, gone))
+        # A link the desktop user planted, to a folder that's root's.
+        g, left = sandbox(td, name)
+        for f in ("4/.lock", "p/lock", "SingletonLock", "metacomputer/session-ready", ".~lock.a#"):
+            g.write("/srv/root/" + f, "root's\n")
+        os.chmod(g.p("/srv/root"), 0o755)
+        for at in (HOME + "/.config/libreoffice", HOME + "/.config/mozilla/firefox", HOME + "/.config/google-chrome",
+                   "/run/user/1001/metacomputer", "/tmp/.X11-unix"):
+            subprocess.run(["/bin/rm", "-rf", g.p(at)], check=True)
+            os.symlink(g.p("/srv/root"), g.p(at))
+        g.note()
+        rc, said = start_desktop(g, name)
+        lost = [f for f in ("4/.lock", "p/lock", "SingletonLock", "metacomputer/session-ready", ".~lock.a#")
+                if g.read("/srv/root/" + f) != "root's\n"]
+        mode = stat.S_IMODE(os.stat(g.p("/srv/root")).st_mode)
+        check(f"{name}: links planted where it looks lead to nothing of root's: that's untouched, and the X server's socket folder "
+              "is a new one of root's own", not lost and mode == 0o755 and g.owner("/tmp/.X11-unix") == 0
+              and not os.path.islink(g.p("/tmp/.X11-unix")), (rc, lost, oct(mode), said[-300:]))
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, guest_root.SANDBOXES))
+
+
+def resumed_checks(td):
+    """A setup that was cut off after the desktop was in, by an older version, run again: what the boot script needs for
+    the desktop comes with this setup (provision.sh), so the desktop waits for its end."""
+    print("\na sandbox's setup, run again after one that was cut off")
+    for name in guest_root.SANDBOXES:
+        g = guest_root.GuestRoot(td, arch="amd64")
+        folder = g.provider(name)
+        g.account("cua", 1001)
+        g.write("/var/lib/metacomputer/provisioned", "2026-12-01\n")
+        g.write("/etc/metacomputer/%s.env" % {"sprites": "sprite"}.get(name, name), "GUEST_USER=cua\nDISPLAY_NUM=0\nSCREEN=1920x1080\n")
+        rc, said = g.run(f"providers/{name}/guest/bootstrap.sh", folder)
+        check(f"{name}: the bootstrap goes through and leaves the desktop for the setup's end",
+              rc == 0 and "HOSTKEY ssh-ed25519 " in said and not g.calls("Xvfb"), (rc, said[-400:]))
+
+
+# Each kind of computer the setup knows: provision.sh's word for it (MCOMP_TARGET), and the provider whose own bootstrap
+# comes first (a sandbox). made: a computer a provider made; own: the user's own server, set up from the account jon.
+KINDS = {"lume": ("lume", None), "made": ("remote", None), "own": ("remote", None), "sprites": ("sprite", "sprites"),
+         "vercel": ("vercel", "vercel"), "cloudflare": ("cloudflare", "cloudflare")}
+
+
+# What a computer had before its setup: snaps with their data, settings of its owner's that the setup has its own of
+# (each one's path, its text), and what's left of a first boot.
+SNAPS = {"/snap/nextcloud/current/meta/snap.yaml": "name: nextcloud\n",
+         "/var/snap/nextcloud/common/data/letter.txt": "a letter\n", "/var/lib/snapd/state.json": "{}\n",
+         "/root/snap/nextcloud/common/notes.txt": "notes\n"}
+OWNERS = {"/etc/apt/sources.list.d/google-chrome.list": "deb [arch=amd64] https://dl.google.com/linux/chrome/deb/ stable main\n",
+          "/etc/default/google-chrome": 'repo_add_once="true"\n', "/etc/default/locale": "LANG=de_DE.UTF-8\n",
+          "/etc/firefox/policies/policies.json": '{"policies": {"Homepage": {"URL": "https://example.com/"}}}\n',
+          "/etc/dconf/profile/user": "user-db:user\nsystem-db:site\n"}
+UPDATES, FIRST_BOOT = "/etc/apt/apt.conf.d/20auto-upgrades", "/var/lib/cloud/instance/user-data.txt"
+WAS_THERE = {**SNAPS, **OWNERS, UPDATES: 'APT::Periodic::Unattended-Upgrade "0";\n', FIRST_BOOT: "#cloud-config\n"}
+
+
+class WholeSetup:
+    """A computer of a kind, set up as the build does it: bootstrap, provision, finalize, each run whole; each says its
+    exit status, what it printed and what root itself did on the desktop user's side. did: every call of them all."""
+
+    def __init__(self, td, kind):
+        self.kind, (self.target, self.provider) = kind, KINDS[kind]
+        self.g = guest_root.GuestRoot(td, arch="amd64" if self.provider else "arm64")
+        if kind == "lume":              # its first-boot program made the accounts
+            self.g.account("cua", 1001)
+            self.g.account("cuaadmin", 1002)
+        elif kind == "own":
+            self.g.account("jon", 1000)
+        for f, text in WAS_THERE.items():
+            self.g.write(f, text)
+        self.egress, self.did = "internet", []
+
+    def _run(self, *a):
+        for f in os.listdir(self.g.p("/etc/sudoers.d")):      # root writes a file nobody may write (0440), as in a guest
+            os.chmod(self.g.p("/etc/sudoers.d/" + f), 0o640)
+        self.g.note()
+        rc, said = self.g.run(*a)
+        self.did += self.g.calls()
+        return rc, said, self.g.by_root()
+
+    def bootstrap(self):
+        if self.kind == "lume":
+            return 0, "", []
+        if self.provider:
+            return self._run(f"providers/{self.provider}/guest/bootstrap.sh", self.g.provider(self.provider))
+        d = "/run/metacomputer-bootstrap"
+        self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "bootstrap.sh"), d + "/bootstrap.sh")
+        self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall"),
+                    d + "/guest-firewall")
+        for n in ("keys-guest", "keys-admin"):
+            self.g.write(f"{d}/{n}", f"restrict,pty ssh-ed25519 AAAA {n}\n")
+        self.g.write(d + "/egress", self.egress + "\n")
+        return self._run("guests/ubuntu/remote/bootstrap.sh", d, *(["jon", "22"] if self.kind == "own" else []))
+
+    def provision(self):
+        d = self.g.payload(self.target, self.provider, **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
+        return self._run(f"exec bash {d}/provision.sh {d}\n")
+
+    def finalize(self):
+        return self._run("guests/ubuntu/provision/finalize.sh", "cuaadmin", "cua")
+
+    def keys_from(self, who):
+        """Where sshd takes an account's keys from, by its own word."""
+        out = self.g.run(f"sshd -T -C user={who},host=localhost,addr=127.0.0.1\n")[1]
+        return next((ln.split(" ", 1)[1] for ln in out.splitlines() if ln.startswith("authorizedkeysfile ")), None)
+
+
+def home_checks(td):
+    """The desktop user's home, their runtime folder and /tmp are theirs: root makes, changes and deletes nothing there,
+    in any kind of computer's setup, the first time or again."""
+    print("\na whole setup: nothing root does goes along a path the desktop user controls")
+    lists = "/etc/ssh/metacomputer-keys/%u"
+    shipped = os.path.join(guest_root.UBUNTU, "provision", "rootfs", "home", "cua")
+    files = {os.path.relpath(os.path.join(dp, f), shipped) for dp, _dns, fns in os.walk(shipped) for f in fns}
+    xcu, panel = ".config/libreoffice/4/user/registrymodifications.xcu", ".config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+
+    def first(kind):
+        s = WholeSetup(td, kind)
+        g = s.g
+        rc1, said1, root1 = s.bootstrap()
+        reads = s.keys_from("cuaadmin") if kind != "lume" else lists
+        homes = [f"/home/{u}/.ssh" for u in ("cua", "cuaadmin") if os.path.lexists(g.p(f"/home/{u}/.ssh"))]
+        check(f"{kind}: the bootstrap leaves both homes alone: sshd takes the maintenance account's keys from root's list already",
+              rc1 == 0 and not root1 and not homes and reads == lists, (rc1, root1, homes, reads, said1[-300:] if rc1 else ""))
+        for u in ("cua", "cuaadmin"):   # as an older version's bootstrap (or the first-boot program) left them
+            g.write(f"/home/{u}/.ssh/authorized_keys", "restrict,pty ssh-ed25519 AAAA old\n")
+            g.owned(f"/home/{u}/.ssh", g_uid[u])
+            g.owned(f"/home/{u}/.ssh/authorized_keys", g_uid[u])
+        rc2, said2, root2 = s.provision()
+        check(f"{kind}: the setup makes nothing in the home as root", rc2 == 0 and not root2, (rc2, root2, said2[-400:] if rc2 else ""))
+        wrong = [f for f in files if g.read(HOME + "/" + f) != open(os.path.join(shipped, f)).read()]
+        lo = g.read(HOME + "/" + xcu) or ""
+        made = {d: oct(stat.S_IMODE(os.stat(g.p(HOME + "/" + d)).st_mode)) if os.path.isdir(g.p(HOME + "/" + d)) else None
+                for d in (".", "metacomputer-runs", "Documents", ".config/metacomputer", ".config/libreoffice/4/user", ".config/pulse")}
+        others = sorted({g.owner(os.path.join(dp, n).replace(g.d, "")) for dp, dns, fns in os.walk(g.p(HOME)) for n in dns + fns})
+        there = {os.path.relpath(os.path.join(dp, n), g.p(HOME)) for dp, _d, fns in os.walk(g.p(HOME)) for n in fns}
+        left = sorted(there - files - {xcu, panel, ".config/pulse/default.pa", ".ssh/authorized_keys"})
+        check(f"{kind}: ...and it's all there, the desktop user's own: their settings, the panel's, LibreOffice's, the sound "
+              "card's, the folders with their modes",
+              len(files) >= 9 and not wrong and "24.2" in lo and "@LO_VERSION@" not in lo and g.read(HOME + "/" + panel) == "<panel/>\n"
+              and "module-null-sink" in (g.read(HOME + "/.config/pulse/default.pa") or "") and others == [1001] and not left
+              and made == {".": "0o750", "metacomputer-runs": "0o755", "Documents": "0o755", ".config/metacomputer": "0o700",
+                           ".config/libreoffice/4/user": "0o700", ".config/pulse": "0o755"}, (wrong, lo[:80], others, made, left))
+        rc3, said3, root3 = s.finalize()
+        stay = [u for u in ("cua", "cuaadmin") if os.path.lexists(g.p(f"/home/{u}/.ssh/authorized_keys"))]
+        conf = sorted(os.listdir(g.p("/etc/ssh/sshd_config.d")))
+        check(f"{kind}: the end of the setup takes key lists out of the homes as their own accounts, and sshd reads root's",
+              rc3 == 0 and not root3 and not stay and "09-metacomputer-bootstrap.conf" not in conf
+              and [s.keys_from(u) for u in ("cua", "cuaadmin")] == [lists, lists], (rc3, root3, stay, conf, said3[-300:] if rc3 else ""))
+        return s
+
+    def again(s):
+        """The user's own server, set up again with links in the desktop user's home that lead to what's root's."""
+        g = s.g
+        secret = {"keep": "root's\n", "authorized_keys": "ssh-ed25519 AAAA jon\n"}
+        for n, text in secret.items():
+            g.write("/root/private/" + n, text, 0o600)
+        os.chmod(g.p("/root/private"), 0o700)
+        kept = os.path.join(td, "kept")
+
+        def untouched():
+            d = "/root/private"
+            return ({n: g.read(f"{d}/{n}") for n in sorted(os.listdir(g.p(d)))} == secret
+                    and [stat.S_IMODE(os.stat(g.p(f)).st_mode) for f in (d, d + "/keep")] == [0o700, 0o600]
+                    and {g.owner(f) for f in (d, d + "/keep", d + "/authorized_keys")} == {0})
+
+        def planted(links, step):
+            """step() with each link in place of what's there; then what was there is put back."""
+            for i, (at, to) in enumerate(links.items()):
+                at = g.p(HOME + "/" + at)
+                os.makedirs(kept, exist_ok=True)
+                if os.path.lexists(at):
+                    os.rename(at, os.path.join(kept, str(i)))
+                if to is None:              # a folder of the home that isn't the user's to write
+                    os.mkdir(at, 0o555)
+                else:
+                    os.symlink(g.p(to), at)
+            got = step()
+            for i, at in enumerate(links):
+                at = g.p(HOME + "/" + at)
+                if os.path.islink(at):
+                    os.unlink(at)
+                elif os.path.isdir(at) and not os.listdir(at):
+                    os.rmdir(at)
+                if os.path.lexists(os.path.join(kept, str(i))) and not os.path.lexists(at):
+                    os.rename(os.path.join(kept, str(i)), at)
+            shutil.rmtree(kept, ignore_errors=True)
+            return got
+
+        inside = {".ssh": "/root/private", ".config/mimeapps.list": "/root/private/keep", xcu: "/root/private/keep",
+                  ".config/pulse/default.pa": "/root/private/keep", panel: "/root/private/none"}
+        got = planted(inside, lambda: [step() for step in (s.bootstrap, s.provision, s.finalize)])
+        check("own: set up again with links to root's folder and files planted in the home (~/.ssh, a settings file): it goes "
+              "through, and what's root's is as it was", [x[0] for x in got] == [0, 0, 0] and untouched()
+              and not any(x[2] for x in got), ([x[0] for x in got], untouched(), [x[2] for x in got], got[-1][1][-300:]))
+        for links in ({".config": "/root/private"},
+                      {".config/libreoffice": "/root/private", ".config/pulse": "/root/private", ".config/metacomputer": "/root/private",
+                       ".cua-driver": None, "Documents": "/root/private", "metacomputer-runs": "/root/private"}):
+            rc, said, root = planted(links, s.provision)
+            quiet = [at for at in links if f"{HOME}/{at} is in the way" not in said]
+            pkgs = [c for c in g.calls("apt-get") if {"install", "upgrade", "full-upgrade"} & set(c.split())]
+            check(f"own: {', '.join('~/' + x for x in links)} leading to what isn't the desktop user's: the setup stops before it "
+                  "installs anything, names each, and what's root's is as it was",
+                  rc != 0 and not quiet and untouched() and not root and not pkgs and said.count("PROVISION FAILED") == 1,
+                  (rc, quiet, untouched(), root, pkgs, said[-700:]))
+        # Taken off again: what went wrong can still be read as the maintenance account after a rollback; after `all`,
+        # nothing of the SSH settings is left.
+        def ours():
+            return [f for f in sorted(os.listdir(g.p("/etc/ssh/sshd_config.d"))) if "metacomputer" in f]
+        uninstall = "exec sh /opt/metacomputer/bin/remote-uninstall "
+        first_step = s.bootstrap()[0]
+        got = [g.run(uninstall + "rollback\n")[0], ours(), s.keys_from("cuaadmin"), s.keys_from("jon"), s.keys_from("cua")]
+        homes = ".ssh/authorized_keys .ssh/authorized_keys2"
+        check("own: a rollback puts the server's own SSH settings back, and keeps the maintenance account's keys (the Mac reads "
+              "the setup's log as it)", [first_step, *got] == [0, 0, ["09-metacomputer-bootstrap.conf"], lists, homes, homes], got)
+        rc, said = g.run(uninstall + "all\n")
+        got = [rc, ours(), s.keys_from("cuaadmin")]
+        check("own: taken off whole, none of the setup's SSH settings stays", got == [0, [], homes], got)
+        # Set up once more, after its owner changed a settings file.
+        def kept_in():
+            return sorted(f for f in os.listdir(g.p("/var/lib/metacomputer")) if f.startswith("replaced"))
+        aside, mine = kept_in(), "LANG=fr_FR.UTF-8\n"
+        copies = {f: g.read(f"/var/lib/metacomputer/{aside[0]}{f}") for f in OWNERS} if aside else {}
+        check("own: ...and the copies of its owner's settings files are set aside, in a folder with the date, which it says",
+              len(aside) == 1 and re.fullmatch(r"replaced-\d{8}-\d{6}", aside[0]) and f"/var/lib/metacomputer/{aside[0]}," in said
+              and copies == OWNERS, (aside, copies, said[-400:]))
+        g.write("/etc/default/locale", mine)
+        got = [s.bootstrap()[0], s.provision()[0]]
+        check("own: ...then set up once more: a settings file that its owner changed meanwhile is kept too, and the copies "
+              "from before are as they were", got == [0, 0] and kept_in() == ["replaced", *aside]
+              and g.read("/var/lib/metacomputer/replaced/etc/default/locale") == mine != g.read("/etc/default/locale")
+              and {f: g.read(f"/var/lib/metacomputer/{aside[0]}{f}") for f in OWNERS} == OWNERS,
+              (got, kept_in(), g.read("/var/lib/metacomputer/replaced/etc/default/locale"), g.read("/etc/default/locale")))
+
+    g_uid = {"cua": 1001, "cuaadmin": 1002}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(len(KINDS)) as pool:
+        done = dict(zip(KINDS, pool.map(first, KINDS)))
+    what_stays(done)
+    again(done["own"])
+
+
+def apt_calls(s):
+    """A setup's own apt-get calls, in order, each as its words."""
+    return [c.split()[2:] for c in s.did if c.startswith("root: apt-get ")]
+
+
+def what_stays(done):
+    """Each whole setup, by what it took off and switched off: a computer metacomputer made has no snaps after it, is
+    upgraded whole and loses what its desktop doesn't need; on the user's own server, what was there stays."""
+    print("\na whole setup: what was on the computer before")
+    takes_off = {"purge", "remove", "autoremove", "autopurge", "full-upgrade", "dist-upgrade", "clean", "distclean", "autoclean"}
+    for kind, s in done.items():
+        if kind != "own":
+            left = [f for f in SNAPS if s.g.read(f) is not None]
+            off = [w for w in apt_calls(s) if "purge" in w and "snapd" in w]
+            check(f"{kind}: a computer metacomputer made has no snaps after its setup", not left and len(off) == 1, (left, off))
+    s = done["own"]
+    g, apt = s.g, apt_calls(s)
+    gone = [f for f, text in SNAPS.items() if g.read(f) != text]
+    check("own: every snap is still there, with its data", not gone, gone)
+    off = [w for w in apt if takes_off & set(w)]
+    into = [w for w in apt if {"install", "upgrade"} & set(w) and "-s" not in w]
+    asked = [w for w in into if "APT::Get::Remove=false" not in w]
+    check("own: no package is taken off, and apt is told to refuse an install or upgrade that would take one off",
+          not off and len(into) >= 4 and not asked, (off, asked))
+    units = [c for c in s.did if re.match(r"root: systemctl (?:.* )?(stop|disable|mask|enable)\b", c)
+             and not re.search(r"metacomputer|lightdm", c)]
+    check("own: no service that isn't the setup's is stopped, switched off or switched on, nor the first boot's program "
+          "or Ubuntu's own settings changed", not units and not [c for c in s.did if c.startswith("root: pro ")]
+          and not [c for c in s.did if c.startswith("root: update-initramfs")], units)
+    mine = {f: g.read(f) for f in (UPDATES, FIRST_BOOT)}
+    pins = [f for f in ("preferences.d/metacomputer-no-snap", "../modprobe.d/metacomputer-blacklist.conf",
+                        "../udev/rules.d/61-metacomputer-storage.rules") if g.read("/etc/apt/" + f) is not None]
+    auto = g.read("/etc/apt/apt.conf.d/52metacomputer-unattended") or ""
+    wanted = [w for w in into if "ufw" in w or "unattended-upgrades" in w]
+    check("own: how the server updates itself stays as its owner has it (Firefox is added to what's updated), and nothing "
+          "keeps snapd from it", mine == {f: WAS_THERE[f] for f in mine} and not pins and not wanted
+          and "packages.mozilla.org" in auto and not re.search("Automatic-Reboot|Remove-Unused|Install-Recommends|-security", auto),
+          (mine, pins, wanted, auto))
+    copies = {f: g.read("/var/lib/metacomputer/replaced" + f) for f in OWNERS}
+    changed = [f for f in OWNERS if g.read(f) != OWNERS[f]]
+    check("own: a settings file of its owner's that the setup has its own of is kept beside", copies == OWNERS and len(changed) >= 4,
+          (copies, changed))
+    policy = [i for i, c in enumerate(s.did) if c == "root: apt-cache policy firefox"]
+    puts = [i for i, c in enumerate(s.did) if c.startswith("root: apt-get ") and " install " in c and " -s " not in c
+            and " firefox" in c]
+    lifts = [i for i, c in enumerate(s.did) if c.startswith("root: apt-get ") and " upgrade " in c + " "]
+    down = [w for w in into if "--allow-downgrades" in w]
+    check("own: Firefox still comes from Mozilla's packages, checked first, and takes the place of Ubuntu's own (a snap's "
+          "installer, with the higher version number) before anything is upgraded",
+          policy and puts and lifts and policy[0] < puts[0] < lifts[0] and "1000" in (g.read("/etc/apt/preferences.d/mozilla") or "")
+          and [w[w.index("install"):] for w in down] == [["install", "--allow-downgrades", "--no-install-recommends", "firefox"]],
+          (policy, puts, lifts, down))
+    made = [w for w in apt_calls(done["made"]) if "install" in w]
+    check("made: a provider's computer updates itself as before (unattended-upgrades and its settings)",
+          any("unattended-upgrades" in w for w in made) and '"1"' in (done["made"].g.read(UPDATES) or "")
+          and "Automatic-Reboot" in (done["made"].g.read("/etc/apt/apt.conf.d/52metacomputer-unattended") or ""))
+
+
+# What ss lists on a server that does nothing for anyone yet: SSH, the resolver, DHCP, the clock, the directory NFS's
+# programs are found through, Tailscale, programs that only the server itself can reach, and a cloud's own program.
+FRESH = """\
+udp   UNCONN 0      0                    127.0.0.54:53         0.0.0.0:*    users:(("systemd-resolve",pid=601,fd=16))
+udp   UNCONN 0      0                 127.0.0.53%lo:53         0.0.0.0:*    users:(("systemd-resolve",pid=601,fd=14))
+udp   UNCONN 0      0            203.0.113.5%enp0s1:68         0.0.0.0:*    users:(("systemd-network",pid=590,fd=22))
+udp   UNCONN 0      0    [fe80::5054:ff:fe12:3456]%enp0s1:546     [::]:*    users:(("systemd-network",pid=590,fd=23))
+udp   UNCONN 0      0                       0.0.0.0:123        0.0.0.0:*    users:(("ntpd",pid=700,fd=17))
+udp   UNCONN 0      0                       0.0.0.0:45678      0.0.0.0:*    users:(("systemd-timesyn",pid=602,fd=12))
+udp   UNCONN 0      0                       0.0.0.0:111        0.0.0.0:*    users:(("rpcbind",pid=500,fd=5),("systemd",pid=1,fd=90))
+udp   UNCONN 0      0                       0.0.0.0:41641      0.0.0.0:*    users:(("tailscaled",pid=800,fd=17))
+tcp   LISTEN 0      4096                    0.0.0.0:111        0.0.0.0:*    users:(("systemd",pid=1,fd=89))
+tcp   LISTEN 0      4096              127.0.0.53%lo:53         0.0.0.0:*    users:(("systemd-resolve",pid=601,fd=15))
+tcp   LISTEN 0      4096                    0.0.0.0:22         0.0.0.0:*    users:(("sshd",pid=900,fd=3),("systemd",pid=1,fd=82))
+tcp   LISTEN 0      4096                       [::]:22            [::]:*    users:(("sshd",pid=900,fd=4),("systemd",pid=1,fd=83))
+tcp   LISTEN 0      244                   127.0.0.1:5432       0.0.0.0:*    users:(("postgres",pid=950,fd=6))
+tcp   LISTEN 0      4096                      [::1]:631           [::]:*    users:(("cupsd",pid=960,fd=7))
+tcp   LISTEN 0      511          [::ffff:127.0.0.1]:3000             *:*    users:(("node",pid=970,fd=18))
+udp   ESTAB     0      0          203.0.113.5:41234       10.0.0.2:53     users:(("systemd-resolve",pid=601,fd=20))
+udp   ESTAB     0      0          203.0.113.5:40212       10.0.0.3:123    users:(("chronyd",pid=702,fd=7))
+udp   ESTAB     0      0   203.0.113.5%enp0s1:68          10.0.0.1:67     users:(("NetworkManager",pid=703,fd=25))
+tcp   ESTAB     0      0          203.0.113.5:22       192.168.1.50:51234  users:(("sshd",pid=1200,fd=4))
+tcp   ESTAB     0      0          203.0.113.5:40000 169.254.169.254:80     users:(("google_guest_ag",pid=701,fd=9))
+tcp   ESTAB     0      0          203.0.113.5:40002   198.51.100.7:443     users:(("tailscaled",pid=800,fd=21))
+tcp   TIME-WAIT 0      0          203.0.113.5:40004       10.0.0.9:5432
+"""
+NGINX = 'tcp   LISTEN 0      511                          *:80               *:*    users:(("nginx",pid=812,fd=6),("nginx",pid=811,fd=6))\n' \
+        'tcp   LISTEN 0      511                    0.0.0.0:443        0.0.0.0:*    users:(("nginx",pid=812,fd=7))\n' \
+        'tcp   LISTEN 0      511                       [::]:443           [::]:*    users:(("nginx",pid=812,fd=8))\n'
+
+
+def first_look_checks(td):
+    """The user's own server, before the setup changes anything on it: what the setup would cut off is found and said,
+    and then nothing is changed; a server that does nothing for anyone is set up."""
+    print("\nyour own server: a look before the first change")
+
+    def tree(g):
+        """Every file of the computer's, with its mode and what's in it (but /run/sshd, which sshd -T needs)."""
+        out = {}
+        for dp, dns, fns in os.walk(g.d):
+            if dp == g.d:
+                dns.remove("standin")
+            for n in dns + fns:
+                f = os.path.join(dp, n)
+                out[os.path.relpath(f, g.d)] = (os.lstat(f).st_mode, os.readlink(f) if os.path.islink(f) else
+                                                open(f, "rb").read() if os.path.isfile(f) else None)
+        out.pop("run/sshd", None)
+        return out
+
+    def server(kind="own", sockets="", files=None, accounts=(), prepare=None, egress="internet", answers=None):
+        s = WholeSetup(td, kind)
+        s.egress = egress
+        for name, uid in accounts:
+            s.g.account(name, uid)
+        for f, text in (files or {}).items():
+            s.g.write(f, text)
+        s.g.answers.update({"ss -Hantup": FRESH + sockets, **(answers or {})})
+        if prepare:
+            prepare(s.g)
+        was = tree(s.g)
+        rc, said, _root = s.bootstrap()
+        for n in ("etc", "opt", "run"):        # the bootstrap's own folder, as the build puts it there
+            was.pop(n, None)
+        now = {f: v for f, v in tree(s.g).items() if not f.startswith("run/metacomputer-bootstrap") and f not in ("etc", "opt", "run")}
+        left = sorted(set(os.listdir(s.g.p("/run/metacomputer-bootstrap"))) - {
+            "bootstrap.sh", "guest-firewall", "keys-guest", "keys-admin", "egress"}) if kind == "own" else []
+        return {"s": s, "rc": rc, "said": said, "same": now == was, "left": left, "seen": (rc, said[-900:], sorted(
+            f for f in set(was) | set(now) if was.get(f) != now.get(f))[:8])}
+
+    def link(to, at):
+        def do(g):
+            os.makedirs(os.path.dirname(g.p(at)), exist_ok=True)
+            os.symlink(g.p(to), g.p(at))
+        return do
+
+    key, unit = "ssh-ed25519 AAAA somebody\n", "/etc/systemd/system/display-manager.service"
+    private = 'tcp   ESTAB  0      0             203.0.113.5:40112       10.0.0.9:5432 users:(("worker",pid=9,fd=3))\n'
+    public = 'tcp   ESTAB  0      0             203.0.113.5:40114   198.51.100.9:443  users:(("worker",pid=9,fd=4))\n'
+    logs = 'udp   ESTAB  0      0             203.0.113.5:40116   192.168.7.9:514  users:(("rsyslogd",pid=8,fd=6))\n'
+    asks = 'udp   ESTAB  0      0             203.0.113.5:40118   192.168.7.1:53   users:(("dnsmasq",pid=7,fd=12))\n'
+    resolver = 'tcp   ESTAB  0      0             203.0.113.5:40120   192.168.7.1:53   users:(("systemd-resolve",pid=601,fd=20))\n'
+    kernel = "udp   UNCONN 0      0                       0.0.0.0:51820      0.0.0.0:*\n"
+    odd = 'tcp   LISTEN 0      5                       0.0.0.0:8080       0.0.0.0:*    users:(("a\x1b[2Jb",pid=9,fd=3))\n'
+    nfs = "192.168.1.20:/media /mnt/media nfs4 rw,vers=4.2,clientaddr=203.0.113.5,addr=192.168.1.20 0 0\n"
+    far = "//files.example.com/backup /mnt/backup cifs rw,addr=198.51.100.30 0 0\n"
+    root = "/dev/vda1 / ext4 rw 0 0\n"
+
+    def no_include(g):
+        g.write("/etc/ssh/sshd_config", "".join(ln for ln in open(g.p("/etc/ssh/sshd_config")) if not ln.startswith("Include")))
+
+    def no_pam(g):
+        g.write("/etc/ssh/sshd_config", open(g.p("/etc/ssh/sshd_config")).read().replace("UsePAM yes", "UsePAM no"))
+
+    stops = {   # what's there: (how, what the message has to say)
+        "a web server": (dict(sockets=NGINX), ["nginx", "80, 443"]),
+        "a database on one address of its own": (dict(
+            sockets='tcp   LISTEN 0      244                   10.0.0.5:5432       0.0.0.0:*    users:(("postgres",pid=950,fd=7))\n'),
+            ["postgres", "5432"]),
+        "a VPN in the kernel (no program named)": (dict(sockets=kernel), ["51820/udp"]),
+        "a program whose name holds a terminal's control characters": (dict(sockets=odd), ["8080"]),
+        "a site only its owner's devices reach, through Tailscale": (dict(answers={"tailscale serve status --json": (
+            '{\n  "TCP": {\n    "443": {\n      "HTTPS": true\n    }\n  }\n}\n')}), ["Tailscale"]),
+        "a program that uses a database on the private network": (dict(sockets=private), ["worker", "10.0.0.9"]),
+        "one that sends its log to another computer there": (dict(sockets=logs), ["rsyslogd", "192.168.7.9"]),
+        "with EGRESS=off, a program that uses anything outside": (dict(sockets=public, egress="off"), ["worker", "198.51.100.9"]),
+        "a DNS server at home that programs ask themselves, not through systemd-resolved": (dict(files={
+            "/etc/resolv.conf": "# the router\nsearch lan\nnameserver 192.168.7.1\nnameserver 169.254.0.53\nnameserver 198.51.100.53\n"}),
+            ["DNS", "(192.168.7.1, 169.254.0.53)", "systemd-resolved"]),
+        "a resolver of its own that asks one at home": (dict(sockets=asks), ["dnsmasq", "192.168.7.1"]),
+        "a folder of another machine's": (dict(files={"/proc/mounts": root + nfs}), ["/mnt/media", "192.168.1.20"]),
+        "a disk over the network": (dict(files={"/sys/class/iscsi_session/session1/targetname": "iqn.2026-01.com.example:a\n"}), ["iSCSI"]),
+        "a desktop of its own": (dict(prepare=link("/usr/lib/systemd/system/gdm3.service", unit)), ["gdm3"]),
+        "a program that shares the clipboard with a viewer": (dict(answers={
+            "dpkg-query -W -f=${db:Status-Status}": "not-installed xscreensaver\ninstalled spice-vdagent\n"}), ["spice-vdagent"]),
+        "other accounts that sign in over SSH": (dict(accounts=[("git", 1003), ("deploy", 1004), ("old", 1005)], files={
+            f"/home/{u}/.ssh/authorized_keys": text for u, text in (("git", "# the forge's\n" + key), ("deploy", key),
+                                                                    ("old", "# none\n"))}), ["git", "deploy"]),
+        "an account of its own named as one of the setup's": (dict(accounts=[("cua", 1001)]), ["cua"]),
+        "sshd settings that don't read sshd_config.d": (dict(prepare=no_include), ["Include /etc/ssh/sshd_config.d/*.conf"]),
+        "sshd settings that let in only the accounts and groups they name": (dict(files={
+            "/etc/ssh/sshd_config.d/50-mine.conf": "AllowUsers jon deploy\nAllowGroups staff\n"}),
+            ["AllowUsers (jon, deploy)", "AllowGroups (staff)"]),
+        "...and an account of its own that's named much like one of metacomputer's": (dict(files={
+            "/etc/ssh/sshd_config.d/50-mine.conf": "AllowUsers jon my-cuaadmin\n"}), ["AllowUsers (jon, my-cuaadmin)"]),
+        "...and a group, beside the list of who signs in from a setup that was cut off": (dict(files={
+            "/etc/ssh/sshd_config.d/10-metacomputer.conf": "AllowUsers cua cuaadmin mcfill mcproxy jon\n",
+            "/etc/ssh/sshd_config.d/50-mine.conf": "AllowGroups staff\n"}), ["accounts out: AllowGroups (staff)."]),
+        "an sshd that lets in no account without a password, as metacomputer's are": (dict(prepare=no_pam), ["UsePAM (no)"]),
+        "passwords that a settings file sshd reads before the setup's keeps on": (dict(files={
+            "/etc/ssh/sshd_config.d/00-mine.conf": "PasswordAuthentication yes\n"}), ["(passwordauthentication)", "10-metacomputer.conf"]),
+        "...and ones that a Match block of the server's own keeps on": (dict(files={
+            "/etc/ssh/sshd_config.d/50-mine.conf": "Match User jon\n\tPasswordAuthentication yes\n\tKbdInteractiveAuthentication yes\n"}),
+            ["(passwordauthentication, kbdinteractiveauthentication)", "Match"]),
+        "a network that something else runs": (dict(answers={f"systemctl is-enabled --quiet {u}.service": [1, ""] for u in (
+            "systemd-networkd", "NetworkManager")}), ["systemd-networkd or NetworkManager"]),
+        "sockets that can't be listed": (dict(answers={"ss -Hantup": [1, ""]}), ["couldn't"])}
+    passes = {
+        "nothing but SSH": {}, "a folder of a machine on the internet": dict(files={"/proc/mounts": root + far}),
+        "a program that uses something on the internet": dict(sockets=public),
+        "a DNS server on the internet that programs ask themselves": dict(files={"/etc/resolv.conf": "nameserver 198.51.100.53\n"}),
+        "systemd-resolved asking the router, over TCP": dict(sockets=resolver),
+        "Tailscale, serving nothing": dict(answers={"tailscale serve status --json": "{}\n"}),
+        "root's own SSH keys (its SSH sign-in ends: the page says so)": dict(files={"/root/.ssh/authorized_keys": key}),
+        "passwords as Ubuntu's installer turns them on (sshd reads the setup's settings before that file)": dict(files={
+            "/etc/ssh/sshd_config.d/50-cloud-init.conf": "PasswordAuthentication yes\n"}),
+        "metacomputer's own list of who signs in, from a setup that was cut off": dict(files={
+            "/etc/ssh/sshd_config.d/10-metacomputer.conf": "AllowUsers cua cuaadmin mcfill mcproxy jon\n"}),
+        "the desktop of a setup that was taken off": dict(prepare=link("/usr/lib/systemd/system/lightdm.service", unit),
+                                                          files={"/etc/lightdm/lightdm.conf.d/50-metacomputer.conf": "[Seat:*]\n"}),
+        "(a provider's computer, never looked at) a web server": dict(kind="made", sockets=NGINX)}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as pool:
+        stopped = dict(zip(stops, pool.map(lambda k: server(**stops[k][0]), stops)))
+        went = dict(zip(passes, pool.map(lambda k: server(**passes[k]), passes)))
+    for what, r in stopped.items():
+        silent = [w for w in stops[what][1] if w not in r["said"]]
+        check(f"{what}: the setup stops, says what it found, and nothing on the server changed", r["rc"] != 0 and r["same"]
+              and not silent and "\x1b" not in r["said"] and "UNCHANGED" in r["said"].splitlines() and "HOSTKEY" not in r["said"],
+              (silent, r["seen"]))
+    r = stopped["other accounts that sign in over SSH"]["said"]
+    check("...an account with no key in its list isn't named, nor the one the setup is run for", "old" not in r.split() and
+          "git, deploy" in r, r[-500:])
+    for what, r in went.items():
+        check(f"{what}: the setup goes on", r["rc"] == 0 and "HOSTKEY ssh-ed25519" in r["said"], r["seen"])
+    left = {what: r["left"] for what, r in [*stopped.items(), *went.items()] if r["left"]}
+    check("the look leaves nothing of root's in the bootstrap's folder, which the build clears as the server's owner", not left, left)
+    s = went["nothing but SSH"]["s"]
+    s.g.answers["ss -Hantup"] = FRESH + NGINX
+    rc, said, _root = s.bootstrap()
+    check("one whose setup is in force (its firewall is loaded), set up again: nothing more to cut off, so it goes on",
+          rc == 0 and "HOSTKEY ssh-ed25519" in said, (rc, said[-500:]))
+    late = server(answers={"sshd -t": [1, "/etc/ssh/sshd_config.d/70-mine.conf: line 3: Bad configuration option\n"]})
+    check("a bootstrap that fails after its first change doesn't say that nothing was changed",
+          late["rc"] != 0 and not late["same"] and "UNCHANGED" not in late["said"], late["seen"])
+
+
+def owner_again_checks(td):
+    """The user's own server: what apt would take off for the desktop's packages stops the setup before any goes in; and
+    one that an older version set up gives back what that version kept from its owner."""
+    print("\nyour own server: packages that would push others out, and an older version's setup")
+
+    def refused():
+        s = WholeSetup(td, "own")
+        s.g.answers["apt-get -s"] = "Inst tmux (3.4-1)\nRemv netfilter-persistent [1.0.20]\nRemv iptables-persistent [1.0.20]\nConf tmux\n"
+        return s, s.bootstrap(), s.provision()
+
+    def older():
+        s = WholeSetup(td, "own")
+        old = os.path.join(guest_root.UBUNTU, "provision", "rootfs", "etc")
+        for f in ("apt/preferences.d/metacomputer-no-snap", "apt/apt.conf.d/52metacomputer-unattended",
+                  "modprobe.d/metacomputer-blacklist.conf", "udev/rules.d/61-metacomputer-storage.rules"):
+            with open(os.path.join(old, f)) as fh:
+                s.g.write("/etc/" + f, fh.read())
+        s.g.write("/etc/metacomputer/remote", "2026-12-01T00:00:00+00:00\n")
+        s.g.write("/etc/metacomputer/owner", "jon\n")
+        os.rmdir(s.g.p("/etc/cloud"))
+        return s, s.bootstrap(), s.provision()
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        (s, b, p), (s2, b2, p2) = pool.map(lambda f: f(), (refused, older))
+    puts = [w for w in apt_calls(s) if {"install", "upgrade"} & set(w) and "-s" not in w]
+    check("own: apt would take packages of the server's off: the setup stops, names them, and installs and upgrades nothing",
+          b[0] == 0 and p[0] != 0 and "iptables-persistent netfilter-persistent" in p[1] and not puts, (b[0], p[0], puts, p[1][-600:]))
+    left = [f for f in ("apt/preferences.d/metacomputer-no-snap", "modprobe.d/metacomputer-blacklist.conf",
+                        "udev/rules.d/61-metacomputer-storage.rules") if s2.g.read("/etc/" + f) is not None]
+    auto = s2.g.read("/etc/apt/apt.conf.d/52metacomputer-unattended") or ""
+    check("own: set up again after an older version: its pin on snapd and its other settings for the whole server are gone, "
+          "and what's there isn't kept as the owner's (it's that setup's)", [b2[0], p2[0]] == [0, 0] and not left
+          and "Automatic-Reboot" not in auto and "packages.mozilla.org" in auto
+          and not os.path.exists(s2.g.p("/var/lib/metacomputer/replaced/etc")), (b2[0], p2[0], left, auto, p2[1][-400:] if p2[0] else ""))
+    check("own: a server without cloud-init is set up to the end too", p2[0] == 0 and "provisioning complete" in p2[1]
+          and not os.path.exists(s2.g.p("/etc/cloud")), p2[1][-400:])
+
+
+def root_checks():
+    td = tempfile.mkdtemp(prefix="mcroot-")
+    try:
+        finished_checks(td)
+        resumed_checks(td)
+        stale_lock_checks(td)
+        first_look_checks(td)
+        owner_again_checks(td)
+        home_checks(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def main():
     packages()
     bash_hooks()
@@ -2010,6 +2695,7 @@ def main():
     read_only_confine_checks()
     live_view_reset_checks()
     payload_archive_checks()
+    root_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

@@ -16,8 +16,11 @@ case "$#:${1:-}" in 0:) ;; *) echo "svc-desktop: usage: $mc_usage (nothing was r
 set -eu
 . /etc/metacomputer/sprite.env
 U="${GUEST_USER:-cua}"; UID_="$(id -u "$U")"; D="${DISPLAY_NUM:-0}"
-for _ in $(seq 1 100); do [ -S "/tmp/.X11-unix/X$D" ] && break; sleep 0.1; done
-[ -S "/tmp/.X11-unix/X$D" ] || { echo "svc-desktop: no X server on :$D" >&2; exit 1; }
+# The server's process first, then its socket: a restored checkpoint brings the old server's socket back, which stays
+# until xvfb-inner has cleared it (that walks through the home, so it may take a while).
+x_up() { pgrep -x Xvfb >/dev/null && [ -S "/tmp/.X11-unix/X$D" ]; }
+for _ in $(seq 1 600); do x_up && break; sleep 0.1; done
+x_up || { echo "svc-desktop: no X server on :$D" >&2; exit 1; }
 install -d -o "$U" -g "$U" -m 0700 "/run/user/$UID_"
 exec /opt/metacomputer/sprite/in-session runuser -u "$U" -- env -i \
   HOME="/home/$U" USER="$U" LOGNAME="$U" SHELL=/bin/bash PATH=/usr/local/bin:/usr/bin:/bin \

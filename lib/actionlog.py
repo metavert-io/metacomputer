@@ -24,9 +24,11 @@ result summary and timing, and the calls the hub refused.
   a file without a final checkpoint ended abnormally or was cut short.
 - A connection's log is finished however its relay ends (killed, too): a process of its own, the follower, waits for that
   and then adds what's missing (follow): a result for each call still without one, the end (cut_off) and the final
-  checkpoint.
+  checkpoint. It also sends the events of a log's records to a sink that takes them (docs/events.md, `actions`): while there
+  is one, a command's own log has a follower too, so no command waits for a sink.
 - Typed text, values and scripts are replaced by their length unless
-  ACTION_LOG_TEXT=keep. Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
+  ACTION_LOG_TEXT=keep, and what a recording is told to hide (redact_values), with any text that names it, always is (redact).
+  Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
   details (lib/cardmask.py) and keys a site made (lib/secretmask.py, its stateless form) are masked.
 
@@ -45,6 +47,7 @@ import collections
 import copy
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -60,7 +63,17 @@ NAMESPACE = "metacomputer-action-log"
 SIGNER = "metacomputer"
 FORMAT = 1
 ZERO = "0" * 64
-TEXT_KEYS = {"text", "value", "script", "password", "secret", "token"}
+# A call's arguments that hold typed text, a value, a script or a secret, by the driver's own list of its tools (a step's
+# check has value_contains): recorded as their size unless ACTION_LOG_TEXT=keep.
+TEXT_KEYS = {"text", "value", "value_equals", "value_contains", "prompt_text", "script", "password", "secret", "token"}
+# What a recording is told to hide: the driver promises to hold it in memory only, so it's never recorded, keep or not.
+MEMORY_KEYS = {"redact_values"}
+# The tools whose main argument is one of those, by every name the driver takes: a step written short ({"type_text": ...})
+# has it where the arguments go.
+TYPING_TOOLS = {"type_text", "type_text_chars", "type", "set_value", "set", "browser_type", "browser_select",
+                "browser_dialog", "clipboard_write", "run_script"}
+# Arguments that hold others. A string there (JSON sent as text, or words) can't be told apart field by field.
+HOLDER_KEYS = {"steps", "actions", "args", "arguments", "expect", "wait_for", "element"}
 EVERY_N, EVERY_S = 20, 60
 # A signer that doesn't answer (an agent or hardware key waiting for a touch or a
 # passphrase) is stopped after this long, and that counts as a failed signature.
@@ -274,19 +287,62 @@ def fingerprint(pub):
     return (r.stdout.split() or ["", "?"])[1]
 
 
+def key_line(pub):
+    """The one public key in the file at pub, as its type and base64 (bytes, without the words after them); None when the
+    file can't be read or holds anything else but blank lines and # comments. (A certificate isn't a key to verify with.)"""
+    try:
+        with open(pub, "rb") as f:
+            rows = [w for w in map(bytes.split, f.read().splitlines()) if w and not w[0].startswith(b"#")]
+    except OSError:
+        return None
+    return b" ".join(rows[0][:2]) if len(rows) == 1 and b"-cert-" not in rows[0][0] else None
+
+
+def key_problem(pub):
+    """Why there's no public key to verify with at pub (None: there is one)."""
+    if not os.path.exists(pub):
+        return f"no public key at {pub}"
+    line = key_line(pub)
+    if line is None or subprocess.run(["ssh-keygen", "-l", "-f", "-"], input=line, capture_output=True).returncode:
+        return f"couldn't read one public key, on a line of its own, from {pub}"
+    return None
+
+
 def checkpoint_message(name, seq, head, final):
     return f"{NAMESPACE}\nfile={name}\nseq={seq}\nhead={head}\nfinal={'true' if final else 'false'}\n".encode("utf-8", LONE)
 
 
-def redact(obj, depth=0):
-    if depth > 8:
-        return obj
-    if isinstance(obj, dict):
-        return {k: ({"redacted": True, "chars": len(v)} if k in TEXT_KEYS and isinstance(v, str)
-                    else redact(v, depth + 1)) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [redact(v, depth + 1) for v in obj]
-    return obj
+def _size(v):
+    """What a record keeps instead of a value: its length (a list's or an object's, how many it holds)."""
+    if isinstance(v, (dict, list)):
+        return {"redacted": True, "count": len(v)}
+    return {"redacted": True, "chars": len(v if isinstance(v, str) else json.dumps(v))}
+
+
+def _is_size(v):
+    """v is a size recorded instead of a value already (metacomputer sh's script), and holds nothing else."""
+    return (isinstance(v, dict) and v.get("redacted") is True and len(v) > 1
+            and all(type(n) is int for k, n in v.items() if k != "redacted") and set(v) <= {"redacted", "count", "chars"})
+
+
+def redact(v, keep=False, key=None):
+    """A call's arguments as they're recorded: what's typed (TEXT_KEYS) as its size only, whatever it was sent as, unless
+    keep; what a recording is told to hide (MEMORY_KEYS) always, and so is any text that names it (a script, JSON sent as
+    text), which may hold it. key: the argument v is the value of, or an item of; a string with none, or where other
+    arguments go, may hold any of them, so it counts as what's typed."""
+    if v is None or _is_size(v):
+        return v
+    if key in MEMORY_KEYS or key in TEXT_KEYS and not keep:
+        return _size(v)
+    if isinstance(v, dict):
+        return {k: redact(x, keep, k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [redact(x, keep, key) for x in v]
+    if isinstance(v, str) and any(k in v for k in MEMORY_KEYS):
+        return _size(v)
+    if not keep and (key in TYPING_TOOLS or isinstance(v, str) and (key is None or key in HOLDER_KEYS)):
+        return _size(v)
+    return v
 
 
 def result_mac_key(key):
@@ -332,21 +388,35 @@ def _unanswered(calls, rec, at=None):
         calls.pop(json.dumps(rec["id"]), None)
 
 
+def _new_file(base, stem):
+    """A file no other log has, made now: STEM.jsonl under base, or STEM_2.jsonl, STEM_3.jsonl, ... when there's one of that
+    name (this process's own from the same second, or anyone's when the clock was set back). Its descriptor, opened to
+    append, and its name. (A name with _2 is after the one without it however names are sorted: _order, or as text.)"""
+    for n in itertools.count(1):
+        name = f"{stem}{f'_{n}' if n > 1 else ''}.jsonl"
+        try:
+            return os.open(os.path.join(base, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600), name
+        except FileExistsError:
+            pass
+
+
 class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
     def __init__(self, session, cfg=None, followed=False):
-        """followed: a process of its own finishes the log if this one ends without closing it (_start_follower)."""
+        """followed: a process of its own finishes the log if this one ends without closing it (_start_follower). A log
+        whose events a sink takes has one whatever followed says: it sends them, so a command that's over in a moment
+        never waits for a sink."""
         cfg = cfg or settings()
         self.keep_text = cfg["keep_text"]
         ensure_key(cfg["key"])
-        day = time.strftime("%Y-%m-%d")
-        d = os.path.join(cfg["dir"], day)
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        name = f"{day}/{time.strftime('%H%M%S')}-{session.get('bridge_pid', os.getpid())}.jsonl"
-        path = os.path.join(cfg["dir"], name)
-        self._begin(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), path, name, cfg["key"])
-        if followed:
+        now = time.localtime()                  # (looked at once: the folder's day and the name's time are one moment)
+        day = time.strftime("%Y-%m-%d", now)
+        os.makedirs(os.path.join(cfg["dir"], day), mode=0o700, exist_ok=True)
+        fd, name = _new_file(cfg["dir"], f"{day}/{time.strftime('%H%M%S', now)}-{session.get('bridge_pid', os.getpid())}")
+        self._begin(fd, os.path.join(cfg["dir"], name), name, cfg["key"])
+        self.followed = followed
+        if followed or _actions_sink():
             self.follower, self.tell = _start_follower(self.path, self.key)
             if self.tell is None:
                 self.listener, self.events = _record_events()
@@ -454,7 +524,7 @@ class ActionLog:
             self.call_args[call_id] = (args, self._call_seq)   # (its window and order, for the result: _rule_site_read)
             while len(self.call_args) > 4096:
                 self.call_args.popitem(last=False)
-        rec = {"type": "call", "id": call_id, "tool": tool, "args": args if self.keep_text else redact(args)}
+        rec = {"type": "call", "id": call_id, "tool": tool, "args": redact(args, self.keep_text)}
         if client:
             rec["client"] = client
         self._add(rec)
@@ -501,7 +571,7 @@ class ActionLog:
         self._add(rec)
 
     def refused(self, tool, args, reason, client=None):
-        rec = {"type": "refused", "tool": tool, "args": args if self.keep_text else redact(args), "reason": reason[:300]}
+        rec = {"type": "refused", "tool": tool, "args": redact(args, self.keep_text), "reason": reason[:300]}
         if client:
             rec["client"] = client
         self._add(rec)
@@ -534,8 +604,8 @@ class ActionLog:
             self.closed = True
             self.f.close()
             self._hang_up()
-        if self.events is not None:
-            self.events.flush_async(3.0)
+        if self.events is not None:             # (what isn't sent yet waits on disk: a command goes on at once)
+            self.events.flush_async(3.0 if self.followed else 0)
 
 
 # --- the follower: finishes a log whose writer is gone ----------------------------------------------------------------
@@ -563,19 +633,30 @@ def _start_follower(path, key):
         os.close(r)
 
 
+def _actions_sink():
+    """Whether a sink takes the opt-in `actions` family now, by a look at its file alone: events.py takes a command that's
+    over in a moment too long to load, and _record_events, in the follower, asks it for each record."""
+    folder = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer")
+    try:
+        with open(os.path.join(folder, "events.json"), encoding="utf-8") as f:
+            return any("actions" in (s.get("families") or ()) for s in json.load(f)["sinks"].values())
+    except Exception:                   # (none, or a file events.py can't read either)
+        return False
+
+
 def _record_events():
-    """With a sink subscribed to the opt-in `actions` family: what sends one event for a record (tool, hashes; never
-    arguments or typed text), and the events module; else (None, None)."""
+    """What sends one event for a record (tool, hashes; never arguments or typed text) when a sink takes the opt-in
+    `actions` family then, one added while the log is open too, and the events module; (None, None) without it."""
     try:
         import events                   # the optional event stream (docs/events.md)
-        if not events.wants(events.load_config(), "actions"):
-            return None, None
         cwd = os.getcwd()
     except Exception:                   # never let it stop the log
         return None, None
 
     def tell(rec, path):
         try:
+            if not events.wants(events.config_for_reading(), "actions"):
+                return
             e = events.action_record_event(rec, path)
             events.emit_async(e["family"], e["type"], e["message"], e["severity"], None, e["data"], project=cwd,
                               origin="bridge", exempt=True)      # every tool call: the family limit doesn't apply
@@ -587,7 +668,7 @@ def _record_events():
 def follow(path, key, source=0):
     """The follower's life. source brings each record's number and hash, right before its writer writes it, and ends when
     the writer is gone. Meanwhile, with a sink for them, it sends an event for each record it finds in the file. Then it
-    finishes the log, unless its writer did."""
+    finishes the log, unless its writer did, and ends once the last events are sent, or can't be for now."""
     tell, events = _record_events()
     heads, said, part, got = collections.deque(maxlen=2), b"", b"", -1
     with open(os.open(path, os.O_RDWR | os.O_APPEND), "r+b") as f:     # (its writer's, whatever is at its path later)
@@ -612,7 +693,7 @@ def follow(path, key, source=0):
             return 0 if finish_log(f, path, key, heads, tell) else 1
         finally:
             if events is not None:
-                events.flush_async(FOLLOWER_FLUSH_S)
+                events.flush_async(FOLLOWER_FLUSH_S, send=True)     # (a computer elsewhere has no watcher to send them)
 
 
 def finish_log(f, path, key, heads, listener=None):
@@ -671,11 +752,12 @@ def files(base, days=None):
 
 
 def _order(name):
-    """Files are TIME-PID.jsonl: order by time, then by the PID as a number, so a
-    5-digit PID started in the same second as a 4-digit one sorts after it."""
+    """Files are TIME-PID.jsonl, and TIME-PID_2.jsonl, ... (_new_file): order by time, then by the PID as a number, so a
+    5-digit PID started in the same second as a 4-digit one sorts after it, then by that last number."""
     stem = name[:-6] if name.endswith(".jsonl") else name
     t, _, pid = stem.partition("-")
-    return (t, 0, int(pid), name) if pid.isdigit() else (t, 1, 0, name)
+    m = re.fullmatch(r"([0-9]+)(?:_([0-9]+))?", pid)
+    return (t, 0, int(m[1]), int(m[2] or 1), name) if m else (t, 1, 0, 0, name)
 
 
 def load(path, strict=False):
@@ -708,8 +790,8 @@ def _say(line):
 def verify_sig(pub, message, sig):
     with tempfile.TemporaryDirectory() as td:
         allowed = os.path.join(td, "allowed")
-        with open(allowed, "w") as f:
-            f.write(f'{SIGNER} namespaces="{NAMESPACE}" {open(pub).read().strip()}\n')
+        with open(allowed, "wb") as f:
+            f.write(f'{SIGNER} namespaces="{NAMESPACE}" '.encode() + (key_line(pub) or b"") + b"\n")
         sigf = os.path.join(td, "sig")
         with open(sigf, "w", encoding="utf-8", errors=LONE) as f:
             f.write(str(sig))
@@ -721,7 +803,7 @@ def verify_sig(pub, message, sig):
 def verify_file(path, base, pub):
     """Returns a dict: ok (no tampering found), problems, signed_through, unsigned, final, calls."""
     recs, bad = load(path)
-    # Signatures name the file as it was written (DAY/TIME-PID.jsonl), so a copy
+    # Signatures name the file as it was written (its start record's), so a copy
     # (e.g. in a task folder) still verifies; the chain ties the name to the rest.
     start = recs[0] if recs and recs[0].get("type") == "start" else {}
     name = start.get("file") or os.path.relpath(path, base)
@@ -816,9 +898,8 @@ def record_event(kind, data, cfg=None):
 
 
 def record_events(kind, items, cfg=None):
-    """What one command did, an event each, in one signed file: a file is one signed chain (named by the second and the
-    process), so a second one started in it would read as tampering. Returns its path (None: the log is off, or
-    nothing to record)."""
+    """What one command did, an event each, in one signed file. Returns its path (None: the log is off, or nothing to
+    record)."""
     cfg = cfg or settings()
     if not cfg["on"] or not items:
         return None
@@ -841,17 +922,20 @@ def _fmt_args(a):
 
 
 def strict_args(cmd, rest):
-    """`metacomputer actions list|show|verify`: anything a form wouldn't use (an option it doesn't have, a second
-    value, a word beyond its arguments) is a usage error before anything is read (lib/strictargs.py)."""
+    """What `metacomputer actions list|show|verify` is given, for main() to use as it's returned (never REST again, where
+    --key=PUB isn't --key PUB): anything a form wouldn't use (an option it doesn't have, a second value, a word beyond its
+    arguments) is a usage error before anything is read (lib/strictargs.py)."""
     import strictargs
     ap = strictargs.Parser(prog=f"metacomputer actions {cmd}")
     if cmd == "_follow":            # internal: a connection's relay starts it (_start_follower)
         ap.add_argument("log")
         ap.add_argument("key")
+    elif cmd == "event":            # internal: `metacomputer secrets`
+        ap.add_argument("kind")
     elif cmd == "list":
-        ap.add_argument("--days", type=int)
+        ap.add_argument("--days", type=int, default=7)
     elif cmd == "show":
-        ap.add_argument("target", nargs="?")
+        ap.add_argument("target", nargs="?", default="latest")
         ap.add_argument("--json", action="store_true")
     else:
         ap.add_argument("targets", nargs="*")
@@ -860,24 +944,25 @@ def strict_args(cmd, rest):
     a = ap.parse_args(rest)
     if cmd == "verify" and a.all and a.targets:      # --all checked every file and left the named ones unread
         ap.error("--all or FILE..., not both")
+    if cmd == "verify" and a.key is not None and not os.path.basename(a.key):       # (pub_path would name it .pub)
+        ap.error("--key needs a public key's file")
+    return a
 
 
 def main(argv):
     cfg = settings()
     base = cfg["dir"]
     cmd = argv[0] if argv else "list"
-    rest = argv[1:]
-    if cmd in ("list", "show", "verify", "_follow"):
-        strict_args(cmd, rest)
+    if cmd in ("list", "show", "verify", "event", "_follow"):
+        a = strict_args(cmd, argv[1:])
         if sys.stdout:
             sys.stdout.reconfigure(errors=LONE)
     if cmd == "_follow":
-        return follow(*rest)
+        return follow(a.log, a.key)
     if cmd == "list":
-        days = int(rest[rest.index("--days") + 1]) if "--days" in rest else 7
-        fs = files(base, days)
+        fs = files(base, a.days)
         if not fs:
-            print(f"no action logs in the last {days} days ({base})"
+            print(f"no action logs in the last {a.days} days ({base})"
                   + ("" if cfg["on"] else "; the log is off: set ACTION_LOG=on in config/local.env"))
             return 0
         for p in fs:
@@ -891,16 +976,14 @@ def main(argv):
                  f"{'ended ' if ended else 'open  '} {_part(start, 'session').get('cwd', '')}")
         return 0
     if cmd == "show":
-        js = "--json" in rest
-        target = next((a for a in rest if not a.startswith("--")), "latest")
         fs = files(base)
-        path = (fs[-1] if fs else None) if target == "latest" else (
-            target if os.path.exists(target) else os.path.join(base, target))
+        path = (fs[-1] if fs else None) if a.target == "latest" else (
+            a.target if os.path.exists(a.target) else os.path.join(base, a.target))
         if not path or not os.path.exists(path):
             print("no such action log", file=sys.stderr)
             return 1
         recs, _ = load(path)
-        if js:
+        if a.json:
             print(json.dumps(recs, indent=1, ensure_ascii=False))
             return 0
         for r in recs:
@@ -923,14 +1006,14 @@ def main(argv):
                 _say(f"{at} {t} {_fmt_args(extra) if extra else ''}")
         return 0
     if cmd == "verify":
-        pub = pub_path(rest[rest.index("--key") + 1]) if "--key" in rest else pub_path(cfg["key"])
-        if not os.path.exists(pub):
-            print(f"no public key at {pub} (pass --key PUB)", file=sys.stderr)
+        pub = pub_path(cfg["key"] if a.key is None else a.key)
+        why = key_problem(pub)
+        if why:
+            print(f"{why} (pass --key PUB)", file=sys.stderr)
             return 2
-        targets = [a for i, a in enumerate(rest) if not a.startswith("--") and (i == 0 or rest[i - 1] != "--key")]
-        paths = files(base) if "--all" in rest or not targets else [
-            t if os.path.exists(t) else os.path.join(base, t) for t in targets]
-        if not targets and "--all" not in rest:
+        paths = files(base) if a.all or not a.targets else [
+            t if os.path.exists(t) else os.path.join(base, t) for t in a.targets]
+        if not a.targets and not a.all:
             paths = paths[-1:]
         if not paths:
             print("no action logs to verify")
@@ -966,15 +1049,14 @@ def main(argv):
                 pass
         return 1 if bad else 0
     if cmd == "event":
-        kind = rest[0] if rest else ""
-        if not kind.replace("_", "").isalpha() or len(kind) > 40:
+        if not a.kind.replace("_", "").isalpha() or len(a.kind) > 40:
             print("usage: actionlog.py event KIND < JSON", file=sys.stderr)
             return 2
         try:
             data = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             data = {}
-        record_event(kind, data, cfg)
+        record_event(a.kind, data, cfg)
         return 0
     print(f"metacomputer actions: unknown command {cmd[:40]!r}; usage: metacomputer actions list [--days N] | "
           "show [FILE|latest] [--json] | verify [FILE...|--all] [--key PUB]   (metacomputer actions --help)",

@@ -34,6 +34,11 @@ NS = {
 }
 
 
+# The characters kept of an item's detail. The rest is cut off here, in the VM, before the Mac looks for secrets in it, so
+# lib/check.py (ITEM_MAX, the same number) takes a detail this long for one that was cut.
+DETAIL_MAX = 200
+
+
 def q(tag):
     p, t = tag.split(":")
     return "{%s}%s" % (NS[p], t)
@@ -44,7 +49,7 @@ class Checks:
         self.items = []
 
     def add(self, name, weight, ok, detail=""):
-        self.items.append({"name": name, "weight": weight, "ok": bool(ok), "detail": str(detail)[:200]})
+        self.items.append({"name": name, "weight": weight, "ok": bool(ok), "detail": str(detail)[:DETAIL_MAX]})
         return bool(ok)
 
     def report(self, require_all=True):

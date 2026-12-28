@@ -49,6 +49,7 @@ CLI = {
     "docs": "docs/cloudflare.md",
     "credentials": ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"),
     "not_secret": (),
+    "account": ("CLOUDFLARE_ACCOUNT_ID",),
     "credential_words": "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID",
     "api_host": "api.cloudflare.com",
     "transport": "cloudflare",

@@ -1817,10 +1817,26 @@ def emit_async(family, type_, message, severity=None, action=None, data=None, vm
     return ev
 
 
-def flush_async(timeout=2.0):
+SEND_S = 20.0               # what flush_async's send may take, whatever the sinks and the network do
+
+
+def _send_rest(end):
+    """What the worker is sending is waited for (ended with the process in the middle of it, the same events would go
+    again); then what's left goes, as emit() sends it, but with all the time there is until `end` (time.monotonic())."""
+    left = lambda: end - time.monotonic() - 1.0         # (flush_all may take a second more than it's given)
+    try:
+        _async["q"].join()
+        flush_all(config_safe(), left())
+        flush_admin(left())
+    except Exception as e:
+        note_error(f"async emit: {e!r}")
+
+
+def flush_async(timeout=2.0, send=False):
     """Before a bridge exits: wait for its events to be recorded. Then record here those the worker hasn't
     started; and, after a short further wait, those it started but didn't finish (the same event, same id:
-    at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission."""
+    at worst it arrives twice, never not at all). Sending is left to the watcher or the next emission; with
+    send, for a process that nothing waits for, they're sent before this returns, SEND_S at most."""
     def unfinished():
         with _async["lock"]:
             return [it for it in _async["items"] if it["state"] != "done"]
@@ -1836,6 +1852,10 @@ def flush_async(timeout=2.0):
     for it in unfinished():
         if _claim(it, "taken", "rescued"):
             _record_item(it)
+    if send and _async["q"] is not None:
+        t = threading.Thread(target=_send_rest, args=(time.monotonic() + SEND_S,), daemon=True)
+        t.start()
+        t.join(SEND_S)
 
 
 def drain(force=False, budget=WATCH_BUDGET):
@@ -2318,7 +2338,7 @@ def action_record_event(rec, path=None):
         msg = f"{tool} {'failed' if data['error'] else 'returned'}"
     elif t == "refused":
         data["refused"] = True
-        msg = f"{tool} refused by the bridge"
+        msg = f"{tool} refused"
     elif t == "call":
         msg = f"{tool} called"
     elif t == "checkpoint":
@@ -2362,10 +2382,11 @@ def count_class(n):
 def recording_event(mp4):
     """task.recording_stopped from a desktop recording and its description file. The video's content, and so its
     size and its own idea of its length, is the VM's: the event carries the length as this Mac's clock measured it
-    (record start to record stop) and the size only as a class, never the numbers the file holds."""
+    (record start to record stop) and the size only as a class, never the numbers the file holds. When only the video says
+    when it ended (end_estimated), there's no length, nor how many key moments fall in it."""
     side = read_json(mp4[:-4] + ".json" if mp4.endswith(".mp4") else mp4 + ".json", {})
-    a, b = parse_ts(side.get("started_at")), parse_ts(side.get("ended_at"))
-    dur = round(b - a) if a is not None and b is not None and b >= a else None
+    a, b, timed = parse_ts(side.get("started_at")), parse_ts(side.get("ended_at")), not side.get("end_estimated")
+    dur = round(b - a) if timed and a is not None and b is not None and b >= a else None
     name = side.get("name") or os.path.basename(mp4)[:-4]
     early = bool(side.get("stream_ended_early"))    # the VM stopped sending before record stop
     return {"family": "task", "type": "recording_stopped", "severity": "warn" if early else "info",
@@ -2373,7 +2394,7 @@ def recording_event(mp4):
             + ("; the VM stopped sending before record stop" if early else ""),
             "data": {"name": name, "duration_s": dur, "path": mp4,
                      "description_file": (mp4[:-4] + ".json") if side else None,
-                     "key_moments": len(side.get("moments") or []), "audio": bool(side.get("audio")),
+                     "key_moments": len(side.get("moments") or []) if timed else None, "audio": bool(side.get("audio")),
                      "mode": side.get("mode") if side.get("mode") in ("host", "guest") else None,
                      "size_bound": size_bound(side.get("bytes")), "ended_early": early}}
 

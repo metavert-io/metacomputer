@@ -83,7 +83,6 @@ pv_vercel_net_list() { # allow NAME... [--exact] | remove NAME... | clear: Verce
     clear) [ ${#names[@]} = 0 ] || die "usage: metacomputer net clear"; args=(--clear) ;;
   esac
   remote_py allow --vm "$VM_NAME" ${args[@]+"${args[@]}"} >/dev/null || exit 3
-  emit_event security net_allowlist_changed info "The network allowlist of $VM_NAME changed ($sub)" "" "change=$sub"
   pv_vercel_net_status
 }
 

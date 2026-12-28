@@ -294,18 +294,21 @@ metacomputer secrets unlock --for 1h     # keep this terminal open while Claude 
 
 Values are typed with the echo off, never on a command line. Write the recovery key
 down and keep it away from this Mac. `set` on a name that already exists refuses unless
-you add `--replace` (see [Rotate keys and keep an audit trail](#rotate-keys-and-keep-an-audit-trail)).
+you add `--replace`, which keeps every setting you don't type again (see
+[Rotate keys and keep an audit trail](#rotate-keys-and-keep-an-audit-trail)).
 
 Or bring the logins you already have, in your own terminal:
 
 ```bash
-metacomputer secrets import-passwords --browser chrome --dry-run   # what would come in: sites, masked usernames
+metacomputer secrets import-passwords --browser chrome --dry-run   # what it would do: sites, masked usernames
 metacomputer secrets import-passwords --browser chrome             # macOS asks about Chrome's key: Allow (once)
 metacomputer secrets import-passwords --csv ~/Downloads/passwords.csv   # Chrome, Passwords app, 1Password or Bitwarden export
 metacomputer secrets import-session --browser chrome --site github.com --name gh --to-profile work   # one site's cookies
 ```
 
 Imported logins ask before every use until you relax them (`policy NAME --approval session`).
+Importing again updates a password that changed. A stored login whose sites have different
+passwords now is left as it is, and the summary says which one and how to change it yourself.
 A one-time-code column in a Passwords app, 1Password or Bitwarden export comes in as a 2FA
 secret too.
 `import-session` brings a site's cookies, not its localStorage, sealed for a page-mode Chrome
@@ -328,7 +331,7 @@ How it works:
   - `NAME unlock`: every use of that secret until the vault locks.
 - **Approving from elsewhere:** each waiting use has a request id. `metacomputer secrets requests` lists them (who asked, the site, a masked username, how long it has waited); `metacomputer secrets approve ID` allows one with Touch ID or your login password, `approve ID --passphrase` with the vault passphrase, and `deny ID` refuses it. `unlock --touch-id` shows the Touch ID dialog for every question by itself. In presence mode (below), a program can't approve by typing into the unlock terminal: only your finger, your password or your passphrase does. With typed approvals, a program that can type into the unlock terminal could answer for you ([SECURITY.md](../SECURITY.md#what-doesnt-hold), "Keystroke injection into the unlock terminal").
 - **Presence mode:** on a Mac with Touch ID (and a finger enrolled), every approval and every `NAME session` / `NAME unlock` grant needs Touch ID (or your login password in macOS's dialog) or the passphrase; what you type at the unlock terminal only chooses how far it reaches, since any program that can type into that terminal could type it too, and the dialog or the passphrase prompt names that scope (`approve ID --scope session|unlock` asks for a wider one explicitly). It stays on when Touch ID can't be checked, and once the vault has seen Touch ID enrolled, until you turn it off. On a Mac without Touch ID, typed answers stay the default and `unlock` warns once. Switch it for one unlock with `--require-presence` / `--no-require-presence`, or keep a setting with `metacomputer secrets presence on|off|auto`; `secrets status` and `metacomputer security` show which is in force. A program that controls your terminal still sees the passphrase as you type it: only the system dialog defends against that ([SECURITY.md](../SECURITY.md#approving-from-elsewhere-request-ids-touch-id-the-passphrase)).
-- **Unattended rules:** `metacomputer secrets rule add --secret NAME --project DIR --for 8h` (or `--site https://...`, or `--session NAME`) lets that use happen without asking for Claude Code sessions in that folder, until it expires (at most 30 days). A rule only decides whether to ask: the value still goes only to the site checked in the VM. Making one takes Touch ID or the passphrase; `rule list` and `rule remove ID` manage them. `policy NAME --approval session|each` changes whether a secret asks at all.
+- **Unattended rules:** `metacomputer secrets rule add --secret NAME --project DIR --for 8h` (or `--site https://...`, or `--session NAME`) lets that use happen without asking for Claude Code sessions in that folder, until it expires (at most 30 days). A rule only decides whether to ask: the value still goes only to the site checked in the VM. Making one takes Touch ID or the passphrase; `rule list` and `rule remove ID` manage them. `policy NAME --approval session|each` changes whether a secret asks at all; `each` also ends the approvals and API tokens given before it, and names the rules that still cover it.
 - **Identity providers always ask:** a fill on Google's, Microsoft's, Apple's or Okta's sign-in pages asks every time, whatever the secret, the unlock or a rule says (the list is in [SECURITY.md](../SECURITY.md#identity-providers-always-ask)).
 - **One approval per sign-in:** `metacomputer secrets login NAME --username-selector CSS --password-selector CSS` fills both fields under one question, in page-mode Chrome. With `--human` each field is a use of its own: `NAME session` covers the ones after the first.
 - **Coming from Cua Spaces?** If you used its Keyvault, the names you know work here today: `metacomputer secrets requests`, `approve`, `deny`, `lock` and `import-passwords` (and `status`, `init`, `unlock`), and the audit log carries its event names. There's no MCP tool like its `request_site_login`: Claude signs in with `secrets fill` and `login`. [moving-from-spaces.md](moving-from-spaces.md) maps the rest and says what differs.
@@ -470,7 +473,7 @@ metacomputer secrets unlock --for 2h     # keep this terminal open
 ```bash
 metacomputer claude --token claude-sub --show      # install if needed, a 1-hour token, start it in tmux
 metacomputer claude send "Write a CSV parser in ~/claude-work/parse.py, with tests" --wait
-metacomputer claude read --lines 80                # its screen and history, escaped
+metacomputer claude read --lines 80                # its screen and history, escaped, keys a site made masked
 metacomputer claude keys 1                         # answer a question it asks (or Enter, Escape, BTab, y, n)
 metacomputer claude status                         # running? the token's time left
 metacomputer claude renew --ttl 1h                 # the same token lives longer; Claude Code keeps running
@@ -486,6 +489,9 @@ metacomputer claude stop --revoke                  # end it and its token
   - It runs in a tmux session, in `~/claude-work` (`--cwd DIR`). `--model M`,
     `--skip-permissions`, `--session NAME` (several at once) and `-- ARGS` (Claude Code's
     own, such as `-- --continue`) are there when you need them.
+  - Stopped while the vault waits for you (Ctrl-C, an agent's time limit, a closed
+    terminal), it ends there and withdraws the request: an approval given later starts
+    nothing. `renew` does the same.
 - **The header decides how Claude Code is signed in.** With `Authorization: Bearer` (the
   default, for a subscription token) the token goes in `CLAUDE_CODE_OAUTH_TOKEN`; with
   `x-api-key` it goes in `ANTHROPIC_API_KEY`. Either way `ANTHROPIC_BASE_URL` points at the
@@ -537,6 +543,10 @@ metacomputer secrets rekey                 # new passphrase, data key, Enclave k
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
 
+`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
+projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
+more than before. To drop a setting, delete the secret and set it again.
+
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The
 Enclave key never leaves the chip, so a copy of the vault file can't be opened
@@ -561,10 +571,10 @@ log show --predicate 'subsystem == "io.metavert.metacomputer.vault"' --last 1d
 `verify-audit.py` recomputes every hash and checks the chain and the sequence
 (`--expect-start` and `--expect-head` pin the ends). Your own account could
 still rewrite the file and its hashes, but not the MACs: `audit --verify` names
-any record the vault didn't write. Records that were deleted, or never
-delivered before a rewrite, are simply missing, so copies sent off the Mac as
-events happen are the record to rely on. There are four kinds of these
-**audit sinks**, all optional:
+any record the vault didn't write or that was changed since, any gap, and a log that's
+gone or whose beginning is. Records cut off its end while the vault was locked are simply
+missing, so copies sent off the Mac as events happen are the record to rely on. There are
+four kinds of these **audit sinks**, all optional:
 
 | Kind | Sends to |
 | --- | --- |
@@ -656,6 +666,9 @@ metacomputer contact-sheet FILE.mp4     # 12 frames in one image
 `RECORD_QUALITY=high` is sharp enough to edit into videos (several times
 larger). `RECORD_DIR` can be any folder, such as an external drive. Shell
 steps don't show in a recording, so for a recorded demo Claude uses the apps.
+
+A recording has its own name once `record stop` has finished with it. If `record stop` is interrupted, nothing is
+lost: run it again. `metacomputer recordings` says when one is unfinished.
 
 **When the task might turn on the VM.** Recording exists to capture runs like a
 script from a stranger's repository, so a desktop recording goes to your Mac as
@@ -968,7 +981,7 @@ relay, a Collector configuration and an OCSF mapping.
 - `reset` replaces the working VM with a fresh copy of the baseline. It copies the VM's task runs to the Mac first; recordings and results on the Mac are kept.
 - Checkpoints are taken while the VM is stopped. `metacomputer checkpoints` lists them; `checkpoint NAME --replace` overwrites one; `checkpoint --delete NAME` deletes one.
 - `baseline` keeps the previous baseline as `<BASELINE_NAME>-prev`.
-- `reset`, `restore`, `baseline` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
+- `reset`, `restore`, `baseline`, `build --replace` and `checkpoint --delete` ask first (`--yes` skips the question). From a script or another program, with no terminal to ask on, they refuse unless given `--yes`. Claude never resets, restores, rebuilds or re-baselines the VM without your explicit OK.
 
 ### Add apps
 
@@ -992,11 +1005,11 @@ EXTRA_PACKAGES="inkscape audacity"
 ```
 
 ```bash
-metacomputer build --replace     # rebuilds the VM AND its baseline; everything in the VM is lost
+metacomputer build --replace     # asks, then rebuilds the VM AND its baseline; everything in the VM is lost
 ```
 
 Volumes, folder volumes and reference disks live outside the VM, so a rebuild
-keeps them.
+keeps them. A running VM's recordings are copied to the Mac first, as `reset` does.
 
 A rebuild gives the VM a new host key. If you use the secrets vault, run
 `metacomputer secrets bind` again in your own terminal afterwards: until you
@@ -1194,9 +1207,10 @@ bench/bench.py run --run-id baseline       # all 20 tasks
 bench/bench.py compare baseline shell-forbid-1
 ```
 
-It refuses to run without `MCOMP_CONFIG`, and refuses the VM named
-`metacomputer` unless you pass `--allow-main-vm`. Each run spends Claude usage,
-within per-task and per-run budget caps, and a full run takes about 25 to 35
+It refuses to run without `MCOMP_CONFIG`. Unless you pass `--allow-main-vm`, it
+also refuses the VMs you use: your main VM (the one your `config/local.env` names,
+or the one named `metacomputer`) and your default computers. Each run spends Claude
+usage, within per-task and per-run budget caps, and a full run takes about 25 to 35
 minutes. Every run cited in these docs has its per-task results in
 [bench/runs/](../bench/runs/).
 
@@ -1389,10 +1403,12 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | mcomp-vm won't build | It needs Apple's Command Line Tools (`xcode-select --install`). Or use `./install.sh --lume=standard`. |
 | `metacomputer: command not found` | Add `~/.local/bin` to your `PATH`, or use the full path. |
 | `record start` refuses `RECORD_DIR` | Its parent folder doesn't exist, usually a drive that isn't connected. |
+| `metacomputer recordings` says a recording is `unfinished` | Its `record stop` was interrupted, a stretch where a key was on screen couldn't be blanked yet (no room above `IMPORT_MIN_FREE_GB`, or ffmpeg is missing), its drive went away, or its video is still in a VM that couldn't be reached (`RECORD_TO=guest`). Run `metacomputer record stop` again: it goes on from there. |
 | `metacomputer secrets` says the vault is locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
 | The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks. `metacomputer secrets audit --verify` names it; the sinks got an `audit_tamper` notice in its place. |
+| `secrets audit` says the audit log isn't there, or `audit --verify` that it starts at a later record | `audit.jsonl` was moved or deleted, or its beginning cut off. Put it back if you moved it. If you didn't, look at your audit sinks' copies: something running as you changed it. |
 | A program in the VM gets 401 from the proxy | The token expired, was revoked, or its secret changed: ask for a new one. |
 | `secrets token` or `fill` says to rebuild the VM | The VM predates the proxy or fill account: `metacomputer build --replace`, then `metacomputer secrets bind` again. |
 | `notify` says nobody was pinged | No event sink is set up. Add one in your own terminal (`metacomputer events sink add`). |

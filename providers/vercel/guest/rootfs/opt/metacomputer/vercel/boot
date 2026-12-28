@@ -8,7 +8,8 @@
 #   2. The new hostname in /etc/hosts (sudo, X and LibreOffice look it up).
 #   3. sshd on the sandbox's 127.0.0.1 (its relay reaches it there).
 #   4. Once the desktop is set up (/var/lib/metacomputer/provisioned): what the stop left behind cleared (the X lock,
-#      LibreOffice's and Firefox's profile locks, the session's runtime folder: /run is on the disk here), a new X
+#      LibreOffice's and the browsers' profile locks, the session's runtime folder: /run is on the disk here;
+#      /opt/metacomputer/bin/desktop-prepare, as the desktop user), a new X
 #      cookie, Xvfb, then XFCE on its own D-Bus session with accessibility on (its autostart runs session-init: the
 #      session's environment for SSH sessions, the live view on 127.0.0.1); it waits until the session is ready. Cua
 #      Driver starts with each of the hub's connections (driver-mcp), as anywhere.
@@ -102,24 +103,13 @@ if pgrep -x Xvfb >/dev/null && pgrep -u "$U" -x xfce4-session >/dev/null && [ -s
   say "the desktop runs already"
   exit 0
 fi
-# What a stop left behind (no process survives one): the X server's lock, the session's runtime folder (/run is on the
-# disk here, not in memory), LibreOffice's and Firefox's locks (LibreOffice would stop on "another instance on host
-# ..."), each only when nothing of the desktop's runs.
-if ! pgrep -u "$U" >/dev/null && ! pgrep -x Xvfb >/dev/null; then
-  rm -f "/tmp/.X$D-lock" "/tmp/.X11-unix/X$D"
-  rm -rf --one-file-system "$RUN"
-  rm -f "$HOME_/.config/libreoffice/4/.lock"
-  find "$HOME_" -xdev -type f -name '.~lock.*#' -user "$U" -delete 2>/dev/null
-  for d in "$HOME_/.mozilla/firefox" "$HOME_/.config/mozilla/firefox"; do
-    [ -d "$d" ] && find "$d" -mindepth 2 -maxdepth 2 \( -name lock -o -name .parentlock \) \( -type l -o -type f \) -delete 2>/dev/null
-  done
-  say "stale locks from the stop cleared"
-fi
-install -d -o "$U" -g "$U" -m 0700 "$RUN"
-install -d -m 1777 /tmp/.X11-unix
+# What a stop left behind (no process survives one) cleared, when nothing of the desktop's runs, and the folders Xvfb
+# and the session need.
+out="$(/opt/metacomputer/bin/desktop-prepare "$U" "$D" 2>&1)" || fail "$out"
+say "$out"
 if ! pgrep -x Xvfb >/dev/null; then
   # A new X cookie: the old one was the old hostname's.
-  rm -f "$XA"
+  runuser -u "$U" -- rm -f "$XA"
   runuser -u "$U" -- touch "$XA"
   runuser -u "$U" -- xauth -q -f "$XA" add ":$D" MIT-MAGIC-COOKIE-1 "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   setsid runuser -u "$U" -- /usr/bin/Xvfb ":$D" -screen 0 "${G}x24" -dpi 96 -nolisten tcp -nolisten local -auth "$XA" \

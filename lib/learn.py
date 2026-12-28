@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -957,10 +958,14 @@ def cmd_bench(a):
     n = len(tasks)
     budget = positive_usd(a.budget or 3, "--budget")
     cap = positive_usd(a.cap or max(budget * n, 1), "--cap")
-    ident, main_vm = config_identity(config), vm_name_of("")
+    ident = config_identity(config)
     vm = ident["vm"]
-    if not vm or vm in ("metacomputer", main_vm):
-        die(f"{config} names your main VM ({vm or 'unknown'}); learn bench needs a test VM (bench/README.md)")
+    if not vm:
+        die(f"{config} can't be used: {ident['why'] or 'it names no VM'}")
+    why = bench.in_use(vm)
+    if why:
+        die(f"{config} names {vm}, and {why}. Every task resets its VM, so learn bench needs a test VM (bench/README.md)")
+    main_vm = bench.main_vm()[0]
     per = [BENCH_EST_BY_SET.get(t.get("set"), BENCH_EST_BY_SET["standard"]) for t in tasks]
     est, mins = 2 * sum(p[0] for p in per), 2 * sum(p[1] for p in per)
     sets = sorted({t.get("set") or "standard" for t in tasks})
@@ -996,7 +1001,8 @@ def cmd_bench(a):
         print(f"\n== {variant} lessons: bench/bench.py run --lessons {sw} --run-id {esc(rid)}", flush=True)
         r = run_bench(cmd, env)
         if r.returncode != 0:
-            die(f"the {variant}-lessons run stopped (exit {r.returncode}); to pick it up where it stopped: {again}")
+            die(f"the {variant}-lessons run stopped (exit {r.returncode}); to pick it up where it stopped: {again}",
+                code=r.returncode if r.returncode > 128 else 1)
         runs[variant] = os.path.join(bench_results_dir(), rid)
         # The benchmark stops early without failing when it's refused (another controller using the VM, the
         # cap, a usage limit): a comparison then has nothing, or only part of a run, to compare. Say why and stop.
@@ -1010,8 +1016,26 @@ def cmd_bench(a):
 
 
 def run_bench(cmd, env):
-    """One benchmark run (bench/bench.py run ...), its output on this terminal."""
-    return subprocess.run(cmd, env=env)
+    """One benchmark run (bench/bench.py run ...), its output on this terminal. A stop (Ctrl-C, a kill, a closed terminal) is
+    passed on to it and it's waited for, however long that takes: it ends the agent's session, puts back what it changed
+    and stops the VM. The return code is then 128 + the signal's number."""
+    came, run = [], []
+
+    def pass_on(num, _frame):
+        came.append(num)
+        for p in run:
+            p.send_signal(num)
+    were = {s: signal.signal(s, pass_on) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+            if signal.getsignal(s) != signal.SIG_IGN}      # one that's ignored stays so (nohup)
+    try:
+        run.append(subprocess.Popen(cmd, env=env))
+        for num in came:              # one that came while it was started
+            run[0].send_signal(num)
+        rc = run[0].wait()
+    finally:
+        for s, h in were.items():
+            signal.signal(s, h)
+    return subprocess.CompletedProcess(cmd, 128 + came[0] if came else rc)
 
 
 def run_stopped(rdir):
@@ -1035,40 +1059,37 @@ def positive_usd(v, flag):
     return x
 
 
+def benchmark():
+    """The benchmark's own module (bench/bench.py): which VM it may use is its rule, asked here too."""
+    if os.path.join(LAB, "bench") not in sys.path:
+        sys.path.insert(0, os.path.join(LAB, "bench"))
+    import bench
+    return bench
+
+
 def config_identity(config):
-    """What a settings file resolves to (it's shell code, so this runs it the way the benchmark will) and the
-    file's sha256: the confirmation is bound to all of it."""
-    env = {k: v for k, v in os.environ.items() if k != "MCOMP_CONFIG"}
-    env["MCOMP_CONFIG"] = config
-    out = subprocess.run(["bash", "-c", '. "$1/scripts/lib.sh" >/dev/null 2>&1; '
-                          'printf "%s\\n" "$VM_NAME" "$BASELINE_NAME" "$SSH_PORT" "$RUN_DIR"', "_", LAB],
-                         env=env, capture_output=True, text=True).stdout.split("\n")
+    """What a settings file resolves to (it's shell code, so this runs it the way the benchmark will: FILE alone chooses the
+    computer) and the file's sha256: the confirmation is bound to all of it. With settings that are refused, `vm` is empty
+    and `why` says why."""
+    bench = benchmark()
+    keys = ("vm", "baseline", "ssh_port", "run_dir")
+    got, why = bench.settings_of(bench.choosing(MCOMP_CONFIG=config), "VM_NAME", "BASELINE_NAME", "SSH_PORT", "RUN_DIR")
     try:
         with open(config, "rb") as f:
             sha = hashlib.sha256(f.read()).hexdigest()
     except OSError:
         sha = ""
-    return {"vm": out[0] if out else "", "baseline": out[1] if len(out) > 1 else "",
-            "ssh_port": out[2] if len(out) > 2 else "", "run_dir": out[3] if len(out) > 3 else "", "sha": sha}
+    return dict(zip(keys, got or ("",) * len(keys)), sha=sha, why=why)
 
 
 def bench_env(config, ident, main_vm):
     """The benchmark's environment, carrying what was confirmed: bench.py checks the VM, its baseline and the
     settings file's hash again before every reset, and bin/metacomputer refuses any command whose settings name
-    another VM than MCOMP_EXPECT_VM."""
-    return dict(os.environ, MCOMP_CONFIG=config, MCOMP_EXPECT_VM=ident["vm"], MCOMP_EXPECT_BASELINE=ident["baseline"],
+    another VM than MCOMP_EXPECT_VM. The settings file alone chooses the VM, whichever this command was run for."""
+    return dict(benchmark().choosing(MCOMP_CONFIG=config), MCOMP_EXPECT_VM=ident["vm"], MCOMP_EXPECT_BASELINE=ident["baseline"],
                 MCOMP_EXPECT_CONFIG_SHA=ident["sha"], BENCH_EXPECT_VM=ident["vm"],
                 BENCH_EXPECT_BASELINE=ident["baseline"], BENCH_EXPECT_CONFIG_SHA=ident["sha"],
                 BENCH_PROTECTED_VM=main_vm or "metacomputer")
-
-
-def vm_name_of(config):
-    """VM_NAME from a settings file (empty: this checkout's own config/local.env), the way scripts/lib.sh reads it."""
-    env = {k: v for k, v in os.environ.items() if k != "MCOMP_CONFIG"}
-    if config:
-        env["MCOMP_CONFIG"] = config
-    return subprocess.run(["bash", "-c", '. "$1/scripts/lib.sh" >/dev/null 2>&1; printf %s "$VM_NAME"', "_", LAB],
-                          env=env, capture_output=True, text=True).stdout.strip()
 
 
 def print_bench_comparison(report, runs, path):

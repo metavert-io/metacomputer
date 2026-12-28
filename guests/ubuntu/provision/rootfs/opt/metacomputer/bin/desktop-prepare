@@ -1,0 +1,60 @@
+#!/bin/sh
+# desktop-prepare: what a desktop drawn in memory (Xvfb) needs right before it starts, on a computer whose disk outlives
+# its programs: a sandbox (its boot script), or a Fly Sprite (xvfb-inner, inside the session). Root.
+#   desktop-prepare USER DISPLAY
+# 1. What a stop left behind cleared, when nothing of USER's desktop runs (no X server, no session, none of the programs
+#    that lock a profile): the display's lock and socket, what's in USER's runtime folder, and the locks that keep a
+#    program from starting again: in every browser profile metacomputer uses (each browser's own, the kept ones, the
+#    driver's) and LibreOffice's. A browser takes the lock of a run that was cut off for one of another computer (a
+#    sandbox has a new hostname at every start) or of whatever has that process number now, and doesn't open the profile.
+# 2. USER's runtime folder, and the X server's socket folder, which has to be root's own.
+# In USER's home and runtime folder and in /tmp, everything is removed as USER, never as root: a link left there leads
+# only where USER could go anyway.
+# metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
+# exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
+# refused (exit 2), and nothing is done.
+mc_usage="desktop-prepare USER DISPLAY"
+case "$*" in -h|--help) echo "usage: $mc_usage"; exit 0 ;; esac
+for mc_a in "$@"; do case "$mc_a" in -*) echo "desktop-prepare: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac; done
+case "$#:${2:-}" in 2:|2:*[!0-9]*) echo "desktop-prepare: usage: $mc_usage (DISPLAY: a number; nothing was run)" >&2; exit 2 ;; 2:*) ;;
+  *) echo "desktop-prepare: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac
+# end of the command-line rules
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { echo "desktop-prepare: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail "run it as root"
+U="$1"; D="$2"
+UID_="$(id -u "$U")" && [ "$UID_" != 0 ] || fail "$U isn't a desktop user here"
+HOME_="$(getent passwd "$U" | cut -d: -f6)"; RUN="/run/user/$UID_"; X=/tmp/.X11-unix
+as_user() { runuser -u "$U" -- env HOME="$HOME_" "$@"; }
+
+none_runs() { rc=0; pgrep "$@" >/dev/null || rc=$?; [ "$rc" = 1 ]; }     # (a look that failed isn't "none")
+if none_runs -x Xvfb && none_runs -u "$U" -x 'xfce4-session|firefox.*|chrome|soffice.bin'; then
+  as_user sh -s "$D" "$RUN" <<'USER' || echo "desktop-prepare: some of what a stop left behind couldn't be cleared" >&2
+cd "$HOME" || exit 1
+rc=0
+rm -f "/tmp/.X$1-lock" "/tmp/.X11-unix/X$1" || rc=1
+[ ! -d "$2" ] || find "$2/" -xdev -mindepth 1 -delete || rc=1
+for d in .mozilla/firefox .config/mozilla/firefox .local/state/metacomputer/firefox-profiles; do
+  [ ! -d "$d" ] || find "$d/" -mindepth 2 -maxdepth 2 \( -name lock -o -name .parentlock \) ! -type d -delete || rc=1
+done
+for d in .config/google-chrome .local/state/cua-driver/browser-profiles; do
+  [ ! -d "$d" ] || find "$d/" -maxdepth 2 \( -name SingletonLock -o -name SingletonSocket -o -name SingletonCookie \) ! -type d -delete || rc=1
+done
+rm -f .config/libreoffice/4/.lock || rc=1
+find . -xdev -type f -name '.~lock.*#' -delete || rc=1
+exit "$rc"
+USER
+  echo "desktop-prepare: what a stop left behind cleared (the X server's, the browsers' and LibreOffice's locks)"
+else
+  echo "desktop-prepare: something of the desktop runs, or that couldn't be told: nothing was cleared"
+fi
+
+install -d -o "$U" -g "$U" -m 0700 "$RUN"         # an entry of /run/user, which is root's
+# /tmp is everyone's: whatever else has the socket folder's name is removed as USER, and mkdir makes the folder new or
+# fails, never through a link.
+if [ "$(stat -c '%F %u' "$X" 2>/dev/null)" != "directory 0" ]; then
+  as_user rm -rf "$X" 2>/dev/null || true
+  mkdir -m 1777 "$X" || fail "$X isn't root's own folder, and couldn't be made one: Xvfb wouldn't start"
+fi
+chmod 1777 "$X"

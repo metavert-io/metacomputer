@@ -344,7 +344,7 @@ final class CodeRequest {
     let shape: CodeShape
     var target: CodeTarget?
     let created = Date()
-    let expires: Date
+    let expires: Moment
     var state = "pending"               // pending | given | filled | expired | refused
     var value: [UInt8] = []
     var source: String?                 // terminal | dialog | stdin | relay
@@ -358,7 +358,7 @@ final class CodeRequest {
     var listedHosts: [String] = []      // the covering rule's --link-host list (chosen by origin, linkHostAllowed)
     var fromOrigin: String?             // relay: the page it was read from
     var dialog: CodeDialog?
-    var finishedAt: Date?
+    var finishedAt: Moment?
     let challenge = randomBytes(16).map { String(format: "%02x", $0) }.joined()
 
     init(id: String, site: String, kind: String, why: String, vm: String, who: Requester, how: String, shape: CodeShape,
@@ -372,7 +372,7 @@ final class CodeRequest {
         self.how = how
         self.shape = shape
         self.target = target
-        self.expires = Date().addingTimeInterval(TimeInterval(ttl))
+        self.expires = Moment().addingTimeInterval(TimeInterval(ttl))
     }
 
     var final: Bool { ["filled", "expired", "refused"].contains(state) }
@@ -433,7 +433,7 @@ final class CodeRequest {
 extension UnlockServer {
     /// Requests that can still be given, filled or approved (and finished ones, kept a while for `requests` and `--wait`).
     func codeTick() {
-        let now = Date()
+        let now = Moment()
         for (id, cr) in codeRequests {
             if cr.final {
                 if let f = cr.finishedAt, now.timeIntervalSince(f) > codeKeepFinished { codeRequests[id] = nil }
@@ -470,7 +470,7 @@ extension UnlockServer {
         cr.dropValue()
         cr.dialog?.kill()
         cr.dialog = nil
-        cr.finishedAt = Date()
+        cr.finishedAt = Moment()
         if state == "expired" || state == "refused" {
             var rec: [String: Any] = ["op": state == "expired" ? "code_expire" : "code_refuse", "result": state == "expired" ? "error" : "denied",
                                       "request_id": cr.id, "origin": cr.site, "kind": cr.kind, "vm": cr.vm, "requester": cr.who.record]
@@ -624,7 +624,7 @@ extension UnlockServer {
             out["reason"] = "request \(cr.id) was already given a value (one value per request)"
             return out
         }
-        if Date() >= cr.expires {
+        if Moment() >= cr.expires {
             codeFinish(cr, state: "expired", reason: "it expired before it was filled")
             return codeResult(cr)
         }
@@ -885,7 +885,7 @@ extension UnlockServer {
     /// unlock process was busy with something else. During a step, the request that step serves is left to it (the step
     /// is cut at that request's expiry anyway), and audit sinks are delivered to afterwards, not from inside the wait.
     func codeExpirySweep(duringStep: Bool = false) {
-        let now = Date()
+        let now = Moment()
         for cr in codeRequests.values where !cr.final && now >= cr.expires && !(duringStep && cr.id == codeInFlight) {
             codeFinish(cr, state: "expired", reason: "it expired before it was filled", flush: !duringStep)
         }
@@ -974,7 +974,7 @@ extension UnlockServer {
         guard let id = req["id"] as? String, validRequestID(id), let cr = codeRequests[id] else {
             return failed("no code request \(clean(req["id"] as? String ?? "", max: 12)) (metacomputer secrets requests)")
         }
-        if Date() >= cr.expires && !cr.final { codeFinish(cr, state: "expired", reason: "it expired before it was filled") }
+        if Moment() >= cr.expires && !cr.final { codeFinish(cr, state: "expired", reason: "it expired before it was filled") }
         if cr.final { return codeResult(cr) }
         if let no = vmMismatch(cr, req) { return no }
         guard cr.state == "given" else {
@@ -1000,7 +1000,7 @@ extension UnlockServer {
     /// in macOS's dialog (this waits for it, serving other connections meanwhile) or a passphrase proof; then it acts.
     func opApproveCode(_ req: [String: Any], _ who: Requester, _ cr: CodeRequest) -> [String: Any] {
         guard cr.parked, !cr.final else { return failed("request \(cr.id) doesn't wait for approval") }
-        if Date() >= cr.expires {
+        if Moment() >= cr.expires {
             codeFinish(cr, state: "expired", reason: "it expired before it was approved")
             return codeResult(cr)
         }
@@ -1025,7 +1025,7 @@ extension UnlockServer {
             say("\(clockTime())  request \(cr.id): asking macOS for Touch ID or the login password (`approve` from \(who.describe))")
             // macOS's dialog is the person's: it may name a given link's real host (privateSummary); nothing else does.
             let la = startLocalAuth("approve request \(cr.id), for this one use: \(cr.privateSummary)")
-            let deadline = min(cr.expires, Date().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining())))))
+            let deadline = min(cr.expires, Moment().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining())))))
             while !la.done {
                 checkVault()
                 codeExpirySweep()
@@ -1035,7 +1035,7 @@ extension UnlockServer {
                     say("          -> approval of request \(cr.id) withdrawn: the `approve` that asked went away; it still waits")
                     return ["ok": false, "status": "cancelled", "reason": requesterLeftReason, "id": cr.id]
                 }
-                if receivedSignal != 0 || stopReason != nil || Date() >= deadline || cr.final { la.cancel(); break }
+                if receivedSignal != 0 || stopReason != nil || Moment() >= deadline || cr.final { la.cancel(); break }
                 serviceHeldDuringWait()
                 var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
                 if poll(&pfd, 1, 200) > 0, pfd.revents & Int16(POLLIN) != 0 {
@@ -1211,9 +1211,9 @@ func cmdAsk(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     if !a.has("json") { printCodeResult(res, json: false, verb: "asked") }
     // --wait: until it's filled (or given, without a target), refused or expired, or the wait ends.
-    let deadline = Date().addingTimeInterval(TimeInterval(w))
+    let deadline = Moment().addingTimeInterval(TimeInterval(w))
     installCancelSignalHandlers()
-    while Date() < deadline && cancelSignals == 0 {
+    while Moment() < deadline && cancelSignals == 0 {
         usleep(500_000)
         do { res = try request(paths, ["op": "code_status", "id": id], timeout: 15) } catch ClientError.locked {
             printCodeResult(["ok": false, "status": "locked", "request_id": id, "reason": "the vault locked"], json: a.has("json"), verb: "asked")

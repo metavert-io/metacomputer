@@ -19,8 +19,8 @@
                                   console messages and uncaught errors, failed and slow requests, page timings
                                   (first byte, DOM ready, load, largest paint) and a screenshot
   read URL [--browser B] [--max-chars N]
-                                  the page's main text as Markdown (headings, paragraphs, lists, tables), for
-                                  reading a long page cheaply
+                                  the page's text as Markdown, forms and tables too (no menus, page header, footer,
+                                  buttons or field values), for reading a long page cheaply
   responsive URL --device D,...   screenshots with phone and tablet emulation (iphone-15, pixel-8, galaxy-s24,
                                   ipad-air, laptop, desktop): size, pixel ratio, touch, user agent
   page open URL [--name N] | read [--text] | fill REF VALUE | select REF OPTION | click REF |
@@ -883,7 +883,7 @@ def main(argv):
     p.add_argument("--browser", choices=browsers.web_choices("page"), default=browsers.web_default("page"))
     p.add_argument("--device")
     p.add_argument("--downloads", help="a folder in the VM where downloads go without asking (open)")
-    p.add_argument("--text", action="store_true", help="read: the page's main text too")
+    p.add_argument("--text", action="store_true", help="read: the page's text too")
     p.add_argument("--max-chars", type=int, default=20000)
     p.add_argument("--wait", type=float, default=2.0)
     p.add_argument("--override", action="store_true")

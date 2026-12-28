@@ -12,7 +12,9 @@ Chrome guard covers went out as background input).
 So the hub normalises once, as the call arrives (lib/mcp_hub.py on_tools_call), before any guard: a direct call's
 top-level scalars are coerced against its schema, and a run_steps batch is rewritten into canonical steps
 (`{"tool": NAME, "args": {...}}` plus its own wait_for, expect and timeout_ms), trailing reads folded into `observe`;
-the old top-level names `type_text_chars` and `run_actions` become type_text and run_steps.
+the old top-level names `type_text_chars` and `run_actions` become type_text and run_steps. The delivery mode of a
+call and of a batch becomes "foreground" or "background" (coerce_mode); a step has one of the two, or none and so its
+batch's (step_mode).
 The hub then sends the driver that normalised call, not the original: the canonical forms are a fixed point of the
 driver's own normalisation, so what the guards checked is exactly what runs. A step the driver would refuse (an
 unknown tool, two actions, malformed arguments) is left as it came: the driver refuses the whole batch before
@@ -21,7 +23,8 @@ running any of it.
 Mirrored from the driver's source for 0.53.0 (cua-driver-core: batch_tools.rs TOOL_ALIASES, KEY_TOOL_NAMES,
 SYMBOL_KEY_NAMES, parse_step, parse_action, rewrite_step, read_step and the trailing-read loop of parse; tool.rs
 RENAMED_TOOLS, the type_text_chars alias, coerce_string_scalars and normalize_delivery_mode_args). Every rewrite here
-is one the driver makes itself, so the driver's own pass over the result changes nothing more. Argument rewrites no
+is one the driver makes itself, so the driver's own pass over the result changes nothing more. (One goes further: a
+null delivery_mode in a step's `args`, which the driver drops only beside the step's `tool`.) Argument rewrites no
 guard reads (press_key and hotkey key spellings, set_value's number, scroll's dx/dy, zoom's region, invoke_menu's
 path, set_config) are left to the driver, which makes them the same way on what the hub sends. tests/test_hub.py
 names every alias here; check them again against a new driver's batch_tools.rs and tool.rs before updating
@@ -165,6 +168,41 @@ def coerce_scalars(schema, args):
     return args
 
 
+def is_foreground(mode):
+    """Whether the driver takes a delivery_mode as foreground: in any case, with nothing around it."""
+    return isinstance(mode, str) and mode.lower() == "foreground"
+
+
+def takes_mode(schema):
+    """Whether a tool takes a delivery_mode, by its schema."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    return isinstance(props, dict) and isinstance(props.get("delivery_mode"), dict)
+
+
+def coerce_mode(schema, args):
+    """The driver's normalize_delivery_mode_args, for a call to a tool that takes a delivery_mode (a batch's own, which
+    is its steps' default, too): any value but foreground is "background" (null too), and `dispatch`, its old name,
+    counts only when there's no delivery_mode. In place."""
+    if takes_mode(schema) and isinstance(args, dict) and ("delivery_mode" in args or "dispatch" in args):
+        old = args.pop("dispatch", None)
+        args["delivery_mode"] = "foreground" if is_foreground(args.get("delivery_mode", old)) else "background"
+    return args
+
+
+def step_mode(schema, args):
+    """A step's own delivery_mode, for a tool that takes one: null is none, so the step takes its batch's. The driver
+    takes only the two words of the schema here, and no `dispatch`: for anything else it refuses the whole batch before
+    it runs any of it, and so does the hub, so no guard judges a step by a mode it won't run in. In place."""
+    if takes_mode(schema) and isinstance(args, dict):
+        for k in ("delivery_mode", "dispatch"):
+            if k in args and args[k] is None:
+                del args[k]
+        if args.get("delivery_mode", "background") not in ("foreground", "background") or "dispatch" in args:
+            raise Refused("a step's `delivery_mode` is \"foreground\" or \"background\", or left out for its batch's "
+                          "(`dispatch` isn't taken in a step)")
+    return args
+
+
 def rewrite_step(name, args):
     """The driver's rewrite_step: triple_click, a key name as the tool, a one-key hotkey, a press_key of a printable
     symbol. Returns the tool name; changes args in place."""
@@ -301,7 +339,7 @@ def normalize_step(step, schemas):
             break
     if name not in BATCHABLE_TOOLS:
         return copy.deepcopy(step)                  # the driver refuses it, and with it the whole batch
-    coerce_scalars(schemas.get(name) or {}, args)
+    step_mode(schemas.get(name), coerce_scalars(schemas.get(name) or {}, args))
     out = {"tool": name, "args": args}
     for k in ("wait_for", "expect", "timeout_ms"):
         if k in step:
@@ -310,12 +348,12 @@ def normalize_step(step, schemas):
 
 
 def normalize_batch(args, schemas):
-    """A run_steps call's arguments as the driver will run them (in place): its own scalars coerced, trailing reads
-    folded into `observe` (the latest get_window_state or screenshot wins; an explicit observe's fields win over it),
-    and every step in canonical form. Returns args."""
+    """A run_steps call's arguments as the driver will run them (in place): its own scalars and delivery mode coerced,
+    trailing reads folded into `observe` (the latest get_window_state or screenshot wins; an explicit observe's fields
+    win over it), and every step in canonical form. Returns args."""
     if not isinstance(args, dict):
         return args
-    coerce_scalars(schemas.get("run_steps") or {}, args)
+    coerce_mode(schemas.get("run_steps"), coerce_scalars(schemas.get("run_steps") or {}, args))
     steps = args.get("steps")
     if not isinstance(steps, list) or not steps or len(steps) > MAX_STEPS:
         # The driver's first check, on the list as sent (before it folds trailing reads): refused the same way.
@@ -343,7 +381,13 @@ def normalize_batch(args, schemas):
             args["observe"] = dict(trailing, **explicit)
         else:
             args["observe"] = trailing
-    args["steps"] = [normalize_step(s, schemas) for s in steps]
+    done = []
+    for n, s in enumerate(steps, 1):
+        try:
+            done.append(normalize_step(s, schemas))
+        except Refused as e:
+            raise Refused(f"step {n}: {e}")
+    args["steps"] = done
     return args
 
 
@@ -355,17 +399,9 @@ def tool_name(name):
 
 def normalize_call(name, args, schemas):
     """A direct call as the driver's dispatch reads it (in place): its top-level scalars coerced against its schema,
-    and `dispatch` (an old spelling of delivery_mode) or any delivery_mode value read as "foreground" or
-    "background", for a tool that takes one. A run_steps call goes through normalize_batch instead."""
+    and its delivery mode (coerce_mode). A run_steps call goes through normalize_batch instead."""
     if not isinstance(args, dict):
         return args
     if name == "run_steps":
         return normalize_batch(args, schemas)
-    schema = schemas.get(name) or {}
-    coerce_scalars(schema, args)
-    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    if isinstance(props.get("delivery_mode"), dict) and ("delivery_mode" in args or "dispatch" in args):
-        v = args["delivery_mode"] if "delivery_mode" in args else args["dispatch"]
-        args.pop("dispatch", None)
-        args["delivery_mode"] = "foreground" if isinstance(v, str) and v.lower() == "foreground" else "background"
-    return args
+    return coerce_mode(schemas.get(name), coerce_scalars(schemas.get(name) or {}, args))

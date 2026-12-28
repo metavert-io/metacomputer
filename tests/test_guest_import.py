@@ -19,7 +19,12 @@ It checks that:
 - `recordings --sync` goes through the same importer, and the listing escapes what
   it prints;
 - `--keep-existing PREFIX` (task finish) keeps files the Mac already has under PREFIX,
-  names and counts the ones the VM has changed since, and still replaces a link.
+  names and counts the ones the VM has changed since, and still replaces a link;
+- two names this Mac's disk takes for one (they differ only in case, or in how an accent is
+  written) never leave one file where the VM had two without a word: the first stays, the other
+  is left out, named, not counted, and the copy isn't whole; nor is it for `recordings --sync`'s
+  check of what the Mac doesn't have. A file copied before, whose path the Mac spells another way
+  than the VM does now, is that file while its contents are the same, for the copy and for that check.
 """
 import io
 import json
@@ -31,6 +36,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -323,9 +329,281 @@ def run(td):
     hostile_metadata_checks(td)
     command_checks(td)
     keep_checks(td)
+    same_name_checks(td)
+    spelled_apart_checks(td)
+    any_names(td)
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
     return 1 if FAILS else 0
+
+
+def files_under(root):
+    """{path under root, as its folders spell it: its content}."""
+    return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f), "rb").read()
+            for d, _, fs in os.walk(root) for f in fs}
+
+
+def tar_of(*entries):
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        for name, data in entries:
+            add_file(tf, name, data)
+    return b.getvalue()
+
+
+def unsynced(dest, *listed):
+    """`recording.py unsynced` on dest, for what the VM lists: (path, size)."""
+    lst = dest + ".listing"
+    with open(lst, "wb") as f:
+        f.write(b"".join(b"%d\t%s\0" % (size, n.encode()) for n, size in listed))
+    return subprocess.run([sys.executable, os.path.join(LAB, "lib", "recording.py"), "unsynced", dest, lst],
+                          capture_output=True, text=True)
+
+
+def copy_then_check(dest, *vm):
+    """What `reset` goes by: the VM's files (path, contents), sent in this order, are copied to dest, and then dest is asked
+    for what the VM lists. (the copy's exit, the check's, what the two said)."""
+    r = subprocess.run([sys.executable, IMPORT, dest], input=tar_of(*vm), capture_output=True)
+    u = unsynced(dest, *((n, len(data)) for n, data in vm))
+    return r.returncode, u.returncode, r.stderr.decode() + u.stderr
+
+
+def spelled_apart_checks(td):
+    # 13. The copy, and the check after it, on files whose path this Mac spells another way than the VM does
+    if not os.path.exists(os.path.join(td, "case-probe")):       # (same_name_checks made it)
+        print("SKIP: this disk keeps names that differ only in case apart")
+        return
+    nfc, nfd = "caf\u00e9.txt", unicodedata.normalize("NFD", "caf\u00e9.txt")
+
+    def mac(name, **files):
+        d = os.path.join(td, "apart-" + name)
+        for n, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(d, n)), exist_ok=True)
+            with open(os.path.join(d, n), "wb") as f:
+                f.write(data)
+        return d
+
+    d = mac("folder", **{"demo/old.mp4": b"earlier"})
+    got = copy_then_check(d, ("Demo/new.mp4", b"a new one"))
+    check("a new file in a folder the Mac has in another case: copied there, and nothing is missing",
+          got[:2] == (0, 0) and files_under(d) == {"demo/old.mp4": b"earlier", "demo/new.mp4": b"a new one"}, (got, files_under(d)))
+    got = copy_then_check(d, ("Demo/new.mp4", b"a new one"))
+    check("...and copied again, it's the same file still", got[:2] == (0, 0) and files_under(d)["demo/new.mp4"] == b"a new one", got)
+
+    one, two = ("A/x", b"the x"), ("a/y", b"the y")
+    d = mac("orders")
+    runs = [copy_then_check(d, *files) for files in ((one, two), (one, two), (two, one))]
+    check("a folder the VM has in two cases, copied, copied again, and in the other order: whole each time, nothing missing",
+          [r[:2] for r in runs] == [(0, 0)] * 3 and files_under(d) == {"A/x": b"the x", "A/y": b"the y"}, (runs, files_under(d)))
+    rep = guest_import.import_tar(io.BytesIO(tar_of(two, one)), d)
+    check("...and both are counted", rep.files == 2 and not rep.clashed_count, (rep.files, rep.clashed))
+
+    d = mac("renamed", **{"demo/a.mp4": b"aaaa", "demo/sub/b.mp4": b"bbbb", nfc: b"word"})
+    got = copy_then_check(d, ("Demo/a.mp4", b"aaaa"), ("Demo/Sub/B.mp4", b"bbbb"), (nfd, b"word"))
+    check("files whose path changed only in case, or in how an accent is written: the Mac's copies are theirs, and stay",
+          got[:2] == (0, 0) and files_under(d) == {"demo/a.mp4": b"aaaa", "demo/sub/b.mp4": b"bbbb", nfc: b"word"}, (got, files_under(d)))
+    before = files_under(d)
+    got = copy_then_check(d, ("Demo/a.mp4", b"AAAA"), ("demo/sub/b.mp4", b"bbbb"), (nfd, b"WORD"))
+    check("...with other contents, of the same size too, the VM's are other files: left out and named, and the copy isn't whole",
+          got[0] == 1 and "left out 2 file(s)" in got[2] and "Demo/a.mp4 (demo/a.mp4 has the name)" in got[2]
+          and files_under(d) == before, (got, files_under(d)))
+
+    d = mac("kind", Demo=b"a file")
+    got = copy_then_check(d, ("demo/x", b"in a folder"))
+    check("...and so is a folder's file where the Mac has a file of that name in another case",
+          got[:2] == (1, 1) and "demo/x (Demo has the name)" in got[2] and files_under(d) == {"Demo": b"a file"}, (got, files_under(d)))
+    got = copy_then_check(mac("both"), ("Clip.mp4", b"12345"), ("clip.mp4", b"12345"))
+    check("two files of the VM's with one name here stay two, the same contents or not", got[:2] == (1, 1)
+          and got[2].count("clip.mp4") == 2, got)
+
+    # Whose earlier copy the Mac's file is goes by the VM's own path, not by the entry that came first in its folder.
+    for i, order in enumerate((lambda *f: f, lambda *f: f[::-1])):
+        d = mac(f"other{i}", **{"A/y": b"of the VM's A/y"})
+        got = copy_then_check(d, *order(("A/x", b"the x"), ("a/y", b"of its a/y, too")))
+        check(f"the Mac's copy of A/y isn't replaced by the VM's a/y ({'after' if not i else 'before'} A/x in the stream)",
+              got[0] == 1 and "a/y (A/y has the name)" in got[2] and files_under(d) == {"A/x": b"the x", "A/y": b"of the VM's A/y"},
+              (got, files_under(d)))
+        d = mac(f"newer{i}", **{"a/y": b"an earlier copy"})
+        got = copy_then_check(d, *order(("A/x", b"the x"), ("a/y", b"changed since")))
+        check("...while a newer a/y does replace the Mac's copy of a/y", got[:2] == (0, 0)
+              and files_under(d) == {"a/x": b"the x", "a/y": b"changed since"}, (got, files_under(d)))
+
+
+def any_names(td):
+    """Names of every kind, at random (the same each run): what the copy says, and what the check after it says, against the
+    files themselves."""
+    import argparse
+    import contextlib
+    import random
+    import recording
+    rnd = random.Random(8)
+    folders, leaves = ("", "a/", "A/", "a/b/", "A/B/", "a/B/"), ("x", "X", "b", "B", "\u00e9", "e\u0301")
+    whole = other = 0
+    bad = []
+
+    def tree():
+        """A VM's files: paths it keeps apart, none a folder of another."""
+        out = {}
+        for _ in range(rnd.randint(1, 6)):
+            p = rnd.choice(folders) + rnd.choice(leaves)
+            if not any(p.startswith(q + "/") or q.startswith(p + "/") for q in out):
+                out[p] = rnd.choice((b"one", b"two", b"four"))
+        return out
+
+    def missing(dest, vm):
+        lst = dest + ".listing"
+        with open(lst, "wb") as f:
+            f.write(b"".join(b"%d\t%s\0" % (len(data), n.encode()) for n, data in vm.items()))
+        with contextlib.redirect_stderr(io.StringIO()):
+            return recording.cmd_unsynced(argparse.Namespace(dest=dest, listing=lst))
+
+    for i in range(150):
+        d = os.path.join(td, "any", str(i))
+        for _ in range(3):                  # onto what the earlier copies left
+            vm, before = tree(), files_under(d)
+            order = list(vm.items())
+            rnd.shuffle(order)
+            rep = guest_import.import_tar(io.BytesIO(tar_of(*order)), d)
+            after, left = files_under(d), {n for n, _ in rep.clashed}
+            here = {}                       # which file of the Mac's each of the VM's is
+            for n, data in vm.items():
+                if n not in left:
+                    p = os.path.join(d, n)
+                    here[n] = os.stat(p).st_ino if os.path.isfile(p) and open(p, "rb").read() == data else None
+            gone = [m for m, data in before.items() if after.get(m) != data
+                    and m not in vm and not any(n.startswith(m + "/") for n in vm)]
+            unsaid = missing(d, vm)
+            if None in here.values() or len(set(here.values())) != len(here) or gone or rep.files != len(here) or rep.dropped \
+                    or (not left and unsaid):
+                bad.append((before, order, sorted(left), after, gone, rep.files, rep.dropped, unsaid))
+            whole, other = whole + (not left), other + bool(left)
+    check("whatever the names: a file of the VM's is on the Mac with its contents, as a file of its own, or it's named; the ones "
+          "the Mac had stay, unless the VM has that very path; the count is right; and after a copy with none left out, "
+          "nothing is missing", not bad and whole > 50 and other > 50, (len(bad), whole, other, bad[:1]))
+
+
+def same_name_checks(td):
+    # 12. names this Mac's disk takes for one: the VM's disk (Ubuntu's) keeps them apart
+    nfc, nfd = "caf\u00e9.txt", unicodedata.normalize("NFD", "caf\u00e9.txt")
+    probe = os.path.join(td, "Case-Probe")
+    open(probe, "w").close()
+    if not (os.path.exists(os.path.join(td, "case-probe"))):
+        print("SKIP: this disk keeps names that differ only in case apart")
+        return
+    entries = [("Report.txt", b"the first"), ("report.txt", b"the second, longer"), (nfc, b"composed"), (nfd, b"decomposed"),
+               ("Data/a.txt", b"upper a"), ("data/a.txt", b"lower a"), ("data/b.txt", b"lower b"),
+               ("again.txt", b"named twice, earlier"), ("again.txt", b"named twice, later"), ("plain.txt", b"plain")]
+    d = os.path.join(td, "names")
+    rep = guest_import.import_tar(io.BytesIO(tar_of(*entries)), d)
+    got = files_under(d)
+    left = sorted(n for n, _ in getattr(rep, "clashed", []))
+    check("two names the Mac's disk takes for one: the first stays as it came, and the other is named as left out (case, "
+          "how an accent is written, and a folder's name)", got.get("Report.txt") == b"the first" and got.get(nfc) == b"composed"
+          and got.get("Data/a.txt") == b"upper a" and left == sorted(["report.txt", nfd, "data/a.txt"]), (sorted(got), left))
+    check("...every file the VM sent is on the Mac under its own name's content, or named: none is lost without a word",
+          all(n in left or data in got.values() for n, data in entries if data != b"named twice, earlier"), (got, left))
+    check("...a name the stream has twice is still the later one's, counted once: the count is the files that are there",
+          got.get("again.txt") == b"named twice, later" and rep.files == len(got), (rep.files, len(got), got.get("again.txt")))
+    r = subprocess.run([sys.executable, IMPORT, os.path.join(td, "names-cli")], input=tar_of(*entries), capture_output=True)
+    err = r.stderr.decode()
+    check("...the command says how many it left out, each beside the name it was taken for, and the copy isn't whole (exit 1)",
+          r.returncode == 1 and "left out 3 file(s)" in err and "report.txt (Report.txt" in err and "data/a.txt (Data/a.txt" in err,
+          (r.returncode, err))
+    for i, (first, second, left_out, has) in enumerate((("Work", "work/x.txt", "work/x.txt", "Work"),
+                                                        ("Work/x.txt", "work", "work", "work/"))):
+        d = os.path.join(td, f"names-kind{i}")
+        rep = guest_import.import_tar(io.BytesIO(tar_of((first, b"came first"), (second, b"came later"))), d)
+        check(f"a file and a folder of one name ({first}, then {second}): the first stays, and the other is named",
+              files_under(d) == {first: b"came first"} and getattr(rep, "clashed", None) == [(left_out, has)] and rep.files == 1,
+              (files_under(d), getattr(rep, "clashed", None), rep.files))
+    # Onto a folder the Mac already has: another file there is another file, whichever way its name is written.
+    d = os.path.join(td, "names-there")
+    os.makedirs(os.path.join(d, "Kept"))
+    for n, data in (("Notes.txt", b"the Mac's"), ("Logs", b"a file of the Mac's"), ("Kept/x.txt", b"the Mac's x"),
+                    ("same.txt", b"an earlier copy")):
+        with open(os.path.join(d, n), "wb") as f:
+            f.write(data)
+    rep = guest_import.import_tar(io.BytesIO(tar_of(("notes.txt", b"the VM's"), ("logs/today.txt", b"a log"),
+                                                    ("kept/x.txt", b"the VM's x"), ("kept/y.txt", b"new in it"),
+                                                    ("same.txt", b"a newer copy"))), d)
+    got = files_under(d)
+    check("a file already on the Mac under a name its disk takes for the VM's isn't replaced: it stays, and the VM's is named",
+          got.get("Notes.txt") == b"the Mac's" and got.get("Logs") == b"a file of the Mac's" and got.get("Kept/x.txt") == b"the Mac's x"
+          and sorted(getattr(rep, "clashed", [])) == [("kept/x.txt", "Kept/x.txt"), ("logs/today.txt", "Logs"), ("notes.txt", "Notes.txt")],
+          (got, getattr(rep, "clashed", None)))
+    check("...while the same name is copied again as before, a new file lands, and only those are counted",
+          got.get("same.txt") == b"a newer copy" and got.get("Kept/y.txt") == b"new in it" and rep.files == 2, (got, rep.files))
+    # A folder inside one that came in two spellings: a/ comes first, so A/b is a/b here, and a/b is a file of the Mac's.
+    for i, (what, vm, stays, files, named, dropped) in enumerate((
+            ("with a file in it", ("a/x", "A/b/z"), True, 1, [("A/b/z", "a/b")], []),
+            ("with nothing in it", ("a/x", "A/b/"), True, 1, [], ["A/b"]),
+            ("a level further down", ("a/x", "A/c/y", "a/c/b/z"), False, 3, [], []),
+            ("while the VM has a folder of the file's very path too", ("a/x", "A/b/z", "a/b/y"), False, 3, [], []))):
+        d = os.path.join(td, f"names-inside{i}")
+        there = "a/c/b" if "further" in what else "a/b"
+        os.makedirs(os.path.dirname(os.path.join(d, there)))
+        with open(os.path.join(d, there), "wb") as f:
+            f.write(b"the Mac's")
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w") as tf:
+            for n in vm:
+                add_dir(tf, n) if n.endswith("/") else add_file(tf, n, b"the VM's")
+        rep = guest_import.import_tar(io.BytesIO(b.getvalue()), d)
+        got = files_under(d)
+        check(f"a folder of the VM's in one whose name came in two spellings, {what}: a file of the Mac's in its place "
+              + ("stays, and what's left out is named" if stays else "goes, as with any folder of the file's own path"),
+              (got.get(there) == b"the Mac's") == stays and rep.files == files and getattr(rep, "clashed", None) == named
+              and [n for n, _ in rep.dropped] == dropped and len(got) == files + stays,
+              (sorted(got), rep.files, getattr(rep, "clashed", None), rep.dropped))
+    # What `reset` asks before it deletes the VM's recordings: a file of the same size under another name isn't its copy.
+    d = os.path.join(td, "names-unsynced")
+    rep = guest_import.import_tar(io.BytesIO(tar_of(("run/Clip.mp4", b"12345"), ("run/clip.mp4", b"54321"), (nfc, b"123"),
+                                                    (nfd, b"321"), ("run/plain.mp4", b"1"))), d)
+    r = unsynced(d, ("run/Clip.mp4", 5), ("run/clip.mp4", 5), (nfc, 3), (nfd, 3), ("run/plain.mp4", 1))
+    check("recording.py unsynced: a file left out for its name isn't taken for copied because the other has its size",
+          r.returncode == 1 and "2 file(s)" in r.stderr and "run/clip.mp4" in r.stderr and "run/Clip.mp4" not in r.stderr
+          and "plain" not in r.stderr, (r.returncode, r.stderr))
+    r = unsynced(d, ("run/clip.mp4", 5), ("run/Clip.mp4", 5))
+    check("...in whichever order the VM lists the two", r.returncode == 1 and "1 file(s)" in r.stderr and "run/clip.mp4" in r.stderr,
+          (r.returncode, r.stderr))
+    r = unsynced(d, ("RUN/CLIP.mp4", 5), ("run/CLIP.mp4", 5))
+    check("...and one file on the Mac is the copy of one file only, though neither is spelled as it is", r.returncode == 1
+          and "1 file(s)" in r.stderr and "run/CLIP.mp4" in r.stderr, (r.returncode, r.stderr))
+    r = unsynced(d, ("run/Clip.mp4", 5), (nfc, 3), ("run/plain.mp4", 1))
+    check("...while names that are there as the VM writes them are whole", r.returncode == 0, (r.returncode, r.stderr))
+    r = unsynced(d, ("Run/Clip.mp4", 5), (nfd, 3), ("RUN/plain.mp4", 2))
+    check("...and so are those the Mac spells another way (a folder's case, an accent), when the size is right",
+          r.returncode == 1 and "1 file(s)" in r.stderr and "RUN/plain.mp4" in r.stderr, (r.returncode, r.stderr))
+    # The test harness's copy of a run isn't whole either, and `get` says that something came and something didn't.
+    import harness
+    import test_recording as tr
+    box = os.path.join(td, "names-get")
+    os.makedirs(os.path.join(box, "lab"))
+    for part in ("scripts", "config"):       # what the delete of the copy's own temporary folder reads (lib/safedelete.py)
+        os.symlink(os.path.join(LAB, part), os.path.join(box, "lab", part))
+    for stream, data in (("whole", tar_of(("notes/a.txt", b"one"))), ("none", b""),
+                         ("two", tar_of(("notes/A.txt", b"one"), ("notes/a.txt", b"two")))):
+        with open(os.path.join(box, stream), "wb") as f:
+            f.write(data)
+    ok, probs = harness.collect_guest(["/bin/cat", os.path.join(box, "two")], os.path.join(td, "names-run"), (10_000_000, 0))
+    check("collection: a file left out for its name is reported, and the evidence isn't complete",
+          not ok and any("left out 1 file(s)" in p for p in probs), (ok, probs))
+
+    def get(stream):
+        r = tr.run_bash(tr.cli_script(box, ["abs_host_path", "dest_mkdir", "guest_import", "do_get"],
+                                      'guest_path() { printf "%s" "$1"; }; capture_gate() { return 0; }\n'
+                                      'gssh() { cat "$TD/$STREAM"; }\ndo_get /home/u/notes "$TD/got/$STREAM"'), {"STREAM": stream})
+        return r, files_under(os.path.join(box, "got", stream))
+    r, got = get("two")
+    check("get: with one of them left out it fails, saying what it did copy and where",
+          r.returncode == 9 and "left out 1 file(s)" in r.stderr and "not everything in /home/u/notes could be copied" in r.stderr
+          and os.path.join(box, "got", "two") in r.stderr and got == {"notes/A.txt": b"one"}, (r.returncode, r.stderr[-600:], got))
+    r, got = get("none")
+    check("...with nothing copied, that nothing was", r.returncode == 9 and "could not copy /home/u/notes" in r.stderr and got == {},
+          (r.returncode, r.stderr[-300:], got))
+    r, got = get("whole")
+    check("...and a whole copy prints where it is", r.returncode == 0 and got == {"notes/a.txt": b"one"}
+          and r.stdout.strip() == os.path.join(box, "got", "whole", "notes"), (r.returncode, r.stdout, r.stderr[-300:]))
 
 
 class Counting:
@@ -560,6 +838,44 @@ def command_checks(td):
     rep, rc, err = gi.import_from_command([sys.executable, prod, "quiet"], d, max_bytes=10_000_000)
     check("a stream that arrives whole: every file, the command's own exit code",
           rep.failure is None and sorted(os.listdir(d)) == ["a.bin", "b.bin", "c.bin"] and rc == 0, (rep.failure, rc))
+    # The idle limit is about the VM. What this Mac does with a copy that has arrived (its pictures and videos checked,
+    # its files put in place) isn't counted: here its clock is 20 minutes on when the files are put in place.
+    ahead, merge, clock = [0], gi.merge, gi.time
+
+    class Clock:
+        monotonic = staticmethod(lambda: time.monotonic() + ahead[0])
+
+    def slow_merge(*a, **k):
+        ahead[0] = 1200
+        time.sleep(1.2)                  # (the watcher looks twice a second)
+        return merge(*a, **k)
+    d = os.path.join(td, "cmd4")
+    gi.merge, gi.time = slow_merge, Clock
+    try:
+        rep, rc, err = gi.import_from_command([sys.executable, prod, "quiet"], d, max_bytes=10_000_000, timeout=None, idle=300)
+    finally:
+        gi.merge, gi.time = merge, clock
+    check("the idle limit counts only waiting for the VM: a whole copy this Mac is slow to put in place is a whole copy",
+          rep.failure is None and sorted(os.listdir(d)) == ["a.bin", "b.bin", "c.bin"] and rc == 0, (rep.failure, rc))
+    stall = (f"import sys, subprocess, time; out = subprocess.run([sys.executable, {prod!r}, 'quiet'], capture_output=True)"
+             ".stdout; sys.stdout.buffer.write(out[:400_000]); sys.stdout.flush(); time.sleep(600)")
+    d = os.path.join(td, "cmd5")
+    t0 = time.time()
+    rep, rc, err = gi.import_from_command([sys.executable, "-c", stall], d, max_bytes=10_000_000, timeout=None, idle=4)
+    check("...a VM that sends part of it and nothing more is given up on, and says so", isinstance(rep.failure, gi.ImportLimit)
+          and "sent nothing" in str(rep.failure) and rc != 0 and time.time() - t0 < 120, (rep.failure, rc, time.time() - t0))
+    run = os.path.join(td, "run-unread")
+    os.makedirs(os.path.join(run, "capture-shields.jsonl"))              # (a record that can't be read)
+    saved = os.environ.get("MCOMP_RUN_DIR")
+    os.environ["MCOMP_RUN_DIR"] = run
+    d = os.path.join(td, "cmd6")
+    try:
+        rep, rc, err = gi.import_from_command([sys.executable, "-c", stall], d, max_bytes=10_000_000, timeout=None, idle=4,
+                                              media=True)
+    finally:
+        os.environ.pop("MCOMP_RUN_DIR") if saved is None else os.environ.__setitem__("MCOMP_RUN_DIR", saved)
+    check("...and when nothing of it was kept, because its pictures couldn't be checked, it says that",
+          isinstance(rep.failure, gi.MediaWithheld) and os.listdir(d) == [], (rep.failure, os.listdir(d)))
     check("limits for Python callers come from the settings (VM_DISK_BYTES, IMPORT_MIN_FREE_GB)",
           gi.limits_from_config({"VM_DISK_BYTES": "1000", "IMPORT_MIN_FREE_GB": "2"}) == (1000, 2 << 30)
           or bool(os.environ.get("MCOMP_IMPORT_MAX_BYTES")))

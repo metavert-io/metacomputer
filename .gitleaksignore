@@ -2,3 +2,6 @@
 # A test dummy in this repository's history: commit a20cdfc's tests/test_secret_capture.py named a dummy value,
 # joined from two pieces so no file holds it whole, SHORTKEY; the file names it SHORT22 now, which no rule flags.
 a20cdfc275d8c35659db2c69d3af995f5adf6e0e:tests/test_secret_capture.py:generic-api-key:350
+# A test dummy in this repository's history: commit 3cbdb1d's tests/test_doc_claims.py named a dummy value, joined
+# from two pieces so no file holds it whole, key; the file names it word now, which no rule flags.
+3cbdb1daa85d11e85f51da5c2d73cde1606b3b75:tests/test_doc_claims.py:generic-api-key:7114

@@ -7,8 +7,9 @@
                                             the MP4 conversion under disk pressure (a stand-in ffmpeg) and
                                             the free-space claims it shares with every copy; guest-mode
                                             deadlines; record stop when the stream ended early or the VM
-                                            can't be reached; the task copier (TASK_SYNC_INTERVAL) against
-                                            a stand-in VM
+                                            can't be reached, and one that's cut short and finished by the
+                                            next; description files that aren't; `metacomputer shot`; the
+                                            task copier (TASK_SYNC_INTERVAL) against a stand-in VM
     MCOMP_CONFIG=test-vm.env python3 tests/test_recording.py --vm
                                             also `metacomputer record` in both RECORD_TO modes and
                                             both qualities on a running test VM (about a minute)
@@ -19,19 +20,28 @@
                                             the Mac kept and that it still reaches the VM (sh, recordings
                                             --sync, task finish), then resets the test VM (about 3 minutes)
 """
+import concurrent.futures
+import contextlib
+import glob
+import io
 import json
 import os
 import re
 import signal
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REC = os.path.join(LAB, "lib", "recording.py")
 CLI = os.path.join(LAB, "bin", "metacomputer")
+LIB_SH = os.path.join(LAB, "scripts", "lib.sh")
+LOCKS = ("mc_lock_dir", "lock_fd_held", "lock_fd_take", "lock_hold", "vm_lock_name")    # real, in the test's own folder
 FAILS = []
 sys.path[:0] = [os.path.join(LAB, "lib"), os.path.join(LAB, "tests")]
 from waits import until, written  # noqa: E402
@@ -61,7 +71,37 @@ def write_log(path, vm, records):
             f.write(json.dumps({"seq": i, "ts": t, "type": typ, "id": i, "tool": tool, "args": args}) + "\n")
 
 
+def variant(folder, name, *lines):
+    """The settings one check on a real computer runs with: this run's own (MCOMP_CONFIG, or config/local.env), then LINES,
+    in a file of their own in FOLDER. A copy, since a settings file is plain assignments only (lib/labconfig.py) and can't
+    read another; what's given again further down is what counts."""
+    with open(os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")) as f:
+        own = f.read().rstrip("\n")
+    path = os.path.join(folder, name + ".env")
+    with open(path, "w") as f:
+        f.write(own + "\n" + "\n".join(lines) + "\n")
+    return path
+
+
+def variant_checks():
+    """No computer needed: the settings those checks run with are ones the settings' reader takes."""
+    import labconfig
+    td = tempfile.mkdtemp(prefix="mcomp-rec-settings-")
+    saved = os.environ.get("MCOMP_CONFIG")
+    os.environ["MCOMP_CONFIG"] = os.path.join(td, "own.env")
+    try:
+        with open(os.environ["MCOMP_CONFIG"], "w") as f:
+            f.write("# a test computer\nVM_NAME=t\nRECORD_TO=guest")          # (its last line isn't ended)
+        got = labconfig._parse_strict(variant(td, "v", "RECORD_TO=host", f'RECORD_DIR="{td}"'))
+        check("a check on a real computer runs with settings the reader takes: this run's own, with its changes after them",
+              got == {"VM_NAME": "t", "RECORD_TO": "host", "RECORD_DIR": f'"{td}"'}, got)
+    finally:
+        os.environ.pop("MCOMP_CONFIG") if saved is None else os.environ.__setitem__("MCOMP_CONFIG", saved)
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def vm_tests():
+    import recording
     cli = os.path.join(LAB, "bin", "metacomputer")
     out_dir = tempfile.mkdtemp(prefix="mcomp-rec-vm-")
     gs = subprocess.run([cli, "ssh", "ops", "/opt/metacomputer/bin/guest-status"], capture_output=True, text=True)
@@ -73,12 +113,8 @@ def vm_tests():
     try:
         for mode, quality, fps in (("guest", "standard", 20), ("host", "high", 30)):
             env = dict(os.environ, RECORD_TO=mode, RECORD_QUALITY=quality, RECORD_DIR=out_dir)
-            # The config file sets RECORD_*; a wrapper file layers these on top of it.
-            cfg = os.path.join(out_dir, f"{mode}.env")
-            base = os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")
-            with open(cfg, "w") as f:
-                f.write(f'. "{base}"\nRECORD_TO={mode}\nRECORD_QUALITY={quality}\nRECORD_DIR="{out_dir}"\n')
-            env["MCOMP_CONFIG"] = cfg
+            env["MCOMP_CONFIG"] = variant(out_dir, mode, f"RECORD_TO={mode}", f"RECORD_QUALITY={quality}",
+                                          f'RECORD_DIR="{out_dir}"')
             name = f"t-{mode}-{int(time.time())}"
             r = subprocess.run([cli, "record", "start", name, str(fps)], env=env, capture_output=True, text=True)
             check(f"{mode}: start", r.returncode == 0, r.stderr.strip())
@@ -102,8 +138,8 @@ def vm_tests():
                   (mode, quality, fps), side)
             check(f"{mode}: sound track {'present' if has_sound else 'absent'}, as the VM's sound card says",
                   bool(side.get("audio")) == has_sound, side.get("audio"))
-            check(f"{mode}: nothing else left", sorted(os.listdir(out_dir)) ==
-                  sorted(set(os.listdir(out_dir)) - {name + ".mkv", name + ".stream.log"}))
+            rest = [f for f in os.listdir(out_dir) if f in (name + ".mkv", name + ".stream.log") or recording.is_private(f)]
+            check(f"{mode}: nothing else left", rest == [], rest)
             left = subprocess.run([cli, "ssh", "ops", f"ls ~/metacomputer-runs/manual/{name}.mp4 2>/dev/null"],
                                   env=env, capture_output=True, text=True).stdout.strip()
             check(f"{mode}: VM keeps {'its copy' if mode == 'guest' else 'no video'}",
@@ -112,11 +148,8 @@ def vm_tests():
                 subprocess.run([cli, "ssh", "ops", f"rm -f ~/metacomputer-runs/manual/{name}.mp4 "
                                 f"~/metacomputer-runs/manual/{name}.ffmpeg.log"], env=env, capture_output=True)
         if has_sound:   # RECORD_AUDIO=off leaves the sound out even when the VM has it
-            cfg = os.path.join(out_dir, "quiet.env")
-            with open(cfg, "w") as f:
-                f.write(f'. "{os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")}"\n'
-                        f'RECORD_TO=host\nRECORD_AUDIO=off\nRECORD_DIR="{out_dir}"\n')
-            env = dict(os.environ, MCOMP_CONFIG=cfg)
+            env = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "quiet", "RECORD_TO=host", "RECORD_AUDIO=off",
+                                                        f'RECORD_DIR="{out_dir}"'))
             name = f"t-quiet-{int(time.time())}"
             subprocess.run([cli, "record", "start", name], env=env, capture_output=True, text=True)
             time.sleep(3)
@@ -124,22 +157,13 @@ def vm_tests():
             side = json.load(open(os.path.join(out_dir, name + ".json"))) if os.path.exists(
                 os.path.join(out_dir, name + ".json")) else {"audio": "missing"}
             check("RECORD_AUDIO=off: no sound track", side.get("audio") is None, side.get("audio"))
-        bad = dict(os.environ)
-        cfg = os.path.join(out_dir, "bad-audio.env")
-        with open(cfg, "w") as f:
-            f.write(f'. "{os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")}"\n'
-                    f'RECORD_AUDIO="on; true"\nRECORD_DIR="{out_dir}"\n')
-        bad["MCOMP_CONFIG"] = cfg
+        bad = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "bad-audio", 'RECORD_AUDIO="on; true"',
+                                                    f'RECORD_DIR="{out_dir}"'))
         r = subprocess.run([cli, "record", "start", "t-bad-audio"], env=bad, capture_output=True, text=True)
         check("a RECORD_AUDIO other than auto/off is refused", r.returncode != 0 and "RECORD_AUDIO" in r.stderr,
               r.stderr.strip())
         missing = os.path.join(out_dir, "no-such-parent", "child")
-        env = dict(os.environ)
-        cfg = os.path.join(out_dir, "missing.env")
-        with open(cfg, "w") as f:
-            f.write(f'. "{os.environ.get("MCOMP_CONFIG") or os.path.join(LAB, "config", "local.env")}"\n'
-                    f'RECORD_DIR="{missing}"\n')
-        env["MCOMP_CONFIG"] = cfg
+        env = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "missing", f'RECORD_DIR="{missing}"'))
         r = subprocess.run([cli, "record", "start", "t-missing"], env=env, capture_output=True, text=True)
         check("a RECORD_DIR on a missing drive is refused, not created", r.returncode != 0
               and not os.path.exists(os.path.dirname(missing)), r.stderr.strip())
@@ -154,6 +178,13 @@ def function(src, name):
     return m.group(0)
 
 
+def vm_delete_step():
+    """vm delete's own functions about recordings, as written in scripts/vm-commands.sh."""
+    with open(os.path.join(LAB, "scripts", "vm-commands.sh")) as f:
+        src = f.read()
+    return "".join(function(src, name) for name in re.findall(r"^(vm_\w*recording\w*)\(\) \{", src, re.M))
+
+
 # Stand-ins for the VM and the CLI's helpers; the real functions under test come from bin/metacomputer.
 STUBS = r'''
 set -uo pipefail
@@ -162,7 +193,9 @@ ok() { echo "OK $*"; }
 say() { echo "SAY $*"; }
 die() { echo "DIE $*" >&2; exit 9; }
 need_running() { :; }
-vm_known_or_die() { :; }   # its state is known here (an unknown one refuses: tests/test_vm_runner.py)
+# Its state is known here, and a stop stops it (any other answer refuses: tests/test_vm_runner.py).
+vm_known_or_die() { MC_VM_STATE=stopped; if vm_running "$1"; then MC_VM_STATE=running; fi; }
+vm_may_run() { vm_running "$1"; }; vm_stopped_or_die() { :; }; vm_absent() { return 1; }
 handoff_hold_unless_user() { HANDOFF_HELD=1; }   # the handoff hold: tests/test_handoff.py
 ssh_base() { SSH_ARGS=(-F /dev/null); }
 export_options() { :; }
@@ -188,8 +221,10 @@ vm_copy_video() { echo "COPY $*" >> "$TD/calls"; [ "${FAKE_VM:-up}" = down ] && 
 
 
 def cli_script(td, funcs, body, defaults=True, cfg=""):
-    """A bash script: the shipped defaults (or none), a config, stand-ins, the real functions, then body."""
+    """A bash script: the shipped defaults (or none), a config, stand-ins, the real functions (with scripts/lib.sh's check
+    of a number), then body."""
     src = open(CLI).read()
+    number = function(open(os.path.join(LAB, "scripts", "lib.sh")).read(), "mc_number")
     lab = os.path.join(td, "lab")
     os.makedirs(os.path.join(lab, "recordings"), exist_ok=True)
     if not os.path.exists(os.path.join(lab, "lib")):
@@ -203,8 +238,8 @@ def cli_script(td, funcs, body, defaults=True, cfg=""):
         f'. "{LAB}/config/defaults.env"' if defaults else "unset RECORD_TO",
         cfg,
         f'LAB_ROOT="{lab}"; RUN_DIR="{td}/run"; LOG_DIR="{td}/logs"; VM_NAME=t; PY="{sys.executable}"; SELF=/bin/true',
-        'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"',
-        STUBS, *(function(src, f) for f in funcs), body])
+        f'GUEST_RUN_DIR=/home/u/metacomputer-runs; mkdir -p "$RUN_DIR" "$LOG_DIR"; MCOMP_LOCK_DIR="{td}/locks"',
+        STUBS, number, *(function(open(LIB_SH).read(), f) for f in LOCKS), *(function(src, f) for f in funcs), body])
 
 
 def run_bash(script, env=None, timeout=60):
@@ -467,7 +502,7 @@ def finalize_guard_checks():
         check("finalize: while ffmpeg runs, its space is claimed where every copy from the VM and S3 syncs count it",
               claimed, os.listdir(ffdir))
         check("finalize interrupted: ffmpeg stopped, the partial MP4 deleted, the .mkv kept, and it says so",
-              p.returncode == 1 and not _alive(pid) and not os.path.exists(mp4) and os.path.exists(mkv)
+              p.returncode == 7 and not _alive(pid) and not os.path.exists(mp4) and os.path.exists(mkv)
               and "interrupted" in perr and ".mkv is kept" in perr and claims_left() == [],
               (p.returncode, perr[-300:]))
 
@@ -601,7 +636,8 @@ def sync_guard_checks():
                  f'LUME="{bindir}/lume"\n')
         funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "capture_gate",
                                   "capture_excludes", "capture_sweep", "capture_sweep_flag", "do_recordings", "sync_or_stop",
-                                  "unsynced_note", "parse_flags", "confirm", "restore_from", "do_baseline") if have(f))
+                                  "unsynced_note", "parse_flags", "confirm", "finish_recording", "stopped_or_die",
+                                  "save_and_stop", "restore_from", "do_baseline") if have(f))
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_HOME": home, "MCOMP_SYNC_IDLE": "1",
                "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 
@@ -616,11 +652,16 @@ def sync_guard_checks():
                     with open(os.path.join(runs, name), "wb") as f:
                         f.write(os.urandom(size))
 
-        def reset(mode, extra="", body="restore_from base baseline reset"):
+        def reset(mode, extra="", body="restore_from base baseline reset", mac=None):
             for f in (calls,):
                 if os.path.exists(f):
                     os.remove(f)
-            shutil.rmtree(os.path.join(td, "lab", "recordings", "guest-runs"), ignore_errors=True)
+            here = os.path.join(td, "lab", "recordings", "guest-runs")
+            shutil.rmtree(here, ignore_errors=True)
+            for name, data in (mac or {}).items():       # what the Mac has already
+                os.makedirs(os.path.dirname(os.path.join(here, name)), exist_ok=True)
+                with open(os.path.join(here, name), "wb") as f:
+                    f.write(data)
             t0 = time.time()
             r = run_bash(cli_script(td, funcs, stubs + extra + body), dict(env, FAKE_SSH_MODE=mode), timeout=120)
             log = open(calls).read() if os.path.exists(calls) else ""
@@ -668,6 +709,17 @@ def sync_guard_checks():
         check("a copy that keeps moving is never cut off by the idle limit (pauses under it, longer than it in all)",
               r.returncode == 0 and "LUME delete" in log and os.path.isfile(got) and os.path.getsize(got) == 400_000
               and took > 2, (r.returncode, round(took, 1), r.stderr[-300:]))
+        # Folders this Mac has in another case, from an earlier VM: a new file in one, and a file copied before.
+        vm_runs({"Demo/new.mp4": 1000, "Demo/Sub/old.mp4": 500})
+        with open(os.path.join(home, "metacomputer-runs", "Demo", "Sub", "old.mp4"), "rb") as f:
+            old = f.read()
+        r, log, _ = reset("home", mac={"demo/sub/old.mp4": old, "demo/its.mp4": b"another VM's"})
+        check("recordings in a folder this Mac has in another case are whole once they're copied: reset goes on",
+              r.returncode == 0 and "LUME delete" in log and "not on this Mac" not in r.stderr, (r.returncode, log, r.stderr[-400:]))
+        r, log, _ = reset("home", mac={"demo/sub/old.mp4": b"x" * 500})
+        check("...and it stops when one of them is another file than the Mac's, of the same size, naming it", r.returncode != 0
+              and "LUME delete" not in log and "Demo/Sub/old.mp4 (demo/sub/old.mp4 has the name)" in r.stderr
+              and "nothing was deleted" in r.stderr, (r.returncode, log, r.stderr[-600:]))
         # baseline: the recordings are deleted in the VM only after a whole copy.
         vm_runs({"demo-3/recording.mp4": 300_000})
         r, log, _ = reset("stall", body="ASSUME_YES=1\ndo_baseline")
@@ -757,17 +809,19 @@ def _alive(pid):
 
 def record_cli_checks():
     """record start / stop from bin/metacomputer, with a stand-in VM."""
-    funcs = ("record_dir", "record_sidecar", "record_blank", "proc_tree", "run_until", "record_args_ok", "record_stream_start",
-             "do_record")
+    funcs = tuple(f for f in record_funcs() if f != "vm_copy_video")
     td = tempfile.mkdtemp(prefix="mcomp-rec-cli-")
     env = {"MCOMP_EVENTS_DIR": os.path.join(td, "events"), "REC_NAME": "t1"}
     calls = os.path.join(td, "calls")
     state = os.path.join(td, "run", "manual-recording")
     try:
-        def start(defaults=True, cfg=""):
-            for f in (calls, state):
+        def nothing_yet():
+            for f in [calls, state] + glob.glob(os.path.join(td, "lab", "recordings", "manual", ".t1.*")):
                 if os.path.exists(f):
                     os.remove(f)
+
+        def start(defaults=True, cfg=""):
+            nothing_yet()
             r = run_bash(cli_script(td, funcs, 'do_record start t1', defaults, cfg), env)
             log = open(calls).read() if os.path.exists(calls) else ""
             st = open(state).read() if os.path.exists(state) else ""
@@ -788,15 +842,22 @@ def record_cli_checks():
               r.stderr)
         # Guest mode: a VM that never answers record start or record status is cut off at the deadline.
         for args, what in (("start t1", "record start"), ("status", "record status")):
-            for f in (calls, state):
-                if os.path.exists(f):
-                    os.remove(f)
+            nothing_yet()
             t0 = time.time()
             r = run_bash(cli_script(td, funcs, f"do_record {args}", cfg="RECORD_TO=guest"),
                          dict(env, FAKE_VM="hang", MCOMP_RECORD_WAIT="2"))
             check(f"RECORD_TO=guest {what}: a VM that never answers is cut off at the deadline, and it says so",
                   r.returncode != 0 and time.time() - t0 < 10 and "didn't answer within 2 s" in r.stderr
                   and not os.path.exists(state), (r.returncode, round(time.time() - t0, 1), r.stderr[-300:]))
+            # The wait is worked out with the clock: one that isn't a number is refused, never run.
+            if os.path.exists(calls):
+                os.remove(calls)
+            r = run_bash(cli_script(td, funcs, f"do_record {args}", cfg="RECORD_TO=guest"),
+                         dict(env, MCOMP_RECORD_WAIT=f"a[$(touch {td}/ran)]"))
+            check(f"RECORD_TO=guest {what}: a wait that isn't a number (MCOMP_RECORD_WAIT) is refused by name before the VM is "
+                  "asked, and nothing in it runs", r.returncode == 9 and "DIE MCOMP_RECORD_WAIT " in r.stderr and "touch" not in r.stderr
+                  and not os.path.exists(calls) and not os.path.exists(state) and not os.path.exists(os.path.join(td, "ran")),
+                  (r.returncode, r.stderr[-300:]))
         bindir = os.path.join(td, "quietbin")
         os.makedirs(bindir, exist_ok=True)
         with open(os.path.join(bindir, "ssh"), "w") as f:
@@ -864,8 +925,8 @@ def record_cli_checks():
         check("record start/stop read the recorder's answers through vm_answer (bounded), not a raw ssh capture",
               '$(gssh' not in rec_src and "gssh ops /opt/metacomputer/bin/desktop-record status 2>/dev/null |" not in rec_src
               and 'gssh ops "cat' not in rec_src
-              and rec_src.count("vm_answer 4096") >= 4 and rec_src.count("vm_copy_video") == 2,
-              rec_src.count("vm_answer 4096"))
+              and rec_src.count("vm_answer 4096") >= 4 and rec_src.count("vm_copy_video") == 1,
+              (rec_src.count("vm_answer 4096"), rec_src.count("vm_copy_video")))
         check("stop asks the VM about a running recorder through vm_answer (bounded), not a raw ssh",
               "vm_answer 64 15 'pgrep -x ffmpeg" in function(src, "do_stop") and "gssh ops 'pgrep" not in function(src, "do_stop"))
         check("task finish and recordings --sync copy through vm_tar_copy: an idle deadline, no total one",
@@ -895,7 +956,8 @@ def record_cli_checks():
             dead.wait()
             mkv(f"gone-{caller}")
             host_state(f"gone-{caller}", dead.pid)
-            r = run_bash(cli_script(td, funcs + (caller,), stubs + body), dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
+            r = run_bash(cli_script(td, funcs + ("finish_recording", "save_and_stop", "stopped_or_die", caller), stubs + body),
+                         dict(env, REC_NAME=f"gone-{caller}", FAKE_VM="down"))
             check(f"{caller} with the VM already down still saves the recording it was streaming",
                   os.path.isfile(os.path.join(rec, f"gone-{caller}.mp4")) and not os.path.exists(state),
                   (r.returncode, r.stderr[-400:]))
@@ -1095,7 +1157,7 @@ def task_sync_checks():
         logs = os.path.join(td, "evlogs")
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_gate", "capture_excludes",
                                      "capture_sweep", "capture_sweep_flag", "do_task"),
-                                'vm_running() { return 1; }\ndo_contact_sheet() { :; }\n'
+                                'vm_state_word() { echo off; }\ndo_contact_sheet() { :; }\n'
                                 f'do_task finish {tname}'),
                      {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
         evs = [json.loads(x) for x in open(os.path.join(logs, "events.jsonl"))] \
@@ -1106,6 +1168,59 @@ def task_sync_checks():
               fin and fin[-1]["data"].get("videos") == "1-9" and fin[-1]["data"].get("recording_turns") == "10-99"
               and "CALL" not in flat and "hunter2" not in flat and "seconds" not in flat
               and "12 recording" not in flat, (r.stderr[-300:], fin))
+        # A video on this Mac that can't be checked for what a window showed stays (media-sweep): no picture is made of it.
+        got = {}
+        for told, rc in (("it can't be told", 4), ("it can", 0)):
+            sheets = os.path.join(td, f"sheets{rc}")
+            r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_excludes",
+                                         "capture_sweep", "capture_sweep_flag", "do_task"),
+                                    'vm_state_word() { echo running; }\nvm_tar_copy() { :; }\n'
+                                    f'capture_gate() {{ [ "$1" != media-sweep ] || return {rc}; }}\n'
+                                    f'do_contact_sheet() {{ echo "$1" >> "{sheets}"; }}\ndo_task finish {tname}'),
+                         {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
+            got[told] = r.returncode, os.path.exists(sheets), "hunter2.mp4" in r.stdout, "couldn't check" in r.stderr
+        check("task finish: a video of the task's that can't be checked is listed, with a warning, and gets no contact sheet",
+              got == {"it can't be told": (0, False, True, True), "it can": (0, True, True, False)}, got)
+        # ...and by the real check, with nothing copied this time: what the copier brought while the task ran is here already.
+        run, video = os.path.join(td, "run-finish"), os.path.join(thost, "guest", "files", "CALL-555-0100-hunter2.mp4")
+        aborts, asked, saved = os.path.join(td, "aborts"), os.path.join(td, "sheets"), os.path.join(td, "saved.mp4")
+        for d in (run, aborts):
+            os.makedirs(d)
+        with open(os.path.join(aborts, "ffprobe"), "w") as f:
+            f.write("#!/bin/bash\nkill -ABRT $$\n")
+        os.chmod(f.name, 0o755)
+        shutil.copy2(video, saved)
+        made = os.stat(video).st_mtime
+
+        def finish(off, shown, path=os.environ["PATH"]):
+            """task finish, a window having shown a key from SHOWN[0] to SHOWN[1] seconds before the video's end: whether it's
+            still here, whether a contact sheet was asked for, whether it was named with a reason, what else was said."""
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(asked)
+            shutil.copy2(saved, video)
+            with open(os.path.join(run, "capture-shields.jsonl"), "w") as f:
+                f.writelines(json.dumps({"event": ev, "id": "s1", "t": made - t}) + "\n" for ev, t in zip(("start", "end"), shown))
+            with open(os.path.join(run, "capture-quarantine.jsonl"), "w") as f:
+                f.write("" if off else json.dumps({"dirs": [f"/home/u/metacomputer-runs/{tname}"]}) + "\n")
+            r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_excludes", "capture_sweep",
+                                         "capture_sweep_flag", "do_task"),
+                                    f'capture_gate() {{ "$PY" "{LAB}/lib/capture_gate.py" "$@"; }}\n'
+                                    f'vm_state_word() {{ echo {"off" if off else "running"}; }}\nvm_tar_copy() {{ echo COPIED >&2; }}\n'
+                                    f'do_contact_sheet() {{ echo "$1" >> "{asked}"; }}\ndo_task finish {tname}'),
+                         {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t",
+                          "MCOMP_RUN_DIR": run, "PATH": path})
+            why = "is off" if off else "is quarantined"
+            return (r.returncode, os.path.exists(video), os.path.exists(asked), "files/CALL-555-0100-hunter2.mp4 (" in r.stderr,
+                    "couldn't check all" in r.stderr, why in r.stderr and "COPIED" not in r.stderr)
+        no_probe = aborts + os.pathsep + os.environ["PATH"]
+        got = {(off, n): finish(off, (60, 30), no_probe) for off in (True, False) for n in ("once", "again")}
+        check("...with the computer off, or the task's folder quarantined there, too: a video that can't be checked is named with "
+              "why and gets no contact sheet, each time task finish is run",
+              set(got.values()) == {(0, True, False, True, True, True)}, got)
+        got = {off: (finish(off, (60, 30)), finish(off, (2, 1))) for off in (True, False)}
+        check("...one that can be is: it gets its contact sheet, or it's taken out of the copy when a window showed a key while "
+              "it was being recorded", all(v == ((0, True, True, False, False, True), (0, False, False, True, False, True))
+                                           for v in got.values()), got)
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_on", "task_sync_start"),
                                 f'TASK_SYNC_INTERVAL=0 task_sync_start {name}; ls "$RUN_DIR"; cat "$TD/calls" 2>/dev/null'))
         check("TASK_SYNC_INTERVAL=0 starts no copier", "DAEMONIZE" not in r.stdout and "task-sync.mcomp" not in r.stdout,
@@ -1143,16 +1258,13 @@ def task_sync_checks():
 
 def wipe_tests():
     """On the test VM: what a VM that wipes its own home folder mid-recording can and can't take back."""
-    env = dict(os.environ)
-    cfg_base = os.environ.get("MCOMP_CONFIG")
-    if not cfg_base:
+    if not os.environ.get("MCOMP_CONFIG"):
         print("SKIP wipe tests: they need a test VM's MCOMP_CONFIG (they reset it)")
         return
     out_dir = tempfile.mkdtemp(prefix="mcomp-rec-wipe-")
-    cfg = os.path.join(out_dir, "wipe.env")
-    with open(cfg, "w") as f:   # the default RECORD_TO, whatever the test VM's config says
-        f.write(f'. "{cfg_base}"\nRECORD_TO=host\nRECORD_DIR="{out_dir}"\nTASK_SYNC_INTERVAL=5\n')
-    env["MCOMP_CONFIG"] = cfg
+    # the default RECORD_TO, whatever the test VM's config says
+    env = dict(os.environ, MCOMP_CONFIG=variant(out_dir, "wipe", "RECORD_TO=host", f'RECORD_DIR="{out_dir}"',
+                                                "TASK_SYNC_INTERVAL=5"))
     sh = lambda c, t=60: subprocess.run([CLI, "sh", "-c", c], env=env, capture_output=True, text=True, timeout=t)  # noqa
     cli = lambda *a, t=120: subprocess.run([CLI, *a], env=env, capture_output=True, text=True, timeout=t)  # noqa
     try:
@@ -1232,6 +1344,1526 @@ def wipe_tests():
         shutil.rmtree(out_dir, ignore_errors=True)
 
 
+def record_funcs():
+    """Every recording function of bin/metacomputer (record_*, do_record) and the others they call, whatever they are."""
+    return tuple(re.findall(r"^(record_\w+)\(\) \{", open(CLI).read(), re.M)) + (
+        "proc_tree", "run_until", "guest_drop_recording", "vm_copy_video", "do_record")
+
+
+def _until(cond, seconds=60):
+    """Waits for a sign (cond() is true), looking twenty times a second; False when it never came."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return bool(cond())
+
+
+def _ended(pid, seconds=30):
+    return _until(lambda: not _alive(pid), seconds)
+
+
+# The Mac's own ffmpeg, but for the step the file $STEP_DIR/slow names (convert: the stream made an MP4; blank: the
+# stretches made black; copy: the VM's file on its way, the stand-in ssh's), which writes a part of what it makes, says
+# which process it is ($STEP_DIR/pid) and never ends.
+SLOW_FFMPEG = r"""#!/bin/bash
+slow="$(cat "$STEP_DIR/slow" 2>/dev/null)"
+case "$slow: $*" in "convert: "*" -c copy "*|"blank: "*drawbox*)
+  printf 'part of a video' > "${!#}"
+  echo $$ > "$STEP_DIR/pid.new"; mv "$STEP_DIR/pid.new" "$STEP_DIR/pid"
+  exec sleep 600 ;;
+esac
+exec "$REAL_FFMPEG" "$@"
+"""
+SLOW_SSH = r"""#!/bin/bash
+# The stand-in VM: it hands over the video $GUEST_VIDEO, or (copy) its first half and then nothing more.
+case "$*" in *"cat '"*) ;; *) exit 0 ;; esac
+if [ "$(cat "$STEP_DIR/slow" 2>/dev/null)" = copy ]; then
+  head -c "$(($(stat -f %z "$GUEST_VIDEO") / 2))" "$GUEST_VIDEO"
+  echo $$ > "$STEP_DIR/pid.new"; mv "$STEP_DIR/pid.new" "$STEP_DIR/pid"
+  exec sleep 600
+fi
+exec cat "$GUEST_VIDEO"
+"""
+# A recorder that was recording when it's first asked to stop, and isn't after.
+RECORDER = r"""
+ssh_base() { SSH_ARGS=(x); }
+gssh() {
+  echo "GSSH $*" >> "$TD/calls"
+  case "$*" in *"desktop-record stop"*)
+    if [ -e "$TD/stopped" ]; then echo "not recording"; else : > "$TD/stopped"; printf '%s\n' "$RECORDER_SAYS"; fi ;; esac
+}
+"""
+
+
+def stop_scene(name, mode, how, step, white):
+    """A recording a secret was on screen during (the first seconds of a white video), its `record stop` ended HOW while
+    STEP ran, and what the Mac has then, what `recordings` says of it, and what a second `record stop` makes of it."""
+    td = tempfile.mkdtemp(prefix="mcomp-rec-stop-")
+    rec, run, tools = (os.path.join(td, x) for x in ("rec", "run", "tools"))
+    for d in (rec, run, tools):
+        os.makedirs(d)
+    for tool, text in (("ffmpeg", SLOW_FFMPEG), ("ssh", SLOW_SSH)):
+        with open(os.path.join(tools, tool), "w") as f:
+            f.write(text)
+        os.chmod(os.path.join(tools, tool), 0o755)
+    started = time.time() - 6
+    with open(os.path.join(run, "capture-shields.jsonl"), "w") as f:
+        for ev, t in (("start", started + 1.0), ("end", started + 1.2)):
+            f.write(json.dumps({"event": ev, "id": "s1", "t": t}) + "\n")
+    with open(os.path.join(run, "manual-recording"), "w") as f:      # as v0.8.0 wrote it
+        f.write(f"name={name}\nmode={mode}\ndir={rec}\n" + (f"pid={os.getpid()}9999\n" if mode == "host" else "")
+                + f"started={started:.2f}\nfps=10\nquality=standard\n")
+    if mode == "host":
+        shutil.copy(white + ".mkv", os.path.join(rec, name + ".mkv"))
+    env = {"MCOMP_EVENTS_DIR": os.path.join(td, "events"), "PATH": tools + os.pathsep + os.environ["PATH"],
+           "STEP_DIR": td, "REAL_FFMPEG": shutil.which("ffmpeg"), "GUEST_VIDEO": white + ".mp4",
+           "RECORDER_SAYS": f"stream:{name}" if mode == "host" else f"/home/u/metacomputer-runs/manual/{name}.mp4",
+           "MCOMP_RUN_DIR": run, "MCOMP_LOCK_DIR": os.path.join(td, "locks")}
+    script = lambda body: cli_script(td, record_funcs() + ("do_recordings",), RECORDER + body,  # noqa: E731
+                                     cfg=f'RECORD_DIR="{rec}"; IMPORT_MIN_FREE_GB=0')
+    videos = lambda: sorted(n for n in os.listdir(rec) if n.endswith((".mp4", ".mkv")))     # noqa: E731
+    got = {"td": td}
+    pid = None
+    try:
+        with open(os.path.join(td, "slow"), "w") as f:
+            f.write(step)
+        with open(os.path.join(td, "said"), "w") as said:
+            # In a session of its own, as a terminal's job is, with Ctrl-C as a terminal leaves it.
+            p = subprocess.Popen([sys.executable, "-c", "import os, signal, sys; signal.signal(signal.SIGINT, "
+                                  "signal.SIG_DFL); os.execv('/bin/bash', ['/bin/bash', '-c', sys.argv[1]])",
+                                  script("do_record stop; echo WENT-ON")], stdin=subprocess.DEVNULL, stdout=said,
+                                 stderr=said, start_new_session=True, env=dict(os.environ, **env))
+        got["reached"] = _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None) and p.poll() is None
+        if not got["reached"]:
+            p.wait()
+            got["said"] = open(os.path.join(td, "said")).read()
+            return got
+        pid = int(open(os.path.join(td, "pid")).read())
+        if how in ("INT", "HUP"):
+            os.killpg(p.pid, getattr(signal, "SIG" + how))     # Ctrl-C, or a terminal that closed: the whole job
+        elif how in ("TERM", "KILL"):
+            p.send_signal(getattr(signal, "SIG" + how))        # the command alone
+        else:
+            os.killpg(p.pid, signal.SIGKILL)                   # everything at once: "job", or with "restart" ffmpeg too
+            if how == "restart":
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+        got["rc"] = p.wait(timeout=60)
+        got["gone"] = _ended(pid)
+        os.remove(os.path.join(td, "slow"))
+        got["said"] = open(os.path.join(td, "said")).read()
+        # What's left once nothing of that command runs (what finishes it waits for that too).
+        got["open"] = [n for n in videos() if not n.startswith(".")]
+        kept = [os.path.join(rec, n) for n in videos()]
+        got["kept"] = [(os.path.basename(k), oct(os.stat(k).st_mode & 0o777)) for k in kept]
+        r = run_bash(script("do_recordings"), env)
+        got["listed"] = r.stdout + r.stderr
+        r = run_bash(script("do_record stop"), env, timeout=120)
+        got["again"] = (r.returncode, r.stdout[-300:], r.stderr[-600:])
+        got["left"] = (sorted(os.listdir(rec)), os.path.exists(os.path.join(run, "manual-recording")))
+        mp4 = os.path.join(rec, name + ".mp4")
+        got["luma"] = [luma(mp4, t) for t in (0.5, 4.5)] if os.path.exists(mp4) else None
+        got["calls"] = open(os.path.join(td, "calls")).read()
+        return got
+    finally:
+        if pid is not None and _alive(pid):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        shutil.rmtree(td, ignore_errors=True)
+
+
+RID = "0a1b2c3d"        # the id of a recording that a check here notes itself
+
+
+def private(folder, name, what="unfinished", ext="mkv"):
+    """Where a recording's private file is (its id is only in its computer's record), or would be with this module's."""
+    return next(iter(glob.glob(os.path.join(glob.escape(folder), f".{name}.????????.{what}.{ext}"))),
+                os.path.join(folder, f".{name}.{RID}.{what}.{ext}"))
+
+
+def without_ids(names):
+    """The names of recordings' files, sorted, without the id in a private one."""
+    return sorted(re.sub(r"\.[0-9a-f]{8}(?=\.(unfinished|copying|blanking)\.)", "", n) for n in names)
+
+
+def luma(path, t):
+    """How bright the frame at T seconds is, 0 to 255."""
+    b = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", str(t), "-i", path, "-frames:v", "1",
+                        "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, stdin=subprocess.DEVNULL).stdout
+    return sum(b) / max(1, len(b))
+
+
+def stop_cut_short_checks():
+    """`record stop` ended while it works: nothing unchecked under a recording's name, nothing left running, nothing lost."""
+    print("# a `record stop` that was cut short")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-white-")
+    white = os.path.join(td, "white")
+    try:
+        for ext in ("mkv", "mp4"):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v",
+                            "libx264", "-pix_fmt", "yuv420p", *(["-movflags", "+faststart"] if ext == "mp4" else []),
+                            f"{white}.{ext}"], check=True, stdin=subprocess.DEVNULL)
+        words = {"INT": "Ctrl-C", "HUP": "its terminal closing", "TERM": "a SIGTERM to the command",
+                 "KILL": "the command killed", "job": "everything it runs killed", "restart": "the Mac restarting"}
+        scenes = [("host", how, "blank") for how in ("INT", "TERM", "KILL", "job", "restart")] + [
+            ("host", "HUP", "convert"), ("host", "TERM", "convert"), ("guest", "INT", "copy"), ("guest", "job", "copy"),
+            ("guest", "TERM", "blank")]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            runs = [pool.submit(stop_scene, f"s{i}", *scene, white) for i, scene in enumerate(scenes)]
+            for i, ((mode, how, step), run) in enumerate(zip(scenes, runs)):
+                g = run.result()
+                name = f"s{i}"
+                what = f"record stop, {words[how]} while it " + {"blank": "blanks the recording", "convert": "converts the "
+                       "stream", "copy": "copies the VM's video"}[step] + f" ({mode})"
+                check(f"{what}: nothing is there under the recording's name", g["reached"] and g["open"] == [], g)
+                check(f"{what}: what it ran has ended", g["reached"] and g["gone"], g)
+                check(f"{what}: what was recorded is kept, readable by you alone, and `recordings` says how to finish it",
+                      g["reached"] and g["kept"] and all(m == "0o600" for _n, m in g["kept"])
+                      and "metacomputer record stop" in g["listed"] and f"'{name}'" in g["listed"], g)
+                check(f"{what}: record stop again finishes it, black where the secret was and whole otherwise",
+                      g["reached"] and g["again"][0] == 0 and g["luma"] and g["luma"][0] < 40 and g["luma"][1] > 200
+                      and [n for n in g["left"][0] if n.endswith((".mp4", ".mkv"))] == [name + ".mp4"]
+                      and not g["left"][1], g)
+                if how == "INT":
+                    check(f"{what}: the command ends there (what called it doesn't go on)", g["reached"]
+                          and g["rc"] == -signal.SIGINT and "WENT-ON" not in g["said"], g)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+# A VM whose recorder streams the video $GUEST_VIDEO, then nothing more until it's asked to stop ($STEP_DIR/streams goes),
+# and which hands that video over as one of its own (FAKE_VM=down: it can't be reached; quiet: it takes the question and
+# says nothing; gone: it doesn't hand it over; half: only its first half).
+STREAMING_SSH = r"""#!/bin/bash
+said="$*"
+case "$said" in
+  *"cat '"*) case "${FAKE_VM:-up}" in down) exit 255 ;; quiet) exec sleep 600 ;; gone) exit 1 ;;
+      half) head -c "$(($(wc -c < "$GUEST_VIDEO") / 2))" "$GUEST_VIDEO"; exit 1 ;; *) exec cat "$GUEST_VIDEO" ;; esac ;;
+  *"desktop-record stream '"*) [ "${FAKE_VM:-up}" != fails ] || exit 1 ;;
+  *) exit 0 ;;
+esac
+name="${said#*desktop-record stream ?}"
+[ "${FAKE_VM:-up}" != late ] || until [ -e "$STEP_DIR/answer" ]; do sleep 0.05; done
+printf '%s' "${name%%[!A-Za-z0-9_-]*}" > "$STEP_DIR/streams"
+cat "$GUEST_VIDEO"
+while [ -e "$STEP_DIR/streams" ]; do sleep 0.05; done
+"""
+STREAMING_VM = r"""
+ssh_base() { SSH_ARGS=(x); }
+gssh() { # FAKE_VM=down: it can't be reached; fails: its recorder doesn't start; cut: the command is killed before it hears
+  # that it has begun; late: the recorder answers, and begins, once there's a file called answer (asked: it has been asked)
+  [ "${FAKE_VM:-up}" != down ] || return 255
+  case "${FAKE_VM:-up} $*" in "fails "*"desktop-record start"*) return 1 ;; esac
+  case "${FAKE_VM:-up} $*" in "late "*"desktop-record sta"*) : > "$TD/asked"; until [ -e "$TD/answer" ]; do sleep 0.05; done ;; esac
+  case "$*" in
+    *"desktop-record status"*)
+      [ "${FAKE_VM:-up}" != cut ] || { until [ -e "$TD/streams" ]; do sleep 0.05; done; kill -KILL $$; }
+      [ ! -e "$TD/streams" ] || echo "recording stream:$(cat "$TD/streams")"
+      [ ! -e "$TD/records" ] || echo "recording $GUEST_RUN_DIR/manual/$(cat "$TD/records").mp4 (64x64 @ 10 fps)" ;;
+    *"desktop-record start '"*) said="$*"; said="${said#*desktop-record start ?}"
+      printf '%s' "${said%%[!A-Za-z0-9_-]*}" > "$TD/records"
+      [ "${FAKE_VM:-up}" != cut ] || kill -KILL $$ ;;
+    *"desktop-record stop"*) if [ -e "$TD/streams" ]; then echo "stream:$(cat "$TD/streams")"; rm -f "$TD/streams"
+                             elif [ -e "$TD/records" ]; then echo "$GUEST_RUN_DIR/manual/$(cat "$TD/records").mp4"; rm -f "$TD/records"
+                             else echo "not recording"; fi ;;
+    *"wc -c"*) shift; bash -c "${*//$GUEST_RUN_DIR/$TD/guest}" ;;        # (its own files are in $TD/guest)
+  esac
+}
+exec 6</dev/null
+"""
+
+
+class Computer:
+    """A computer of its own in TD, for `metacomputer record`: its run folder and its VM, whose recorder makes VIDEO; its
+    recordings go to REC, where another's may go too."""
+
+    def __init__(self, td, rec, video):
+        self.td, self.rec, self.run, tools = td, rec, os.path.join(td, "run"), os.path.join(td, "tools")
+        self.state = os.path.join(self.run, "manual-recording")
+        for d in (rec, self.run, tools):
+            os.makedirs(d, exist_ok=True)
+        with open(os.path.join(tools, "ssh"), "w") as f:
+            f.write(STREAMING_SSH)
+        os.chmod(f.name, 0o755)
+        self.env = {"PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
+                    "MCOMP_RUN_DIR": self.run, "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
+
+    def cli(self, body, cfg="", **more):
+        """bin/metacomputer's own functions, detached stream included, against that VM."""
+        return run_bash(cli_script(self.td, record_funcs() + ("do_recordings", "do_health"), STREAMING_VM
+                                   + function(open(LIB_SH).read(), "daemonize") + body,
+                                   cfg=f'RECORD_DIR="{self.rec}"; IMPORT_MIN_FREE_GB=0; {cfg}'), dict(self.env, **more),
+                        timeout=120)
+
+
+def quiet_copy(video):
+    """RECORD_TO=guest and a VM that takes the question for its video and says nothing: `record stop` with the time it gives
+    one by default, and again once the VM answers. (20 seconds: run beside other checks.)"""
+    td = tempfile.mkdtemp(prefix="mcomp-rec-quiet-")
+    c = Computer(td, os.path.join(td, "rec"), video)
+    try:
+        c.cli("do_record start hush", "RECORD_TO=guest")
+        t0 = time.monotonic()
+        r = c.cli("do_record stop", FAKE_VM="quiet")
+        got = {"rc": r.returncode, "said": r.stderr[-500:], "took": round(time.monotonic() - t0, 1),
+               "waits": os.path.exists(c.state), "calls": os.path.exists(os.path.join(td, "calls"))}
+        r = c.cli("do_record stop")
+        return {**got, "again": r.returncode, "left": sorted(n for n in os.listdir(c.rec) if not n.endswith(".log"))}
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def own_name_checks():
+    """A recording until it has its own name, a step at a time: `record start` and `record stop` with a VM whose recorder
+    really streams, then what can stand in the way of the last steps, and the record this Mac keeps meanwhile."""
+    print("# a recording until it has its own name")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-own-")
+    rec, run, tools, state = (os.path.join(td, x) for x in ("rec", "run", "tools", "run/manual-recording"))
+    for d in (rec, run, tools):
+        os.makedirs(d)
+    video, umask = os.path.join(td, "white.mkv"), os.umask(0o022)
+    env = {"PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video, "MCOMP_RUN_DIR": run,
+           "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
+    videos = lambda: without_ids(n for n in os.listdir(rec) if not n.endswith(".log"))     # noqa: E731
+    mode_of = lambda p: stat.S_IMODE(os.lstat(p).st_mode)     # noqa: E731
+
+    def cli(body, cfg="", **more):
+        """bin/metacomputer's own functions, detached stream included, against that VM."""
+        return run_bash(cli_script(td, record_funcs() + ("do_recordings", "do_health"), STREAMING_VM
+                                   + function(open(LIB_SH).read(), "daemonize") + body,
+                                   cfg=f'RECORD_DIR="{rec}"; IMPORT_MIN_FREE_GB=0; {cfg}'), dict(env, **more), timeout=120)
+
+    def noted(name, **more):
+        """This Mac's record of a recording that began six seconds ago and has ended; its stream is here (mode="guest": half
+        of its video, from a copy that was cut short)."""
+        with open(state, "w") as f:
+            f.writelines(f"{k}={v}\n" for k, v in {"format": 2, "id": RID, "name": name, "mode": "host", "dir": rec,
+                         "fps": 10, "quality": "standard", "started": f"{time.time() - 6:.2f}", "unsure": 0, "pid": 1,
+                         "stopping": f"{time.time():.2f}", "ended": f"{time.time():.2f}", **more}.items())
+        half = more.get("mode") == "guest"
+        stream = os.path.join(rec, f".{name}.{RID}.copying.mp4" if half else f".{name}.{RID}.unfinished.mkv")
+        with open(video, "rb") as v, open(stream, "wb") as f:
+            f.write(v.read(os.path.getsize(video) // 2 if half else -1))
+        os.chmod(stream, 0o600)
+        return stream
+
+    def shown(begin, end):
+        """A secret was on screen from BEGIN to END seconds ago."""
+        with open(os.path.join(run, "capture-shields.jsonl"), "w") as f:
+            for ev, t in (("start", begin), ("end", end)):
+                f.write(json.dumps({"event": ev, "id": "s1", "t": time.time() - t}) + "\n")
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        with open(os.path.join(tools, "ssh"), "w") as f:
+            f.write(STREAMING_SSH)
+        os.chmod(f.name, 0o755)
+        beside = concurrent.futures.ThreadPoolExecutor(1)
+        quiet = beside.submit(quiet_copy, video)
+        beside.shutdown(wait=False)
+
+        # From start to stop.
+        r = cli("do_record start live")
+        stream = private(rec, "live")
+        came = os.path.exists(stream) and _until(lambda: os.path.getsize(stream) == os.path.getsize(video))
+        said = open(state).read() if os.path.exists(state) else ""
+        listed = cli("do_recordings; do_record status; do_health", 'mc_guest() { :; }; vm_exists() { :; }; '
+                     'vm_status() { echo running; }; netgw_alive() { :; }')
+        check("record start: what the VM streams goes into a private file, yours alone, as it comes; it's recording, not "
+              "unfinished", r.returncode == 0 and came and videos() == [".live.unfinished.mkv", ".live.unfinished.mp4"]
+              and mode_of(stream) == mode_of(private(rec, "live", ext="mp4")) == 0o600
+              and "recording live (host" in listed.stdout and "unfinished" not in listed.stdout
+              and '"expected": true' in listed.stdout and '"running": true' in listed.stdout,
+              (r.returncode, r.stderr, videos(), listed.stdout, listed.stderr))
+        check("...what's known of it is noted, how far its start may be off too", all(f"\n{k}=" in "\n" + said for k in (
+            "format", "id", "name", "mode", "dir", "started", "fps", "quality", "pid"))
+              and re.search(r"^unsure=(0\.[5-9]|[1-9])", said, re.M), said)
+        r = cli("do_record start other")
+        check("...and a second one is refused while it records", r.returncode != 0 and "already recording (live)" in r.stderr
+              and videos() == [".live.unfinished.mkv", ".live.unfinished.mp4"], (r.returncode, r.stderr))
+        pid = re.search(r"^pid=(\d+)$", said, re.M)
+        r = cli("do_record stop")
+        side = json.load(open(os.path.join(rec, "live.json"))) if os.path.exists(os.path.join(rec, "live.json")) else {}
+        check("record stop: it has its own name, with the rights of any file you make, its description, and nothing is left "
+              "of the private one", r.returncode == 0 and videos() == ["live.json", "live.mp4"] and not os.path.exists(state)
+              and mode_of(os.path.join(rec, "live.mp4")) == 0o644 and 4 < (side.get("duration_s") or 0) < 6
+              and "stream_ended_early" not in side and pid and _ended(int(pid[1])), (r.returncode, r.stderr, videos(), side))
+
+        # Its two ends: what was on screen is known by this Mac's clock, so how late the recorder may have begun counts, and
+        # how long the stream went on.
+        def begun(name, ago, vm):
+            """A recording by NAME that streams and began AGO seconds before now, as far as its record says."""
+            r = cli(f"do_record start {name}", FAKE_VM=vm)
+            _until(lambda: os.path.getsize(private(rec, name)) == os.path.getsize(video))
+            said, at = open(state).read(), time.time() - ago
+            with open(state, "w") as f:
+                f.write(re.sub(r"(?m)^started=.*$", f"started={at:.2f}", said))
+            return r, at
+        r, at = begun("early", 6, "cut")
+        shown(time.time() - at - 3.6, time.time() - at - 3.8)
+        r2 = cli("do_record stop")
+        mp4 = os.path.join(rec, "early.mp4")
+        check("a record start that was killed before the VM's recorder had answered: record stop finishes that recording, and "
+              "what it blanks allows for a recorder that took its time", r.returncode == -signal.SIGKILL
+              and r2.returncode == 0 and os.path.exists(mp4) and luma(mp4, 0.5) < 40, (r.returncode, r2.returncode, r2.stderr))
+        r, at = begun("late", 3, "up")
+        with open(os.path.join(run, "capture-shields.jsonl"), "w") as f:
+            f.write(json.dumps({"event": "start", "id": "s2", "t": at + 2.5}) + "\n")
+        r2 = cli("do_record stop", FAKE_VM="down")
+        mp4 = os.path.join(rec, "late.mp4")
+        check("a VM that can't be reached to stop its recorder: a secret still on screen is blanked until the stream was cut, "
+              "not until the VM was asked", r.returncode == 0 and r2.returncode == 0 and "the stream was cut" in r2.stderr
+              and "blanked 1 stretch" in r2.stderr and os.path.exists(mp4) and luma(mp4, 4.0) < 40, (r2.returncode, r2.stderr))
+        os.remove(os.path.join(td, "streams"))
+        os.remove(os.path.join(run, "capture-shields.jsonl"))
+
+        # A video that's still in the VM (RECORD_TO=guest) waits for a VM that can't be reached, as after the Mac restarted.
+        waits = {}
+        for what, vm, more in (("stop", "down", {"ended": ""}), ("copy", "down", {}), ("quiet copy", "quiet", {})):
+            noted("there", mode="guest", **more)
+            r = cli("do_record stop; echo WENT-ON", "MCOMP_RECORD_WAIT=1", FAKE_VM=vm)
+            waits[what] = (r.returncode, r.stderr, os.path.exists(state), [n for n in videos() if "there" in n],
+                           cli("do_recordings").stdout)
+        check("RECORD_TO=guest, a VM that can't be reached to stop its recorder, or to copy its video: record stop says so and "
+              "keeps its record of it, and nothing has its name yet", all(w[0] != 0 and "which can't be reached" in w[1]
+              and w[2] and "there.mp4" not in w[3] and "Its video is still in the VM" in w[4] for w in waits.values())
+              and not os.path.exists(os.path.join(td, "calls")), waits)
+        r = cli("do_record stop")
+        check("...the next record stop finishes it", r.returncode == 0 and not os.path.exists(state)
+              and [n for n in videos() if "there" in n] == ["there.json", "there.mp4"]
+              and os.path.getsize(os.path.join(rec, "there.mp4")) == os.path.getsize(video), (r.returncode, r.stderr, videos()))
+        half = os.path.getsize(noted("half", mode="guest"))
+        r = cli("do_record stop", FAKE_VM="down")
+        r2 = cli("do_record stop", FAKE_VM="gone")
+        check("...or, when the VM hasn't got it any more, keeps what had arrived before the first one was interrupted",
+              r.returncode != 0 and r2.returncode != 0 and "what arrived is kept" in r2.stderr and not os.path.exists(state)
+              and [n for n in videos() if "half" in n] == ["half.mp4"]
+              and os.path.getsize(os.path.join(rec, "half.mp4")) == half, (r.stderr, r2.returncode, r2.stderr, videos()))
+        os.remove(os.path.join(td, "calls"))
+
+        g = quiet.result()
+        check("...as it waits for one that takes the question and says nothing, with the time a copy gets by default",
+              g["rc"] != 0 and "which can't be reached" in g["said"] and g["waits"] and not g["calls"] and g["again"] == 0
+              and g["left"] == ["hush.json", "hush.mp4"], g)
+
+        # What stands in the way: another file by its name, no room, no ffmpeg. It waits, and nothing is lost.
+        noted("taken")
+        with open(os.path.join(rec, "taken.mp4"), "w") as f:
+            f.write("yours")
+        r = cli("do_record stop")
+        kept = [n for n in videos() if "taken" in n]
+        check("a file that has its name already is never replaced: record stop says so, and it waits", r.returncode != 0
+              and "move it away first" in r.stderr and open(f.name).read() == "yours" and os.path.exists(state)
+              and kept == [".taken.unfinished.mp4", "taken.mp4"], (r.returncode, r.stderr, kept))
+        r = cli("do_record start taken2")
+        check("...the next record start tries it first, and starts none while it can't be finished", r.returncode != 0
+              and "no new recording was started" in r.stderr and "'taken'" in r.stderr and not os.path.exists(
+                  os.path.join(td, "streams")), (r.returncode, r.stdout, r.stderr))
+        os.rename(f.name, os.path.join(td, "yours.mp4"))
+        r = cli("do_record stop")
+        check("...and it's finished once that's moved away", r.returncode == 0 and "taken.mp4" in videos()
+              and ".taken.unfinished.mp4" not in videos(), (r.returncode, r.stderr, videos()))
+        broken = os.path.join(td, "broken")
+        os.makedirs(broken)
+        for tool in ("ffmpeg", "ffprobe"):
+            with open(os.path.join(broken, tool), "w") as f:
+                f.write("#!/bin/bash\nkill -ABRT $$\n")
+            os.chmod(f.name, 0o755)
+        for what, cfg, more, words in (
+                ("no room to blank it above the reserve", "IMPORT_MIN_FREE_GB=99999999", {}, "IMPORT_MIN_FREE_GB"),
+                ("no ffmpeg", "", {"PATH": f"{os.path.join(td, 'none')}:/usr/bin:/bin:/usr/sbin:/sbin"}, "brew install ffmpeg"),
+                ("an ffmpeg that doesn't run", "", {"PATH": broken + os.pathsep + env["PATH"]}, "brew reinstall ffmpeg")):
+            name = "wait" + str(len(what))
+            stream = noted(name)
+            shown(5.5, 5.4)
+            r = cli("do_record stop", cfg, **more)
+            check(f"{what} where a secret was on screen: it isn't removed and has no name of its own yet, and record stop "
+                  "says what to do", r.returncode != 0 and [n for n in videos() if name in n] == [f".{name}.unfinished.mkv"]
+                  and words in r.stderr and "Nothing of it is lost" in r.stderr
+                  and not os.path.exists(os.path.join(td, "calls")), (r.returncode, r.stderr[-700:], videos()))
+            r = cli("do_record stop")
+            mp4 = os.path.join(rec, name + ".mp4")
+            check("...and the next record stop finishes it, black where the secret was", r.returncode == 0
+                  and os.path.exists(mp4) and luma(mp4, 0.5) < 40 and luma(mp4, 4.5) > 200, (r.returncode, r.stderr[-500:]))
+        os.remove(os.path.join(run, "capture-shields.jsonl"))
+        leaving = os.path.join(td, "leaving")
+        os.makedirs(leaving)
+        for what, step in (("converted", "*-fs*"), ("blanked", "*drawbox*")):
+            noted(what)
+            with open(os.path.join(leaving, "ffmpeg"), "w") as f:
+                f.write(f'#!/bin/bash\n"{shutil.which("ffmpeg")}" "$@" && case "$*" in {step}) mv "{rec}" "{rec}.away" ;; esac\n')
+            os.chmod(f.name, 0o755)
+            if what == "blanked":
+                shown(5.5, 5.4)
+            r = cli("do_record stop", PATH=leaving + os.pathsep + env["PATH"])
+            left = os.path.isdir(rec + ".away") and os.path.exists(state)
+            if os.path.isdir(rec + ".away"):
+                os.rename(rec + ".away", rec)
+            r2 = cli("do_record stop")
+            mp4 = os.path.join(rec, what + ".mp4")
+            check(f"its drive goes away once it's {what}: record stop says that it waits, and the next one finishes it",
+                  r.returncode != 0 and left and "is the drive connected?" in r.stderr and "Nothing of it is lost" in r.stderr
+                  and "removed" not in r.stderr and r2.returncode == 0 and [n for n in videos() if what in n]
+                  == [what + ".json", what + ".mp4"] and (luma(mp4, 0.5) < 40) == (what == "blanked") and luma(mp4, 4.5) > 200,
+                  (r.returncode, r.stderr[-700:], left, r2.returncode, r2.stderr[-500:], videos()))
+        shown(5.5, 5.4)
+        r = cli(f'record_blank "{private(rec, "absent", ext="mp4")}" {time.time() - 6:.2f} {time.time():.2f}; echo "rc=$?"')
+        check("...as it waits when the file isn't there just as it's to be blanked: that isn't one with nothing to blank",
+              "rc=3" in r.stdout and "is the drive connected?" in r.stderr, (r.stdout, r.stderr))
+        os.remove(os.path.join(run, "capture-shields.jsonl"))
+        noted("gone", dir=os.path.join(td, "unplugged"))
+        r = cli("do_record stop")
+        check("its folder isn't there (a drive that isn't connected): said, and it waits", r.returncode != 0
+              and "is the drive connected?" in r.stderr and os.path.exists(state), (r.returncode, r.stderr))
+        os.remove(state)
+        r = cli("do_record start .hidden")
+        r2 = cli("do_record start gone")
+        check("a name that starts with a dot is refused, and so is one that a recording there will have", r.returncode != 0
+              and "don't start with a dot" in r.stderr and r2.returncode != 0 and "has a recording called gone already"
+              in r2.stderr and not os.path.exists(state), (r.stderr, r2.stderr))
+
+        # The parts, on their own.
+        own = lambda *a: subprocess.run([sys.executable, REC, *a], capture_output=True, text=True, timeout=60)    # noqa: E731
+        with open(state, "w") as f:
+            f.write("format=2\nname=x\nmode=host\npid=1\n")
+        other = subprocess.Popen(["sleep", "60"])
+        try:
+            with open(state + ".stream", "w") as f:
+                f.write(f"{other.pid}\n")
+            r, r2 = own("streaming", state), own("end-stream", state, "--wait", "30")
+            check("a pid that another program has by now isn't taken for the stream: not waited for, not ended",
+                  r.returncode == 1 and r2.returncode == 0 and other.poll() is None, (r.returncode, r2.returncode, other.poll()))
+        finally:
+            other.kill()
+            other.wait()
+        r = own("note", state, "named=mp4", "why=")
+        whole = open(state).read()
+        bad = [own("note", state, w).returncode for w in ("no equals", "UPPER=1", "a=two\nlines")]
+        os.remove(state)
+        check("note: a word changed or added, the rest kept, the file yours alone; anything that isn't KEY=VALUE on a line "
+              "is refused, and so is a record that isn't there", r.returncode == 0 and whole
+              == "format=2\nname=x\nmode=host\npid=1\nnamed=mp4\nwhy=\n" and bad == [2, 2, 2]
+              and own("note", state, "a=b").returncode == 1 and not os.path.exists(state), (r.returncode, whole, bad))
+        mp4, t0 = os.path.join(rec, "live.mp4"), time.time() - 3600
+        r = own("sidecar", mp4, "--name", "live", "--started", f"{t0:.0f}", "--ended", f"{t0 + 1800:.0f}", "--fps", "10",
+                "--quality", "standard", "--mode", "host", "--vm", "t", "--ended-late")
+        side = json.load(open(os.path.join(rec, "live.json")))
+        at = [time.mktime(time.strptime(side[k][:19], "%Y-%m-%dT%H:%M:%S")) for k in ("started_at", "ended_at")]
+        import events
+        ev = events.recording_event(mp4)
+        check("a recording that had ended by the time it was stopped again: its end is told from its length, which the "
+              "description file says, and which its event leaves out", r.returncode == 0 and 4 <= at[1] - at[0] <= 6
+              and "video's own length" in str(side.get("end_estimated")) and ev["message"] == "Recording 'live' saved"
+              and ev["data"]["duration_s"] is None and ev["data"]["key_moments"] is None, (r.stderr, side, ev))
+
+        # vm delete: the record of what was on screen goes with the computer, so its recording is finished first.
+        got = {}
+        for what, stop, force in (("none", "false", 0), ("done", 'rm -f "$RUN_DIR/manual-recording"', 0), ("stuck", "false", 0),
+                                  ("forced", "false", 1)):
+            if what != "none":
+                with open(state, "w") as f:
+                    f.write(f"format=2\nid={RID}\nname=x\ndir={rec}\n")
+                with open(os.path.join(rec, f".x.{RID}.unfinished.mkv"), "w") as f:
+                    f.write("a part")
+            r = run_bash(cli_script(td, record_funcs(), vm_delete_step()
+                                    + f"do_record() {{ echo STOP; {stop}; }}\nforce={force}\nvm_delete_recording; echo WENT-ON"), env)
+            got[what] = ("STOP" in r.stdout, "WENT-ON" in r.stdout, r.stderr.strip())
+        check("vm delete finishes the computer's recording first; one that can't be stops it before anything is deleted, "
+              "unless --force", got["none"] == (False, True, "") and got["done"] == (True, True, "")
+              and got["stuck"][:2] == (True, False) and "Nothing was deleted" in got["stuck"][2]
+              and got["forced"][:2] == (True, True) and "stays unfinished" in got["forced"][2], got)
+    finally:
+        os.umask(umask)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(td, "streams"))          # (the stand-in recorder ends)
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def starting_checks():
+    """`record start` until the VM's recorder has answered it: a health check and the listing leave that recording alone,
+    and one whose start was cut short shows up."""
+    print("# a recording that is only starting")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-starting-")
+    video, me = os.path.join(td, "white.mkv"), os.getpid()
+
+    def computer(name):
+        return Computer(os.path.join(td, name), os.path.join(td, name, "rec"), video)
+
+    def look(c):
+        """What a health check says of its recording (that there should be one, that there is), and what the listing calls
+        unfinished."""
+        r = c.cli("mc_guest() { :; }; vm_exists() { :; }; vm_status() { echo running; }; netgw_alive() { :; }\n"
+                  "do_health; do_recordings")
+        said = re.search(r'"recording": (\{.*?\})', r.stdout)
+        said = json.loads(said[1]) if said else {}
+        return said.get("expected"), said.get("running"), re.findall(r"^unfinished: '(\w+)'", r.stdout, re.M)
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        got = {}
+        for mode in ("host", "guest"):
+            c = computer(mode)
+            with concurrent.futures.ThreadPoolExecutor(1) as beside:
+                start = beside.submit(c.cli, "do_record start slow", f"RECORD_TO={mode}", FAKE_VM="late")
+                try:
+                    asked = _until(lambda: os.path.exists(os.path.join(c.td, "asked")))
+                    during = look(c)
+                finally:
+                    open(os.path.join(c.td, "answer"), "w").close()
+            got[mode] = asked, during, start.result().returncode, look(c)
+            c.cli("do_record stop")
+        check("while record start waits for the VM's recorder, a health check expects no recording yet and the listing calls "
+              "none unfinished; once the recorder has answered, it's watched",
+              all(v == (True, (False, None, []), 0, (True, True, [])) for v in got.values()), got)
+        got = {}
+        for mode in ("host", "guest"):
+            c = computer("cut-" + mode)
+            rc = c.cli("do_record start cut", f"RECORD_TO={mode}", FAKE_VM="cut").returncode
+            got[mode] = rc, look(c)
+        check("a record start that was killed: its recording is watched as any other, and the listing says of one that stays "
+              "in the VM how to finish it", got == {"host": (-signal.SIGKILL, (True, True, [])),
+                                                    "guest": (-signal.SIGKILL, (True, True, ["cut"]))}, got)
+        os.remove(os.path.join(td, "cut-host", "streams"))
+        c, got = computer("cut-host"), {}
+        ended = _until(lambda: c.cli("record_streaming").returncode != 0)
+        got["its stream ended"] = ended, look(c)
+        for what, ago in (("just now", 5), ("an hour ago", 3600)):
+            with open(c.state, "w") as f:
+                f.write(f"format=2\nname=old\nmode=guest\ndir={c.rec}\nstarted={time.time() - ago:.2f}\nstarting={me}\n")
+            got[what] = look(c)
+        check("...nor does it hide for ever: once its stream has ended, or its start's pid is another program's, it shows",
+              got == {"its stream ended": (True, (True, False, ["cut"])), "just now": (False, None, []),
+                      "an hour ago": (True, False, ["old"])}, got)
+    finally:
+        for name in ("host", "guest", "cut-host", "cut-guest"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(td, name, "streams"))        # (the stand-in recorder ends)
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def two_computers_checks():
+    """Two computers whose recordings go to one folder, as every computer's of a checkout do: from its start on, a name is
+    one recording's, and whatever happened before, neither's stop touches the other's files."""
+    print("# two computers that record into one folder")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-two-")
+    rec, umask = os.path.join(td, "rec"), os.umask(0o022)
+    white, grey = os.path.join(td, "white.mkv"), os.path.join(td, "grey.mkv")
+
+    def files(word):
+        """What the folder holds by a name: {file: its size and when it last changed}."""
+        return {n: (st.st_size, st.st_mtime_ns) for n in os.listdir(rec) if word in n and not n.endswith(".log")
+                for st in (os.stat(os.path.join(rec, n)),)}
+
+    def shown(c, begin, end):
+        """A secret was on screen of C from BEGIN to END seconds ago."""
+        with open(os.path.join(c.run, "capture-shields.jsonl"), "w") as f:
+            for ev, t in (("start", begin), ("end", end)):
+                f.write(json.dumps({"event": ev, "id": "s1", "t": time.time() - t}) + "\n")
+
+    def noted(c, **said):
+        with open(c.state, "w") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+    try:
+        for path, colour in ((white, "white"), (grey, "gray")):
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={colour}:s=64x64:d=5:r=10", "-c:v",
+                            "libx264", "-pix_fmt", "yuv420p", path], check=True, stdin=subprocess.DEVNULL)
+
+        # The name is taken from the start on, wherever the first one's video is meanwhile.
+        def taken(one):
+            a, b, name = Computer(os.path.join(td, "a-" + one), rec, white), Computer(os.path.join(td, "b-" + one), rec, grey), \
+                "demo-" + one
+            r = a.cli(f"do_record start {name}", f"RECORD_TO={one}")
+            if one == "host":
+                _until(lambda: os.path.getsize(white) in [size for size, _t in files(name).values()])
+            before, got = files(name), {}
+            for two in ("host", "guest"):
+                r2 = b.cli(f"do_record start {name}", f"RECORD_TO={two}")
+                got[two] = r2.returncode != 0 and "pick another name" in r2.stderr, os.path.exists(b.state), files(name) == before
+            r3 = a.cli("do_record stop")
+            return r.returncode, got, r3.returncode, without_ids(files(name)), os.path.exists(a.state)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            got = dict(zip(("host", "guest"), pool.map(taken, ("host", "guest"))))
+        check("a name that a recording has on one computer is taken on every other from its start, in the VM or here: a second "
+              "record start there says so, notes nothing and changes nothing", all(v[0] == 0 and v[1] == {
+                  "host": (True, False, True), "guest": (True, False, True)} for v in got.values()), got)
+        check("...and the first is finished as ever", all(v[2:] == (0, [f"demo-{m}.json", f"demo-{m}.mp4"], False)
+                                                         for m, v in got.items()), got)
+        a, b = Computer(os.path.join(td, "a"), rec, white), Computer(os.path.join(td, "b"), rec, grey)
+        r = b.cli(f'record_id() {{ : > "{rec}/.race.0badcafe.unfinished.mp4"; printf 0123abcd; }}\ndo_record start race',
+                  "RECORD_TO=guest")
+        check("two that start at once: one that finds another's name taken once its own file is there gives up, and leaves "
+              "nothing of its own", r.returncode != 0 and "pick another name" in r.stderr and not os.path.exists(b.state)
+              and list(files("race")) == [".race.0badcafe.unfinished.mp4"], (r.returncode, r.stderr, files("race")))
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(b.state)
+        got = {}
+        for mode in ("host", "guest"):
+            r = b.cli("do_record start nothing", f"RECORD_TO={mode}", FAKE_VM="fails")
+            got[mode] = r.returncode != 0, os.path.exists(b.state), files("nothing")
+        check("a start whose recorder doesn't come up takes no name", all(v == (True, False, {}) for v in got.values()), got)
+
+        # One of an earlier version, noted before names were kept for recordings, beside another computer's by that name:
+        # both wait (no ffmpeg), and each is then finished with its own video and what was on its own screen.
+        t = time.time()
+        words = {"name": "both", "mode": "guest", "dir": rec, "started": f"{t - 6:.2f}", "fps": 10, "quality": "standard"}
+        noted(a, **words)                                                                         # as v0.8.0 wrote it
+        noted(b, format=2, id="0badcafe", unsure=0, stopping=f"{t:.2f}", ended=f"{t:.2f}", **words)
+        with open(os.path.join(rec, ".both.0badcafe.copying.mp4"), "wb") as f:                    # (half of it is here)
+            f.write(open(grey, "rb").read()[:os.path.getsize(grey) // 2])
+        open(os.path.join(a.td, "records"), "w").write("both")
+        shown(a, 5.5, 5.4)
+        shown(b, 1.7, 1.6)
+        waits = [c.cli("do_record stop", PATH=f"{c.td}/tools:/usr/bin:/bin:/usr/sbin:/sbin") for c in (a, b)]
+        left = without_ids(files("both"))
+        r, r2 = a.cli("do_record stop"), b.cli("do_record stop")
+        mp4, moved = os.path.join(rec, "both.mp4"), os.path.join(td, "first.mp4")
+        first = [round(luma(mp4, at)) for at in (0.5, 4.5)] if os.path.exists(mp4) else None
+        if first:
+            os.rename(mp4, moved)
+        r3 = b.cli("do_record stop")
+        second = [round(luma(mp4, at)) for at in (0.5, 4.5)] if os.path.exists(mp4) else None
+        check("two unfinished ones by one name: each computer's stays its own while they wait",
+              all(w.returncode != 0 and "Nothing of it is lost" in w.stderr for w in waits)
+              and left == [".both.unfinished.mp4", ".both.unfinished.mp4"], ([w.stderr[-300:] for w in waits], left))
+        check("...the first to be finished gets the name, black where its own screen showed a secret; the other says whose way "
+              "it's in", r.returncode == 0 and first and first[0] < 40 and first[1] > 200 and r2.returncode != 0
+              and "move it away first" in r2.stderr, (r.returncode, r.stderr[-300:], first, r2.stderr[-300:]))
+        check("...and is finished from its own video and its own screen once that's moved away", r3.returncode == 0 and second
+              and 100 < second[0] < 160 and second[1] < 40 and not os.path.exists(b.state),
+              (r3.returncode, r3.stderr[-300:], second))
+        with open(os.path.join(rec, "old.mp4"), "w") as f, open(os.path.join(rec, "old.json"), "w") as f2:
+            f.write("another computer's")
+            f2.write("{}")
+        noted(a, **dict(words, name="old"))
+        open(os.path.join(a.td, "records"), "w").write("old")
+        r = a.cli("do_record stop")
+        check("an earlier version's record beside a finished recording of another computer's by its name: that one stays as it "
+              "is", r.returncode != 0 and "move it away first" in r.stderr
+              and open(f.name).read() == "another computer's", (r.returncode, r.stderr[-300:], list(files("old"))))
+        for c in (a, b):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(c.state)
+
+        # A video of the VM's that this Mac has no record of, and files that no computer here has a record of.
+        kinds = [f".left.0badcafe.{what}.{ext}" for what in ("unfinished", "copying", "blanking") for ext in ("mkv", "mp4")]
+        got = {}
+        for name in kinds + [".LEFT.0badcafe.copying.mp4"]:
+            with open(os.path.join(rec, name), "w") as f:
+                f.write("a part")
+            open(os.path.join(a.td, "records"), "w").write("left")
+            before = files("left")
+            r, r2 = a.cli("do_record stop"), a.cli("do_recordings; do_record start left")
+            got[name] = ("stays in the VM" in r.stderr, "pick another name" in r2.stderr, files("left") == before,
+                         f"unfinished: {f.name}." in r2.stdout)
+            os.remove(f.name)
+        check("a private file nobody here has a record of, whichever it is: it's listed, its name is taken, and a video of the "
+              "VM's by that name stays there", all(v == (True, True, True, True) for v in got.values()), got)
+        # One that begins right after its computer's record was looked for, and ends right before the next look.
+        import labconfig
+        import recording
+        run, kept, got = os.path.join(td, "late"), (labconfig.computers, recording.read_state), {}
+        late = {os.path.join(run, "manual-recording"): f"id={RID}\nname=late\n", private(rec, "late", ext="mp4"): ""}
+        os.makedirs(run)
+
+        def begins():
+            for path, text in late.items():
+                with open(path, "w") as f:
+                    f.write(text)
+
+        def ends():
+            for path in late:
+                os.remove(path)
+        try:
+            labconfig.computers = lambda: []
+            for what, look in (("begins", lambda path: (kept[1](path), begins())[0]),
+                               ("ends", lambda path: (ends(), kept[1](path))[1])):
+                recording.read_state = look
+                got[what] = [line for line in recording.unfinished(run, rec) if ".late." in line]
+        finally:
+            labconfig.computers, recording.read_state = kept
+        check("...but not one of a recording that begins or ends just then", got == {"begins": [], "ends": []}, got)
+    finally:
+        os.umask(umask)
+        for d in ("a", "b", "a-host", "b-host"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(td, d, "streams"))
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def only_in_vm_checks():
+    """vm delete of a computer that has the only whole video of a recording (RECORD_TO=guest): record stop couldn't bring it
+    here, and has nothing left to finish."""
+    print("# vm delete, and a recording that only the computer has whole")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-vmdel-")
+    video, junk = os.path.join(td, "white.mp4"), os.path.join(td, "junk.mp4")
+
+    def computer(name, made=video):
+        """One whose recorder is making NAME, which is in its folder too (as record stop finds it)."""
+        c = Computer(os.path.join(td, name), os.path.join(td, name, "rec"), made)
+        c.inside = os.path.join(c.td, "guest", "manual", name + ".mp4")
+        c.synced = os.path.join(c.td, "lab", "recordings", "guest-runs", "manual", name + ".mp4")
+        os.makedirs(os.path.dirname(c.inside))
+        c.cli(f"do_record start {name}", "RECORD_TO=guest")
+        os.makedirs(os.path.dirname(c.synced))
+        shutil.copy(made, c.inside)
+        return c
+
+    def delete(c, force=0, vm="up"):
+        """vm delete's own step: whether it goes on, and what it says."""
+        r = c.cli(vm_delete_step() + f"force={force}\nvm_delete_recording; echo WENT-ON", FAKE_VM=vm)
+        return "WENT-ON" in r.stdout, r.stderr
+
+    def refused(got, c, *words):
+        path = "/home/u/metacomputer-runs/manual/" + os.path.basename(c.inside)
+        return not got[0] and all(w in got[1] for w in ("DIE not deleting", path, "--force", "Nothing was deleted", *words))
+
+    def case(kind):
+        c = computer(kind, junk if kind == "secret" else video)
+        if kind == "answer":
+            os.remove(os.path.join(c.td, "records"))                          # its recorder had ended
+        if kind == "secret":
+            with open(os.path.join(c.run, "capture-shields.jsonl"), "w") as f:
+                f.writelines(json.dumps({"event": ev, "id": "s1", "t": time.time() + t}) + "\n"
+                             for ev, t in (("start", -0.2), ("end", -0.1)))
+        first, again = delete(c, vm={"half": "half", "nothing": "gone"}.get(kind, "up")), delete(c)
+        return {"first": refused(first, c, "recordings --sync"), "again": refused(again, c, "recordings --sync"),
+                "off": refused(delete(c, vm="down"), c, "can't be asked"), "state": os.path.exists(c.state),
+                "forced": [go and words in said and kind + ".mp4" in said for (go, said), words in
+                           ((delete(c, 1), "recording goes with"), (delete(c, 1, "down"), "recording may go with"))],
+                "said": (first, again)}, c
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=2:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        with open(junk, "wb") as f:
+            f.write(open(video, "rb").read()[:60] + b"no video after all" * 99)
+        kinds = {"half": "its copy came in part", "nothing": "nothing of it came", "answer": "the recorder didn't hand it over",
+                 "secret": "a secret was on screen and it couldn't be blanked"}
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = dict(zip(kinds, pool.map(case, kinds)))
+        for kind, what in kinds.items():
+            g = got[kind][0]
+            check(f"vm delete, {what}: it stops there, says where the video is and how to copy it, and the next one does too; so "
+                  "does one while the computer can't be asked; --force goes on, and says what goes with it",
+                  g["first"] and g["again"] and g["off"] and g["forced"] == [True, True] and not g["state"], g)
+
+        c = got["half"][1]
+        with open(c.synced, "wb") as f:
+            f.write(open(video, "rb").read()[:-1])
+        part = delete(c)
+        shutil.copy(c.inside, c.synced)
+        whole = delete(c)
+        os.remove(c.synced)
+        with open(os.path.join(c.run, "recordings-in-vm"), "a") as f:
+            f.write("yes other\n")
+        shutil.copy(video, os.path.join(os.path.dirname(c.inside), "other.mp4"))
+        two = delete(c)
+        for name in ("half", "other"):
+            os.remove(os.path.join(os.path.dirname(c.inside), name + ".mp4"))
+        gone = delete(c)
+        check("vm delete goes on without a word once recordings --sync has copied that video whole, not a part of it, and when it "
+              "isn't in the computer any more; with two, it names both", refused(part, c) and refused(two, c)
+              and "/manual/half.mp4, /home/u/metacomputer-runs/manual/other.mp4)" in two[1] and whole == gone == (True, ""),
+              (part, whole, two, gone))
+
+        # The same name again, which this time comes whole and is then moved away; a recording that came whole at once.
+        c = got["nothing"][1]
+        c.cli("do_record start nothing", "RECORD_TO=guest")
+        r = c.cli("do_record stop")
+        os.rename(os.path.join(c.rec, "nothing.mp4"), os.path.join(td, "moved.mp4"))
+        fine = computer("fine")
+        did, said = delete(fine)
+        check("vm delete goes on once a recording has come whole, wherever it is now", r.returncode == 0
+              and delete(c) == (True, "") and did and not said and os.path.exists(os.path.join(fine.rec, "fine.mp4")),
+              (r.stderr[-300:], did, said))
+
+        # Not noted here (the VM's own doing), and its name is taken here; and a note that can't be made.
+        c = Computer(os.path.join(td, "own"), os.path.join(td, "own", "rec"), video)
+        c.inside = os.path.join(c.td, "guest", "manual", "own.mp4")
+        os.makedirs(os.path.dirname(c.inside))
+        shutil.copy(video, c.inside)
+        for path, text in ((os.path.join(c.rec, "own.mp4"), "another"), (os.path.join(c.td, "records"), "own")):
+            with open(path, "w") as f:
+                f.write(text)
+        r = c.cli("do_record stop")
+        check("...and stops for one that record stop left in the VM because its name is taken here", r.returncode != 0
+              and "stays in the VM" in r.stderr and refused(delete(c), c), (r.stderr, delete(c)))
+        # The computer itself isn't there any more, or was replaced (what was only in it was copied or given up then).
+        away = c.cli(vm_delete_step() + "force=0; DP_VM=absent\nvm_delete_recording; echo WENT-ON", FAKE_VM="down")
+        r = c.cli(function(open(CLI).read(), "restore_from") + "vm_lock_or_die() { :; }\nexpect_guard() { :; }\n"
+                  "vm_exists() { return 1; }\nmc_clone_args() { :; }\ndo_start() { echo STARTED; }\nLUME=true\n"
+                  "restore_from base baseline reset")
+        check("...and goes on when there's no such computer any more, and after a reset, even while it can't be asked",
+              "WENT-ON" in away.stdout and not away.stderr and "STARTED" in r.stdout and delete(c, vm="down") == (True, ""),
+              (away.stderr, r.stdout, r.stderr, delete(c, vm="down")))
+        c = computer("unnoted")
+        os.mkdir(os.path.join(c.run, "recordings-in-vm"))
+        did, said = delete(c, vm="half")
+        check("one that can't be noted keeps this Mac's record of the recording, and vm delete stops for that", not did
+              and "isn't finished" in said and os.path.exists(c.state), (did, said))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def deleted_with_checks():
+    """vm delete --force of a computer whose recording can't be finished then: what's left of it once the computer is deleted,
+    and what `record stop` makes of that without the computer."""
+    print("# a recording whose computer was deleted")
+    td = tempfile.mkdtemp(prefix="mcomp-rec-gone-")
+    video, bare = os.path.join(td, "white.mp4"), "/usr/bin:/bin:/usr/sbin:/sbin"          # (BARE: no ffmpeg there)
+
+    def case(kind):
+        """(what vm delete said, what stays then, what record stop said next, what stays after that), and the computer."""
+        c, t = Computer(os.path.join(td, kind), os.path.join(td, kind, "rec"), video), time.time()
+        said = {"format": 2, "id": RID, "name": kind, "mode": "host" if kind == "streamed" else "guest", "dir": c.rec,
+                "started": f"{t - 6:.2f}", "unsure": 0, "fps": 10, "quality": "standard", "stopping": f"{t - 1:.2f}",
+                "ended": f"{t - 1:.2f}"}
+        here = lambda what, ext="mp4": os.path.join(c.rec, f".{kind}.{RID}.{what}.{ext}")          # noqa: E731
+        open(here("unfinished"), "w").close()
+        if kind in ("nothing", "away"):
+            for k in ("stopping", "ended"):
+                del said[k]
+        elif kind == "asked":
+            pass                                             # (its record stop had come to the copy, which began with nothing)
+        elif kind == "part":
+            with open(here("copying"), "wb") as f:
+                f.write(open(video, "rb").read()[:-9])
+        elif kind == "streamed":
+            subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-c", "copy", here("unfinished", "mkv")], check=True,
+                           stdin=subprocess.DEVNULL)
+        elif kind in ("whole", "junk"):
+            said["copied"] = 1
+            shutil.copy(video, here("unfinished"))
+            if kind == "junk":
+                with open(here("unfinished"), "r+b") as f:
+                    f.truncate(999)
+        else:                                                # an earlier version's, beside another's (json) or not
+            os.remove(here("unfinished"))
+            shutil.copy(video, os.path.join(c.rec, kind + ".mp4"))
+            for k in ("format", "id"):
+                del said[k]
+            if kind == "anothers":
+                open(os.path.join(c.rec, kind + ".json"), "w").close()
+        with open(c.state, "w") as f:
+            f.writelines(f"{k}={v}\n" for k, v in said.items())
+        with open(os.path.join(c.run, "capture-shields.jsonl"), "w") as f:
+            f.writelines(json.dumps({"event": ev, "id": "s1", "t": t - at}) + "\n" for ev, at in (("start", 5.9), ("end", 5.8)))
+
+        def left():
+            return [n for n in without_ids(os.listdir(c.rec)) if not n.endswith((".log", ".json"))] if os.path.isdir(c.rec) else None
+        if kind == "away":
+            os.rename(c.rec, c.rec + "-away")
+        r = c.cli(vm_delete_step() + "force=1; DP_VM=present\nvm_delete_recording; vm_deleted_recording", FAKE_VM="down",
+                  PATH=f"{c.td}/tools:{bare}")
+        noted, then = os.path.exists(c.state), left()
+        if kind == "away":
+            os.rename(c.rec + "-away", c.rec)
+        listed = c.cli("do_recordings", FAKE_VM="down").stdout
+        r2 = c.cli("do_record stop", FAKE_VM="down") if noted else None
+        return {"deleted": (noted, then), "said": r.stderr, "listed": [x for x in listed.splitlines() if "unfinished:" in x],
+                "stop": r2 and (r2.returncode, r2.stderr), "after": (os.path.exists(c.state), left()), "c": c}
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", "-movflags", "+faststart", video], check=True, stdin=subprocess.DEVNULL)
+        kinds = ("nothing", "asked", "anothers", "part", "whole", "junk", "streamed", "away", "earlier")
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            got = dict(zip(kinds, pool.map(case, kinds)))
+        g = got["nothing"], got["asked"], got["anothers"]
+        check("vm delete --force, and nothing of the recording came here: its record and its name go with the computer, and "
+              "another computer's recording by that name stays", all("goes with the computer" in x["said"] and not x["listed"]
+                                                                     for x in g)
+              and [x["deleted"] for x in g] == [(False, []), (False, []), (False, ["anothers.mp4"])], g)
+        c = got["nothing"]["c"]
+        r = c.cli("do_record start nothing", "RECORD_TO=guest")
+        check("...so the next one can have it", r.returncode == 0 and os.path.exists(c.state), (r.returncode, r.stderr))
+
+        g, h = got["part"], got["earlier"]
+        kept = [os.path.join(x["c"].rec, n + ".mp4") for x, n in ((g, "part"), (h, "earlier"))]
+        check("...a part of it came: that stays, listed as unfinished, and record stop finishes it without the computer, black "
+              "where a secret was on screen, saying that this is all there is", all(
+                  x["deleted"][0] and "stays unfinished" in x["said"] and "Its VM was deleted" in x["listed"][0]
+                  and x["stop"][0] != 0 and "what arrived is kept" in x["stop"][1] and "was deleted" in x["stop"][1]
+                  and "in the VM" not in x["stop"][1] and x["after"] == (False, [os.path.basename(f)])
+                  and luma(f, 0.5) < 40 and luma(f, 4.5) > 200
+                  and not os.path.exists(os.path.join(x["c"].run, "recordings-in-vm")) for x, f in zip((g, h), kept)), (g, h))
+        g, f = got["whole"], os.path.join(got["whole"]["c"].rec, "whole.mp4")
+        check("...it's here whole, and waited for ffmpeg: record stop blanks it, and says nothing of a copy in the computer",
+              g["deleted"] == (True, [".whole.unfinished.mp4"]) and "Nothing of it is lost" in g["listed"][0]
+              and g["stop"][0] == 0 and "copy" not in g["stop"][1] and "capture_gate" not in g["stop"][1]
+              and g["after"] == (False, ["whole.mp4"]) and luma(f, 0.5) < 40 and luma(f, 4.5) > 200, g)
+        g = got["junk"]
+        check("...or removes it when it can't be blanked, and doesn't say that the computer has it", g["deleted"][0]
+              and g["stop"][0] != 0 and "so the recording was removed" in g["stop"][1] and "in the VM" not in g["stop"][1]
+              and "capture_gate" not in g["stop"][1] and g["after"] == (False, []), g)
+        g = got["streamed"]
+        check("...it was streamed here: record stop finishes it as ever", g["deleted"][0] and g["stop"][0] == 0
+              and g["after"] == (False, ["streamed.mp4"]), g)
+        g = got["away"]
+        check("...its folder wasn't there: nothing is given up until it is, and then record stop says that nothing had come",
+              g["deleted"] == (True, None) and "stays unfinished" in g["said"] and "nothing arrived" in g["stop"][1]
+              and "was deleted" in g["stop"][1] and g["after"] == (False, []), g)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def last_steps_checks():
+    """What `record stop`'s last steps leave when one of them goes wrong (lib/recording.py blank, publish)."""
+    print("# a recording's last steps, when one goes wrong")
+    import argparse
+    import errno
+    import recording
+    td = tempfile.mkdtemp(prefix="mcomp-rec-last-")
+    rec, away, tools, shields = (os.path.join(td, x) for x in ("rec", "away", "tools", "shields.jsonl"))
+    for d in (rec, tools):
+        os.makedirs(d)
+    video, now = os.path.join(td, "white.mp4"), time.time()
+    env = dict(os.environ, MCOMP_RUN_DIR=os.path.join(td, "run"), PATH=tools + os.pathsep + os.environ["PATH"])
+
+    def stand_in(tool, text):
+        with open(os.path.join(tools, tool), "w") as f:
+            f.write("#!/bin/bash\n" + text)
+        os.chmod(f.name, 0o755)
+
+    def program(patch=""):
+        """recording.py, for a command line (PATCH: with this done to it first)."""
+        return [REC] if not patch else ["-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); import capture_gate, "
+                                        f"recording\n{patch}\nsys.exit(recording.main())", os.path.join(LAB, "lib")]
+
+    def blank(name, again=False, patch=""):
+        """A five-second recording a secret was on screen during, blanked (AGAIN: what's left of it, once more): its exit
+        status, what it said, what's left."""
+        f = private(rec, name, ext="mp4")
+        if not again:
+            shutil.copy(video, f)
+        r = subprocess.run([sys.executable, *program(patch), "blank", f, "--shields", shields, "--started", f"{now - 6:.2f}",
+                            "--ended", f"{now - 1:.2f}", "--min-free-gb", "0"], capture_output=True, text=True, env=env,
+                           timeout=120)
+        return r.returncode, r.stderr, sorted(n for n in os.listdir(rec if os.path.isdir(rec) else away) if name in n)
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=5:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", video], check=True, stdin=subprocess.DEVNULL)
+        with open(shields, "w") as f:
+            for ev, t in (("start", now - 5), ("end", now - 4)):
+                f.write(json.dumps({"event": ev, "id": "s1", "t": t}) + "\n")
+
+        stand_in("ffmpeg", 'printf "not a video" > "${!#}"\n')
+        got = blank("bad")
+        check("a blanked copy that isn't a video when ffmpeg is done: nothing of it is left, whatever becomes of the recording",
+              got[0] == 5 and got[2] == [], got)
+        os.remove(os.path.join(tools, "ffmpeg"))
+
+        # A program that's here and doesn't run (an upgrade that broke it) says nothing about the recording: it waits, as it
+        # does without one. One that runs, and fails on this recording, does.
+        real = {tool: shutil.which(tool) for tool in ("ffmpeg", "ffprobe")}
+        aborts, killed, fails = "kill -ABRT $$\n", "kill -KILL $$\n", "exit 1\n"
+        only = lambda when, text, tool: f'case "$*" in {when}) {text.strip()} ;; esac\nexec "{real[tool]}" "$@"\n'     # noqa: E731
+        got = {}
+        for name, how in (("both", {"ffmpeg": aborts, "ffprobe": aborts}), ("ffmpeg-aborts", {"ffmpeg": aborts}),
+                          ("ffmpeg-killed", {"ffmpeg": killed}), ("ffmpeg-fails", {"ffmpeg": fails}),
+                          ("ffprobe-fails", {"ffprobe": fails}),
+                          ("ffprobe-later", {"ffprobe": only("*blanking*|-version", aborts, "ffprobe")})):
+            for tool, text in how.items():
+                stand_in(tool, text)
+            got[name] = blank(name)
+            for tool in how:
+                os.remove(os.path.join(tools, tool))
+        check("ffmpeg or ffprobe is here and doesn't run: the recording stays as it is, to be blanked once it does, and it "
+              "says what to do", all(v[0] == 3 and v[2] == [f".{n}.{RID}.unfinished.mp4"] and "brew reinstall ffmpeg" in v[1]
+                                     and os.path.getsize(os.path.join(rec, v[2][0])) == os.path.getsize(video)
+                                     for n, v in got.items()), got)
+        got = {}
+        for name, tool, how in (("no-video", "ffprobe", fails), ("no-blanking", "ffmpeg", fails),
+                                ("nothing-made", "ffmpeg", "exit 0\n")):
+            stand_in(tool, only("*unfinished*", how, tool))
+            got[name] = blank(name)
+            os.remove(os.path.join(tools, tool))
+        check("...one that runs and fails on this recording: it couldn't be blanked, and it's removed",
+              all(v[0] == 5 and v[2] == [] for v in got.values()), got)
+        stand_in("ffprobe", only("*blanking*", "exec sleep 60\n", "ffprobe"))
+        got = blank("slow", patch="recording.PROBE_S = 1")
+        check("...and one that takes too long over the blanked copy: it waits too", got[0] == 3
+              and got[2] == [f".slow.{RID}.unfinished.mp4"], got)
+        os.remove(os.path.join(tools, "ffprobe"))
+
+        # Its drive goes away meanwhile, with all that's on it: that says nothing about the recording, whichever step it's at.
+        # (Once ffmpeg is done, for certain: until then its folder is looked at every FINALIZE_POLL seconds.)
+        leaves, got, once_done = f'mv "{rec}" "{away}"', {}, "recording.FINALIZE_POLL = 60"
+        made = f'"{real["ffmpeg"]}" "$@" && {leaves}\n'
+        for name, tool, how, patch in (("drive-read", "ffprobe", only("*unfinished*", leaves + "; exit 1", "ffprobe"), ""),
+                                       ("drive-runs", "ffmpeg", leaves + " && exec sleep 60\n", ""),
+                                       ("drive-made", "ffmpeg", made, once_done),
+                                       ("drive-look", "ffprobe", only("*blanking*", leaves + "; exit 1", "ffprobe"), "")):
+            stand_in(tool, how)
+            first, left = blank(name, patch=patch), os.path.isdir(away)
+            os.remove(os.path.join(tools, tool))
+            if left:
+                os.rename(away, rec)
+            got[name] = first, left, blank(name, again=True)
+        check("its drive goes away as ffprobe reads it, as ffmpeg runs or is done, or as the blanked copy is looked at: it "
+              "waits, and says why", all(left and first[0] == 3 and f".{n}.{RID}.unfinished.mp4" in first[2]
+                              and "is the drive connected?" in first[1] and "removed" not in first[1]
+                              for n, (first, left, _) in got.items()), got)
+        check("...and it's blanked once that's back", all(again[0] == 0 and again[2] == [f".{n}.{RID}.unfinished.mp4"]
+                                                          for n, (_, _, again) in got.items()), got)
+        got = blank("io", patch="was = capture_gate.media_kind\ndef media_kind(p):\n    if 'blanking' in p:\n"
+                                f"        raise OSError({errno.EIO}, 'the drive')\n    return was(p)\n"
+                                "capture_gate.media_kind = media_kind")
+        check("...so does one whose blanked copy the drive can't read", got[0] == 3 and got[2] == [f".io.{RID}.unfinished.mp4"]
+              and "is the drive connected?" in got[1], got)
+        shutil.copy(video, private(rec, "locked", ext="mp4"))
+        os.chmod(rec, 0o500)
+        try:
+            got = blank("locked", again=True)
+        finally:
+            os.chmod(rec, 0o700)
+        check("one that couldn't be blanked and can't be removed either isn't said to be, and it waits", got[0] == 3
+              and got[2] == [f".locked.{RID}.unfinished.mp4"] and "removed" not in got[1], got)
+        mkv, mp4, got = private(rec, "made"), private(rec, "made", ext="mp4"), {}
+        subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-c", "copy", mkv], check=True, stdin=subprocess.DEVNULL)
+        for tool in ("ffprobe", "ffmpeg"):
+            stand_in(tool, aborts)
+            r = subprocess.run([sys.executable, REC, "finalize", mkv, mp4, "--min-free-gb", "0"], capture_output=True, text=True,
+                               env=env, timeout=120)
+            got[tool] = r.returncode, "brew reinstall ffmpeg" in r.stderr, os.path.exists(mkv), os.path.exists(mp4)
+            os.remove(os.path.join(tools, tool))
+        check("...and with either, the stream isn't made into an MP4: the .mkv is kept, and it says why",
+              got["ffprobe"] == got["ffmpeg"] == (1, True, True, False), got)
+        got = {}
+        for when, how, patch in (("runs", leaves + " && exec sleep 60\n", ""), ("done", made, once_done)):
+            stand_in("ffmpeg", how)
+            r = subprocess.run([sys.executable, *program(patch), "finalize", mkv, mp4, "--min-free-gb", "0"],
+                               capture_output=True, text=True, env=env, timeout=120)
+            os.remove(os.path.join(tools, "ffmpeg"))
+            os.rename(away, rec)
+            got[when] = r.returncode, r.stderr, os.path.getsize(mkv) > 1000
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(mp4)
+        check("...or its drive goes away as ffmpeg runs or is done: it says so, and nothing of files it can't see",
+              all(v[0] == 1 and "is the drive connected?" in v[1] and "deleted" not in v[1] and "kept" not in v[1] and v[2]
+                  for v in got.values()), got)
+
+        # A drive that keeps no rights: the recording gets its name all the same.
+        real, f = os.chmod, private(rec, "plain", ext="mp4")
+        shutil.copy(video, f)
+
+        def refuses(*_a, **_k):
+            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+        os.chmod = refuses
+        try:
+            rc = recording.cmd_publish(argparse.Namespace(file=f, out=os.path.join(rec, "plain.mp4")))
+        finally:
+            os.chmod = real
+        check("a drive that refuses to set a file's rights: the recording gets its name all the same", rc == 0
+              and [n for n in os.listdir(rec) if "plain" in n] == ["plain.mp4"], (rc, os.listdir(rec)))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def probe_checks():
+    """What ffprobe and ffmpeg are asked about a video, which may be the VM's to write, for `recordings`, `task finish`, a
+    contact sheet and the steps of `record stop`: only about what is a video by its first bytes, told its format, given that
+    file only, and what they answer is looked at."""
+    print("# what ffprobe and ffmpeg are asked about a video")
+    import recording
+    td = tempfile.mkdtemp(prefix="mcomp-rec-probe-")
+    tools, vids, asked = (os.path.join(td, x) for x in ("tools", os.path.join("lab", "recordings", "guest-runs"), "asked"))
+    for d in (tools, vids):
+        os.makedirs(d)
+    clip, clip_mkv, other = (os.path.join(vids, n) for n in ("clip.mp4", "clip.mkv", "list.mp4"))
+    path = os.environ["PATH"]
+
+    def stand_in(tool, text):
+        with open(os.path.join(tools, tool), "w") as f:
+            f.write("#!/bin/bash\n" + text)
+        os.chmod(f.name, 0o755)
+
+    def questions():
+        """What was asked since the last time, a line each."""
+        got = open(asked).read().splitlines() if os.path.exists(asked) else []
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(asked)
+        return got
+
+    def bounded(line, tool, fmt, file):
+        """Whether a question to TOOL names the format and the one file it may open."""
+        return line.startswith(tool) and f" -protocol_whitelist file -f {fmt} " in line and f" file:{file}" in line + " "
+
+    def about(p):
+        return (recording.probe_duration(p), recording.probe_audio(p), recording.probe_video(p), recording.probe_has_audio(p))
+    try:
+        for out in (clip, clip_mkv):
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=2:r=5", "-f", "lavfi", "-i",
+                            "sine=duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", out], check=True,
+                           stdin=subprocess.DEVNULL)
+        with open(other, "w") as f:                        # (ffprobe and ffmpeg read this as the video it names)
+            f.write("ffconcat version 1.0\nfile clip.mp4\n")
+        for tool in ("ffprobe", "ffmpeg"):
+            stand_in(tool, f'echo "{tool} $*" >> "{asked}"\nexec "{shutil.which(tool)}" "$@"\n')
+        os.environ["PATH"] = tools + os.pathsep + path
+
+        got, q = about(clip), questions()
+        got_mkv, q_mkv = about(clip_mkv), questions()
+        check("each question about a video names its format and that file, the only one ffprobe may open", all(
+              g[0] and 1.8 <= g[0] <= 2.2 and g[1] and g[1]["codec"] == "aac" and g[1]["channels"] == 1 and g[2:] == (True, True)
+              for g in (got, got_mkv)) and len(q) == len(q_mkv) == 4 and all(bounded(x, "ffprobe", "mov", clip) for x in q)
+              and all(bounded(x, "ffprobe", "matroska", clip_mkv) for x in q_mkv), (got, got_mkv, q, q_mkv))
+        got, q = about(other), questions()
+        check("a file that isn't a video by its first bytes, whatever its name: ffprobe is never asked, and nothing is known "
+              "of it", got == (None, None, False, None) and q == [], (got, q))
+
+        # `recordings`, a contact sheet and the steps of record stop.
+        r = run_bash(cli_script(td, ("do_recordings",), "do_recordings"))
+        rows = {n: line for line in r.stdout.splitlines() for n in ("clip.mp4", "list.mp4") if line.endswith(n + "  ")}
+        q = questions()
+        check("recordings: a length for the video, none for the other file, and one question", r.returncode == 0
+              and "2.0s" in rows.get("clip.mp4", "") and " ? " in rows.get("list.mp4", "") and len(q) == 1
+              and bounded(q[0], "ffprobe", "mov", clip), (r.returncode, r.stdout, r.stderr, q))
+        sheet = lambda f: run_bash(cli_script(td, ("abs_host_path", "do_contact_sheet"), f'do_contact_sheet "{f}"'))  # noqa: E731
+        r, q = sheet(clip), questions()
+        check("contact-sheet: ffmpeg is told the format and given that file only too", r.returncode == 0
+              and open(clip[:-4] + "-contact.png", "rb").read(4) == b"\x89PNG" and len(q) == 2
+              and bounded(q[0], "ffprobe", "mov", clip) and bounded(q[1], "ffmpeg", "mov", clip), (r.stderr, q))
+        r, q = sheet(other), questions()
+        check("...and a file that isn't a video goes to neither", r.returncode == 9 and "unreadable video" in r.stderr
+              and q == [] and not os.path.exists(other[:-4] + "-contact.png"), (r.returncode, r.stderr, q))
+        env = dict(os.environ, MCOMP_RUN_DIR=os.path.join(td, "run"), MCOMP_STORAGE_HOME=os.path.join(td, "storage"))
+
+        def step(*args):
+            r = subprocess.run([sys.executable, REC, *args, "--min-free-gb", "0"], capture_output=True, text=True, env=env,
+                               timeout=120)
+            return r.returncode, [x for x in questions() if x.startswith("ffmpeg")], r.stderr
+        made = private(vids, "made", ext="mp4")
+        rc, q, err = step("finalize", clip_mkv, made)
+        check("record stop: ffmpeg is told the stream's format and given that file only", rc == 0 and len(q) == 1
+              and bounded(q[0], "ffmpeg", "matroska", clip_mkv) and os.path.getsize(made) > 1000, (rc, q, err))
+        shutil.copy(other, os.path.join(vids, "fake.mkv"))
+        os.remove(made)
+        rc, q, err = step("finalize", os.path.join(vids, "fake.mkv"), made)
+        check("...so a stream that is a list of other files doesn't become a video of theirs", rc == 1
+              and not os.path.exists(made) and os.path.exists(os.path.join(vids, "fake.mkv")), (rc, q, err))
+        shutil.copy(clip, made)
+        now, shields = time.time(), os.path.join(td, "shields.jsonl")
+        with open(shields, "w") as f:
+            f.writelines(json.dumps({"event": ev, "id": "s1", "t": t}) + "\n" for ev, t in (("start", now - 2), ("end", now - 1)))
+        rc, q, err = step("blank", made, "--shields", shields, "--started", f"{now - 2:.2f}", "--ended", f"{now:.2f}")
+        check("...and so is one that's blanked", rc == 0 and len(q) == 1 and bounded(q[0], "ffmpeg", "mov", made), (rc, q, err))
+
+        # What ffprobe answers may be the VM's to choose.
+        got = {}
+        for answer, rc in (("nan", 0), ("inf", 0), ("-3", 0), ("0", 0), ("1e999", 0), ("N/A", 0), ("", 0), ("5", 1)):
+            stand_in("ffprobe", f"echo '{answer}'\nexit {rc}\n")
+            got[answer] = recording.probe_duration(clip)
+        check("a length that isn't a number above 0, or that ffprobe gives with an error, is no length",
+              set(got.values()) == {None}, got)
+        stand_in("ffprobe", "exec sleep 60\n")
+        saved, recording.LENGTHS_S, t0 = recording.LENGTHS_S, 1, time.monotonic()
+        try:
+            length = recording.lengths()
+            got = [length(clip) for _ in range(4)]
+        finally:
+            recording.LENGTHS_S = saved
+        cli = open(CLI).read()
+        check("the lengths of a list of videos have one time limit together: those past it aren't known, and that's all",
+              got == [None] * 4 and time.monotonic() - t0 < 10 and recording.LENGTHS_S == 60
+              and cli.count("recording.lengths()") == 2 and "probe_duration(" not in cli, (got, time.monotonic() - t0))
+    finally:
+        os.environ["PATH"] = path
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def description_checks():
+    """What a description file (.json beside a video; the VM's to write in what's synced from it) can cost: one that's too
+    big, too deep or no description at all is a recording without one, for the listing, `record moments` and the listing
+    `reset`, `restore` and `baseline` run before they delete anything."""
+    print("# description files that aren't")
+    import recording
+    import tracemalloc
+    td = tempfile.mkdtemp(prefix="mcomp-rec-desc-")
+    lab, vm = os.path.join(td, "lab"), os.path.join(td, "vm", "run")
+    runs = os.path.join(lab, "recordings", "guest-runs", "run")
+    most = getattr(recording, "DESCRIPTION_MAX", 4 << 20)
+    try:
+        clip = os.path.join(td, "clip.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=32x32:d=1:r=5", clip], check=True)
+        os.makedirs(vm)
+        said = {"good": b'{"task": "SAID GOOD", "result": "PASS", "moments": [{"t": 1.5, "tool": "click", "what": "x=1"}, 7]}',
+                "words": b'{"task": {"SAID": ["WORDS"]}, "result": [1], "moments": {"t": 1}}',
+                "big": b'{"task": "SAID BIG", "x": "' + b" " * most + b'"}',
+                "many": b'{"task": "SAID MANY", "x": [' + b"[]," * 1_100_000 + b"[]]}",
+                "deep": b'{"task": "SAID DEEP", "x": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+                "long": b'{"task": "SAID LONG", "x": ' + b"9" * 5000 + b"}",
+                "list": b'["SAID LIST"]', "utf8": b'{"task": "SAID \xff\xfe"}', "none": None}
+        for name, text in said.items():
+            shutil.copy(clip, os.path.join(vm, name + ".mp4"))
+            if text is not None:
+                with open(os.path.join(vm, name + ".json"), "wb") as f:
+                    f.write(text)
+        stubs = ('vm_running() { return 0; }\nvm_tar_copy() { mkdir -p "$1"; cp -R "$TD/vm/." "$1/"; }\n'
+                 'vm_answer() { :; }\ncapture_excludes() { CAPTURE_EXCLUDES=""; }\ncapture_sweep() { :; }\ncapture_sweep_flag() { SWEEP_MEDIA=(); }\n')
+        script = lambda body: cli_script(td, ("do_recordings", "sync_or_stop", "do_record"), stubs + body)     # noqa: E731
+        env = {"MCOMP_EVENTS_DIR": os.path.join(td, "events")}
+        r = run_bash(script("sync_or_stop reset; echo WENT-ON"), env, timeout=120)
+        check("the copy before a reset goes on whatever the VM's description files hold", r.returncode == 0
+              and "WENT-ON" in r.stdout and "Traceback" not in r.stderr, (r.returncode, r.stdout[-200:], r.stderr[-500:]))
+        # In a folder of the Mac's, whatever put it there: a link and a pipe are never followed or waited for.
+        with open(os.path.join(td, "elsewhere.json"), "w") as f:
+            f.write('{"task": "SAID LINK"}')
+        for name in ("link", "pipe", "folder"):
+            shutil.copy(clip, os.path.join(runs, name + ".mp4"))
+        os.symlink(os.path.join(td, "elsewhere.json"), os.path.join(runs, "link.json"))
+        os.mkfifo(os.path.join(runs, "pipe.json"))
+        os.mkdir(os.path.join(runs, "folder.json"))
+        try:
+            r = run_bash(script("do_recordings 50"), env, timeout=60)
+            lines = {os.path.basename(m[1])[:-4]: line for line in r.stdout.splitlines()
+                     if (m := re.search(r"  (\S+\.mp4)  ", line + "  "))}
+            why = (r.returncode, r.stdout[-1500:], r.stderr[-500:])
+        except subprocess.TimeoutExpired:
+            lines, why = {}, "the listing never ended"
+        bad = [n for n in (*said, "link", "pipe", "folder") if n not in ("good", "words")]
+        check("the listing names every recording, with a good description's words", "SAID GOOD [PASS]" in lines.get("good", "")
+              and set(lines) == {*said, "link", "pipe", "folder"}, why)
+        for name in bad:
+            check(f"...and shows one whose description is {name} as one without", name in lines and "SAID" not in lines[name],
+                  lines.get(name, why))
+        for name in ("good", "words", *bad):
+            try:
+                r = subprocess.run([sys.executable, REC, "moments", os.path.join(runs, name + ".json")], capture_output=True,
+                                   text=True, timeout=20)
+                got = (r.returncode, r.stdout, r.stderr[-400:])
+            except subprocess.TimeoutExpired:
+                got = (None, "", "it never ended")
+            if name in bad:
+                check(f"record moments, a description that's {name}: said in a line", got[0] == 1 and got[1] == ""
+                      and got[2].count("\n") == 1 and "no description" in got[2], got)
+            else:
+                check(f"record moments, {name}: what can be read of it", got[0] == 0 and got[2] == ""
+                      and ("0:01  click  x=1" in got[1] if name == "good" else "no key moments" in got[1]), got)
+        r = run_bash(script(f'do_record moments "{runs}/good.json"; do_record moments "{runs}/good.mp4"'), env)
+        check("record moments takes the video or its description file", r.stdout.count("0:01  click  x=1") == 2,
+              (r.stdout, r.stderr[-300:]))
+        many = os.path.join(runs, "many.json")
+        tracemalloc.start()
+        side, peak = recording.read_description(many), tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        check("a small file of a million values is refused before it's parsed (what it would take is never taken)",
+              side is None and peak < 3 * os.path.getsize(many), (peak, os.path.getsize(many)))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+# The stand-in VM's side of a screenshot: what it sends is $SHOT_DIR/mode's.
+SHOT_SSH = r"""#!/bin/bash
+echo "$*" >> "$SHOT_DIR/asked"
+here() { echo $$ > "$SHOT_DIR/pid.new"; mv "$SHOT_DIR/pid.new" "$SHOT_DIR/pid"; }
+case "$(cat "$SHOT_DIR/mode")" in
+  whole) cat "$SHOT_DIR/new.png" ;;
+  nothing) exit 1 ;;
+  words) echo "import: unable to open X server" ;;
+  part) head -c 300 "$SHOT_DIR/new.png" ;;
+  more) cat "$SHOT_DIR/new.png" "$SHOT_DIR/new.png" ;;
+  endless) exec dd if=/dev/zero bs=1048576 count=200 2>/dev/null ;;
+  stall) head -c 300 "$SHOT_DIR/new.png"; here; exec sleep 600 ;;
+  wait) head -c 300 "$SHOT_DIR/new.png"; here
+    while [ ! -e "$SHOT_DIR/go" ]; do sleep 0.1; done
+    tail -c +301 "$SHOT_DIR/new.png" ;;
+esac
+"""
+
+
+def png(w=64, h=48, first=b"IHDR", last=b"IEND"):
+    """A whole PNG of noise (its first and last chunk under other names: not one)."""
+    chunk = lambda kind, d: struct.pack(">I", len(d)) + kind + d + struct.pack(">I", zlib.crc32(kind + d))      # noqa: E731
+    rows = b"".join(b"\0" + os.urandom(3 * w) for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(first, struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(last, b""))
+
+
+def shot_checks():
+    """`metacomputer shot`: a whole picture takes its place in one step, or what was there stays as it was, whatever the
+    VM sends and whatever ends the command; at most so much, in so long, above the Mac's reserve."""
+    print("\n# a screenshot: a whole picture in its place, or nothing changed")
+    td = tempfile.mkdtemp(prefix="mcomp-shot-")
+    pics, tools, run = (os.path.join(td, d) for d in ("pics", "tools", "run"))
+    for d in (pics, tools, run):
+        os.makedirs(d)
+    with open(os.path.join(tools, "ssh"), "w") as f:
+        f.write(SHOT_SSH)
+    os.chmod(f.name, 0o755)
+    new, before = png(), b"the picture that was there"
+    with open(os.path.join(td, "new.png"), "wb") as f:
+        f.write(new)
+    out, shields = os.path.join(pics, "desk.png"), os.path.join(run, "capture-shields.jsonl")
+    here = {"SHOT_DIR": td, "MCOMP_RUN_DIR": run, "MCOMP_MCP_HUB": "on", "PATH": tools + os.pathsep + os.environ["PATH"]}
+
+    def gone(name):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(td, name))
+
+    def begin(mode, path=out, earlier=True, cfg="", **env):
+        """`metacomputer shot PATH`, begun: the VM in MODE, a picture there already (or not)."""
+        for n in ("pid", "go", "asked"):
+            gone(n)
+        with open(os.path.join(td, "mode"), "w") as f:
+            f.write(mode)
+        for n in os.listdir(pics):
+            os.remove(os.path.join(pics, n))
+        if earlier:
+            with open(out, "wb") as f:
+                f.write(before)
+            os.chmod(out, 0o640)
+        body = ('ssh_base() { SSH_ARGS=(x); }\ngssh() { shift; ssh -T x "$@"; }\numask 022\n'
+                f'do_shot "{path}"; echo WENT-ON')
+        script = cli_script(td, ["abs_host_path", "capture_gate", "dest_mkdir", "do_shot"], body, cfg=cfg)
+        with open(os.path.join(td, "said"), "w") as said, open(os.path.join(td, "out"), "w") as o:
+            return subprocess.Popen([sys.executable, "-c", "import os, signal, sys; signal.signal(signal.SIGINT, "
+                                     "signal.SIG_DFL); os.execv('/bin/bash', ['/bin/bash', '-c', sys.argv[1]])", script],
+                                    stdin=subprocess.DEVNULL, stdout=o, stderr=said, start_new_session=True,
+                                    env=dict(os.environ, **here, **env))
+
+    def end(p, seconds=60):
+        """Its exit status (None: it was still at it after so long, and was stopped), its words, and its output."""
+        try:
+            rc = p.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            rc = None
+        with contextlib.suppress(OSError, ValueError):
+            pid = int(open(os.path.join(td, "pid")).read())
+            if rc is None or not _ended(pid, 10):
+                os.kill(pid, signal.SIGKILL)
+                rc = None                            # (the VM's side went on by itself)
+        return rc, open(os.path.join(td, "said")).read(), open(os.path.join(td, "out")).read()
+
+    def untouched():
+        """The picture that was there, as it was, and nothing beside it."""
+        try:
+            return os.listdir(pics) == ["desk.png"] and open(out, "rb").read() == before \
+                and os.stat(out).st_mode & 0o777 == 0o640
+        except OSError:
+            return False
+    try:
+        rc, said, printed = end(begin("whole", earlier=False))
+        check("shot: the picture, whole, with the rights any new file of yours gets", rc == 0 and out in printed
+              and os.listdir(pics) == ["desk.png"] and open(out, "rb").read() == new and os.stat(out).st_mode & 0o777 == 0o644,
+              (rc, said, os.listdir(pics)))
+        rc, said, printed = end(begin("whole"))
+        check("...in place of an earlier one, which keeps the rights it had", rc == 0 and os.listdir(pics) == ["desk.png"]
+              and open(out, "rb").read() == new and os.stat(out).st_mode & 0o777 == 0o640, (rc, said, os.listdir(pics)))
+        got = {}
+        for mode in ("nothing", "words", "part", "more"):
+            for earlier in (True, False):
+                rc, said, printed = end(begin(mode, earlier=earlier))
+                got[mode, earlier] = (bool(rc), untouched() if earlier else os.listdir(pics) == [], "DIE" in said, out in printed)
+        check("what isn't one whole picture (nothing, an error's words, half of one, one and more) isn't saved: the command "
+              "fails, the picture that was there is as it was, and nothing is left",
+              all(v == (True, True, True, False) for v in got.values()), got)
+        rc, said, printed = end(begin("endless"))
+        check("a VM that sends without end is stopped at a limit; the picture that was there is as it was", rc and untouched()
+              and "MiB" in said, (rc, said, os.listdir(pics)))
+        t0 = time.monotonic()
+        rc, said, printed = end(begin("stall", MCOMP_SHOT_WAIT="2"), 30)
+        check("one that sends a part and then nothing is given up on after a while, the same way", rc and untouched()
+              and time.monotonic() - t0 < 30, (rc, said, os.listdir(pics)))
+        rc, said, printed = end(begin("whole", cfg="IMPORT_MIN_FREE_GB=100000000"))
+        check("with too little free space left on this Mac nothing is asked of the VM, and it says which setting", rc
+              and untouched() and "IMPORT_MIN_FREE_GB" in said and not os.path.exists(os.path.join(td, "asked")), (rc, said))
+
+        # While it comes, and stopped then in every way there is.
+        got = {}
+        for how in ("INT", "TERM", "HUP", "KILL"):
+            p = begin("wait")
+            up = _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None) and p.poll() is None
+            rest = [n for n in os.listdir(pics) if n != "desk.png"]
+            private = [n.startswith(".") and os.stat(os.path.join(pics, n)).st_mode & 0o777 == 0o600 for n in rest] == [True]
+            kept = os.path.exists(out) and open(out, "rb").read() == before
+            if up:
+                (os.killpg if how in ("INT", "HUP") else os.kill)(p.pid, getattr(signal, "SIG" + how))
+            rc, said, printed = end(p)
+            got[how] = (up, private, kept, rc not in (0, None), _until(untouched, 20), "WENT-ON" in printed)
+        check("until it's whole it's in a private file of yours alone; the command stopped meanwhile (Ctrl-C, SIGTERM, its "
+              "terminal closed, a kill) leaves nothing of it, nor anything of the VM's side running",
+              all(v == (True, True, True, True, True, False) for v in got.values()), got)
+
+        # A secret on screen while it's taken, though none was before.
+        got = {}
+        for name, events in (("on screen now", ("start",)), ("on screen for a moment", ("start", "end"))):
+            p = begin("wait")
+            _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None)
+            with open(shields, "w") as f:
+                for event in events:
+                    f.write(json.dumps({"event": event, "id": "s1", "t": time.time(), "window_id": 7}) + "\n")
+            open(os.path.join(td, "go"), "w").close()
+            rc, said, printed = end(p)
+            got[name] = (bool(rc), untouched(), "secret" in said, out in printed)
+            os.remove(shields)
+        check("a secret a site made that comes on screen while it's taken: refused, nothing saved",
+              all(v == (True, True, True, False) for v in got.values()), got)
+
+        # A path you name: a link leads to the file that gets the picture, as writing to it does; what isn't a file is
+        # refused, before anything is asked of the VM.
+        real, link = os.path.join(td, "elsewhere.png"), os.path.join(td, "link.png")
+        with open(real, "wb") as f:
+            f.write(before)
+        os.symlink(real, link)
+        rc, said, printed = end(begin("whole", path=link))
+        ok = rc == 0 and os.readlink(link) == real and open(real, "rb").read() == new
+        os.remove(real)
+        rc2, said2, printed2 = end(begin("whole", path=link))
+        check("a link: the file it points at gets the picture (made if it isn't there), and the link stays", ok and rc2 == 0
+              and os.path.islink(link) and open(real, "rb").read() == new, (ok, rc, said, rc2, said2))
+        os.mkfifo(os.path.join(td, "pipe.png"))
+        os.mkdir(os.path.join(td, "folder.png"))
+        ro, dangling = os.path.join(td, "ro.png"), os.path.join(td, "dangling.png")
+        with open(ro, "wb") as f:
+            f.write(before)
+        os.chmod(ro, 0o444)
+        os.symlink(os.path.join(td, "no-folder", "x.png"), dangling)
+        got = {}
+        for name in ("pipe.png", "folder.png", "ro.png", "dangling.png"):
+            rc, said, printed = end(begin("whole", path=os.path.join(td, name)), 20)
+            got[name] = (bool(rc), "DIE" in said, name in printed, os.path.exists(os.path.join(td, "asked")))
+        check("a pipe, a folder, a file you may not write to and a link to nowhere: refused before the VM is asked, and left as "
+              "they are", all(v == (True, True, False, False) for v in got.values()) and open(ro, "rb").read() == before
+              and stat.S_ISFIFO(os.lstat(os.path.join(td, "pipe.png")).st_mode) and os.listdir(os.path.join(td, "folder.png")) == [],
+              got)
+
+        # One that was killed where nothing can clean up leaves its private file: the next in that folder removes it.
+        dead = subprocess.Popen(["/usr/bin/true"])
+        dead.wait()
+        p = begin("wait", earlier=False)
+        for n in (f".metacomputer-shot-{dead.pid}-0123abcd", f".metacomputer-shot-{os.getpid()}-0123abcd", ".mine"):
+            open(os.path.join(pics, n), "w").close()
+        _until(lambda: os.path.exists(os.path.join(td, "pid")) or p.poll() is not None)
+        open(os.path.join(td, "go"), "w").close()
+        end(p)
+        left = os.listdir(pics)
+        q = begin("whole", earlier=False)
+        end(q)
+        for n in left:
+            open(os.path.join(pics, n), "w").close()
+        sys.path.insert(0, os.path.join(LAB, "lib"))
+        r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "shot.py"), out, "--min-free-gb", "0", "--",
+                            "/bin/cat", os.path.join(td, "new.png")], capture_output=True, text=True, env=dict(os.environ, **here))
+        check("the private file of one that was killed is removed by the next in that folder; one still at work's isn't, nor "
+              "any other file", r.returncode == 0 and sorted(os.listdir(pics)) == [
+                  f".metacomputer-shot-{os.getpid()}-0123abcd", ".mine", "desk.png"], (r.returncode, r.stderr, os.listdir(pics)))
+        import shot
+        whole = lambda b: shot.whole_png(io.BytesIO(b), len(b))         # noqa: E731
+        at = new.index(b"IDAT") + 40
+        got = {"whole": whole(new), "one pixel wide": whole(png(1, 1)), "a byte changed": whole(new[:at] + bytes([new[at] ^ 1]) + new[at + 1:]),
+               "no end": whole(new[:-12]), "more after it": whole(new + b"\0"), "no header": whole(png(first=b"teXt")),
+               "another end": whole(png(last=b"teXt")), "no picture": whole(new[:33] + new[-12:]), "no width": whole(png(0, 1)),
+               "a chunk past the end": whole(new[:33] + b"\xff\xff\xff\xff" + new[37:]), "a JPEG": whole(b"\xff\xd8\xff" * 200),
+               "empty": whole(b"")}
+        check("a whole PNG is told from a cut, a changed and any other file", got == {k: k in ("whole", "one pixel wide") for k in got}, got)
+    finally:
+        os.chmod(os.path.join(td, "ro.png"), 0o644) if os.path.exists(os.path.join(td, "ro.png")) else None
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def main():
     if not shutil.which("ffmpeg"):
         print("SKIP: ffmpeg is not installed")
@@ -1252,6 +2884,7 @@ def main():
             (ts(started + 7), "call", "type_text", {"text": {"redacted": True, "chars": 12}}),
             (ts(started + 9), "refused", "set_value", {"value": "x"}),
             (ts(started + 11), "call", "run_steps", {"steps": [{}, {}, {}]}),
+            (ts(started + 13), "call", "vm_claude", {"action": "keys", "keys": {"redacted": True, "count": 3}}),
             (ts(ended + 60), "call", "list_windows", {}),                         # after: left out
         ])
         write_log(os.path.join(actions, day, "100001-2.jsonl"), "othervm", [
@@ -1268,10 +2901,10 @@ def main():
         check("size and sha256", side["bytes"] == os.path.getsize(mp4) and len(side["sha256"]) == 64)
         ms = side["moments"]
         check("only this VM's calls inside the recording", [m["tool"] for m in ms] ==
-              ["launch_app", "type_text", "set_value", "run_steps"], [m["tool"] for m in ms])
-        check("times are offsets into the video", [m["t"] for m in ms] == [2.0, 7.0, 9.0, 11.0], [m["t"] for m in ms])
+              ["launch_app", "type_text", "set_value", "run_steps", "vm_claude"], [m["tool"] for m in ms])
+        check("times are offsets into the video", [m["t"] for m in ms] == [2.0, 7.0, 9.0, 11.0, 13.0], [m["t"] for m in ms])
         check("summaries", ms[0]["what"] == "name=inkscape" and ms[1]["what"] == "text=<12 chars>"
-              and ms[3]["what"] == "3 steps", [m["what"] for m in ms])
+              and ms[3]["what"] == "3 steps" and "keys=<3 items>" in ms[4]["what"], [m["what"] for m in ms])
         check("refused calls are marked", ms[2].get("refused") is True)
         check("log file listed for verification", side["action_log"]["files"] == [f"{day}/100000-1.jsonl"])
         listing = subprocess.run([sys.executable, REC, "moments", os.path.join(tmp, "clip.json")],
@@ -1357,11 +2990,22 @@ def main():
     before = os.environ.get("MCOMP_STORAGE_HOME")
     os.environ["MCOMP_STORAGE_HOME"] = claims
     try:
+        variant_checks()
         where_checks()
         save_checks()
         finalize_guard_checks()
         sync_guard_checks()
         record_cli_checks()
+        stop_cut_short_checks()
+        own_name_checks()
+        starting_checks()
+        two_computers_checks()
+        only_in_vm_checks()
+        deleted_with_checks()
+        last_steps_checks()
+        probe_checks()
+        description_checks()
+        shot_checks()
         task_sync_checks()
     finally:
         if before is None:

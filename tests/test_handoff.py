@@ -1903,13 +1903,15 @@ def guest_command_checks():
         sent = guest()
         check(f"get /tmp/{name}: the name goes to the VM's tar after --, as a file name", f"-cf - -- {name}" in sent
               and f"-cf - {name}" not in sent, sent[-300:])
-    # _vnc-install and _vnc-push: a build's, or the user's at their own terminal; never a program's.
+    # _vnc-install, _vnc-push and _build-save: a build's, or the user's at their own terminal; never a program's.
     open(sshlog, "w").close()
     r = cli("_vnc-install")
     r2 = subprocess.run([mc, "_vnc-push"], env=e, input="Abc12345\n", capture_output=True, text=True, timeout=60)
-    check("_vnc-install and _vnc-push from a program (no terminal, not a build): refused, nothing reaches the VM",
-          r.returncode != 0 and r2.returncode != 0 and "metacomputer's own" in r.stderr and "your own terminal" in r2.stderr
-          and not guest(), (r.returncode, r.stderr[-200:], r2.returncode, r2.stderr[-200:], guest()))
+    r3 = cli("_build-save")
+    check("_vnc-install, _vnc-push and _build-save from a program (no terminal, not a build): refused, nothing reaches the VM",
+          r.returncode != 0 and r2.returncode != 0 and r3.returncode != 0 and "metacomputer's own" in r.stderr
+          and "your own terminal" in r2.stderr and "metacomputer's own" in r3.stderr and not guest(),
+          (r.returncode, r.stderr[-200:], r2.returncode, r2.stderr[-200:], r3.returncode, r3.stderr[-200:], guest()))
     # Who counts as metacomputer itself: this checkout's bin/metacomputer running that command, or its build scripts.
     real_argv = owners.proc_argv
     me = os.path.join(LAB, "bin", "metacomputer")

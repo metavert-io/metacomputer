@@ -121,12 +121,14 @@ def page_checks():
     by = {v: k for k, v in refs.items()}
     check("page open: the controls by ref", rc == 0 and "Name" in by and "Submit" in by, out)
     steps = [("fill", by.get("Name"), "Ada"), ("select", by.get("Colour"), "Blue"), ("click", by.get("I agree"), None),
-             ("click", by.get("Submit"), None)]
+             ("upload", by.get("Attachment"), "~/Inbox/site/report.txt"), ("click", by.get("Submit"), None)]
     for action, ref, val in steps:
         rc, o = mc("web", "page", action, ref or "e0", *([val] if val else []), "--name", "vmt")
         check(f"page {action} {ref}", rc == 0, o)
     rc, out = mc("web", "page", "read", "--name", "vmt", "--text")
-    check("…and the page shows what was entered", "name=Ada colour=blue agree=true" in out, out)
+    check("…and the page shows what was entered", "name=Ada colour=blue agree=true file=report.txt" in out, out)
+    rc, o = mc("web", "page", "click", "e999", "--name", "vmt")
+    check("a ref the last read didn't give is refused, and says to read the page again", rc != 0 and "read the page again" in o, o)
     mc("web", "page", "close", "--name", "vmt")
     rc, out = mc("web", "page", "open", f"{u}/login.html", "--name", "vmt2")
     pw = re.search(r"^(e\d+)\s+input\[password\]", out, re.M)
