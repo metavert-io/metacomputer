@@ -205,6 +205,15 @@ on_error() { # LINE COMMAND
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"   # this Mac's settings (MCOMP_CONFIG: another file, as scripts/lib.sh reads it)
+# Reads them, once in a run. What this script was told on its command line (PLUGIN: an agent's own option), where it is
+# and how the agents' steps went are copies while it does, so no line in them changes those.
+read_settings() {
+  local n u names="ROOT CONF YES CHROME BUILD UNINSTALL LUME_CHOICE REPLACE_VM FRESH_SOURCES SWITCH ALLOW_DOWNGRADE ONLY_AGENTS PLUGIN UNINSTALL_FAILED"
+  for n in $MC_AGENT_FLAGS; do u="$(agent_upper "$n")"; names="$names $u ONLY_$u ${u}_TRIED ${u}_FAILED"; done
+  for n in $names; do local "$n=${!n-}"; done
+  # shellcheck source=/dev/null
+  [ ! -f "$CONF" ] || . "$CONF"
+}
 # install.sh sets up config/local.env's VM; a VM chosen by name in the environment would send its steps elsewhere.
 [ -z "${MCOMP_VM:-}" ] || die "MCOMP_VM is set ($MCOMP_VM): install.sh sets up this Mac's main VM (config/local.env). Unset MCOMP_VM and run it again; a second VM is: metacomputer vm create NAME"
 
@@ -455,8 +464,8 @@ if [ "$UNINSTALL" = 1 ]; then
   [ -f "$HOME/.local/share/metacomputer/bin/mcomp-vault" ] && rm "$HOME/.local/share/metacomputer/bin/mcomp-vault" \
     && ok "removed the secrets vault program (your vault file stays: ~/Library/Application Support/metacomputer)"
   for a in $MC_AGENT_FLAGS; do if declare -F "ag_${a}_uninstall_rest" >/dev/null; then "ag_${a}_uninstall_rest"; fi; done
-  # shellcheck source=/dev/null
-  . "$ROOT/config/defaults.env"; [ -f "$CONF" ] && . "$CONF"
+  # shellcheck source=config/defaults.env
+  . "$ROOT/config/defaults.env"; read_settings
   # The runner this checkout uses (LUME in config/local.env; mcomp-vm by default), found as
   # scripts/lib.sh finds it: lume-secure, mcomp-vm's former name, while LUME's isn't installed.
   runner="${LUME:-$HOME/.local/bin/mcomp-vm}"
@@ -627,14 +636,7 @@ ok "${mem_gb} GB of memory"
 # (LUME_SECURE_REPO, _TAG, _COMMIT): those still count; the new names win over them.
 pin_repo="$MCOMP_VM_REPO" pin_tag="$MCOMP_VM_TAG" pin_commit="$MCOMP_VM_COMMIT"
 unset MCOMP_VM_REPO MCOMP_VM_TAG MCOMP_VM_COMMIT
-# They're read here and nowhere else, before what this script works out for itself, so no line in them changes that; nor
-# does one change what it was told on its command line, or where it is: while they're read, those are copies.
-read_settings() {
-  local ROOT="$ROOT" CONF="$CONF" YES="$YES" CHROME="$CHROME" BUILD="$BUILD" LUME_CHOICE="$LUME_CHOICE" REPLACE_VM="$REPLACE_VM" \
-        FRESH_SOURCES="$FRESH_SOURCES" SWITCH="$SWITCH" ALLOW_DOWNGRADE="$ALLOW_DOWNGRADE"
-  # shellcheck source=/dev/null
-  [ ! -f "$CONF" ] || . "$CONF"
-}
+# They're read here and not again, before what this script works out from here on, so no line in them changes that either.
 read_settings
 MCOMP_VM_REPO="${MCOMP_VM_REPO:-${LUME_SECURE_REPO:-$pin_repo}}"
 MCOMP_VM_TAG="${MCOMP_VM_TAG:-${LUME_SECURE_TAG:-$pin_tag}}"

@@ -2356,16 +2356,24 @@ def test_install_vm_decisions():
 
 def test_install_own_values():
     """What install.sh is told on its command line, and what it finds out for itself, isn't the settings file's to change: with
-    a line in it for each of those names, a run does what it does without them."""
+    a line in it for each of those names, a run does what it does without them, and so does an uninstall."""
     src = open(INSTALL).read()
     told, after = src[src.index('\nfor a in "$@"; do'):src.index("\nmc_only=0")], src[src.index('. "$ROOT/config/defaults.env"\n# This Mac'):]
-    options = set(re.findall(r"\b([A-Z_]+)=", told))
-    found = set(re.findall(r"(?:^|;) *([A-Za-z_]\w*)=", after, re.M))
+    undo = src[src.index('\nif [ "$UNINSTALL" = 1 ]; then'):src.index("\n# --- 1. this Mac")]
+    # Each agent's switches, how its step went, and what an option of its own sets (its setup.sh).
+    flags = re.search(r"^MC_AGENT_FLAGS='(.*)'$", open(os.path.join(LAB, "lib", "agentkit", "agents.sh")).read(), re.M)[1].upper().split()
+    of_agents = {x for f in flags for x in (f, "ONLY_" + f, f + "_TRIED", f + "_FAILED")}
+    for d in os.listdir(os.path.join(LAB, "coding-agents")):
+        f = os.path.join(LAB, "coding-agents", d, "setup.sh")
+        for m in re.findall(r"^ag_\w+_option\(\) \{.*?^\}", open(f).read() if os.path.exists(f) else "", re.S | re.M):
+            of_agents |= set(re.findall(r"\b([A-Z_]+)=", m))
+    options = set(re.findall(r"\b([A-Z_]+)=", told)) | of_agents
+    found = set(re.findall(r"(?:^|;) *([A-Za-z_]\w*)=", after + undo, re.M))
     settings = {n for f in ("defaults.env", "local.env.example") for n in re.findall(r"^#?([A-Z]\w*)=", open(os.path.join(LAB, "config", f)).read(), re.M)}
     own = sorted((options | found | {"ROOT", "CONF"}) - settings)
     check("(the search finds this script's options, and what it works out after it reads the settings)",
-          {"YES", "BUILD", "REPLACE_VM", "FRESH_SOURCES", "SWITCH", "ALLOW_DOWNGRADE", "LUME_CHOICE"} <= options
-          and {"VM_FS_GB", "CHECKOUT_FS_GB", "LUME_BIN", "VM_MARKER", "vm_state", "vm_replace", "build_vm", "vault_ok"} <= found
+          {"YES", "BUILD", "REPLACE_VM", "FRESH_SOURCES", "SWITCH", "ALLOW_DOWNGRADE", "LUME_CHOICE", "CLAUDE", "CODEX_FAILED", "PLUGIN"} <= options
+          and {"VM_FS_GB", "CHECKOUT_FS_GB", "LUME_BIN", "VM_MARKER", "vm_state", "vm_replace", "build_vm", "vault_ok", "UNINSTALL_FAILED"} <= found
           and not {"VM_NAME", "LUME", "BROWSERS"} & set(own), own)
 
     def go(vms, value, extra):
@@ -2376,18 +2384,34 @@ def test_install_own_values():
                     f.write("".join(f"{n}={value}\n" for n in own))
             p, _ = b.run([os.path.join(root, "install.sh"), "--yes", "--no-claude", *extra])
             did = {n: open(os.path.join(b.t, n)).read() if os.path.exists(os.path.join(b.t, n)) else "" for n in ("mc.log", "tools.log")}
-            return p.returncode, did, p.stderr.replace(b.t, "T"), "already built" in p.stdout
+            said = re.findall(r"^(?:  This run will:|==> \[./.\] Coding agents)\n.*?\n\n", p.stdout.replace(b.t, "T"), re.S | re.M)
+            return p.returncode, did, p.stderr.replace(b.t, "T"), "already built" in p.stdout, said
         finally:
             b.close()
     cases = (("a VM that's there", "mctest,mctest-baseline", ()), ("no VM", "", ()), ("one without its snapshot", "mctest", ()),
-             ("a VM to replace", "mctest,mctest-baseline", ("--replace-vm",)), ("--no-build", "", ("--no-build",)))
-    values = (None, "1", "0", "no")
+             ("a VM to replace", "mctest,mctest-baseline", ("--replace-vm",)), ("--no-build", "", ("--no-build",)),
+             ("an uninstall that couldn't remove everything", "", ("--uninstall",)))
+    values = (None, "1", "0", "no", "yes")
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         out = list(pool.map(lambda x: go(x[0][1], x[1], x[0][2]), [(case, v) for case in cases for v in values]))
     for i, (what, _, _) in enumerate(cases):
         want, *got = out[i * len(values):(i + 1) * len(values)]
         check(f"a settings file with a line for each of install.sh's own names ({what}): the run does what it does without them",
-              all(x == want for x in got), (want, {v: x for v, x in zip(values[1:], got) if x != want}))
+              all(x == want for x in got) and ("Not everything was removed" in want[2]) == ("uninstall" in what),
+              (want, {v: x for v, x in zip(values[1:], got) if x != want}))
+    # The reading itself, with each of the options set (some do nothing in the runs above).
+    t = tempfile.mkdtemp(prefix="mcomp-install-")
+    try:
+        names, conf = sorted(options | {"ROOT", "UNINSTALL_FAILED"}), os.path.join(t, "own.env")
+        write(conf, "VM_NAME=mine\n" + "".join(f"{n}=changed\n" for n in names + ["CONF"]))
+        parts = [re.search(rf"^{f}\(\) \{{(?:[^\n]*\}}$|.*?^\}})", src, re.S | re.M) or [""] for f in ("agent_upper", "read_settings")]
+        p = subprocess.run(["/bin/bash", "-c", f"set -Eeuo pipefail\nMC_AGENT_FLAGS='{' '.join(flags).lower()}'\n" + "\n".join(m[0] for m in parts)
+                            + '\nCONF="$1"; shift; for n; do eval "$n=told"; done\nread_settings\necho "$VM_NAME $CONF"\n'
+                            'for n; do [ "${!n}" = told ] || echo "$n"; done', "_", conf, *names], capture_output=True, text=True, timeout=60)
+        check("... and each option is what it was told once the settings are read, which are the file's",
+              p.stdout == f"mine {conf}\n", (p.stdout, p.stderr[-300:]))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
 
 
 def test_install_other_default():

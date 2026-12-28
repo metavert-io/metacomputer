@@ -1361,10 +1361,10 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   repository or a header: none of it counts, where plain git does all three. No script asks with a git of its own.
 - Settings where they're used: every sum with a setting in it, in every shell file, has its check before it
   (found by reading them), and what a build writes for a new computer's setup is plain text in quotes; a build
-  refuses before it changes anything. A settings file with a line for each of install.sh's options and for each
-  thing it works out itself (found by reading it) changes nothing it does, and the space a build needs is the same
-  on the disk the runner names once it's installed. A folder in `MCOMP_VM_REPO` or `LUME_SECURE_REPO` is looked for
-  from where install.sh is started.
+  refuses before it changes anything. A settings file with a line for each of install.sh's options, the agents'
+  included, and for each thing it works out itself (found by reading it) changes nothing it does, nor what an
+  uninstall does, and the space a build needs is the same on the disk the runner names once it's installed. A folder
+  in `MCOMP_VM_REPO` or `LUME_SECURE_REPO` is looked for from where install.sh is started.
 - The health check never acts on a VM the run kept: install.sh reports a VM it built
   (`vm_built=1` in the file get.sh names in `MCOMP_INSTALL_REPORT`; never through a
   link, never after a failed build, never for a kept VM), and only then does get.sh run
