@@ -4044,7 +4044,8 @@ CLAIMS = [
                 and "clone -q --no-checkout " in c and '"$REPO" "$tmp/copy"' in c and '= "$REF_COMMIT" ] || ' in c
                 and 'copy "$1" status --porcelain -z --no-renames --untracked-files=all --ignored ' in c)
      (sh_function("get.sh", "checkout"), raw("get.sh").split("\ncopy_problems() (")[1].split("\n)\n")[0])
-     and re.search(r"\n  checkout\n  install\n", raw("get.sh"))),
+     and re.search(r"\n  checkout\n  install\n", raw("get.sh"))
+     and "**`setup` from the plugin compares every file with a new copy of the repository**" in doc("CHANGELOG.md")),
     ("docs/install.md", r"Setup runs git from `/`, so the git settings of the folder you're in \(a project you just unpacked, say\) don't count, "
                         r"and neither do the shell's `GIT_\*` variables",
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))

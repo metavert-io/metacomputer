@@ -639,14 +639,16 @@ def test_every_git_goes_through():
     """No script asks a repository anything with a git of its own: clone, fetch and ls-remote only through the functions
     test_git_from_any_folder runs, once the caller's GIT_* variables are gone."""
     start = r"^[^#\n]*?(?:^|[;&|({!]|\b(?:then|do|else|if|while|exec|act)\b)\s*(?:\w+=\S*\s+)*"   # where a command can begin
-    asks = re.compile(start + r"git\s[^|;&\n]*\b(?:clone|fetch|ls-remote|pull|submodule|remote update)\b", re.M)
+    # (With a dot after it, it's a setting's name: submodule.recurse.)
+    asks = re.compile(start + r"git\s[^|;&\n]*\b(?:clone|fetch|ls-remote|pull|submodule|remote update)\b(?!\.)", re.M)
     # Not setup's: a release's own steps, in the maintainer's checkout; a host's first checkout, from a file in its home folder.
     mine, found = ("scripts/release.sh", "providers/aws/mac-host-setup.zsh"), []
     for rel in shell_files():
         if rel not in mine and rel != "plugin/get.sh" and not rel.startswith("tests/"):
             src = open(os.path.join(LAB, rel), errors="replace").read()
             found += [f"{rel}: {m.group(0).strip()[:100]}" for m in asks.finditer(src) if "download metacomputer into" not in m.group(0)]
-    sees = [x for x in ('  x="$(git ls-remote "$R")"', "if git -C x fetch -q; then", "GIT_TERMINAL_PROMPT=0 git clone x") if not asks.search(x)]
+    sees = [x for x in ('  x="$(git ls-remote "$R")"', "if git -C x fetch -q; then", "GIT_TERMINAL_PROMPT=0 git clone x",
+                        "git -c submodule.recurse=false submodule update") if not asks.search(x)]
     check("every clone, fetch and ls-remote in the scripts goes through the functions above", not found and not sees, (found, sees))
     for rel in GIT_ASKS:
         src = open(os.path.join(LAB, rel)).read()
@@ -1746,6 +1748,7 @@ def test_get_confirm_local_state():
               (p.stdout[-300:], p.stderr[-300:]))
     finally:
         b.close()
+
 
 # --- setup from the plugin: whose files a checkout's are -------------------------------------------------
 def commit_all(d, said):
