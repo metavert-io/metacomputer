@@ -684,15 +684,18 @@ gs_macos_cli_run() { # SUB ARGS...
 gs_macos_approved_marker() { printf '%s/macos-approved' "$1"; }    # RUN_DIR -> the marker macos approve leaves
 # When an error, Ctrl-C, a closed terminal or a plain kill ends the command before the copy is done, the copy doesn't go
 # on running: until its own keys are in, it answers to the source's. Off, it can be deleted or approved, as the messages
-# say. The private half of its host key goes from this Mac either way.
+# say. The private half of its host key goes from this Mac either way, and so does the setup admin's password while it's
+# only on its way to the Keychain (one that the Keychain couldn't take stays: the copy's approval needs it).
 GS_MACOS_COPY=""      # never from the environment: new, then whole (it has its own keys and its desktop)
+GS_MACOS_COPY_PW=""   # (nor this: its password's file is on that way)
 gs_macos_copy_leave() {
   local how=--force keys=", maybe with the original's SSH keys"      # (new: nothing in it to keep)
   [ -n "$GS_MACOS_COPY" ] || return 0
   [ "$GS_MACOS_COPY" = new ] || { how=""; keys=""; }
   GS_MACOS_COPY=""
   trap ':' HUP INT TERM                           # (a second Ctrl-C doesn't cut this short)
-  rm -f "${SSH_DIR:?}/hostkey"
+  rm -f "${SSH_DIR:?}/hostkey" "${SSH_DIR:?}/admin-password.tmp"
+  [ -z "$GS_MACOS_COPY_PW" ] || rm -f "${SSH_DIR:?}/admin-password"
   vm_may_run "$VM_NAME" || return 0
   say "turning the copy $VM_NAME off" || true     # (a terminal that's gone doesn't stop the rest)
   vm_stop "$VM_NAME" ${how:+"$how"} || true
@@ -797,9 +800,10 @@ gs_macos_clone_from() { # APPROVED
   ok "the copy's consents, as Cua Driver sees them: Accessibility $a, Screen Recording $r, direct screen capture $c"
   # The admin's password (the source's), kept for this VM too: its Keychain item (lume_done).
   ( VM_NAME="$src"; SSH_DIR="$s_ssh"; gs_macos_admin_password ) > "${SSH_DIR:?}/admin-password.tmp" 2>/dev/null \
-    && chmod 600 "$SSH_DIR/admin-password.tmp" && mv "$SSH_DIR/admin-password.tmp" "$SSH_DIR/admin-password" \
+    && chmod 600 "$SSH_DIR/admin-password.tmp" && GS_MACOS_COPY_PW=1 && mv "$SSH_DIR/admin-password.tmp" "$SSH_DIR/admin-password" \
     || rm -f "${SSH_DIR:?}/admin-password.tmp"
   mc_gs_load; mc_gs_opt lume_done
+  GS_MACOS_COPY_PW=""
   rm -f "${SSH_DIR:?}/hostkey"
   GS_MACOS_COPY=whole
   printf 'build=%s\n' "$(date +%Y%m%d-%H%M%S)" > "$SSH_DIR/guest-features"
