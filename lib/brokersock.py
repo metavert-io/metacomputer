@@ -58,11 +58,17 @@ def paths(kind, lab, vm):
 
 def earlier(kind, lab, vm):
     """The socket of a broker that an earlier version started, in the shared /tmp, or None. Only one in a folder that no
-    other account can enter counts: anything else there may be somebody else's."""
+    other account can enter counts (anything else there may be somebody else's), and only while something listens there: a
+    broker that was killed leaves its socket behind."""
     d = os.path.join(SHARED, f"mcomp-{os.getuid()}-{kind}")
     sock = os.path.join(d, _name(lab, vm))
     try:
-        return sock if private(d) and stat.S_ISSOCK(os.lstat(sock).st_mode) else None
+        if not private(d) or not stat.S_ISSOCK(os.lstat(sock).st_mode):
+            return None
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(1)
+            c.connect(sock)
+        return sock
     except OSError:
         return None
 

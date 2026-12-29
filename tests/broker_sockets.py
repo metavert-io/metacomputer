@@ -170,6 +170,13 @@ def earlier_version(check, remote, bk, hooks, broker_paths, s, st, serve, start)
         check("...one more of the earlier version's started since: connections stay with today's", at()[0] == today, at())
         check("...and vm delete ends both", hooks.stop_broker(remote, s) and ended(1) and ended(2)
               and not os.path.exists(old) and not os.path.exists(today))
+        # A broker that was killed leaves its socket there, and nobody listens at it.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as gone:
+            gone.bind(old)
+        left = at()
+        os.unlink(old)
+        check("...a socket that's left there with nobody listening doesn't count: a stopped computer's vault is bound to today's",
+              left == (today, today), left)
         # The folder in /tmp made first by somebody else (as good as one: others can enter it), its program listening.
         os.chmod(os.path.dirname(old), 0o755)
         there = Listener(old)
