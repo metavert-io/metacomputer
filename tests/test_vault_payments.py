@@ -623,6 +623,26 @@ def offline_masks(td, cardmask, M):
               {"name": "Security code", "value": {"raw": "none"}, "bounds": {"x": 123}, "children": [{"element_index": 123}]}]
     check("...and the other fields of such an object, or an object that names none, keep their numbers",
           cardmask.mask_value(json.loads(json.dumps(others)), act) == (others, 0), cardmask.mask_value(json.loads(json.dumps(others)), act))
+    # An accessibility tree can hold what a field shows in the nodes below it.
+    held = [{"name": "CVC", "children": [{"role": "text", "value": "123"}]}, {"name": "CVC", "value": "", "children": [{"role": "text", "name": "123"}]},
+            {"label": "Security code", "nodes": [{"role": "group", "children": [{"role": "text", "label": "123", "value": 123}]}]},
+            {"placeholder": "CVC", "input": {"value": "123"}}, {"id": "card_cvc", "children": ["123"]}, {"name": "ZIP code", "children": [{"value": "94107"}]},
+            {"name": "Expiry", "children": [{"value": "11"}, {"value": "30"}]},
+            {"name": "Expiration date", "children": [{"name": "Month", "value": "2"}, {"name": "Year (YYYY)", "children": [{"value": 2030}]}]},
+            {"name": "Card details: expiry, CVC", "children": [{"name": "Security code", "children": [{"value": "123"}]}]}]
+    left = [v for v in held for t in (v, {"t": json.dumps(v)}) for got in [cardmask.mask_value(json.loads(json.dumps(t)), act)[0]]
+            if re.search(r"123|94107|11|30|\b2\b", json.dumps(got))]
+    check("while a purchase is open, what's below an object that names a part is masked as its value is: a node's value or its text, "
+          "\"Month\" and \"Year\" under an expiry", not left, left)
+    kept = [{"name": "CVC", "element_index": 123, "bounds": [123, 123, 123, 123], "children": [{"element_index": 123, "x": 123, "bounds": {"x": 123}, "ref": "p1:123"}]},
+            {"name": "Card number, expiry and CVC", "children": [{"name": "Quantity", "value": "123"}, {"label": "Order", "children": [{"value": "123"}]}]},
+            {"name": "CVC", "children": [{"value": "$123"}, {"value": "123 left"}, {"name": "12345"}]},
+            {"title": "Your security code and ZIP", "elements": [{"role": "text", "value": "123"}, {"role": "text", "label": "94107"}]},
+            {"name": "Expiry", "children": [{"value": "2"}, {"value": "100"}, {"value": "1.30"}, {"name": "Nights", "value": "11"}, {"name": "Month 11 of 12"}]},
+            {"name": "Your cart expires in 30 minutes", "children": [{"value": "11"}, {"name": "30"}]}]
+    changed = [v for v in kept if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...but not an object with another name there, a position, an index or an amount, nor the rows of a window titled so",
+          not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
     import base64 as b64
     # Whether a field holds an image is told by its bytes: never by its name, or by a type beside it (the VM writes both).
     CARD = "4242 4242 4242 4242"

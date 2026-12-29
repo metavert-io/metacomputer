@@ -5426,7 +5426,8 @@ after such a name in text (`CVC:123` and `Security code=123` too), a postal code
 words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
 `security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
 named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
-object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
+object that names one, and the value and the text of each node below it, down to one with another name (other numbers, a
+position or an index, stay). Text that is JSON, and a resource's JSON blob,
 are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
 second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
 it was. A card number in those numbers is masked all the same: over a list's numbers, across a point

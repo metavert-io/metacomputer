@@ -658,10 +658,14 @@ def card_both_ways():
 
 def card_part_names():
     """A security code is masked however its field's name is written, beside another part's name, and at any depth below it;
-    an object's own words count for its value alone."""
+    an object's own words count for its value, and for the values and the texts of the nodes below it that have no other name."""
     import cardmask
     node = {"name": "Security code", "element_index": 123, "value": {"now": {"text": "123"}}}
     got = cardmask.mask_value(json.loads(json.dumps(node)), CARD_HINTS)[0]
+    nodes = {"name": "Security code", "children": [{"x": 123, "value": "123"}, {"name": "123"}, {"name": "Quantity", "value": "123"}]}
+    code = cardmask.CVC_MASK
+    if cardmask.mask_value(nodes, CARD_HINTS)[0]["children"] != [{"x": 123, "value": code}, {"name": code}, {"name": "Quantity", "value": "123"}]:
+        return False
     return got["element_index"] == 123 and "123" not in json.dumps(got["value"]) and all(
         "123" not in json.dumps(cardmask.mask_value(d, CARD_HINTS)[0]) for d in (
             {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
@@ -6753,7 +6757,8 @@ CLAIMS = [
     ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
                     r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
                     r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "
-                    r"names one \(its other numbers, a position or an index, stay\)",
+                    r"names one, and the value and the text of each node below it, down to one with another name \(other "
+                    r"numbers, a\s+position or an index, stay\)",
      lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')

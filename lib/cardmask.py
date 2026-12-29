@@ -29,7 +29,8 @@ part), for the VM it's open on:
   shape has letters (UK, Canada);
   (a name counts however it's written: securityCode, security_code, "Security code"; a field or an object that names two
   parts is tried as each. A field's name counts for all that's in the field, whatever the fields inside are called; an
-  object's words for its value alone, so its position or its index stay;)
+  object's words for its value, and for the value and the text of each node below it, down to one with another name: a
+  position or an index stays;)
 - words whose salted SHA-256 is the cardholder's name (the same words both sides: letters, apostrophes and hyphens, so
   "J. Example" is "j example").
 These are shapes, not values, so masking never confirms a value; the name's fingerprint confirms a guess of it, and no
@@ -56,8 +57,8 @@ import string
 import threading
 import time
 
-from secretmask import (BLANK, CUE_KEYS, DRIVER_ID, VALUE_KEYS, apart, apart_json, field_name, media_bytes, media_fields,
-                        uncoloured)
+from secretmask import (BLANK, CUE_KEYS, DRIVER_ID, ROW_KEYS, VALUE_KEYS, apart, apart_json, field_name, media_bytes,
+                        media_fields, uncoloured)
 
 CARD_MASK = "[card number hidden by metacomputer]"
 EXP_MASK = "[card expiry hidden by metacomputer]"
@@ -223,9 +224,11 @@ def _replace(text, spans, mask):
 _EXP = re.compile(r"(?<![0-9.,/\-])(?:0?[1-9]|1[0-2])\s{0,2}[/\-]\s{0,2}(?:20)?[0-9]{2}(?![0-9/\-])")
 # ...and all that a field for one holds: its month or its year too, and the forms that only a name tells from other numbers
 # (the year first, a month picker's; run together; with a dot or a space). Never a whole date.
-_EXP_FIELD = (r"[0-9]{1,4}|(?:0?[1-9]|1[0-2])\s{0,2}[/\-. ]\s{0,2}(?:20)?[0-9]{2}|20[2-9][0-9]\s?[/\-. ]\s?(?:0?[1-9]|1[0-2])"
-              r"|(?:0[1-9]|1[0-2])20[2-9][0-9]|20[2-9][0-9](?:0[1-9]|1[0-2])")
+_YEAR_FIRST = r"20[2-9][0-9]\s?[/\-. ]\s?(?:0?[1-9]|1[0-2])|(?:0[1-9]|1[0-2])20[2-9][0-9]|20[2-9][0-9](?:0[1-9]|1[0-2])"
+_EXP_FIELD = r"[0-9]{1,4}|(?:0?[1-9]|1[0-2])\s{0,2}[/\-. ]\s{0,2}(?:20)?[0-9]{2}|" + _YEAR_FIRST
 _EXP_VALUE = re.compile(_EXP_FIELD)
+# What's one beside a name, not under it: two digits for a month, a year still to come, never an amount (11.30).
+_EXP_BESIDE = re.compile(r"(?:0[1-9]|1[0-2])(?:(?:20)?[2-9][0-9])?|(?:20)?[2-9][0-9]|(?:0?[1-9]|1[0-2])\s{0,2}[/\- ]\s{0,2}(?:20)?[2-9][0-9]|" + _YEAR_FIRST)
 # The same after a name in a text: what's all of a row's value (entry "Expiry" value="11"), and the forms that stand out.
 _EXP_NAMED = re.compile(r'(?<=\bvalue=")\s?(?:' + _EXP_FIELD + r')\s?(?=")'
                         r"|(?<![0-9A-Za-z\[/#.,?&%\-])(?:20[2-9][0-9][/\-.]?(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])20[2-9][0-9])"
@@ -241,9 +244,11 @@ _CVC_KEY = re.compile(r"(cvc|cvv|csc|cvn|securitycode|cardcode|verificationcode|
 _ZIP_KEY = re.compile(r"(zip|postal|postcode)")
 _EXP_KEY = re.compile(r"(expiry|expiration|^ccexp|^exp(month|year|mm|yy|yyyy|date)?$|expmonth|expyear)")
 # The parts a field or an object can name: in this order, a value gets the mask of the first whose shape it has.
-_KINDS = (("cvc", _CVC_KEY, _CVC_CUE), ("zip", _ZIP_KEY, _ZIP_CUE), ("exp", _EXP_KEY, _EXP_CUE))
-# The fields of an object that say what it is (secretmask's, and the ones a form's field has for a program to read).
+_KINDS = (("cvc", _CVC_KEY, _CVC_CUE), ("zip", _ZIP_KEY, _ZIP_CUE), ("exp", _EXP_KEY, _EXP_NAME))
+# The fields of an object that say what it is (secretmask's, and the ones a form's field has for a program to read); and what
+# the nodes below it are, too (a title is a window's or a page's: it names none of the fields in it).
 _CUE_KEYS = CUE_KEYS | {"id", "autocomplete"}
+_BELOW_KEYS = _CUE_KEYS - {"title"}
 _JOINT = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
 
 
@@ -347,9 +352,9 @@ def mask(text, active=(), as_json=False):
     return text, total
 
 
-def _field_mask(kinds, v, active):
+def _field_mask(kinds, v, active, beside=False):
     """The mask for a scalar value of a field (or an object) that names these card parts, by the first whose shape it has;
-    else None."""
+    else None. beside: the name isn't its own (it's an object's around it), so of an expiry only what looks like one counts."""
     if isinstance(v, bool) or v is None:
         return None
     s = str(int(v)) if isinstance(v, float) and v.is_integer() else (str(v) if isinstance(v, (int, str)) else None)
@@ -363,7 +368,7 @@ def _field_mask(kinds, v, active):
             if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
                 if _zip_regex(hint["zip_shape"]).fullmatch(s):
                     return ZIP_MASK
-            if kind == "exp" and hint.get("exp") and _EXP_VALUE.fullmatch(s):
+            if kind == "exp" and hint.get("exp") and (_EXP_BESIDE if beside else _EXP_VALUE).fullmatch(s):
                 return EXP_MASK
     return None
 
@@ -374,10 +379,23 @@ def _key_kinds(key):
     return tuple(kind for kind, rx, _cue in _KINDS if rx.search(k))
 
 
-def _object_kinds(d):
+def _object_kinds(d, said_in=_CUE_KEYS):
     """Which card parts an object names in its descriptive fields ("Security code", "ZIP", "Expiry")."""
-    words = _spaced(" ".join(v for k, v in d.items() if isinstance(v, str) and len(v) <= 200 and field_name(k) in _CUE_KEYS))
+    words = _spaced(" ".join(v for k, v in d.items() if isinstance(v, str) and len(v) <= 200 and field_name(k) in said_in))
     return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
+
+
+_LETTER = re.compile(r"[^\W\d_]")
+_DATE_PART = re.compile(r"[\W_]*(?:month|year|mm|yy(?:yy)?)(?:\W+(?:mm|yy(?:yy)?))?\W*", re.I)
+
+
+def _around(near, d):
+    """Of the card parts named around an object (near), those that still count for it: all, unless it has a name of its own
+    (words: what a field holds can be all that a row shows); under an expiry's name, "Month" and "Year" are its parts."""
+    names = [v for k, v in d.items() if isinstance(v, str) and field_name(k) in ROW_KEYS and _LETTER.search(v)] if near else ()
+    if not names:
+        return near, ()
+    return (), ("exp",) if "exp" in near and all(_DATE_PART.fullmatch(v) for v in names) else ()
 
 
 # JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.
@@ -507,12 +525,12 @@ def mask_value(value, active=(), kinds=()):
     count = [0]
     seen = [0]
 
-    def scalar(v, kinds=()):
+    def scalar(v, kinds=(), near=()):
         seen[0] += 1
         if seen[0] > MAX_NODES:
             raise Unfinished("too many values to check")
-        if kinds and active:
-            fm = _field_mask(kinds, v, active)
+        if active and (kinds or near):
+            fm = _field_mask(kinds, v, active) or (near and _field_mask(near, v, active, beside=True))
             if fm:
                 count[0] += 1
                 return fm
@@ -550,14 +568,20 @@ def mask_value(value, active=(), kinds=()):
 
     root = [value]
     # (what holds a value, where, the card parts named above it: by a field, for all that's in it, or by an object's own
-    # words, for all that's in its value's fields)
-    stack = [(root, 0, tuple(kinds))]
+    # words, for all that's in its value's fields; and the parts such words name for the nodes below that object, which
+    # count for their values and their names alone, up to a node with a name of its own)
+    stack = [(root, 0, tuple(kinds), ())]
     while stack:
-        holder, k, kinds = stack.pop()
+        holder, k, kinds, near = stack.pop()
         v = holder[k]
         if isinstance(v, dict):
             skip = media_fields(v)
-            own = _object_kinds(v) if active else ()
+            own, below = (), ()
+            if active:
+                near, dated = _around(near, v)
+                own = _object_kinds(v)
+                below = (own and _object_kinds(v, _BELOW_KEYS)) or near + dated
+                own += dated
             items = list(v.items())             # changed in place: whoever holds this object sees the masked keys
             v.clear()
             pairs = {}
@@ -574,20 +598,24 @@ def mask_value(value, active=(), kinds=()):
                     count[0] += 1
                     continue
                 if active:                      # (the nearest first; each once, however many objects deep)
-                    named = own if field_name(key) in VALUE_KEYS else ()
-                    stack.append((v, nk, tuple(dict.fromkeys(_key_kinds(key) + named + kinds))))
+                    field, deep = field_name(key), isinstance(v[nk], (dict, list))
+                    if field in VALUE_KEYS:
+                        named, beside = (own + near, ()) if deep else (own, near)
+                    else:
+                        named, beside = (), below if deep else near if field in ROW_KEYS else ()
+                    stack.append((v, nk, tuple(dict.fromkeys(_key_kinds(key) + named + kinds)), beside))
                 else:
-                    stack.append((v, nk, ()))
+                    stack.append((v, nk, (), ()))
         elif isinstance(v, list):
             split = join_siblings(list(enumerate(v))) if active else set()
             for i in range(len(v)):
                 if i in split:
                     v[i] = CARD_MASK
                     count[0] += 1
-                else:
-                    stack.append((v, i, kinds))
+                else:                           # (a number beside others can be a position)
+                    stack.append((v, i, kinds, near if isinstance(v[i], (dict, list, str)) else ()))
         else:
-            holder[k] = scalar(v, kinds)
+            holder[k] = scalar(v, kinds, near)
     return root[0], count[0]
 
 
