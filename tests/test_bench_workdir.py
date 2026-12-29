@@ -988,6 +988,47 @@ def test_stopped_runs():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def test_run_folders():
+    """What `bench.py run` deletes on this Mac: a run's own task folders, never through a run id that leads elsewhere, and
+    never a folder that one of this checkout's computers keeps its files in."""
+    td = os.path.realpath(tempfile.mkdtemp(prefix="mcomp-bench-runid-"))
+    try:
+        co = bench_checkout(td)
+        spare, keep, results = os.path.join(co, "config", "vms", "spare.env"), os.path.join(td, "calc-arith", "keep"), os.path.join(td, "results")
+        logs = os.path.join(results, "r", "calc-arith", "logs")
+        for d in (os.path.dirname(keep), logs, os.path.join(td, "codex"), os.path.join(td, "own"), os.path.join(co, "bin")):
+            os.makedirs(d)
+        for path, text in ((keep, "kept"), (os.path.join(td, "how"), "ends"), (os.path.join(td, "own", "codex"), AGENT.format(td=td)),
+                           (os.path.join(co, "bin", "metacomputer"), COMMAND.format(td=td)),
+                           (spare, "SSH_PORT=2401\nVNC_PORT=6101\n"),
+                           (os.path.join(co, "config", "local.env"), f"VM_NAME=main\nLOG_DIR={logs}\n")):
+            with open(path, "w") as f:
+                f.write(text)
+        for path in (os.path.join(td, "own", "codex"), os.path.join(co, "bin", "metacomputer")):
+            os.chmod(path, 0o755)
+        env = checkout_env(td, MCOMP_CONFIG=spare, CODEX_HOME=os.path.join(td, "codex"))
+        env["PATH"] = os.path.join(td, "own") + os.pathsep + env["PATH"]
+
+        def go(run_id):
+            r = subprocess.run([sys.executable, "-B", os.path.join(co, "bench", "bench.py"), "run", "--agent", "codex",
+                                "--tasks", "calc-arith", "--run-id", run_id], env=env, cwd=td, capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL)
+            asked = os.path.join(td, "asked")
+            return r.returncode, r.stdout + r.stderr, "reset" in (open(asked).read() if os.path.exists(asked) else "")
+        for run_id in ("..", ".", "../x", os.path.join(td, "x"), "a/b", "a\nb"):
+            rc, out, reset = go(run_id)
+            check(f"--run-id {run_id.replace(td, '/PATH')!r} is refused: nothing deleted, no VM reset", rc not in (0, None)
+                  and "--run-id is the name of a folder" in out and os.path.exists(keep) and not reset
+                  and not os.path.exists(os.path.join(td, "x")), (rc, out[-300:]))
+        rc, out, reset = go("r")
+        check("a task's folder that holds a computer's own files isn't deleted, and nothing is run", rc != 0
+              and "nothing was run" in out and os.path.isdir(logs) and not reset and "Traceback" not in out, (rc, out[-400:]))
+        got = [bench.check_run_id(i) for i in ("baseline-2026-11-17", "my run", "r.1_x", "..x")]
+        check("a run id that worked before is still one", got == ["baseline-2026-11-17", "my run", "r.1_x", "..x"], got)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def test_session_launchers_env():
     """Every agent's session, Claude Code's and Codex's (which keep your environment) included: its metacomputer commands
     (metacomputer and mcomp on its PATH, the launcher its skill copy names) and its MCP server, as the agent starts them
@@ -1264,6 +1305,7 @@ def main():
     test_own_commands_env()
     test_session_launchers_env()
     test_which_vm()
+    test_run_folders()
     test_stopped_runs()
     test_hermes_gateway_identity()
     test_cli_counting()

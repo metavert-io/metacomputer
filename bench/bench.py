@@ -54,6 +54,7 @@ import datetime
 import glob
 import gzip
 import hashlib
+import io
 import json
 import math
 import os
@@ -81,7 +82,7 @@ sys.path.insert(0, BENCH)
 import metrics  # noqa: E402
 import report  # noqa: E402
 sys.path.insert(0, os.path.join(LAB, "lib"))
-import safedelete  # noqa: E402  (the throwaway HOME of a session goes through it)
+import safedelete  # noqa: E402  (every folder deleted here goes through it)
 import check  # noqa: E402  (the checks' runner, shared with metacomputer task verify)
 import defaultvm  # noqa: E402  (which computer is your default one)
 import procinfo  # noqa: E402  (the processes an agent's session leaves: its launcher's end)
@@ -953,6 +954,24 @@ def require_config(allow_main):
     return vc
 
 
+def check_run_id(run_id):
+    """A run's folder is one of its own in the results folder: its tasks' folders are deleted and made again."""
+    if run_id in (".", "..") or "/" in run_id or any(ord(c) < 32 or ord(c) == 127 for c in run_id):
+        sys.exit("--run-id is the name of a folder in the results folder: no / in it, and not . or ..")
+    return run_id
+
+
+def check_deletes(rdir, tasks):
+    """Refuses a run whose task folders may not be deleted (lib/safedelete.py) before any VM is reset or budget kept."""
+    dirs = [d for d in (os.path.join(rdir, t["id"]) for t in tasks) if os.path.lexists(d)]
+    try:
+        prot = safedelete.protected() if dirs else []
+        for d in dirs:
+            safedelete.check(d, prot)
+    except safedelete.Refused as e:
+        sys.exit(f"nothing was run: this run's earlier results can't be replaced: {e}")
+
+
 def cmd_run(a):
     # Before any of metacomputer's commands (the settings require_config reads too): they never get those variables.
     sessions_only({"pass_env": a.pass_env or os.environ.get("BENCH_PASS_ENV", "")})
@@ -963,8 +982,9 @@ def cmd_run(a):
     h = hooks(sw["agent"])
     if hasattr(h, "refuse"):               # before any VM is reset: refused now rather than at the first session
         h.refuse(B, sw, trusted_prog(None, prog_of(sw["agent"])))
-    run_id = a.run_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_id = check_run_id(a.run_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     rdir = os.path.join(RESULTS, run_id)
+    check_deletes(rdir, tasks)
     os.makedirs(rdir, exist_ok=True)
     tokens = tokens_only(sw["agent"])         # an agent that reports tokens: no dollars to count
     agent_v = agent_version(sw["agent"], trusted_prog(None, prog_of(sw["agent"])))
@@ -1061,7 +1081,10 @@ def cmd_run(a):
                 write_meta(rdir, meta)
             finally:
                 if work:
-                    shutil.rmtree(work, ignore_errors=True)
+                    kept = io.StringIO()
+                    safedelete.rmtree(work, quiet=True, out=kept)
+                    if kept.getvalue():
+                        note(kept.getvalue().strip())
                 if not a.keep_running:
                     note(f"stopping {vc['vm']}")
                     mc("stop", timeout=300)
@@ -1074,7 +1097,7 @@ infra_reason = report.infra_reason
 
 def run_task(t, sw, rdir, work, cfg, shim):
     tdir = os.path.join(rdir, t["id"])
-    shutil.rmtree(tdir, ignore_errors=True)
+    safedelete.rmtree(tdir)
     os.makedirs(tdir)
     rec = {"task": t["id"], "title": t.get("title"), "route": t.get("route"), "apps": t.get("apps", []),
            "set": t.get("set", "standard"), "targets": list(t.get("targets") or []),
