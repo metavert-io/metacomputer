@@ -4067,11 +4067,9 @@ class Exchange:
                 lone[k].setdefault(fold(rel), []).append(rel)
         pairs = sorted(((rels[0], lone[2][f][0]) for f, rels in lone[1].items() if len(rels) == len(lone[2].get(f, ())) == 1),
                        key=lambda p: p[0].count("/"))                 # (a folder before what's in it)
-        if not pairs:
-            return set()
         had, now_ = set(), {1: {}, 2: {}}       # the last exchange's names by folder; {path as scanned: as it's spelled now}
         stuck = set()                           # what couldn't be renamed (folded)
-        for rel in {*self.base[1], *self.base[2]}:
+        for rel in {*self.base[1], *self.base[2]} if pairs else ():
             while rel:
                 rel, name = os.path.split(rel)
                 had.add((fold(rel), name))
@@ -4099,8 +4097,10 @@ class Exchange:
                 stuck.add(fold(one))
                 continue
             now_[old][rel[old]] = os.path.join(at, name[new])
-        for k in (1, 2):
-            files[k] = {now_at(k, rel): sig for rel, sig in files[k].items()}
+        given = {}                              # {a file as scanned: its name from now on}
+        for k in (1, 2) if pairs else ():
+            given.update({rel: now_at(k, rel) for rel in files[k]})
+            files[k] = {given[rel]: sig for rel, sig in files[k].items()}
             dirs[k] = {now_at(k, rel) for rel in dirs[k]}
         left = set()
         for rel in {*files[1], *files[2], *self.base[1], *self.base[2]} if stuck else ():
@@ -4111,10 +4111,22 @@ class Exchange:
                 left.add(rel)
         in_vm = {fold(rel) for rel in left if rel in files[1]}         # (each file is named once: as the VM has it, if it does)
         self.skipped += sorted(rel for rel in left if rel in files[1] or rel in files[2] and fold(rel) not in in_vm)
-        here = {fold(rel): rel for rel in (*files[1], *files[2])}
-        for b in self.base.values():            # what both had goes on under the new name
-            for rel in [r for r in b if r not in files[1] and r not in files[2] and here.get(fold(r), r) not in b and r not in left]:
-                b[here[fold(rel)]] = b.pop(rel)
+        # The record goes on under the new name that a file got here, or has on both sides already (each renamed it, or an
+        # exchange that did ended before its record was written). One that a side renamed and the other deleted is new, as it
+        # would be under any other name, so the record forgets it.
+        earlier = {*self.base[1], *self.base[2]} - {*files[1], *files[2]} - left
+        here = {k: {fold(rel): rel for rel in files[k]} for k in (1, 2)} if earlier else {}
+        for rel in earlier:
+            now = {k: given.get(rel) or here[k].get(fold(rel)) for k in (1, 2)}
+            new = now[1] or now[2]
+            if not new or rel not in given and not any(self.one_name(k, rel, new) for k in (1, 2)):
+                continue                        # no such file any more, by any spelling
+            if any(not now[k] and not self.gone(k, rel) for k in (1, 2)):
+                continue                        # there after all: the next exchange sees what it is now
+            for b in self.base.values():
+                sig = b.pop(rel, None)
+                if sig and now[1] == now[2]:
+                    b.setdefault(new, sig)
         return left
 
     def run(self):

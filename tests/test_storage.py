@@ -3765,6 +3765,45 @@ def test_s3_renamed_by_case():
           and tree(shared) == tree(sync) == {one: "cv\n"}, (tree(shared), tree(sync), r))
 
 
+def test_s3_renamed_on_both():
+    """A file or a folder that both sides renamed by case is in step under its new name: the next exchange goes by that, and says of
+    none that it wasn't synced. One renamed on one side and deleted on the other is there under its new name."""
+    def put(root, files):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            open(os.path.join(root, rel), "w").write(text)
+
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+    rec, shared, sync = s3_stage("both")
+    old = {"report.txt": "r\n", "docs/a.txt": "a\n", "docs/sub/b.txt": "b\n", "kept.txt": "k\n", "gone.txt": "g\n", "away.txt": "w\n"}
+    new = {"Report.txt": "r\n", "Docs/a.txt": "a\n", "Docs/sub/b.txt": "b\n", "Kept.txt": "k\n", "Gone.txt": "g\n"}
+    put(shared, old)
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("both"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    for root in (shared, sync):
+        for a, b in (("report.txt", "Report.txt"), ("docs", "Docs")):
+            os.rename(os.path.join(root, a), os.path.join(root, b))
+        os.unlink(os.path.join(root, "away.txt"))
+    os.rename(os.path.join(shared, "kept.txt"), os.path.join(shared, "Kept.txt"))        # renamed in the VM, deleted in the bucket
+    os.unlink(os.path.join(sync, "kept.txt"))
+    os.rename(os.path.join(sync, "gone.txt"), os.path.join(sync, "Gone.txt"))            # ...and the other way round
+    os.unlink(os.path.join(shared, "gone.txt"))
+    tries = [sync_with(rec, "exit 0\n", resync=False)[0] for _ in "12"]
+    check("renamed by case on both sides: both keep the new names, and no sync says of one that it wasn't synced",
+          tree(shared) == tree(sync) == new and all(r["ok"] and not r["skipped"] and not r["conflicts"] for r in tries),
+          (tree(shared), tree(sync), tries))
+    had = storage.read_json(storage.stage_base_path("both"))
+    check("...and what the next one goes by has the new names, and only those", set(had["one"]) == set(had["two"]) == set(new), had)
+    put(shared, {"Report.txt": "r, changed\n"})
+    os.unlink(os.path.join(sync, "Docs", "a.txt"))
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    new["Report.txt"] = "r, changed\n"
+    new.pop("Docs/a.txt")
+    check("...so a change and a deletion go across under them", tree(shared) == tree(sync) == new and not r["conflicts"] and not r["skipped"],
+          (tree(shared), tree(sync), r))
+
+
 def test_s3_rename_not_made():
     """A rename by case that can't be made on the other side (the file is locked there, or its folder can't be written to) isn't taken
     for made: what it's about stays as it is on both sides, and every sync names it, until it can. The old name never goes back."""
@@ -5722,6 +5761,7 @@ def main():
         test_s3_exchange()
         test_s3_replaced_while_read()
         test_s3_renamed_by_case()
+        test_s3_renamed_on_both()
         test_s3_rename_not_made()
         test_s3_two_names_in_bucket()
         test_s3_nothing_yet()
