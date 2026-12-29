@@ -2743,6 +2743,49 @@ remote_py() { printf '%s\\n' "$@" > given; }
                   [c[1].split("/")[-1] for c in h.calls if c[0] != "GET"] == ["actions"], acted(h))
         parts.append(part_kept_unfinished)
 
+        def part_kept_second_build():
+            # A computer's second build, whose launch's answer is lost, kept: its firewall and key are the ones that this
+            # build made, whatever the first one left in the computer's record.
+            first, op = "a1" * 16, "b2" * 16
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls = cloud.ADAPTERS[prov]
+                label, enforced = cls.manifest["label"], cls.manifest["outside_egress"]["enforced"]
+                for left in ("deleted by its clean-up", "that its clean-up couldn't delete", "in an earlier version's journal"):
+                    h, api, st0 = box(prov)
+                    remote_mod.cmd_create(st0, args(op=first))
+                    before = [str(x) for x in (*h.fws, *h.keys)]
+                    if "couldn't" in left:
+                        api.delete_nsg_by_id = lambda *a, **k: (_ for _ in ()).throw(AdapterError("not now"))
+                    remote_mod.cmd_abort(st0, args(op=first))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    named = [x for x in before if x in j.values()]
+                    if "couldn't" in left:
+                        check(f"{label}: a failed build whose clean-up couldn't delete its firewall: the record names it still",
+                              before[0] in named and before[0] in map(str, h.fws), (j, before))
+                    elif "deleted" in left:
+                        check(f"{label}: a failed build's clean-up: the record names nothing that it deleted",
+                              not named and not h.fws and not h.keys, (j, before))
+                    h.lose_answer.add(("POST", create_path[prov]))
+                    raises(remote_mod.cmd_create, st0, args(op=op))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    check(f"{label}: the next build's journal names nothing of the last one's, but its operation",
+                          j.get("ops") == [first, op] and not [x for x in before if x in j.values()]
+                          and not {"shape", "region", "made_by_build", "aborted"} & set(j), j)
+                    if "journal" in left:
+                        remote_mod.write_state(st0["RUN_DIR"], dict(j, nsg=before[0], key=before[1]))
+                    rc = remote_mod.cmd_abort(st0, args(op=op, keep=True))
+                    sid = str(next(iter(h.servers)))
+                    # (a key with the same public half that's there already is used, not made again)
+                    fw, key = ([str(x) for x in d if str(x) not in before] for d in (h.fws, h.keys))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    got = enforced and as_main(remote_mod.cmd_egress, st0, args(set="off", setup=False))[:2]
+                    check(f"{label}: ...its launch's answer lost, and kept (the last one's firewall and key {left}): its own are "
+                          "recorded, and its firewall is on it" + (", so net egress closes its rules" if enforced else ""),
+                          rc == 0 and ([j.get("nsg")], j.get("key")) == (fw, key[0] if key else None)
+                          and api.instance_nsgs(sid) == fw
+                          and got in (False, (0, "off\n")), (rc, j, fw, key, api.instance_nsgs(sid), got))
+        parts.append(part_kept_second_build)
+
         def part_delete_by_record():
             # What vm delete takes at the provider besides the server: the firewalls and keys that the computer's record
             # names (their ids, and the marks of the operations this Mac started for it), never one that only has its name.

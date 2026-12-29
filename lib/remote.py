@@ -327,11 +327,12 @@ def network_lock(prov):
 def own_parts(st):
     """The record `st` with its instance's firewall and first-boot key under their own names (nsg, key). One kept after a
     launch that never finished here (cmd_abort --keep) has them only in its journal, as what that launch's operation made
-    (made_nsg, made_key), and so has every such record an earlier version wrote. The journal is cleared when another
-    operation starts, which needs a record with no instance: what it names is this instance's."""
+    (made_nsg, made_key), and so has every such record an earlier version wrote, which can still name an earlier
+    operation's as its own. The journal is cleared when another operation starts, which needs a record with no instance:
+    what it names is this instance's."""
     out = dict(st)
     for own, made in (("nsg", "made_nsg"), ("key", "made_key")):
-        if out.get("instance") and not out.get(own) and isinstance(out.get(made), str):
+        if out.get("instance") and isinstance(out.get(made), str):
             out[own] = out[made]
     return out
 
@@ -620,14 +621,13 @@ def cmd_create(s, args):
         a = adapter_for(s, {}, asks="account")      # the new launch goes where the settings say, not where that one was
     ud = user_data(s)
     t0 = time.time()
-    st = {k: v for k, v in st.items() if k not in JOURNAL_KEYS}
-    # Every operation started for this computer stays named in its record (`ops`, not journal keys: never cleared by a
-    # later try), so what one of them made and couldn't delete (its firewall, its key) is found by its mark again at vm
-    # delete, never by the computer's name.
+    # Every operation started for this computer stays named in its record (`ops`), so what one of them made and couldn't
+    # delete (its firewall, its key) is found by its mark again at vm delete, never by the computer's name. Nothing else
+    # that an earlier one left there is kept: what this journal names, this operation made.
     ops = [o for o in (st.get("ops") or []) if isinstance(o, str) and OP_RE.fullmatch(o) and o != op][-(MAX_OPS - 1):] + [op]
     try:
         # The journal, durable before anything is billed: the operation, and whose account it launches in.
-        write_state(rd, dict(st, provider=a.name, launching=op, ops=ops, **where_made(a)))
+        write_state(rd, dict(provider=a.name, launching=op, ops=ops, **where_made(a)))
     except OSError as e:
         raise Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was launched") from None
 
@@ -705,9 +705,6 @@ def shown_ended(a, iid):
     return hasattr(a.api, "ended") and a.api.ended(iid)
 
 
-# What a launch leaves in the journal (lib/cloud: the `made` callback), cleared when a new operation starts.
-JOURNAL_KEYS = ("made_network", "made_nsg", "made_key", "made_instance", "launch_state", "kept", "unresolved",
-                "made_in", "ended", "let_go")
 MAX_OPS = 64               # operations a computer's record keeps naming (ops)
 LOST_LAUNCH_LOOKS = 6       # a launch that nothing has shown yet: what it made is looked for this many times more,
 LOST_LAUNCH_GAP_S = 10      # this far apart (a listing can lag behind what was just made: one provider's did)
@@ -927,9 +924,9 @@ def delete_op_parts(s, st, a, op, others):
     made them, and by its mark (one whose create answer was lost), under the network lock creates and `cloud
     setup|teardown` take: never whichever group or network exists now (one made since is someone else's). A record
     from before ids were kept (True) deletes nothing. What costs nothing and can't be deleted is said, not failed.
-    Returns whether every one of them could be looked for and deleted."""
+    Returns the ids of those it deleted, or None when not every one of them could be looked for and deleted."""
     made_nsg, made_net, made_key = st.get("made_nsg"), st.get("made_network"), st.get("made_key")
-    name = s["VM_NAME"]
+    name, gone = s["VM_NAME"], []
     try:
         with network_lock(a.name):
             groups = [made_nsg] if isinstance(made_nsg, str) else []
@@ -940,22 +937,25 @@ def delete_op_parts(s, st, a, op, others):
                 keys += [k for k in a.api.keys_of_op(name, op) if k not in keys]
             for g in groups:
                 if not others and delete_group(a, g, name, op):
+                    gone.append(g)
                     print(f"deleted the security group (firewall) this build made ({a.manifest['label']})",
                           file=sys.stderr)
             if not others:
                 delete_op_leftovers(a, name, op)
             for k in keys:              # its first-boot key: needed only to make the server
                 if a.api.delete_key_by_id(k, name):
+                    gone.append(k)
                     print(f"deleted the SSH key this build gave {a.manifest['label']}", file=sys.stderr)
             if isinstance(made_net, str) and not a.api.instances() and a.api.delete_network_by_id(made_net):
+                gone.append(made_net)
                 print(f"deleted the network this build made at {a.manifest['label']} (nothing uses it now)",
                       file=sys.stderr)
     except Exception as e:  # noqa: BLE001  (nothing billed is left: say so, don't fail)
         print(f"what this build made of metacomputer's network, firewall or key wasn't all deleted ({no_creds(e)}); it costs "
               f"nothing: metacomputer cloud status {a.name} lists it, metacomputer vm delete {name} deletes it",
               file=sys.stderr)
-        return False
-    return True
+        return None
+    return gone
 
 
 def put_firewall_on(s, st, a):
@@ -1006,7 +1006,7 @@ def cmd_abort(s, args):
             # Recorded first, durably: this operation's instance, kept, with its firewall and key. A launch whose answer
             # was lost is only in the journal as `launching`; left so, the next try would take it for a lost launch and
             # delete it.
-            finished = bool(st.get("nsg"))
+            finished = st.get("launching") != op
             st = {k: v for k, v in st.items() if k != "launching"}
             st.update(instance=next(iter(found)), op=op, kept=now(), provider=a.name)
             st = own_parts(st)
@@ -1032,8 +1032,9 @@ def cmd_abort(s, args):
                                                    "launch_state", "unresolved")}
     st["aborted"] = now()
     write_state(rd, st)
-    if delete_op_parts(s, parts, a, op, others):    # (what's left of it is where it was made: made_in stays then)
-        write_state(rd, {k: v for k, v in st.items() if k != "made_in"})
+    deleted = delete_op_parts(s, parts, a, op, others)
+    if deleted is not None:             # (what's left of it is where it was made: made_in stays then)
+        write_state(rd, {k: v for k, v in st.items() if k != "made_in" and v not in deleted})
     if others:
         print(f"left alone: {len(others)} instance(s) of {s['VM_NAME']} this build didn't make "
               f"(metacomputer cloud status {a.name})", file=sys.stderr)
