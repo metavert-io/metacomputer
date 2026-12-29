@@ -17,7 +17,9 @@ attributes), over the ops SSH connection, into tar in the VM as the desktop user
   place (the hidden folder is removed);
 - then each item is renamed into GUEST_DIR. A name that's taken is never overwritten: the
   copy lands as "name (1).ext", "name (2).ext", ... (atomically: renameat2 RENAME_NOREPLACE).
-  --overwrite replaces the existing file or folder instead.
+  --overwrite replaces the existing file or folder instead: the new one takes its place in one
+  step (renameat2 RENAME_EXCHANGE; where the disk can't, the old one waits under a hidden name),
+  and only then is the old one deleted. A step that fails leaves the old one, or puts it back.
 
 Prints each item's final path in the VM, one per line. The VM's answers are checked and
 bounded, and text from it is escaped before it reaches a terminal.
@@ -58,7 +60,7 @@ print(json.dumps(out))
 
 # Runs in the VM: move each item from the staging folder into place; never overwrite unless asked.
 MOVE_SCRIPT = r'''
-import ctypes, json, os, shutil, sys
+import ctypes, json, os, shutil, signal, sys
 
 def candidates(name, is_dir):
     yield name
@@ -68,33 +70,64 @@ def candidates(name, is_dir):
         yield f"{stem} ({n}){ext}"
         n += 1
 
-def rename_noreplace(a, b):
-    if sys.platform == "darwin":        # a macOS guest: renamex_np with RENAME_EXCL
+def rename_with(a, b, mac_flag, linux_flag):
+    if sys.platform == "darwin":        # a macOS guest
         libc = ctypes.CDLL(None, use_errno=True)
-        rc = libc.renamex_np(a.encode("utf-8", "surrogateescape"), b.encode("utf-8", "surrogateescape"), 4)
+        rc = libc.renamex_np(a.encode("utf-8", "surrogateescape"), b.encode("utf-8", "surrogateescape"), mac_flag)
     else:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        rc = libc.renameat2(-100, a.encode("utf-8", "surrogateescape"), -100, b.encode("utf-8", "surrogateescape"), 1)
+        rc = libc.renameat2(-100, a.encode("utf-8", "surrogateescape"), -100, b.encode("utf-8", "surrogateescape"), linux_flag)
     if rc != 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e), b)
 
-def put(tmp, dest, overwrite, names):
-    out = []
+def rename_noreplace(a, b):
+    rename_with(a, b, 4, 1)             # RENAME_EXCL, RENAME_NOREPLACE
+
+def folder(p):
+    return os.path.isdir(p) and not os.path.islink(p)
+
+def replace(src, target, dest, left):
+    """src in target's place, and then what was there deleted: never the other way round. left: gets what couldn't be."""
+    if not folder(src) and not folder(target):
+        os.rename(src, target)          # (one step, whatever is there)
+        return
+    try:
+        rename_with(src, target, 2, 2)  # RENAME_SWAP, RENAME_EXCHANGE: the old one goes with the staging folder
+        return
+    except OSError:
+        pass                            # (a disk that can't, or a folder that may only be renamed where it is)
+    held = os.path.join(dest, ".mcomp-old." + os.urandom(4).hex())
+    os.rename(target, held)
+    try:
+        os.rename(src, target)
+    except OSError as e:
+        try:
+            os.rename(held, target)
+        except OSError:
+            raise OSError(f"{e}; what was there is whole, as {held}") from None
+        raise
+    if folder(held):
+        shutil.rmtree(held, ignore_errors=True)
+    else:
+        os.unlink(held)
+    if os.path.lexists(held):
+        left.append(held)
+
+def put(tmp, dest, overwrite, names, out=None, left=None):
+    out, left = [] if out is None else out, [] if left is None else left
     for name in names:       # before anything is moved or deleted: `.`, say, would be dest itself
         if name in ("", ".", "..") or "/" in name:
             raise OSError(f"{name!r} is not an item's name")
     for name in names:
         src = os.path.join(tmp, name)
-        is_dir = os.path.isdir(src) and not os.path.islink(src)
+        is_dir = folder(src)
         if overwrite:
             target = os.path.join(dest, name)
             if os.path.lexists(target):
-                if os.path.isdir(target) and not os.path.islink(target):
-                    shutil.rmtree(target)
-                else:
-                    os.unlink(target)
-            os.rename(src, target)
+                replace(src, target, dest, left)
+            else:
+                os.rename(src, target)
             out.append({"name": name, "dest": target, "renamed": False})
             continue
         for cand in candidates(name, is_dir):
@@ -109,12 +142,17 @@ def put(tmp, dest, overwrite, names):
 
 if __name__ == "__main__":
     tmp, dest, overwrite = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+    for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_IGN)            # (a connection that ends now doesn't stop it between two steps)
+    out, left, said = [], [], {"ok": True}
     try:
-        print(json.dumps({"ok": True, "items": put(tmp, dest, overwrite, sys.argv[4:])}))
+        put(tmp, dest, overwrite, sys.argv[4:], out, left)
     except OSError as e:
-        print(json.dumps({"ok": False, "error": str(e)}))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        said = {"ok": False, "error": str(e)}
+    shutil.rmtree(tmp, ignore_errors=True)          # (with what an exchange put there: its place was taken)
+    if os.path.lexists(tmp):
+        left.append(tmp)
+    print(json.dumps(dict(said, items=out, left=left)))
 '''
 
 
@@ -245,13 +283,27 @@ def put(ssh, files, to, overwrite, user):
         if problems:
             raise PutError("the copy in the VM doesn't match (nothing was put in place):\n  "
                            + "\n  ".join(esc(p) for p in problems[:20]))
-        rc, out, err = remote(ssh, f"python3 -I -c {shlex.quote(MOVE_SCRIPT)} {shlex.quote(tmp)} {shlex.quote(dest)} "
-                                   f"{'1' if overwrite else '0'} " + " ".join(shlex.quote(n) for n in names))
+        # From here the move script removes the staging folder. When its answer is lost it may still be at work, with what
+        # it replaces in there: this Mac deletes nothing then.
+        done = True
+        try:
+            rc, out, err = remote(ssh, f"python3 -I -c {shlex.quote(MOVE_SCRIPT)} {shlex.quote(tmp)} {shlex.quote(dest)} "
+                                       f"{'1' if overwrite else '0'} " + " ".join(shlex.quote(n) for n in names))
+        except PutError as e:
+            out, err = "", str(e)
         res = last_json(out)
-        done = True                  # the move script removes the staging folder either way
-        if not isinstance(res, dict) or res.get("ok") is not True or not isinstance(res.get("items"), list):
-            why = res.get("error") if isinstance(res, dict) else err.strip()[:200]
-            raise PutError(f"could not put the files in place in {dest}: {esc(str(why))}")
+        if not isinstance(res, dict) or not isinstance(res.get("items"), list):
+            raise PutError(f"no answer from the VM on putting the files in place in {dest}"
+                           + (f" ({esc(err.strip()[:200])})" if err.strip() else "") + ": each is there now or what was "
+                           f"there still is. Look in {dest}; the copies may still be in {tmp} there")
+        left = [str(p) for p in res.get("left") or [] if isinstance(p, str)] if isinstance(res.get("left"), list) else []
+        if left:
+            print("metacomputer: not everything that was to go could be deleted; what's left is in the VM: "
+                  + ", ".join(esc(p) for p in left[:20]), file=sys.stderr)
+        if res.get("ok") is not True:
+            there = [str(i.get("dest", "")) for i in res["items"] if isinstance(i, dict)]
+            raise PutError(f"could not put the files in place in {dest}: {esc(str(res.get('error')))}"
+                           + (" (in place before that: " + ", ".join(esc(p) for p in there[:20]) + ")" if there else ""))
         return res["items"], len(hashes)
     finally:
         if not done:

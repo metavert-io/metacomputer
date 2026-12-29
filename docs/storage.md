@@ -620,7 +620,9 @@ before (no Mac metadata or extended attributes; files owned by the desktop user)
   VM; any difference, missing file or extra file, and nothing is put in place;
 - a name that's already taken is never overwritten: the copy lands as `name (1).ext`,
   `name (2).ext` and so on (folders as `name (1)`). `--overwrite` replaces the
-  existing file or folder instead.
+  existing file or folder instead: what was there is deleted only once the new one is in
+  its place, so a copy that fails leaves it as it was. If part of it can't be deleted then,
+  `put` says where that is.
 
 It prints each item's final path in the VM, and how many files were verified.
 

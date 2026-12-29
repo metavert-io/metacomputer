@@ -5631,6 +5631,10 @@ CLAIMS = [
     ("docs/commands.md", r"Refused, changing nothing \(exit 3\), for a name that isn't on the list or that a `\*\.name` left on it "
                          r"still covers",
      lambda m: "left(st[\"allow\"], named, cli_words())\n        if why:\n            raise Refused(why)" in raw("lib/netpolicy.py")),
+    ("docs/storage.md", r"what was there is deleted only once the new one is in\s+its place, so a copy that fails leaves it as it was",
+     lambda m: "shutil.rmtree(target)" not in raw("lib/guest_put.py") and "os.unlink(target)" not in raw("lib/guest_put.py")
+     and raw("lib/guest_put.py").index("os.rename(src, target)\n    except OSError as e:\n        try:\n            "
+                                       "os.rename(held, target)") < raw("lib/guest_put.py").index("shutil.rmtree(held")),
     ("SECURITY.md", r"\(1 minute to 24 hours,\s+2 hours by default\)",
      lambda m: (__import__("netpolicy").MIN_FOR_S, __import__("netpolicy").MAX_FOR_S, __import__("netpolicy").DEFAULT_FOR_S)
      == (60, 86400, 7200)),

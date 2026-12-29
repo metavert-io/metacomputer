@@ -1239,6 +1239,94 @@ def test_put_names():
     check("the whole disk (/) has no name to land under: refused", "has no name" in said, said)
 
 
+def test_put_overwrite():
+    """--overwrite: what was there goes only once the new one is in its place, whatever step fails."""
+    base = os.path.realpath(tempfile.mkdtemp(prefix="putover-", dir=TMP))
+    count = iter(range(1000))
+
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read()
+                for d, _, fs in os.walk(root) for f in fs}
+
+    def write(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def move(new, old, no=lambda what, a, b: False):
+        """The VM's half, for an item `x` that's a folder ("dir") or a file: what it answers, and what's in the folder
+        after it. no: which of its renames fail."""
+        box = os.path.join(base, str(next(count)))
+        tmp = os.path.join(box, ".mcomp-put.aaaaaa")
+        for top, kind, text in ((box, old, "old"), (tmp, new, "new")):
+            write(os.path.join(top, "x", "sub", "f") if kind == "dir" else os.path.join(top, "x"), text)
+        ns = {}
+        exec(guest_put.MOVE_SCRIPT.split('if __name__ == "__main__":')[0], ns)
+
+        def step(what, real):
+            def run(a, b, *rest):
+                if no(what, os.path.relpath(a, box), os.path.relpath(b, box)):
+                    raise OSError(5, "stopped here")
+                return real(a, b, *rest)
+            return run
+        real_os = ns["os"]
+        ns["os"] = types.SimpleNamespace(**{k: getattr(real_os, k) for k in dir(real_os)})
+        ns["os"].rename = step("rename", real_os.rename)
+        ns["os"].replace = step("rename", real_os.replace)
+        if "rename_with" in ns:
+            ns["rename_with"] = step("swap", ns["rename_with"])
+        try:
+            said = [i["dest"] for i in ns["put"](tmp, box, True, ["x"])]
+        except OSError as e:
+            said = str(e)
+        return said, {k: v for k, v in tree(box).items() if not k.startswith(".mcomp-put.")}
+    kinds = [(a, b) for a in ("dir", "file") for b in ("dir", "file")]
+
+    def at(kind, text):
+        return {"x/sub/f" if kind == "dir" else "x": text}
+    got = {k: move(*k) for k in kinds}
+    check("put --overwrite: a folder or a file takes the place of a folder or a file",
+          all(isinstance(said, list) and there == at(k[0], "new") for k, (said, there) in got.items()), got)
+    got = {k: move(*k, no=lambda what, a, b: what == "swap") for k in kinds}
+    check("...also where the disk can't exchange two names in one step", all(
+        isinstance(said, list) and there == at(k[0], "new") for k, (said, there) in got.items()), got)
+    got = {k: move(*k, no=lambda what, a, b: what == "swap" or a.startswith(".mcomp-put.")) for k in kinds}
+    check("...when the new one can't be put there, what was there stays, whole", all(
+        "stopped here" in said and there == at(k[1], "old") for k, (said, there) in got.items()), got)
+    said, there = move("dir", "dir", no=lambda what, a, b: what == "swap" or b == "x")
+    kept = [k for k in there if there[k] == "old"]
+    check("...and when it can't be put back either, the answer says where it is", len(kept) == 1
+          and kept[0].split("/")[0] in said, (said, there))
+
+    # A whole put, the VM a shell on this Mac.
+    vm, new = os.path.join(base, "vm", "Inbox"), os.path.join(base, "mac", "x")
+    write(os.path.join(new, "f"), "new")
+
+    def whole(shell):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                said = [i["dest"] for i in guest_put.put(shell, [new], vm, True, "cua")[0]]
+            except guest_put.PutError as e:
+                said = str(e)
+        return said, err.getvalue()
+    write(os.path.join(vm, "x", "shut", "g"), "old")
+    os.chmod(os.path.join(vm, "x", "shut"), 0o500)          # (what's in it can't be deleted)
+    said, err = whole(["/bin/sh", "-c"])
+    left = [d for d in os.listdir(vm) if d != "x"]
+    check("put --overwrite over a folder that can't be deleted whole: the new one is in place, and what's left of the old is named",
+          said == [os.path.join(vm, "x")] and tree(os.path.join(vm, "x")) == {"f": "new"} and len(left) == 1 and left[0] in err,
+          (said, err, left))
+    for d in left:
+        os.chmod(os.path.join(vm, d, "x", "shut"), 0o700)
+        shutil.rmtree(os.path.join(vm, d))
+    # The connection ends as the move is asked for: this Mac can't know whether it was made, so it deletes nothing there.
+    said, err = whole(["/bin/sh", "-c", 'case "$1" in *renameat2*) exit 255 ;; *) exec /bin/sh -c "$1" ;; esac', "sh"])
+    left = [d for d in os.listdir(vm) if d != "x"]
+    check("...an answer that's lost is said as that, with where the copy may still be, and nothing is deleted then",
+          "no answer" in said and len(left) == 1 and left[0] in said and tree(os.path.join(vm, "x")) == {"f": "new"}, (said, left))
+
+
 # --- fixes from the storage audit (local/audits/storage-2026-11-18) ---------------------------------
 def test_case_aliases():
     """Audit F3: another spelling of a refused folder (case, the data volume's firmlinks) is the same folder."""
@@ -6185,6 +6273,7 @@ def main():
         test_copies_and_checkpoints()
         test_put()
         test_put_names()
+        test_put_overwrite()
         test_case_aliases()
         test_refdisk_swap()
         test_bounded_replies()

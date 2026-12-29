@@ -3425,7 +3425,7 @@ DELETE_EXCEPTIONS = [
     ("bin/metacomputer", "gssh ops 'rm -rf ~/metacomputer-runs/*'", "guest"),
     ("lib/guest_profiles.py", "shutil.rmtree(name, dir_fd=root)", "guest"),   # a browser profile, in the VM
     ("scripts/build-vm.sh", "gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'", "guest"),
-    ("lib/guest_put.py", "shutil.rmtree(target)", "guest"),
+    ("lib/guest_put.py", "shutil.rmtree(held, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", "shutil.rmtree(tmp, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", 'remote(ssh, f"rm -rf -- {shlex.quote(tmp)}"', "guest"),
     ("lib/harness.py", 'guest(f"rm -rf {self.guest_dir}', "guest"),
