@@ -446,7 +446,10 @@ nothing that's already right:
     addresses; at the end of the setup both are set to `off` and read back, or the build fails. A setup that fails
     ends it too: `provision.sh`'s own failure handler, and the build's (its own firewall, then the provider's rules,
     for a computer it keeps, one it set up again or your own server). The build also closes it on its own deadline,
-    3 hours on this Mac's clock, whatever the guest's clock says. Inside, it ends by itself after 3 hours of the
+    3 hours on this Mac's clock, whatever the guest's clock says and whatever it waits for then: a download or a
+    connection that hangs is ended, and the build stops there. (A build killed outright, `kill -9`, closes nothing: the
+    provider's rules stay open until the computer is built again or deleted, or `net egress` sets them.) Inside, it
+    ends by itself after 3 hours of the
     guest's uptime: the marker (`guest-firewall mark-setup`) names the boot and the uptime it was made at, counts only
     in that boot and never from the future, and a timer on the monotonic clock ends it. The rule's own wall-clock end
     (nftables' `meta time`) is only a backstop. A computer set up again (kept after a failed setup) opens both layers

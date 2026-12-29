@@ -2806,7 +2806,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   destinations (68 to 67: broadcast, private and link-local; 546 to 547: ff02::1:2 and link-local). `EGRESS=off` lets
   nothing else out (while the computer is being set up, apt's downloads too: the `_apt` account, TCP 80 and 443,
   public addresses only; a successful setup ends that and reads both layers back, every failure ends it inside and
-  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says. Inside,
+  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while
+  a download or a connection hangs (a build killed outright can't: the provider's rules then stay open until the
+  computer is built again or deleted, or `net egress` sets them). Inside,
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It

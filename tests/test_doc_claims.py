@@ -4552,10 +4552,12 @@ CLAIMS = [
      and "return a.api.delete_nsg_by_id(gid, name, op)" in py_top_fn("lib/remote.py", "delete_group")
      and "raise Refused(" in raw("lib/remote.py") and "deleted again" in raw("lib/remote.py")),
     ("SECURITY.md", r"That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and\s+when the computer can't be reached; the build's log says how it went",
-     lambda m: 'exec >&6 2>&6 6>&-; trap "" HUP INT; trap : TERM; cleanup_failed $rc' in raw("scripts/remote-build.sh")
+     lambda m: 'rc=$?; trap "" HUP INT USR1; trap : TERM; trap - ERR; set +e; exec >&6 2>&6 6>&-; deadline_stop; cleanup_failed $rc'
+     in raw("scripts/remote-build.sh")
      and """exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1""" in raw("scripts/remote-build.sh")
-     and not re.search(r"(?<!\( )gssh ", fn_src("scripts/remote-build.sh", "close_guest_setup_egress").split("\n  if ", 1)[1]
-                       + fn_src("scripts/remote-build.sh", "stop_again"))),
+     and "gssh " not in fn_src("scripts/remote-build.sh", "close_guest_setup_egress") + fn_src("scripts/remote-build.sh", "stop_again")
+     and "( ssh_base admin" in fn_src("scripts/remote-build.sh", "gssh_after")
+     and "timeout=120" in fn_src("scripts/remote-build.sh", "gssh_after")),
     ("SECURITY.md", r"`start` checks\s+that no session or handoff has the computer, and never hard-stops a running instance unless its whole console\s+capture ends with the guest's power-off",
      lambda m: "def powered_off(self, name):" in raw("providers/oci/adapter.py") and "Nothing was stopped" in raw("providers/oci/adapter.py")
      and "reboot: Power down" in raw("providers/oci/adapter.py") and "opc-bytes-remaining" in raw("providers/oci/adapter.py")
@@ -4618,13 +4620,17 @@ CLAIMS = [
      and "nothing was launched" in py_top_fn("lib/remote.py", "cmd_create")
      and "had_network" not in raw("lib/remote.py") and "durable(f.fileno())" in py_top_fn("lib/remote.py", "write_state")
      and "durable(dfd)" in py_top_fn("lib/remote.py", "write_state") and "F_FULLFSYNC" in py_top_fn("lib/remote.py", "durable")),
-    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says",
+    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while\s+a download or a connection hangs \(a build killed outright can't",
      lambda m: "SETUP_MAX_S=10800" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and "meta time < %s" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '--on-active="${left}s"' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '[ "$m_boot" != "$b" ] || [ "$m_up" -gt "$u" ]' in fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall", "setup_left")
      and 'SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"' in raw("scripts/remote-build.sh")
      and raw("scripts/remote-build.sh").count("setup_deadline_check") >= 4
+     and "deadline_start" in fn_src("scripts/remote-build.sh", "open_setup")
+     and "os.kill(build, signal.SIGUSR1)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "for sig in (signal.SIGTERM, signal.SIGKILL)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "trap 'exec 2>&6; setup_too_long' USR1" in raw("scripts/remote-build.sh")
      and "end_setup_egress' ERR" in raw("guests/ubuntu/provision/provision.sh")
      and "close_guest_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")
      and "close_provider_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")),

@@ -4770,6 +4770,7 @@ def review(td):
         b.run("vm", "create", "arm1", "--on", "oci", "--size", "arm-1x6", "--no-build", "--yes")
         for part in (review_credentials, review_identity, review_default, review_egress, review_delete_recheck,
                      review_remove_from_server, review_build_cleanup, review_resumed_failure, review_resume_setup,
+                     review_setup_deadline,
                      review_start_owners, delete_there_first,
                      review_create_journal):
             if REVIEW_GUARD:
@@ -5198,6 +5199,113 @@ def review_resume_setup(c):
     check("the setup never finishes without the computer's identity: checked just before finalize.sh (N5)",
           rb.rfind('[ -s "$SSH_DIR/computer-id" ] || die', 0, fin) > rb.rfind("setup_deadline_check", 0, fin) - 400 > 0
           and rb.rfind('[ -s "$SSH_DIR/computer-id" ] || die', 0, fin) > 0)
+
+
+def review_setup_deadline(c):
+    """The build's own deadline for the setup's downloads holds while a step hangs: a download on this Mac that never ends (nor
+    when it's asked to), and a computer that takes a connection and never answers. The provider's rules are closed, the build
+    ends, saying why in its log too, and nothing it started is left running, nor when the build itself is killed outright."""
+    import contextlib
+    b, td, tmv = c["b"], c["td"], c["tmv"]
+    fakepy, oplog = os.path.join(td, "fake-oci-python-5"), os.path.join(td, "ops5.log")
+    with open(fakepy, "w") as f:
+        f.write("\n".join([
+            "#!" + tmv.PY,
+            "import json, os, sys",
+            "cmd = sys.argv[2] if len(sys.argv) > 2 else ''",
+            "open(%r, 'a').write(' '.join(sys.argv[2:]) + chr(10))" % oplog,
+            "if cmd == 'plan':",
+            "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
+            "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
+            "elif cmd == 'status':",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
+            "elif cmd == 'egress':",
+            "    print(sys.argv[-1] if '--set' in sys.argv else 'off')",
+            ""]))
+    os.chmod(fakepy, 0o755)
+    stand = os.path.join(td, "hangs")
+    os.makedirs(stand)
+    downloading, asked, mute = os.path.join(td, "downloading"), os.path.join(td, "asked-to-end"), os.path.join(td, "never-answers")
+    for name, text in (
+            ("curl", f'trap \'touch "{asked}"; exit 1\' TERM\n[ ! -e "{mute}" ] || trap "" HUP INT TERM\ntouch "{downloading}"\n'
+                     'sleep 900 &\nwait\n'),
+            ("mktemp", f'case "$*" in "-d /tmp/"*) set -- -d "{td}/tmp.XXXXXX" ;; esac\nexec /usr/bin/mktemp "$@"\n'),
+            ("ssh", 'for a in "$@"; do last="$a"; done\ncase "$last" in true) exit 0 ;; *metacomputer/finalized*) echo unfinished ;; '
+                    f'*print-architecture*) echo arm64 ;; *setup-egress*) [ ! -e "{mute}" ] || exec sleep 900 ;; *) exit 255 ;; esac\n')):
+        with open(os.path.join(stand, name), "w") as f:
+            f.write("#!/bin/sh\n" + text)
+        os.chmod(os.path.join(stand, name), 0o755)
+    rd, rb = os.path.join(b.co, ".run-vms", "arm1"), os.path.join(b.co, "scripts", "remote-build.sh")
+    os.makedirs(rd, exist_ok=True)
+    os.makedirs(os.path.join(b.home, ".ssh", "metacomputer-arm1"), exist_ok=True)
+    open(os.path.join(b.home, ".ssh", "metacomputer-arm1", "known_hosts"), "w").write("mcomp-arm1 " + KEY + "\n")
+
+    def left(pr):
+        """What still runs of the build's programs (each in its process group), but for ones that ended and wait to be told."""
+        ps = subprocess.run(["/bin/ps", "-axo", "pgid=,stat=,pid=,command="], capture_output=True, text=True).stdout
+        rows = [ln.split(None, 3) for ln in ps.splitlines()]
+        return [" ".join(r[2:]) for r in rows if r[0] == str(pr.pid) and not r[1].startswith("Z")]
+
+    def ops():
+        return open(oplog).read().splitlines() if os.path.exists(oplog) else []
+
+    def build(limit, *stop):
+        """A build that sets a kept computer up again and hangs at its first download: (the process, what it said's file).
+        With a limit that this Mac reached before the download began, once more with a longer one."""
+        for limit in (limit, 5 * limit, 25 * limit):
+            for f in (oplog, downloading):
+                if os.path.exists(f):
+                    os.remove(f)
+            json.dump({"instance": "i-kept", "host": "192.0.2.1", "provider": "oci", "op": "c" * 32, "kept": "x"},
+                      open(os.path.join(rd, "remote.json"), "w"))
+            said = os.path.join(td, "deadline.out")
+            with open(said, "w") as f:
+                pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                      start_new_session=True,
+                                      env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_SETUP_DEADLINE_S=str(limit),
+                                                PATH=f"{stand}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"))
+            until(lambda: os.path.exists(downloading) or pr.poll() is not None, 120)
+            if os.path.exists(downloading):
+                break
+        return pr, said
+
+    def end(pr):
+        with contextlib.suppress(OSError):
+            os.killpg(pr.pid, signal.SIGKILL)
+        pr.wait(timeout=30)
+    real = open(rb).read()
+    for hangs, what in ((False, "a download that hangs"),
+                        (True, "a download that hangs and ignores being asked to end, and a computer that doesn't answer either")):
+        if hangs:
+            open(mute, "w").close()
+            check("the computer's own part of the closing has two minutes", real.count("timeout=120") == 1)
+            open(rb, "w").write(real.replace("timeout=120", "timeout=2"))
+        pr, said = build(6)
+        ended = until(lambda: pr.poll() is not None, 60)
+        gone = until(lambda: not left(pr), 10)
+        rest, out, did = left(pr), open(said).read(), ops()
+        end(pr)
+        log = open(sorted(glob.glob(os.path.join(b.co, "logs-vms", "arm1", "build-*.log")))[-1]).read()
+        check(f"past the setup's deadline, at {what}: the build ends, saying why, and the provider's rules are closed",
+              ended and pr.returncode == 1 and "the setup's downloads may stay open" in out and "failed at" not in out
+              and "egress --vm arm1 --set internet" in did and did.index("egress --vm arm1 --set internet")
+              < (did.index("egress --vm arm1 --set off") if "egress --vm arm1 --set off" in did else -1),
+              (ended, pr.returncode, did, out[-600:]))
+        check("...and its log has all of it", "the setup's downloads may stay open" in log and "Oracle Cloud's rules: EGRESS=off" in log,
+              log[-600:])
+        check("...and nothing the build started is left running" + ("" if hangs else ", asked to end first"),
+              gone and os.path.exists(asked), rest)
+    open(rb, "w").write(real)
+    os.remove(mute)
+    # Killed outright, the build can close nothing any more; what kept its deadline goes too.
+    pr, said = build(900)
+    keeps = [r for r in left(pr) if " 900" in r and "sleep" not in r]
+    os.kill(pr.pid, signal.SIGKILL)
+    pr.wait(timeout=30)
+    check("a build that's killed outright: the program that keeps its deadline ends by itself",
+          len(keeps) == 1 and until(lambda: not [r for r in left(pr) if r in keeps], 30), (keeps, left(pr)))
+    end(pr)
+    os.remove(os.path.join(rd, "remote.json"))
 
 
 def review_start_owners(c):
