@@ -109,7 +109,8 @@ struct MintedEntry: Codable {
     var dests: [String] = []        // the ones every part reached
     var reached: [String: [String]]? = nil   // a destination part of it reached: the names it has
     var given: [String]? = nil      // the ones that may have it though they never said so (mayHold): written before it's sent
-    var created: String
+    var created: String             // when the key it speaks of was made: during a rotation, still the earlier one's
+    var began: String? = nil        // when a rotation under way began: `created` once every destination has the new key
     var expires: String? = nil      // the vendor's expiry
     var rotate_by: String? = nil    // a kind whose keys don't expire: when the rule's lifetime says to rotate it
     var lifetime_s: Int? = nil
@@ -143,6 +144,10 @@ extension MintedEntry {
         let lacking = targets.filter { !dests.contains($0) }
         return given.map { g in lacking.filter { g.contains($0) } } ?? (stateKnown == "delivering" ? lacking : [])
     }
+    /// When the vendor was asked for its newest key.
+    var asked: String { began ?? created }
+    /// The record is the new key's from here on, no longer the earlier one's.
+    mutating func isNew() { (created, began) = (asked, nil) }
     /// No key id, and a mint that got no usable answer (or was cut off before its answer was recorded).
     var orphan: Bool { key_id == nil && (stateKnown == "pending" || stateKnown == "unknown") }
     /// Every key the vendor may hold that this record can't account for, with where to look: the ones it lists, and the one
@@ -151,7 +156,7 @@ extension MintedEntry {
     func possibleKeys(_ name: String) -> [MintUnknown] {
         let listed = unknowns ?? []
         guard interrupted != nil || !mintStates.contains(state) || (orphan && listed.isEmpty) else { return listed }
-        let u = MintUnknown(at: created, target: target, vendor_name: clean(interrupted ?? vendor_name ?? "metacomputer \(name)", max: 120), kind_gen: kind_gen)
+        let u = MintUnknown(at: asked, target: target, vendor_name: clean(interrupted ?? vendor_name ?? "metacomputer \(name)", max: 120), kind_gen: kind_gen)
         return listed.contains { $0.at == u.at && $0.vendor_name == u.vendor_name } ? listed : listed + [u]
     }
 }
@@ -754,7 +759,7 @@ func mintUndo(_ ctx: MintCtx, _ name: String, _ e: inout MintedEntry, old: Minte
     let later = "`metacomputer secrets mint retry \(name)` delivers it once the destination works" + (alone ? ", or the owner's `mint revoke \(name)` deletes it" : "")
     let end = alone ? "the owner's `metacomputer secrets mint revoke \(name)` deletes it"
         : "the owner looks for key \(kid) at the vendor, deletes it there and runs `metacomputer secrets mint resolve \(name)`"
-    var aside = mintSetAside(e, old: old, MintUnknown(at: e.created, target: e.target, vendor_name: e.vendor_name ?? mintVendorName(name),
+    var aside = mintSetAside(e, old: old, MintUnknown(at: e.asked, target: e.target, vendor_name: e.vendor_name ?? mintVendorName(name),
                                                       key_id: kid, kind_gen: e.kind_gen))
     guard ctx.save(name, &aside, expect: e.rev) else {
         return (false, "the vault's record couldn't be written, so the new key stays at the vendor: \(later)")
@@ -867,6 +872,7 @@ func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(S
         entry.reached = nil
         entry.given = nil
         entry.state = "active"
+        entry.isNew()
         if !ctx.save(name, &entry, expect: entry.rev) {
             success = false
             note = "every destination has it, but the vault's record couldn't be written: \(again) finishes it"
@@ -1236,7 +1242,8 @@ extension UnlockServer {
         // destination couldn't take.
         let now = Date()
         let old = plan.old
-        var entry = MintedEntry(kind: kind, target: target, state: "pending", id_name: idName, targets: plan.targets, created: isoTime(now))
+        var entry = MintedEntry(kind: kind, target: target, state: "pending", id_name: idName, targets: plan.targets, created: old?.created ?? isoTime(now))
+        if old != nil { entry.began = isoTime(now) }
         entry.rule = plan.rule?.id
         entry.lifetime_s = plan.lifetime
         entry.rotate = plan.replacing ? true : nil
@@ -1280,10 +1287,10 @@ extension UnlockServer {
         /// A create that may have made a key the vault can't use or name: kept, so it's never lost. On a rotation the
         /// earlier key stays the current one, with this noted; on a first mint the record stays, as unknown.
         func unknown(_ why: String, keyID: String?, at: String? = nil) -> [String: Any] {
-            var aside = mintSetAside(entry, old: old, MintUnknown(at: entry.created, target: at ?? target, vendor_name: vendorName, key_id: keyID, kind_gen: k.gen))
+            var aside = mintSetAside(entry, old: old, MintUnknown(at: entry.asked, target: at ?? target, vendor_name: vendorName, key_id: keyID, kind_gen: k.gen))
             let saved = ctx.save(name, &aside, expect: entry.rev)
             return failure("no usable answer from the vendor, so a key may exist there" + (old != nil ? " (\(name) is still the key it was)" : "")
-                           + ": the owner looks for it (\(keyID.map { "key \($0), " } ?? "")for \(at ?? target), made at \(entry.created); `mint --rules` names it) and runs `metacomputer secrets mint resolve \(name)`. (\(why))"
+                           + ": the owner looks for it (\(keyID.map { "key \($0), " } ?? "")for \(at ?? target), made at \(entry.asked); `mint --rules` names it) and runs `metacomputer secrets mint resolve \(name)`. (\(why))"
                            + (saved ? "" : " The vault's record couldn't be written: tell the owner"))
         }
         // The vendor makes it.
@@ -1392,7 +1399,7 @@ extension UnlockServer {
         }
         switch e.stateKnown {
         case "pending", "unknown":
-            return refuse("\(name)'s mint got no usable answer from the vendor: the owner runs `metacomputer secrets mint resolve \(name)` in their own terminal, after looking at the vendor for a key for \(e.target) made at \(e.created) (`mint --rules` names it)")
+            return refuse("\(name)'s mint got no usable answer from the vendor: the owner runs `metacomputer secrets mint resolve \(name)` in their own terminal, after looking at the vendor for a key for \(e.target) made at \(e.asked) (`mint --rules` names it)")
         case "revoked" where e.old_key_id == nil:
             return refuse("\(name) was revoked: mint a new one (with --rotate under a rule that allows it)")
         case "revoked":
@@ -1823,6 +1830,7 @@ func cmdMintRevoke(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     func revoked(_ x: inout MintedEntry) {
         x.state = "revoked"
+        x.isNew()
         x.revoked = isoTime()
         x.value = nil
         x.previous = nil
@@ -1919,6 +1927,7 @@ func cmdMintResolve(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         pe.kind_gen = e.old_kind_gen
         pe.dests = e.old_dests ?? e.dests
         pe.reached = nil
+        pe.began = nil
         pe.value = nil
         pe.state = "active"
         pe.old_key_id = nil; pe.old_target = nil; pe.old_kind_gen = nil; pe.old_dests = nil

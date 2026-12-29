@@ -2368,6 +2368,47 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         check("an earlier version's unfinished record: the destination it lacks may have it, and the revoke says so", rc0 == 0 and rc == 0
               and e.get("may_hold") == ["odd"] and "no longer works: keys." in flat and "stopped first): odd." in flat, (e, out[-500:]))
 
+    def _same_record():
+        # A rotation's record is the earlier key's until every destination has the new one: when it was made stays, whatever comes between.
+        made = lambda: entry_of(v, "odd/MADE").get("created")
+        rc, _ = cut_mint("odd/MADE")
+        was, first = made(), entry_of(v, "odd/MADE").get("key_id")
+        until(lambda: datetime.datetime.now().astimezone().isoformat(timespec="seconds") > was)         # (another second than that one)
+        seen = {}
+        json.dump({"outcome": "not_created", "error": "limit"}, open(cut("answer.json"), "w"))
+        rc2, _ = cut_mint("odd/MADE", "--rotate")
+        os.remove(cut("answer.json"))
+        seen["refused"] = rc2 == 4 and entry_of(v, "odd/MADE").get("key_id") == first and made() == was
+        up = cut_off(v, "cut-key", "--for", "spy", "--as", "odd/MADE", "--rotate")
+        e = entry_of(v, "odd/MADE")
+        seen["cut off"] = up and e.get("state") == "pending" and made() == was and [x["at"] > was for x in e.get("unknowns", [])] == [True]
+        rc2, out = resolve("odd/MADE")
+        seen["then resolved"] = rc2 == 0 and entry_of(v, "odd/MADE").get("key_id") == first and made() == was
+        prog = os.path.join(TD, "dests", "odd")
+        if os.path.exists(cut("started")):
+            os.remove(cut("started"))
+        open(cut("hold"), "w").close()
+        th = threading.Thread(target=lambda: cut_mint("odd/MADE", "--rotate"))
+        th.start()
+        up = until(lambda: os.path.exists(cut("started")))
+        os.chmod(prog, 0o644)
+        os.remove(cut("hold"))
+        th.join(60)
+        os.chmod(prog, 0o755)
+        seen["undone"] = up and entry_of(v, "odd/MADE").get("key_id") == first and entry_of(v, "odd/MADE").get("state") == "active" and made() == was
+        odd("drop", "5")
+        cut_mint("odd/MADE", "--rotate")
+        seen["not delivered yet"] = entry_of(v, "odd/MADE").get("state") == "delivering" and made() == was
+        rc3, _ = retry("odd/MADE")
+        seen["delivered"] = rc3 == 0 and entry_of(v, "odd/MADE").get("state") == "active" and (made() or "") > was
+        check("a rotation: the record says when the earlier key was made until every destination has the new one, whether it's refused, cut off, "
+              "undone or only half done, and a possible key's own time is the rotation's", rc == 0 and list(seen.values()) == [True] * 6, (was, made(), seen))
+        odd("drop", "5")
+        cut_mint("odd/MADE", "--rotate")
+        half = made()
+        rc, out = owner_tty(v, ["mint-revoke", "odd/MADE"])
+        check("...and one revoked halfway is the new key's record", rc == 0 and entry_of(v, "odd/MADE").get("state") == "revoked" and made() >= half, out[-300:])
+
     def _left():
         # The program that asked for a key goes away: while its question waits, after your yes while it's checked again, and once the
         # vendor was asked.
@@ -2513,6 +2554,7 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
                      (_odd, "a destination that does what it's told"), (_undone, "a mint undone"),
                      (_landed, "a record written though its folder wasn't flushed"), (_maybe, "a destination that may have it"),
                      (_written_down, "a mint stopped between destinations"), (_left, "a mint whose program goes away"),
+                     (_same_record, "when a rotated key was made"),
                      (_odd_end, "their keys revoked"),
                      (_stopped_revoke, "a revoke stopped between its writes"),
                      (_elsewhere, "a key made for another target"),

@@ -604,9 +604,12 @@ extension UnlockServer {
         var entry = CapturedEntry(value: String(decoding: value, as: UTF8.self),
                                   previous: replacing ? (rotate ? old?.lastKnown : nil) : old?.previous,
                                   fingerprint: fp, kind: kind, site: siteRaw, dests: again ? (old?.dests ?? []) : [],
-                                  created: replacing || old == nil ? now : (old?.created ?? now),
+                                  created: old?.created ?? now,
                                   rotated: replacing ? now : old?.rotated, rule: rule?.id ?? old?.rule, pending: true)
         entry.given = sent + targets.filter { !sent.contains($0) }      // (from here on it may be sent to any of them)
+        // While a rotation is under way its record is still the earlier value's, which may be put back: when that was captured stays. One that
+        // was cut off began when it was reserved.
+        let captured = old.map { replacing ? now : ($0.pending == true ? $0.rotated ?? $0.created : $0.created) } ?? now
         let dests = p.capture_dests ?? [:]
         var unchanged = false
         do {
@@ -673,6 +676,7 @@ extension UnlockServer {
         entry.pending = again && old?.pending == true && old?.given == nil && stored.count < targets.count ? true : nil
         // A record that can't be written leaves the one from before this, which names every destination that was sent the value; the name
         // stays reserved, and the capture is said to have failed.
+        entry.created = captured
         let recordOK = saveCaptured(paths, key, name, kept ? entry : old)
         if kept && !recordOK { results.append(["name": "(the vault's record)", "ok": false, "reason": "couldn't be written: \(name) stays reserved"]) }
         let allOK = stored.count == targets.count && recordOK

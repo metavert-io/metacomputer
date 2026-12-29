@@ -30,6 +30,7 @@ Run: python3 tests/test_secret_capture.py
 """
 import base64
 import collections
+import datetime
 import concurrent.futures
 import contextlib
 import copy
@@ -8188,7 +8189,7 @@ def delivery_checks(v, store, deploy):
     """What a capture and its rollback write down of each destination, and what they say: a destination that was sent a value and
     never said it has it, a stop between two of them, a record that can't be written, and both of one name at once."""
     one, two, three = TURNS
-    do, hold, full = (os.path.join(TD, x) for x in ("told-do", "told-hold", "record-fail"))
+    do, hold, full, leave = (os.path.join(TD, x) for x in ("told-do", "told-hold", "record-fail", "told-leave"))
 
     def told(*what):
         """What the destination `told` does with the next value it gets: stores it (not with `drop`), then `full` (no record can be
@@ -8250,6 +8251,8 @@ def delivery_checks(v, store, deploy):
     prog = standin(os.path.join(TD, "dests", "told"), f"""import os, sys, time
 op, path = sys.argv[1], os.path.join({deploy!r}, "told__" + sys.argv[2].replace("/", "__"))
 if op == "check":
+    if os.path.exists({leave!r}):       # (this program can't be run any more after this)
+        os.chmod({os.path.join(TD, "dests", "told")!r}, 0o644)
     sys.exit(0 if os.path.exists(path) else 1)
 value, do = sys.stdin.read(), []
 if os.path.exists({do!r}):
@@ -8451,6 +8454,41 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               and [in_(x, "turn/OLDHALF") for x in ("told", "keys")] == ["value 2", "value 1"] and "rollback_reached" not in entry("turn/OLDHALF"),
               (ans, out[-300:]))
     safe("an earlier version's records", _older)
+
+    def _same_record():
+        # A rotation's record is the earlier value's until the destinations were tried: when that was captured stays while it's under way.
+        made = lambda: entry("turn/MADE").get("created")
+        cap("turn/MADE", one)
+        was, seen = made(), {}
+        until(lambda: datetime.datetime.now().astimezone().isoformat(timespec="seconds") > was)         # (another second than that one)
+        open(leave, "w").close()
+        ans, why, d = cap("turn/MADE", two)
+        os.remove(leave)
+        os.chmod(prog, 0o755)
+        seen["no destination took it"] = ans.get("ok") is False and "no destination took it" in why and "previous_kept" in entry("turn/MADE") \
+            and entry("turn/MADE")["previous_kept"] is False and made() == was
+        told("wait")
+        th, box = background(cap, "turn/MADE", two)
+        up = until(lambda: os.path.exists(hold))
+        end(signal.SIGKILL)
+        os.remove(hold)
+        th.join(30)
+        unlock()
+        seen["cut off"] = up and entry("turn/MADE").get("pending") is True and made() == was
+        rc, out = rollback("turn/MADE")
+        seen["then rolled back"] = rc == 0 and made() == was
+        told("wait")
+        th, box = background(cap, "turn/MADE", two)
+        up = until(lambda: os.path.exists(hold))
+        end(signal.SIGKILL)
+        os.remove(hold)
+        th.join(30)
+        unlock()
+        ans, why, d = cap("turn/MADE", two)
+        seen["cut off, then finished"] = up and ans.get("ok") is True and made() == entry("turn/MADE").get("rotated") > was
+        check("a rotation: the record says when the earlier value was captured until the destinations have been tried, also when none took it or it "
+              "was cut off; one that's finished is the new value's record", list(seen.values()) == [True] * 4, (was, seen, entry("turn/MADE"), why))
+    safe("when a rotated value was captured", _same_record)
 
     def _together():
         # A rollback and a capture of one name at the same time: the one that began first finishes, and the other goes by what it left.
