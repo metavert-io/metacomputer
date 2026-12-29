@@ -541,6 +541,27 @@ def reserved_live(R, rec, on):
     return out
 
 
+def idle_words(R, name, rec):
+    """What to say of a host here that may bill for nothing until someone acts: one whose end hasn't finished (cut off, or
+    still going on), or one that's ready with none of this checkout's computers on it and no create's place (the last
+    create failed, or was killed before its VM's settings were written). "" for any other, and when that can't be told."""
+    size = MAC_SIZES.get(rec.get("size"))
+    rate = f" (about USD {size[4]:.2f} an hour)" if size else ""
+    if rec.get("state") == "ending":
+        return (f"ending the EC2 Mac host {name} hasn't finished, and it may go on billing{rate}: unless that command still "
+                f"runs, metacomputer host remove {name} goes on with it")
+    if rec.get("state") != "ready":
+        return ""
+    try:
+        on = computers_on(R, name)
+    except Refused:
+        return ""
+    if on or reserved_live(R, rec, on):
+        return ""
+    return (f"the EC2 Mac host {name} keeps no VM of yours now, and Amazon EC2 goes on billing it{rate}: metacomputer host "
+            f"remove {name} ends it")
+
+
 def ready_hosts(R, region, size, vm=""):
     """This checkout's EC2 Mac hosts in REGION, ready, of SIZE: (name, record, the other VMs it keeps there, whether VM
     has a place there already). The VMs counted are its computers there and the places picks gave VMs whose settings
@@ -1101,13 +1122,16 @@ def release(R, api, name, rec, out):
 
 def cmd_unreserve(R, a):
     """mac-host unreserve --host NAME --vm-name VM: VM's place on the host let go of (its create failed before its
-    settings were written); nothing else changes."""
+    settings were written); nothing else changes. A host that keeps no VM then is said (idle_words)."""
     vm = check_vm_name(getattr(a, "vm_name", ""))
     if not vm:
         raise Refused("mac-host unreserve needs --vm-name VM", 2)
     record_dir(R, a.host)
     with R.mac_lock(LOCK):
         had = unreserve(R, a.host, vm)
+        idle = idle_words(R, a.host, read_rec(R, a.host))
+    if idle:
+        say(idle)
     return {"host": a.host, "vm": vm, "unreserved": had}
 
 
@@ -1234,10 +1258,10 @@ def sweep_others(R, here):
 def sweep_region(R, ad, again=False):
     """In the adapter's region: setups whose process is gone, ended (abandon); clean-ups that didn't finish tried again;
     an allocation or a launch that got no answer looked for by its tags (found: recorded, ended); every dedicated host
-    of metacomputer's with no instance, no live claim and past its 24 hours, released; then the records here of ended
-    hosts whose dedicated host is released (now, or before: is_released) or gone (and nothing unresolved) dropped. One
-    that isn't found, nor anything else of it (known_here), keeps its record: said the first time, and each time with
-    `again` (a teardown). [(id, released, why)]."""
+    of metacomputer's with no instance, no live claim and past its 24 hours, released; one here that may bill for nothing
+    until someone acts, said (idle_words); then the records here of ended hosts whose dedicated host is released (now, or
+    before: is_released) or gone (and nothing unresolved) dropped. One that isn't found, nor anything else of it
+    (known_here), keeps its record: said the first time, and each time with `again` (a teardown). [(id, released, why)]."""
     api = ad.api
     mine = {n: r for n, r in records(R).items() if r.get("region") == api.region and not r.get("unreadable")}
     try:
@@ -1246,6 +1270,9 @@ def sweep_region(R, ad, again=False):
                 end_cut_off(R, ad, name, rec, again)
                 rec = mine[name] = read_rec(R, name)
             if rec.get("state") != "ended":
+                idle = idle_words(R, name, rec)
+                if idle:
+                    say(idle)
                 continue
             if "allocation" in unresolved(rec):
                 hs = api.hosts_of_op(rec["op"])

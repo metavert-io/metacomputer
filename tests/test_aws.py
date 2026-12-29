@@ -3945,11 +3945,67 @@ def mh_reservation_retry(td):
               "the place is free", rc3 == 3 and rc4 == 0 and a4 == {"host": "ec2-mac-1", "made": False}, (rc3, rc4))
 
 
+def mh_idle(td):
+    # a host that goes on billing with no VM of this checkout's on it, or whose end was cut off, is named by the commands
+    # that ask EC2, with the one that ends it
+    h = StandIn()
+    ends = "metacomputer host remove ec2-mac-1"
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+
+        def ask():
+            return quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))[1]
+        pick(R, allocate_host=True, vm_name="m1")
+        on["ec2-mac-1"] = ["m1"]
+        pick(R, vm_name="m2")
+        _rc, _ans, err = pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        said = ask()
+        check("a create that fails on a host with another VM lets go of its place: nothing is said of the host, then or by the "
+              "next command", ends not in err and ends not in said, (err, said))
+        pick(R, vm_name="m2")
+        on["ec2-mac-1"] = []            # m1 is deleted while m2's create goes on: the host is kept for that one
+        said = ask()
+        check("...nor while a create has a place there", ends not in said, said)
+        rc, ans, err = pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("...and when that create fails too: the host keeps no VM, and it says at once what it goes on billing and the "
+              "command that ends it", rc == 0 and ans.get("unreserved") is True and "keeps no VM of yours" in err
+              and "USD 1.23 an hour" in err and ends in err, (rc, ans, err))
+        said = [ask(), ask()]
+        check("...as does each command after it that asks EC2, until it's ended",
+              all("keeps no VM of yours" in x and "USD 1.23 an hour" in x and ends in x for x in said)
+              and h.ins[rec["instance"]]["state"] == "running", said)
+        for minutes, named in ((19, False), (21, True)):
+            rec["reserved"] = {"m3": (machost.now() - datetime.timedelta(minutes=minutes)).isoformat()}
+            machost.write_rec(R, "ec2-mac-1", rec)
+            said = ask()
+            check(f"a create killed before its VM's settings were written, {minutes} minutes ago: "
+                  + ("its place has lapsed, and the host is named" if named else "its place is still kept, and nothing is said"),
+                  (ends in said) is named, said)
+
+        def unread(_R, _name):
+            raise machost.Refused("couldn't read this checkout's computers' settings (one of them)")
+        real, machost.computers_on = machost.computers_on, unread
+        said = ask()
+        machost.computers_on = real
+        check("...with this checkout's settings unreadable, whether it keeps a VM can't be told: it isn't said, and the "
+              "look at EC2 goes on", ends not in said and "couldn't look for" not in said, said)
+        rec["state"] = "ending"
+        machost.write_rec(R, "ec2-mac-1", rec)
+        said = ask()
+        check("an end that was cut off: the next command says it hasn't finished, and what goes on with it",
+              "hasn't finished" in said and "USD 1.23 an hour" in said and ends in said and h.ins[rec["instance"]]["state"] == "running", said)
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        said = ask()
+        check("...which ends it, and nothing more is said", rc == 0 and ans.get("instance") == "terminated"
+              and h.ins[rec["instance"]]["state"] == "terminated" and ends not in said, (rc, ans, err[-300:], said))
+
+
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_not_ended, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
                    mh_launch_not_asked, mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
-                   mh_reservations, mh_reservation_retry)
+                   mh_reservations, mh_reservation_retry, mh_idle)
 
 
 def manifest_options():

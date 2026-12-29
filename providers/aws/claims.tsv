@@ -94,6 +94,8 @@ SECURITY.md	commands\s+look after it there whatever region they work in	machost.
 SECURITY.md	commands\s+look after it there whatever region they work in	remote.py	regions = [here, *(r for r in machost.regions(R) if r != here)]
 SECURITY.md	a command printed for a region names it	adapter.py	return f"AWS_REGION={self.region} metacomputer cloud {what} aws"
 SECURITY.md	a command printed for a region names it	machost.py	{api.cloud('teardown')} deletes it once nothing uses it
+SECURITY.md	goes on billing until you end it: each command that asks EC2\s+says so, with what it bills and the command that ends it	machost.py	idle = idle_words(R, name, rec)
+docs/aws.md	Each command that asks EC2 says so, with what the host bills and `metacomputer host remove ec2-mac-N`	machost.py	keeps no VM of yours now, and Amazon EC2 goes on billing it{rate}: metacomputer host 
 SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	and not known_here(api, name, rec):\n        raise Unseen(unseen_words(name, rec))
 SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	if not known_here(api, name, rec):\n            raise Refused(unseen_words(name, rec))
 SECURITY.md	A host that isn't found, nor anything else recorded for it,\s+may be in another AWS account: nothing is ended or forgotten then	machost.py	unseen(R, name, rec, again)\n                    continue

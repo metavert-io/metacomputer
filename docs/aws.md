@@ -480,6 +480,10 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   24 hours it bills by the second: run `cloud teardown aws` (or one of those) once it's due. `cloud doctor aws` fails
   while one it couldn't release is due. Until then, a new macOS VM uses it again with no new charge, once EC2 has
   scrubbed it.
+- **A host that keeps no VM of yours but wasn't ended goes on billing**, and so may one whose end was cut off (Ctrl-C, a
+  closed terminal). It happens when the last create there failed or was killed, or the last VM was deleted without the
+  credentials. Each command that asks EC2 says so, with what the host bills and `metacomputer host remove ec2-mac-N`,
+  which ends it.
 - A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again,
   and only one tagged as metacomputer's (`metacomputer=dedicated-host`) that no setup has a live claim on (below): a
   release EC2 refuses (it answers which) leaves it for the next command. Running it again is safe.
