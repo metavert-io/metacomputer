@@ -471,9 +471,10 @@ if [ "$UNINSTALL" = 1 ]; then
   runner="${LUME:-$HOME/.local/bin/mcomp-vm}"
   command -v "$runner" >/dev/null 2>&1 || [ ! -x "$HOME/.local/bin/lume-secure" ] || runner="$HOME/.local/bin/lume-secure"
   name="$(basename "$runner")"
+  at="${VM_STORAGE:+ --storage $VM_STORAGE}"     # (the runner takes a bare name to the first of its storage locations that has it)
   echo "The VM is untouched. To delete it too, with the runner that made it ($runner):"
-  echo "  $runner delete $VM_NAME && $runner delete $BASELINE_NAME"
-  echo "  and any checkpoints ($VM_NAME-ckpt-*) and $BASELINE_NAME-prev that '$runner ls' lists"
+  echo "  $runner delete $VM_NAME$at && $runner delete $BASELINE_NAME$at"
+  echo "  and any checkpoints ($VM_NAME-ckpt-*) and $BASELINE_NAME-prev that '$runner ls$at' lists"
   echo "  and its live-view password, if it's in the login Keychain: security delete-generic-password -s metacomputer-vnc -a $VM_NAME"
   if [ "$runner" = "$HOME/.local/bin/$name" ]; then
     echo "(then its SSH keys: rm -r $SSH_DIR; and last, $name itself: rm -rf ~/.local/share/$name ~/.local/bin/$name)"

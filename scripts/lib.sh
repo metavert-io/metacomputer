@@ -933,7 +933,8 @@ vm_wait_stopped() {
 # NAME STATE WHAT [DONE]: die because NAME, in STATE (vm_settled_status's word), isn't known to be stopped. WHAT says what
 # was about to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
 vm_state_die() {
-  local n="$1" st="$2" so_far="${4:-Nothing was changed}" how="$LUME stop $1" pid
+  local n="$1" st="$2" so_far="${4:-Nothing was changed}" how pid
+  mc_sa "$n"; how="$LUME stop $n${MC_SA[*]:+ ${MC_SA[*]}}"
   case "$st" in
     running)
       # What stops it: this VM's own command, and its run process when the runner can't; a copy of it runs only by hand.

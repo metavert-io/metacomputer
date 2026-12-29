@@ -457,7 +457,8 @@ metacomputer stop
 ```
 
 `--uninstall` then prints the commands that remove the rest for the runner you
-use. For the default mcomp-vm and VM name:
+use, naming the VM's storage location when it has one of its own (`VM_STORAGE`,
+[storage.md](storage.md#where-vms-live)). For the default mcomp-vm, VM name and location:
 
 ```bash
 mcomp-vm delete metacomputer

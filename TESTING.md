@@ -75,7 +75,8 @@ a fake `git`.
   install, once, with its advice.
 - `install.sh --uninstall` names the runner in use (mcomp-vm, lume-secure when
   that's the one installed, or standard Lume) and how to remove it, and mentions a
-  lume-secure left beside mcomp-vm.
+  lume-secure left beside mcomp-vm. The runner's commands it says to run name the VM's
+  storage location when it has one of its own.
 - What the runner says of a VM: its "stopped" while the VM's own run process still runs is "unknown", and that, no
   answer, or a word it doesn't know is never taken for stopped by what deletes, copies, replaces or stops the VM, or
   starts it again (each refuses, and leaves its gateway and storage alone). A stop that doesn't work ends `stop`,
@@ -311,7 +312,7 @@ call with its arguments, and fails where a check asks it to.
   `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
   ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
   before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
-  stood in for); the build's create (its tools and downloads stood in for), and its baseline's clone line.
+  stood in for), and the runner's command that a refusal gives for stopping a copy; the build's create (its tools and downloads stood in for), and its baseline's clone line.
 - Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
   drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
   features, a build marker), `start` saying so rather than "no VM", `status` saying why),

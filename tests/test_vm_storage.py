@@ -465,6 +465,11 @@ def start_stop_checks(td):
                   (r.stdout[-200:], r.stderr[-300:], run))
             check(f"{say}: ...and so does the forced stop", stops == ["stop demo --force" + (" --storage ext" if setting else "")],
                   stops)
+            # A copy of the VM that someone started: how to stop it is a runner command a person runs.
+            b.reset([dict(name="demo", loc=setting or "home"), dict(name="demo-baseline", loc=setting or "home", status="running")])
+            r = b.run("vm", "delete", "demo", "--confirm", "demo", "--force")
+            check(f"{say}: ...and what it says to run to stop its baseline", r.returncode == 1
+                  and f"/mcomp-vm stop demo-baseline{' --storage ext' if setting else ''})" in r.stderr, r.stderr[-400:])
     finally:
         b.close()
 
