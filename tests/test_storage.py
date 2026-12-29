@@ -2866,6 +2866,66 @@ def test_watcher_told_to_end():
         watcher_cleanup(vm, w)
 
 
+def test_start_after_crash():
+    """The computer crashed and is started again at once, while the watcher of the run before still waits between two
+    passes: that one makes its last pass first, and the new run gets a watcher of its own."""
+    root, vm = watcher_fixture("wcrash")
+    w = vm2 = other = None
+    try:
+        w = watching()
+        with open(os.path.join(root, "last"), "w") as f:
+            f.write("written right before the crash\n")
+        vm.kill()
+        vm.wait()
+        quiet(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
+        check("a start right after a crash: what the VM wrote last is checked before it counts as what was there",
+              quarantined(os.path.join(root, "last")) and "last" in (storage.read_json(storage.snap_path("wcrash")) or {}),
+              storage.read_json(storage.snap_path("wcrash")))
+        vm2 = subprocess.Popen(["sleep", "120"])
+        with open(os.path.join(TMP, "run", "lume.pid"), "w") as f:
+            f.write(str(vm2.pid))
+        rc = quiet(storage.cmd_started, Args(pid=vm2.pid, running=False))
+        pid = storage.watcher_alive()
+        check("...and the new run has a watcher of its own", rc == 0 and pid not in (0, w.pid), (rc, pid, w.pid))
+        with open(os.path.join(root, "next"), "w") as f:
+            f.write("written by the new run\n")
+        check("...which goes on, and checks what it writes", until(lambda: quarantined(os.path.join(root, "next")), 20)
+              and storage.watcher_alive() == pid, (pid, storage.watcher_alive()))
+        check("start again finds that watcher, and starts no other", storage.watcher_start() == pid)
+        vm3 = subprocess.Popen(["sleep", "120"])
+        try:
+            with open(os.path.join(TMP, "run", "lume.pid"), "w") as f:
+                f.write(str(vm3.pid))
+            pid3 = storage.watcher_start()
+            check("a watcher that was there before this run's process isn't taken for this run's", pid3 not in (0, pid),
+                  (pid, pid3))
+            vm2.kill()
+            vm2.wait()
+            check("...and ending, it leaves the new one's pid file", until(
+                lambda: "storage.py watch" not in storage.command_of(pid), 15) and storage.watcher_alive() == pid3,
+                  storage.watcher_alive())
+        finally:
+            vm3.kill()
+            vm3.wait()
+        storage.watcher_stop()
+        # The pid in the file is another computer's watcher by now.
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "storage.py watch"])
+        with open(storage.watcher_pid_path(), "w") as f:
+            f.write(str(other.pid))
+        os.utime(storage.watcher_pid_path(), (time.time() - 3600,) * 2)
+        until(lambda: "storage.py watch" in storage.command_of(other.pid))
+        check("a pid file whose pid is another computer's watcher by now names none, and that one is left alone",
+              storage.watcher_alive() == 0 and storage.watcher_stop() is not False and other.poll() is None, other.poll())
+        os.unlink(storage.watcher_pid_path())
+    finally:
+        for p in (vm2, other):
+            if p:
+                p.kill()
+                p.wait()
+        storage.watcher_stop()
+        watcher_cleanup(vm, w)
+
+
 def test_fail_closed():
     """Recheck #5 and #8: the VM is stopped first, before reporting (a full disk can't skip it); a watcher that
     dies or gets stuck is caught by its supervisor, which stops the VM."""
@@ -6264,6 +6324,7 @@ def main():
         test_copy_bounds()
         test_watch_bounds()
         test_watcher_told_to_end()
+        test_start_after_crash()
         test_fail_closed()
         test_sync_without_watcher()
         test_host_side_stop()

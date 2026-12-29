@@ -1932,6 +1932,9 @@ def snap_path(name):
 
 
 def cmd_prepare(a):
+    # The watcher of a run that crashed may still wait between two passes: its last one comes before what's in the folders
+    # counts as what was there, and it's never taken for the new run's.
+    watcher_stop()
     clear_state()
     items, problems, notes = build_plan(a.no_volumes)
     for n in notes:
@@ -5674,7 +5677,8 @@ def cmd_watch(a):
             except OSError:
                 pass
         try:
-            os.unlink(watcher_pid_path())
+            if watcher_pid() == os.getpid():        # (another run's watcher may have put its own there)
+                os.unlink(watcher_pid_path())
         except OSError:
             pass
     return rc
@@ -5755,17 +5759,39 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
             time.sleep(0.2)
 
 
-def watcher_alive():
+def watcher_pid():
     try:
-        pid = int(open(watcher_pid_path()).read().strip())
+        with open(watcher_pid_path()) as f:
+            return int(f.read().strip())
     except (OSError, ValueError):
         return 0
-    return pid if "storage.py watch" in command_of(pid) else 0
+
+
+def began(pid):
+    """When a process started, in seconds; 0 when there's none, or it can't be told."""
+    try:
+        return float(proc_start(pid))
+    except ValueError:
+        return 0.0
+
+
+def watcher_alive():
+    """The pid of this computer's watcher, 0 when it isn't running. A process that started after that pid was written down
+    is another one, with the pid of a watcher that's gone: another computer's watcher, even."""
+    pid = watcher_pid()
+    try:
+        written = os.stat(watcher_pid_path()).st_mtime
+    except OSError:
+        return 0
+    return pid if "storage.py watch" in command_of(pid) and began(pid) <= written + 5 else 0
 
 
 def watcher_start():
-    if watcher_alive():
-        return watcher_alive()
+    """This run's watcher, started unless it's there: one that started before the VM's process did watches the run before,
+    and ends with it."""
+    pid = watcher_alive()
+    if pid and began(pid) >= began(lume_pid()):
+        return pid
     log = os.path.join(os.environ.get("MCOMP_LOG_DIR") or os.path.join(LAB, "logs"), "storage-watcher.log")
     import handoff_gate
     with open(log, "a") as out:

@@ -209,6 +209,8 @@ mount the folder if the Mac lets it.
   removes or replaces while a pass is under way is no error: the next pass takes what's
   there then. The watcher finishes only once the VM's process has certainly ended; while
   the Mac can't say, it goes on. Told to end before that (`kill`, `pkill`), it goes on too.
+  After a crash, `start` waits for its last pass before it looks at what's in the folder,
+  and the new run gets a watcher of its own.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space
