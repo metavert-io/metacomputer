@@ -1196,6 +1196,40 @@ def test_sizes_names():
         check(f"name refused: {bad!r}", raises(storage.check_name, bad) is not None)
 
 
+def test_names_to_the_end():
+    """What a name, a bucket or the quarantine attribute may be is checked to its last character: a line break at the end
+    isn't let through."""
+    print("\na name that ends in a line break")
+    check("a volume's name", raises(storage.check_name, "work") is None and raises(storage.check_name, "work\n"))
+    check("a mount point's last folder", storage.valid_mountpoint("/data/x") and not storage.valid_mountpoint("/data/x\n"))
+    s3 = dict(name="nl", size=None, folder=None, bucket="my-bucket", endpoint="https://s3.example.com", region="us-east-1",
+              prefix="a/b", dir=os.path.join(TMP, "not-there"))
+    for k, option in ((None, "--dir"), ("bucket", "--bucket"), ("endpoint", "--endpoint"), ("region", "--region"), ("prefix", "--prefix")):
+        e = raises(storage.create_s3, types.SimpleNamespace(**{**s3, **({k: s3[k] + "\n"} if k else {})})) or ""
+        check(f"an S3 volume's {k or 'settings, which are fine without one'}", e.startswith(option), e)
+    p = os.path.join(TMP, "quarantined-nl")
+    open(p, "w").close()
+    fd = os.open(p, os.O_RDONLY)
+    try:
+        storage.fsetxattr_fd(fd, storage.QUARANTINE, b"0081;66000000;metacomputer;\n")
+        was = storage.ensure_quarantine_fd(fd)
+        v = storage.fget_xattr(fd, storage.QUARANTINE)
+    finally:
+        os.close(fd)
+    check("the quarantine attribute of a file: set again", was and v and not v.endswith(b"\n"), (was, v))
+    h = helper()
+    disk = {"name": "d", "mount": "/data/d", "uuid": str(uuid.uuid4()), "size": 1 << 20}
+    ref = {"name": "r", "mount": "/data/r", "label": "MC" + "A" * 16}
+
+    def plan(d=disk, r=ref):
+        try:
+            return bool(h.check_plan({"version": h.VERSION, "disks": [d], "refdisks": [r]}, "/home/cua"))
+        except h.Refused:
+            return False
+    check("the VM's helper checks its plan the same way", plan() and not any(
+        [plan(d=dict(disk, **{k: disk[k] + "\n"})) for k in ("name", "mount", "uuid")] + [plan(r=dict(ref, label=ref["label"] + "\n"))]))
+
+
 def test_copies_and_checkpoints():
     src = os.path.join(TMP, "sparse.img")
     with open(src, "wb") as f:
@@ -6647,6 +6681,7 @@ def main():
         test_network()
         test_plan()
         test_sizes_names()
+        test_names_to_the_end()
         test_copies_and_checkpoints()
         test_put()
         test_put_names()

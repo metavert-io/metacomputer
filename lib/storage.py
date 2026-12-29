@@ -69,8 +69,8 @@ from termsafe import escape_for_terminal as esc  # noqa: E402
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
+COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 GUEST_ROOTS = ("/volume", "/mnt", "/data", "/srv", "/workspace")
 MIB = 1 << 20
@@ -3508,10 +3508,10 @@ def swap_image(v, copy):
 # only (an rclone remote defined by RCLONE_CONFIG_MCS3_*), never into argv, rclone.conf, logs or events.
 SECURITY = "/usr/bin/security"
 NO_SUCH_ITEM = 44            # its exit code when the Keychain has no such item
-BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
-ENDPOINT_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
-REGION_RE = re.compile(r"^[a-z0-9-]{1,32}$")
-PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\Z")
+ENDPOINT_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?\Z")
+REGION_RE = re.compile(r"^[a-z0-9-]{1,32}\Z")
+PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\Z")
 REMOTE = "mcs3"
 SMALL_FOLDER = 50            # bisync refuses a run where every file changed; below this many, that's normal
 
@@ -5090,7 +5090,7 @@ def cmd_volume_sync(a):
 # outside the folder is replaced by a note; a FIFO, socket or device is removed; set-id bits go.
 # What was there before the VM booted is left alone (that was the Mac's).
 QUARANTINE = "com.apple.quarantine"
-QUAR_OK = re.compile(rb"^0081;[0-9a-f]{8};metacomputer;$")
+QUAR_OK = re.compile(rb"^0081;[0-9a-f]{8};metacomputer;\Z")
 XATTR_NOFOLLOW = 0x0001
 WATCH_EVERY = 2.0
 
