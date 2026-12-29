@@ -5094,8 +5094,10 @@ Then:
   deletes it. A record that can't be written then is a failure, said, and retryable;
 - **some do:** the record keeps the value (encrypted, in the vault) until `mint retry NS/NAME` reaches the rest; a
   rotation's old key stays active, so a destination still holding it still works;
-- **none did:** the new key is deleted at the vendor again and the earlier record is back; if that delete fails, the
-  record keeps the key for `mint retry` (or your `mint revoke`).
+- **none did:** the new key is deleted at the vendor again and the earlier record is back; if the vendor refuses that
+  delete, the record keeps the key for `mint retry` (or your `mint revoke`). The record stops being one to deliver before
+  the vendor is asked, so nothing that goes wrong from there on (a stop, a full disk, no answer from the vendor) leaves a
+  deleted key for a retry to send: the possible key stays listed, and the answer says how you end it.
 
 Every write of a name's record checks the revision it read, so nothing written by an operation that overlapped can be
 written over. A key whose id is part of it (an access key ID) is delivered too, as `--id-as NS/NAME`.

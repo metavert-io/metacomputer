@@ -6842,7 +6842,7 @@ CLAIMS = [
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
-     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            _ = restoreOld()'
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            let left = putBack()'
      in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
@@ -10771,7 +10771,13 @@ def mint_claims():
          and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
-         lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
+         lambda m: re.search(r"\} else if !reachedAny && !hadAny && !retry \{[^}]*? = mintUndo\(ctx, name, &entry, old: old\)", fn("func mintFinish"))),
+        ("SECURITY.md", r"The record stops being one to deliver before the vendor is asked, so nothing that goes wrong from there on \(a stop, a full "
+                        r"disk, no answer from the vendor\) leaves a deleted key for a retry to send",
+         lambda m: fn("func mintUndo(").index("guard ctx.save(name, &aside, expect: e.rev) else {") < fn("func mintUndo(").index("mintDeleteKey(")
+         < fn("func mintUndo(").index("if gone == .no, ctx.save(name, &e, expect: aside.rev)")
+         and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.value = nil" in fn("func mintSetAside(")
+         and mt.count("mintUndo(ctx, name, &entry, old: old)") == 2),
         ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\), with their own 180 seconds from the\s+vendor's answer",
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
          and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Moment().addingTimeInterval(captureDeliveryBudget)")),
@@ -10789,7 +10795,8 @@ def mint_claims():
          < fn("func opMintRetry").index("return mintRetryCore(")),
         ("SECURITY.md", r"a create that got no usable answer is kept as unknown until you resolve it, whatever else is done with its name before "
                         r"that \(your own revoke included\)",
-         lambda m: 'e2.state = "unknown"' in mt and "o.unknowns = (o.unknowns ?? []) + [u]" in mt
+         lambda m: "mintSetAside(entry, old: old, MintUnknown(" in fn("func opMint(")
+         and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.unknowns = (x.unknowns ?? []) + [u]" in fn("func mintSetAside(")
          and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt
          # (a revoke lists it before the state that said so goes; nothing but resolve clears the list)
          and revoke.index("e.unknowns = possible.isEmpty ? nil : possible") < revoke.index("ctx.save(")
