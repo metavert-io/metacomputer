@@ -1064,9 +1064,11 @@ def run(td, procs):
           and "SECRET-FROM-GUEST" not in open(os.path.join(vdir, "audit.jsonl")).read(), out)
     proc = background("session", "load", "s1", "--vm", "testvm2")
     u2.expect("Load the sealed session s1, saved from VM testvm, into a different VM, testvm2")
+    listed = [x.get("summary", "") for x in json.loads(client("requests", "--json").stdout or "{}").get("requests", [])]
     u2.send("s1\n")
     rc, out, _ = finish(proc)
-    check("loading into a different VM asks, naming both", rc == 0, out)
+    check("loading into a different VM asks, naming both, in what `requests` lists (and macOS's dialog says) too", rc == 0 and len(listed) == 1
+          and "saved from VM testvm, into profile prof1 on VM testvm2, asked by" in listed[0], (out, listed))
     with open(sealed, "r+b") as f:
         f.seek(40)
         b = f.read(1)

@@ -3565,6 +3565,10 @@ NAME until the vault locks"), the passphrase proof covers it, and the grant made
 that scope and never more: what's typed at the unlock terminal before or after can't
 widen an approval the dialog or the passphrase gave.
 
+What it would do is shown whole in each of those places, with every site it names and the
+computer it's for. A use too long for that (over 400 characters in the dialog) isn't asked:
+it's refused, and says so. Only who asks, and what they say it's for, may be cut short.
+
 `unlock --touch-id` shows that dialog for every question by itself, beside the terminal
 question; either answer counts, and cancelling the dialog refuses. Inside tmux or screen,
 where typed answers are refused, `--touch-id` is how you approve (and `--confirm each`
@@ -4069,7 +4073,8 @@ plain text: delete it once it's imported.
   reads it as its own; the key on this Mac is never copied anywhere.
 - `session load NAME --site HOST` (repeatable) sends only the cookies a browser would send to
   those sites, filtered on the Mac before anything goes to the VM. The question and the audit
-  record (`sites`) name that scope; an answer that reaches further (`NAME session`) covers
+  record (`sites`) name that scope, every site of it (more than a question can show aren't
+  asked for: load them in turns); an answer that reaches further (`NAME session`) covers
   loads of exactly those sites; a site the session doesn't hold, and `--site` on a whole
   browser profile (which loads whole), are refused.
 

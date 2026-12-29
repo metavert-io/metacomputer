@@ -1899,6 +1899,22 @@ def every_session_save_asks():
             and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
 
 
+def shown_whole_or_not_asked(limit):
+    """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
+    before one waits); what's cut after them is the asker's words and who asks; the listing a passphrase signs is never cut."""
+    a, s, c = (raw(f"vault/{x}.swift") for x in ("Approvals", "Server", "Codes"))
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    d = c[c.index("    func codeDecide("):c.index("    func codeAct(")]
+    return (swift_num("vault/Approvals.swift", r"let maxConfirmText = ([^\n]+)") == limit
+            and "(oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {\n        confirmRequestText(" in a
+            and 0 < f.find("allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })") < f.find("pendingRequests[id] = p")
+            and 'let tail = at + (note.map { ", for: \\($0)" } ?? "") + ", asked by \\(who.describe)"' in f
+            and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
+            and 0 < d.find("            park(cr)") < d.find('approve("code", ')
+            and "    func park(_ cr: CodeRequest) {\n        guard cr.askable else { return codeFinish(cr, state: \"refused\", reason: tooLongToAsk) }" in d
+            and '"continue_url", "requests"]' in s)
+
+
 def asking_ends_what_was_allowed():
     """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
     covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
@@ -6496,6 +6512,10 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names and the\s+computer it's for\. A use too long "
+                    r"for that \(over (\d+) characters in the dialog\) isn't asked:\s+it's refused, and says so\. Only who asks, and what they say it's "
+                    r"for, may be cut short\.",
+     lambda m: shown_whole_or_not_asked(int(m[1]))),
     ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
      lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
                    for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
@@ -9439,7 +9459,7 @@ def capture_claims():
          lambda m: f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
         ("SECURITY.md", r"Every destination is named in what's\s+asked, whole, or nothing is asked",
          lambda m: "if (summary + suffix).unicodeScalars.count > captureSummaryMax" in cap and "let captureSummaryMax = 400" in cap
-         and "clean(summary + \" on VM \\(vm), asked by \\(who.describe)\", max: 400)" in raw("vault/Server.swift")),
+         and "guard [summary, dialogSummary ?? summary].allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })" in raw("vault/Server.swift")),
         ("SECURITY.md", r"in the unlock process, the vault itself, as a child with its own process\s+group, from `/`: never in the VM, never through the agent's shell, never through a shell at all",
          lambda m: "var r = runProcess(d.program!, destArgs(d.args ?? [], name: name)" in cap and "/bin/sh" not in cap
          and "timeout: timeout, maxStdout: 1 << 16, cwd: \"/\")" in cap

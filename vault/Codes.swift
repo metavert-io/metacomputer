@@ -394,7 +394,17 @@ final class CodeRequest {
     /// relay never gets that far with an unlisted host (refused, unnamed), so this shows only a host someone gave.
     var privateSummary: String { summaryText(showHost: source != "relay") }
 
-    func summaryText(showHost: Bool, tail: Bool = true) -> String {
+    func summaryText(showHost: Bool) -> String {
+        clean(action(showHost: showHost) + " on VM \(vm), for: \(why), asked by \(who.describe)", max: maxConfirmText)
+    }
+
+    /// Whether approving it can be asked at all: its sites and hosts and its computer are shown whole (shownWhole).
+    var askable: Bool {
+        [false, source != "relay"].allSatisfy { shownWhole(action(showHost: $0) + " on VM \(vm)", name: id, oneUse: true) }
+    }
+
+    /// What approving it does, with every site and host in it.
+    func action(showHost: Bool) -> String {
         let host = reportedLinkHost ?? (showHost ? linkHost : nil)
         var s = kind == "link"
             ? "open a one-time sign-in link" + (host.map { " to \($0)" } ?? (linkHost != nil ? " to another host" : "")) + " in the tab on \(site)"
@@ -403,7 +413,7 @@ final class CodeRequest {
         if kind == "link", !linkOK, host == nil, linkHost != nil { s += " (the link doesn't go to \(siteHost))" }
         if let f = fromOrigin { s += ", read from a page on \(f)" }
         if let src = source, fromOrigin == nil { s += ", given " + (src == "stdin" ? "by a program (no terminal)" : (src == "dialog" ? "in the dialog" : "at a terminal")) }
-        return clean(s + (tail ? " on VM \(vm), for: \(why), asked by \(who.describe)" : ", for: \(why)"), max: 400)
+        return s
     }
 
     var listing: [String: Any] {
@@ -708,12 +718,11 @@ extension UnlockServer {
         if !cr.approved {
             // A person is there (a terminal, or the dialog on this Mac): the vault's own question, as for any use. The
             // question and macOS's dialog name a given link's real host; `requests` and the passphrase proof don't.
-            let mine = cr.summaryText(showHost: cr.source != "relay", tail: false)
-            let q = "  " + mine.prefix(1).uppercased() + mine.dropFirst() + "?"
+            let mine = cr.action(showHost: cr.source != "relay")
+            let q = "  " + mine.prefix(1).uppercased() + mine.dropFirst() + " on VM \(cr.vm)?\n  For: \(cr.why)\n  Asked by \(cr.who.describe)."
             let o = approve("code", cr.id, q, cr.who, vm: cr.vm, site: cr.site, use: cr.kind == "link" ? "link" : "code",
-                            summary: cr.summaryText(showHost: false, tail: false), identityProvider: cr.identityProvider,
-                            fixedID: cr.id, singleUse: true, forceLocalAuth: presentAtMac,
-                            dialogSummary: cr.summaryText(showHost: cr.source != "relay", tail: false))
+                            summary: cr.action(showHost: false), identityProvider: cr.identityProvider,
+                            fixedID: cr.id, singleUse: true, forceLocalAuth: presentAtMac, dialogSummary: mine, note: cr.why)
             if cr.final { return codeResult(cr) }        // it expired (or was refused) while the question waited
             cr.approval = o.how
             guard o.yes else {
@@ -739,8 +748,10 @@ extension UnlockServer {
         }
     }
 
-    /// No rule and no person here: the request waits for `approve ID` (or `deny ID`, or its expiry). Nothing blocks.
+    /// No rule and no person here: the request waits for `approve ID` (or `deny ID`, or its expiry). Nothing blocks. One that
+    /// couldn't be shown whole there is refused instead.
     func park(_ cr: CodeRequest) {
+        guard cr.askable else { return codeFinish(cr, state: "refused", reason: tooLongToAsk) }
         cr.parked = true
         var rec: [String: Any] = ["op": "request", "result": "pending", "request_id": cr.id, "use": cr.kind == "link" ? "link" : "code",
                                   "name": "request \(cr.id)", "vm": cr.vm, "origin": cr.site, "requester": cr.who.record]
@@ -1024,7 +1035,7 @@ extension UnlockServer {
         case "local-auth":
             say("\(clockTime())  request \(cr.id): asking macOS for Touch ID or the login password (`approve` from \(who.describe))")
             // macOS's dialog is the person's: it may name a given link's real host (privateSummary); nothing else does.
-            let la = startLocalAuth("approve request \(cr.id), for this one use: \(cr.privateSummary)")
+            let la = startLocalAuth(confirmRequestText(cr.id, .use, name: cr.id, cr.privateSummary))
             let deadline = min(cr.expires, Moment().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining())))))
             while !la.done {
                 checkVault()

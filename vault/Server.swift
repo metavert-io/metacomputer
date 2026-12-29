@@ -370,11 +370,12 @@ final class UnlockServer {
     /// provider's use is allowed for that one use, whatever is typed. `use` and `summary` name the use in the
     /// request list (`requests`), the dialog and the audit log. `gen`: the generation of the secret or session the caller
     /// read. When the vault has another by the time there's an answer, it isn't what the person was asked about: refused.
-    /// (nil: the caller checks what it needs again itself.)
+    /// (nil: the caller checks what it needs again itself.) `note`: the asker's own words on what it's for: they and who asks
+    /// come last in what's shown, the only parts that may be cut short.
     func approve(_ kind: String, _ name: String, _ question: String, _ who: Requester, vm: String, site: String?,
                  gen: String? = nil, use: String, summary: String, usernameHint: String? = nil, identityProvider: Bool = false,
                  proposedID: String? = nil, ruleUse: String? = nil, fixedID: String? = nil, singleUse: Bool = false,
-                 forceLocalAuth: Bool = false, dialogSummary: String? = nil) -> ApprovalOutcome {
+                 forceLocalAuth: Bool = false, dialogSummary: String? = nil, note: String? = nil) -> ApprovalOutcome {
         let changed = "\(name) was replaced, deleted or changed after this was asked for: ask again"
         if let g = gen, g != generation(kind, name) { return ApprovalOutcome(yes: false, how: "each:none", why: changed) }
         if !identityProvider && !singleUse {
@@ -388,18 +389,25 @@ final class UnlockServer {
         if let m = multiplexer, !terminalOK, !touchID {
             return ApprovalOutcome(yes: false, how: "each:none", why: "the unlock terminal runs inside \(m), where any program can type into it, so confirmations there are refused: run unlock outside \(m) (or with --allow-multiplexer, or --touch-id to confirm with Touch ID instead)")
         }
+        // Nothing is asked that can't be shown whole at this terminal, in `requests` and in macOS's dialog.
+        let at = " on VM \(vm)", oneUse = identityProvider || singleUse
+        guard [summary, dialogSummary ?? summary].allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) }),
+              question.prefix(while: { $0 != "\n" }).unicodeScalars.count <= 500 else {
+            return ApprovalOutcome(yes: false, how: "each:none", why: tooLongToAsk)
+        }
         let t = min(promptTimeout, remaining())
         guard t > 0 else { return ApprovalOutcome(yes: false, how: "each:none", why: "the vault's time is up") }
         guard let id = fixedID ?? newRequestID(proposedID) else {
             return ApprovalOutcome(yes: false, how: "each:none", why: "the request id \(clean(proposedID ?? "", max: 12)) isn't 8 hex digits, or was used already in this unlock")
         }
-        let fullSummary = clean(summary + " on VM \(vm), asked by \(who.describe)", max: 400)
+        let tail = at + (note.map { ", for: \($0)" } ?? "") + ", asked by \(who.describe)"
+        let fullSummary = clean(summary + tail, max: maxConfirmText)
         let p = PendingRequest(id: id, use: use, name: name, vm: vm, site: site, usernameHint: usernameHint, who: who,
                                identityProvider: identityProvider, summary: fullSummary)
         p.singleUse = singleUse
         p.forceLocalAuth = forceLocalAuth
         // macOS's dialog (the person's own) may say more than `requests` does: a given link's real host.
-        p.dialogSummary = dialogSummary.map { clean($0 + " on VM \(vm), asked by \(who.describe)", max: 400) }
+        p.dialogSummary = dialogSummary.map { clean($0 + tail, max: maxConfirmText) }
         pendingRequests[id] = p
         defer { pendingRequests[id] = nil }
         var rec: [String: Any] = ["op": "request", "result": "pending", "request_id": id, "use": use, "name": name, "vm": vm,
@@ -504,7 +512,7 @@ final class UnlockServer {
     /// macOS's dialog for `p`, naming how far allowing it reaches; allowing it grants that and nothing more.
     func scopedLocalAuth(_ p: PendingRequest, _ scope: ApprovalScope) -> LocalAuthAttempt {
         let sc = reachable(p, scope)
-        return startLocalAuth("approve request \(p.id), \(scopeWords(sc, name: p.name)): \(p.dialogSummary ?? p.summary)", scope: sc)
+        return startLocalAuth(confirmRequestText(p.id, sc, name: p.name, p.dialogSummary ?? p.summary), scope: sc)
     }
 
     func waitForDecision(_ p: PendingRequest, prompt: String?, name: String, timeout: Int) -> Decision {
@@ -1452,8 +1460,9 @@ final class UnlockServer {
     }
 
     func reply(_ c: Int32, _ obj: [String: Any]) {
-        // Signed mandates and a key directory are long by nature: those fields keep their length (still made printable).
-        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url"]
+        // Signed mandates and a key directory are long by nature: those fields keep their length (still made printable). So do
+        // the requests that wait: what each would do is read there, and signed by a passphrase proof, as a whole.
+        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests"]
         var safe = (cleanAll(obj.filter { !long.contains($0.key) }) as? [String: Any]) ?? ["ok": false, "status": "error"]
         for (k, v) in obj where long.contains(k) { safe[k] = cleanAll(v, max: 70_000) }
         _ = writeAll(c, Array((jsonLine(safe) + "\n").utf8))
@@ -2491,9 +2500,13 @@ final class UnlockServer {
         // its policy, and no grant or rule covers it.
         let idp = meta.alwaysAsks
         if confirmEach || meta.approval != "session" || meta.vm != vm || idp {
+            // The sites asked for are always named. All that the session holds are too, while they're few: a long list would
+            // push the profile and the computer out of the question.
+            let all = (meta.sites ?? []).joined(separator: ", "), few = all.count <= 120
+            let held = few ? all : "\((meta.sites ?? []).count) sites"
             let what = !cookies ? "the sealed session"
-                : only.map { "only the cookies for \($0.joined(separator: ", ")) (of those imported for \((meta.sites ?? []).joined(separator: ", ")))" }
-                    ?? "the cookies imported for \((meta.sites ?? []).joined(separator: ", "))"
+                : only.map { "only the cookies for \($0.joined(separator: ", ")) (of those imported for \(held))" }
+                    ?? "the cookies imported for \(held)" + (few ? "" : " (`metacomputer secrets list --json` names them)")
             let question = cookies
                 ? (meta.vm != vm
                    ? "  Load \(name), \(what) (made for VM \(meta.vm)), into profile \(profile) on a different VM, \(vm)?"
@@ -2505,7 +2518,8 @@ final class UnlockServer {
             // answer given for some of a session's sites is kept for exactly those sites.
             let kind = (meta.vm != vm ? "session_load_elsewhere:\(vm)" : "session_load") + (only.map { "|sites=" + $0.joined(separator: ",") } ?? "")
             let o = approve(kind, name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: sessionGen(meta), use: "session_load",
-                            summary: "load the sealed session \(name) into profile \(profile)" + (only.map { " (only the cookies for \($0.joined(separator: ", ")))" } ?? ""),
+                            summary: "load the sealed session \(name)" + (meta.vm != vm ? ", \(cookies ? "made for" : "saved from") VM \(meta.vm)," : "")
+                                + " into profile \(profile)" + (only.map { " (only the cookies for \($0.joined(separator: ", ")))" } ?? ""),
                             identityProvider: idp,
                             proposedID: req["request_id"] as? String, ruleUse: (meta.vm == vm && !idp) ? "session_load" : nil)
             approval = o.how

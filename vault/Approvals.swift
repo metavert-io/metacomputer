@@ -267,6 +267,22 @@ let maxRuleSeconds = 30 * 86400
 /// The longest text a confirmation (macOS's dialog) is given: a rule whose text is longer can't be confirmed there.
 let maxConfirmText = 400
 
+/// What macOS's dialog says for a request: its id, how far allowing it reaches, and what it would do.
+func confirmRequestText(_ id: String, _ scope: ApprovalScope, name: String, _ summary: String) -> String {
+    "approve request \(id), \(scopeWords(scope, name: name)): \(summary)"
+}
+
+/// Whether what a request would do (the use, every site it names, its computer) is shown whole wherever it can be approved.
+/// macOS's dialog holds the least of those places, with the widest scope an approval could have named before it.
+func shownWhole(_ what: String, name: String, oneUse: Bool) -> Bool {
+    (oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {
+        confirmRequestText("00000000", $0, name: name, what).unicodeScalars.count <= maxConfirmText
+    }
+}
+
+/// Why a request that couldn't be shown whole is never asked: whatever was cut off would be allowed unseen.
+let tooLongToAsk = "what it would do is too long to be shown whole where you'd approve it, so it isn't asked: fewer sites at a time, or shorter names, may fit"
+
 /// What confirming a rule allows, from exactly the fields that are stored: the secret, site or session, the project
 /// and the absolute expiry. The dialog and the passphrase prompt show this text, and the rule stored must give it back
 /// byte for byte.

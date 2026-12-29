@@ -1051,6 +1051,14 @@ def run(td, procs):
           r.returncode == 7 and CODE2 not in r.stdout + r.stderr + q and "tracker.example" not in r.stdout + q
           and CODE2 not in (open(alog).read() if os.path.exists(alog) else ""), (r.stdout[-300:], q[-300:]))
     client("deny", js(r.stdout).get("request_id", "00000000"))
+    far = ".".join(x * 60 for x in "abc") + ".example"
+    r = client("code", "--vm", "cvm", "--site", SITE2, "--kind", "link", "--into", SITE2, "--json", stdin=f"https://{far}/x\n")
+    rid = js(r.stdout).get("request_id", "00000000")
+    q = client("requests", "--json").stdout
+    check("a given link whose host is so long that macOS's dialog would cut off the site and the computer: refused, and it doesn't wait",
+          r.returncode == 2 and js(r.stdout).get("state") == "refused" and "too long to be shown whole" in js(r.stdout).get("reason", "")
+          and far not in r.stdout + r.stderr + q and rid not in q and '"requests"' in q, (r.returncode, r.stdout[-300:], q[-300:]))
+    client("deny", rid)
     # Extra hosts are matched by origin: a listed host on another port (or over http) isn't the listed origin.
     n7 = len(calls())
     r = client("code", "--vm", "cvm", "--site", SITE, "--kind", "link", "--into", SITE, "--json", stdin="https://links.example.net:8443/c/x\n")
@@ -1083,6 +1091,17 @@ def run(td, procs):
     r2 = client("fill", "--request", rid, "--vm", "cvm")        # (its answer is JSON; --json was never read, and is refused)
     check("a rule that expired while the request waited no longer covers its retry: needs approval (exit 7), nothing sent",
           js(r.stdout).get("state") == "given" and r2.returncode == 7 and not value_calls(n7, CODE3), (r.stdout[-200:], r2.stdout[-200:]))
+    client("deny", rid)
+    far = ".".join(x * 40 for x in "abc") + ".example"          # (a rule for it fits the dialog; the link's question names it twice)
+    made = client("rule", "add", "code", "--site", SITE3, "--from", "stdin", "--link-host", far, "--expires", "1h")
+    rid = js(client("ask", "--vm", "cvm", "--site", SITE3, "--kind", "link", "--why", "later", "--json").stdout).get("request_id", "00000000")
+    r = client("give", rid, "--vm", "cvm", "--json", stdin=f"https://{far}/x\n")
+    client("rule", "remove", (re.findall(r"Rule ([0-9a-f]{8})", made.stdout) or ["00000000"])[0])
+    n7 = len(calls())
+    r2 = client("fill", "--request", rid, "--vm", "cvm", "--selector", "#link")
+    check("...and one whose question couldn't be shown whole is refused then: it doesn't wait for an answer", js(r.stdout).get("status") == "given"
+          and r2.returncode == 2 and "too long to be shown whole" in r2.stdout + r2.stderr and state(rid) is None and len(calls()) == n7,
+          (made.stdout[-200:], made.stderr[-200:], r.stdout[-200:], r2.returncode, r2.stdout[-300:]))
     client("deny", rid)
     # Expiry holds during a step: a step can't outlast the request's time. (This one would take a minute; the request gets
     # longer when a busy Mac let it expire before the step began.)

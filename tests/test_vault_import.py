@@ -295,7 +295,7 @@ def run(td, procs):
     rc, out = tty([BIN, "import-passwords", "--browser", "chrome"], [("Vault passphrase", PASS + "\n")])
     check("import from Chrome: 4 new logins, the v11 one and the others skipped, values never shown", rc == 0
           and "Imported 4 new" in out and "can't open" in out and not any(v in out for v in VALUES), out)
-    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="6"))
+    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="30"))
     procs.append(u)
     u.expect("Vault passphrase: ")
     u.send(PASS + "\n")
@@ -960,6 +960,44 @@ def run(td, procs):
     r = client("session", "load", "multi", "--vm", "ivm", "--site", "bank.example")
     check("--site outside what the session holds is refused before anything is sent", r.returncode == 2 and "only, not bank.example" in r.stdout + r.stderr,
           r.stdout + r.stderr)
+
+    # What a load would do is shown whole wherever it can be allowed (here, in `requests`, in macOS's dialog), or it isn't asked.
+    def load_for(sites):
+        """A load of multi's cookies for these sites: the request it files (empty when it ends without one), and the command."""
+        proc = background("session", "load", "multi", "--vm", "ivm", *sum((["--site", x] for x in sites), []))
+        while proc.poll() is None:
+            waiting = json.loads(client("requests", "--json").stdout or "{}").get("requests")
+            if waiting:
+                return waiting[0], proc
+            time.sleep(0.2)
+        return {}, proc
+    under = [f"{x * 60}.{y * 60}.github.com" for x, y in ("ab", "cd", "ef")]
+    n = len(calls())
+    req, proc = load_for([*under, "localhost"])
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("a load for more sites than can be shown whole isn't asked: the last one, and the computer it's for, would be allowed unseen",
+          not req and rc == 2 and "fewer sites" in js(out).get("reason", "") and not [c for c in calls()[n:] if c["kind"] == "cookies:load"],
+          (req.get("summary"), rc, out))
+    fits = [under[0], f"{'g' * 60}.{'h' * 30}.github.com"]
+    req, proc = load_for(fits)
+    rc, out = tty([BIN, "approve", req.get("id", "0" * 8), "--passphrase"], [("Vault passphrase", PASS + "\n")]) if req else (999, "")
+    if rc:
+        client("deny", req.get("id", "0" * 8))
+    rc2, out2, _ = finish(proc)
+    whole = f"load the sealed session multi into profile work (only the cookies for {', '.join(fits)}) on VM ivm, asked by "
+    check("...one that fits is listed whole, and can be approved with the passphrase", req.get("summary", "").startswith(whole) and rc == rc2 == 0
+          and whole in out.replace("\r\n", ""), (req.get("summary"), rc, out[-600:], out2))
+    rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", *sum((["--site", x] for x in under), []), "--name", "many",
+                   "--vm", "ivm", "--to-profile", "work"], [("Vault passphrase", PASS + "\n")])
+    at = len(u.text())
+    proc = background("session", "load", "many", "--vm", "ivm")
+    u.expect("Type many to allow")
+    u.send("many\n")
+    rc2, out2, _ = finish(proc)
+    check("a load of all a session holds asks, however many sites it was imported for, and names the profile and the computer", rc == rc2 == 0
+          and "the cookies imported for 4 sites" in u.text()[at:] and "into profile work on VM ivm?" in u.text()[at:], (rc, rc2, out2, u.text()[at:][:900]))
 
     # replacing keeps an identity provider's mark
     rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", "--name", "g", "--vm", "ivm", "--to-profile", "work",
