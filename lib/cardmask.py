@@ -577,8 +577,11 @@ def _json_text(s, active, kinds):
     its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON. With no
     purchase open it's read as JSON only when a card number is in it, so that it's still JSON without that; None when it
     has too many values for it (then it's masked as text)."""
-    if not active and (s.lstrip()[:1] not in ("{", "[") or not mask(s, active)[1]):
-        return None
+    if not active:
+        if s.lstrip()[:1] not in ("{", "["):
+            return None
+        if not mask(s, active)[1]:
+            return s, 0
     twice, hidden = [], []
 
     def fields(pairs):

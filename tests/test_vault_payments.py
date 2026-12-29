@@ -871,6 +871,13 @@ def offline_masks(td, cardmask, M):
         cardmask.MAX_NODES = old
     check("with no purchase open, JSON text with a card number in one of its numbers is still JSON once that's hidden, and text with none stays as it came",
           not left and cardmask.mask_value(quiet, ()) == (quiet, 0), left)
+    plainly, looks = cardmask.mask, []
+    cardmask.mask = lambda *a, **k: looks.append(1) or plainly(*a, **k)
+    try:
+        cardmask.mask_value(quiet, ())
+    finally:
+        cardmask.mask = plainly
+    check("...having been looked through once", len(looks) == 1, len(looks))
     check("...and one with more values than the check takes is masked as plain text, and passed on", "4242" not in many[0] and many[1] == 1, many)
     # The hub holds a lock while it masks a message, with the masks of every purchase it has seen.
     rnd = random.Random(25)
