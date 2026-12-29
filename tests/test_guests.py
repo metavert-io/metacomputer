@@ -34,6 +34,7 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
 sys.path.insert(0, os.path.join(LAB, "tests"))
 import guest_root  # noqa: E402
+import macos_accounts  # noqa: E402
 from guestkit import manifests, registry  # noqa: E402
 FAILS = []
 
@@ -533,7 +534,8 @@ def os_record_checks():
 
 
 # guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and
-# answers as the VM would (SUDO_FAIL: sudo refuses; ID_PRESENT: the account is there; NO_PW: no Keychain item).
+# answers as the VM would (SUDO_FAIL: sudo refuses; ID_PRESENT: the account is there; NO_PW: no Keychain item; GUEST: a
+# stand-in guest's programs, tests/macos_accounts.py, which run the call).
 MACOS_HARNESS = r"""
 set -u
 LOG="$1"; FN="$2"
@@ -549,6 +551,7 @@ gssh() {
   local input; input="$(cat)"
   printf 'ARGV %s\n' "$*" >> "$LOG"
   printf 'STDIN %s\n' "$(printf '%s' "$input" | tr '\n' '|')" >> "$LOG"
+  if [ -n "${GUEST:-}" ]; then shift; printf '%s\n' "$input" | /usr/bin/env PATH="$GUEST" /bin/zsh -f -c "$*"; return; fi
   case "$*" in
     *"sudo -S"*) if [ "${SUDO_FAIL:-0}" = 1 ]; then echo "Sorry, try again."; return 1; fi; return 0 ;;
     "admin id "*) [ "${ID_PRESENT:-1}" = 1 ]; return ;;
@@ -564,7 +567,7 @@ def macos_root_run(fn, **env):
     with tempfile.TemporaryDirectory() as td:
         log = os.path.join(td, "log")
         open(log, "w").close()
-        e = {k: v for k, v in os.environ.items() if k not in ("SUDO_FAIL", "ID_PRESENT", "NO_PW")}
+        e = {k: v for k, v in os.environ.items() if k not in ("SUDO_FAIL", "ID_PRESENT", "NO_PW", "GUEST")}
         e.update({k: str(v) for k, v in env.items()})
         r = subprocess.run(["/bin/bash", "-c", MACOS_HARNESS, "harness", log, fn], cwd=LAB, env=e,
                            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
@@ -581,11 +584,20 @@ def macos_root_checks():
     sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
     check("--setup-help none: the one-time account is made as root through `sudo -S -p ''`, the admin's password the "
           "first line on stdin and the account's the second",
-          r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c 'read -r p; ")
+          r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c '")
           and "sysadminctl -addUser mcapprove" in sudo[0][0]
           and sudo[0][1] == "ADMIN-SECRET-PW|apple-banana-cherry-delta-42", (r.returncode, calls, r.stderr[-300:]))
     check("...neither password is ever in a command's words",
           not any("ADMIN-SECRET-PW" in a or "apple-banana" in a for a, _i in calls), calls)
+    with tempfile.TemporaryDirectory() as td:
+        g = macos_accounts.Guest(td, "ADMIN-SECRET-PW")
+        r, calls = macos_root_run("gs_macos_approver_make", GUEST=g.bin)
+        made, given = g.account(), g.words()
+    check("...in the guest it's a hidden administrator with a login shell and that password", r.returncode == 0 and made
+          and made["on"] and made["hidden"] and made["password"] == "apple-banana-cherry-delta-42", (made, r.stderr[-300:]))
+    check("...and no program there is given either password as an argument, which ps shows to every account",
+          any(w[:2] == ["sysadminctl", "-addUser"] for w in given) and not any(pw in x for w in given for x in w for pw in
+                                                                          ("ADMIN-SECRET-PW", "apple-banana")), given)
     r, calls = macos_root_run("gs_macos_approver_make", SUDO_FAIL=1)
     check("...a refused sudo stops it, saying the VM's words (no `|| true` hiding it)",
           r.returncode == 3 and "couldn't make the one-time approval account" in r.stderr and "Sorry, try again." in r.stderr,

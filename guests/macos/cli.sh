@@ -528,12 +528,13 @@ gs_macos_sudo_ready() {
     || die "the setup admin's password isn't in your login Keychain ($GS_MACOS_KC_SERVICE, account $VM_NAME): $1"
 }
 # --setup-help none: a one-time administrator for the prompts (a real login shell: macOS's prompt refuses an account
-# without one), with a short typeable password shown only here. Made as root through the setup admin's sudo (above):
-# its own password reaches sysadminctl on standard input, after the admin's.
+# without one), with a short typeable password shown only here. Made as root through the setup admin's sudo (above): its
+# own password is the line after the admin's, which sysadminctl reads for `-password -` (given as an argument, any
+# program in the VM could read it while the account is made: ps shows every account's).
 gs_macos_approver_make() {
   local pw out; mc_gs_load; pw="$(gs_macos_password)"
   gs_macos_sudo_ready "the one-time approval account can't be made"
-  out="$(gs_macos_sudo_input "$pw" | gssh admin "sudo -S -p '' /bin/sh -c 'read -r p; sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password \"\$p\" && dscl . -create /Users/$GS_MACOS_APPROVER IsHidden 1'" 2>&1)" \
+  out="$(gs_macos_sudo_input "$pw" | gssh admin "sudo -S -p '' /bin/sh -c 'sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password - && dscl . -create /Users/$GS_MACOS_APPROVER IsHidden 1'" 2>&1)" \
     || die "couldn't make the one-time approval account in $VM_NAME: $(printf '%s' "$out" | tail -n 3 | term_safe)"
   gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1 \
     || die "couldn't make the one-time approval account in $VM_NAME: it isn't there after sysadminctl"
