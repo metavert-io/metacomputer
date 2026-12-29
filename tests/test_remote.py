@@ -2695,6 +2695,7 @@ def uninstall_order():
         src = open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")).read()
         src = src.replace('[ "$(id -u)" = 0 ]', "true").replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={fake}:/usr/bin:/bin")
         src = src.replace("/etc/", etc + "/").replace("/var/lib/metacomputer", td + "/var").replace("/run/metacomputer", td + "/run")
+        src = src.replace("/run/sshd", td + "/run-sshd")
         script = os.path.join(td, "remote-uninstall")
         open(script, "w").write(src)
         r = subprocess.run(["/bin/sh", script, "rollback"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
@@ -4135,6 +4136,8 @@ def review_remove_from_server(c):
           r.returncode == 0 and sent[:2] == ["sudo -n sh -s all", "true"]
           and not os.path.exists(os.path.join(b.co, "config", "vms", "own1.env")) and not os.path.exists(idf),
           (sent, r.stdout[-300:], r.stderr[-300:]))
+    check("...having said first what that takes away and ends there",
+          "its accounts' access, ending what runs in the desktop (their homes and the packages stay)" in r.stdout, r.stdout[:900])
     with open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")) as f:
         ours = f.read()
     check("...with this version's remote-uninstall, sent there: a server that an earlier version set up has that one's",

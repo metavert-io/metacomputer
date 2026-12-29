@@ -1203,7 +1203,7 @@ vm_delete_remote() {
   elif [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then printf '%s\n' "  nothing on $(remote_where), which doesn't answer (--forget): what may be left there is said at the end"
   elif [ "${PROVIDER:-}" = mac-host ]; then printf '%s\n' "  its VM on $(remote_where), through the host's agent: its disk, baseline and checkpoints there, and its settings and keys there"
   elif remote_made; then printf '%s\n' "  its server on $(remote_where) and the server's disk (everything on it), its firewall and its first-boot SSH key there"
-  elif [ "$remove_from_server" = 1 ]; then printf '%s\n' "  metacomputer's setup on your server at ${SSH_HOST:-?}, through your own SSH and sudo: its SSH settings (yours stay as they are), its firewall, its sudo rules and its accounts' access (their homes and the packages stay)"
+  elif [ "$remove_from_server" = 1 ]; then printf '%s\n' "  metacomputer's setup on your server at ${SSH_HOST:-?}, through your own SSH and sudo: its SSH settings (yours stay as they are), its firewall, its sudo rules and its accounts' access, ending what runs in the desktop (their homes and the packages stay)"
   else printf '%s\n' "  nothing on your server: $VM_NAME is your own server at ${SSH_HOST:-?}, which stays as it is (--remove-from-server takes metacomputer's setup off it)"; fi
   printf '%s\n' "  its identity, so its vault binding and every API token made for it stop working (a computer made again under this name is bound again); its own vault is locked if it's unlocked"
   printf '%s\n' "  its settings, config/vms/$VM_NAME.env, and its runtime folder"

@@ -4489,10 +4489,18 @@ CLAIMS = [
      lambda m: owner_ssh_left()),
     ("docs/remote.md", r"The setup leaves your server's own SSH settings files as they are: its own go\s+beside them, in "
                        r"`/etc/ssh/sshd_config\.d`, with `metacomputer` in their names", lambda m: owner_ssh_left()),
-    ("docs/remote.md", r"your Mac's `remote-uninstall all` \(the server has one too, in `/opt/metacomputer/bin`, to run by hand\)\s+takes "
-                       r"metacomputer's SSH settings out, leaving yours as you have them by then",
-     lambda m: owner_ssh_left() and """'sudo -n sh -s all' < "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall\""""
+    ("docs/remote.md", r"your Mac's `remote-uninstall all` \(the server has one too, in `/opt/metacomputer/bin`, to run by hand\)",
+     lambda m: """'sudo -n sh -s all' < "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall\""""
      in fn_src("scripts/vm-commands.sh", "vm_delete_remote")),
+    ("docs/remote.md", r"takes its SSH settings out, leaving\s+yours as you have them by then", lambda m: owner_ssh_left()),
+    ("docs/remote.md", r"locks metacomputer's four accounts and ends every program that still runs in the desktop; then it turns metacomputer's\s+"
+                       r"firewall off", lambda m: accounts_ended_first()),
+    ("docs/remote.md", r"An\s+account of the server's own under one of those names \(a setup stops at it\) is left as it is",
+     lambda m: 'case "$(getent passwd "$u" | cut -d: -f5)" in metacomputer*) mine=yes ;; *) mine="" ;; esac' in fn_src(REMOTE_UNINSTALL, "ours")
+     and 'mcfill|mcproxy) case "$w" in metacomputer*) ;; *) taken=' in raw("guests/ubuntu/remote/bootstrap.sh")),
+    ("docs/remote.md", r"the desktop's programs are ended and the setup's firewall and SSH\s+settings taken back off", lambda m: accounts_ended_first()),
+    ("SECURITY.md", r"which first locks metacomputer's accounts and ends every program that still runs in the desktop,\s+since nothing keeps "
+                    r"those from your network once the firewall is off", lambda m: accounts_ended_first()),
     ("SECURITY.md", r"checks your account's access before\s+its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
      lambda m: 'owner_check "after the setup"' in raw("scripts/remote-build.sh")
      and 'owner_check "after the reboot' in raw("scripts/remote-build.sh")
@@ -8981,6 +8989,21 @@ def owner_ssh_left():
              and not ln.lstrip().startswith(("#", "found ", "||"))]
     reads = 'for c in /etc/ssh/sshd_config.d/*.conf; do if [ -f "$c" ]; then cp "$c" "$w/sshd_config.d/"; fi; done'
     return len(lines) > 6 and reads in lines and all("metacomputer" in ln for ln in lines if ln != reads)
+
+
+REMOTE_UNINSTALL = "guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall"
+
+
+def accounts_ended_first():
+    """What takes the setup off a server locks metacomputer's accounts and ends what runs in the desktop ahead of the
+    firewall that keeps it from the owner's network (tests/test_guests.py taken_off_checks runs it)."""
+    back, rest = raw(REMOTE_UNINSTALL).rsplit('\ncase "${1:-}" in\n', 1)[1].split("\n  all)\n")
+    steps = ['accounts="$(ours cua mcfill mcproxy cuaadmin)"\n', 'for u in $accounts; do lock "$u"; done\n',
+             'for u in $accounts; do [ "$u" != cua ] || ended "$u"; done\n', "\n    firewall_off; ssh_back\n"]
+    at = [rest.find(x) for x in steps]
+    return (-1 not in at and at == sorted(at) and 'usermod -L -e 1 "$1"' in fn_src(REMOTE_UNINSTALL, "lock")
+            and 'while pkill -KILL -u "$1"' in fn_src(REMOTE_UNINSTALL, "ended")
+            and 0 < back.find('for u in $(ours cua); do lock "$u"; ended "$u"; done\n') < back.find("firewall_off; ssh_back ;;"))
 
 
 def owner_looked_first():

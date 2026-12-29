@@ -2438,7 +2438,7 @@ def home_checks(td):
         check("own: a rollback puts the server's own SSH settings back, and keeps the maintenance account's keys (the Mac reads "
               "the setup's log as it)", [first_step, *got] == [0, 0, ["09-metacomputer-bootstrap.conf"], lists, homes, homes], got)
         rc, said = g.run(uninstall + "all\n")
-        got, ended = [rc, ours(), s.keys_from("cuaadmin")], [c for c in g.calls() if c.startswith("root: usermod -L -e 1 ")]
+        got, ended = [rc, ours(), s.keys_from("cuaadmin")], {c for c in g.calls() if c.startswith("root: usermod -L -e 1 ")}
         check("own: taken off whole, none of the setup's SSH settings stays", got == [0, [], homes], got)
         # Set up once more, after its owner changed a settings file.
         def kept_in():
@@ -2835,6 +2835,68 @@ def taken_off_checks(td):
     check("the program sent over the connection and run from there does the same", rcs == [0, 0, 0] and rc == 0 and now == theirs
           and on == (False, False), (rcs, rc, now, on, said))
     check("...and one that comes only in part, wherever it's cut off, does nothing", not early, early[:6])
+
+    # What still runs in the desktop (whatever a page or a program left there) would have the server's whole network once
+    # the firewall is off.
+    lock, end = "root: usermod -L -e 1 ", "root: pkill -KILL -u "
+
+    def set_up():
+        s = WholeSetup(td, "own")
+        for step in (s.bootstrap, s.provision, s.finalize):
+            step()
+        return s
+
+    def off(s, how="all"):
+        """The setup taken off by the server's own program: how it went, what it said, its calls and where each is first."""
+        s.g.note()
+        rc, said = s.g.run(f"exec sh /opt/metacomputer/bin/remote-uninstall {how}\n")
+        calls = s.g.calls()
+        return rc, said, calls, {c: i for i, c in reversed(list(enumerate(calls)))}
+    s, table = set_up(), "root: nft delete table inet metacomputer"
+    s.g.answers.update({"pkill -KILL -u cua": [0, ""], "pgrep -u cua": "4711\n",      # a program that's there again each time
+                        "pkill -KILL -u cuaadmin": [1, ""], "pgrep -u cuaadmin": [1, ""]})
+    os.rmdir(s.g.p("/run/sshd"))                       # (nobody has connected since the server's start: sshd made none)
+    rc, said, calls, at = off(s)
+    users = ("cua", "mcfill", "mcproxy", "cuaadmin")
+    check("the setup's accounts are locked, and what still runs in the desktop is ended, before the firewall goes",
+          rc == 0 and table in at and all(at.get(lock + u, 9999) < at[table] for u in users)
+          and at[lock + "cua"] < at.get(end + "cua", 9999) < at[table], (rc, calls[:14], said[-300:]))
+    check("...what runs as the others is ended after all else, the maintenance account's last: this may run over its connection",
+          [c for c in calls if c.startswith(end)][-3:] == [end + u for u in users[1:]]
+          and at.get("root: visudo -c", 9999) < at.get(end + "mcfill", -1) and calls[-2:] == [end + "cuaadmin", "root: pgrep -u cuaadmin"], calls[-8:])
+    check("...a program that's there again is ended again, and when one stays it says so and goes on",
+          3 < calls.count(end + "cua") < 40 and "still run as cua:" in said and said.count("still run as") == 1, said[-300:])
+    check("...from the server's console, before anyone has connected since its start, it gets to the end too (sshd checks its "
+          "settings only where its folder is)", at.get("root: install -d -m 0755 /run/sshd", 9999) < at.get("root: sshd -t", -1), calls[:14])
+
+    # An account that can't be locked: the rest is done, and it says which one it is; the Mac then keeps what it has of it.
+    s = set_up()
+    s.g.answers["usermod -L -e 1 cua"] = [1, "usermod: cannot lock /etc/passwd; try again later.\n"]
+    rc, said, calls, at = off(s)
+    check("an account that couldn't be locked is said, never that they all are, and the program fails: it's run again",
+          rc == 1 and "couldn't lock the account cua" in said and "try again later" in said and "accounts are locked" not in said
+          and end + "cua" in at and table in at and firewall_on(s) == (False, False), (rc, said[-500:]))
+    rc, said, calls, at = off(s, "rollback")
+    check("...a rollback, which gives its owner their access back, does all of it and only says so",
+          rc == 0 and "couldn't lock the account cua" in said and "SSH settings back" in said, (rc, said[-300:]))
+
+    # An account of the server's own under one of those names: a setup stops at it before it changes anything, and the
+    # program that's sent there leaves it alone. So does a server's own program with its owner's account.
+    s = WholeSetup(td, "own")
+    s.g.account("cua", 1010)
+    stopped = s.bootstrap()
+    s.g.note()
+    rc, said = s.g.run("exec sh -s all\n", stdin=s.g.moved(program))
+    calls = s.g.calls()
+    check("an account named cua that isn't metacomputer's is left as it is, and that's said",
+          stopped[0] == 1 and "accounts named cua that aren't metacomputer's" in stopped[1] and rc == 0
+          and "root: visudo -c" in calls and not [c for c in calls if c.endswith(" cua") and "getent" not in c]
+          and "the account cua isn't metacomputer's" in said, (stopped[0], rc, calls, said[-400:]))
+    s = set_up()
+    s.g.write("/etc/metacomputer/owner", "cuaadmin\n")          # (versions before 0.7.1 didn't refuse that name)
+    rc, said, calls, at = off(s)
+    check("...and so is the owner's account, whatever it's called", rc == 0 and lock + "cua" in at
+          and not [c for c in calls if c.endswith(" cuaadmin") and "getent" not in c], (rc, calls[:14], said[-300:]))
 
 
 def interrupted_checks(td):

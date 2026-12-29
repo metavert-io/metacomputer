@@ -81,24 +81,27 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   they go in, each file whole and on the disk before the next, your account's access before the list that turns other
   accounts away, and the firewall before what makes the network wait for it: a setup that's cut off (a full disk, the
   power) leaves you your access, and can be run again. After the setup and again after its reboot, a fresh
-  connection of yours is checked; if it can't sign in, the setup's SSH settings and firewall are taken back off
-  (`/opt/metacomputer/bin/remote-uninstall rollback`) and the build stops, saying so. A fresh connection is a new ssh
-  process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over your own ssh config), so
-  a check can't pass through a connection made before the setup changed anything. None of these connections forwards
-  anything of your Mac's to the server, whatever your ssh config says (`ForwardAgent=no`, `ForwardX11=no`,
-  `ClearAllForwardings=yes`, `PermitLocalCommand=no`, no tunnel, remote command or delegated credentials;
-  `scripts/lib.sh mc_owner_ssh_opts`): your agent signs them in from your Mac. Your account keeps its own
+  connection of yours is checked; if it can't sign in, the desktop's programs are ended and the setup's firewall and SSH
+  settings taken back off (`/opt/metacomputer/bin/remote-uninstall rollback`), and the build stops, saying so. A fresh
+  connection is a new ssh process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over
+  your own ssh config), so a check can't pass through a connection made before the setup changed anything. None of these
+  connections forwards anything of your Mac's to the server, whatever your ssh config says (`ForwardAgent=no`,
+  `ForwardX11=no`, `ClearAllForwardings=yes`, `PermitLocalCommand=no`, no tunnel, remote command or delegated
+  credentials; `scripts/lib.sh mc_owner_ssh_opts`): your agent signs them in from your Mac. Your account keeps its own
   `sudo`.
 - metacomputer never powers your server on or off; `metacomputer --vm work stop` only closes this Mac's connection.
 - `metacomputer vm delete work` removes it here (settings, runtime folder, its identity) and leaves the server as it
   is, saying how to take the setup off. `vm delete work --remove-from-server` does that first, over your own SSH with
   your `sudo`: your Mac's `remote-uninstall all` (the server has one too, in `/opt/metacomputer/bin`, to run by hand)
-  takes metacomputer's SSH settings out, leaving yours as you have them by then, turns its firewall off (the network's
-  dependency on it first, so stopping it doesn't stop the network; its one nftables table and its service; other rules
-  are untouched), turns the idle stop off, removes its sudo rules, and locks its four accounts and removes their key
-  lists; then a fresh connection of yours is checked before anything is removed here.
+  locks metacomputer's four accounts and ends every program that still runs in the desktop; then it turns metacomputer's
+  firewall off (the network's dependency on it first, so stopping it doesn't stop the network; its one nftables table and
+  its service; other rules are untouched), takes its SSH settings out, leaving yours as you have them by then, turns the
+  idle stop off, removes its sudo rules and the accounts' key lists, and ends what still runs as the other three. An
+  account of the server's own under one of those names (a setup stops at it) is left as it is. Then a fresh connection
+  of yours is checked before anything is removed here.
 - **What that doesn't put back:** the four accounts stay, locked, with their home folders, and so do the packages it
-  installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers.
+  installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers,
+  and metacomputer's own programs (`/opt/metacomputer`, `/opt/cua-driver`), which nothing starts any more.
   The desktop's sign-in still starts with the server (`sudo systemctl set-default multi-user.target` and `sudo systemctl
   disable lightdm` end that), cloud-init stays off (`sudo rm /etc/cloud/cloud-init.disabled` lets it run again), and the
   language and the swap file stay as the setup made them. Your own files from before are beside

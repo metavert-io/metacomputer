@@ -2828,8 +2828,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   it authenticates on its own. And no connection as your account forwards anything of your Mac's to the server, even
   if your ssh config would (no agent, X11, port forwardings, tunnel, local or remote command, delegated credentials):
   your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (your Mac's
-  `remote-uninstall all`, which removes the network's dependency on the firewall before stopping it, so the network keeps
-  running), with the same fresh check after.
+  `remote-uninstall all`, which first locks metacomputer's accounts and ends every program that still runs in the desktop,
+  since nothing keeps those from your network once the firewall is off, and removes the network's dependency on the
+  firewall before stopping it, so the network keeps running), with the same fresh check after.
 - **Your own server keeps what was on it.** Setup takes no package off it (apt is told to refuse whatever would), no
   snap and no data, stops and switches off no service (an upgrade, and its one restart, can restart them), and leaves
   how the server updates itself to you: when automatic updates are off, the desktop's packages and browsers get none
