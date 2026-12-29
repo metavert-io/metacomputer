@@ -435,7 +435,10 @@ every sink whose filters it passes.
   it's in its backoff it isn't tried at all, so it costs the emitter nothing.
 - **Never fatal.** A failing or slow sink never fails or blocks the command
   that emitted. `events sink list` and `events status` show each sink's
-  backlog and last error; problems in the event code itself, and an event that a
+  backlog and last error, in metacomputer's own words or the system's: it never
+  quotes the sink's URL, a header or what the server sent (but for a collector's
+  message about records it refused, below, which is cleaned like an event);
+  problems in the event code itself, and an event that a
   command of metacomputer's couldn't send, go to `events-state/errors.log`, also
   shown by `events status`.
 - **Rate limit per family.** At most 10 events of a family in any 10 minutes
@@ -464,8 +467,8 @@ every sink whose filters it passes.
   that still holds the old one sends nothing more to the old address; the old
   backlog is dropped (`--replace` says how many).
 - **The rules are checked again when sending,** so a URL edited by hand into
-  `events.json` that `sink add` would refuse (plain http off this Mac, a bad port)
-  isn't used; the sink shows the error.
+  `events.json` that `sink add` would refuse (plain http off this Mac, a bad port,
+  a space in its path) isn't used; the sink shows the error.
 - **At least once.** An event can arrive twice (a timeout after the receiver
   had already stored it); drop duplicates by `id`.
 - **Limits.** A backlog keeps at most 10,000 events (the oldest are dropped

@@ -1154,13 +1154,27 @@ def tls_context(ca_pem):
 
 
 def short_error(e):
-    if isinstance(e, socket.timeout) or "timed out" in str(e):
+    """Why a delivery failed, in our own words or the system's (an errno's, OpenSSL's), never the exception's: its text can
+    quote the sink's URL, a header or the bytes a server sent, and `sink list` and `status` print this."""
+    if isinstance(e, (socket.timeout, TimeoutError)):
         return "timed out"
     if isinstance(e, ConnectionRefusedError):
         return "connection refused"
     if isinstance(e, ssl.SSLCertVerificationError):
-        return "TLS: " + (e.verify_message or "certificate not trusted")
-    return (type(e).__name__ + ": " + str(e))[:200]
+        return "TLS: " + (getattr(e, "verify_message", None) or "certificate not trusted")
+    if isinstance(e, ssl.SSLError):
+        return "TLS: " + (getattr(e, "reason", None) or "the connection failed").replace("_", " ").lower()
+    if isinstance(e, socket.gaierror):
+        return "its host's name can't be looked up"
+    if isinstance(e, http.client.RemoteDisconnected):
+        return "the connection was closed without an answer"
+    if isinstance(e, http.client.HTTPException):
+        return "the server's answer can't be read as HTTP"
+    if isinstance(e, OSError) and e.errno:
+        return os.strerror(e.errno)
+    if isinstance(e, ValueError):
+        return "the request can't be made (look at the sink's URL, headers and CA)"
+    return type(e).__name__
 
 
 def http_post(url, body, headers, ca_pem, timeout, track=None):
@@ -1279,10 +1293,17 @@ STATUS0 = {"sent_seq": 0, "delivered": 0, "failures": 0, "last_error": None, "la
            "rejected": 0, "last_rejection_at": None}
 
 
+def printable(text):
+    """An error or a log line kept in the state folder, as it may be printed: an earlier version kept them with the text of
+    whatever failed (a URL's path, a server's bytes)."""
+    return clean_str(text, 500) if text else text
+
+
 def load_status(name, gen):
     st = dict(STATUS0)
     got = read_json(sink_file(name, gen, "status.json"), {})
     st.update(got if isinstance(got, dict) else {})
+    st["last_error"] = printable(st["last_error"])
     return st
 
 
@@ -1628,7 +1649,7 @@ def admin_pending():
         for name, t in rec["targets"].items():
             if t.get("state") == "pending":
                 out.append({"type": rec["event"].get("type"), "sink": name, "attempts": t.get("attempts"),
-                            "error": t.get("error"), "state": rec.get("state", "committed")})
+                            "error": printable(t.get("error")), "state": rec.get("state", "committed")})
     return out
 
 
@@ -2473,10 +2494,13 @@ def check_url(kind, url):
     try:
         u = urlsplit(url)
         u.port                                  # raises for a port outside 0-65535
-    except ValueError as e:
-        raise EventsError(f"not a usable URL ({e})")
+    except ValueError:
+        raise EventsError("not a usable URL (its host or port can't be read; a port is from 1 to 65535)")
     if u.username or u.password:
         raise EventsError("put credentials in --header, not in the URL")
+    if re.search(r"[^!-~]", u.path + u.query):      # (no request can be made with it: every delivery would fail)
+        raise EventsError("the URL's path or query has a space, or a character that isn't ASCII, in it: paste it again, or "
+                          "write that character as %XX")
     if u.fragment:
         raise EventsError("the URL can't have a #fragment")
     if u.port == 0:
@@ -2885,14 +2909,12 @@ def status_info():
         for k, b in (w.items() if isinstance(w, dict) else []):
             if isinstance(b, dict) and int(b.get("held") or 0):
                 out["rate_limited"][label + k] = int(b["held"])
-    try:
-        out["errors"] = open(os.path.join(state_dir(), "errors.log")).read().splitlines()[-3:]
-    except OSError:
-        pass
-    try:
-        out["announcements_log"] = open(os.path.join(state_dir(), "admin.log")).read().splitlines()[-3:]
-    except OSError:
-        out["announcements_log"] = []
+    for key, name in (("errors", "errors.log"), ("announcements_log", "admin.log")):
+        try:
+            with open(os.path.join(state_dir(), name), encoding="utf-8", errors="replace") as f:
+                out[key] = [printable(x) for x in f.read().splitlines()[-3:]]
+        except OSError:
+            out[key] = []
     return out
 
 

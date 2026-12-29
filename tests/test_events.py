@@ -848,6 +848,69 @@ def vm_flood():
     rx.close()
 
 
+# --- what a failed delivery says ----------------------------------------------------------------------
+class OddRx:
+    """A server that answers every request with the same bytes."""
+
+    def __init__(self, answer):
+        self.srv = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            while True:
+                try:
+                    c, _ = self.srv.accept()
+                except OSError:
+                    return
+                with c:
+                    c.recv(65536)
+                    c.sendall(answer)
+        threading.Thread(target=serve, daemon=True).start()
+
+    def url(self, path=""):
+        return f"http://127.0.0.1:{self.srv.getsockname()[1]}{path}"
+
+    def close(self):
+        self.srv.close()
+
+
+def failure_words():
+    """Why a delivery failed never quotes the sink's URL, one of its headers or what the server sent: `sink list` and
+    `events status` print it."""
+    print("what a failed delivery says")
+    secret, osc = "hooks-SECRETTOKEN", "\x1b]52;c;aGVsbG8=\x07"
+    odd, written_out = OddRx(f"{osc}from-the-server\r\n\r\n".encode()), False
+    with own_folders("words"):
+        r = sink_add("stray", "--kind", "webhook", "--url", odd.url(f"/{secret} x"))
+        with contextlib.suppress(events.EventsError):
+            written_out = events.check_url("webhook", odd.url("/a%20b?c=%C3%A9")) is None
+        check("sink add refuses a URL with a space in its path (%20 is fine), and doesn't quote it", r.returncode == 2
+              and "a space" in r.stderr and secret not in r.stdout + r.stderr and written_out
+              and not events.load_config()["sinks"], r.stdout + r.stderr)
+        signed = {"kind": "webhook", "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        sinks = {"space": dict(signed, url=odd.url(f"/{secret} x")), "accent": dict(signed, url=odd.url(f"/{secret}\u00e9")),
+                 "header": dict(signed, url=odd.url("/h"), headers=[["X-Key", f"{secret}\nX: 1"]]),
+                 "answer": dict(signed, url=odd.url("/h"))}
+        events.save_config({"version": 1, "sinks": sinks})       # (as an earlier version, or an editor, wrote them)
+
+        def shown():
+            return "".join(cli(*x).stdout for x in (("sink", "list"), ("sink", "list", "--json"), ("status",),
+                                                    ("status", "--json"), ("sink", "show", "space")))
+        events.emit("task", "finished", "to all of them")
+        out, errs = shown(), {n: stat_of(n)["last_error"] for n in sinks}
+        check("a delivery that fails on the sink's URL, on a header or on an answer that isn't HTTP says so without "
+              "quoting any of it", all(errs.values()) and out.count("backlog 1") == 4
+              and not any(x in out + "".join(errs.values()) for x in (secret, "\x1b", "\x07", "from-the-server")), (errs, out))
+        # What an earlier version kept of such an error.
+        was = f"InvalidURL: URL can't contain control characters. '/{secret} x' {osc}(found at least ' ')"
+        events.save_status("space", "g1", dict(stat_of("space"), last_error=was))
+        for name in ("admin.log", "errors.log"):
+            events.append_private(os.path.join(events.state_dir(), name), f"refused by space ({was})\n".encode())
+        out = shown()
+        check("...and one that an earlier version kept is cleaned before it's shown", "control characters" in out
+              and not any(x in out for x in (secret, "\x1b", "\x07", "\\u001b")), out)
+    odd.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -861,6 +924,7 @@ def main():
         full_disk()
         encoded_secrets()
         vm_flood()
+        failure_words()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",
