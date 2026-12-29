@@ -297,10 +297,12 @@ struct Handed {
 }
 
 /// What a vault destination came to whose write failed: the file may be the new one already (its folder couldn't be flushed), so
-/// the vault is read again.
-func vaultTook(_ paths: Paths, _ key: VaultKey, _ name: String, _ value: [UInt8]) -> Handed {
+/// the vault is read again. GEN is what the secret would have there, its own at every write (the value alone could be another
+/// account's); nil when it didn't get that far: WHY, when it was refused.
+func vaultTook(_ paths: Paths, _ key: VaultKey, _ name: String, _ gen: String?, _ why: String?) -> Handed {
+    guard let gen, why == nil else { return Handed(why: why ?? "the vault couldn't be written") }
     guard let p = try? loadPayload(paths, key) else { return Handed(why: "the vault couldn't be written, nor read again", may: true, unsure: true) }
-    if let s = p.secrets[name], Array(s.value.utf8) == value { return Handed(ok: true) }
+    if p.secrets[name]?.gen == gen { return Handed(ok: true) }
     return Handed(why: "the vault couldn't be written")
 }
 
@@ -660,11 +662,14 @@ extension UnlockServer {
                 got.why = "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"
             } else if d.kind == "vault" {
                 let vname = captureVaultName(name)!
-                var why: String? = nil, rules: [String] = [], codes: [String] = []
+                var why: String? = nil, rules: [String] = [], codes: [String] = [], gen: String? = nil
                 do {
-                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) { codes = $0 } }
+                    try updateVault(paths, key) { q in
+                        (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) { codes = $0 }
+                        gen = q.secrets[vname]?.gen
+                    }
                     got = Handed(ok: why == nil, why: why)
-                } catch { got = vaultTook(paths, key, vname, value) }
+                } catch { got = vaultTook(paths, key, vname, gen, why) }
                 if !got.ok { (rules, codes) = ([], []) }
                 let ruled = recordRulesOfAnother(vname, rules) { record($0) }
                 if !ruled.isEmpty { say("          " + ruled) }
@@ -1008,11 +1013,14 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         var got = Handed()
         if d.kind == "vault" {
             let vname = captureVaultName(name)!
-            var why: String? = nil, rules: [String] = [], theirs: [String] = []
+            var why: String? = nil, rules: [String] = [], theirs: [String] = [], gen: String? = nil
             do {
-                try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: true) { theirs = $0 } }
+                try updateVault(paths, key) { q in
+                    (why, rules) = q.storeCaptured(d, vname, value, replace: true) { theirs = $0 }
+                    gen = q.secrets[vname]?.gen
+                }
                 got = Handed(ok: why == nil, why: why)
-            } catch { got = vaultTook(paths, key, vname, value) }
+            } catch { got = vaultTook(paths, key, vname, gen, why) }
             if got.ok { codes += theirs } else { rules = [] }
             let ruled = recordRulesOfAnother(vname, rules) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
             if !ruled.isEmpty { oprint(ruled) }

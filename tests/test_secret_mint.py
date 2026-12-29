@@ -2299,6 +2299,24 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               "its destinations", up and rc == 0 and e.get("state") == "active" and e.get("key_id") not in cut_lines("gone")
               and key_of(odd_has("landed/KEY")) == e.get("key_id") and "landed.KEY" in listed, (j, e))
 
+        # A record of a development version, without a revision, that can't be taken out: it's there still, and that's said.
+        f = os.path.join(TD, "rec.json")
+        json.dump({"kind": "cut-key", "target": "spy", "state": "pending", "targets": ["odd"], "dests": [], "created": "2026-12-01T00:00:00Z",
+                   "vendor_name": "metacomputer landed/NOREV"}, open(f, "w"))
+        rc0, _ = owner_tty(v, ["test-mint-record", "landed/NOREV", f])
+
+        def yes():
+            os.chmod(VDIR, 0o500)
+            return "yes\n"
+        try:
+            rc, out = owner_tty(v, ["mint-resolve", "landed/NOREV"], [("Type yes: ", yes)])
+        finally:
+            os.chmod(VDIR, 0o700)
+        still = entry_of(v, "landed/NOREV").get("state")
+        rc2, _ = resolve("landed/NOREV")
+        check("a record that couldn't be taken out isn't said to be gone", rc0 == 0 and still == "pending" and rc not in (0, None) and "nothing was written" in out
+              and "Resolved" not in out and rc2 == 0 and not entry_of(v, "landed/NOREV"), (rc, still, out[-300:], rc2))
+
     def _maybe():
         # A destination that was given the key and never said it has it: it may, so the key it may hold is never deleted without a word.
         odd("flood")

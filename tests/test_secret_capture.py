@@ -8278,11 +8278,11 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         ["told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value"],
         ["toldvault", "--vault", "--kind", "text", "--origin", TOLD_SITE])]
     for names, to in (("new/*", ["told", "keys"]), ("turn/*", ["told", "keys", "--rotate"]), ("back/*", ["keys", "told", "--rotate"]),
-                      ("land/*", ["told", "toldvault"])):
+                      ("land/*", ["told", "toldvault"]), ("same/*", ["told", "toldvault", "--rotate"])):
         args = [x for d in to if d != "--rotate" for x in ("--to", d)] + [x for x in to if x == "--rotate"]
         rcs.append(v.tty(["rule", "add", "capture", "--site", TOLD_SITE, "--names", names, *args, "--passphrase"],
                          [("Vault passphrase", PASS + "\n")])[0])
-    check("(a destination that does what it's told, first and second, for new names and under rotation rules)", rcs == [0] * 6, rcs)
+    check("(a destination that does what it's told, first and second, for new names and under rotation rules)", rcs == [0] * 7, rcs)
     unlock()
 
     def _given():
@@ -8483,6 +8483,24 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         e, listed = entry("land/KEY"), v.run("list", "--json").stdout
         check("a value and a record that were written though the vault's folder couldn't be flushed count as written", up and ans.get("ok") is True
               and e.get("dests") == ["told", "toldvault"] and not e.get("pending") and "land.KEY" in listed, (ans, e))
+        # The vault has the very same value under that name already, as another account's, when its write fails.
+        rc = v.tty(["set", "same.KEY", "--kind", "password", "--origin", TOLD_SITE, "--username", "jane"],
+                   [("Vault passphrase", PASS + "\n"), ("Password for", one + "\n"), ("same password again", one + "\n")])[0]
+        told("wait")
+        th, box = background(cap, "same/KEY", one)
+        up = until(lambda: os.path.exists(hold))
+        os.chmod(VDIR, 0o500)           # (nothing can be written there)
+        try:
+            os.remove(hold)
+            th.join(60)
+        finally:
+            os.chmod(VDIR, 0o700)
+        ans, why, d = box.get("r", ({}, "", {}))
+        listed = [x.get("kind") for x in json.loads(v.run("list", "--json").stdout or "{}").get("secrets", []) if x.get("name") == "same.KEY"]
+        check("a value that the vault couldn't write, though another account's secret of that name holds the same one: failed, never said to be stored",
+              rc == 0 and up and d.get("toldvault", {}).get("ok") is False and "couldn't be written" in d["toldvault"].get("reason", "")
+              and listed == ["password"], (rc, ans, listed))
+        v.tty(["delete", "same.KEY"], [("Vault passphrase", PASS + "\n")])
     safe("a full disk", _full)
 
     def _older():

@@ -704,7 +704,7 @@ struct MintCtx {
         } catch {
             // The vault's file may be the new one already when this fails (its folder couldn't be flushed): what it holds counts.
             // Under the name's lock only this write makes that revision.
-            guard ok, let now = try? load(), now.minted?[name]?.rev == toWrite?.rev else { return false }
+            guard ok, let now = try? load(), toWrite == nil ? now.minted?[name] == nil : now.minted?[name]?.rev == toWrite?.rev else { return false }
         }
         #if MCOMP_VAULT_TESTING
         // A stand-in for the process being stopped right after its Nth write of a record.
@@ -813,11 +813,14 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: inout Minted
                 if left < 1 { got = Handed(why: "the time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"); break }
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
-                    var why: String? = nil, rules: [String] = [], codes: [String] = []
+                    var why: String? = nil, rules: [String] = [], codes: [String] = [], gen: String? = nil
                     do {
-                        try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v, replace: e.rotate == true) { codes = $0 } }
+                        try updateVault(ctx.paths, ctx.key) { q in
+                            (why, rules) = q.storeCaptured(d, vname, v, replace: e.rotate == true) { codes = $0 }
+                            gen = q.secrets[vname]?.gen
+                        }
                         got = Handed(ok: why == nil, why: why)
-                    } catch { got = vaultTook(ctx.paths, ctx.key, vname, v) }
+                    } catch { got = vaultTook(ctx.paths, ctx.key, vname, gen, why) }
                     if !got.ok { (rules, codes) = ([], []) }
                     let ruled = recordRulesOfAnother(vname, rules, ctx.record)
                     if !ruled.isEmpty { ctx.say(ruled) }
