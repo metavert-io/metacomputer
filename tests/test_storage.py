@@ -3574,6 +3574,56 @@ def test_s3_exchange():
     check("...and nothing in the shared copy is left without the attribute", not unq, unq[:5])
 
 
+def test_s3_replaced_while_read():
+    """A folder or a file that a program in the VM swaps for another just as a sync reads the copy isn't deleted: the reading
+    passes over it, and what the bucket has of it stays until the next sync. What's really gone goes."""
+    rec, shared, sync = s3_stage("swap")
+    files = {"build/a.txt": "a1\n", "build/sub/b.txt": "b1\n", "notes.txt": "n1\n", "gone.txt": "g\n", "old/gone.txt": "g\n"}
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(shared, rel)), exist_ok=True)
+        open(os.path.join(shared, rel), "w").write(text)
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("swap"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    os.unlink(os.path.join(shared, "gone.txt"))
+    shutil.rmtree(os.path.join(shared, "old"))
+    os.makedirs(os.path.join(shared, "build.new", "sub"))
+    for rel, text in (("a.txt", "a2\n"), ("sub/b.txt", "b1\n")):
+        open(os.path.join(shared, "build.new", rel), "w").write(text)
+    real, did = storage._stat_at, []
+
+    def swaps(dfd, name):                  # each once, in the middle of the first reading of the shared copy
+        here = lambda n: os.path.join(shared, n)  # noqa: E731
+        if name in did or name not in ("build", "notes.txt"):
+            return real(dfd, name)
+        did.append(name)
+        if name == "build":
+            st = real(dfd, name)
+            os.rename(here("build"), here("build.old"))
+            os.rename(here("build.new"), here("build"))
+            return st
+        os.rename(here(name), here("notes.new"))
+        try:
+            return real(dfd, name)
+        finally:
+            os.rename(here("notes.new"), here(name))
+    seen = os.path.join(storage.s3_dir("swap"), "seen")
+    storage._stat_at = swaps
+    try:
+        r, _ = sync_with(rec, f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    finally:
+        storage._stat_at = real
+    had = sorted(os.path.relpath(l, os.path.realpath(sync)) for l in open(seen).read().split())
+    check("(a folder and a file were swapped while the sync read the copy)", sorted(did) == ["build", "notes.txt"] and r["ok"], (did, r))
+    check("a folder that a program swaps for another while a sync reads it isn't deleted in the bucket",
+          {"build/a.txt", "build/sub/b.txt"} <= set(had), had)
+    check("...nor is a file that's replaced just then", "notes.txt" in had, had)
+    check("...what's really gone goes", not [n for n in had if "gone.txt" in n], had)
+    sync_with(rec, "exit 0\n", resync=False)
+    now_ = {rel: open(os.path.join(sync, rel)).read() if os.path.exists(os.path.join(sync, rel)) else None for rel in files}
+    check("...and the next sync takes what came in its place", now_ == {
+        "build/a.txt": "a2\n", "build/sub/b.txt": "b1\n", "notes.txt": "n1\n", "gone.txt": None, "old/gone.txt": None}, now_)
+
+
 def test_s3_space_claims():
     """Recheck #9 (F10): concurrent operations can't spend the same free space; backups are pruned before rclone
     runs; rclone is stopped when the disk falls below the reserve during its run."""
@@ -5187,6 +5237,7 @@ def main():
         test_s3_delete_asks()
         test_s3_two_stages()
         test_s3_exchange()
+        test_s3_replaced_while_read()
         test_s3_space_claims()
         test_rclone_planted()
         test_s3_real_rclone()

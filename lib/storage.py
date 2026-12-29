@@ -3923,6 +3923,22 @@ class Exchange:
                 if fd is not None:
                     os.close(fd)
 
+    def gone(self, side, rel):
+        """Whether there's really no file at rel on side any more, for one that the scan didn't find. A scan passes over what's
+        being replaced while it reads (a program in the VM swaps a folder for another), so what it didn't find isn't deleted yet."""
+        parts = rel.split("/")
+        fd = os.dup(self.root[side])
+        try:
+            for c in parts[:-1]:
+                nfd = os.open(c, DIR_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+            return (_lstat_sig(fd, parts[-1]) or ["other"])[0] == "other"
+        except OSError as e:
+            return e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)      # no such folder; any other can't be told
+        finally:
+            os.close(fd)
+
     def delete(self, side, rel, want):
         """Remove the file at rel on side, if it's still want. True when it's gone."""
         parts = rel.split("/")
@@ -4000,6 +4016,9 @@ class Exchange:
             b = {1: B[1].get(rel), 2: B[2].get(rel)}
             c = {k: (list(s[k]) if s[k] else None) != (list(b[k]) if b[k] else None) for k in (1, 2)}
             if not c[1] and not c[2]:
+                continue
+            if any(b[k] and s[k] is None and not self.gone(k, rel) for k in (1, 2)):
+                self.skipped.append(rel)               # there after all: the next exchange sees what it is now
                 continue
             if c[1] and c[2]:
                 if s[1] is None and s[2] is None:

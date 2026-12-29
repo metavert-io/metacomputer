@@ -292,7 +292,10 @@ again, and its first sync brings the bucket's files back.
   - a change on one side goes to the other; a file changed on both since the last
     exchange keeps both (the newer under its name, the other as `NAME.conflictN.EXT`),
     unless the two have the same contents (compared by SHA-256: the same size and time
-    isn't taken as proof); a deletion goes across unless the other side changed the file. Empty folders aren't
+    isn't taken as proof); a deletion goes across unless the other side changed the file,
+    and only once the file has been looked for again: one that a program was just swapping
+    for another (or a folder with it) when the sync read the copy stays, and the next sync
+    takes what's there then. Empty folders aren't
     carried, as with rclone's bisync (buckets have no folders).
 - **When.** Once before the VM boots (the first time with `--resync`: a file on only one
   side is copied to the other, and a file on both sides that differs keeps the newer copy,
