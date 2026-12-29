@@ -6719,15 +6719,19 @@ def capture_checks(v, store, deploy):
         read(h, "get_window_state", {"pid": 51, "window_id": W_EVIL, "include_screenshot": False})   # (fresh: its TTL)
         box = {}
         th = threading.Thread(target=lambda: box.setdefault("r", cli(env, e_hid, "--as", "proj/ASKED", "--to", "keys", "--json")))
+        at = len(v.unlock.text())
         th.start()
-        v.unlock.expect("Capture: store a key", timeout=30)
+        v.unlock.expect("store a key a page showed", timeout=30)
         v.unlock.expect("Type proj/ASKED", timeout=10)
+        question = v.unlock.text()[at:]
         v.unlock.send("proj/ASKED\n")
         th.join(60)
         res = box.get("r")
         check("...a capture no rule covers asks the owner once at the unlock terminal; allowed there, it's stored",
               res is not None and res.returncode == 0 and jres(res).get("asked") is True
               and open(os.path.join(store, "proj__ASKED")).read() == EVIL, res and res.stdout)
+        check("...its question names the computer it's from, and who asks", "Capture on VM captest: store a key a page showed" in question
+              and re.search(r"\n +Asked by [^\r\n]*pid \d+", question) is not None, question)
 
         print("# the vault as it is once you've answered, and once the checks are done")
         # A destination that takes its time: `check` or `set` waits while late-hold-OP is there, once late-waits says so.
@@ -7647,7 +7651,7 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             res = cli(renv, hid, "--as", "proj/" + "Q" * 60, "--to", "keys", "--json")
             check("a question too long to show whole isn't asked (refused, nothing at the unlock terminal)",
                   res.returncode == 2 and "too long" in jres(res).get("reason", "")
-                  and "Capture: store" not in v.unlock.text()[n_unlock:], res.stdout)
+                  and "store a key a page showed" not in v.unlock.text()[n_unlock:], res.stdout)
             base_world()
             fix_world()
             g = read(h, "get_window_state", {"pid": 51, "window_id": W_EVIL, "include_screenshot": False})

@@ -1016,14 +1016,17 @@ def mint_checks(v, store, deploy, flaky_flag, paths):
     rc, out = v.tty(["capture-policy", "--outside-rules", "ask"], [("Vault passphrase", PASS + "\n")])
     box = {}
     th = threading.Thread(target=lambda: box.setdefault("r", v.mint("cloudflare-token", "--for", "dns", "--as", "asked/CF", "--to", "keys")))
+    at = len(v.unlock.text())
     th.start()
     v.unlock.expect("Mint: make a new cloudflare-token", timeout=60)
     v.unlock.expect("Type asked/CF", timeout=10)
+    question = v.unlock.text()[at:]
     v.unlock.send("asked/CF\n")
     th.join(120)
     r, j = box.get("r", (None, {}))
     check("a mint no rule covers asks at the unlock terminal; allowed there, it's made and stored", rc == 0 and r is not None
           and r.returncode == 0 and j.get("asked") is True and os.path.exists(store_file(store, "asked/CF")), j)
+    check("...its question says who asks", re.search(r"\n +Asked by [^\r\n]*pid \d+", question) is not None, question)
     r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "asked/CF", "--to", "keys", "--rotate")
     check("...a rotation outside the rules is never asked: refused", r.returncode == 2 and "only a mint rule with --rotate" in j.get("reason", ""), j)
     rc, out = v.tty(["capture-policy", "--outside-rules", "refuse"], [("Vault passphrase", PASS + "\n")])

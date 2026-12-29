@@ -1100,7 +1100,7 @@ extension UnlockServer {
             if (summary + suffix).unicodeScalars.count > captureSummaryMax || ("Mint: " + summary + "?").unicodeScalars.count > 500 {
                 return refuse("the question would be too long to show every destination whole, so it isn't asked: name fewer destinations, or shorter names")
             }
-            let q = "Mint: \(summary)?\n  No mint rule covers it (\(miss)). It's never replaced: an existing \(name) refuses."
+            let q = "Mint: \(summary)?\n  No mint rule covers it (\(miss)). It's never replaced: an existing \(name) refuses.\n  Asked by \(who.describe)."
             let outcome = approve("mint", name, q, who, vm: "-", site: nil, use: "mint", summary: summary, singleUse: true)
             guard outcome.yes else { return refuse("not allowed: \(outcome.why)") }
             // Everything again, on the vault as it is now (the owner may have changed it while the question waited).

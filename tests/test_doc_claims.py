@@ -1919,6 +1919,23 @@ def shown_whole_or_not_asked(limit):
             and '"continue_url", "requests"]' in s)
 
 
+def every_question_says_where_and_who():
+    """Each question given to approve() has a line for who asks and names the computer it's for (a mint makes its key at a vendor: it has
+    none). The dialog and `requests` get both from approve() itself."""
+    asked = 0
+    for f in sorted(glob.glob(os.path.join(LAB, "vault", "*.swift")) + glob.glob(os.path.join(LAB, "payments", "*", "vault", "*.swift"))):
+        s = open(f).read()
+        calls = [x.start() for x in re.finditer(r"= approve\(", s)]
+        for before, at in zip([0, *calls], calls):
+            near = s[max(before, at - 2500):at + 700]
+            if not (re.search(r'VM \\\((?:t\.|cr\.)?vm\)|first = "Capture\\\(at\): ', near) or 'approve("mint", name, q, who, vm: "-"' in near):
+                return False
+        if s.count("Asked by \\(") != len(calls):
+            return False
+        asked += len(calls)
+    return asked >= 10
+
+
 def asking_ends_what_was_allowed():
     """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
     covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
@@ -6546,10 +6563,10 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
-    ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names and the\s+computer it's for\. A use too long "
-                    r"for that \(over (\d+) characters in the dialog\) isn't asked:\s+it's refused, and says so\. Only who asks, and what they say it's "
-                    r"for, may be cut short\.",
-     lambda m: shown_whole_or_not_asked(int(m[1]))),
+    ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
+                    r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
+                    r"say it's for, may be\s+cut short\.",
+     lambda m: shown_whole_or_not_asked(int(m[1])) and every_question_says_where_and_who()),
     ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
      lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
                    for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))

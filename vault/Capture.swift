@@ -473,11 +473,11 @@ extension UnlockServer {
             // name only a rule's site, below.)
             let summary = "store a key a page showed (\(chars) chars, capture \(cid), looks like \(kind)) from \(siteRaw.isEmpty ? "no known site" : siteRaw) as \(name) into \(targets.joined(separator: " then "))"
             // Every destination is named in what's asked, whole, or nothing is asked (approve() cuts a longer summary).
-            let suffix = " on VM \(vm.isEmpty ? "-" : vm), asked by \(who.describe)"
-            if (summary + suffix).unicodeScalars.count > captureSummaryMax || ("Capture: " + summary + "?").unicodeScalars.count > 500 {
+            let at = " on VM \(vm.isEmpty ? "-" : vm)", suffix = at + ", asked by \(who.describe)", first = "Capture\(at): \(summary)?"
+            if (summary + suffix).unicodeScalars.count > captureSummaryMax || first.unicodeScalars.count > 500 {
                 return refuse("the question would be too long to show every destination whole, so it isn't asked: name fewer destinations, or a shorter name")
             }
-            let q = "Capture: \(summary)?\n  No capture rule covers it (\(miss)). It's never replaced: an existing \(name) refuses."
+            let q = "\(first)\n  No capture rule covers it (\(miss)). It's never replaced: an existing \(name) refuses.\n  Asked by \(who.describe)."
             // The question (your terminal, macOS's dialog) names the page's site; the request's record and its event only a
             // site of your rules'.
             let outcome = approve("capture", name, q, who, vm: vm.isEmpty ? "-" : vm, site: site.flatMap { ruleSites.contains($0) ? $0 : nil },
