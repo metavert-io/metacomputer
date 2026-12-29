@@ -19,7 +19,7 @@
 # check-public.allow in the repository and from allow.txt in the same config folder.
 # Paths to skip (globs, one per line) come from scripts/check-public.skip or check-public.skip. Lockfiles, certificates
 # and minified/map files are always skipped (their encoded text matches short terms by accident).
-# Exit status 1 when anything is found.
+# Exit status 1 when anything is found, or a list can't be read.
 . "$(/usr/bin/dirname "$0")/strictargs.sh"
 if ! sa_check check-public.sh "check-public.sh [-r REPO] [-a] [DENYLIST ...]" 0 n "-a" "-r" "$@"; then
   sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0     # usage only
@@ -30,7 +30,8 @@ while [ $# -gt 0 ]; do
   case $1 in
     -r) repo=$2; shift 2 ;;
     -a) all_refs=1; shift ;;
-    *) lists+=("$1"); shift ;;
+    /*) lists+=("$1"); shift ;;
+    *) lists+=("$PWD/$1"); shift ;;       # (named from this folder; what follows runs in the repository's own)
   esac
 done
 set -- ${lists[@]+"${lists[@]}"}
@@ -54,12 +55,16 @@ import codecs, fnmatch, os, re, subprocess, sys
 conf = os.environ["CONF"]
 def git(*a):
     return subprocess.run(["git", *a], capture_output=True).stdout.decode("utf-8", "surrogateescape")
+def there(*paths):
+    return [p for p in paths if os.path.lexists(p)]
 def lines_of(path):
-    if not os.path.isfile(path):
-        return []
-    return [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+    except (OSError, UnicodeDecodeError):
+        sys.exit(f"check-public.sh: can't read {path}, so the files weren't checked")
 
-deny_paths = sys.argv[1:] or [p for p in ("local/publish-denylist.txt", os.path.join(conf, "denylist.txt")) if os.path.isfile(p)]
+deny_paths = sys.argv[1:] or there("local/publish-denylist.txt", os.path.join(conf, "denylist.txt"))
 if not deny_paths:
     print(f"(no deny-list found — only the generic checks ran; see the header of this script)")
 deny = []
@@ -69,10 +74,10 @@ for p in deny_paths:
         globs = [g.strip() for g in allow.replace("allow:", "").split(",") if g.strip()]
         deny.append((term.strip().lower(), globs))
 allowed = set()
-for p in ("scripts/check-public.allow", "check-public.allow", os.path.join(conf, "allow.txt")):
+for p in there("scripts/check-public.allow", "check-public.allow", os.path.join(conf, "allow.txt")):
     allowed |= {l.lower() for l in lines_of(p)}
 skip = ["*.lock", "*-lock.json", "*-lock.yaml", "go.sum", "*.crt", "*.cer", "*.min.js", "*.min.css", "*.map"]
-for p in ("scripts/check-public.skip", "check-public.skip"):
+for p in there("scripts/check-public.skip", "check-public.skip"):
     skip += lines_of(p)
 
 # Placeholder domains (RFC 2606 names, one-letter domains like x.com) and automated senders are not people.

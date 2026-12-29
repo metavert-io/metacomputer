@@ -3717,7 +3717,7 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
 - The publish check itself (`scripts/check-public.sh`, on small repositories, with a stand-in `gitleaks` that finds
   nothing): an address is found in a tracked file whose name isn't plain ASCII or holds a tab, in one that isn't UTF-8
   (Latin-1, UTF-16, a picture's bytes), and a home folder in where a tracked link leads; a tracked file that can't be
-  read is a finding.
+  read is a finding. A deny-list is found from the folder it's named in; one that can't be read fails the check.
 - The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`

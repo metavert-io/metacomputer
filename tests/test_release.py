@@ -28,7 +28,8 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
   commit's files (git archive) and refuses, tagging nothing, when they make another bundle than the one pinned (a
   file it's made from changed after the PR), and with --draft-release attaches it to the draft.
 - scripts/check-public.sh itself, on small repositories: whatever a tracked file's name and however it's written, what it says
-  is looked at, and one that can't be read is a finding.
+  is looked at, and one that can't be read is a finding; a deny-list is found from the folder it's named in, and one that
+  can't be read fails the check.
 """
 import json
 import os
@@ -515,6 +516,23 @@ def publish_check(w):
     os.remove(os.path.join(d, "gone.txt"))
     rc, out = asked(d)
     check("a tracked file that can't be read is a finding", rc == 1 and "gone.txt: [can't be read" in out, (rc, out))
+
+    d = repository("words", {"plain.txt": b"a heliotrope\n"})
+    sub = os.path.join(d, "sub")
+    write(os.path.join(sub, "mine.txt"), "heliotrope\n")
+    rc, out = asked(sub, "mine.txt")
+    check("a deny-list named from a folder below the repository's top: its words are looked for", rc == 1
+          and "plain.txt:1: [deny-list: heliotrope]" in out, (rc, out))
+    r = subprocess.run(["/bin/bash", "-c", '"$0" <(echo heliotrope)', os.path.join(LAB, "scripts", "check-public.sh")], cwd=d, timeout=60,
+                       env=dict(w.env, OPEN_SOURCE_PREP_DIR=lists), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    check("... and those another command writes", r.returncode == 1 and "[deny-list: heliotrope]" in r.stdout, (r.returncode, r.stdout, r.stderr))
+    shut = os.path.join(lists, "denylist.txt")
+    write(shut, "heliotrope\n", 0)
+    for what, args in (("with a mistake in its name", ("mien.txt",)), ("that's a folder", (".",)), ("of your own that can't be read", ())):
+        rc, out = asked(sub, *args)
+        check(f"a deny-list {what}: the check fails, naming it, and doesn't say how much it found", rc == 1 and "Traceback" not in out
+              and "can't read" in out and (args or ["denylist.txt"])[0] in out and "finding(s)" not in out, (rc, out))
+    os.remove(shut)
 
 
 def main():
