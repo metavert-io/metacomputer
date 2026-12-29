@@ -697,7 +697,8 @@ def do_start(transport, o):
     vm = os.environ.get("MCOMP_VM_NAME", "")
     bound = next((v for v in listing.get("vms") or [] if isinstance(v, dict) and v.get("name") == vm), None)
     if bound is None:
-        raise Failed(EXIT_REFUSED, f"the VM {vm} isn't bound to the vault: the user runs `metacomputer secrets bind` "
+        import handoff         # (its words for a command to this VM, as in step_failure)
+        raise Failed(EXIT_REFUSED, f"the VM {vm} isn't bound to the vault: the user runs `{handoff.cli_words()} secrets bind` "
                      "in their own terminal")
     if not bound.get("proxy_user"):
         raise Failed(EXIT_REFUSED, f"the vault has no proxy account for {vm} (bound before API tokens, or the VM was "

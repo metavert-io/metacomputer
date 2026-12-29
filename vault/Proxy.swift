@@ -351,7 +351,7 @@ final class ProxyHub: @unchecked Sendable {
     /// nil while the provider still names the bound computer (checked at most once a minute per VM), else why not.
     func providerStill(_ vm: String, _ b: VMBinding) -> String? {
         if let at = withLock({ providerChecked[vm] }), Moment().timeIntervalSince(at) < 60 { return nil }
-        if let (why, denied) = providerProblem(b) {
+        if let (why, denied) = providerProblem(GuestTarget(vm: vm, binding: b)) {
             return denied ? why : "the provider couldn't be asked about VM \(vm) (\(why)): nothing was sent"
         }
         withLock { providerChecked[vm] = Moment() }
@@ -364,7 +364,7 @@ final class ProxyHub: @unchecked Sendable {
     func ensure(_ target: GuestTarget) throws -> ProxyListener {
         let b = target.binding
         guard let user = b.proxy_user, let keyPath = b.proxy_key_path, let guestPort = b.proxy_port else {
-            throw VaultError("VM \(target.vm) has no proxy account bound: VMs built before api tokens need a rebuild; then run `metacomputer secrets bind` again", code: Exit.error)
+            throw VaultError("VM \(target.vm) has no proxy account bound: VMs built before api tokens need a rebuild; then run \(bindCommand(target.vm)) again", code: Exit.error)
         }
         let l: ProxyListener
         if let have = withLock({ listeners[target.vm] }) {
@@ -426,14 +426,14 @@ final class ProxyHub: @unchecked Sendable {
     func startTunnel(_ t: GuestTarget, user: String, keyPath: String, guestPort: Int, macPort: Int) throws -> Tunnel {
         // The pinned host key goes to ssh as KnownHostsCommand arguments, never through a file.
         guard let pin = pinnedHostKeyOptions(binding: t.binding) else {
-            throw VaultError("the pinned host key for VM \(t.vm) is damaged: bind it again", code: Exit.error)
+            throw VaultError("the pinned host key for VM \(t.vm) is damaged: run \(bindCommand(t.vm)) again", code: Exit.error)
         }
-        guard let proxy = proxyCommand(t.binding) else {
-            throw VaultError("the tunnel pinned for VM \(t.vm) can't be run: bind it again", code: Exit.error)
+        guard let proxy = proxyCommand(t) else {
+            throw VaultError("the tunnel pinned for VM \(t.vm) can't be run: run \(bindCommand(t.vm)) again", code: Exit.error)
         }
         // Every tunnel it opens, as every connection GuestRunner.ssh makes: the provider asked first (never the minute's
         // answer providerStill keeps for requests).
-        if let problem = providerProblem(t.binding) {
+        if let problem = providerProblem(t) {
             throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)
         }
         let args = sshBaseOptions(key: keyPath, port: t.binding.ssh_port, remote: t.binding.isRemote, proxy: proxy) + pin

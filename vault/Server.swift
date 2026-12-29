@@ -1723,7 +1723,7 @@ final class UnlockServer {
         }
         if let why = projectProblem(name, s, who) { return finish("fill", fields, denied(why), who, approval: "-") }
         guard let t = target(p, vm) else {
-            return finish("fill", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("fill", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("fill", fields, who) { return finish("fill", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -1874,7 +1874,7 @@ final class UnlockServer {
         }
         if let why = projectProblem(name, s, who) { return finish("login", fields, denied(why), who, approval: "-") }
         guard let t = target(p, vm) else {
-            return finish("login", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("login", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("login", fields, who) { return finish("login", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -1976,7 +1976,7 @@ final class UnlockServer {
             return finish("token", fields, denied("\(name) is a \(s.kind) secret; tokens are for api secrets (metacomputer secrets fill is for the others)"), who, approval: "-")
         }
         if let why = projectProblem(name, s, who) { return finish("token", fields, denied(why), who, approval: "-") }
-        guard let t = target(p, vm) else { return finish("token", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
+        guard let t = target(p, vm) else { return finish("token", fields, failed(notBound(vm)), who, approval: "-") }
         if let why = requiredSinkProblem("token", fields, who) { return finish("token", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
             return finish("token", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
@@ -2167,7 +2167,7 @@ final class UnlockServer {
             return finish("renew", fields, denied("\(t.name) changed since this token was made (set --replace, policy or delete); get a new token"), who, approval: "-")
         }
         if let why = projectProblem(t.name, s, who) { return finish("renew", fields, denied(why), who, approval: "-") }
-        guard let target = target(p, t.vm) else { return finish("renew", fields, failed("VM \(t.vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
+        guard let target = target(p, t.vm) else { return finish("renew", fields, failed(notBound(t.vm)), who, approval: "-") }
         // How far it could reach from now: the step asked (else the lifetime it was issued for), never past the unlock or
         // its own limit. Worked out again after any question, from the time then.
         let step = min(asked ?? t.ttl, tokenMaxTTL)
@@ -2389,7 +2389,7 @@ final class UnlockServer {
             return finish("session_save", fields, denied("a session named \(name) exists (--replace overwrites it, after you confirm)"), who, approval: "-")
         }
         guard let t = target(p, vm) else {
-            return finish("session_save", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("session_save", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("session_save", fields, who) { return finish("session_save", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -2490,7 +2490,7 @@ final class UnlockServer {
             return finish("session_load", fields, denied("\(name) was saved from profile \(meta.profile). The driver records a profile's name inside it (.cua-driver-owned-profile.json), so the session works only under that name: leave out --profile, or use --profile \(meta.profile)"), who, approval: "-")
         }
         guard let t = target(p, vm) else {
-            return finish("session_load", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("session_load", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("session_load", fields, who) { return finish("session_load", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {

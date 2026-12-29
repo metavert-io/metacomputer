@@ -3883,7 +3883,8 @@ person would. It checks that:
 - while locked, `list` and `fill` exit 3 and nothing reaches the VM;
 - a port served by anything but the pinned gateway program is refused. A stand-in
   `cua-netgw`, compiled by the test, passes, and is refused once its file's contents
-  change; both refusals say to bind again;
+  change; both refusals give the command that binds that VM again, with its name (a bare
+  one would reach the default computer);
 - a fill goes to the fill account (`mcfill`) with the fill key, and its value
   reaches the VM side only on ssh's standard input, never on the command line or in
   the environment;

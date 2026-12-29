@@ -733,7 +733,7 @@ extension UnlockServer {
         for (part, _) in fills.map({ ($0[0], $0[1]) }) where card.part(part) == nil {
             return payFinish("pay", fields, denied("\(name) has no \(cardPartWords[part] ?? part) stored; leave out --fill \(part)"), who, approval: "-")
         }
-        guard let t = target(p, vm) else { return payFinish("pay", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
+        guard let t = target(p, vm) else { return payFinish("pay", fields, failed(notBound(vm)), who, approval: "-") }
         if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
             return payFinish("pay", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
