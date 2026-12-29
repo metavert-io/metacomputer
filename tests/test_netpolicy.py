@@ -94,6 +94,10 @@ def run_dir(name):
     return d
 
 
+# The settings of a computer that isn't the one a bare `metacomputer` reaches (its file needn't exist)
+BOX = {"MCOMP_VM_NAME": "box", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "box.env")}
+
+
 def state(run):
     return json.load(open(os.path.join(run, "net-allow.json")))
 
@@ -161,9 +165,16 @@ def allow_checks():
           rc == 3 and "your own terminal" in out and state(run) == st, (rc, out))
     rc, out = net(run, "allow", "example.com", "--for", "20h")
     check("more time without a terminal is refused too", rc == 3 and state(run) == st, (rc, out))
-    rc, out = net(run, "clear")
-    check("lifting it early without a terminal is refused", rc == 3 and os.path.exists(os.path.join(run, "net-allow.json")),
-          (rc, out))
+    said = {}
+    for how in ((), ("--for", "3h"), ("--exact",), ("--exact", "--for", "3h")):
+        said[" ".join(how)] = net(run, "allow", *how, "Github.com", "*.x.org", **BOX)
+    check("...with the command for the user's own terminal: what was asked for, --exact too, on the same computer", all(
+        rc == 3 and "at your own terminal: metacomputer --vm box net allow Github.com *.x.org" + end + ". Nothing changed" in out
+        for (rc, out), end in zip(said.values(), ("", " --for 3h", " --exact", " --for 3h --exact"))) and state(run) == st, said)
+    rc, out = net(run, "clear", **BOX)
+    check("lifting it early without a terminal is refused, with the command too", rc == 3
+          and "at your own terminal: metacomputer --vm box net clear. Nothing changed" in out
+          and os.path.exists(os.path.join(run, "net-allow.json")), (rc, out))
     rc, out = net(run, "remove", "wikipedia.org")
     st2 = state(run)
     check("removing a name works without a terminal (it narrows the list)", rc == 0
@@ -250,9 +261,9 @@ def failure_checks():
     finally:
         netpolicy.BASE_RULES = old
     check("a base file that opens an address range of its own isn't combined with a list (the list wouldn't hold)", ok)
-    rc, out = net(run2, "allow", "example.com", MCOMP_NETGW_ALIVE="1")
-    check("a running gateway that doesn't read RUN_DIR's rules (started by an earlier version): told to restart, "
-          "exit 4", rc == 4 and "earlier version" in out, (rc, out))
+    rc, out = net(run2, "allow", "example.com", MCOMP_NETGW_ALIVE="1", **BOX)
+    check("a running gateway that doesn't read RUN_DIR's rules (started by an earlier version): told to restart that "
+          "computer, exit 4", rc == 4 and "earlier version" in out and "`metacomputer --vm box stop`" in out, (rc, out))
     rc, out = net(run2, "allow", "example.com", MCOMP_NETGW_ALIVE="1")
     check("…and asking again for the same names says so again (not \"already allowed\" with exit 0)",
           rc == 4 and "earlier version" in out, (rc, out))
