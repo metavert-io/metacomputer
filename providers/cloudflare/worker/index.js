@@ -702,6 +702,7 @@ export class Computer extends DurableObject {
       try { writer.close(); } catch {}
       try { sock.close(); } catch {}
       try {
+        // Needs no lock: only storage is awaited between the get and the put, so no other event comes in. Keep it so.
         const cur = await this.ctx.storage.get("rec");
         if (cur) { cur.last_activity = this.lastActivity; await this.ctx.storage.put("rec", cur); }
       } catch {}
