@@ -61,6 +61,7 @@ import string
 import threading
 import time
 
+import wirelimits
 from secretmask import (BLANK, CUE_KEYS, DRIVER_ID, ROW_KEYS, VALUE_KEYS, apart, apart_json, field_name, media_bytes,
                         media_fields, uncoloured)
 
@@ -485,9 +486,12 @@ def _whole_number(digits):
 
 
 def _parsed(s, **hooks):
-    """The object or list that a text is as JSON; None for any other text. hooks: json.loads's."""
-    if s.lstrip()[:1] not in ("{", "[") or len(s) > (4 << 20):
+    """The object or list that a text is as JSON; None for any other text. hooks: json.loads's. One with more values than a
+    message can have is neither read nor taken for plain text, where its fields' names wouldn't count: Unfinished."""
+    if s.lstrip()[:1] not in ("{", "["):
         return None
+    if wirelimits._nodes(s, MAX_NODES) > MAX_NODES:
+        raise Unfinished("too many values to check")
     try:
         return json.loads(s, parse_int=_whole_number, **hooks)
     except ValueError:

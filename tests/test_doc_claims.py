@@ -622,7 +622,7 @@ def card_digits_by_chance():
 def card_json_text():
     """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
     name marks and a driver's id stay, and so does all of a text with nothing to hide; a number that holds a card number goes
-    whole, and one over a list's numbers is hidden too."""
+    whole, and one over a list's numbers is hidden too; however long the text is."""
     import cardmask
     quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
     twice = '{"note": "4242 4242 4242 4242", "note": ""}'
@@ -636,6 +636,9 @@ def card_json_text():
         return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
+    long = json.dumps({"pad": "a" * (4 << 20), "security_code": "123"})
+    if cardmask.mask_value(long, CARD_HINTS)[1] != 1:
+        return False
     got = json.loads(cardmask.mask_value({"text": json.dumps(said)}, CARD_HINTS)[0]["text"])
     return got == dict(said, expiry={"month": cardmask.EXP_MASK}, rows=["Security code", cardmask.CVC_MASK])
 

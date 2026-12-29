@@ -837,11 +837,25 @@ def offline_masks(td, cardmask, M):
                 left.append(a + b)
     check("...and one written in JSON's numbers is hidden with a purchase open as with none: across a point, with a power, over a list's numbers",
           len(whole) > 200 and len(listed) > 40 and not left, left[:8])
-    whole = '{"cvc": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
-    whole %= "a" * ((4 << 20) - len(whole) + 2)
-    out, n = cardmask.mask_value(whole, act)
-    check("...and in the longest text that's read as JSON, all of it is still masked", len(whole) == 4 << 20 and n == 3
-          and json.loads(out)["cvc"] == cardmask.CVC_MASK and "4242" not in out, (len(whole), n, out[:200]))
+    whole = '{"security_code": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
+    left = []
+    for size in (4 << 20, (4 << 20) + 1, 6 << 20):          # (its pad is full of what JSON is made of)
+        text = whole % ("a, [b]: {c} " * (size // 12)).ljust(size - len(whole) + 2, "a")[:size - len(whole) + 2]
+        out, n = cardmask.mask_value(text, act)
+        left += [(len(text), n, out[:200])] if len(text) != size or n != 3 or not out.startswith('{"security_code": "%s", ' % cardmask.CVC_MASK) or "4242" in out else []
+    check("...and in a text of any length all of it is still masked, by its fields' names too", not left, left)
+    old, got, pad = cardmask.MAX_NODES, [], '"pad": "%s"' % ("a" * (4 << 20))
+    try:
+        cardmask.MAX_NODES = 1000
+        for text in ('{%s, "n": [%s1]}' % (pad, "1, " * 1000), '{"in": %s}' % json.dumps("{%s, %s}" % (pad, ", ".join(f'"{i}": 1' for i in range(1000)))),
+                     '{"security_code": 123, "n": "%s", %s}' % ("so, " * 1000, pad), "[1, 2] and %s 4242424242424242" % ("so on, " * 100)):
+            try:
+                got.append(cardmask.mask_value(text, act)[1])
+            except cardmask.Unfinished:
+                got.append("not passed on")
+    finally:
+        cardmask.MAX_NODES = old
+    check("...and JSON text with more values than the check takes raises Unfinished, whatever holds it", got == ["not passed on", "not passed on", 1, 1], got)
     icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
     got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]
     check("...and its other characters stay what they are", json.loads(got) == dict(icons, rows=["Security code", cardmask.CVC_MASK]), got)
