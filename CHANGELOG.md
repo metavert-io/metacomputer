@@ -6,6 +6,16 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
+  `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
+  15 seconds, click a field once it's in the window's list, count an app as launched once its window is there, and count a
+  page's events once all have arrived. The stand-in computers of `tests/test_recording.py` no longer take the settings file of the
+  run they're part of.
+
+## [0.11.0] - 2026-12-28
+
 ### Added
 
 - **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
