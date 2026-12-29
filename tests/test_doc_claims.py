@@ -7127,7 +7127,7 @@ CLAIMS = [
     ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
      lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
                    for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
-     and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
+     and "var res = try request(paths, req, timeout: 200, cancellable: true)\n" in raw("vault/Approvals.swift")
      and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
     ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
      lambda m: 0 < raw(SERVER).find("was = built.0.flatMap { p.named(by: $0) }") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
