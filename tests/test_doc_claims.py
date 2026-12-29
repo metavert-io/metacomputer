@@ -9802,7 +9802,7 @@ def capture_claims():
                         r"second \(past (\d+) Mi characters,\s+each counted once for every different start of a value, (\d+) at "
                         r"most, with the places checked\) isn't passed on",
          lambda m: secretmask.LOOK_MAX == int(m[1]) << 20 and secretmask.FEW_VALUES == int(m[2])
-         and "spend(sum(map(len, _strings(value))) * min(len(heads), FEW_VALUES))" in sm
+         and "spend(sum(map(len, texts)) * min(len(heads), FEW_VALUES))" in sm
          and "if left[0] < 0:\n            raise Unfinished(" in sm and "spend(256) " in sm and "spend(n)\n" in sm),
         ("SECURITY.md", r"A label\s+counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
                         r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
@@ -9840,7 +9840,7 @@ def capture_claims():
                         r"\(`the last (\d+) of (\d+) chars`\), and a `--from` capture stores the text of the field or\s+the clipboard to the "
                         r"character",
          lambda m: run_together() == (int(m[1]), int(m[2]))
-         and "out += s[at:i], replace(v) if i >= at else last_of(replace(v), i + n - at)" in sm
+         and "out += s[at:i], text if i >= at else last_of(text, end - at)" in sm
          and "value = self.capture.unmask(raw, strict=True)" in hub and 'text = self.capture.unmask(sc["text"], strict=True)' in hub),
         ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a card mask\s+\(`\[card number hidden by metacomputer\]` and the others: they run first, so a key, a field or the clipboard can hold\s+one\), the cleared clipboard's words, a handle \(one the hub couldn't put back, its value pushed out or its page moved\s+on\) or a handle's brackets is refused, whatever the route",
          lambda m: "return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None" in hub

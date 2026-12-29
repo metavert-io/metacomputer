@@ -1113,7 +1113,8 @@ def replace_values(value, values, replace, neutralize=True):
     """Every occurrence of each of values (the longest that starts at a place) in every string of a JSON value (keys
     too) replaced by replace(found value) -> text, with nothing of a value left where two run into each other (there the
     second one's handle says so: last_of), and (neutralize) the VM's handle brackets neutralised; in place. Returns how
-    many it replaced. Raises Unfinished past LOOK_MAX: the caller passes nothing on."""
+    many it replaced. Raises Unfinished past LOOK_MAX, before it replaces anything: the caller passes nothing on, and no
+    handle was made for it."""
     values = set(filter(None, values))
     q = min([DIGEST_Q, *map(len, values)])
     heads = {}                          # {the first q characters: the lengths of the values that start so}
@@ -1127,8 +1128,6 @@ def replace_values(value, values, replace, neutralize=True):
         left[0] -= n
         if left[0] < 0:
             raise Unfinished("too many values to look for in that much text")
-    if values:                          # (before anything is replaced: a message that isn't passed on makes no handles)
-        spend(sum(map(len, _strings(value))) * min(len(heads), FEW_VALUES))
 
     def places(s):                      # (where one of heads stands, wherever another one does)
         if few is None:
@@ -1139,22 +1138,37 @@ def replace_values(value, values, replace, neutralize=True):
             yield m.start()
             m = few.search(s, m.start() + 1)
 
+    where = {}
+
+    def look(s):
+        """((start, end) of each value to replace in s, ...), looked for once."""
+        if s not in where:
+            out, at = [], 0             # (what's done with, up to at)
+            for i in places(s):
+                for n in heads[s[i:i + q]]:
+                    spend(256)          # (what a look at one place costs, in characters looked through)
+                    if at < i + n <= len(s):
+                        spend(n)
+                        if s[i:i + n] in values:
+                            at = i + n
+                            out.append((i, at))
+                            break
+            where[s] = tuple(out)
+        return where[s]
+    if values:
+        texts = list(_strings(value))
+        spend(sum(map(len, texts)) * min(len(heads), FEW_VALUES))
+        for s in texts:
+            look(neutral(s) if neutralize else s)
+
     def sub(s):
         s = neutral(s) if neutralize else s
-        if not values:
-            return s
-        out, at = [], 0                 # (what's done with, up to at)
-        for i in places(s):
-            for n in heads[s[i:i + q]]:
-                spend(256)              # (what a look at one place costs, in characters looked through)
-                if at < i + n <= len(s):
-                    spend(n)
-                    v = s[i:i + n]
-                    if v in values:
-                        out += s[at:i], replace(v) if i >= at else last_of(replace(v), i + n - at)
-                        done[0] += 1
-                        at = i + n
-                        break
+        out, at = [], 0
+        for i, end in look(s) if values else ():
+            text = replace(s[i:end])
+            out += s[at:i], text if i >= at else last_of(text, end - at)
+            done[0] += 1
+            at = end
         return "".join(out) + s[at:] if out else s
     root = [value]
     stack = [(root, 0)]

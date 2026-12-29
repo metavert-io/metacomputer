@@ -840,6 +840,25 @@ def many_value_checks():
         if re.sub("\0+", "\0", out) != re.sub("\0+", "\0", "".join("\0" if k in hide else c for k, c in enumerate(text))):
             wrong.append((text, values, out))
     check("...nothing of a value stays, also where one runs into another, and nothing else goes", not wrong, wrong[:2])
+    # A message that isn't passed on, however far it was looked through, leaves what the hub holds as it was.
+    def rows(*texts):
+        return {"result": {"content": [{"type": "text", "text": t} for t in texts]}}
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    for i in range(secretmask.MAX_HANDLES):
+        st.mask_message(rows(f"API key: {blob(f'o{i}', 40)}"), 7, 1, None)
+    held, shown = list(st.handles), {w: sorted(d["saw"]) for w, d in st.displays.items()}
+    new = blob("new", 40)
+    m = rows(f"API key: {new}", *(f"{new} {i}" for i in range(700)))
+    top, secretmask.LOOK_MAX = secretmask.LOOK_MAX, sum(map(len, secretmask._strings(m))) * secretmask.FEW_VALUES + 100 * (256 + 40)
+    try:
+        n = st.mask_message(m, 8, 1, None)[0]       # (looked through for as many as 100 places of the 701)
+    except secretmask.Unfinished:
+        n = None
+    finally:
+        secretmask.LOOK_MAX = top
+    check("...one that isn't passed on makes no handle, pushes none out and puts no window on display", n is None
+          and list(st.handles) == held and {w: sorted(d["saw"]) for w, d in st.displays.items()} == shown,
+          (n, len(set(held) - set(st.handles)), list(st.displays)))
 
 
 def overlap_checks():
