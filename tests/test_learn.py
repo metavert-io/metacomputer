@@ -541,6 +541,42 @@ def test_drafts(shot):
         check("at a terminal, with a yes, it is approved", rc == 0 and f"{pid}: approved" in so, (rc, so[-200:], se[-200:]))
 
 
+def kept_proposals(shot):
+    print("another report: what the user edited or paid for stays")
+    env = {"MCOMP_LESSONS_DIR": os.path.join(TD, "store-kept")}
+    pp = os.path.join(env["MCOMP_LESSONS_DIR"], "proposals.json")
+    base = ["learn", "report", "--since", "7d", "--transcripts", shot, "--min", "1"]
+
+    def draft(text):
+        stub = os.path.join(TD, "stubkept")
+        stub_claude(stub, json.dumps({"lessons": [{"pattern": "errors-other", "title": "d", "text": text}]}))
+        return run(base + ["--draft-with-claude"], env=dict(env, PATH=stub + os.pathsep + os.environ.get("PATH", "")))
+    draft("Read the window once.")
+    rc, so, se = run_tty(["learn", "edit", "no-frame"], "My own words.\n\n", env=env)
+    before = {p["id"]: p for p in json.load(open(pp))["pending"]}
+    check("(a draft and an edited proposal are waiting)", rc == 0 and before.get("no-frame", {}).get("source") == "edited"
+          and before.get("draft-errors-other", {}).get("source") == "claude-draft", (rc, list(before), se[-200:]))
+    r = run(base, env=env)
+    after = json.load(open(pp))["pending"]
+    by = {p["id"]: p for p in after}
+    check("both are there after another report, as they were, and once each", r.returncode == 0
+          and all(by.get(i) == before.get(i) for i in ("no-frame", "draft-errors-other"))
+          and len(by) == len(after) == len(before), (r.stderr[-200:], list(by)))
+    check("...it says so", "Kept from before" in r.stdout and "no-frame" in r.stdout.split("Kept from before")[1]
+          and "My own words." in r.stdout, r.stdout[-500:])
+    r = run(["learn", "approve", "no-frame"], env=env)
+    check("...and the edited one still needs the user's terminal", r.returncode != 0 and "your own terminal" in r.stderr)
+    r = draft("Read the reason first.")
+    by = {p["id"]: p["text"] for p in json.load(open(pp))["pending"]}
+    check("a new draft for the same pattern stands beside the first", by.get("draft-errors-other") == "Read the window once."
+          and by.get("draft-errors-other-2") == "Read the reason first.", (r.stderr[-200:], by))
+    run(["learn", "reject", "no-frame"], env=env)
+    j = json.loads(run(base + ["--json"], env=env).stdout or "{}")
+    check("a rejected one is gone from the next report; --json names what was kept", "no-frame" not in
+          [p["id"] for p in j.get("proposals", [])] and j.get("kept_from_before") == ["draft-errors-other", "draft-errors-other-2"],
+          (j.get("kept_from_before"), j.get("rejected_earlier")))
+
+
 def test_terminal_rules():
     print("free text only from the user's terminal")
     r = run(["learn", "add"])
@@ -2152,6 +2188,7 @@ def main():
         test_proposals_and_injection(rep, shot)
         draft_words()
         test_drafts(shot)
+        kept_proposals(shot)
         test_terminal_rules()
         test_approval_flow(shot)
         test_store_permissions()

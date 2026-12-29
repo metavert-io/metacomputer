@@ -51,7 +51,7 @@ walks you through the proposals; Claude approves only the IDs you name.
 
 | Command | Where it runs | What it does |
 | --- | --- | --- |
-| `report` | anywhere | Mines the sessions and logs, prints the report and saves the proposals (replacing the last report's) |
+| `report` | anywhere | Mines the sessions and logs, prints the report and saves the proposals (replacing the last report's built-in ones; what you edited or Claude drafted stays until you approve or reject it) |
 | `review` | your terminal (elsewhere it lists the proposals) | Each proposal with its evidence: approve, edit then approve, reject, skip |
 | `approve ID...` | anywhere for built-in proposals; your terminal for drafted or edited ones | Moves proposals into the approved lessons, with their provenance |
 | `reject ID...` | anywhere | Sets proposals aside; later reports don't propose them again (`approve` still takes them) |

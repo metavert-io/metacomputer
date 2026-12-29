@@ -507,6 +507,24 @@ def print_report(rep, out=sys.stdout):
         p(f"Event log: {ev['events']} events ({top})")
 
 
+def with_kept(new, kept, taken):
+    """The report's proposals with the ones kept from before: a kept one stands in for a built-in of its id, and a new
+    draft whose id a kept one has (another wording) gets the next free id."""
+    held = {p["id"]: p for p in kept}
+    out, ids = [], set(taken) | set(held) | {p["id"] for p in new}
+    for p in new:
+        old = held.get(p["id"])
+        if old is None:
+            out.append(p)
+        elif p.get("source") != "built-in" and p["text"] != old["text"]:
+            n = 2
+            while f"{p['id'][:44]}-{n}" in ids:
+                n += 1
+            ids.add(f"{p['id'][:44]}-{n}")
+            out.append(dict(p, id=f"{p['id'][:44]}-{n}"))
+    return kept + out
+
+
 def cmd_report(a):
     since_cut, _ = learn_mine.parse_since(a.since)
     if a.project and not os.path.isdir(os.path.expanduser(a.project)):
@@ -527,6 +545,10 @@ def cmd_report(a):
         p["proposed_at"] = now_iso()
     with learn_store.Lock():
         props = load_proposals()
+        # What the user wrote or paid for stays until they approve or reject it: only built-in proposals are made anew.
+        kept = [p for p in props["pending"] if p.get("source") != "built-in" and isinstance(p.get("text"), str)
+                and learn_store.clean_text(p["text"])]
+        new = with_kept(new, kept, approved_ids | {x.get("id") for x in props["rejected"]})
         props["pending"] = new
         props["generated"] = rep["generated"]
         save(proposals=props)
@@ -534,7 +556,7 @@ def cmd_report(a):
     set_aside = [p["id"] for p in fresh + drafts if p["id"] in rejected_ids]
     if a.json:
         print(json.dumps({"report": rep, "proposals": new, "already_approved": already, "rejected_earlier": set_aside,
-                          "store": learn_store.store_dir()}, indent=1))
+                          "kept_from_before": [p["id"] for p in kept], "store": learn_store.store_dir()}, indent=1))
         return
     print_report(rep)
     print()
@@ -545,6 +567,9 @@ def cmd_report(a):
             show_proposal(p)
     else:
         print("No new lessons to propose.")
+    if kept:
+        print(f"Kept from before, as you edited them or Claude drafted them: {esc(', '.join(p['id'] for p in kept))} "
+              "(`reject ID` sets one aside)")
     if already:
         print(f"Already approved: {esc(', '.join(already))}")
     if set_aside:
