@@ -764,6 +764,33 @@ def long_value_checks():
     took = time.process_time() - t0_
     print(f"MEASURE: a string of {len(key):,} characters that repeats itself, seen before, searched for again: {took:.2f} s")
     check("...one that repeats itself is found again in time", again == f"x {secretmask.MASK} y" and took < 5, (again[:80], took))
+    # One of exactly as many characters as a handle takes, with more of a token right behind it, is that value and no more.
+    wrong, line = [], blob("l", top - 2)
+    for what, value, shown in (("as it is", key8 := blob("k", top), key8), ("in JSON", line + "\n", line + "\\n")):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        h, got = st.register(value, 7, 1, None, "a value from the field"), []
+        text = h.text()
+        try:
+            got.append(say(f"x {shown}abc", 8))
+            st.release(h.hid)
+            got += [say(f"x {shown}abc", 7), st.shielded(7)]
+        except KeyError as e:
+            got.append(type(e).__name__)
+        if got != [f"x {text}abc", f"x {secretmask.MASK}abc", False]:
+            wrong.append((what, [str(g)[:60] + "..." + str(g)[-60:] for g in got]))
+    check(f"a captured value that comes to {top:,} characters, as it is or in JSON, is found with more of a token right behind it: "
+          "it alone is masked, and once released it puts no window back on display", not wrong, wrong)
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    first, again = say(f"API key: {key8}"), say(f"x {key8}abc", 7)
+    check("...one every window's display saw, too: its own handle, and the text behind it stays", secretmask.HANDLE_RE.search(first)
+          and again == f"x {first[len('API key: '):]}abc", (first, again[:60], again[-60:]))
+    t, key, rest = [0.0], blob("e", 70_000), "!7hJ9kL2m"
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t[0])
+    first = say(f"API key: {key}\npassword={key[-8:]}{rest}")
+    t[0] = 1000.0                           # (its handle is gone: only every window's display looks for it)
+    again = say(f"x {key}{rest} y", 7)
+    check("...and a value that starts inside the end of a longer one goes whole", rest[:4] not in first and not st.held()
+          and again == f"x {secretmask.MASK}{secretmask.MASK} y", (first, again))
     picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(hashlib.sha256(bytes([i % 256, i // 256])).digest()
                                                                  for i in range(400))).decode()
     found = secretmask.find_values([f"<img src='data:image/png;base64,{picture}'>"], strong=True)

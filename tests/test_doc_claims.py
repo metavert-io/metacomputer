@@ -9688,8 +9688,9 @@ def capture_claims():
                         r"is looked for by its first ([\d,]+) characters and masked to its end",
          lambda m: secretmask.MAX_DIGEST_VALUE == int(m[1]) * 1024 and secretmask.MAX_VALUE == int(m[2].replace(",", ""))
          and secretmask._TOKEN.pattern == "[A-Za-z0-9+/=_-]{16,}"
-         and "if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):\n            value = value[:MAX_VALUE]" in sm
-         and "if n == MAX_VALUE:\n                        past = _TOKEN_REST.match(s, i + n).end()\n                        piece = s[i:past]" in sm),
+         and "if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):\n            return [(hash(value[:DIGEST_Q]), FIRST_PART, _digest(self._salt, value[:MAX_VALUE] + " in sm
+         and secretmask.FIRST_PART == -secretmask.MAX_VALUE
+         and "end = i + n\n                    if first:\n                        end = past = _TOKEN_REST.match(s, end).end()\n                    found.add(s[i:end])" in sm),
         ("SECURITY.md", r"A value shorter than (\d+) or\s+any other longer than (\d+) KiB characters, one holding a control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
          and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.FORMS_BUDGET == int(m[4]) << 20
