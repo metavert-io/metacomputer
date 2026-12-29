@@ -1182,9 +1182,12 @@ def said_in_turn(text, *parts):
 
 
 def sinks_file_known():
-    """An events.json that isn't a file of the user's isn't read, which counts as a change of it; what a change that can be
-    read left is remembered whole, for the next one to be compared with."""
+    """An events.json that isn't a file of the user's isn't read (nor does a command's action log look for a sink in it),
+    which counts as a change of it; what a change that can be read left is remembered whole, for the next one to be compared
+    with."""
     return ("if not stat.S_ISREG(st.st_mode)" in function_src("lib/events.py", "read_config")
+            and said_in_turn(function_src("lib/actionlog.py", "_actions_sink"), "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
+                             "if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():", "json.load(")
             and 'return None, "unreadable"' in function_src("lib/events.py", "config_now")
             and "parse_config(read_config())" in function_src("lib/events.py", "load_config")
             and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))

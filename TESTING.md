@@ -1818,6 +1818,8 @@ When the disk fills in the middle of a record, whoever makes it hears of it and 
 connection ends, and the log verifies: nothing of that record stays, what comes after
 it follows the one before, a signature is made once there's room, and a follower that
 finishes such a log says a record is missing.
+Whether a sink takes the log's records is read from an ordinary file of this user's only:
+a link, a folder or a pipe in place of `events.json` holds up no command.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known

@@ -55,6 +55,37 @@ def verify(path, base, pub):
     return actionlog.verify_file(path, base, pub)
 
 
+def sink_looked_for(td):
+    """A log looks for a sink of its records in events.json only when that's a file that lib/events.py reads: whatever else
+    is in its place holds up no command."""
+    print("# the look for a sink that takes the records")
+    folder = os.path.join(td, "looked-for")
+    p, real = os.path.join(folder, "events.json"), os.path.join(folder, "real.json")
+    os.makedirs(folder)
+    with open(real, "w") as f:
+        json.dump({"sinks": {"all": {"kind": "webhook", "url": "http://127.0.0.1:9/", "families": ["actions"]}}}, f)
+    look = "import os, sys; sys.path.insert(0, sys.argv[1]); import actionlog; {}print(actionlog._actions_sink())"
+    got = {}
+    for what, make, more in (("nothing", lambda: None, ""), ("a file", lambda: shutil.copy(real, p), ""),
+                             ("another user's", lambda: shutil.copy(real, p), "os.getuid = lambda: -5; "),
+                             ("a link", lambda: os.symlink(real, p), ""), ("a folder", lambda: os.mkdir(p), ""),
+                             ("a pipe", lambda: os.mkfifo(p), "")):
+        make()
+        try:
+            r = subprocess.run([sys.executable, "-c", look.format(more), os.path.join(LAB, "lib")], capture_output=True, text=True,
+                               timeout=60, env=dict(os.environ, MCOMP_EVENTS_DIR=folder))
+            got[what] = r.stdout.strip() or r.stderr[-300:]
+        except subprocess.TimeoutExpired:
+            got[what] = "waits"
+        if what == "a folder":
+            os.rmdir(p)
+        elif os.path.lexists(p):
+            os.unlink(p)
+    check("a sink for its records is looked for in an ordinary file of this user's only; a pipe there isn't waited for",
+          got == {"nothing": "False", "a file": "True", "another user's": "False", "a link": "False", "a folder": "False",
+                  "a pipe": "False"}, got)
+
+
 # --- how a connection's log ends ----------------------------------------------------------------------------------------
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
 # an answer that doesn't fit in a pipe, "half" one with half a character in it. "ahead" is answered and so is the call
@@ -1466,6 +1497,7 @@ def main():
         a_file_each(td)
         follower_checks(td)
         full_disk(td)
+        sink_looked_for(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{sum(results)}/{len(results)} passed")

@@ -54,6 +54,7 @@ import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -660,15 +661,23 @@ def _start_follower(path, key):
 
 def _actions_sink():
     """Whether a sink takes the opt-in `actions` family now, by a look at its file alone: events.py takes a command that's
-    over in a moment too long to load, and _record_events, in the follower, asks it for each record."""
-    folder = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer")
+    over in a moment too long to load, and _record_events, in the follower, asks it for each record. Only an ordinary file of
+    this user's is read, as events.py does, and nothing is waited for: a pipe there may never end."""
+    folder, fd = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer"), None
     try:
-        with open(os.path.join(folder, "events.json"), encoding="utf-8") as f:
+        fd = os.open(os.path.join(folder, "events.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        with open(fd, encoding="utf-8", closefd=False) as f:
             entries = json.load(f)["sinks"].values()
         fams = [s.get("families") for s in entries if isinstance(s, dict)]      # (an entry may be anything: a hand edit)
         return any(isinstance(x, list) and "actions" in x for x in fams)
     except Exception:                   # (none, or a file events.py can't read either)
         return False
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _record_events():
