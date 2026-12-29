@@ -404,6 +404,53 @@ def sealed_whole(td):
         check("...and otherwise deletes both", rc == 0 and files() == [] and "work" not in v.payload()["sessions"], (rc, out, files()))
 
 
+def cut_short(td):
+    """A session's save or load that's stopped, or runs out of time, is an error, whatever its ssh had ended with by then (a program that ssh
+    started can hold its output open for longer)."""
+    def held(v, *argv, asks=None):
+        """The command, once its ssh has ended that way with its stderr still open."""
+        open(os.path.join(v.stubdir, "held-open-next"), "w").close()
+        c = subprocess.Popen([v.bin, "session", *argv, "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        if asks:
+            v.unlocked.expect(f"Type {asks} to allow")
+            v.unlocked.send(asks + "\n")
+        end, state = time.time() + 60, ""
+        while not state.startswith("Z") and time.time() < end:
+            time.sleep(0.05)
+            pid = next((x["pid"] for x in reversed(v.calls()) if x.get("kind") == "session:held"), None)
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout if pid else ""
+        return c
+
+    def ended(v, c, op):
+        out = c.communicate(timeout=120)[0]
+        rec = [x for x in v.audit() if x["op"] == op][-1]
+        return c.returncode, json.loads(out or "{}").get("reason"), rec["result"], rec.get("reason")
+    with ts.OwnVault(td, "late") as late, ts.OwnVault(td, "cut") as v:
+        p = late.payload()
+        p["sessions"]["ck"] = {"vm": "vm", "profile": "prof1", "saved_at": "2026-12-01T00:00:00Z", "bytes": 1024, "loads": 0, "kind": "cookies",
+                               "sites": ["localhost"], "approval": "session"}
+        late.put_payload(p)
+        late.unlock()
+        look = held(late, "load", "ck")                         # (the look at the profile's cookies has 30 s; the rest goes on meanwhile)
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+        v.unlock()
+        saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
+        got = []
+        for argv, asks, op in ((["save", "new", "--profile", "prof1"], "new", "session_save"), (["load", "work"], "work", "session_load")):
+            if not v.unlocked:
+                v.unlock()
+            c = held(v, *argv, asks=asks)
+            v.unlocked.send("\x03")
+            got.append(ended(v, c, op))
+            v.lock()
+        check("a session's save and its load, stopped at the unlock terminal after ssh had ended: an error (exit 4), not a refusal",
+              saved.returncode == 0 and got == [(4, "interrupted", "error", "interrupted")] * 2, (saved.stderr, got))
+        got = ended(late, look, "session_load")
+        check("...and one that ran out of time", got == (4, "the VM didn't finish in time", "error", "the VM didn't finish in time"), got)
+
+
 def later_fields(td):
     """What a later version adds to the vault stays there when this one saves it, whichever command does (an unlock process goes on after
     an update until it locks), with the record it's in and no longer than that. (Two of the names here are also words in the vault's own
@@ -477,7 +524,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (sealed_whole, later_fields):
+        for checks in (sealed_whole, cut_short, later_fields):
             checks(td)
     finally:
         for p in procs:

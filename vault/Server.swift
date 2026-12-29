@@ -2411,9 +2411,10 @@ final class UnlockServer {
         if let why = sealedSessionRefusal(r) { return finish("session_save", fields, failed(why), who, approval: approval) }
         if r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
             // The VM's own words never go into a result or the audit log here: only what this process knows.
-            let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large"
-                : sessionFailure(r.status, profile: profile, saving: true)
-            return finish("session_save", fields, r.status == 4 ? denied(why) : failed(why), who, approval: approval)
+            // (The exit status of a run that was cut short says nothing: ssh may have ended before a program it started did.)
+            let cut = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large" : nil
+            let why = cut ?? sessionFailure(r.status, profile: profile, saving: true)
+            return finish("session_save", fields, cut == nil && r.status == 4 ? denied(why) : failed(why), who, approval: approval)
         }
         do {
             try ensurePrivateDir(paths.sessions)
@@ -2575,8 +2576,9 @@ final class UnlockServer {
     /// loaded earlier, and its stderr could carry any of them: only this process's own words go on.
     private func loadProblem(_ r: ProcResult, _ profile: String) -> [String: Any]? {
         if let why = sealedSessionRefusal(r) { return failed(why) }
-        guard r.interrupted || r.timedOut || r.status != 0 else { return nil }
-        let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
+        if r.interrupted || r.timedOut { return failed(r.interrupted ? "interrupted" : "the VM didn't finish in time") }     // (as in a save)
+        guard r.status != 0 else { return nil }
+        let why = sessionFailure(r.status, profile: profile, saving: false)
         return r.status == 4 || r.status == 5 ? denied(why) : failed(why)
     }
 }

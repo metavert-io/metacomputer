@@ -295,6 +295,14 @@ elif rec["user"] == "mcproxy":
     import time
     while True:
         time.sleep(60)
+elif flag("held-open-next"):
+    # A step of a session whose ssh has ended ("Chrome is using the profile"), while a program it started still holds its stderr (a
+    # tunnel's, say, that takes its time to go).
+    import subprocess
+    rec["kind"], rec["pid"] = "session:held", os.getpid()
+    subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    log()
+    sys.exit(4)
 elif flag("remember-session-next"):
     # A sealed-session save or load (or a cookie check) that the VM answers with a remembered password on stderr, and an
     # exit status no step uses.
