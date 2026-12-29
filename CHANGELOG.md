@@ -146,6 +146,22 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`metacomputer secrets approve ID` says when the code it approved wasn't filled**, or its link not opened, and why. The
   request stays approved until it expires: `metacomputer secrets fill --request ID` can try again.
 - A one-time code that runs out of the unlock's time says that the vault locked (exit 3), not that its request expired.
+- **After Cloudflare stopped a computer by itself, `start` brings back its newest snapshot, a checkpoint's or the
+  baseline's too**, not only that of the last stop. Computers you have already get this as well: `start` looks for the
+  newest one. There it can't always tell whether a checkpoint is newer than the snapshot of the last stop, or than a
+  checkpoint that you restored. It then goes back to that one, and `status` and `start` name the checkpoint, with the
+  command that goes back to it.
+- **On Cloudflare, idle stops that failed are counted from the last connection.** Only three in a row with no connection
+  in between leave the end to Cloudflare's own timeout, which saves nothing. This is in the computer's Worker too: only
+  computers made from this version on have it.
+- **A `net egress` that fails on a sandbox service says what's true**: that the setting wasn't changed, and the command
+  that shows what's in force. `net status` also shows what the next start has when that's something else.
+- **The command that a refused `net allow --exact` or `net remove --exact` gives you for your own terminal keeps
+  `--exact`** (Fly Sprites and Vercel Sandbox).
+- **The commands in the messages about a computer in a sandbox service name it** (`metacomputer --vm NAME start`), so
+  that they're right when it isn't your default one.
+- **`vm create --on sprites` also refuses a link that leads to a path with a space in it**, before anything is made: the
+  vault goes by the path that the link leads to. Put the command itself in a folder without spaces, as the message says.
 
 ### Security
 
@@ -237,6 +253,27 @@ All notable changes to metacomputer are recorded here. The format follows
   passphrase after the update, which names each one. v0.10.0 and earlier kept them until they expired. The vault doesn't
   say whose account a rule was made for, so a rule also goes when you only gave the same account a new password. If you
   still want it, make it again with `metacomputer secrets rule add`.
+- **The connection brokers of Vercel and Cloudflare computers listen in your account's own temporary folder**, no longer
+  in the shared `/tmp`, and each end makes sure that the other is your account's before anything is said: a program whose
+  account can't be told is refused too. If your vault is bound to such a computer, run `metacomputer --vm NAME secrets
+  bind` again after this update: until then the vault refuses to use it. One that was running during the update needs
+  `metacomputer --vm NAME start` first, which replaces its broker: connections open to it are cut, and your agent's tools
+  connect again by themselves.
+- **A change of a Vercel computer's network waits for a session that's still starting**, about a minute, and is refused
+  when it goes on starting: make it again once `status` says that the computer runs (a start from a checkpoint takes
+  minutes). Whether it lets out more, and so runs only at your own terminal, is judged then, on what that session has.
+  The policy is read back from the running session itself, not only from the sandbox. Restoring a checkpoint waits the
+  same way.
+- **`net remove` never says it closed a name that stays open** (Fly Sprites, Vercel Sandbox and Cloudflare). A name that
+  isn't on the allowlist, or that a `*.name` left on it still covers, is refused (exit 3) and nothing changes; the answer
+  gives the command that closes it. A script that removes names which may be gone already has to expect that. On Fly
+  Sprites and Vercel, `net remove NAME --exact` takes off the name itself and leaves its subdomains.
+- **`vm create --on cloudflare` goes on only with a Worker that it read back as its own.** When Cloudflare shows none
+  within 20 seconds of the upload, the build stops there and says so.
+- **When a `net egress` on Cloudflare fails halfway, the next start lets out no more than what's in force or what you
+  asked for**, and a name whose `net allow` or `net remove` failed halfway counts as let out in `net status` until a
+  later change has worked. This is in the computer's Worker, which is uploaded when the computer is made. One made
+  before this version doesn't have it: there the error says what the next start has, and `net status` how to go back.
 
 ## [0.11.0] - 2026-12-28
 

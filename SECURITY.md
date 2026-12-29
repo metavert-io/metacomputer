@@ -3162,11 +3162,14 @@ the first connection, read over Vercel's authenticated API), with these differen
   environment of the command that needs Vercel, are taken off every program's environment first thing (as every
   provider's credentials are) and reach `lib/remote.py`, and from it the computer's **broker**
   (`providers/vercel/broker.py`) on its standard input: never its arguments, its environment, a file or a log. ssh,
-  the hub, the vault and every helper reach the sandbox through the broker's socket (0600, in a 0700 folder of the
-  account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
-  it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
-  command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
-  printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
+  the hub, the vault and every helper reach the sandbox through the broker's socket, which carries SSH connections to
+  that one sandbox, answers whether it's still the computer's own, and does nothing else: no request can make it act
+  on another sandbox, run another command or hand out the token. The socket is 0600, in a 0700 folder in the account's
+  own temporary folder, never the shared `/tmp`, where another account could make the folder first. Each end checks the
+  other before anything is said: the broker refuses a peer of another account, or one whose account can't be told, and
+  the programs that ask send nothing unless the folder is the account's alone and the program that answers is the
+  account's (`lib/brokersock.py`). What Vercel says is scrubbed of the token and the team's and project's IDs before
+  it's printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
   command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the
   providers above).
@@ -3194,13 +3197,15 @@ the first connection, read over Vercel's authenticated API), with these differen
   100.64/10, the gateway and names resolving to them, the metadata address refused, where Vercel's own allow-all lets
   them time out), `EGRESS=off` (deny-all: no name resolves, no address answers), or an allowlist of names (`net allow`,
   the same ranges refused; addresses can't be listed). A change of the sandbox alone doesn't reach a running session
-  (found live: the old policy stayed in force), so the running session's policy is changed, which Vercel also keeps
-  for the next ones, and read back. A change whose resulting policy lets out anything the one in force doesn't runs
-  only at your own terminal, judged on where it ends; the one exception is a computer's own setup opening it for its
-  packages, until its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic
-  for another site on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route
-  out). The manifest's `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is
-  locked off.
+  (found live: the old policy stayed in force), so the running session's own policy is changed, which Vercel also keeps
+  for the next ones, and both are read back. Whether a session that's still starting has a change can't be told: it's
+  waited for, and the change is refused when it goes on starting. A change whose resulting policy lets out anything the
+  one in force doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it
+  ends and, right before it's made, on what it takes the place of (a running session whose own policy Vercel doesn't say
+  counts as one that lets out nothing); the one exception is a computer's own setup opening it for its packages, until
+  its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic for another site
+  on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route out). The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **SSH only through Vercel's API.** sshd listens on the sandbox's own loopback; each connection is a command the
   broker runs through Vercel's API (`/opt/metacomputer/vercel/relay`, as Vercel's `ubuntu` account), then
   metacomputer's own keys and the pinned host key. No port is published (a published port is a public URL Vercel
@@ -3234,9 +3239,10 @@ the first connection, read over Vercel's authenticated API), with these differen
 ## Cloudflare Containers
 
 A computer can be a Cloudflare container ([docs/cloudflare.md](docs/cloudflare.md)): an Ubuntu microVM run by a
-control Worker that metacomputer deploys into your own Cloudflare account, one per computer. It's a computer elsewhere
-as above (the Mac stays the controller; keys of its own; a host key pinned before the first connection, read over the
-Worker's signed channel), with these differences:
+control Worker that metacomputer deploys into your own Cloudflare account, one per computer: `vm create` uploads it once,
+and an update of metacomputer doesn't change it, so what's said of the Worker here holds for a computer made by this
+version. It's a computer elsewhere as above (the Mac stays the controller; keys of its own; a host key pinned before
+the first connection, read over the Worker's signed channel), with these differences:
 
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing
@@ -3247,6 +3253,7 @@ Worker's signed channel), with these differences:
   kept 0600 beside its SSH keys (`~/.ssh/metacomputer-NAME/cloudflare-key`, refused if it's a link or readable by
   anyone else), uploaded once as the Worker's secret, read only by `lib/remote.py`, and handed to the computer's
   **broker** (`providers/cloudflare/broker.py`) on its standard input: never its arguments, its environment or a log.
+  Its socket is kept as a Vercel computer's broker's is, with the same checks at each end (above).
   The key never travels: each request carries an HMAC-SHA256 of its method, path, query, time, a one-time nonce and
   body's hash, which the Worker checks in constant time (WebCrypto's verify) within 300 s of its own clock; a request
   without a valid one is refused (401) before it reaches the computer (checked live: a wrong key, no signature, a GET),
@@ -3303,16 +3310,20 @@ Worker's signed channel), with these differences:
   container runs (one function, every start path: a user's start, a restore, a restart for an egress change, the
   refresh, which starts it with the internet off); a change between the internet and off restarts the container (its
   disk snapshotted first); within off and allowlists, changes apply live (a name taken off is re-registered to the deny
-  handler: the runtime can't remove one while it runs). A change whose resulting egress lets out anything the one in
-  force doesn't runs only at your own terminal, judged on where it ends; the one exception is a computer's own setup
-  opening it for its packages, until its setup has finished. The manifest's `outside_egress` claims what was checked
-  and nothing more. The browsers' own DNS over HTTPS is locked off.
+  handler: the runtime can't remove one while it runs). A change is recorded for the next start once it's in force, or
+  once its restart has stopped the container: until then the record lets out only what both settings do, so one that
+  fails before that widens no later start. A name whose change fails between its two handlers (HTTPS, then HTTP) counts as
+  let out, and has both set again by the next change. A change whose resulting egress lets out anything the one in force
+  doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it ends; the one
+  exception is a computer's own setup opening it for its packages, until its setup has finished. The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **A stop is a power cut for programs, and Cloudflare may make one.** The stop ends the desktop's programs, snapshots
   the disk and only then ends the container; a snapshot that fails stops nothing, and a container Cloudflare doesn't
   end after it is recorded and said as it is (stopping: the disk saved, still running), tried again every minute. Cloudflare can end a container
   without warning: what changed since the last snapshot is lost, and the Worker says so. The idle stop is the Worker's
   (no connection for `IDLE_STOP` minutes: a snapshot, then the stop); the container's own inactivity timeout,
-  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times.
+  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times in a row,
+  with no connection in between.
 - **Snapshots can't be deleted.** Cloudflare keeps each 30 days after it was made or last restored and refuses to
   delete one through its API. The Worker renews the ones the computer keeps before they expire, running or stopped
   (in a container of its own, so a running computer isn't interrupted), trying a failed renewal again with a back-off

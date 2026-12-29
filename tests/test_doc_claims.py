@@ -6440,6 +6440,19 @@ CLAIMS = [
      lambda m: "    leave_group()\n    return run(argv[1:], parent=parent, check=check, want=want)" in raw("lib/proxywrap.py") and "os.setsid()" in raw("lib/proxywrap.py")
      and "if parent <= 1 or os.getppid() != parent or stop:" in raw("lib/proxywrap.py")
      and "_ = setsid()" in raw("vault/Guest.swift") and "WRAPPER = (sys.executable, os.path.join(LIB, \"proxywrap.py\"))" in raw("lib/remote.py")),
+    ("SECURITY.md", r"The socket is 0600, in a 0700 folder in the account's\s+own temporary folder, never the shared `/tmp`.*?"
+                    r"the programs that ask send nothing unless the folder is the account's alone and the program that answers is the\s+account's",
+     lambda m: 'os.path.join(runtime_dir(), f"mcomp-{kind}")' in raw("lib/brokersock.py")
+     and "own = os.confstr(_CS_DARWIN_USER_TEMP_DIR)" in raw("lib/brokersock.py")
+     and "return uid if version == 0 else None" in raw("lib/brokersock.py")
+     and in_order(raw("lib/brokersock.py").split("def ask(", 1)[1], "if not private(os.path.dirname(sock_path)):", "c.connect(sock_path)",
+                  "if peer_uid(c) != os.getuid():", "c.sendall(")
+     and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
+                      "c, why, step = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
+    ("docs/cloudflare.md", r"Its control Worker isn't updated either: `vm create` uploads it, once, so what a later version does better in it is "
+                           r"there only for computers made from then on", lambda m: worker_uploaded_once()),
+    ("SECURITY.md", r"`vm create` uploads it once, and an update of metacomputer doesn't change it, so what's said of the Worker here holds "
+                    r"for a computer made by this version", lambda m: worker_uploaded_once()),
     ("SECURITY.md", r"An SSH connection asks in its\s+own ProxyCommand, right before its tunnel starts \(`lib/proxywrap.py --id`\)",
      lambda m: 'return ("--id", st["instance"], "--check", str(len(chk)), *chk)' in raw("providers/sprites/remote.py")
      and "wrapper = (*WRAPPER, *h.connect_wrapper(sys.modules[__name__], args, ep))" in raw("lib/remote.py")
@@ -6483,10 +6496,11 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
-    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing\. "
+    ("docs/sprites.md", r"The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and makes nothing\. "
                         r"(Put the command itself \(a copy, not a link\) in a folder without spaces, and set `SPRITE_CLI` to its path there): "
                         r"the vault goes by the path a link leads to",
-     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     lambda m: in_order(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"), 'p = sprites.cli_path({"SPRITE_CLI": sys.argv[2]})',
+                        'sprites.cli_path({"SPRITE_CLI": os.path.realpath(p)})', "rlines=")
      and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")
      and "let tp = URL(fileURLWithPath: absolutePath(t)).resolvingSymlinksInPath().path\n" in raw("vault/Commands.swift")
      and m[1][1:] in doc("CHANGELOG.md")
@@ -9661,6 +9675,12 @@ def owner_looked_first():
                 "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: ",
                 "SSH sign-in with a password, which the server's own settings would keep on "))
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
+
+
+def worker_uploaded_once():
+    """Cloudflare's control Worker is uploaded in one place, where a computer is made."""
+    calls = "".join(raw(f"providers/cloudflare/{f}") for f in sorted(os.listdir(os.path.join(LAB, "providers", "cloudflare"))) if f.endswith(".py"))
+    return calls.count(".upload(") == 1 and "rest.upload(worker, modules, " in function_src("providers/cloudflare/adapter.py", "Cloudflare.create")
 
 
 def stop_cleared():

@@ -196,9 +196,11 @@ export function checkIdle(m) {
 
 export const backstopMs = (idleMin) => Math.min(360, idleMin + BACKSTOP_MIN) * MINUTE;
 
+// v: 2 since a checkpoint becomes its latest snapshot, so that one is always its newest state. In a record of version 1 a
+// checkpoint can be newer than it: the Mac, which status tells the version, looks for one (adapter.py newer_checkpoint).
 export function newRecord(env) {
   return {
-    v: 1, computer: String(env.MCOMP_COMPUTER || ""), op: String(env.MCOMP_OP || ""),
+    v: 2, computer: String(env.MCOMP_COMPUTER || ""), op: String(env.MCOMP_OP || ""),
     size: SIZES.includes(env.MCOMP_SIZE) ? env.MCOMP_SIZE : "standard-3", idle_min: 15,
     internet: true, allow: [], state: "never", latest: null, snaps: {}, checkpoints: {}, dropped: [],
     setup_done: false, ever_started: false, force: null, lost: null, last_activity: 0, idle_failures: 0,
@@ -222,10 +224,11 @@ export function egressWord(internet, allow) {
   return internet ? "internet" : (allow && allow.length ? "allowlist" : "off");
 }
 
-// How a running container gets from what's in force (force: {internet, names: {name: "allow"|"deny"}}) to what's
-// wanted. Switching the internet on or off needs a new container (the platform sets it at start only); otherwise
+// How a running container gets from what's in force (force: {internet, names: {name: "allow"|"changing"|"deny"}}) to
+// what's wanted. Switching the internet on or off needs a new container (the platform sets it at start only); otherwise
 // handlers are added or replaced live (one can't be removed while it runs: an allowed name taken off is replaced by
-// the deny handler), unless the container would need more names than it may have.
+// the deny handler), unless the container would need more names than it may have. "changing": a change failed between a
+// name's two handlers, so they're set again whichever way it's wanted now.
 export function planNet(force, want) {
   if (!force) return { restart: false, register: [], atStart: true };
   if (force.internet !== want.internet) return { restart: true, register: [] };
@@ -233,10 +236,16 @@ export function planNet(force, want) {
   const names = force.names || {};
   const register = [];
   for (const n of want.allow) if (names[n] !== "allow") register.push([n, "allow"]);
-  for (const [n, k] of Object.entries(names)) if (k === "allow" && !want.allow.includes(n)) register.push([n, "deny"]);
+  for (const [n, k] of Object.entries(names)) if (k !== "deny" && !want.allow.includes(n)) register.push([n, "deny"]);
   const total = new Set([...Object.keys(names), ...want.allow, SENTINEL]).size;
   if (total > MAX_NAMES) return { restart: true, register: [] };
   return { restart: false, register };
+}
+
+// What two egress settings both let out.
+export function bothLet(a, b) {
+  if (a.internet) return b;
+  return b.internet ? a : { internet: false, allow: a.allow.filter((n) => b.allow.includes(n)) };
 }
 
 // The intercepts a start registers before the container runs: none with the internet on; with it off, the sentinel
