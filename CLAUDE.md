@@ -747,7 +747,8 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main); the same
   commit pins the MCP Bundle (`scripts/build-mcpb.py`, reproducible: stored, sorted, 1980-01-01, fixed modes) in
   server.json: its version and `packages[0]` (mcpb, the release asset's URL, its SHA-256, stdio). After
-  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` builds the bundle again from the merge
+  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` runs `check-public.sh -a` on the merge commit's
+  own files and history (a clone of its own: the checkout may not have them), builds the bundle again from the merge
   commit's files (`git archive`) and refuses unless it's the pinned one, then tags the merge commit (annotated),
   pushes the tag and checks that get.sh's dry run installs it; `--draft-release` makes a draft GitHub Release only,
   with the bundle attached, never a published one (publishing is the owner's call). Last, `--tag` (and its dry run)

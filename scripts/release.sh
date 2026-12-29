@@ -14,7 +14,8 @@
 #          opens a pull request against main (gh) and switches back to main. Merging the PR is up to you.
 #
 #   scripts/release.sh VERSION --tag [--draft-release] [--dry-run]
-#       2. After the PR is merged: builds the MCP Bundle again from the merge commit's own files (git archive) and
+#       2. After the PR is merged: runs scripts/check-public.sh -a on the merge commit's own files and history (this
+#          checkout needn't have them), builds the MCP Bundle again from its files (git archive) and
 #          refuses unless it's the one that commit's server.json pins, byte for byte; then tags the merge commit
 #          vVERSION (annotated), pushes the tag, and runs get.sh's
 #          dry run (the get.sh on origin/main, which the one-line install downloads) in a temporary HOME to
@@ -111,9 +112,19 @@ tag_free() {
   fi
   ok "$TAG is free and newer than ${last:-every tag (there are none)}"
 }
-check_public() { # standalone, gated on its exit code (never piped)
-  say "  scripts/check-public.sh -a"
-  if "$ROOT/scripts/check-public.sh" -a; then
+check_public() { # [COMMIT]: this checkout, or COMMIT's own files and history; standalone, gated on its exit code (never piped)
+  local where=()
+  if [ -n "${1:-}" ]; then
+    # In a clone of its own, checked out there: this checkout may not have that commit in any of its branches.
+    { git clone -q --shared --no-checkout "$ROOT" "$TMP/tagged" && git -C "$TMP/tagged" checkout -q --detach "$1"; } \
+      || die "couldn't lay out ${1:0:12}'s files for the publish check"
+    if [ -e local/publish-denylist.txt ] || [ -L local/publish-denylist.txt ]; then      # (your own words: no commit has them)
+      { mkdir -p "$TMP/tagged/local" && cp local/publish-denylist.txt "$TMP/tagged/local/"; } || die "couldn't read local/publish-denylist.txt"
+    fi
+    where=(-r "$TMP/tagged")
+  fi
+  say "  scripts/check-public.sh -a${1:+, on the files and history of ${1:0:12}}"
+  if "$ROOT/scripts/check-public.sh" ${where[@]+"${where[@]}"} -a; then
     ok "check-public: nothing found"
   else
     die "scripts/check-public.sh -a didn't pass (above), so nothing was released" \
@@ -168,7 +179,7 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
     || die "the CHANGELOG at ${sha:0:12} has no '## [$VERSION] - DATE' section"
   section_of "$TMP/CHANGELOG.md" "$VERSION" > "$TMP/notes.md"
   ok "the CHANGELOG at ${sha:0:12} has [$VERSION]"
-  check_public
+  check_public "$sha"
   # The MCP Bundle: built again from the merge commit's own files (what the tag will hold), it must be the one that
   # commit's server.json pins, byte for byte (its build is reproducible), or nothing is tagged.
   git show "$sha:server.json" > "$TMP/server.json" 2>/dev/null || die "no server.json in ${sha:0:12}"

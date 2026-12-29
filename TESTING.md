@@ -3703,7 +3703,8 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   again before the push, pushes that branch (origin's main untouched), opens the PR against
   main and leaves the checkout on a clean main; a second run is refused;
 - `--tag` is refused before the PR is merged, when the merge commit isn't on
-  origin/main, and when the merge commit's files (`git archive`) make another bundle than its
+  origin/main, when the real `scripts/check-public.sh` finds a word of the owner's own list in the merge commit's files,
+  which this checkout doesn't have (its main isn't brought up to date), and when the merge commit's files (`git archive`) make another bundle than its
   server.json pins (a file the bundle is made from changed after the PR: nothing tagged or
   drafted); its dry run changes nothing and shows the bundle's check and what get.sh picks today; then an
   annotated tag on the merge commit, pushed, get.sh's dry run (origin/main's, in a

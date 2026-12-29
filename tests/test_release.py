@@ -14,7 +14,8 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
 - the real run: [Unreleased] moved to [VERSION] - DATE under a new empty [Unreleased], committed on
   release-vVERSION, check-public run again before the push, the branch pushed (main untouched), the PR opened
   against main, and the checkout back on a clean main;
-- --tag: refused before the PR is merged, or when the merge commit isn't on origin/main; its dry run changes
+- --tag: refused before the PR is merged, when the merge commit isn't on origin/main, or when the publish check (the real
+  one) finds something in that commit's own files, which this checkout doesn't have; its dry run changes
   nothing; then an annotated tag on the merge commit, pushed, get.sh's dry run (from origin/main, in a temporary
   HOME) picking it, and with --draft-release a GitHub Release made only as a draft; a second --tag is refused.
 - Every generator's --check (release.sh's GENERATOR_CHECKS, stand-ins that log): run before the suites, a failing one
@@ -147,6 +148,7 @@ class World:
         self.prs = os.path.join(td, "prs.json")
         fakebin = os.path.join(td, "bin")
         write(os.path.join(fakebin, "gh"), GH, 0o755)
+        write(os.path.join(fakebin, "gitleaks"), "#!/bin/sh\nexit 0\n", 0o755)      # (it finds nothing)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "MCOMP_"))}
         self.env.update(PATH=fakebin + ":" + os.environ.get("PATH", "/usr/bin:/bin"), HOME=os.path.join(td, "home"),
                         STUB_GEN_LOG=self.logs["gen"],
@@ -174,6 +176,7 @@ class World:
         # what the MCP Bundle is made from (scripts/build-mcpb.py, the real one), and the registry's entry it's pinned in
         for f in ("scripts/build-mcpb.py", "lib/gensafe.py", "plugin/.claude-plugin/plugin.json",
                   "plugin/icon.png", "LICENSE", "server.json",
+                  "scripts/check-public.allow",
                   "scripts/release-channels.py"):              # the channel checklist --tag prints (the real one)
             os.makedirs(os.path.dirname(os.path.join(self.work, f)), exist_ok=True)
             shutil.copy2(os.path.join(LAB, f), os.path.join(self.work, f))
@@ -373,6 +376,21 @@ def tag(w):
     r = w.release("0.3.0", "--tag")
     check("a merge commit that isn't on origin/main is refused", r.returncode != 0 and "isn't on origin/main" in r.stderr,
           r.stderr[-300:])
+    # From here on the real publish check, with a word of the owner's own list, which no commit has. This checkout's main isn't
+    # brought up to date after the merge, so what came with it is in none of its files or branches.
+    write(os.path.join(w.work, "scripts", "check-public.sh"), open(os.path.join(LAB, "scripts", "check-public.sh")).read(), 0o755)
+    write(os.path.join(w.work, "local", "publish-denylist.txt"), "heliotrope\n")
+    write(os.path.join(m, "notes.txt"), "a heliotrope\n")
+    w.git("-C", m, "add", "notes.txt")
+    w.git("-C", m, "commit", "-q", "-m", "a private word, added in the review")
+    w.git("-C", m, "push", "-q", "origin", "main")
+    write(w.prs, json.dumps([{"number": 99, "state": "MERGED", "mergeCommit": {"oid": w.git("-C", m, "rev-parse", "HEAD")},
+                              "url": "https://example.invalid/pull/99"}]))
+    r = w.release("0.3.0", "--tag", "--dry-run")
+    check("--tag refuses a merge commit with something private in its files, which this checkout doesn't have", r.returncode != 0
+          and "notes.txt:1: [deny-list: heliotrope]" in r.stdout and "check-public.sh -a didn't pass" in r.stderr
+          and "would run" not in r.stdout, (r.returncode, (r.stdout + r.stderr)[-700:]))
+    os.remove(os.path.join(m, "notes.txt"))
     # a file the bundle is made from changes after the PR (here a commit on main named as the merge): another bundle
     write(os.path.join(m, "LICENSE"), open(os.path.join(m, "LICENSE")).read() + "\nchanged\n")
     w.git("-C", m, "commit", "-q", "-am", "the license changes after the release PR")
@@ -397,6 +415,8 @@ def tag(w):
     check("…after building the bundle again from the merge commit's files: the one its server.json pins",
           f"the bundle built from {sha[:12]}'s files is the one its server.json pins" in r.stdout
           and "metacomputer-0.3.0.mcpb" in r.stdout, r.stdout[-800:])
+    check("…and the publish check on that commit's files and history, wherever this checkout is", "check-public: nothing found" in r.stdout
+          and f"scripts/check-public.sh -a, on the files and history of {sha[:12]}\n" in r.stdout, r.stdout[:800])
     checklist(w, r.stdout, sha, "the dry run")
     r = w.release("0.3.0", "--tag", "--draft-release")
     out = r.stdout + r.stderr
@@ -474,7 +494,6 @@ def publish_check(w):
     counted as nothing found."""
     print("the publish check")
     mail, lists = "anna" + "@" + "mail-host.net", os.path.join(w.td, "lists")
-    write(os.path.join(w.td, "bin", "gitleaks"), "#!/bin/sh\nexit 0\n", 0o755)
     os.makedirs(lists)
 
     def commit(d, said):
