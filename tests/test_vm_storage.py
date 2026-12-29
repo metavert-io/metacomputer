@@ -514,27 +514,30 @@ def linked_checkout_checks(td):
 
 
 def other_spelling_checks(td):
-    print("\nMCOMP_CONFIG naming a settings file of this checkout, its folder spelled another way: that VM, never a second one")
+    print("\nMCOMP_CONFIG naming a settings file of this checkout, spelled another way: that VM, never a second one")
     b = Lab(td, "spelled")
     gws = {}
     try:
         b.settings("config/vms/demo.env", "VM_NAME=demo\nBASELINE_NAME=demo-baseline\nSSH_PORT=2401\nVNC_PORT=6101\n")   # (as vm create writes it)
         link, upper = os.path.join(td, "a link to config"), os.path.join(b.co, "CONFIG")
         os.symlink(os.path.join(b.co, "config"), link)
-        ways = [("through a link", link, "vms")]
+        ways = [("its folder through a link", os.path.join(link, "vms", "demo.env"), os.path.join(link, "local.env"))]
         if os.path.isdir(upper):
-            ways.append(("in another case", upper, "VMS"))
+            ways += [("its folder in another case", os.path.join(upper, "VMS", "demo.env"), os.path.join(upper, "local.env")),
+                     ("its own name in another case", os.path.join(b.co, "config", "vms", "demo.ENV"),
+                      os.path.join(b.co, "config", "LOCAL.ENV")),
+                     ("its folder and its name in another case", os.path.join(upper, "VMS", "DEMO.env"),
+                      os.path.join(upper, "Local.env"))]
         else:
             print("  (this disk tells capitals from small letters: the checks in another case were skipped)")
-        for way, config, vms in ways:
-            for name, rel, path in (("demo", "config/vms/demo.env", os.path.join(config, vms, "demo.env")),
-                                    ("mainvm", "config/local.env", os.path.join(config, "local.env"))):
+        for way, demo, main_vm in ways:
+            for name, rel, path in (("demo", "config/vms/demo.env", demo), ("mainvm", "config/local.env", main_vm)):
                 b.reset([dict(name="mainvm", status="running"), dict(name="demo", status="running")])
                 env = b.env(MCOMP_CONFIG=path, MCOMP_STOP_DEADLINE="0")
                 r = b.run("vm", "list", "--json", env=env)
                 d = json.loads(r.stdout) if r.returncode == 0 else {}
                 got = [(v["name"], v["settings"], v["selected"]) for v in d.get("vms", [])]
-                check(f"{rel}, its folder {way}: vm list has each VM once, {name} the one chosen, and no problem",
+                check(f"{rel}, {way}: vm list has each VM once, {name} the one chosen, and no problem",
                       got == [("mainvm", "config/local.env", name == "mainvm"), ("demo", "config/vms/demo.env", name == "demo")]
                       and d.get("problems") == [], (got, d.get("problems"), r.stderr[-300:]))
                 gws = {n: stand_in_gateway(os.path.join(os.path.realpath(b.co), *run))
@@ -1736,14 +1739,17 @@ else echo "REFUSED $MC_REFUSAL"; fi
 
 
 def other_spellings(co):
-    """This checkout's settings files with their folder in another case, where this disk takes both: {the matrix's words
-    for it: (its path, the words for the same file by its own name)}."""
+    """This checkout's settings files with their folder or their own name in another case, where this disk takes both:
+    {the matrix's words for it: (its path, the words for the same file by its own name)}."""
     if not os.path.isdir(os.path.join(co, "CONFIG", "VMS")):
         return {}
-    return {f"MCOMP_CONFIG {odd} (its folder in another case)": (os.path.join(co, *odd.split("/")), f"MCOMP_CONFIG {plain}")
+    return {f"MCOMP_CONFIG {odd} (in another case)": (os.path.join(co, *odd.split("/")), f"MCOMP_CONFIG {plain}")
             for odd, plain in (("CONFIG/VMS/work.env", "config/vms/work.env"),
                                ("config/VMS/archive/work.env", "config/vms/archive/work.env"),
-                               ("CONFIG/local.env", "config/local.env"))}
+                               ("CONFIG/local.env", "config/local.env"),
+                               ("config/vms/work.ENV", "config/vms/work.env"),
+                               ("CONFIG/VMS/WORK.env", "config/vms/work.env"),
+                               ("config/LOCAL.ENV", "config/local.env"))}
 
 
 def settings_choice_cases(td, co):
@@ -1773,14 +1779,15 @@ def settings_choice_cases(td, co):
             "MCOMP_CONFIG config/vms/.env": os.path.join(vms, ".env"),
             "MCOMP_CONFIG config/vms/missing.env": os.path.join(vms, "missing.env"),
             "MCOMP_CONFIG config/local.env": local}
-    spelled = {what: path for what, (path, _) in other_spellings(co).items()}
-    cfgs.update(spelled)
-    odd_work, odd_sub = (next((p for p in spelled.values() if p.endswith(end)), None) for end in ("/VMS/work.env", "/archive/work.env"))
+    spelled = other_spellings(co)
+    cfgs.update({what: path for what, (path, _) in spelled.items()})
+    odd_work, odd_sub = ([path for path, plain in spelled.values() if plain.endswith(end)]
+                         for end in (" config/vms/work.env", "/archive/work.env"))
     out = []
     for vm in ("", "metacomputer", "work"):
         for cl, cfg in cfgs.items():
             for dv in (("", None), ("default-vm work", "work\n")) if not vm and not cl else (("", None),):
-                wset = works if (vm == "work" or cfg and cfg in (work, alias, odd_work) or (cfg and "/../" in cfg) or dv[1]) \
+                wset = works if (vm == "work" or cfg in (work, alias, *odd_work) or (cfg and "/../" in cfg) or dv[1]) \
                     else {"no work.env": None}
                 mset = metas if (vm == "metacomputer" or cfg == meta) else {"no metacomputer.env": None}
                 for ll, lt in locals_.items():
@@ -1791,7 +1798,7 @@ def settings_choice_cases(td, co):
                             for odd in (os.path.join(vms, "-bad.env"), os.path.join(vms, ".env")):
                                 files[odd] = "SSH_PORT=2413\nVNC_PORT=6113\n" if cfg == odd else None
                             files[alias] = ("link", work) if cfg == alias else None
-                            files[sub] = "SSH_PORT=2414\nVNC_PORT=6114\n" if cfg and cfg in (sub, odd_sub) else None
+                            files[sub] = "SSH_PORT=2414\nVNC_PORT=6114\n" if cfg in (sub, *odd_sub) else None
                             env = {}
                             if vm:
                                 env["MCOMP_VM"] = vm
@@ -1871,12 +1878,13 @@ def settings_choice_checks(td):
             print("    " + d.replace(b.co, "CO").replace(td, "TD"))
         check(f"strict_choice chooses what mc_load_settings chooses, refusals included, in every one of {len(cases)} cases",
               not differ and len(cases) > 200, f"{len(differ)} disagree")
-        # A settings file of this checkout, its folder spelled in another case: the answer the file's own name gets.
+        # A settings file of this checkout, its folder or its own name in another case: the answer that file gets by its
+        # own name.
         twins = [(label, label.replace(what, plain)) for what, (_, plain) in other_spellings(b.co).items()
                  for label in answers if what in label]
         wrong = [(label, answers[label], answers.get(twin)) for label, twin in twins if answers[label] != answers.get(twin)]
-        check(f"MCOMP_CONFIG naming a settings file of this checkout with its folder in another case: chosen, or refused, as "
-              f"the file by its own name is, on both sides, in every one of {len(twins)} cases",
+        check(f"MCOMP_CONFIG naming a settings file of this checkout in another case: chosen, or refused, as the file by its "
+              f"own name is, on both sides, in every one of {len(twins)} cases",
               not wrong and (len(twins) > 80 or not other_spellings(b.co)), (len(wrong), wrong[:3]))
         # config/vms/ that can't be entered: both refuse in words of their own (never every file taken for one in a
         # folder under it, as an empty prefix would make it).
@@ -1912,14 +1920,23 @@ def settings_choice_checks(td):
               "after a missing folder, a file or a dangling link)",
               r.stdout.splitlines() == mine, list(zip(odd, r.stdout.splitlines(), mine)))
         # mc_given_config and lib/labconfig.py's mirror of it: the same name for a path that leads into this checkout's
-        # config/ (from the folder it's used in, through a link, with .. or a doubled slash), and any other left alone.
+        # config/ (from the folder it's used in, through a link, with .. or a doubled slash, in another case), and any
+        # other left alone. What's in config/ under a name of its own is no settings file in another case: not a link
+        # there to one, nor another file, a missing one or one in a folder under config/vms/.
         write(os.path.join(b.co, "config", "vms", "work.env"), "SSH_PORT=2411\nVNC_PORT=6111\n")
+        write(os.path.join(b.co, "config", "local.env"), "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")
+        write(os.path.join(b.co, "config", "vms", "notes.txt"), "")
+        os.makedirs(os.path.join(b.co, "config", "vms", "archive"), exist_ok=True)
         os.symlink(os.path.join(b.co, "config"), os.path.join(td, "to-config"))
+        for own, to in (("mine.env", "vms/work.env"), ("vms/.old.env", "work.env"), ("vms/archive/old.env", "../work.env")):
+            os.symlink(to, os.path.join(b.co, "config", own))
         there = os.path.join(os.path.realpath(b.co), "config")
         into = {"config/vms/work.env": "vms/work.env", "./config//vms//work.env": "vms/work.env", "config/local.env": "local.env",
                 "bin/../config/vms/work.env": "vms/work.env", "config/vms/../vms/work.env": "vms/work.env",
                 "config/vms/gone.env": "vms/gone.env", os.path.join(td, "to-config", "vms", "work.env"): "vms/work.env",
-                os.path.join(td, "to-config", "local.env"): "local.env"}
+                os.path.join(td, "to-config", "local.env"): "local.env", "config/vms/GONE.env": "vms/GONE.env",
+                "config/vms/NOTES.txt": "vms/NOTES.txt", "config/DEFAULTS.env": "DEFAULTS.env", "config/mine.env": "mine.env",
+                "config/vms/.old.env": "vms/.old.env", "config/vms/archive/old.env": "vms/archive/old.env"}
         for what, (path, plain) in other_spellings(b.co).items():
             into[path] = plain.split(" config/")[1]
         into = {p: f"{there}/{rel}" for p, rel in into.items()}
@@ -1937,7 +1954,17 @@ def settings_choice_checks(td):
         check("a path into this checkout's config/, however it's spelled, is that file by its own name, on both sides; any other "
               "is left as it was given", r.stdout.splitlines() == mine == list(into.values()),
               [x for x in zip(into, into.values(), r.stdout.splitlines() + ["none"] * len(into), mine) if len(set(x[1:])) != 1][:4])
-        # computers() (what the handoff gates read) refuses as scripts/lib.sh does: a file in a folder under
+        # computers() (what the handoff gates read): the same computers, or refusal, for a settings file in another case.
+        def known(path):
+            try:
+                return [(c["name"], c["file"], c["run_dir"]) for c in lc.computers(root=b.co, home=b.home, env={"MCOMP_CONFIG": path})]
+            except (OSError, lc.Unclear) as x:
+                return type(x).__name__
+        got = {odd: (known(odd), known(os.path.join(b.co, *plain.split(" ")[1].split("/"))))
+               for odd, plain in other_spellings(b.co).values()}
+        check(f"computers(): a settings file in another case: what the file by its own name gives ({len(got)} spellings)",
+              all(odd == plain for odd, plain in got.values()), [x for x in got.items() if x[1][0] != x[1][1]][:2])
+        # computers() refuses as scripts/lib.sh does: a file in a folder under
         # config/vms/, and a link to config/vms/work.env as MCOMP_CONFIG beside MCOMP_VM=work.
         for f in (os.path.join(b.co, "config", "local.env"),):
             if os.path.exists(f):

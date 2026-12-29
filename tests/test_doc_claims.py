@@ -3939,12 +3939,15 @@ CLAIMS = [
                                                   'lib/owners.py" check', '[ "$force" != 1 ]',
                                                   'elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then'))
      and "if ! mc_read_default; then\n    why+=(" in vm_delete_src()),
-    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however its folder is spelled: in another case, or through a link",
+    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however it's spelled: it or its folder in another case, or its folder through a link",
      lambda m: 'mc_given_config "$cfg"; cfg="$MC_GIVEN"' in load_settings_src()
      and 'export MCOMP_CONFIG="$MC_GIVEN"' in raw("scripts/lib.sh")
      and 'for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do' in fn_src("scripts/lib.sh", "mc_given_config")
-     and '"${p:-/}" -ef "$d"' in fn_src("scripts/lib.sh", "mc_given_config")
-     and 'os.path.samefile(p or "/", d)' in py_top_fn("lib/labconfig.py", "_given_config")
+     and all(s in fn_src("scripts/lib.sh", "mc_given_config") for s in (
+         '"${p:-/}" -ef "$d"', 'set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env',
+         '[ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }'))
+     and all(s in py_top_fn("lib/labconfig.py", "_given_config") for s in ('_same_file(p or "/", d)', '_same_file(f"{d}/{n}", given)'))
+     and "os.path.samefile(a, b)" in py_top_fn("lib/labconfig.py", "_same_file")
      and all("_given_config(" in py_top_fn("lib/labconfig.py", f) for f in ("_selection", "_selected_file", "strict_choice"))),
     # The default computer (scripts/lib.sh, lib/labconfig.py, scripts/vm-commands.sh vm_default)
     ("docs/commands.md", r"the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies",

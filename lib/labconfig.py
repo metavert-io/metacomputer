@@ -312,22 +312,39 @@ def default_settings_path(name, env=None):
     return resolve_default(name, env)[0]
 
 
+def _same_file(a, b):
+    """Whether both are there and are one file (the shell's -ef)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _given_config(cfg, root=None):
     """The settings file MCOMP_CONFIG names (CFG): by the checkout's own name for it when it's in its config/ (ROOT's, this
     checkout's by default), however the way there is spelled (a folder in another case, which most Mac disks take for
-    the same one, or through a link), so that a VM's settings file is never taken for a second one beside it. Any other
-    file, as it was given. scripts/lib.sh's mc_given_config, step for step."""
+    the same one, or through a link), and a settings file's by the name it has there (config/vms/demo.ENV is demo.env on
+    such a disk), so that a VM's settings file is never taken for a second one beside it. Any other file, as it was
+    given. scripts/lib.sh's mc_given_config, step for step."""
     config = os.path.join(root or LAB, "config")
+    vms = os.path.join(config, "vms")
     p, rest = cfg if not cfg or "/" in cfg else "./" + cfg, ""
     while "/" in p:
         p, name = p.rsplit("/", 1)
         rest = f"/{name}{rest}"
-        for d in (os.path.join(config, "vms"), config):
+        for d in (vms, config):
+            if not _same_file(p or "/", d):
+                continue
+            given = d + rest
             try:
-                if os.path.samefile(p or "/", d):
-                    return d + rest
+                names = sorted(os.listdir(d))
             except OSError:
-                pass            # one of the two isn't there
+                names = []
+            if "/" in rest[1:] or rest[1:] in names:        # in a folder under it, or there by exactly that name
+                return given
+            # Nothing there has exactly that name (a link would, one of its own): the settings file it is, when it's one.
+            mine = [n for n in names if n.endswith(".env") and n[0] != "."] if d == vms else ["local.env"]
+            return next((f"{d}/{n}" for n in mine if _same_file(f"{d}/{n}", given)), given)
     return cfg
 
 

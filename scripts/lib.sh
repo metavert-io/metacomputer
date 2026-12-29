@@ -30,7 +30,7 @@ LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 #   --vm NAME (bin/metacomputer) or MCOMP_VM=NAME   config/vms/NAME.env; config/local.env when that names NAME;
 #                                                   the defaults alone for the default name with no local.env
 #   MCOMP_CONFIG=FILE                               that file (as before); with a name too, both must be the same file.
-#                                                   One in config/ is this checkout's own, however its folder is spelled
+#                                                   One in config/ is this checkout's own, however it's spelled
 #   neither, and config/default-vm                  the VM it names, exactly as --vm NAME (the default computer:
 #                                                   `metacomputer default`); MCOMP_NO_DEFAULT_VM=1 leaves it out
 #   neither                                         config/local.env (this checkout's main VM), else the defaults
@@ -108,17 +108,25 @@ mc_realpath() { # PATH -> absolute, with its folder's links resolved (the file i
   printf '%s/%s' "$d" "$(basename "$1")"
 }
 # FILE (what MCOMP_CONFIG names) -> MC_GIVEN: this checkout's own name for it when it's in its config/, however the way
-# there is spelled (a folder in another case, which most Mac disks take for the same one, or through a link), so that a
-# VM's settings file is never taken for a second one beside it. Any other file, as it was given. (lib/labconfig.py
-# _given_config does the same, step for step.)
+# there is spelled (a folder in another case, which most Mac disks take for the same one, or through a link), and a
+# settings file's by the name it has there (config/vms/demo.ENV is demo.env on such a disk), so that a VM's settings file
+# is never taken for a second one beside it. Any other file, as it was given. (lib/labconfig.py _given_config does the
+# same, step for step.)
 mc_given_config() {
-  local p="$1" rest="" d
+  local p="$1" rest="" d e
   MC_GIVEN="$1"
   case "$p" in ''|*/*) ;; *) p="./$p" ;; esac
   while [ "${p%/*}" != "$p" ]; do
     rest="/${p##*/}$rest"; p="${p%/*}"
     for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do
-      [ ! "${p:-/}" -ef "$d" ] || { MC_GIVEN="$d$rest"; return 0; }
+      [ "${p:-/}" -ef "$d" ] || continue
+      MC_GIVEN="$d$rest"
+      case "$rest" in /*/*) return 0 ;; esac         # in a folder under it
+      for e in "$d"/* "$d"/.*; do [ "$e" != "$MC_GIVEN" ] || return 0; done
+      # Nothing there has exactly that name (a link would, one of its own): the settings file it is, when it's one.
+      set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env
+      for e in "$@"; do [ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }; done
+      return 0
     done
   done
 }
