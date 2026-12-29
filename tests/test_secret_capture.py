@@ -842,6 +842,65 @@ def many_value_checks():
     check("...nothing of a value stays, also where one runs into another, and nothing else goes", not wrong, wrong[:2])
 
 
+def overlap_checks():
+    """Where one found value starts inside another: nothing of either shows, and a capture gets the text back to the character."""
+    print("# values that run into each other")
+    mail, jwt = (next(v for v, kind in MUST_MASK if kind == k) for k in ("a mail API key", "a signed token (JWT)"))
+    words, quoted = "my words " + AKID[:10], 'my "own" words ' + AKID[:10]
+    first, second = "correct horse battery", "battery staple"
+    texts = {"a key in a known format and a random string": mail + "_extra12345678", "a signed token and a path": jwt + "/" + TAIL20,
+             "a captured value and a key": words + AKID[10:], "a captured value in JSON and a key": quoted.replace('"', '\\"') + AKID[10:],
+             "two captured values": f"{first}{second[7:]}", "three values": f"{words}{AKID[10:]}-{TAIL20}"}
+    wrong = []
+    for what, text in texts.items():
+        for mode in ("plain", "in a shield", "released"):
+            for capture in (False, True):
+                st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+                for v in (words, quoted, first, second):
+                    st.register(v, 8, 1, None, "a value from the field")
+                m = {"result": {"content": [{"type": "text", "text": f"Secret: {text}"}]}}
+                if mode == "in a shield":
+                    st.begin(8, None, 600)
+                elif mode == "released":
+                    st.mask_message(copy.deepcopy(m), 8, 1, None)
+                    st.release(None)
+                with st.lending():
+                    st.mask_message(m, 9 if mode == "plain" else 8, 1, None, capture=capture)
+                    said = m["result"]["content"][0]["text"]
+                    back = st.unmask(said, strict=True)
+                hid = len(re.findall(r"\u27e6[^\u27e7]*\u27e7|" + re.escape(secretmask.MASK), said))
+                # (what an agent reads can have a value's handle for its form in JSON, or the mask; a capture's own read never)
+                exact = capture or (mode != "released" and "in JSON" not in what)
+                if hid < 2 or re.sub(r"\u27e6[^\u27e7]*\u27e7|" + re.escape(secretmask.MASK), "", said) != "Secret: " or (
+                        exact and back != f"Secret: {text}"):
+                    wrong.append((what, mode, capture, said, back))
+    check("nothing of either shows, and what the hub puts back for a capture is the text itself, to the character: "
+          + "; ".join(texts), not wrong, wrong[:2])
+    rng, wrong = random.Random(9), []
+    for _ in range(400):
+        text = "".join(rng.choices("ab1", k=rng.randrange(12, 60)))
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for i, n in ((rng.randrange(len(text)), rng.randrange(8, 20)) for _ in range(5)):
+            if len(text[i:i + n]) >= 8:
+                st.register(text[i:i + n], 7, 1, None, "a value from the field")
+        m = {"structuredContent": {"value": text}}
+        with st.lending():
+            st.mask_message(m, 9, 1, None, capture=True)
+            back = st.unmask(m["structuredContent"]["value"], strict=True)
+        if back != text:
+            wrong.append((text, [h.value for h in st.handles.values()], m, back))
+    check("...wherever they stand in one another, however many", not wrong, wrong[:2])
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.begin(8, None, 600)
+    m = {"result": {"content": [{"type": "text", "text": f"{mail}_extra12345678"}]}}
+    st.mask_message(m, 8, 1, None)
+    a, b = (h.value for h in st.handles.values())
+    check("...the second one's handle says how much of it is left there, and holds all of it", (a, b) == (
+        mail, mail[26:] + "_extra12345678") and f": {len(mail)} chars, looks like a mail API key" in m["result"]["content"][0]["text"]
+        and f": the last 14 of {len(b)} chars, looks like a long random string" in m["result"]["content"][0]["text"],
+        (a, b, m["result"]["content"][0]["text"]))
+
+
 def false_positive_checks():
     print("# what must be masked and what must not (lib/secretmask.py's guesses)")
     for what, msg, value, modes in MUST_MASK_GUESSES:
@@ -985,7 +1044,7 @@ def false_positive_checks():
     kinds = ([k for k, _rx in secretmask.detector().formats] + list(secretmask.GUESS_KINDS) + ["a secret"]
              + [f"a value from the {a}" for a in ("field", "clipboard", "selection")])
     longest_site = "https://" + ".".join(["a" * 63] * 3 + ["a" * 61]) + ":65535"
-    longest = max(len(f"{10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
+    longest = max(len(f"the last {10 ** 8 - 1} of {10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
                   for s in (longest_site, secretmask.SITE_HIDDEN, "no site"))
     host245 = ".".join(["long-host-name-" + "x" * 45] * 3 + ["long-host-name-" + "x" * 43]) + ".com"
     st33 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
@@ -6828,8 +6887,11 @@ def capture_checks(v, store, deploy):
         check("--from field: the field's value read by the hub (never returned), stored under the rule",
               res.returncode == 0 and open(os.path.join(store, "proj__API_FIELD")).read() == SECRET2, res.stdout)
         ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+        # (a key in a known format with more behind it: on this site a random string of its own, which starts inside the key)
+        run_on = next(v for v, kind in MUST_MASK if kind == "a mail API key") + "_extra12345678"
         world(windows={**ws, "61": {"pid": 61, "app": "browser", "title": "Phrases", "url": CONSOLE + "/phrases",
                                     "selection": None, "rows": [("text", "Phrase", PHRASE), ("text", "As JSON", PHRASE_ESC),
+                                                                ("text", "Run together", run_on),
                                                                 ("text", "Too long", "\u00e9 " * 2731)]}})
         # (--to keys: the other destination takes one line)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Phrase", "--window-id", "61", "--pid", "61",
@@ -6843,6 +6905,10 @@ def capture_checks(v, store, deploy):
                   "--as", "proj/SEL_PHRASE_JSON", "--to", "keys", "--json")
         check("...and a field that holds it escaped is stored as that field shows it", res.returncode == 0
               and open(os.path.join(store, "proj__SEL_PHRASE_JSON")).read() == PHRASE_ESC, res.stdout)
+        res = cli(env, "--from", "field", "--role", "text", "--name", "Run together", "--window-id", "61", "--pid", "61",
+                  "--as", "proj/SEL_RUN_ON", "--to", "keys", "--json")
+        check("...and one in which a found value starts inside another is stored to the character", res.returncode == 0
+              and open(os.path.join(store, "proj__SEL_RUN_ON")).read() == run_on, res.stdout)
         held_ = len(r.hub.capture.handles)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Too long", "--window-id", "61", "--pid", "61",
                   "--as", "proj/SEL_PHRASE_LONG", "--to", "keys", "--json")
@@ -6876,6 +6942,10 @@ def capture_checks(v, store, deploy):
         check("--from clipboard inside it: stored (its site the window's), and the VM's clipboard cleared", res.returncode == 0
               and open(os.path.join(store, "proj__API_CLIP")).read() == CLIP
               and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
+        open(os.path.join(STATE, "clipboard"), "w").write(run_on)
+        res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_RUN_ON", "--json")
+        check("...also one in which a found value starts inside another, to the character", res.returncode == 0
+              and open(os.path.join(store, "proj__API_CLIP_RUN_ON")).read() == run_on, res.stdout)
         cli(env, "--end", "--json")
         n0 = len(calls("hotkey"))
         res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
@@ -8603,6 +8673,7 @@ def main():
         detector_checks()
         safe("what must be masked and what must not", false_positive_checks)
         safe("a key after a backslash or a code", after_code_checks)
+        safe("one value that starts inside another", overlap_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")

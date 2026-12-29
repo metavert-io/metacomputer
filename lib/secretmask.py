@@ -62,9 +62,11 @@ FORMATS_FILE = os.path.join(HERE, "secret_formats.json")
 OPEN, CLOSE = "⟦", "⟧"                    # a handle's brackets: never left in the VM's own text (neutral())
 # The longest body Handle.text() writes: a length of up to 8 digits (a message is at most 64 MiB), " chars, looks
 # like ", the longest kind (28: "a key in a connection string") and the longest site (https:// with a 253-character
-# host and a port: 267), with the commas: 324 (tests/test_secret_capture.py computes it). Room above that.
+# host and a port: 267), with the commas: 324, and 21 more in last_of (tests/test_secret_capture.py computes it). Room
+# above that.
 HANDLE_BODY_MAX = 400
 HANDLE_RE = re.compile(r"⟦secret (h[a-z2-7]{6}): [^⟦⟧\n]{1,%d}⟧" % HANDLE_BODY_MAX)
+LAST_RE = re.compile(r"⟦secret h[a-z2-7]{6}: the last (\d+) of ")        # (one that stands for its value's end: last_of)
 HANDLE_ID_RE = re.compile(r"^h[a-z2-7]{6}$")
 MASK = "[secret hidden by metacomputer]"  # the stateless form (the action log): no handle, no value
 TTL_S = 300                               # a handle lives this long after its value was last seen in a read
@@ -1102,11 +1104,16 @@ def find_values(value, strong=False, words_ok=False, names=None):
     return found
 
 
+def last_of(text, n):
+    """A value's handle (or the mask) for where only its last n characters are left: it starts inside the one before it."""
+    return text.replace(": ", f": the last {n} of ", 1) if text.startswith(OPEN) else text
+
+
 def replace_values(value, values, replace, neutralize=True):
     """Every occurrence of each of values (the longest that starts at a place) in every string of a JSON value (keys
-    too) replaced by replace(found value) -> text, with nothing of a value left where two run into each other, and
-    (neutralize) the VM's handle brackets neutralised; in place. Returns how many it replaced. Raises Unfinished past
-    LOOK_MAX: the caller passes nothing on."""
+    too) replaced by replace(found value) -> text, with nothing of a value left where two run into each other (there the
+    second one's handle says so: last_of), and (neutralize) the VM's handle brackets neutralised; in place. Returns how
+    many it replaced. Raises Unfinished past LOOK_MAX: the caller passes nothing on."""
     values = set(filter(None, values))
     q = min([DIGEST_Q, *map(len, values)])
     heads = {}                          # {the first q characters: the lengths of the values that start so}
@@ -1144,7 +1151,7 @@ def replace_values(value, values, replace, neutralize=True):
                     spend(n)
                     v = s[i:i + n]
                     if v in values:
-                        out += s[at:i], replace(v)
+                        out += s[at:i], replace(v) if i >= at else last_of(replace(v), i + n - at)
                         done[0] += 1
                         at = i + n
                         break
@@ -2384,10 +2391,10 @@ class CaptureState:
             self._unrelease(value)
 
     def unmask(self, text, strict=False):
-        """Text the hub itself masked, with its live handles' values put back (the hub's own reads only: a field or the
-        clipboard read for a capture, never anything an agent gets). strict: None when a handle in it is no longer live
-        (pushed out, or its page moved on), so it can't be put back: the caller refuses, never takes the handle's text
-        for a value."""
+        """Text the hub itself masked, with its live handles' values put back, each as far as it stood there (last_of): the
+        text as it was (the hub's own reads only: a field or the clipboard read for a capture, never anything an agent
+        gets). strict: None when a handle in it is no longer live (pushed out, or its page moved on), so it can't be put
+        back: the caller refuses, never takes the handle's text for a value."""
         if not isinstance(text, str):
             return text
         with self.lock:
@@ -2395,12 +2402,12 @@ class CaptureState:
 
             def back(m):
                 h = self.handles.get(m.group(1))
-                if h is not None and h.value:
-                    return h.value
-                if m.group(1) in self.loans:
-                    return self.loans[m.group(1)]
-                lost.append(m.group(1))
-                return m.group()
+                v = h.value if h is not None and h.value else self.loans.get(m.group(1))
+                if not v:
+                    lost.append(m.group(1))
+                    return m.group()
+                last = LAST_RE.match(m.group())
+                return v[-int(last.group(1)):] if last else v
             out = HANDLE_RE.sub(back, text)
             return None if strict and lost else out
 

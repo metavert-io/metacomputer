@@ -9355,6 +9355,20 @@ def codes_left_out():
     return all(list(secretmask.find_values([t])) == [v] and secretmask.mask_text(t) == t.replace(v, secretmask.MASK) for t, v in texts)
 
 
+def run_together():
+    """(how many of its characters are left, its length) as the handle of a value that starts inside another says them, when
+    what the hub puts back for a capture is the text to the character; else None."""
+    import secretmask
+    text = "S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi" + "_extra12345678"
+    st, box = secretmask.CaptureState("t", None, None), {"value": text}
+    st.begin(7, None, 600)
+    with st.lending():
+        st.mask_message(box, 7, 1, None, capture=True)
+        back = st.unmask(box["value"], strict=True)
+    last = re.search(r"\u27e7\u27e6secret \w+: the last (\d+) of (\d+) chars, ", box["value"])
+    return (int(last[1]), int(last[2])) if last and back == text else None
+
+
 def own_labels_kept():
     """A label an agent gave its session is no guess, whole and by its own words; the same characters elsewhere are."""
     import secretmask
@@ -9822,6 +9836,12 @@ def capture_claims():
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("SECURITY.md", r"Where one value starts inside another, the second one's handle says\s+how much of its end is left there "
+                        r"\(`the last (\d+) of (\d+) chars`\), and a `--from` capture stores the text of the field or\s+the clipboard to the "
+                        r"character",
+         lambda m: run_together() == (int(m[1]), int(m[2]))
+         and "out += s[at:i], replace(v) if i >= at else last_of(replace(v), i + n - at)" in sm
+         and "value = self.capture.unmask(raw, strict=True)" in hub and 'text = self.capture.unmask(sc["text"], strict=True)' in hub),
         ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a card mask\s+\(`\[card number hidden by metacomputer\]` and the others: they run first, so a key, a field or the clipboard can hold\s+one\), the cleared clipboard's words, a handle \(one the hub couldn't put back, its value pushed out or its page moved\s+on\) or a handle's brackets is refused, whatever the route",
          lambda m: "return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None" in hub
          and "OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,\n             cardmask.NAME_MASK, CLIPBOARD_CLEARED)" in hub
