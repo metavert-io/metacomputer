@@ -827,12 +827,24 @@ def run(td, procs):
     open(provider_answer, "w").write('{"id": "sprite-0042", "name": "spritevm"}\n')
     # Found by the re-check: the provider was asked once before a step, and not for the connection(s) after it. Now
     # before every connection: here the computer of that name changes between the step's look and its connection.
-    n = len(calls())
-    open(answers, "w").write('{"id": "sprite-0042", "name": "spritevm"}\n{"id": "sprite-0099", "name": "spritevm"}\n')
-    r = client("fill", "web-login", "--vm", "spritevm", "--field", "password")
-    check("...asked again right before each connection: another id by the time the fill connects: refused, nothing sent",
-          r.returncode != 0 and "isn't the one bound" in js(r).get("reason", "") and len(calls()) == n
-          and open(answers).read() == "", (r.stdout, open(answers).read()))
+    def meets_another(at, op, *argv, typed=None):
+        """A command to spritevm whose provider names another computer in its answer number AT: the exit code, the log's result, the steps
+        that had reached the VM, and whether it stopped there and says why. TYPED: what the terminal asks, and the answer."""
+        n = len(calls())
+        open(answers, "w").write('{"id": "sprite-0042", "name": "spritevm"}\n' * (at - 1) + '{"id": "sprite-0099", "name": "spritevm"}\n')
+        proc = background(*argv, "--vm", "spritevm")
+        if typed:
+            u2.expect(typed[0])
+            u2.send(typed[1])
+        rc, out, _ = finish(proc)
+        rec = [x for x in map(json.loads, open(os.path.join(vdir, "audit.jsonl"))) if x["op"] == op][-1]
+        return rc, rec["result"], [x["kind"] for x in calls()[n:]], "isn't the one bound" in out and open(answers).read() == ""
+    signin = ("login", "login", "web-login", "--password-selector", "#pw")
+    met = [meets_another(2, "fill", "fill", "web-login", "--field", "password"), meets_another(2, *signin), meets_another(3, *signin),
+           meets_another(3, "session_save", "session", "save", "s0", "--profile", "prof1", typed=("as the sealed session s0?", "s0\n"))]
+    check("...asked again right before each connection: another id by the time a fill, a sign-in's check or its value, or a session's save "
+          "connects: refused, nothing sent, and recorded as a refusal",
+          met == [(2, "denied", [], True), (2, "denied", [], True), (2, "denied", ["fill:check"], True), (2, "denied", [], True)], met)
     n = len(calls())
     r = client("fill", "web-login", "--vm", "spritevm", "--field", "password")
     check("...and the same computer at each look: filled", r.returncode == 0 and len(calls()) == n + 1, r.stdout)

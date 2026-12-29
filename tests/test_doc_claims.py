@@ -5168,6 +5168,8 @@ CLAIMS = [
      and 'if r["ok"] as? Bool != true, !runner.sent {\n            return unsent(' in raw(CODES)
      and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
      and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"the step that ended before the value was sent, `check` or `value`",
+     lambda m: set(re.findall(r'return unsent\(.*step: "(\w+)"\)', raw(CODES))) == {"check", "value"} and '"reason": reason, "step": step])' in raw(CODES)),
     ("SECURITY.md", r"Stopping the command \(Ctrl-C\) at any of these steps ends the request, and its value is wiped",
      lambda m: raw(CODES).count("requesterGone() {\n                // Withdrawn: it ends, and its value goes, whatever it was waiting for.\n"
                                 '                codeFinish(cr, state: "refused", reason: requesterLeftReason)\n') == 1
@@ -5981,6 +5983,11 @@ CLAIMS = [
     ("SECURITY.md", r"The vault pins the id and asks before every connection it makes \(each\s+step's, and each tunnel its API proxy opens\)",
      lambda m: "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
      and "if let problem = providerProblem(t.binding) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
+    ("SECURITY.md", r"A use that meets another computer at any connection is refused\s+\(exit 2, `denied` in the audit log\)",
+     lambda m: "{ e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }" in raw(SERVER)
+     and all("throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)" in raw(f) for f in ("vault/Guest.swift", "vault/Proxy.swift"))
+     and raw(SERVER).count("stepFailed(e)") == 7 and raw(CODES).count("stepFailed(e)") == 1 and "return failed(e.message) } catch { return failed(" not in raw(SERVER) + raw(CODES)
+     and "return e.code == Exit.denied ? denied(e.message) : failed(e.message) }" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"so do a Fly Sprite's `checkpoint NAME` and\s+`checkpoint --delete`",
      lambda m: all(
          g in raw("providers/sprites/cli.sh").split("pv_sprites_snapshot() {", 1)[1].split(call, 1)[0].rsplit(start, 1)[1]

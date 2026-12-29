@@ -3086,7 +3086,8 @@ pinned before the first connection, read over Fly's authenticated channel), with
   from one call whose failure binds nothing (found by re-check: a lookup that failed was skipped, and the name was
   bound as an address, straight over SSH). The vault pins the id and asks before every connection it makes (each
   step's, and each tunnel its API proxy opens), and for requests on an open tunnel at least once a minute, closing the
-  tunnel and ending that computer's tokens otherwise. A build whose answer was lost deletes only a Sprite carrying
+  tunnel and ending that computer's tokens otherwise. A use that meets another computer at any connection is refused
+  (exit 2, `denied` in the audit log). A build whose answer was lost deletes only a Sprite carrying
   its operation's label: one without it is left alone, and said (found by review: a name and a time were taken as
   proof).
 - **Fly's sign-in stays Fly's.** The `sprite` command keeps its own token in your login keychain; metacomputer runs it
@@ -5607,7 +5608,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `presence`, `presence_why`, `confirmed` | on `unlock` and `authorize`: whether presence mode was on and why, and what confirmed the approval |
 | `truncated`, `NAME_more` | a list past 32 items keeps 32 and counts the rest in `NAME_more`; a record still over 64 KiB keeps only its core fields, with `truncated: true` |
 | `chars`, `bytes`, `route` | how much was typed or sealed, and how |
-| `kind`, `source`, `link_host`, `from`, `target`, `why`, `step` | a one-time code request's kind (`code` or `link`), where its value came from (`terminal`, `dialog`, `stdin`, `relay`), a link's host (only when it's the site's or one a rule lists), the page a relay read from, where it goes (`page` or `human`), why it was asked for, and `check` for a refusal before the value was sent (never the value) |
+| `kind`, `source`, `link_host`, `from`, `target`, `why`, `step` | a one-time code request's kind (`code` or `link`), where its value came from (`terminal`, `dialog`, `stdin`, `relay`), a link's host (only when it's the site's or one a rule lists), the page a relay read from, where it goes (`page` or `human`), why it was asked for, and the step that ended before the value was sent, `check` or `value` (never the value itself) |
 | `token_id`, `ttl_s`, `renewer` | a token's id, and on `token` and `renew` the seconds it has to live then (the vault's own numbers); on `renew`, who renewed it: `same` (its own Claude Code session), `terminal` (you at a terminal) or `other` |
 | `method`, `host`, `path_within`, `status`, `bytes`, `token_id`, `key_withheld` | a proxied API request: never its path, which the VM chose; `path_within` is the secret's own prefix; `status` the API's class (`2xx`) or the proxy's own; `bytes` a size class; `key_withheld` true or absent |
 

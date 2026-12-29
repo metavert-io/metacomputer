@@ -1224,10 +1224,14 @@ def run(td, procs):
         outputs.append(o + e)
         os.remove(says)
         j, went = js(o), len(value_calls(n, CODE))
+        told = [(x["result"], x.get("step")) for x in audit_recs() if x.get("op") == "code_fill" and x.get("request_id") == j.get("request_id")]
         r = client("fill", "--request", j.get("request_id", "00000000"), "--vm", "farvm")
-        tried[why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went), (r.returncode, js(r.stdout).get("state"), len(value_calls(n, CODE)))
+        tried[why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went, told), (r.returncode, js(r.stdout).get("state"),
+                                                                                             len(value_calls(n, CODE)))
     check("a code whose provider names another computer, or can't be asked, right before the value would go: nothing is sent, and `fill "
-          "--request` can still fill it", all(x == ((2, "given", True, 0), (0, "filled", 1)) for x in tried.values()), tried)
+          "--request` can still fill it (recorded as a refusal and as an error)",
+          tried == {why: ((2, "given", True, 0, [(result, "value")]), (0, "filled", 1))
+                    for why, result in (("isn't the one bound", "denied"), ("couldn't be asked", "error"))}, tried)
     # Stopped (Ctrl-C) while the provider is asked, whichever of its questions that is: the request ends there, and its value goes.
     def held_at(ask, *argv, given=""):
         """A command to farvm, started, and whether it waits for the provider's answer number ASK (held back until hold is removed)."""

@@ -1632,6 +1632,9 @@ final class UnlockServer {
     func denied(_ reason: String) -> [String: Any] { ["ok": false, "status": "denied", "reason": reason] }
     func failed(_ reason: String) -> [String: Any] { ["ok": false, "status": "error", "reason": reason] }
     func lockedResult(_ reason: String) -> [String: Any] { ["ok": false, "status": "locked", "reason": reason] }
+    /// What a step that threw came to: a refusal (the provider names another computer than the bound one) is one here too, as in the
+    /// check before the first step. What the vault's own locking ended isn't.
+    func stepFailed(_ e: VaultError) -> [String: Any] { e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }
 
     func target(_ p: Payload, _ vm: String) -> GuestTarget? {
         p.vms[vm].map { GuestTarget(vm: vm, binding: $0) }
@@ -1756,7 +1759,7 @@ final class UnlockServer {
                 chk["origins"] = origins
                 let r: [String: Any]
                 do { r = try guest(chk, nil) } catch let e as VaultError {
-                    return finish("fill", fields, failed(e.message), who, approval: "each")
+                    return finish("fill", fields, stepFailed(e), who, approval: "each")
                 } catch { return finish("fill", fields, failed("the check failed"), who, approval: "each") }
                 guard r["ok"] as? Bool == true else { return finish("fill", fields, r, who, approval: "each") }
                 guard originOK(r, origins), let origin = r["origin"] as? String else {
@@ -1803,7 +1806,7 @@ final class UnlockServer {
         req2["origins"] = origins
         let r: [String: Any]
         do { r = try guest(req2, value) } catch let e as VaultError {
-            return finish("fill", fields, failed(e.message), who, approval: approval, requestID: requestID)
+            return finish("fill", fields, stepFailed(e), who, approval: approval, requestID: requestID)
         } catch {
             return finish("fill", fields, failed("the fill failed"), who, approval: approval, requestID: requestID)
         }
@@ -1890,7 +1893,7 @@ final class UnlockServer {
                     return (failed("the VM reported a site outside this secret's sites; refusing"), nil)
                 }
                 return (r, o)
-            } catch let e as VaultError { return (failed(e.message), nil) } catch { return (failed("the check failed"), nil) }
+            } catch let e as VaultError { return (stepFailed(e), nil) } catch { return (failed("the check failed"), nil) }
         }
         let (pr, originOpt) = check("password", passSel, only.map { [$0] } ?? s.origins)
         guard let origin = originOpt else { return finish("login", fields, pr, who, approval: "each") }
@@ -1929,7 +1932,7 @@ final class UnlockServer {
                 let r = try runner.fill(t, request: r2, value: value, timeout: TimeInterval(min(60, remaining())))
                 if r["ok"] as? Bool == true && !originOK(r, [origin]) { return failed("the VM reported a site outside this secret's sites") }
                 return r
-            } catch let e as VaultError { return failed(e.message) } catch { return failed("the fill failed") }
+            } catch let e as VaultError { return stepFailed(e) } catch { return failed("the fill failed") }
         }
         var filled: [String] = []
         if let us = userSel {
@@ -1990,7 +1993,7 @@ final class UnlockServer {
             return finish("token", fields, lockedResult("the vault is locking"), who, approval: approval)
         }
         let listener: ProxyListener
-        do { listener = try hub.ensure(t) } catch let e as VaultError { return finish("token", fields, failed(e.message), who, approval: approval) } catch {
+        do { listener = try hub.ensure(t) } catch let e as VaultError { return finish("token", fields, stepFailed(e), who, approval: approval) } catch {
             return finish("token", fields, failed("cannot start the proxy"), who, approval: approval)
         }
         let ttl = max(1, min(ttlAsked, tokenMaxTTL, remaining()))
@@ -2403,6 +2406,7 @@ final class UnlockServer {
         let r: ProcResult
         do { r = try runner.opsSSH(t, remote: sessionSaveScript(user: t.binding.guest_user, profile: profile), input: [],
                                    timeout: TimeInterval(min(600, remaining())), maxStdout: 1 << 31) }
+        catch let e as VaultError { return finish("session_save", fields, stepFailed(e), who, approval: approval) }
         catch { return finish("session_save", fields, failed("cannot reach the VM"), who, approval: approval) }
         var archive = r.stdout
         defer { wipe(&archive) }
@@ -2561,6 +2565,7 @@ final class UnlockServer {
         let r: ProcResult
         let script = cookies ? cookieLoadScript(user: t.binding.guest_user, profile: profile) : sessionLoadScript(user: t.binding.guest_user, profile: profile)
         do { r = try runner.opsSSH(t, remote: script, input: archive, timeout: TimeInterval(min(600, remaining()))) }
+        catch let e as VaultError { return finish("session_load", fields, stepFailed(e), who, approval: approval) }
         catch { return finish("session_load", fields, failed("cannot reach the VM"), who, approval: approval) }
         if let why = sealedSessionRefusal(r) { return finish("session_load", fields, failed(why), who, approval: approval) }
         if r.interrupted || r.timedOut || r.status != 0 {

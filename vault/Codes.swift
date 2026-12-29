@@ -832,7 +832,7 @@ extension UnlockServer {
                 let rel = value == nil ? nil : release
                 return target.human ? try runner.human(t, request: request, value: value, timeout: 60, deadline: cr.expires, release: rel)
                                     : try runner.fill(t, request: request, value: value, timeout: 60, deadline: cr.expires, release: rel)
-            } catch let e as VaultError { return failed(e.message) } catch { return failed("the step in the VM failed") }
+            } catch let e as VaultError { return stepFailed(e) } catch { return failed("the step in the VM failed") }
         }
         /// A step that failed with nothing of the value sent (the check, or the value's own before any of it went). The request
         /// isn't used: unless it's over, or was withdrawn, `fill --request ID` can try again until it expires.
