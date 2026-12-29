@@ -7748,7 +7748,7 @@ CLAIMS = [
                         r"`task\.s3_sync_failed` says so, and nothing syncs the volume until `stop`, or until you run `metacomputer "
                         r"start` again",
      lambda m: (lambda f: "folders = [it for it in st.get(\"items\", []) if writable_folder(it)]" in f
-                and "        if folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
+                and "        elif folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
                 and f.count("fail_closed(") == 1)(py_top_fn("lib/storage.py", "cmd_watch"))
      and '"s3_sync_failed"' in py_top_fn("lib/storage.py", "sync_ended")
      and "stop_vm(" not in py_top_fn("lib/storage.py", "sync_ended")
@@ -7774,10 +7774,18 @@ CLAIMS = [
      and (lambda f: 0 < f.find("except OSError") < f.find("if not _as_listed(dfd, name, st):\n                return None") < f.find("raise"))(
          py_top_fn("lib/storage.py", "_on_entry"))),
     ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
-     lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
+     lambda m: "or vm_gone(vm_pid, vm_start)" in py_top_fn("lib/storage.py", "watch_loop")
+     and "return procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "vm_gone")),
+    ("docs/storage.md", r"When it ended without one \(it was killed, ran out of time, the Mac restarted\), `stop` makes that pass, or "
+                        r"the next `start`: whatever changed in the folder since the VM booted counts as the VM's then\. What still "
+                        r"can't be checked is said, and `start` refuses to attach that folder read-write until it can be",
+     lambda m: (lambda e, p_, r_: 0 < e.find("watcher_stop()") < e.find("protect_fd(") and "last=True)" in e
+                and "end_watch(st" in r_ and "    if not unchecked:\n        clear_state()" in r_
+                and 0 < p_.find("end_watch(load_state())") < p_.find("raise StorageError(f\"not starting: {unchecked_words(") < p_.find("snapshot("))(
+         *(py_top_fn("lib/storage.py", f) for f in ("end_watch", "cmd_prepare", "cmd_release")))),
     ("docs/storage.md", r"After a crash, `start` waits for its last pass before it looks at what's in the folder, and the new run gets "
                         r"a watcher of its own",
-     lambda m: (lambda p_: 0 < p_.find("watcher_stop()") < p_.find("clear_state()") < p_.find("snapshot("))(
+     lambda m: (lambda p_: 0 < p_.find("end_watch(load_state())") < p_.find("clear_state()") < p_.find("snapshot("))(
          py_top_fn("lib/storage.py", "cmd_prepare"))
      and "if pid and began(pid) >= began(lume_pid()):" in py_top_fn("lib/storage.py", "watcher_start")),
     ("docs/storage.md", r"Told to end before that \(`kill`, `pkill`\), it goes on too",

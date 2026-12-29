@@ -209,12 +209,18 @@ mount the folder if the Mac lets it.
   removes or replaces while a pass is under way is no error: the next pass takes what's
   there then. The watcher finishes only once the VM's process has certainly ended; while
   the Mac can't say, it goes on. Told to end before that (`kill`, `pkill`), it goes on too.
+  `stop` waits for its last pass, which takes minutes for a very large folder. When it
+  ended without one (it was killed, ran out of time, the Mac restarted), `stop` makes that
+  pass, or the next `start`: whatever changed in the folder since the VM booted counts as
+  the VM's then. What still can't be checked is said, and `start` refuses to attach that
+  folder read-write until it can be.
   After a crash, `start` waits for its last pass before it looks at what's in the folder,
   and the new run gets a watcher of its own.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space
-  twice a second, whatever the scans are doing.
+  twice a second, whatever the scans are doing. Once the VM has ended, none of that is
+  reported as a failure of its protection.
 
 What the VM can do through virtiofs, measured on macOS 27 with Apple's virtiofs
 (Lume 0.7.2): read and write files (they're owned by your Mac account), create links

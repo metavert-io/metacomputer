@@ -1934,14 +1934,24 @@ def snap_path(name):
 def cmd_prepare(a):
     # The watcher of a run that crashed may still wait between two passes: its last one comes before what's in the folders
     # counts as what was there, and it's never taken for the new run's.
-    watcher_stop()
-    clear_state()
+    unchecked = end_watch(load_state())[1]
+    if not unchecked:
+        clear_state()
     items, problems, notes = build_plan(a.no_volumes)
     for n in notes:
         print(f"  ! {esc(n)}", file=sys.stderr)
     if problems:
         raise StorageError("not starting: " + "\n  ".join(problems)
                            + "\n  (to start without any storage: metacomputer start --no-volumes)")
+    for it, why in unchecked:
+        # Its record is kept, to check it by, until it was or the computer starts without it.
+        if os.path.exists(snap_path(it["name"])) and any(writable_folder(x) and host_overlapping(x["path"], it["path"])
+                                                         for x in items):
+            raise StorageError(f"not starting: {unchecked_words(it, why)}. Take what's in the way out of the folder, then start "
+                               f"again; or attach it read-only (VOLUMES={it['name']}, without :rw)")
+        print(f"  ! {esc(unchecked_words(it, why))}. Treat what's new there like a download", file=sys.stderr)
+    if unchecked:
+        clear_state()
     if not items:
         return 0
     vm, lab = vm_name(), lab_root()
@@ -2238,7 +2248,7 @@ def mark_attached(st, got, want):
 
 def cmd_release(a):
     st = load_state()
-    stats = watcher_stop()
+    stats, unchecked = end_watch(st, stuck_too=False)
     if stats and not a.quiet:
         for name, s_ in stats.get("folders", {}).items():
             print(f"  ✓ folder '{name}': {s_.get('quarantined', 0)} item(s) quarantined, {s_.get('links_removed', 0)} "
@@ -2252,7 +2262,11 @@ def cmd_release(a):
                 if not a.quiet or not r["ok"]:
                     print(f"  {'✓' if r['ok'] else '!'} volume '{it['name']}': {esc(r['summary'])}")
     n = release_locks(vm_name(), lab_root())
-    clear_state()
+    if not unchecked:
+        clear_state()
+    for it, why in unchecked:          # (the record of what was there is kept: the next start checks the folder by it)
+        print(f"  ! {esc(unchecked_words(it, why))}. The next start with it read-write checks it first; until then, treat what's "
+              "new there like a download", file=sys.stderr)
     if st and st.get("items") and not a.quiet:
         print(f"  ✓ storage released ({n} lock{'s' if n != 1 else ''})")
     return 0
@@ -5367,15 +5381,15 @@ def _snapshot_limited(root, limit):
     return out
 
 
-def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None):
+def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None, last=False):
     """One pass over a read-write folder, every action relative to a folder descriptor opened without
     following links, so a folder the VM swaps for a link mid-pass leads nowhere. Entries unchanged since the
     VM booted are left alone; everything else gets the quarantine attribute, verified through its own
     descriptor on every pass (so one the VM strips right after it was set is put back next time); links out
     of the folder become notes; FIFOs, sockets and devices go; set-id bits go. An entry that vanished or became
-    another since it was listed is left out, for the next pass. Returns (picture, links, special); raises
-    ProtectionFailure when the pass can't cover the folder."""
-    if free_bytes_at(rootfd) < reserve_bytes():
+    another since it was listed is left out, for the next pass. last: the VM is gone, and can't fill the disk any more.
+    Returns (picture, links, special); raises ProtectionFailure when the pass can't cover the folder."""
+    if not last and free_bytes_at(rootfd) < reserve_bytes():
         raise ProtectionFailure(f"the Mac's disk has less than {reserve_bytes() >> 30} GB free (IMPORT_MIN_FREE_GB); "
                                 "a read-write folder could fill it")
     cur, links, special = {}, [], []
@@ -5532,12 +5546,22 @@ def fail_closed(reason, vm_pid, vm_start, stats, folders, origin="watcher"):
             pass
 
 
+def vm_gone(vm_pid, vm_start):
+    """The VM's process is certainly gone: there's no VM left to stop, nor to protect a folder from."""
+    import procinfo
+    return procinfo.whether(vm_pid, vm_start) == procinfo.GONE
+
+
+NO_PROGRESS = "the watcher showed no progress"
+
+
 def supervise(rfd, vm_pid, vm_start, root_fds):
     """The watcher's supervisor: a child process forked before the watcher's first pass, apart from it. It
     stops the VM from the Mac when the watcher ends without saying it finished (killed, crashed), shows no
     progress for STALL_MAX seconds (stuck in a pass), or when a read-write folder's disk drops below the
     reserve (checked every SUPERVISE_EVERY seconds, whatever the scans are doing). Returns the reason it
-    stopped the VM, or None."""
+    stopped the VM (or is to), or None. Once the VM is gone, only a watcher that's stuck is a reason: one that ended
+    early left its last pass to whoever lets the storage go (end_watch)."""
     import select
     last, done, reserve, stall = time.monotonic(), None, reserve_bytes(), stall_limit()
     while True:
@@ -5546,6 +5570,8 @@ def supervise(rfd, vm_pid, vm_start, root_fds):
             data = os.read(rfd, 4096)
             if not data:
                 if done is None:
+                    if vm_gone(vm_pid, vm_start):
+                        return None
                     stop_vm(vm_pid, vm_start)
                     return "the watcher ended without finishing"
                 if done == "F":
@@ -5563,11 +5589,11 @@ def supervise(rfd, vm_pid, vm_start, root_fds):
                 free = free_bytes_at(fd)
             except OSError:
                 continue
-            if free < reserve:
+            if free < reserve and not vm_gone(vm_pid, vm_start):
                 return (f"the Mac's disk has less than {reserve >> 30} GB free (IMPORT_MIN_FREE_GB); a read-write "
                         "folder could fill it")
         if time.monotonic() - last > stall:
-            return f"the watcher showed no progress for {stall:.0f} s"
+            return f"{NO_PROGRESS} for {stall:.0f} s"
 
 
 def start_supervisor(vm_pid, vm_start, root_fds, folders, stats):
@@ -5582,7 +5608,14 @@ def start_supervisor(vm_pid, vm_start, root_fds, folders, stats):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)     # it ends when the watcher's pipe closes
             why = supervise(r, vm_pid, vm_start, root_fds)
             if why:
-                fail_closed(why, vm_pid, vm_start, read_json(watch_stats_path()) or stats, folders, origin="watcher")
+                last = dict(read_json(watch_stats_path()) or stats, stuck=why.startswith(NO_PROGRESS))
+                if vm_gone(vm_pid, vm_start):
+                    try:
+                        atomic_json(watch_stats_path(), last, mode=0o644)
+                    except OSError:
+                        pass
+                else:
+                    fail_closed(why, vm_pid, vm_start, last, folders, origin="watcher")
                 try:
                     os.kill(watcher, signal.SIGKILL)      # stuck, or about to fail the same way: it's reported
                 except OSError:
@@ -5647,7 +5680,8 @@ def cmd_watch(a):
     with open(watcher_pid_path(), "w") as f:
         f.write(str(os.getpid()))
     known, ours, roots = {}, {}, {}
-    stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}}
+    # finished: the last pass, after the VM's end, went over every folder (end_watch makes it otherwise).
+    stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}, "finished": False}
     names = [it["name"] for it in folders]
     rc = 1
     try:
@@ -5656,15 +5690,19 @@ def cmd_watch(a):
             snap = read_json(snap_path(it["name"])) or {}
             known[it["name"]] = {k: tuple(v) for k, v in snap.items()}
             ours[it["name"]] = set()
-            stats["folders"][it["name"]] = {"path": it["path"], "quarantined": 0, "restored": 0, "links_removed": 0,
-                                            "special_removed": 0, "errors": 0, "last_scan": None}
+            stats["folders"][it["name"]] = no_counts(it)
         if folders:
             stats["supervisor"] = start_supervisor(vm_pid, vm_start, [fd for fd, _ in roots.values()], names, stats)
+        atomic_json(watch_stats_path(), stats, mode=0o644)
         rc = watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs)
         finish_supervisor(b"Q")
     except BaseException as e:  # noqa: BLE001 - protection that can't run stops the VM, first
         reason = str(e) if isinstance(e, ProtectionFailure) else f"the watcher failed: {type(e).__name__}: {e}"
-        if folders:
+        if vm_gone(vm_pid, vm_start):
+            if folders:
+                print("metacomputer: the VM has ended, and the last pass over what it wrote didn't get through "
+                      f"({esc(reason)}): stop, or the next start, makes it", file=sys.stderr, flush=True)
+        elif folders:
             fail_closed(reason, vm_pid, vm_start, stats, names)
         else:
             sync_ended(syncs, getattr(e, "strerror", None) or type(e).__name__)
@@ -5695,13 +5733,34 @@ def cmd_kill_vm(a):
     return 0
 
 
+def no_counts(it):
+    """What the watcher counts for a folder, before its first pass."""
+    return {"path": it["path"], "quarantined": 0, "restored": 0, "links_removed": 0, "special_removed": 0, "errors": 0,
+            "last_scan": None}
+
+
+def report_pass(it, links, special, restored):
+    """The events of one pass over a read-write folder."""
+    if links:
+        emit("security", "symlink_neutralized",
+             f"The VM made {len(links)} link(s) leading out of the shared folder '{it['name']}'; removed",
+             data={"volume": it["name"], "folder": it["path"],
+                   "links": [{"path": r, "target": t} for r, t in links[:10]]}, origin="watcher")
+    if special:
+        emit("security", "special_file_removed",
+             f"The VM made {len(special)} FIFO(s), socket(s) or device(s) in the shared folder '{it['name']}'; removed",
+             data={"volume": it["name"], "folder": it["path"], "paths": special[:10]}, origin="watcher")
+    if restored > 0:
+        emit("security", "quarantine_restored",
+             f"The VM removed or changed the quarantine attribute on {restored} item(s) in the shared folder "
+             f"'{it['name']}'; put back", data={"volume": it["name"], "folder": it["path"]}, origin="watcher")
+
+
 def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs=()):
     """Pass after pass over the folders until the VM's process is certainly gone (one that can't be told about may be
     running, and its folder is protected), then a last one."""
-    import procinfo
-
     def ended():
-        stop["now"] = stop["now"] or procinfo.whether(vm_pid, vm_start) == procinfo.GONE
+        stop["now"] = stop["now"] or vm_gone(vm_pid, vm_start)
         return stop["now"]
     last_write = 0
     if syncs:
@@ -5729,24 +5788,12 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
             before = dict(fs)
             rootfd, rootcanon = roots[it["name"]]
             known[it["name"]], links, special = protect_fd(rootfd, rootcanon, known[it["name"]], ours[it["name"]], fs,
-                                                           deadline)
+                                                           deadline, last=final)
             fs["last_scan"] = now()
-            if links:
-                emit("security", "symlink_neutralized",
-                     f"The VM made {len(links)} link(s) leading out of the shared folder '{it['name']}'; removed",
-                     data={"volume": it["name"], "folder": it["path"],
-                           "links": [{"path": r, "target": t} for r, t in links[:10]]}, origin="watcher")
-            if special:
-                emit("security", "special_file_removed",
-                     f"The VM made {len(special)} FIFO(s), socket(s) or device(s) in the shared folder '{it['name']}'; removed",
-                     data={"volume": it["name"], "folder": it["path"], "paths": special[:10]}, origin="watcher")
-            if fs["restored"] > before["restored"]:
-                emit("security", "quarantine_restored",
-                     f"The VM removed or changed the quarantine attribute on {fs['restored'] - before['restored']} "
-                     f"item(s) in the shared folder '{it['name']}'; put back", data={"volume": it["name"],
-                                                                                      "folder": it["path"]},
-                     origin="watcher")
+            report_pass(it, links, special, fs["restored"] - before["restored"])
         elapsed = time.monotonic() - t0
+        if final:
+            stats["finished"] = True
         if final or time.monotonic() - last_write > 5:
             stats["interval_s"] = round(max(WATCH_EVERY, 5 * elapsed), 2)
             atomic_json(watch_stats_path(), stats, mode=0o644)
@@ -5808,8 +5855,9 @@ def watcher_start():
     return p.pid if p.poll() is None else 0
 
 
-def watcher_stop(timeout=30):
-    """Wait for the watcher's last pass, the VM being off (while it runs, the watcher goes on); returns its final stats."""
+def watcher_stop():
+    """Wait for the watcher's last pass, the VM being off (while it runs, the watcher goes on); returns its final stats. It
+    may be in the middle of a pass when the VM ends, so that's as long as two may take; past that it's stuck, and killed."""
     pid = watcher_alive()
     if pid:
         import signal
@@ -5817,12 +5865,71 @@ def watcher_stop(timeout=30):
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-        end = time.time() + timeout
-        while time.time() < end and watcher_alive() == pid:
+        t0, said = time.monotonic(), False
+        while time.monotonic() < t0 + 2 * pass_limit() + 30 and watcher_alive() == pid:
+            if not said and time.monotonic() > t0 + 5:
+                said = True
+                print("  waiting for the folder watcher's last pass over what the VM wrote (minutes, for a large folder)",
+                      file=sys.stderr, flush=True)
             time.sleep(0.2)
         if watcher_alive() == pid:
-            os.kill(pid, signal.SIGKILL)
-    return read_json(watch_stats_path())
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            st = read_json(watch_stats_path())
+            return dict(st, stuck=True) if isinstance(st, dict) else st
+    st = read_json(watch_stats_path())
+    return st if isinstance(st, dict) else None
+
+
+def pass_missing(st, stats):
+    """Whether the run st records may have written in a read-write folder after the last pass over it."""
+    if not any(map(writable_folder, (st or {}).get("items", []))):
+        return False
+    if stats:
+        return stats.get("finished") is False      # (an earlier version's watcher doesn't say)
+    try:                                           # no watcher at all: whether there was a VM (vm_start notes its pid then)
+        return os.stat(os.path.join(run_dir(), "lume.pid")).st_mtime >= os.stat(state_files()["plan"]).st_mtime
+    except OSError:
+        return False
+
+
+def end_watch(st, stuck_too=True):
+    """The end of a run's folder watcher, the VM being off: its last pass is waited for, and made here when it ended without
+    one (killed, out of time, the Mac restarted), against what was in the folders before the VM booted. Returns (its
+    counts, [(item, why)] for each folder that couldn't be checked). stuck_too: a folder that the watcher got stuck in as
+    well (its drive doesn't answer, say); this would get stuck like it."""
+    stats, unchecked = watcher_stop(), []
+    if not pass_missing(st, stats):
+        return stats, []
+    stats = stats or {}
+    folders = [it for it in st["items"] if writable_folder(it)]
+    if stats.get("stuck") and not stuck_too:
+        return stats, [(it, "the folder watcher got stuck") for it in folders]
+    print("  checking what the VM wrote last in " + ", ".join(f"'{it['name']}'" for it in folders), file=sys.stderr, flush=True)
+    for it in folders:
+        fs = stats.setdefault("folders", {}).setdefault(it["name"], no_counts(it))
+        restored, fd = fs.get("restored", 0), None
+        try:
+            snap = read_json(snap_path(it["name"]))
+            if not isinstance(snap, dict):
+                raise ProtectionFailure("the record of what was in it before is gone")
+            fd = walk_dir(it["path"])
+            if it.get("ident") and by_numbers(it, os.fstat(fd), drive_of(fd)) is False:
+                continue                           # another folder is there now: the VM never had that one
+            _, links, special = protect_fd(fd, it["path"], {k: tuple(v) for k, v in snap.items()}, set(), fs, last=True)
+            report_pass(it, links, special, fs["restored"] - restored)
+        except (OSError, ProtectionFailure) as e:
+            unchecked.append((it, getattr(e, "strerror", None) or str(e)))
+        finally:
+            if fd is not None:
+                os.close(fd)
+    return stats, unchecked
+
+
+def unchecked_words(it, why):
+    return f"what the VM wrote last in volume '{it['name']}' ({it['path']}) couldn't be checked: {why}"
 
 
 def watcher_status():
