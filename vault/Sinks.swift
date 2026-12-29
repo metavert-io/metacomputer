@@ -430,12 +430,16 @@ func hostLabel() -> String { hostLabelValue }
 
 /// A record's `ts` when it's a time as RFC 3339 and a syslog header write one ("2026-11-17T18:04:05.123456Z", or an older
 /// event's offset form), else nil: a refusal written while the vault was locked has no creation MAC, so any program of yours can
-/// write one, with anything as its `ts`.
+/// write one, with anything as its `ts`. A day that doesn't exist (30 February) isn't one: a receiver may refuse the whole event.
 func eventTime(_ e: [String: Any]) -> String? {
     guard let t = e["ts"] as? String,
           matches(t, "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
                      + "(\\.[0-9]{1,6})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z") else { return nil }
-    return t
+    var day = tm()
+    (day.tm_year, day.tm_mon, day.tm_mday) = (Int32(t.prefix(4))! - 1900, Int32(t.dropFirst(5).prefix(2))! - 1, Int32(t.dropFirst(8).prefix(2))!)
+    let said = day.tm_mday
+    _ = timegm(&day)            // (puts such a day into the next month)
+    return day.tm_mday == said ? t : nil
 }
 
 /// "2026-11-17T18:04:05.123456Z" (or an older event's offset form) as Unix nanoseconds; "0" (unknown, in OTLP) for anything

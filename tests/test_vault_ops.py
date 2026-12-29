@@ -1739,7 +1739,8 @@ def run(td, procs):
     # A refusal written while the vault is locked has no creation MAC. So what a sink's own fields take from one is held to what they hold.
     forged_sd = "2026-12-29T00:00:00.000000Z otherhost otherapp - unlock [metacomputer@32473 seq=\"9\" verified=\"true\" sig=\"x\"]"
     told = [made_record(ts=forged_sd), made_record(vm="a\n<14>1 2026-12-29T00:00:00Z otherhost otherapp - - - a line of its own"),
-            made_record(ts="2026-12-29T00:00:00.000000Z\n"), made_record(ts="2026-01-01T00:00:00-05:00"), made_record()]
+            made_record(ts="2026-12-29T00:00:00.000000Z\n"), made_record(ts="2026-01-01T00:00:00-05:00"), made_record(),
+            made_record(ts="2026-02-31T00:00:00.000000Z"), made_record(ts="2028-02-29T00:00:00.000000Z")]      # (no such day; a leap year's)
     su = sunlock()
     unlocked = json.loads(slines()[-1])["seq"]
     wait_for(lambda: hooked()[1] and hooked()[1][-1]["seq"] >= unlocked and any(f'seq="{unlocked}"' in m for m in (sl2.got if sl2 else [])), 30)
@@ -1749,7 +1750,8 @@ def run(td, procs):
           "(another host and program, a record marked verified): the header says there's no time",
           added == [True] * 3 and [h and h.groups() for h in heads.values()]
           == [("-", str(told[0]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[1]["seq"])), ("-", str(told[2]["seq"])),
-              ("2026-01-01T00:00:00-05:00", str(told[3]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[4]["seq"]))]
+              ("2026-01-01T00:00:00-05:00", str(told[3]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[4]["seq"])),
+              ("-", str(told[5]["seq"])), ("2028-02-29T00:00:00.000000Z", str(told[6]["seq"]))]
           and all('verified="false"' in m.split("] {")[0] for m in msgs.values()), (added, {q: m[:200] for q, m in msgs.items()}))
     check("syslog: a line break in a record's text begins no line of its own in the message", msgs and all(m and "\n" not in m for m in msgs.values()),
           msgs.get(told[1]["seq"], "")[:300])
@@ -1758,8 +1760,9 @@ def run(td, procs):
     ns = {a["value"].get("intValue"): lr["timeUnixNano"] for g in rx2.got if g["path"].startswith("/otlp") for rl in json.loads(g["body"])["resourceLogs"]
           for sc in rl["scopeLogs"] for lr in sc["logRecords"] for a in lr["attributes"] if a["key"] == "metacomputer.seq"}
     check("...nor is it given as a CloudEvent's `time`, or as OTLP's (0: unknown); an earlier version's time, with an offset, is one",
-          [times.get(e["seq"]) for e in told] == ["none", "2026-01-01T00:00:00.000000Z", "none", "2026-01-01T00:00:00-05:00", "2026-01-01T00:00:00.000000Z"]
-          and [ns.get(str(e["seq"])) for e in told] == ["0", "1767225600000000000", "0", "1767243600000000000", "1767225600000000000"],
+          [times.get(e["seq"]) for e in told] == ["none", "2026-01-01T00:00:00.000000Z", "none", "2026-01-01T00:00:00-05:00", "2026-01-01T00:00:00.000000Z",
+                                                "none", "2028-02-29T00:00:00.000000Z"]
+          and [ns.get(str(e["seq"])) for e in told] == ["0", "1767225600000000000", "0", "1767243600000000000", "1767225600000000000", "0", "1835395200000000000"],
           (times, ns))
     slock(su)
     far = made_record(ts="9999-12-31T23:59:59.000000Z")
