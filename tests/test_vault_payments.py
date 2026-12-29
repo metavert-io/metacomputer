@@ -602,6 +602,14 @@ def offline_rows(td, cardmask, M):
     kept = [{"frame": {"h": 424, "w": 242, "x": 424, "y": 242, "n": 1}}, {"h": 4242, "w": 424, "x": 4242, "y": 4242}, ["42424", None, "242424", "24242"],
             [{"id": 424242}, {"id": 424242}, {"id": 4242}], "$4242, Order 424242, 424 left, 242 sold, 424 seen", ["42424", "242424", "24243"]]
     changed = [v for v in kept if mask(v, act) != (v, 0)]
+    twice, five = ("4000", "0566", "5566", "5556"), ("5555", "5555", "5555", "4444")
+    shown = [f(parts) for parts in (twice, five) for f in (
+        lambda ps: {"e": [{"value": p, "text": p} for p in ps]}, lambda ps: {"e": [{"name": p, "value": p, "text": p} for p in ps]},
+        lambda ps: {"e": [{"value": p, "children": [{"role": "text", "name": p}]} for p in ps]}, lambda ps: {"e": [{"value": p} for p in ps]},
+        lambda ps: rows(*(row for p in ps for row in (f'entry "" value="{p}"', f'static = "{p}"'))), lambda ps: "\n".join(f"- [{i}] entry value=\"{p}\"\n  - text \"{p}\"\n  - text \"{p}\"" for i, p in enumerate(ps)))]
+    shown += [{"e": [{"value": "4000", "text": "4000"}, {"value": "0566"}, {"value": "5566", "text": "5566"}, {"value": "5556"}]}]
+    left = [got for v in shown for got in [json.dumps(mask(v, act)[0])] if re.search(r"4000|0566|5566|5556|5555|4444", got)]
+    check("...and parts that each show twice or three times, every copy of them, also where two parts are the same", not left, left[:4])
     check("...but not an object's position and size, numbers with something else between them, or ones that make no card number", not changed, changed)
 
 

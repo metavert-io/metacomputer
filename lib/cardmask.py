@@ -223,16 +223,21 @@ def _beside(parts):
 
 
 def _divided(parts):
-    """The runs of parts (start, end, digits, ...) that make a card number, divided as one is and near each other."""
-    sizes = "".join(str(len(p[2])) for p in parts)              # (3 to 6 digits each: one character)
-    for how in _DIVIDED:
-        i = sizes.find(how)
-        while i >= 0:
-            run = parts[i:i + len(how)]
-            digits = "".join(p[2] for p in run)
-            if is_card(digits) and real_iin(digits) and all(b[0] - a[1] <= PARTS_APART for a, b in zip(run, run[1:])):
-                yield run
-            i = sizes.find(how, i + 1)
+    """The runs of parts (start, end, digits, ...) that make a card number, divided as one is and near each other. A part can show
+    more than once (a field's value and its text, a field and the row in it): read as they are, with two or three of the same in
+    a row as one, and with all of them as one."""
+    same = [list(ps) for _digits, ps in itertools.groupby(parts, lambda p: p[2])]
+    for copies in (1, 2, 3, len(parts)) if any(len(ps) > 1 for ps in same) else (1,):
+        each = [ps[i:i + copies] for ps in same for i in range(0, len(ps), copies)]
+        sizes = "".join(str(len(ps[0][2])) for ps in each)      # (3 to 6 digits each: one character)
+        for how in _DIVIDED:
+            i = sizes.find(how)
+            while i >= 0:
+                digits = "".join(ps[0][2] for ps in each[i:i + len(how)])
+                run = [p for ps in each[i:i + len(how)] for p in ps] if is_card(digits) and real_iin(digits) else ()
+                if run and all(b[0] - a[1] <= PARTS_APART for a, b in zip(run, run[1:])):
+                    yield run
+                i = sizes.find(how, i + 1)
 
 
 def _split_card_spans(text, groups):
