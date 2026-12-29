@@ -455,6 +455,53 @@ def cut_short(td):
         check("...and one that ran out of time", got == (4, "the VM didn't finish in time", "error", "the VM didn't finish in time"), got)
 
 
+def who_listens(td):
+    """What a look at who listens on the VM's port has said counts only when it ran to its end: one that was cut short, or couldn't be started,
+    can't tell (an error that says so). A busy Mac's look gets the time it needs."""
+    real, slow = "/usr/sbin/lsof \"$@\"", os.path.join(td, "slow")
+    stand_ins = [os.path.join(td, n) for n in ("who-lsof", "busy-lsof")]
+
+    def look(path, body):
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\n{body}\n")
+        os.chmod(path, 0o755)
+
+    def save(v):
+        r = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
+        return r.returncode, r.stdout + r.stderr
+    with ts.OwnVault(td, "who", MCOMP_VAULT_TEST_LSOF=stand_ins[0]) as v, ts.OwnVault(td, "busy", MCOMP_VAULT_TEST_LSOF=stand_ins[1]) as busy:
+        for x in (v, busy):
+            with open(os.path.join(x.stubdir, "archive.tgz"), "wb") as f:
+                f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+            x.unlock()
+        open(slow, "w").close()
+        look(stand_ins[1], f"if [ -e {slow} ]; then rm {slow}; sleep 17; fi\nexec {real}")
+        late = []
+        waited = threading.Thread(target=lambda: late.append(save(busy)))
+        waited.start()                                          # (the rest goes on meanwhile)
+        got = []
+        for body in ("kill -9 $$", f"{real}\nkill -9 $$", None, "exit 1", f"exec {real}"):
+            if body:
+                look(stand_ins[0], body)
+            else:
+                os.unlink(stand_ins[0])
+            got.append((*save(v), len(v.calls())))
+        told = [(rc, "couldn't tell which program listens on 127.0.0.1:" in out, "nothing listens" in out, n) for rc, out, n in got]
+        check("a look at who listens on the VM's port that's ended early (whether or not it had named the gateway by then), or that can't be started: "
+              "nothing goes on, and it says that it couldn't tell", told[:3] == [(4, True, False, 0)] * 3, got[:3])
+        check("...one that finds nothing says so, and one that finds the gateway lets it go on", told[3] == (4, False, True, 0) and got[4][0] == 0
+              and told[4][3] > 0, got[3:])
+        started = os.path.join(td, "started")
+        look(stand_ins[0], f"touch {started}\nexec sleep 60")
+        c = subprocess.Popen([v.bin, "session", "load", "work", "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        wait_for(lambda: os.path.exists(started), 60)
+        v.unlocked.send("\x03")
+        out = c.communicate(timeout=60)[0]
+        check("...one that a lock ends says that", c.returncode == 4 and "the vault is locking" in out and "listens" not in out, (c.returncode, out))
+        waited.join()
+        check("...and one that takes 17 seconds is waited for", late[0][0] == 0 and not os.path.exists(slow), late)
+
+
 def later_fields(td):
     """What a later version adds to the vault stays there when this one saves it, whichever command does (an unlock process goes on after
     an update until it locks), with the record it's in and no longer than that. (Two of the names here are also words in the vault's own
@@ -528,7 +575,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (sealed_whole, cut_short, later_fields):
+        for checks in (sealed_whole, cut_short, who_listens, later_fields):
             checks(td)
     finally:
         for p in procs:

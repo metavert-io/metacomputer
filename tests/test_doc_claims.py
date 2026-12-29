@@ -5598,6 +5598,10 @@ CLAIMS = [
      lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
      and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
      and len(re.findall(r"= step\(", raw(CODES))) == 2),
+    ("SECURITY.md", r"A look that doesn't finish within 45 seconds, or is\s+cut short, counts for nothing: the request fails, and you can try again",
+     lambda m: 'let r = runProcess(lsof, ["-nP", "-iTCP:\\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 45,' in raw("vault/Guest.swift")
+     and "    guard r.status == 0 || r.status == 1, !r.timedOut, !r.interrupted, !r.cancelled, !r.tooLarge, r.refused == nil else {\n        return (r.refused ?? "
+     in raw("vault/Guest.swift")),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
                     r"the\s+request expires\)",
      lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
@@ -5606,7 +5610,7 @@ CLAIMS = [
      and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
      and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
      and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
-     and "stdin: [], timeout: 15,\n                       deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 45,\n                       deadline: deadline)" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")

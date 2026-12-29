@@ -3442,7 +3442,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - the VM is bound;
    - the program listening on the VM's SSH port is named `mcomp-netgw` (or `cua-netgw`, built by an earlier version), is the gateway
      program pinned at bind (the kernel's path for that process), and that file still
-     has the contents pinned at bind.
+     has the contents pinned at bind. A look that doesn't finish within 45 seconds, or is
+     cut short, counts for nothing: the request fails, and you can try again.
 4. If the secret or the unlock says `each`, it first asks the VM to check the page
    without the value. It then asks in your terminal, naming the real site, the Chrome
    profile, any selector and who asked, for example:
