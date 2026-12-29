@@ -3064,6 +3064,24 @@ remote_py() { printf '%s\\n' "$@" > given; }
                     check(f"{label}: ...and one that finds it by its id, in no listing yet, deletes it with its firewall and key",
                           res == "done" and left(h) == (0, 0, 0) and not remote_mod.unresolved_launches(), (res, left(h)))
 
+                    # A build cut off once its launch was sent, with no clean-up since (this Mac lost its power, say).
+                    h, api, st0 = box(prov)
+                    hide(api)
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    ended, unsent, got = {"ended": [j["made_instance"]]}, {"made_instance": None, "launch_state": None}, {}
+                    for what, change in (("sent", {}), ("no answer", {"made_instance": None}), ("made", {"launch_state": "made"}),
+                                         ("ended", ended), ("looked for, then ended", dict(ended, unresolved=remote_mod.now())),
+                                         ("refused", dict(unsent, launch_state="refused")), ("not sent", unsent)):
+                        remote_mod.write_state(st0["RUN_DIR"], {k: v for k, v in dict(j, **change).items() if v is not None})
+                        _rc, out, _err = as_main(remote_mod.cmd_status, st0, args(offline=False, json=True))
+                        said = json.loads(out or "{}")
+                        got[what] = (said.get("state"), "metacomputer vm delete box" in (said.get("note") or ""))
+                    check(f"{label}: a build cut off after its launch was sent, with no clean-up since: status says that it can't "
+                          "tell, and what settles it; a launch that made no server, or one that was seen to end, is absent",
+                          got == dict({k: ("unknown", True) for k in ("sent", "no answer", "made")},
+                                      **{k: ("absent", False) for k in ("ended", "looked for, then ended", "refused", "not sent")}), got)
+
                     # It shows while the clean-up looks for it, by its id only: the listing lags longer.
                     h, api, st0 = box(prov)
                     see = hide(api)

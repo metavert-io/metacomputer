@@ -346,7 +346,8 @@ another account, project or region. So metacomputer never takes that answer alon
   as long as the launch's firewall or key is still found with the same credentials.
 - **What the provider hasn't shown since its launch isn't gone**: a server can take a while to show after it's made. A
   failed build's clean-up looks for one again for about a minute, then keeps it on record, with its firewall, like a
-  launch whose answer was lost (above).
+  launch whose answer was lost (above). When a build was cut off after its launch (your Mac lost its power, say),
+  `status` says `unknown`, and `vm delete` or another build looks for the server and deletes it.
 - **Otherwise nothing here can tell**, and nothing is changed, on your Mac or at the provider. `status` says `unknown`,
   never `absent`; `start`, `stop`, `vm delete` and a failed build's clean-up refuse and say why. Run it again with the
   credentials the computer was made with. If you've looked at the provider and nothing of it is there (say you deleted

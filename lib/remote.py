@@ -506,9 +506,16 @@ def cant_tell(s, a, iid=None):
 
 def told(s, st, a, out):
     """A status as it may be said: "absent" only for a server that's gone (gone_here); for one that merely isn't found,
-    and for a launch that a clean-up couldn't settle (reconcile), "unknown", and why."""
-    if out.get("state") == "absent" and st.get("launching") and st.get("unresolved"):
-        return dict(out, state="unknown", note=unresolved_words(s, a, st["launching"], st.get("made_instance")))
+    and for an unfinished build's launch that nothing has settled since it was sent (reconcile), "unknown", and why."""
+    op, made = st.get("launching"), st.get("made_instance")
+    if out.get("state") == "absent" and op and made not in (st.get("ended") or []):
+        if st.get("unresolved"):
+            return dict(out, state="unknown", note=unresolved_words(s, a, op, made))
+        if st.get("launch_state") in ("sent", "made"):
+            return dict(out, state="unknown", note=(
+                f"its build hasn't finished: it sent a launch (operation {op}) to {a.manifest['label']}, so a server may "
+                f"be there, and bill. Unless that build is still running, metacomputer vm delete {s['VM_NAME']} (or "
+                f"another build) looks for the server and deletes it"))
     if (out.get("state") != "absent" or out.get("provider_state") or not st.get("instance")
             or getattr(a, "ANSWERS_ITSELF", False) or gone_here(s, st, a, st["instance"])):
         return out

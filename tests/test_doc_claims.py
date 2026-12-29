@@ -4752,6 +4752,10 @@ CLAIMS = [
      lambda m: unseen_unresolved()),
     ("docs/remote.md", r"\*\*What the provider hasn't shown since its launch isn't gone\*\*",
      lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"When a build was cut off after its launch \(your Mac lost its power, say\),\s+`status` says `unknown`",
+     lambda m: in_order(py_top_fn("lib/remote.py", "told"), 'made not in (st.get("ended") or [])',
+                        'st.get("launch_state") in ("sent", "made")', "its build hasn't finished")
+     and all("told(s, st, a, a.status(" in py_top_fn("lib/remote.py", f) for f in ("cmd_status", "cmd_state"))),
     ("docs/aws.md", r"An instance that EC2 answered the launch with but doesn't show yet is looked for in the same\s+way, never "
                     r"taken for gone",
      lambda m: unseen_unresolved()),
