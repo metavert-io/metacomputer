@@ -108,12 +108,14 @@ act() {
 
 HAVE_TTY=0
 ( : </dev/tty ) 2>/dev/null && HAVE_TTY=1
-ask() { # QUESTION DEFAULT(Y|N) -> 0 = yes. --yes answers yes; with no terminal, the default.
+# A question at the terminal -> 0 = yes. --yes answers yes; with no terminal, the default. The end of the input (Ctrl-D, a
+# terminal that's gone) is no answer: a no.
+ask() { # QUESTION DEFAULT(Y|N)
   local a
   if [ "$YES" = 1 ]; then return 0; fi
   if [ "$HAVE_TTY" = 0 ]; then [ "$2" = Y ]; return; fi
   printf '  %s [%s] ' "$1" "$([ "$2" = Y ] && echo Y/n || echo y/N)" >/dev/tty
-  read -r a </dev/tty || a=""
+  read -r a </dev/tty || { echo >/dev/tty; return 1; }
   case "${a:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 

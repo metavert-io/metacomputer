@@ -834,6 +834,36 @@ def test_get_homebrew_and_confirm():
         b.close()
 
 
+def test_questions_left_unanswered():
+    """A question that ends without an answer (Ctrl-D, or a terminal that's gone) counts as no, also where Return alone means
+    yes: the installers stop there, as after an n."""
+    b = Box(without=("brew", "go", "gpg", "ffmpeg"))
+    try:
+        rc, out = run_pty(["/bin/bash", GET, "--repo", b.repo()], b.environ({}), [("Run Homebrew's installer now?", "\x04")])
+        check("get.sh, Homebrew's installer: the end of the input runs nothing, and it says what's needed",
+              rc == 1 and "HOMEBREW-INSTALLER-RAN" not in out and "needs these tools" in out, (rc, out[-500:]))
+    finally:
+        b.close()
+    b = Box()
+    try:
+        rc, out = run_pty(["/bin/bash", GET, "--confirm"], b.environ({}), [("Set up metacomputer now?", "\x04")])
+        calls = open(b.log).read() if os.path.exists(b.log) else ""
+        check("get.sh --confirm, setting metacomputer up: nothing is done, exit 0", rc == 0 and "Nothing was changed." in out
+              and not calls and not b.listing(), (rc, out[-500:], calls[-300:], b.listing()))
+    finally:
+        b.close()
+    for typed, said, goes in (("\x04", "the end of the input: nothing is changed", False), ("n\n", "an n: the same", False),
+                              ("\n", "Return alone: it goes ahead", True)):
+        b, root = vm_box("")
+        try:
+            rc, out = run_pty([os.path.join(root, "install.sh"), "--no-claude"], b.environ({}), [("Go ahead?", typed)], timeout=180)
+            did = os.path.exists(os.path.join(b.t, "mc.log"))
+            check("install.sh, its plan, " + said, rc == 0 and did == goes and ("Nothing was changed." in out) != goes,
+                  (rc, did, out[-500:]))
+        finally:
+            b.close()
+
+
 def test_get_existing():
     b = Box()
     try:
@@ -3641,6 +3671,7 @@ test_get_from_any_folder()
 test_get_health_kept_vm()
 test_get_health_other_default()
 test_get_homebrew_and_confirm()
+test_questions_left_unanswered()
 test_get_existing()
 test_get_confirm_provenance()
 test_get_confirm_local_state()

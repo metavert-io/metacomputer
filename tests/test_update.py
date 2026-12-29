@@ -10,7 +10,9 @@ from any folder (its repositories are on this Mac's loopback)."""
 import concurrent.futures
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -328,6 +330,39 @@ check("restarts allowed (update --restart): the VM is stopped and started", "sto
       and any("restarted on the new gateway" in t for t in res.get("done", [])), (calls, res))
 check("…pinned to the VM and settings file it inspected (stop and start refuse any other: expect_guard)",
       calls.count("expect=main:cfgmain") == 2, calls)
+
+
+def answered(typed):
+    """The after-install step at a terminal of its own, each of its questions answered with what's typed. -> its calls, its output"""
+    if os.path.exists(LOG):
+        os.remove(LOG)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(sys.executable, [sys.executable, "-c", DRIVER.replace("update.tty = lambda: None\n", ""), co, "ask"],
+                  dict(GENV, STUB_LOG=LOG, STUB_RUNINFO=RUNINFO))
+    out, asked, end = b"", 0, time.time() + 120
+    while time.time() < end and select.select([fd], [], [], max(0, end - time.time()))[0]:
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+        if out.count(b"[Y/n] ") > asked:
+            asked += 1
+            os.write(fd, typed)
+    os.close(fd)                    # (a step that's still there goes with its terminal)
+    os.waitpid(pid, 0)
+    return (open(LOG).read().splitlines() if os.path.exists(LOG) else []), out.decode(errors="replace")
+
+
+for typed, said, yes in ((b"\n", "Return alone is their yes", True), (b"\x04", "the end of the input (Ctrl-D) is a no: the VM isn't "
+                                                                                "restarted, the vault isn't bound", False)):
+    old_stamp()
+    calls, out = answered(typed)
+    check("its questions at a terminal: " + said, ("stop" in calls, "start" in calls, "secrets bind" in calls) == (yes,) * 3
+          and out.count("[Y/n]") == 2, (calls, out))
 os.environ["STUB_HUB_CLIENTS"] = '[{"kind": "session"}]'
 out, calls, res = (None, None, None)
 os.remove(LOG) if os.path.exists(LOG) else None

@@ -154,10 +154,10 @@ step() { # TITLE [ESTIMATE]
 ok()   { printf '%s\n' "  ${g}✓${o} $*"; }
 warn() { printf '%s\n' "  ${y}!${o} $*"; }
 die()  { local l; printf '%s\n' "${r}install: $1${o}" >&2; shift; for l in "$@"; do printf '%s\n' "  $l" >&2; done; exit 1; }
-ask() { # QUESTION DEFAULT(Y|N): 0 = yes
+ask() { # QUESTION DEFAULT(Y|N): 0 = yes. The end of the input (Ctrl-D, a terminal that's gone) is no answer: a no.
   local a
   if [ "$YES" = 1 ] || [ ! -t 0 ]; then [ "$2" = Y ]; return; fi
-  read -r -p "  $1 [$([ "$2" = Y ] && echo Y/n || echo y/N)] " a || a=""
+  read -r -p "  $1 [$([ "$2" = Y ] && echo Y/n || echo y/N)] " a || { echo; return 1; }
   case "${a:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 link_points_here() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }

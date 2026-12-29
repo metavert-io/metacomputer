@@ -1402,7 +1402,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   `RCLONE_*` pin or source are refused. What `--confirm` takes for a settings file that only sets values is
   then sourced by bash: it sets what was read and runs nothing; every form bash reads otherwise is refused
   with its line. Homebrew: never without a terminal; on a terminal (a pty) its
-  installer is downloaded whole first and a cut-off download never runs.
+  installer is downloaded whole first and a cut-off download never runs. A question that gets the end of the input
+  instead of an answer (Ctrl-D) is a no, here, in `install.sh` and in the step after an install (test_update).
 - git from any folder: the questions `get.sh`, `install.sh` and `scripts/build-tools.sh` ask a repository, with
   the scripts' own functions, from folders (and environments) whose git settings name a command, another
   repository or a header: none of it counts, where plain git does all three. No script asks with a git of its own.

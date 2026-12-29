@@ -292,9 +292,18 @@ def tty():
 
 
 def ask(t, question, default_yes=True):
-    t.w.write(question + (" [Y/n] " if default_yes else " [y/N] "))
-    t.w.flush()
-    ans = t.r.readline().strip().lower()
+    """Whether they said yes. The end of the input (Ctrl-D, a terminal that's gone) is no answer: a no."""
+    try:
+        t.w.write(question + (" [Y/n] " if default_yes else " [y/N] "))
+        t.w.flush()
+        ans = t.r.readline()
+        if not ans.endswith("\n"):
+            t.w.write("\n")
+            t.w.flush()
+            return False
+    except OSError:
+        return False
+    ans = ans.strip().lower()
     return (ans in ("", "y", "yes")) if default_yes else ans in ("y", "yes")
 
 
