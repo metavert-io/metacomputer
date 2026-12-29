@@ -1010,9 +1010,9 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
-keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
-that) is restarted before a person takes over
+mode of it ([below](#a-macos-computers-live-view)). x11vnc gives each viewer threads of its
+own, so your clicks and keys go in as they come; one that has fallen behind anyway (or runs
+with older settings, in a VM built before that) is restarted before a person takes over
 ([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
 fallen behind").
 
@@ -1321,15 +1321,26 @@ make room for a new one without forgetting one of them, the answer is refused wh
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
 
-**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
-more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
-backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
-waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
-`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
-small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
-image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
-`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
-input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+**A live view server that has fallen behind.** x11vnc on its own reads a viewer's input (pointer motion, keys, update
+requests) more slowly than a viewer can send it: a viewer left connected for days builds a backlog in its socket's
+receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then waits behind hours of old
+input, which still lands later in whatever window is in front. With `-allinput`, which earlier builds had, it reads all
+of it between two pictures: a click's press and release can land in the same instant, which some pages ignore, and a
+viewer that stops reading holds up everyone's input. New builds start it with `-threads -sb 0 -rfbwait 20000`
+(session-init): each viewer's input goes in as it comes, whoever connects after a quiet minute has a picture at once,
+and a viewer that takes nothing for 20 seconds is dropped (until then the others' picture stands still, but not their
+clicks and keys). x11vnc with threads has two weak spots of its own. It stands still for good once the screen's size
+changes while someone watches, and a connection that ends can leave a thread and two open files behind. So session-init
+watches over it, and starts it again when the screen's size changes, and every 5 minutes when none runs, when it stands
+still or when it holds 100 ended connections (300 while someone is connected): its viewers are dropped and can connect
+again. For VMs built before that too, opening a handoff and `metacomputer view --open` send a small program over SSH
+(`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the image). It starts that
+watch where none runs, and reads the largest receive queue on the live view's port, how x11vnc was started, how many
+ended connections it still holds and whether its main loop still runs. When the queue is over 64 KiB, or x11vnc has
+stood still for 2 seconds, runs without these settings or holds 100 ended connections or more, it stops x11vnc and
+starts it again as session-init does: every viewer is dropped, and the input queued for it with them, and the message
+says so in one line (reconnect if your viewer was open). Both see only x11vnc processes of the desktop's own user, and
+take each of those for the live view's. The handoff
 runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
 holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
 and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
@@ -2835,13 +2846,15 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Out, outside the VM (only where the provider enforces it).** On Oracle Cloud the subnet's security list lets
   nothing out, and each computer's own network security group lets out public IPv4 addresses only (`EGRESS=internet`)
   or nothing (`EGRESS=off`, from the end of its setup: while it's set up it lets out public addresses, for the
-  packages); nothing in the guest can change that. **What it can't do:** OCI applies no security rule
+  packages); nothing in the guest can change that. OCI adds the two up, so `net status` and `cloud doctor oci` read
+  every security list on the computer's subnet as well as its group, and say so when a list lets anything out.
+  **What it can't do:** OCI applies no security rule
   to 169.254.0.0/16, so the instance metadata service (and the VCN's resolver and clock there) stays reachable at the
   network level; only the guest firewall refuses it. On Hetzner Cloud and DigitalOcean each computer's own firewall
   lets in SSH only and lets out public IPv4 addresses only (at DigitalOcean, also DNS, port 53 only, to exactly
   DigitalOcean's own resolver for the Droplet's VPC: read once at its first boot, refused unless it's the VPC's
-  `resolver_ip`, pinned, never read from the computer again; nothing else on that network), or nothing; neither is
-  claimed to refuse the metadata
+  `resolver_ip`, pinned, never read from the computer again; a Droplet that names none yet gets the documented one;
+  nothing else on that network), or nothing; neither is claimed to refuse the metadata
   service (both answer it past their firewalls, `EGRESS=off` included: tested live). Vultr's firewall filters only
   what comes in (SSH only): nothing outside a Vultr computer limits what it sends, so its own firewall is the only
   egress layer there. Your own server gets no outside layer from metacomputer. The provider's manifest says which of
@@ -2855,12 +2868,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   destinations (68 to 67: broadcast, private and link-local; 546 to 547: ff02::1:2 and link-local). `EGRESS=off` lets
   nothing else out (while the computer is being set up, apt's downloads too: the `_apt` account, TCP 80 and 443,
   public addresses only; a successful setup ends that and reads both layers back, every failure ends it inside and
-  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says. Inside,
+  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while
+  a download or a connection hangs (a build killed outright can't: the provider's rules then stay open until the
+  computer is built again or deleted, or `net egress` sets them). Inside,
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
   has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
-  pass as part of one), and `net egress` changes nothing unless it can apply the change and read it back.
+  pass as part of one), and `net egress` writes the setting only once each layer has taken the change and reads back
+  so: when one hasn't, it fails, and `net status` says what's in force.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
   NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused): rules that don't
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that
@@ -2910,7 +2926,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
   (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
-  error inside a successful answer (Hetzner's failed actions) too.
+  error inside a successful answer (Hetzner's failed actions) too. What Oracle's SDK raises is put into words the same
+  way, and one of its credentials that it doesn't take is named by its setting, never quoted.
   Everything it makes is in the one compartment you name, tagged
   `metacomputer` (at Hetzner Cloud, DigitalOcean and Vultr: in your account, marked with the computer's name and the
   build's operation; a server not marked so is never touched). The REST calls to those three go only to their API
@@ -2932,17 +2949,21 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
   interrupted after making an instance deletes what that build made, found by the operation it tagged its launch with,
   and never an instance it found (or, with `--keep-on-failure`, records it as kept, so no later try takes it for a
-  lost launch, then stops it and says what still bills). At Hetzner Cloud, DigitalOcean and Vultr, and at Oracle Cloud,
-  the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
+  lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it
+  and says what still bills). That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and
+  when the computer can't be reached; the build's log says how it went. At Hetzner Cloud, DigitalOcean and Vultr, and
+  at Oracle Cloud, the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
   never taking an empty listing for proof, nor an instance that doesn't carry its operation's mark; a create whose
-  answer was lost and that shows nowhere leaves its journal unresolved: the clean-up says a server may exist and fails,
-  and no new one is made under that name until it's found. `vm delete` refuses such a computer until you say you've
+  answer was lost and that shows nowhere, or whose answer named a server that the provider hasn't shown yet, leaves its
+  journal unresolved: the clean-up says a server may exist and fails, and no new one is made under that name until it's
+  found. `vm delete` refuses such a computer until you say you've
   looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a
   teardown finds what it made: a possibly billing server is never forgotten silently. That list is changed under one
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  candidate, and so is the id a launch was just answered with); anything else stops the command with nothing done and
+  the record kept. A provider's "not found" isn't
   taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
   A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
   project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
@@ -2950,10 +2971,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
   and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
-  read by its id and marked for its operation. Every error from a provider's
-  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
+  read by its id, marked for its operation and on the computer now. `net status` and `cloud doctor` read every firewall
+  the provider applies to the computer, added up, never one found by its name. Every error from a provider's
+  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed (at Hetzner
+  Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle Cloud also before it's cut to length), and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
-  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped. What a build makes of the shared network and its computer's
+  PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
+  said; what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
+  What a provider calls its things (an image's name, say) reaches your terminal with control characters written out,
+  and the address it gives for a computer is recorded, shown and connected to only if it is one. What a build makes of the shared network and its computer's
   group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact
   resources and no others; at Oracle Cloud each build makes a group of its own, tagged with the computer and its
   operation, never one found by its name, and `net egress` and `vm delete` act only on the OCIDs the computer's record
@@ -2967,7 +2993,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   computer is being made in it. At Hetzner Cloud, DigitalOcean and Vultr a server is made by one call, never retried;
   its firewall and first-boot key are made first, under that provider's lock, each by this operation's own create
   (never one a listing shows) and recorded by id the moment that create returns, before anything configures it; the
-  clean-up and `vm delete` delete those exact ones. A stopped server there is billed in full, which `vm create`, `stop` and
+  clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,
+  never one that only has its name. A stopped server there is billed in full, which `vm create`, `stop` and
   `status` say: only deleting it stops the charges. Vultr neither asks a guest to shut down nor sees one that powered
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
@@ -3041,7 +3068,9 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
   tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  asks EC2 (or `host remove`, even before the host's settings exist). A host that keeps no VM of yours but wasn't ended
+  (its last create failed, say), or whose end was cut off, goes on billing until you end it: each command that asks EC2
+  says so, with what it bills and the command that ends it. Each host's record names its region, and commands
   look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
   thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
   may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
@@ -3162,11 +3191,14 @@ the first connection, read over Vercel's authenticated API), with these differen
   environment of the command that needs Vercel, are taken off every program's environment first thing (as every
   provider's credentials are) and reach `lib/remote.py`, and from it the computer's **broker**
   (`providers/vercel/broker.py`) on its standard input: never its arguments, its environment, a file or a log. ssh,
-  the hub, the vault and every helper reach the sandbox through the broker's socket (0600, in a 0700 folder of the
-  account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
-  it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
-  command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
-  printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
+  the hub, the vault and every helper reach the sandbox through the broker's socket, which carries SSH connections to
+  that one sandbox, answers whether it's still the computer's own, and does nothing else: no request can make it act
+  on another sandbox, run another command or hand out the token. The socket is 0600, in a 0700 folder in the account's
+  own temporary folder, never the shared `/tmp`, where another account could make the folder first. Each end checks the
+  other before anything is said: the broker refuses a peer of another account, or one whose account can't be told, and
+  the programs that ask send nothing unless the folder is the account's alone and the program that answers is the
+  account's (`lib/brokersock.py`). What Vercel says is scrubbed of the token and the team's and project's IDs before
+  it's printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
   command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the
   providers above).
@@ -3194,13 +3226,15 @@ the first connection, read over Vercel's authenticated API), with these differen
   100.64/10, the gateway and names resolving to them, the metadata address refused, where Vercel's own allow-all lets
   them time out), `EGRESS=off` (deny-all: no name resolves, no address answers), or an allowlist of names (`net allow`,
   the same ranges refused; addresses can't be listed). A change of the sandbox alone doesn't reach a running session
-  (found live: the old policy stayed in force), so the running session's policy is changed, which Vercel also keeps
-  for the next ones, and read back. A change whose resulting policy lets out anything the one in force doesn't runs
-  only at your own terminal, judged on where it ends; the one exception is a computer's own setup opening it for its
-  packages, until its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic
-  for another site on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route
-  out). The manifest's `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is
-  locked off.
+  (found live: the old policy stayed in force), so the running session's own policy is changed, which Vercel also keeps
+  for the next ones, and both are read back. Whether a session that's still starting has a change can't be told: it's
+  waited for, and the change is refused when it goes on starting. A change whose resulting policy lets out anything the
+  one in force doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it
+  ends and, right before it's made, on what it takes the place of (a running session whose own policy Vercel doesn't say
+  counts as one that lets out nothing); the one exception is a computer's own setup opening it for its packages, until
+  its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic for another site
+  on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route out). The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **SSH only through Vercel's API.** sshd listens on the sandbox's own loopback; each connection is a command the
   broker runs through Vercel's API (`/opt/metacomputer/vercel/relay`, as Vercel's `ubuntu` account), then
   metacomputer's own keys and the pinned host key. No port is published (a published port is a public URL Vercel
@@ -3234,9 +3268,10 @@ the first connection, read over Vercel's authenticated API), with these differen
 ## Cloudflare Containers
 
 A computer can be a Cloudflare container ([docs/cloudflare.md](docs/cloudflare.md)): an Ubuntu microVM run by a
-control Worker that metacomputer deploys into your own Cloudflare account, one per computer. It's a computer elsewhere
-as above (the Mac stays the controller; keys of its own; a host key pinned before the first connection, read over the
-Worker's signed channel), with these differences:
+control Worker that metacomputer deploys into your own Cloudflare account, one per computer: `vm create` uploads it once,
+and an update of metacomputer doesn't change it, so what's said of the Worker here holds for a computer made by this
+version. It's a computer elsewhere as above (the Mac stays the controller; keys of its own; a host key pinned before
+the first connection, read over the Worker's signed channel), with these differences:
 
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing
@@ -3247,6 +3282,7 @@ Worker's signed channel), with these differences:
   kept 0600 beside its SSH keys (`~/.ssh/metacomputer-NAME/cloudflare-key`, refused if it's a link or readable by
   anyone else), uploaded once as the Worker's secret, read only by `lib/remote.py`, and handed to the computer's
   **broker** (`providers/cloudflare/broker.py`) on its standard input: never its arguments, its environment or a log.
+  Its socket is kept as a Vercel computer's broker's is, with the same checks at each end (above).
   The key never travels: each request carries an HMAC-SHA256 of its method, path, query, time, a one-time nonce and
   body's hash, which the Worker checks in constant time (WebCrypto's verify) within 300 s of its own clock; a request
   without a valid one is refused (401) before it reaches the computer (checked live: a wrong key, no signature, a GET),
@@ -3303,16 +3339,20 @@ Worker's signed channel), with these differences:
   container runs (one function, every start path: a user's start, a restore, a restart for an egress change, the
   refresh, which starts it with the internet off); a change between the internet and off restarts the container (its
   disk snapshotted first); within off and allowlists, changes apply live (a name taken off is re-registered to the deny
-  handler: the runtime can't remove one while it runs). A change whose resulting egress lets out anything the one in
-  force doesn't runs only at your own terminal, judged on where it ends; the one exception is a computer's own setup
-  opening it for its packages, until its setup has finished. The manifest's `outside_egress` claims what was checked
-  and nothing more. The browsers' own DNS over HTTPS is locked off.
+  handler: the runtime can't remove one while it runs). A change is recorded for the next start once it's in force, or
+  once its restart has stopped the container: until then the record lets out only what both settings do, so one that
+  fails before that widens no later start. A name whose change fails between its two handlers (HTTPS, then HTTP) counts as
+  let out, and has both set again by the next change. A change whose resulting egress lets out anything the one in force
+  doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it ends; the one
+  exception is a computer's own setup opening it for its packages, until its setup has finished. The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **A stop is a power cut for programs, and Cloudflare may make one.** The stop ends the desktop's programs, snapshots
   the disk and only then ends the container; a snapshot that fails stops nothing, and a container Cloudflare doesn't
   end after it is recorded and said as it is (stopping: the disk saved, still running), tried again every minute. Cloudflare can end a container
   without warning: what changed since the last snapshot is lost, and the Worker says so. The idle stop is the Worker's
   (no connection for `IDLE_STOP` minutes: a snapshot, then the stop); the container's own inactivity timeout,
-  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times.
+  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times in a row,
+  with no connection in between.
 - **Snapshots can't be deleted.** Cloudflare keeps each 30 days after it was made or last restored and refuses to
   delete one through its API. The Worker renews the ones the computer keeps before they expire, running or stopped
   (in a container of its own, so a running computer isn't interrupted), trying a failed renewal again with a back-off

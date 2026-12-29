@@ -201,13 +201,15 @@ clean-up (`lib/remote.py abort --op`) deletes the instances tagged with it, then
 only if that operation made them (their OCIDs, recorded under the network lock as it makes them: never whichever
 network exists by then) and nothing else uses them. The journal is on the disk before the launch (`F_FULLFSYNC`, or
 `fsync` on a file system without it), so a crash of this Mac never loses a launch it started; an error making it so
-refuses the launch.
-With `--keep-on-failure`, the instance is recorded as this computer's, kept, before it's stopped (a later build sets
-it up again instead of taking it for a lost launch, and records the computer's identity, without which its setup
-won't finish). An instance it found (say, one of the same name whose
+refuses the launch. The clean-up takes a minute or two at most providers, and runs to its end: pressing Ctrl-C again or
+closing the terminal doesn't stop it, and the build's log says how it went.
+With `--keep-on-failure`, the instance is recorded as this computer's, kept, with its security group, before it's stopped
+(a later build sets it up again instead of taking it for a lost launch, and records the computer's identity, without
+which its setup won't finish). An instance it found (say, one of the same name whose
 record this Mac lost) is left alone. It says nothing of it is left billing, or exactly what could not be deleted.
 `build --keep-on-failure` stops it through the API instead, so its disk can be looked at, and says what still bills
-(its boot volume) and how to delete it. An instance whose record can't be written on the Mac is deleted at once; a
+(its boot volume) and how to delete it. An instance whose record can't be written on the Mac is deleted at once, when
+the provider shows it as that launch's; else it's left alone, and the build says that one may be running, and billing. A
 launch whose answer was lost (the connection dropped) is found by the operation tag it was launched with and deleted
 when you build again.
 
@@ -253,7 +255,7 @@ and no more is claimed (`outside_egress` in each manifest; `net status` shows it
 | | Hetzner Cloud | DigitalOcean | Vultr |
 |---|---|---|---|
 | In | SSH (TCP 22) only | SSH (TCP 22) only | SSH (TCP 22) only |
-| Out, `EGRESS=internet` | every public IPv4 address (TCP and UDP on every port, ICMP: the 103 blocks the guest also lets through), nothing private, shared or link-local | the same, plus DNS (TCP and UDP port 53 only) to exactly DigitalOcean's own resolver for the Droplet's VPC, a private address (without it nothing resolves): read once from the new Droplet at its first boot (before anything but cloud-init and `bootstrap.sh` has run in it), refused unless it's that VPC's `resolver_ip` as DigitalOcean's API names it (its documented second-to-last address), and pinned in its record; never read from the computer again (`net egress` and a re-setup use the pinned one); nothing else on that network | **not filtered**: Vultr's firewall filters only what comes in |
+| Out, `EGRESS=internet` | every public IPv4 address (TCP and UDP on every port, ICMP: the 103 blocks the guest also lets through), nothing private, shared or link-local | the same, plus DNS (TCP and UDP port 53 only) to exactly DigitalOcean's own resolver for the Droplet's VPC, a private address (without it nothing resolves): read once from the new Droplet at its first boot (before anything but cloud-init and `bootstrap.sh` has run in it), refused unless it's that VPC's `resolver_ip` as DigitalOcean's API names it (its documented second-to-last address; a Droplet that names none yet gets that one), and pinned in its record; never read from the computer again (`net egress` and a re-setup use the pinned one); nothing else on that network | **not filtered**: Vultr's firewall filters only what comes in |
 | Out, `EGRESS=off` | nothing: one outbound rule that reaches no one (ICMP to 192.0.2.1, a documentation address), because Hetzner lets everything out of a firewall with no outbound rule | nothing (no outbound rule: DigitalOcean lets out only what a rule allows) | not filtered |
 | The metadata service (169.254.169.254) | **not refused**: Hetzner answers it locally, past its firewalls (as it does DHCP and its DNS resolvers; tested: it answers with `EGRESS=off` too) | **not refused**: tested, it answers through DigitalOcean's firewall with `EGRESS=off` too | not filtered |
 | When it applies | named in the server's create call | applied right after the Droplet is made (DigitalOcean takes no firewall in that call; a Droplet it can't be applied to is deleted at once) | named in the create call, with its SSH rule already in it (a group with no rule isn't enforced) |
@@ -288,18 +290,22 @@ way, and halts nothing: `stop --force` halts it through Vultr, as your explicit 
 save nothing, and leave a guest Vultr thinks runs: `status` says so, and `stop --force`, then `start`, restarts it).
 Whatever the provider, **a stopped server is billed in full**: `vm create`, `stop` and `status` say so. `vm delete NAME`
 deletes the server with its disk, its firewall and its key, by the ids recorded when they were made (DigitalOcean's
-listings can lag a few seconds behind what was just made), then anything else marked with its name.
+listings can lag a few seconds behind what was just made), then any other firewall or key marked for an operation this
+Mac started for it: never one that only has its name, which another Mac may have made for a computer of its own.
 
 **A build that fails** deletes what that build made, as on Oracle Cloud: the server, read by the id journaled the
 moment its create returned (and found by its operation's mark), then its firewall and key by the ids journaled as
-each create returned (and by their mark), and nothing else; `--keep-on-failure` records the server as kept and powers
-it off, and says it's still billed in full until it's deleted. A create whose answer was lost (the connection
-dropped, or the provider failed) leaves only its operation in the journal: the clean-up looks for its mark again for
-about a minute, and if nothing shows, it says a server may exist that it can't name, keeps the journal (and the
-firewall and key), and fails, naming the provider's console and API call that would find it; no new computer is made
-under that name until a later look finds it (and deletes it). An instance read by a journaled id is this operation's
-only if it still carries the operation's mark: one marked for another is refused, touched by nothing. `vm delete`
-of such a computer refuses too, keeping everything, until you've looked and say so (`vm delete NAME
+each create returned (and by their mark), and nothing else; `--keep-on-failure` records the server as kept, with its
+firewall and key, and powers it off, and says it's still billed in full until it's deleted (a Droplet whose create
+never finished here gets its firewall then, if that's still marked as its own: DigitalOcean applies one only after the
+launch). A create whose answer
+was lost (the connection dropped, or the provider failed) leaves only its operation in the journal: the clean-up
+looks for its mark again for about a minute, and if nothing shows, it says a server may exist that it can't name,
+keeps the journal (and the firewall and key), and fails, naming the provider's console and API call that would find it; no new computer is made
+under that name until a later look finds it (and deletes it). It's the same for a server that the answer did name but the
+provider doesn't show yet: it's looked for by its id too, and what's said names it. An instance read by a journaled id is
+this operation's only if it still carries the operation's mark: one marked for another is refused, touched by nothing.
+`vm delete` of such a computer refuses too, keeping everything, until you've looked and say so (`vm delete NAME
 --checked-provider`): then this Mac's settings and records go, but the operation stays listed by `metacomputer cloud
 status PROVIDER` with where to look, its firewall and key kept for it, until `cloud teardown PROVIDER` finds what it
 made and deletes it (or you drop it: `cloud teardown PROVIDER --forget OPERATION`, refused while anything shows under
@@ -336,7 +342,12 @@ another account, project or region. So metacomputer never takes that answer alon
   firewall, or its first-boot key.
 - **What your Mac saw end is gone**, whatever a later command's credentials find: the record keeps the server's id from
   the moment its provider has deleted it. So a `vm delete`, a `vm create` or a failed build's clean-up that's cut off
-  after that is finished by the next one.
+  after that is finished by the next one. A `cloud teardown` that's cut off while a listed launch's server ends is too,
+  as long as the launch's firewall or key is still found with the same credentials.
+- **What the provider hasn't shown since its launch isn't gone**: a server can take a while to show after it's made. A
+  failed build's clean-up looks for one again for about a minute, then keeps it on record, with its firewall, like a
+  launch whose answer was lost (above). When a build was cut off after its launch (your Mac lost its power, say),
+  `status` says `unknown`, and `vm delete` or another build looks for the server and deletes it.
 - **Otherwise nothing here can tell**, and nothing is changed, on your Mac or at the provider. `status` says `unknown`,
   never `absent`; `start`, `stop`, `vm delete` and a failed build's clean-up refuse and say why. Run it again with the
   credentials the computer was made with. If you've looked at the provider and nothing of it is there (say you deleted
@@ -363,16 +374,18 @@ The idle stop still ends the desktop and everything running in it when nobody ha
 size, stop or delete it when you're done.
 
 `metacomputer cloud status oci` (instances, network, boot volumes metacomputer made), `cloud doctor oci` (the
-credentials, the network's rules), `cloud setup oci` (makes the network) and `cloud teardown oci` (deletes the
+credentials, the network's rules and each computer's), `cloud setup oci` (makes the network) and `cloud teardown oci` (deletes the
 network when no instance is left and no computer is being made in it: its security group there without an instance
 yet; a group no computer's record on this Mac names, another Mac's or one whose record is gone, is never deleted on
 its name: teardown says so, and you delete it in OCI's console once you know it's no one's; one another Mac makes
 after teardown looked stops the network's deletion too, with nothing deleted). Both change the network
 under the same lock as `vm create`. For `hetzner`, `digitalocean` and `vultr`: `cloud
 status` lists the servers, firewalls and keys metacomputer made there (Hetzner: and their IPv4 addresses), `cloud
-doctor` checks the token and each computer's firewall (SSH only in; out, public addresses or nothing), `cloud setup`
+doctor` checks the token and the firewall that's on each computer now (one, SSH only in; out, public addresses or
+nothing; taken off it, or with another beside it, that check fails), `cloud setup`
 checks the token (there's no shared network to make), and `cloud teardown` deletes first-boot keys left over, once no
-server is left and no computer is being made (its firewall there without its server).
+server is left and no computer is being made (its firewall there without its server; one that no computer's record on this
+Mac names stays there too, and teardown says where to look).
 
 ## The setup, wherever it runs
 
@@ -417,7 +430,10 @@ nothing that's already right:
 - **Out, in two layers**, each said for what it is:
   - **Outside the VM, where the provider enforces it.** On Oracle Cloud, the computer's own network security group
     (above): public addresses only with `EGRESS=internet`, nothing with `EGRESS=off`. Nothing in the guest can change
-    it, but it can't refuse link-local addresses, so the metadata service stays reachable at the network level. On
+    it, but it can't refuse link-local addresses, so the metadata service stays reachable at the network level. OCI adds
+    its rules up with those of the security lists on the computer's subnet: when a list lets anything out (metacomputer
+    sets none that does), `net status` says `other`, `net egress` says it isn't as you asked, `cloud doctor oci` says what
+    the list lets out, and `cloud setup oci` sets metacomputer's own list right again. On
     Hetzner Cloud and DigitalOcean, the computer's own firewall does the same (public addresses only, or nothing), and
     the metadata service isn't refused by it either (Hetzner answers it past its firewalls; DigitalOcean doesn't say).
     On Vultr there's no outside egress layer: its firewall filters only what comes in. Your own server gets no outside
@@ -437,7 +453,10 @@ nothing that's already right:
     addresses; at the end of the setup both are set to `off` and read back, or the build fails. A setup that fails
     ends it too: `provision.sh`'s own failure handler, and the build's (its own firewall, then the provider's rules,
     for a computer it keeps, one it set up again or your own server). The build also closes it on its own deadline,
-    3 hours on this Mac's clock, whatever the guest's clock says. Inside, it ends by itself after 3 hours of the
+    3 hours on this Mac's clock, whatever the guest's clock says and whatever it waits for then: a download or a
+    connection that hangs is ended, and the build stops there. (A build killed outright, `kill -9`, closes nothing: the
+    provider's rules stay open until the computer is built again or deleted, or `net egress` sets them.) Inside, it
+    ends by itself after 3 hours of the
     guest's uptime: the marker (`guest-firewall mark-setup`) names the boot and the uptime it was made at, counts only
     in that boot and never from the future, and a timer on the monotonic clock ends it. The rule's own wall-clock end
     (nftables' `meta time`) is only a backstop. A computer set up again (kept after a failed setup) opens both layers
@@ -457,9 +476,12 @@ nothing that's already right:
   - **Open connections too.** A tightened rule applies to connections already open: the only packets let out as
     part of an existing connection are replies to connections made to the computer (SSH).
   - **`metacomputer net status`** says the setting, what's enforced outside the VM, and what's in force inside it,
-    each apart. **`net egress internet|off`** changes it on a computer that's set up: the provider's rules first
+    each apart. Outside, it's what's on the computer at its provider now: `internet`, `off`, `other` (rules that are
+    neither), `none` (nothing outside holds it) or `unknown` (it can't be told), with why where it can say.
+    **`net egress internet|off`** changes it on a computer that's set up: the provider's rules first
     (read back), then the guest's firewall (read back), then the setting; if the computer doesn't answer or the
-    provider can't be asked, nothing is changed.
+    provider can't be asked, nothing is changed. A provider's answer can be lost after it took the new rules: the
+    command fails then, and `net status` says what's in force.
 - **Your Mac's things stay on your Mac**: no file of yours, no secret and no key but the computer's own goes to it;
   ssh forwards nothing of the Mac's (no agent, no X11, no ports, no config file); the vault types a value into a page
   over its fill account's SSH connection and never stores it there; API keys stay on the Mac behind the vault's

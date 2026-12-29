@@ -106,12 +106,15 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **The idle stop is the Worker's.** It stops the computer (a snapshot, then the stop) `IDLE_STOP` minutes after its
   last connection closed (the hub's, a command's, the live view's), looking every minute (every 30 s for
   `IDLE_STOP=1`); while one is open it never does. Under it, the container's own inactivity timeout is `IDLE_STOP` plus
-  10 minutes: if the Worker's stop ever fails three times in a row, Cloudflare's timeout ends it, without a snapshot.
-  `IDLE_STOP` goes up to 350 minutes (Cloudflare's own timeout is 6 hours at most); there's no `off`.
+  10 minutes: if the Worker's stop ever fails three times in a row, with no connection in between, Cloudflare's timeout
+  ends it, without a snapshot. `IDLE_STOP` goes up to 350 minutes (Cloudflare's own timeout is 6 hours at most); there's
+  no `off`.
 - **Cloudflare can stop it without warning.** A container has no guaranteed runtime: a host event can end it. What
   changed since its last snapshot (its last stop, checkpoint or baseline) is then lost. The Worker sees it as a stop by
   Cloudflare, and `status` and `start` say so, with the date of the snapshot it went back to. Take a checkpoint before
-  work you don't want to redo.
+  work you don't want to redo. On a computer that an earlier metacomputer made, it can't always be told whether a
+  checkpoint is newer than the snapshot that its Worker goes back to. `start` then goes back to that snapshot, and both
+  commands name the checkpoint, with the `restore` that brings it.
 - **Checkpoints.** `metacomputer --vm work checkpoint NAME [--replace]`, `checkpoints`, `restore NAME`,
   `checkpoint --delete NAME`, `baseline` and `reset` are snapshots of the whole disk, named by the Worker. **Taking one
   doesn't interrupt the computer.** A restore discards what runs now and starts the computer from the checkpoint (open
@@ -124,7 +127,9 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   element (`element_token`) still go through accessibility.
 - **Logs.** `metacomputer --vm work logs` reads the setup's log and the boot script's through the Worker.
 - **`desktop-restart`** ends the desktop's processes and runs the boot script again (every open app closes).
-- **Updates.** Ubuntu's image isn't upgraded whole: for a newer desktop, make a new computer.
+- **Updates.** Ubuntu's image isn't upgraded whole: for a newer desktop, make a new computer. Its control Worker isn't
+  updated either: `vm create` uploads it, once, so what a later version does better in it is there only for computers made
+  from then on.
 
 ## What Cloudflare keeps
 
@@ -139,8 +144,9 @@ Cloudflare keeps every snapshot **30 days after it was made or last restored**, 
   until one works; it's never given up on before the snapshot expires. `status` says when its latest is kept until,
   and names any kept snapshot whose refresh keeps failing, with its tries, its last error and the date it expires;
   `cloud doctor cloudflare` checks every kept one and fails while one is failing.
-- **A snapshot the computer lets go** (the one a stop replaced, a checkpoint deleted or replaced) isn't renewed: it
-  expires 30 days after its last use. A computer stopped every day has about a month of them at Cloudflare.
+- **A snapshot the computer lets go** (its latest, once a stop or a checkpoint makes a newer one; a checkpoint deleted or
+  replaced) isn't renewed: it expires 30 days after its last use. A computer stopped every day has about a month of them
+  at Cloudflare.
 - **`vm delete`** deletes the Worker, its container, its application and the image, and then **says plainly what
   Cloudflare keeps, with dates**: every snapshot that hasn't expired. Each holds the computer's whole disk as it was
   then: its files, its browser profiles (sign-ins, cookies) and anything typed into it. The list is also written to the
@@ -169,10 +175,16 @@ Nothing in a container is reachable from the internet. metacomputer reaches it t
   if deleting the Worker then fails.
 - **The broker** (`providers/cloudflare/broker.py`) runs on your Mac, one per computer, started by `start` (and the
   build) with the key on its standard input. It's the only program besides `lib/remote.py` that holds the key: ssh,
-  the hub, the vault and every helper never do. It listens on a private socket (`/tmp/mcomp-UID-cloudflare/HASH.sock`,
-  0600 in a 0700 folder; another account's process is refused), carries SSH connections, says whether the Worker still
-  answers for this computer, and ends once the computer is stopped and nothing is connected. It never starts a stopped
-  computer.
+  the hub, the vault and every helper never do. It listens on a private socket (0600, in the 0700 folder
+  `mcomp-cloudflare` in your account's own temporary folder: `getconf DARWIN_USER_TEMP_DIR`), carries SSH connections,
+  says whether the Worker still answers for this computer, and ends once the computer is stopped and nothing is
+  connected. It never starts a stopped computer.
+- **Each end checks the other** before anything is said: the broker refuses another account's process, or one whose
+  account can't be told, and `tunnel.py` and metacomputer's own commands send nothing through a folder that others can
+  enter, or to a program that isn't shown to be your account's. A computer that has been running since before the
+  sockets were moved out of `/tmp` keeps the broker it has until the next `start`, which replaces it.
+- **The vault** pins `tunnel.py` (its path and contents) and the socket's path at `secrets bind`. After an update that
+  changes them, it refuses until you run `metacomputer --vm work secrets bind` again.
 - **Each connection**: ssh runs `providers/cloudflare/tunnel.py` as its ProxyCommand through `lib/proxywrap.py`, which
   first asks the broker for the computer's identity as its Worker says it now (this computer, the operation that made
   it, its Durable Object) and refuses unless it's the one recorded. The broker opens a websocket to the Worker, whose
@@ -195,9 +207,10 @@ no egress firewall in the guest.
   handler in the Worker, which **checks that the request asks for exactly that name** (the runtime builds the request
   from its Host header, not from the name it was intercepted on: a request for another site through an allowed name is
   refused, 403), fetches only that name, and **never follows a redirect** (the redirect goes back to the browser, whose
-  next request is checked the same way). HTTP and HTTPS only; nothing else can leave. `net remove NAME` and `net clear`
-  narrow it; a change whose resulting egress lets out anything the one in force doesn't runs only at your own terminal,
-  however it's split into steps.
+  next request is checked the same way). HTTP and HTTPS only; nothing else can leave. `net remove NAME` takes a name off,
+  and is refused, changing nothing, for one that isn't on the list; `net clear` goes back to `EGRESS`. A change whose
+  resulting egress lets out anything the one in force doesn't runs only at your own terminal, however it's split into
+  steps.
 - **The allowlist's HTTPS is TLS interception.** Cloudflare's runtime terminates each allowed HTTPS connection with a
   certificate from a CA it makes at every start (in the container, valid a month), so the browser trusts it only
   because the boot script installs that CA (the system's store, Firefox through its policy, Chrome's store for the
@@ -207,7 +220,8 @@ no egress firewall in the guest.
   interception at all.
 - **Changing between the internet and off restarts the computer** (Cloudflare sets a container's internet when it
   starts): its disk is snapshotted first, and open apps close. Changes within off and allowlists apply at once.
-  While it's stopped, a change is recorded and applies at its next start.
+  While it's stopped, a change is recorded and applies at its next start. When a change fails, `net status` shows what's
+  in force and, if it's another, what the next start has. A name that may be let out only in part counts as in force.
 - **The browsers' own DNS over HTTPS is locked off** (Firefox's and Chrome's policies), as on a Sprite.
 
 ## What keeps it apart

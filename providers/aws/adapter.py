@@ -49,7 +49,6 @@ pair tagged for it (metacomputer makes none), and every network of metacomputer'
 in it, with any internet gateway of metacomputer's attached to nothing. Each step treats what's gone already as done, so
 it's safe to run again."""
 import base64
-import contextlib
 import datetime
 import functools
 import gzip
@@ -58,7 +57,7 @@ import os
 import re
 import uuid
 
-from cloud.adapter import AdapterError, NotSupported, check_name
+from cloud.adapter import AdapterError, LeftAlone, NotSupported, check_name
 from cloud.ubuntu_vm import PRIVATE_V4, check_egress
 from cloud.vps import API, CONTROL, OP, OP_TAG, TAG, TOKEN_SHAPED, UUID, Capacity, LaunchUnknown, ProviderError, VPS
 
@@ -81,6 +80,8 @@ MAC_MIN_VERSION = (15, 6)
 # A dedicated host's states (DescribeHosts): available (an instance can be launched on it), pending (EC2 is scrubbing
 # it after its last instance, up to hours on Apple silicon: nothing can be launched, nothing bills meanwhile).
 HOST_LIVE = ("available", "pending", "under-assessment", "configuring")
+# Why release_host leaves a host that isn't due yet (the time follows): every other reason of its is something to look at.
+NOT_DUE = "its 24 hours end at"
 QUOTA = ("HostLimitExceeded", "LimitExceeded")
 # A setup's claim on a dedicated host it's about to launch on (tag metacomputer-claim = "OPERATION TIME"): written as the
 # host is allocated (its tags), or before a free one is used (CreateTags, then read back after CLAIM_SETTLE_S: the last
@@ -436,7 +437,7 @@ class AWSAPI(API):
         if i["state"] == "TERMINATED":
             return None
         if not i["name"]:
-            raise AdapterError("that instance has no metacomputer tag at Amazon EC2; metacomputer leaves it alone")
+            raise LeftAlone("that instance has no metacomputer tag at Amazon EC2; metacomputer leaves it alone")
         return i
 
     def _shown(self, iid):
@@ -446,6 +447,11 @@ class AWSAPI(API):
     def shown(self, iid):
         """Whether EC2 knows this id here at all: an instance that ended is shown for about an hour more."""
         return bool(self._shown(iid))
+
+    def ended(self, iid):
+        """Whether EC2 shows that this instance ended (one can, right after its launch): instance() says None of it too.
+        Its tags aren't asked for: EC2 can take them off an instance that ended while it still shows it."""
+        return any(self._instance(i)["state"] == "TERMINATED" for i in self._shown(iid))
 
     def public_ip(self, iid):
         i = self.instance(iid)
@@ -706,12 +712,13 @@ class AWSAPI(API):
         t = ec2.tags(gs[0])
         return t.get(TAG), t.get(OP_TAG)
 
+    def instance_nsgs(self, iid, known=()):
+        """The security groups on the instance now, on any of its network cards. None: the instance is gone."""
+        i = self.instance(iid)
+        return None if i is None else i["groups"]
+
     def nsgs_of_op(self, name, op):
         return [g["id"] for g in self._groups(name, op)]
-
-    def nsg(self, name):
-        gs = self._groups(name)
-        return gs[0]["id"] if gs else None
 
     def nsg_names(self):
         """The computers that have a security group of metacomputer's in this region (made with, or for, an instance)."""
@@ -943,14 +950,6 @@ class AWSAPI(API):
             return False
         self.call("DeleteKeyPair", {"KeyPairId": kid}, missing_ok=True)
         return True
-
-    def delete_keys(self, name):
-        n = 0
-        for k in self.keys():
-            if k["computer"] == name:
-                self.call("DeleteKeyPair", {"KeyPairId": k["id"]}, missing_ok=True)
-                n += 1
-        return n
 
     def boot_volumes(self):
         """Disks of metacomputer's left without an instance (each is deleted with its instance: none, normally)."""
@@ -1234,7 +1233,7 @@ class AWSAPI(API):
             return False, f"an instance runs on it ({', '.join(h['instances'])})"
         after = aws_time(h.get("release_after")) if h.get("release_after") else None
         if after is None or self._wall() < after:
-            return False, f"its 24 hours end at {h['release_after'] or 'an unknown time'}"
+            return False, f"{NOT_DUE} {h['release_after'] or 'an unknown time'}"
         if self.claimed(h, op):
             return False, f"a setup claimed it at {h['claim_at']} to launch on it"
         d = self.call("ReleaseHosts", {"HostId.1": hid}, missing_ok=True, what="to release the dedicated host")
@@ -1281,10 +1280,6 @@ class AWS(VPS):
     STOP_WAIT_S = 900               # EC2 gives the guest minutes to shut down before it stops it anyway: waited for
     takes_key = False               # no key pair: the first boot's accounts get their keys from the user-data
     thing = "instance"
-    # Its security groups (and the subnet and network ACL made with each) are acted on only as the computer's record
-    # names them: by the ids recorded, and by the marks of the operations recorded for it, each read by its id and its
-    # tags checked (lib/remote.py)
-    groups_by_record = True
     GROUPS_IN_CONSOLE = "VPC > Security groups, tag metacomputer, in the region; then its subnet and network ACL"
     # `cloud setup` and a create may add what's missing of the region's shared network (its gateway, its route out),
     # which every computer there uses: every one of them waits during a handoff (lib/remote.py, lib/handoff_gate.py).
@@ -1407,11 +1402,9 @@ class AWS(VPS):
             sub = api.make_subnet(name, op, net, zones[0])
         iid, zone, sub = self.launch_in_zones(name, sz, zones, sub, sg, net, img, user_data, op, made)
         try:
-            made("made_instance", iid)       # journaled before anything else is asked of it
-            made("launch_state", "made")
+            made("made_instance", iid)       # journaled before anything else is asked of it: "sent" until a read shows it
         except Exception:
-            with contextlib.suppress(Exception):
-                api.terminate(iid)           # one that can't be recorded is terminated at once
+            self.end_launched(iid, name, op, made)       # one that can't be recorded is terminated at once
             raise
         return {"instance": iid, "ad": zone, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg,
@@ -1498,19 +1491,6 @@ class AWS(VPS):
                                f"(metacomputer --vm {name} stop) and look at who changed its metadata options; start "
                                "turns it off again") from None
         return out
-
-    def delete(self, name):
-        st = self._state(name)
-        if self.api.instance(st["instance"]) is not None:
-            self.api.terminate(st["instance"])
-            self.api.wait_state(st["instance"], "TERMINATED", timeout=900)
-        self.delete_groups(name, st)
-
-    @staticmethod
-    def recorded_ops(st):
-        """Every operation this Mac's record says it started for the computer (lib/remote.py keeps them: `ops`)."""
-        ops = [o for o in (st.get("op"), st.get("launching"), *(st.get("ops") or [])) if isinstance(o, str)]
-        return [o for o in dict.fromkeys(ops) if OP.fullmatch(o)]
 
     def delete_groups(self, name, st):
         """The computer's security groups, with the subnet and network ACL made with each, as its record names them and
