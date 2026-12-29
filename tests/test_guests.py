@@ -657,7 +657,8 @@ def macos_root_checks():
 
 # `macos approve` at the owner's terminal, its VM and terminal stood in for: each step logs whether the owner's sitting
 # holds the computer then (lib/owners.py's own reader, as the hub and bin/metacomputer use it). SCENE: ok (approved,
-# then Return), q (q at the terminal), eof (approved, then an end of input instead of Return), die (the baseline fails).
+# then Return), q (q at the terminal), eof (approved, then an end of input instead of Return), die (the baseline fails),
+# unsure (Cua Driver can't say which switches are on until there's a one-time administrator).
 MACOS_APPROVE_HARNESS = r"""
 set -u
 LOG="$1"; SCENE="$2"; RUN_DIR="$3"; LAB_ROOT="$4"; REAL_PY="$5"
@@ -676,10 +677,16 @@ hub_stop() { echo "hub_stop $(held)" >> "$LOG"; }
 gs_macos_consents_now() {     # (run in $(...): its count is kept in a file)
   local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; echo "consents $(held)" >> "$LOG"
   [ "$n" -lt 50 ] || { echo "LOOPING" >> "$LOG"; exit 9; }
-  if [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
+  if [ "$SCENE" = unsure ]; then [ ! -e "$LOG.made" ] && echo "? ? no" || echo "yes yes yes"
+  elif [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
 }
 gs_macos_type_password() { :; }; gs_macos_notice_done() { echo "notice $(held)" >> "$LOG"; }
-gs_macos_tty_read() { if [ "$SCENE" = q ]; then line=q; else line=""; fi; [ "$SCENE$1" != eof ]; }
+gs_macos_tty_read() {
+  if [ "$SCENE" = unsure ] && [ -n "$1" ]; then SECONDS=$(( SECONDS + $1 )); return 1; fi       # (nothing typed in $1 s)
+  if [ "$SCENE" = q ]; then line=q; else line=""; fi; [ "$SCENE$1" != eof ]
+}
+gs_macos_approver_make() { : > "$LOG.made"; echo "account $SECONDS $(held)" >> "$LOG"; GS_MACOS_APPROVER_PW=x; }
+gs_macos_approver_show() { :; }; gs_macos_approver_remove() { :; }
 gs_macos_after_setup() { echo "after_setup $(held)" >> "$LOG"; [ "$SCENE" != die ] || die "the baseline wasn't taken"; }
 # (a VM on a Mac host: its live view, its host)
 view_open() { :; }; vm_running() { return 0; }; remote_where() { echo hosta; }; hosted_name() { echo x; }; wait_ssh() { :; }
@@ -985,6 +992,11 @@ def macos_hold_checks():
           r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))
     r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=1)
     check("...and not when the open run shares it already", r.returncode == 0 and "window held" not in steps, steps)
+    r, steps, left = macos_approve_run("unsure", HELP="none")
+    made = [int(x.split()[1]) for x in steps if x.startswith("account ")]
+    check("no setup help, and Cua Driver never says which switches are on: the one-time administrator is made all the same, "
+          "once, after about a minute", r.returncode == 0 and len(made) == 1 and 55 <= made[0] <= 75 and not left
+          and r.stdout.count("Waiting for Cua Driver") == 1, (r.returncode, made, steps[-6:], r.stdout[-300:], r.stderr[-300:]))
     for sig, rc in (("INT", 130), ("HUP", 129), ("TERM", 143)):
         r, steps, run_left, left = macos_opening_run(sig)
         check(f"SIG{sig} right as the setup run is started, before its process is noted: it's ended too, while the computer "

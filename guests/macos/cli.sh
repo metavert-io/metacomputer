@@ -160,7 +160,7 @@ gs_macos_admin_password() {
 # on), the password typed on their cue, each consent ticked as Cua Driver's own check reports it, then the baseline.
 # From an agent: a handoff that asks the owner to run this in their own terminal.
 gs_macos_cli_approve() {
-  local a r s c line grant_at=-999 said="" now did_none=0 there=0
+  local a r s c line grant_at=-999 said="" now did_none=0 there=0 unsure
   vm_exists "$VM_NAME" || die "no VM '$VM_NAME' (metacomputer vm create NAME --os macos)"
   if ! user_tty; then
     # An agent (or a script): the approvals are the owner's. A handoff tells them what to run and waits for it.
@@ -206,11 +206,21 @@ gs_macos_cli_approve() {
   # (A VM that doesn't say whether it's there hasn't said no.)
   gs_macos_approver_there || there=$?
   [ "$there" = 1 ] || GS_MACOS_APPROVER_ON=1
+  unsure=$(( SECONDS + 60 ))
   while :; do
     read -r a r s c <<<"$(gs_macos_consents_now) x"
     now="$a$r$s"
     # The first two switches ask for an administrator; the third consent, and the baseline, don't.
     if [ "$did_none" = 1 ] && [ "$a$r" != yesyes ] && [ -z "$GS_MACOS_APPROVER_PW" ]; then
+      # Just after the desktop comes up Cua Driver can't say yet ("?"). An administrator is made for a switch that is
+      # off, so this asks again for up to a minute; with no answer by then it's made, or nobody could approve.
+      if [[ "$a$r" != *no* ]] && [ "$SECONDS" -lt "$unsure" ]; then
+        [ "$said" = waiting ] || echo "  Waiting for Cua Driver in the VM to say which switches are on (up to a minute). q, Return: stop."
+        said=waiting; line=""
+        gs_macos_tty_read 3 || continue
+        case "$line" in q|Q) die "stopped; metacomputer --vm $VM_NAME macos approve goes on from here" ;; esac
+        continue
+      fi
       gs_macos_approver_make; gs_macos_approver_show
     fi
     if [ "$now" != "$said" ]; then

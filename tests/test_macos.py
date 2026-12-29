@@ -885,6 +885,37 @@ def approver_checks():
         t.type("q\n")
         t.finish()
 
+        # Just after the desktop comes up Cua Driver can't say yet: that isn't a switch that is off.
+        made = lambda: any("mcapprove" in w and "-addUser" in w for w in b.guest.words())  # noqa: E731
+        for then, what in ((ALL_ON, "...and once it says that all are on, none is made at all"),
+                           (NONE_ON, "...and once it says that one is off, it's made for that switch")):
+            b.off()
+            b.guest.reset()
+            b.set_consents("Error: not running\n")
+            t = Terminal(b, "--vm", "mac1", "macos", "approve")
+            waits = t.read(90, "Waiting for Cua Driver")
+            t.read(4)
+            early = made() or b.guest.account()
+            b.set_consents(then)
+            on = t.read(60, "Press Return here to close" if then is ALL_ON else "turn on CuaDriver")
+            acct = b.guest.account()
+            t.type("q\n")
+            got = t.finish()
+            if then is ALL_ON:
+                check("while Cua Driver can't say which switches are on, no one-time administrator is made", waits and not early,
+                      (waits, early, t.text[-500:]))
+            check(what, on and got == 1 and bool(acct) == (then is NONE_ON) and made() == (then is NONE_ON),
+                  (on, got, acct, b.guest.words()[-4:], t.text[-500:]))
+        b.off()
+        b.guest.reset()
+        b.set_consents("Error: not running\n")
+        t = Terminal(b, "--vm", "mac1", "macos", "approve")
+        t.read(90, "Waiting for Cua Driver")
+        t.type("q\n")
+        got = t.finish()
+        check("...and q ends that wait, with nothing made", got == 1 and not made() and "goes on from here" in t.text,
+              (got, b.guest.words()[-4:], t.text[-500:]))
+
         # An SSH that fails isn't the VM's no: the account may be there, so leaving looks again and switches it off.
         b.off()
         b.set_consents(NONE_ON)
