@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-29
+
 ### Changed
 
 - **A weaker promise: not every program that metacomputer installs is pinned** (PRIVACY.md, the README, the plugin's

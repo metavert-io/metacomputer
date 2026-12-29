@@ -3,7 +3,7 @@
   "name": "io.github.metavert-io/metacomputer",
   "title": "metacomputer",
   "description": "Give your agents a computer of their own: Ubuntu or macOS on your Macs, or Ubuntu in a cloud.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "websiteUrl": "https://github.com/metavert-io/metacomputer#the-5-minute-install",
   "repository": {
     "url": "https://github.com/metavert-io/metacomputer",
@@ -13,8 +13,8 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.11.0/metacomputer-0.11.0.mcpb",
-      "fileSha256": "c549e7ecf032a13a58a948798a0dc1dfe9f423d9c093676cf78cab9f6ff1383a",
+      "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.12.0/metacomputer-0.12.0.mcpb",
+      "fileSha256": "2ffda92b4bdeddeadf47ed53514099177c52c8a5922f57ee67dc5b24462e78ac",
       "transport": {
         "type": "stdio"
       }
