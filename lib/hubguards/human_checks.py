@@ -51,7 +51,7 @@ PAGE_INPUT = ("browser_click", "browser_type", "browser_pointer", "browser_selec
               "browser_download")
 PAGE_TOOLS = PAGE_INPUT + ("browser_navigate", "browser_dialog")
 # The acting calls the bot check doesn't look at: they press, type and pick nothing in a window. They show or move one (the
-# person who does the check needs to see it), end a program or open one, move the agent's cursor, or read a page and
+# person who does the check needs to see it), end a program or open one, move the agent's pointer, or read a page and
 # attach the page tools. Every other tool that isn't a read is looked at, one the hub doesn't know included.
 NOT_LOOKED_AT = ("bring_to_front", "set_window_frame", "kill_app", "launch_app", "move_cursor", "page", "browser_prepare")
 SCRIPT_TOOLS = ("run_script", "replay_trajectory")     # they make calls of their own, which the hub can't place
