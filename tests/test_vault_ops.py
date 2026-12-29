@@ -888,6 +888,11 @@ def run(td, procs):
     upstream = f"127.0.0.1:{up.server_address[1]}"
     r = client("set", "api1", "--kind", "api", "--api-host", "https://x.example")
     check("set --kind api refuses a URL as --api-host", r.returncode == 64, r.stderr)
+    took = [h for h in ("api.example.com:65536", "api.example.com:99999", "api.example.com:0", "api.example.com:", "api.example.com/", "a..b",
+                        "-a.example", "a-.example", "x" * 64 + ".example")
+            if client("set", "api1", "--kind", "api", "--api-host", h).returncode != 64]
+    check("...and a host that can't be one, as it does for sites: a port outside 1-65535, an empty part, one too long or that starts or "
+          "ends with '-'", not took, took)
     rc, out = tty([BIN, "set", "short", "--kind", "api", "--api-host", upstream], [("Vault passphrase", PASS + "\n"), ("API key for short", "abc\n")])
     check("an API key under 8 characters is refused", rc != 0 and "at least 8" in out, out)
     rc, out = tty([BIN, "set", "api1", "--kind", "api", "--api-host", upstream, "--header", "Authorization: Bearer {value}",
@@ -2311,6 +2316,25 @@ def run(td, procs):
     r = client("tokens")
     check("deleting a secret ends its tokens (refused, and gone from the list)", rc == 0 and st in (401, 404)
           and tok8.get("token_id", "?") not in r.stdout, (st, r.stdout))
+
+    # A key an earlier vault saved with a port past 65535 (a test build takes it unchecked, as it did): the system wrapped
+    # it, so its requests went to another port than the one named, the key with them.
+    rc, out = tty([BIN, "set", "api-old", "--kind", "api", "--api-host", f"127.0.0.1:{up.server_address[1] + 65536}", "--header", "x-api-key: {value}"],
+                  [("Vault passphrase", current + "\n"), ("API key for api-old", UPSTREAM_VALUE2 + "\n")], extra={"MCOMP_VAULT_TEST_EARLIER_API_HOST": "1"})
+    r = client("token", "api-old", "--vm", "opsvm")
+    why, tok9 = js(r.stdout).get("reason", ""), js(r.stdout).get("token", "")
+    n_up = len(up.got)
+    if tok9:
+        vm_request("GET", "/api-old/echo", {"x-api-key": tok9})
+    check("a key saved earlier with a port past 65535 gets no token (its requests reached another port), and says how to set it again",
+          rc == 0 and r.returncode == 2 and not tok9 and len(up.got) == n_up and "isn't one a key can go to" in why
+          and "`metacomputer secrets set api-old --kind api --api-host HOST --replace`" in why, (rc, r.stdout[-400:], len(up.got) - n_up))
+    rc, out = tty([BIN, "set", "api-old", "--kind", "api", "--api-host", upstream, "--replace"],
+                  [("Vault passphrase", current + "\n"), ("API key for api-old", UPSTREAM_VALUE2 + "\n")])
+    r = client("token", "api-old", "--vm", "opsvm")
+    st, _, _ = vm_request("GET", "/api-old/echo", {"x-api-key": js(r.stdout).get("token", "")})
+    check("...and once it is, with its header kept, it works", rc == 0 and r.returncode == 0 and st == 200, (rc, r.returncode, st, out[-200:]))
+    tty([BIN, "delete", "api-old"], [("Vault passphrase", current + "\n")])
 
     # --- 8b. a new value keeps the rest: only an option typed again changes --------------------------------------
     def as_listed(name):

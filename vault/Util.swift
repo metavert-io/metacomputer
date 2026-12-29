@@ -403,6 +403,10 @@ func canonicalOrigin(_ input: String) -> String? {
     }
 }
 
+/// host[:port] an API key can go to: what a site's can be (canonicalOrigin), a port from 1 to 65535 included (the
+/// system's networking wraps a bigger one: 70000 reaches port 4464).
+func validAPIHost(_ s: String) -> Bool { !s.hasSuffix("/") && canonicalOrigin("https://" + s) != nil }
+
 // MARK: - arguments
 
 struct Args {
