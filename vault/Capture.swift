@@ -60,9 +60,12 @@ struct CapturedEntry: Codable, Equatable {
 }
 
 extension CapturedEntry {
-    /// The destinations known to have the value, and every one that has it or may.
+    /// The destinations known to have the value, and every one it's known of: that has it or may, or got the previous one back
+    /// from a rollback that isn't finished.
     var sure: [String] { dests.filter { !(given ?? []).contains($0) } }
-    var holders: [String] { dests + (given ?? []).filter { !dests.contains($0) } }
+    var holders: [String] {
+        [given, rolled].reduce(into: dests) { all, more in all += (more ?? []).filter { !all.contains($0) } }
+    }
     /// What a rotation keeps when it replaces this one: its value, or the one before it when no destination ever said it has this.
     var lastKnown: String { dests.isEmpty && !(given ?? []).isEmpty ? previous ?? value : value }
 }

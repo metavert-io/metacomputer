@@ -8342,6 +8342,21 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               and e.get("previous_kept") is True and "may_hold" not in e, (ans, e))
     safe("a destination that was sent a value and never said it has it", _given)
 
+    def _two_parts():
+        # A rollback in two parts, the first to a destination that only may have the value.
+        cap("back/PARTS", one)
+        told("flood")
+        cap("back/PARTS", two)
+        was = entry("back/PARTS")
+        rc, out = rollback("back/PARTS", "--to", "told")
+        half = entry("back/PARTS")
+        rc2, out2 = rollback("back/PARTS")
+        e = entry("back/PARTS")
+        check("a rollback in two parts: the destination of the first is still known when the second ends it", was.get("may_hold") == ["told"] and rc == 0
+              and half.get("rollback_reached") == ["told"] and rc2 == 0 and e.get("dests") == ["keys", "told"] and "rollback_reached" not in e
+              and "keys, told" in out2 and [in_(x, "back/PARTS") for x in ("keys", "told")] == ["value 1"] * 2, (was, half, out2[-300:], e))
+    safe("a rollback in two parts", _two_parts)
+
     def _stopped():
         # The unlock process killed between two destinations.
         cap("back/CUT", one)
