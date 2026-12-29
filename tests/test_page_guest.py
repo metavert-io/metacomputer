@@ -518,6 +518,15 @@ READS = {   # what's tried: (the page's body, the text web read gives)
     "fades in once it's scrolled to":
         ("<main>Your order<span style='font-size:0'> no size</span><div style='opacity:0'>Ships Monday</div><p>Tea<span style='position:absolute;opacity:0'>tooltip</span></p>"
          "</main><div style='position:fixed;inset:0;opacity:0;pointer-events:none'>Delete your account?</div>", ["Your order", "Ships Monday", "Tea"]),
+    "what's typed in an editable element for a code stays out, whatever the element is (a table, a caption, a part or a row of one, a layout, "
+    "a closed details); what's beside it is read":
+        ("<main><p>Enter the code we sent.</p><table contenteditable id=otp><caption>248163</caption><tr><td>248163</td></tr></table>"
+         "<table><caption contenteditable id=otp-name>248163</caption><thead contenteditable id=otp-part><tr><th>248163</th></tr></thead>"
+         "<tr contenteditable id=otp-row><td>248163</td></tr><tr><td>Tea</td><td>$4</td></tr></table>"
+         "<table contenteditable id=otp-layout><tr><td>248163<table><tr><td>248163</td></tr></table></td></tr></table>"
+         "<details contenteditable id=otp-more><summary>248163</summary>248163</details><div>Thank you</div></main>",
+         ["Enter the code we sent.", "| Tea | $4 |", "Thank you"]),
+    "...and a page that's one itself has no text": ("<html contenteditable id=otp><p>248163</p>248163", []),
     "open shadow roots, with what's put in their slots where it shows":
         ("<main><x-card>Put in it<b slot='end'>The end</b></x-card><p>It costs <x-price></x-price> now</p></main>" + SHADOW,
          ["## Card", "Put in it", "Its own text", "The end", "It costs $4 now"]),

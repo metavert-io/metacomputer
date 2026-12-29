@@ -5753,7 +5753,7 @@ CLAIMS = [
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "value: entered(el) || typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
          "const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };",
-         "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (coded(el)) return;",
+         "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (entered(el)) return;",
          "if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';", "if (l && l[0]) return inner(l[0]);",
          ".filter(h => !entered(h)).slice(0, 60).map(h => inner(h)."))
      and raw("lib/page_guest.py").count("'innerText'") == 5),        # (the other four only measure it or look for a word in it)

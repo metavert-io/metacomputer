@@ -576,7 +576,7 @@ READ_JS = r"""((max) => {""" + OWN_JS + SECRET_JS + r"""
       if (layout) { for (const c of cells) { walk(c, within); flush(); } }        // its cells are read in turn
       else { const t = cells.map(words); if (t.some(Boolean)) put('| ' + t.join(' | ') + ' |'); } } };
   const walk = (el, within) => {
-    if (coded(el)) return;
+    if (entered(el)) return;        // (it or what it's in: a table, its rows, a closed details and the root aren't walked themselves)
     const own = getComputedStyle(el), box = /flex|grid/.test(own.display);
     for (const c of kids(el)) {
       if (n + run.length > max) return;
