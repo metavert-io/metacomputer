@@ -5812,10 +5812,12 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
-  signature, a Shop checkout before it's approved and again before it's counted and
-  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
-  and loads are refused (exit 2) and each proxied request gets 503. If the audit log
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's before it's
+  approved and again before each part is typed, an AP2 signature, a Shop checkout before
+  it's approved and again before it's counted and completed, a Shop spend request's card
+  before Shop's CLI runs), tokens and session saves and loads are refused (exit 2) and
+  each proxied request gets 503. A purchase that stops half way so says which parts were
+  filled, and stays open until it expires. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never
   stop anything; removing one leaves the others as they were.

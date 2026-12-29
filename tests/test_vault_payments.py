@@ -1673,6 +1673,38 @@ def run(td, procs):
               and not any(c["has_value"] for c in calls()[n3:]), (out[-200:], r.stdout[-300:]))
         rc, out = tty([BIN, "policy", "visa", "--no-caps"], [("Vault passphrase", PASS + "\n")])
 
+    # --- 3a. a required audit sink that goes down after a purchase has started: no part goes without its own record there ----
+    with section('3a. a required audit sink that goes down during a purchase'):
+        srv.agents, srv.ucp = OPEN_AGENTS, {"payment": {"handlers": [{"id": "com.google.pay"}]}}
+        sflag("read-text", "Total $1.00")
+        rx3 = tvo.http_server(tvo.Receiver)
+        procs.append(rx3)
+        rc0, out0 = card_tty("sinkcard", ["--label", "Sink Card", "--pay", "agent", "--currency", "USD", "--max-purchase", "50"], number=NUMBER2)
+        rc1, out1 = tty([BIN, "audit-sink", "add", "req3", "--kind", "webhook", "--url", f"http://127.0.0.1:{rx3.server_address[1]}/req3",
+                         "--required"], [("Vault passphrase", PASS + "\n")])
+        rx3.refuse["/req3"] = '"field":"exp"'                # it stops taking events at the second part's
+        n3a = len(calls())
+        r = client("pay", "sinkcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--fill", "number=#cc", "--fill", "exp=#exp")
+        res = js(r.stdout)
+        k3a = res.get("purchase_id") or "0" * 32
+        check("a required audit sink that can't be reached any more once a purchase has started: the next part isn't typed, and the "
+              "answer says what was typed before it", rc0 == 0 and rc1 == 0 and r.returncode == 2 and res.get("filled") == ["number"]
+              and res.get("failed", {}).get("field") == "exp" and "nothing was typed this time (filled before: number)" in res.get("reason", "")
+              and "the required audit sink req3 can't be reached" in res.get("reason", "")
+              and [c["value"] for c in calls()[n3a:] if c["has_value"]] == [NUMBER2], (out0[-200:], out1[-200:], r.stdout[-600:]))
+        again3a = [client("pay", "--purchase", k3a, "--vm", "pvm", "--field", "exp", "--selector", "#exp") for _ in range(4)]
+        held3a = len([c for c in calls()[n3a:] if c["has_value"]])
+        rx3.refuse.clear()
+        r = client("pay", "--purchase", k3a, "--vm", "pvm", "--field", "exp", "--selector", "#exp")
+        begun = [e.get("field") for e in (json.loads(g["body"])["data"] for g in rx3.got) if e.get("op") == "begin" and e.get("use") == "pay_fill"]
+        check("...nor when the part is asked for again, which isn't counted as a try of it; once the sink is back the part goes, after "
+              "its record", all(x.returncode == 2 and "filled before: number" in js(x.stdout).get("reason", "") for x in again3a) and held3a == 1
+              and r.returncode == 0 and js(r.stdout).get("filled") == ["number", "exp"] and begun and begun[0] == "number" and begun[-1] == "exp",
+              ([x.stdout[-300:] for x in again3a], held3a, r.stdout[-300:], begun))
+        client("pay", "--purchase", k3a, "--done")
+        tty([BIN, "audit-sink", "remove", "req3"], [("Vault passphrase", PASS + "\n")])
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $12.34")
+
     # --- 4. the merchant's rules: a ban, buyer-only checkout, or rules that can't be read whole ------------------------------
     with section("4. the merchant's rules: a ban, buyer-only checkout, or rule"):
         srv.agents = SHOPIFY_AGENTS

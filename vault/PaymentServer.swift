@@ -829,9 +829,9 @@ extension UnlockServer {
         return nil
     }
 
-    /// One part into the tab on the purchase's site: the card and its policy still the approved ones, the total read
-    /// again, the tab checked without the value (the shop as the tab's own site, a frame only from the sites approved),
-    /// the purchase in the spending record, then the part. Each part once.
+    /// One part into the tab on the purchase's site: every required audit sink has this part's record, the card and its
+    /// policy still the approved ones, the total read again, the tab checked without the value (the shop as the tab's own
+    /// site, a frame only from the sites approved), the purchase in the spending record, then the part. Each part once.
     func payPartFill(_ pu: Purchase, part: String, selector: String?, _ who: Requester) -> [String: Any] {
         var fields: [String: Any] = ["purchase": pu.id, "name": pu.name, "label": pu.label, "vm": pu.vm, "field": part]
         if pu.human { fields["mode"] = "human" }
@@ -841,6 +841,13 @@ extension UnlockServer {
         }
         guard (pu.tries[part] ?? 0) < purchasePartTries else {
             return payFinish("pay_fill", fields, denied("\(part) was tried \(purchasePartTries) times in this purchase: hand payment to the user"), who, approval: pu.approval)
+        }
+        // The sinks had the purchase's record before it was approved: one may have gone down since. Not counted as a try,
+        // since nothing reaches the page. What was filled already comes first: a long reason is cut at its end.
+        if let why = requiredSinkProblem("pay_fill", fields, who) {
+            let before = pu.filled.isEmpty ? "" : " (filled before: \(pu.filled.joined(separator: ", ")))"
+            let open = pu.claudePID == nil && pu.hostPID == nil ? "" : "; the purchase stays open until it expires, so try this part again once that's fixed"
+            return payFinish("pay_fill", fields, denied("nothing was typed this time\(before)\(open): \(why)"), who, approval: pu.approval)
         }
         pu.tries[part, default: 0] += 1
         let p: Payload

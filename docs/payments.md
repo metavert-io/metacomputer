@@ -413,9 +413,11 @@ Each record's `event` field names it:
 | `payment.mandate` | AP2 mandates were signed |
 
 With a required audit sink (`secrets audit-sink add NAME ... --required`, [SECURITY.md](../SECURITY.md)), nothing goes
-ahead until every required sink has acknowledged that step's record: a card purchase before it asks you, an AP2 signature
-before it asks, a Shop checkout before it's approved and again right before it's counted and completed, a Shop spend
-request's card before Shop's CLI runs. While one can't be reached, those are refused.
+ahead until every required sink has acknowledged that step's record: a card purchase before it asks you and again before
+each part is typed, an AP2 signature before it asks, a Shop checkout before it's approved and again right before it's
+counted and completed, a Shop spend request's card before Shop's CLI runs. While one can't be reached, those are refused.
+When that happens between two parts of a card, the answer says which were filled already, and the purchase stays open
+until it expires: `pay --purchase KEY --field PART` goes on once the sink is back.
 
 ## Commands
 

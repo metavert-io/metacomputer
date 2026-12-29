@@ -1757,18 +1757,22 @@ def codex_config_kept():
 def shop_waits_for_required_sinks():
     """A Shop checkout asks the required audit sinks before its approval and again between its second read and its
     reservation (the completion follows that directly); a spend request's card before Shop's CLI runs; a card purchase
-    and an AP2 signature as before."""
+    before its approval and again for each part, before that's counted as a try, checked or reserved; an AP2 signature."""
     s = raw("payments/shop/vault/ShopServer.swift")
     first = 'if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }'
     again = 'if let why = requiredSinkProblem("shop_complete", fields, who) {\n            return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)'
     card = 'if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }'
+    core = raw("vault/PaymentServer.swift")
+    fill = core[core.index("func payPartFill("):core.index("func hubAckProblem(")]
     return (s.count('requiredSinkProblem("shop_complete"') == 2 and first in s and again in s and card in s
             and s.index(first) < s.index("let auth = authorizePurchase(")
             and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
             < s.index('runShop(["checkout", "complete", checkout')
             and s.index(card) < s.index('runShop(["spend-request", "get", sr')
             and 'if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }' in raw("vault/PaymentServer.swift")
-            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift"))
+            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift")
+            and 0 < fill.find('if let why = requiredSinkProblem("pay_fill", fields, who) {') < fill.index("pu.tries[part, default: 0] += 1")
+            < fill.index("if let why = reserveSpend(pu) {") and " (filled before: " in fill)
 
 
 def shop_ends_with_the_unlock():
@@ -6887,21 +6891,24 @@ CLAIMS = [
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
      and 'try requireTTY("spend-resolve")' in raw("payments/shop/vault/ShopCommands.swift")),
     # Payments that fail closed: the required audit sinks for Shop's purchases too
-    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's, an AP2 signature, a Shop checkout before it's "
-                    r"approved and again before it's counted and completed, a Shop spend request's card before Shop's CLI runs\), "
-                    r"tokens and session saves and loads are refused \(exit 2\)",
+    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's before it's approved and again before each part is typed, an "
+                    r"AP2 signature, a Shop checkout before it's approved and again before it's counted and completed, a Shop spend "
+                    r"request's card before Shop's CLI runs\), tokens and session saves and loads are refused \(exit 2\)",
      lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"With a required audit sink, every one must have acknowledged the checkout's record before it's approved, and "
                     r"again right before it's counted and completed \(a spend request's card: before Shop's CLI runs\)",
      lambda m: shop_waits_for_required_sinks()),
     ("docs/payments.md", r"nothing goes ahead until every required sink has acknowledged that step's record: a card purchase before "
-                         r"it asks you, an AP2 signature before it asks, a Shop checkout before it's approved and again right before "
-                         r"it's counted and completed, a Shop spend request's card before Shop's CLI runs",
+                         r"it asks you and again before each part is typed, an AP2 signature before it asks, a Shop checkout before it's "
+                         r"approved and again right before it's counted and completed, a Shop spend request's card before Shop's CLI runs",
      lambda m: shop_waits_for_required_sinks()
      and raw("vault/PaymentServer.swift").index('requiredSinkProblem("pay", fields, who)') < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")
      and raw("payments/ap2/vault/AP2Rail.swift").index('requiredSinkProblem("ap2_sign"') < raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")),
-    ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
-                      r"it's completed\), tokens and session saves and loads are refused",
+    ("docs/payments.md", r"When that happens between two parts of a card, the answer says which were filled already, and the purchase "
+                         r"stays open until it expires: `pay --purchase KEY --field PART` goes on once the sink is back",
+     lambda m: shop_waits_for_required_sinks()),
+    ("docs/guide.md", r"While one can't be reached, fills, purchases \(each part of a card too, and a Shop checkout before it's approved "
+                      r"and again before it's completed\), tokens and session saves and loads are refused",
      lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest \(an "
                     r"end fixed before it starts, and work that has expired by then is never started\), and as soon as the vault "
