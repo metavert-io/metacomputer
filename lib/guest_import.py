@@ -79,7 +79,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from termsafe import UNSAFE, escape_for_terminal  # noqa: E402
+from termsafe import CONTROLS, escape_for_terminal  # noqa: E402
 import safedelete  # noqa: E402  (every recursive delete: never a folder a VM uses)
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -242,7 +242,7 @@ class Report:
 
 def parts_of(name):
     """The path components of a member name, or None if the name can't be used."""
-    if not name or len(name) > MAX_NAME or name.startswith("/") or "\n" in name or "\t" in name or UNSAFE.search(name):
+    if not name or len(name) > MAX_NAME or name.startswith("/") or "\n" in name or "\t" in name or CONTROLS.search(name):
         return None
     parts = [p for p in name.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts) or len(parts) > MAX_DEPTH:

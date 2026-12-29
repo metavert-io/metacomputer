@@ -367,6 +367,14 @@ def cancel_checks():
     check("done with nothing open: exit 1, says so", r.returncode == 1 and "no handoff is open" in r.stderr, r.stderr)
 
 
+def text_checks():
+    print("what's said, on one line")
+    flag = "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"
+    check("a flag's emoji and a soft hyphen stay in it, control and bidi characters don't",
+          handoff.clean_text(f"co\u00adoperate {flag}\x1b\u202e now") == f"co\u00adoperate {flag} now",
+          repr(handoff.clean_text(f"co\u00adoperate {flag}\x1b\u202e now")))
+
+
 def limit_checks():
     print("the time limit")
     clear()
@@ -4419,7 +4427,8 @@ def main():
     try:
         basic_checks()
         cancel_checks()
-        limit_checks()
+        text_checks()
+    limit_checks()
         terminal_checks()
         controller_checks()
         unreadable_checks()

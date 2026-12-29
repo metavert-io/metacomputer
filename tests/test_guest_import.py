@@ -154,6 +154,7 @@ def main():
 
 def run(td):
     harness_run_ids(td)
+    unseen_in_names(td)
     victim_dir = os.path.join(td, "mac-files")
     os.makedirs(victim_dir)
     victim = os.path.join(victim_dir, "precious.txt")
@@ -429,6 +430,25 @@ def spelled_apart_checks(td):
         got = copy_then_check(d, *order(("A/x", b"the x"), ("a/y", b"changed since")))
         check("...while a newer a/y does replace the Mac's copy of a/y", got[:2] == (0, 0)
               and files_under(d) == {"a/x": b"the x", "a/y": b"changed since"}, (got, files_under(d)))
+
+
+def unseen_in_names(td):
+    """Names with characters that draw nothing: copied as they are (a terminal shows them escaped), unlike control and bidi
+    characters."""
+    names = [f"so\u00adft-{i}.txt" if c is None else f"{c}-{i}.txt" for i, c in enumerate(
+        (None, "\ufeffbom", "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f", "\u845b\U000e0100",
+         "a\u2060b", "\u1820\u180e"))]
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        for n in names:
+            add_file(tf, n, n.encode())
+        add_file(tf, "bidi\u202egpj.txt", b"no\n")
+    dest = os.path.join(td, "unseen")
+    r = subprocess.run([sys.executable, IMPORT, dest], input=b.getvalue(), capture_output=True)
+    got = sorted(unicodedata.normalize("NFC", n) for n in os.listdir(dest))
+    check("names with a soft hyphen, a BOM, a flag's tags or a variation selector are copied",
+          got == sorted(unicodedata.normalize("NFC", n) for n in names), (r.returncode, got, r.stderr.decode()[-300:]))
+    check("...and one with a bidi override is still left out, its name escaped", "bidi\\u202e" in r.stderr.decode(), r.stderr.decode())
 
 
 def any_names(td):
