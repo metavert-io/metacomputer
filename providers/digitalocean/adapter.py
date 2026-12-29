@@ -28,7 +28,7 @@ only deleting it stops the charges."""
 import ipaddress
 import re
 
-from cloud.adapter import AdapterError
+from cloud.adapter import AdapterError, LeftAlone
 from cloud.ubuntu_vm import public_v4
 from cloud.ubuntu_vm import check_egress
 from cloud.vps import API, OP, Capacity, ProviderError, VPS, egress_from, fw_name, fw_owner, same_key
@@ -142,7 +142,7 @@ class DigitalOceanAPI(API):
         if d is None:
             return None
         if not DROPLET.fullmatch(d["droplet"].get("name") or ""):
-            raise AdapterError("that Droplet isn't named as metacomputer names its own; metacomputer leaves it alone")
+            raise LeftAlone("that Droplet isn't named as metacomputer names its own; metacomputer leaves it alone")
         return d["droplet"]
 
     def instance(self, iid):
@@ -190,23 +190,29 @@ class DigitalOceanAPI(API):
                  "droplets": len(f.get("droplet_ids") or [])}
                 for f in self._fw_list() if fw_owner(f.get("name"))[0]]
 
-    def nsg(self, name):
-        for f in self._fw_list():
-            if fw_owner(f.get("name"))[0] == name:
-                return f["id"]
-        return None
-
     def nsg_owner(self, fw):
         """(computer, operation prefix) the firewall with this id is named for, or None when it's gone."""
         d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
         return None if d is None else fw_owner((d.get("firewall") or {}).get("name"))
 
-    def nsgs_of_op(self, name, op):
-        return [f["id"] for f in self._fw_list() if fw_owner(f.get("name")) == (name, op[:12])]
+    def instance_nsgs(self, iid, known=()):
+        """The firewalls applied to the Droplet now: each names the Droplets it's on, and the tags whose Droplets it's
+        on. The ones in `known` are read by their ids too: DigitalOcean's list can lag behind. None: the Droplet is
+        gone."""
+        d = self._get(iid)
+        if d is None:
+            return None
+        tags, fws = set(d.get("tags") or ()), {f["id"]: f for f in self._fw_list()}
+        for fw in known:
+            fws[fw] = (self.call("GET", f"/firewalls/{fw}", missing_ok=True) or {}).get("firewall") or {}
+        return [fw for fw, f in fws.items() if int(iid) in (f.get("droplet_ids") or ()) or tags & set(f.get("tags") or ())]
 
-    def keys_of_op(self, name, op):
+    def nsgs_of_op(self, name, *ops):
+        return [f["id"] for f in self._fw_list() if fw_owner(f.get("name")) in [(name, op[:12]) for op in ops]]
+
+    def keys_of_op(self, name, *ops):
         return [str(k["id"]) for k in self._all("/account/keys", "ssh_keys")
-                if (k.get("name") or "") == f"metacomputer-{name}-{op[:12]}"]
+                if (k.get("name") or "") in [f"metacomputer-{name}-{op[:12]}" for op in ops]]
 
     def _settled(self, fw, droplet=None):
         def ok():
@@ -257,9 +263,15 @@ class DigitalOceanAPI(API):
         self.call("PUT", f"/firewalls/{fw}", body, what="the firewall's rules")
         self._settled(fw)
 
-    def attach_firewall(self, fw, iid):
-        """Applied to the Droplet right after it's made. Its resolver isn't let through yet: that's the exact
-        addresses the Droplet itself names, read during its setup (set_resolvers)."""
+    def attach_firewall(self, fw, iid, name, op):
+        """Applied to the Droplet right after it's made, read by its id first: on another computer's, these rules would
+        cut it off. Its resolver isn't let through yet: that's the exact addresses the Droplet itself names, read during
+        its setup (set_resolvers)."""
+        self.wait(lambda: self.instance(iid) is not None, 30, "the new Droplet showing", step=3)
+        d = self.instance(iid) or {}
+        if (d.get("name"), d.get("op")) != (name, op):
+            raise AdapterError(f"DigitalOcean shows a Droplet that isn't this launch's under the id it gave: the firewall "
+                               f"made for {name} wasn't put on it")
         self.call("POST", f"/firewalls/{fw}/droplets", {"droplet_ids": [int(iid)]}, what="the firewall for the Droplet")
         self._settled(fw, iid)
 
@@ -275,7 +287,8 @@ class DigitalOceanAPI(API):
             try:
                 ip = ipaddress.ip_address(str(a).strip())
             except ValueError:
-                raise AdapterError(f"{str(a)[:40]!r} isn't an address") from None
+                raise AdapterError("the Droplet names a DNS server that isn't an address: no DNS exception is made "
+                                   "for it") from None
             if ip.version != 4 or not private(f"{ip}/32"):
                 continue
             if not any(ip in r for r in ranges):
@@ -347,18 +360,8 @@ class DigitalOceanAPI(API):
     def nsg_names(self):
         return [f["computer"] for f in self.firewalls()]
 
-    def delete_nsg(self, name):
-        gone = [f["id"] for f in self._fw_list() if fw_owner(f.get("name"))[0] == name]
-        for fw in gone:
-            self.call("DELETE", f"/firewalls/{fw}", missing_ok=True)
-        return bool(gone)
-
-    def delete_nsg_by_id(self, fw, name):
-        d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
-        if d is None or fw_owner(d["firewall"].get("name"))[0] != name:
-            return False
+    def _delete_firewall(self, fw):
         self.call("DELETE", f"/firewalls/{fw}", missing_ok=True)
-        return True
 
     # the first-boot key
     @staticmethod
@@ -395,14 +398,6 @@ class DigitalOceanAPI(API):
         self.call("DELETE", f"/account/keys/{int(kid)}", missing_ok=True)
         return True
 
-    def delete_keys(self, name):
-        pat, n = self._key_of(name), 0
-        for k in self._all("/account/keys", "ssh_keys"):
-            if pat.fullmatch(k.get("name") or ""):
-                self.call("DELETE", f"/account/keys/{int(k['id'])}", missing_ok=True)
-                n += 1
-        return n
-
 
 class DigitalOcean(VPS):
     """Droplets metacomputer makes at DigitalOcean."""
@@ -415,6 +410,7 @@ class DigitalOcean(VPS):
     SOFT_STOP = "api"            # DigitalOcean's shutdown action presses the guest's power button (ACPI)
     thing = "Droplet"
     RESOLVER_EXCEPTION = True    # its resolver is a private VPC address: DNS to exactly that, read during the setup
+    GROUPS_IN_CONSOLE = "Networking > Firewalls, named metacomputer-NAME.OPERATION"
 
     @staticmethod
     def look_for(name, op):
@@ -425,12 +421,11 @@ class DigitalOcean(VPS):
         """Let DNS through the computer's firewall to exactly its resolver. `addresses`: what the Droplet named at its
         first boot (lib/remote.py takes them then, before anything but cloud-init and bootstrap.sh has run in it, and
         only once): each must be DigitalOcean's own resolver for its VPC. None: the pinned ones, never read from the
-        computer again; with none pinned, DigitalOcean's documented resolver for its VPC. Returns them, pinned."""
+        computer again; with none pinned (or an empty list: what an earlier version recorded for a Droplet that named
+        none), DigitalOcean's documented resolver for its VPC. Returns them, pinned."""
         st = self._state(name)
         if addresses is None:
-            hosts = st.get("resolvers")
-            if hosts is None:
-                hosts = self.api.documented_resolvers(st["instance"])
+            hosts = st.get("resolvers") or self.api.documented_resolvers(st["instance"])
         else:
             if st.get("resolvers") is not None:
                 raise AdapterError(f"{name}'s resolver was pinned at its first boot; it's never read from the computer "

@@ -37,6 +37,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 CLASS = "Computer"
 COMPAT_DATE = "2026-11-08"
 MAX_PAGES = 20
+UPLOADED_S = 20
 
 
 class CloudflareError(ProviderError):
@@ -129,6 +130,8 @@ class API(RestAPI):
             j = json.loads(answer)
         except ValueError:
             raise AdapterError(f"{self.label}'s API answered with something that isn't JSON") from None
+        if isinstance(j, dict) and j.get("success") is False:
+            raise self._scrubbed(self.refused(status, answer, what))
         return j.get("result") if isinstance(j, dict) else None
 
     # --- workers.dev ---------------------------------------------------------------------------------------------
@@ -149,6 +152,15 @@ class API(RestAPI):
         """The script's settings (its bindings: plain text values readable, secrets not), or None when there's none."""
         return self.result("GET", f"/workers/scripts/{script_name(name)}/settings", missing_ok=True,
                            what="reading the Worker's settings")
+
+    def uploaded(self, name):
+        """The settings of a script that was just uploaded, looked for again for up to UPLOADED_S while Cloudflare doesn't
+        show it yet; None when it still doesn't."""
+        for left in range(UPLOADED_S, -1, -2):
+            got = self.script_settings(name)
+            if got is not None or not left:
+                return got
+            self._sleep(2)
 
     @staticmethod
     def plain(settings, key):

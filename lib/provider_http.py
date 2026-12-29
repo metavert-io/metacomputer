@@ -9,7 +9,9 @@ makes, and tests hand in a stand-in.
 Only https URLs on the providers' own API hosts (each one's manifest names its own: api_host) are sent, redirects are
 never followed (a redirect would carry the token's Authorization header to wherever it points), answers are read to a
 cap, and an HTTP error status is returned like any other (the adapter says what it means). A connection that fails
-raises OSError, its text without the request (no header, so no token, is ever in it)."""
+raises OSError, its text without the request (no header, so no token, is ever in it) and without anything of the
+answer: what a provider sent is scrubbed only where an adapter reads it."""
+import http.client
 import urllib.error
 import urllib.request
 
@@ -27,6 +29,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+def _said(e):
+    """A failed connection, for an OSError's text: the system's words. An answer that isn't HTTP, or was cut off, is only
+    named by its kind, since that error quotes what came."""
+    return type(e).__name__ if isinstance(e, http.client.HTTPException) and not isinstance(e, OSError) else e
+
+
 def send(method, url, headers, body=None, timeout=60):
     host = url.split("://", 1)[-1].split("/", 1)[0]
     if not url.startswith("https://") or host not in HOSTS:
@@ -38,11 +46,13 @@ def send(method, url, headers, body=None, timeout=60):
     except urllib.error.HTTPError as e:
         try:
             data = e.read(MAX_ANSWER)
-        except OSError:
+        except (OSError, http.client.HTTPException):
             data = b""
         return e.code, dict((e.headers or {}).items()), data
     except urllib.error.URLError as e:
         raise OSError(f"{host}: {getattr(e, 'reason', e)}") from None
+    except http.client.HTTPException as e:
+        raise OSError(f"{host}: {_said(e)}") from None
 
 
 def _target(url):
@@ -102,7 +112,7 @@ class Session:
                 self.close()
                 if attempt == 0 and method == "GET":
                     continue
-                raise OSError(f"{host}: {e}") from None
+                raise OSError(f"{host}: {_said(e)}") from None
 
 
 MAX_LINE = 16 * 1024 * 1024
@@ -111,8 +121,7 @@ MAX_LINE = 16 * 1024 * 1024
 def stream(method, url, headers, body=None, timeout=60):
     """An answer read as it comes, line by line (str, without the newline), on a connection of its own that's closed
     when the lines end or the caller stops reading: a provider's stream of a command's output. The same rules as
-    send(); an HTTP error status raises OSError with its code (its body isn't read as lines); a line past MAX_LINE ends
-    it."""
+    send(); an HTTP error status raises OSError with its code (its body isn't read); a line past MAX_LINE ends it."""
     import http.client
     import ssl
     host, path = _target(url)
@@ -122,15 +131,14 @@ def stream(method, url, headers, body=None, timeout=60):
             conn.request(method, path, body=body, headers=dict(headers))
             r = conn.getresponse()
         except (OSError, http.client.HTTPException) as e:
-            raise OSError(f"{host}: {e}") from None
+            raise OSError(f"{host}: {_said(e)}") from None
         if not 200 <= r.status < 300:
-            detail = r.read(4096).decode(errors="replace")
-            raise OSError(f"{host}: HTTP {r.status} {detail[:300]}")
+            raise OSError(f"{host}: HTTP {r.status}")
         while True:
             try:
                 line = r.readline(MAX_LINE + 1)
             except (OSError, http.client.HTTPException) as e:
-                raise OSError(f"{host}: {e}") from None
+                raise OSError(f"{host}: {_said(e)}") from None
             if not line:
                 return
             if len(line) > MAX_LINE and not line.endswith(b"\n"):

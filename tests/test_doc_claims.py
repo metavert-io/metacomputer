@@ -2148,6 +2148,34 @@ def every_session_save_asks():
             and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
 
 
+def sealed_with_its_record():
+    """A session's new archive waits under a name of its own until the vault is saved with its record: then it takes the old one's place, and
+    when the vault wasn't saved it goes. Nothing else writes one, and whatever reads one looks where it may still wait."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(glob.glob(os.path.join(LAB, "vault/*.swift"))))
+    f = st[st.index("func updateVault("):st.index("// MARK: - sealed sessions' files")]
+    return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p, ") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
+            < f.rindex("        settleSealed(paths, p)\n") and 'writeFileAtomic(sealedPath(paths, name) + ".' in st
+            and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 6 and every.count("try p.seal(paths, name, ") == 2
+            and every.count("readFileBytes(sealedFile(paths, p, name))") == 2
+            and f.index("let waiting = waitingSealed(paths, p).filter(") < f.index("try change(&p)") < f.index("for n in waiting where ")
+            < f.index("try savePayload(paths, key, p, ") and "sessions[name]?.sha256 = sha256Hex(archive)" in st
+            and "if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }" in raw("vault/Server.swift"))
+
+
+def saved_with_later_fields():
+    """Whatever writes the vault reads it for that, and stores what this version doesn't know again with its change; only a new vault has
+    none. The secrets, sessions and rules that a later version adds to are told by what never changes in them."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(
+        glob.glob(os.path.join(LAB, "vault/*.swift")) + glob.glob(os.path.join(LAB, "payments/*/vault/*.swift"))))
+    f = st[st.index("func savePayload("):st.index("func updateVault(")]
+    return ("_ payload: Payload, keeping later: LaterFields?) throws {" in f and "try later?.added(to: payload) ?? encodePayload(payload)" in f
+            and re.findall(r"try savePayload\(paths, key, \w+, keeping: (\w+)\)", every).count("later") == every.count("try savePayload(") - 1 == 4
+            and every.count("try savePayload(paths, key, fresh, keeping: nil)") == every.count("writeFileAtomic(paths.vault") == 1
+            and len(re.findall(r"var \(\w+, later\) = try loadToSave\(", every)) == 3
+            and 'for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }' in st
+            and 'if k["id"] == nil, n["id"] is String {\n                guard let was = secret(k), let now = secret(n), sameAccount(was, now) else' in st)
+
+
 def shown_whole_or_not_asked(limit):
     """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
     before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
@@ -2203,14 +2231,14 @@ def asking_ends_what_was_allowed():
 
 
 def rules_left_go_once():
-    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which only the versions that know it write
-    back (the payload is read into a struct and written from it whole), and names each one it removes; a new vault has it."""
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which the versions before it don't write
+    back (they read the vault into a struct and write what that holds), and names each one it removes; a new vault has it."""
     a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
     u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
     return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
             and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
             and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
-            and "JSONDecoder().decode(Payload.self, from: Data(plain))" in s and "var plain = Array(try enc.encode(payload))" in s
+            and "\n    var rules_checked: Bool? = nil\n" in s
             and "audit_key_since: boundary, rules_checked: true)" in s)
 
 
@@ -2910,6 +2938,9 @@ CLAIMS = [
      lambda m: raw(IMPORT).count('"--username"') == 1 and 'e.username.isEmpty ? "" : "  " + maskUsername(e.username)' in raw(IMPORT)),
     ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
      lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
+    ("SECURITY.md", r"`logins` must be an ordinary table \(a view or a virtual table, which would run a query of the file's choosing, is refused\)",
+     lambda m: raw(IMPORT).count("sqlite3_prepare") == 1 and "sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &stmt, nil)" in raw(IMPORT)
+     and [raw(IMPORT).count(f"try requireTables(db, [{t}])") for t in ('"logins"', '"meta", "cookies"')] == [1, 1]),
     ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
      lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
      and "let entries = planImport(&summary, held ?? [:], compare: false)" in raw(IMPORT)),
@@ -4923,16 +4954,40 @@ CLAIMS = [
      and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
     # The live view's server, restarted when it has fallen behind (lib/live_view_reset.py, the guest's program)
-    ("SECURITY.md", r"New builds start it with\s+`-allinput` \(session-init\)",
-     lambda m: "-forever -shared -repeat -noxdamage -quiet -allinput" in raw(
+    ("SECURITY.md", r"New builds start it with\s+`-threads -sb 0 -rfbwait 20000`\s+\(session-init\): each viewer's input goes in "
+                    r"as it comes, whoever connects after a quiet minute has a picture at once,\s+and a viewer that takes nothing "
+                    r"for (\d+) seconds is dropped",
+     lambda m: "-forever -shared -repeat -noxdamage -quiet -threads -sb 0 -rfbwait 20000" in raw(
          "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
-     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput"' in raw("guests/ubuntu/live_view_reset.py")),
-    ("SECURITY.md", r"when it's over 64 KiB or x11vnc runs without\s+`-allinput`, stops x11vnc and starts it again as "
-                    r"session-init does",
-     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024
-     and 'needed = bool(procs) and ((queued is not None and queued > limit) or (upgrade and allin == "no"))'
+     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-sb", "0", "-rfbwait", "20000"'
+     in raw("guests/ubuntu/live_view_reset.py") and int(m[1]) * 1000 == 20000),
+    ("SECURITY.md", r"session-init\s+watches over it, and starts it again when the screen's size changes, and every (\d+) minutes when "
+                    r"none runs, when it stands\s+still or when it holds (\d+) ended connections \((\d+) while someone is connected\): its "
+                    r"viewers are dropped and can connect\s+again.{0,280}? It starts that\s+watch where none runs",
+     lambda m: all(f"while timeout {int(m[1]) * 60} xprop -root -spy _NET_DESKTOP_GEOMETRY; [ $? -eq 124 ]; do echo; done | while read -r now"
+                   in raw(f) and f'[ -z "$s" ] || [ "$s" = "$last" ] || [ $((t-2-2*v)) -ge $((v ? {m[3]} : {m[2]})) ]' in raw(f)
+                   for f in ("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "guests/ubuntu/live_view_reset.py"))
+     and 'sh -c "$WATCH" live-view-size "$@" >/dev/null' in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and "unwatched = upgrade and not check and can_start() and not watched()\n" in raw("guests/ubuntu/live_view_reset.py")
+     and "    if unwatched:\n        watch(was)\n" in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"Both see only x11vnc processes of the desktop's own user, and\s+take each of those for the live view's",
+     lambda m: all('me="-u $(id -u) -x x11vnc"' in raw(f) and "pgrep $me" in raw(f) and "pkill $me" in raw(f) for f in (
+         "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "guests/ubuntu/live_view_reset.py"))
+     and 'st_uid != uid' in raw("guests/ubuntu/live_view_reset.py") and 'in own("x11vnc")]' in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"When the queue is over 64\s+KiB, or x11vnc has\s+stood still for (\d+) seconds, runs without these settings or "
+                    r"holds (\d+) ended connections or more, it\s+stops x11vnc and\s+starts it again as session-init does",
+     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024 and f"\nSTILL_S = {m[1]}.0 " in raw("guests/ubuntu/live_view_reset.py")
+     and f"\nHELD_LIMIT = {m[2]} " in raw("guests/ubuntu/live_view_reset.py")
+     and "needed = bool(procs) and ((queued is not None and queued > limit) or still\n" in raw("guests/ubuntu/live_view_reset.py")
+     and 'or (upgrade and (settings == "old" or (kept is not None and kept >= HELD_LIMIT))))'
      in raw("guests/ubuntu/live_view_reset.py") and "stop(procs)\n" in raw("guests/ubuntu/live_view_reset.py")
      and '"--limit", str(LIMIT_BYTES)' in raw("lib/live_view_reset.py")),
+    ("docs/guide.md", r"The size of the virtual computer's screen changed \(in its display settings\), or your viewer took nothing for "
+                      r"(\d+) seconds",
+     lambda m: f"-threads -sb 0 -rfbwait {int(m[1]) * 1000} " in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")),
+    ("docs/commands.md", r"runs without the settings that pass their clicks and keys on as they come, or still holds (\d+) "
+                         r"connections that have ended, which drops its viewers",
+     lambda m: f"\nHELD_LIMIT = {m[1]} " in raw("guests/ubuntu/live_view_reset.py")),
     ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
                          r"(\d+) KiB waiting\)",
      lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
@@ -4999,8 +5054,15 @@ CLAIMS = [
      and 'found.update(owned_all(a, rows, name, op, "listed for"))' in py_top_fn("lib/remote.py", "reconcile")
      and "found, unresolved = reconcile(s, st, a, op)" in py_top_fn("lib/remote.py", "cmd_abort")
      and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")
-     and "return a.api.delete_nsg_by_id(gid, name)" in py_top_fn("lib/remote.py", "delete_group")
+     and "return a.api.delete_nsg_by_id(gid, name, op)" in py_top_fn("lib/remote.py", "delete_group")
      and "raise Refused(" in raw("lib/remote.py") and "deleted again" in raw("lib/remote.py")),
+    ("SECURITY.md", r"That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and\s+when the computer can't be reached; the build's log says how it went",
+     lambda m: 'rc=$?; trap "" HUP INT USR1; trap : TERM; trap - ERR; set +e; exec >&6 2>&6 6>&-; deadline_stop; cleanup_failed $rc'
+     in raw("scripts/remote-build.sh")
+     and """exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1""" in raw("scripts/remote-build.sh")
+     and "gssh " not in fn_src("scripts/remote-build.sh", "close_guest_setup_egress") + fn_src("scripts/remote-build.sh", "stop_again")
+     and "( ssh_base admin" in fn_src("scripts/remote-build.sh", "gssh_after")
+     and "timeout=120" in fn_src("scripts/remote-build.sh", "gssh_after")),
     ("SECURITY.md", r"`start` checks\s+that no session or handoff has the computer, and never hard-stops a running instance unless its whole console\s+capture ends with the guest's power-off",
      lambda m: "def powered_off(self, name):" in raw("providers/oci/adapter.py") and "Nothing was stopped" in raw("providers/oci/adapter.py")
      and "reboot: Power down" in raw("providers/oci/adapter.py") and "opc-bytes-remaining" in raw("providers/oci/adapter.py")
@@ -5041,9 +5103,18 @@ CLAIMS = [
      and "if readComputerID(idp) != token.computer {" in raw("vault/Proxy.swift")
      and "|| !computerStill(t, p)" in raw("vault/Proxy.swift")
      and 'revoke --vm "$VM_NAME"' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
-    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, then stops it",
-     lambda m: py_top_fn("lib/remote.py", "cmd_abort").index("st.update(instance=next(iter(found)), op=op, kept=now()")
-     < py_top_fn("lib/remote.py", "cmd_abort").index('a.api.action(iid, "STOP")')),
+    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it",
+     lambda m: in_order(py_top_fn("lib/remote.py", "cmd_abort"), "st.update(instance=next(iter(found)), op=op, kept=now()",
+                        "st = own_parts(st)", "write_state(rd, st)", "put_firewall_on(s, st, a)", 'a.api.action(iid, "STOP")')
+     and '(("nsg", "made_nsg"), ("key", "made_key"))' in py_top_fn("lib/remote.py", "own_parts")
+     and "st, name, op = own_parts(st)" in py_top_fn("lib/remote.py", "check_firewall")
+     and "own_parts(state or {})" in py_top_fn("lib/remote.py", "adapter_for")),
+    ("docs/remote.md", r"a Droplet whose create\s+never finished here gets its firewall then, if that's still marked as its own: DigitalOcean applies one only after the\s+launch",
+     lambda m: in_order(py_top_fn("lib/remote.py", "put_firewall_on"), 'if marked_for(a.api.nsg_owner(fw), name, st["op"]):',
+                        'a.api.attach_firewall(fw, st["instance"], name, st["op"])')
+     and "if not marked_for(who, name, op):" in py_top_fn("lib/remote.py", "check_firewall")
+     and "def attach_firewall" in raw("providers/digitalocean/adapter.py")
+     and not any("def attach_firewall" in raw(f"providers/{p}/adapter.py") for p in ("hetzner", "vultr", "oci", "aws"))),
     ("SECURITY.md", r"What a build makes of the shared network and its computer's\s+group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact\s+resources and no others;[^;]*; the journal is on the disk \(`F_FULLFSYNC`,\s+or `fsync` where that isn't supported\) before anything billable is launched, and an error making it so refuses the launch",
      lambda m: 'made("made_network", net["vcn"])' in raw("providers/oci/adapter.py")
      and 'on_made=lambda gid: made("made_nsg", gid)' in raw("providers/oci/adapter.py")
@@ -5056,13 +5127,17 @@ CLAIMS = [
      and "nothing was launched" in py_top_fn("lib/remote.py", "cmd_create")
      and "had_network" not in raw("lib/remote.py") and "durable(f.fileno())" in py_top_fn("lib/remote.py", "write_state")
      and "durable(dfd)" in py_top_fn("lib/remote.py", "write_state") and "F_FULLFSYNC" in py_top_fn("lib/remote.py", "durable")),
-    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says",
+    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while\s+a download or a connection hangs \(a build killed outright can't",
      lambda m: "SETUP_MAX_S=10800" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and "meta time < %s" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '--on-active="${left}s"' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '[ "$m_boot" != "$b" ] || [ "$m_up" -gt "$u" ]' in fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall", "setup_left")
      and 'SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"' in raw("scripts/remote-build.sh")
      and raw("scripts/remote-build.sh").count("setup_deadline_check") >= 4
+     and "deadline_start" in fn_src("scripts/remote-build.sh", "open_setup")
+     and "os.kill(build, signal.SIGUSR1)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "for sig in (signal.SIGTERM, signal.SIGKILL)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "trap 'exec 2>&6; setup_too_long' USR1" in raw("scripts/remote-build.sh")
      and "end_setup_egress' ERR" in raw("guests/ubuntu/provision/provision.sh")
      and "close_guest_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")
      and "close_provider_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")),
@@ -5170,19 +5245,40 @@ CLAIMS = [
              < raw(f"providers/{p}/adapter.py").split("def make_nsg(", 1)[1].index(after)
              for p, after in (("hetzner", "self._wait_actions("), ("vultr", '/rules", {'), ("digitalocean", "return fw")))),
     ("SECURITY.md", r"the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,\s+never taking an empty listing for proof",
-     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid)")
+     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid, name, op)")
      and 'made("made_instance", iid)' in raw("providers/oci/adapter.py")
-     and 'found = owned_all(a, recorded, name, op, "journaled")' in py_top_fn("lib/remote.py", "reconcile")
+     and 'found.update(owned_all(a, recorded, name, op, "journaled"))' in py_top_fn("lib/remote.py", "reconcile")
      and "cur = a.api.instance(iid)" in py_top_fn("lib/remote.py", "owned")
-     and 'lost = mine and st.get("launch_state") == "sent" and not recorded' in py_top_fn("lib/remote.py", "reconcile")
+     and 'lost = (st.get("launching") == op and st.get("launch_state") == "sent"' in py_top_fn("lib/remote.py", "reconcile")
      and "return 3" in py_top_fn("lib/remote.py", "cmd_abort")
-     and "raise Refused(unresolved_words(s, a, prev)" in py_top_fn("lib/remote.py", "cmd_create")
+     and "raise Refused(unresolved_words(s, a, prev, " in py_top_fn("lib/remote.py", "cmd_create")
      and 'raise LaunchUnknown(' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"or whose answer named a server that the provider hasn't shown yet, leaves its\s+journal unresolved",
+     lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"\*\*What the provider hasn't shown since its launch isn't gone\*\*",
+     lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"When a build was cut off after its launch \(your Mac lost its power, say\),\s+`status` says `unknown`",
+     lambda m: in_order(py_top_fn("lib/remote.py", "told"), 'made not in (st.get("ended") or [])',
+                        'st.get("launch_state") in ("sent", "made")', "its build hasn't finished")
+     and all("told(s, st, a, a.status(" in py_top_fn("lib/remote.py", f) for f in ("cmd_status", "cmd_state"))),
+    ("docs/aws.md", r"An instance that EC2 answered the launch with but doesn't show yet is looked for in the same\s+way, never "
+                    r"taken for gone",
+     lambda m: unseen_unresolved()),
     ("SECURITY.md", r"What a provider says in an error \(Hetzner Cloud, DigitalOcean,\s+Vultr\) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped",
      lambda m: "raise self._scrubbed(self.refused(status, answer, what))" in raw("lib/cloud/vps.py")
      and 'out = out.replace(self.__token, "[redacted]")' in raw("lib/cloud/vps.py")
      and "TOKEN_SHAPED = re.compile(" in raw("lib/cloud/vps.py") and "self.scrub(e)" in raw("lib/cloud/vps.py")
      and "never its raw body" in raw("providers/vultr/adapter.py")),
+    ("SECURITY.md", r"What Oracle's SDK raises is put into words the same\s+way, and one of its credentials that it doesn't "
+                    r"take is named by its setting, never quoted",
+     lambda m: "setattr(SDK, _name, words_out(_fn))" in raw("providers/oci/adapter.py")
+     and "scrub_errors(SDK, SDK.scrubber)" in raw("providers/oci/adapter.py")
+     and "scrub_errors(OCI, OCI.scrubber)" in raw("providers/oci/adapter.py")
+     and "raise not_taken(e) from None" in raw("providers/oci/adapter.py")),
+    ("SECURITY.md", r"also when it stops at an error it doesn't know, which is one line saying where it was and not what "
+                    r"the error\s+said",
+     lambda m: (lambda f: f.index("except Exception as e:") < f.index("unexpected(e)") < f.index("finally:"))(
+         py_top_fn("lib/remote.py", "main")) and "{type(e).__name__} at {" in py_top_fn("lib/remote.py", "unexpected")),
     ("SECURITY.md", r"A stopped server there is billed in full, which `vm create`, `stop` and\s+`status` say: only deleting it stops the charges",
      lambda m: all(cloud_provider(p).MANIFEST["billing"]["stopped"] == "full" for p in ("hetzner", "digitalocean", "vultr"))
      and "bills a stopped server in full, the same as a running one: only deleting it" in raw("scripts/vm-commands.sh")
@@ -5254,8 +5350,19 @@ CLAIMS = [
      and "PROVIDER_ENV = manifests.credentials()" in raw("lib/remote.py")
      and all(k in __import__("remote").PROVIDER_ENV for k in ("OCI_API_KEY_PEM", "HCLOUD_TOKEN", "DIGITALOCEAN_TOKEN", "VULTR_API_KEY"))),
     ("docs/remote.md", r"a Droplet it can't be applied to is deleted at once",
-     lambda m: "api.attach_firewall(fw, iid)\n        except Exception:" in vps_class()
-     and "api.terminate(iid)" in vps_class().split("api.attach_firewall(fw, iid)", 1)[1][:400]),
+     lambda m: "api.attach_firewall(fw, iid, name, op)\n        except Exception:" in vps_class()
+     and "self.end_launched(iid, name, op, made)" in vps_class().split("api.attach_firewall(fw, iid, name, op)", 1)[1][:400]
+     and launched_checked()),
+    ("docs/remote.md", r"An instance whose record can't be written on the Mac is deleted at once, when\s+the provider shows it as that launch's; else it's left alone, and the build says that one may be running, and billing",
+     lambda m: 'left = a.end_launched(made["instance"], s["VM_NAME"], op, made_here)' in py_top_fn("lib/remote.py", "cmd_create")
+     and "It may be running, and billing. Look for it: " in py_top_fn("lib/remote.py", "cmd_create")
+     and launched_checked()),
+    ("SECURITY.md", r"`net egress` writes the setting only once each layer has taken the change and reads back\s+so: when one hasn't, it fails",
+     lambda m: in_order(fn_src("bin/metacomputer", "remote_net_egress"), 'got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die',
+                        "rules read back as '$got', not $want", 'metacomputer-admin egress $want" >/dev/null || die',
+                        'got="$(remote_egress_guest)"', "its firewall reads back as '$got', not $want", 'browser_set EGRESS "$want"')),
+    ("docs/remote.md", r"A provider's answer can be lost after it took the new rules: the\s+command fails then, and `net status` says what's in force",
+     lambda m: "weren't changed; what's in force: metacomputer --vm $VM_NAME net status" in fn_src("bin/metacomputer", "remote_net_egress")),
     ("docs/remote.md", r"So on Vultr `stop`\s+asks the guest itself over SSH \(it must answer: one that doesn't is refused\) and then waits up to 2 minutes for Vultr's\s+own state to say stopped. SSH going quiet proves nothing",
      lambda m: 'SOFT_STOP = "guest"' in raw("providers/vultr/adapter.py") and "SEES_GUEST_POWEROFF = False" in raw("providers/vultr/adapter.py")
      and "STOP_WAIT_S = 120" in raw("providers/vultr/adapter.py")
@@ -5271,13 +5378,14 @@ CLAIMS = [
      lambda m: 'if cur["state"] == "RUNNING" and guest_up is False:' in vps_class()
      and "stopped or started. Check it" in vps_class() and 'self.api.action(st["instance"], "START")' in vps_class()
      and vps_class().index("stopped or started. Check it") < vps_class().index('self.api.action(st["instance"], "START")')),
-    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\)",
-     lambda m: 'self.api.delete_nsg_by_id(st["nsg"], name)' in vps_class()
-     and 'self.api.delete_key_by_id(st["key"], name)' in vps_class()),
+    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\), then any other firewall or key marked for an operation this\s+Mac started for it: never one that only has its name",
+     lambda m: deletes_by_record()),
+    ("SECURITY.md", r"the\s+clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,\s+never one that only has its name",
+     lambda m: deletes_by_record() and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")),
     ("SECURITY.md", r"`vm delete` refuses such a computer until you say you've\s+looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a\s+teardown finds what it made",
      lambda m: "if not getattr(args, \"checked_provider\", False):" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
+     and "remember_unresolved(s, a, unresolved_op, iid)" in py_top_fn("lib/remote.py", "cmd_delete")
+     and 'if unresolved_op is None and not st.get("instance"):' in py_top_fn("lib/remote.py", "cmd_delete")
      and '"unresolved_launches": [e for e in unresolved_launches()' in py_top_fn("lib/remote.py", "cmd_cloud")
      and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
@@ -5309,7 +5417,7 @@ CLAIMS = [
      and "return bool(names) and all(k in was and was[k] == here.get(k) for k in names)" in py_top_fn("lib/remote.py", "same_account")
      and all(c in py_top_fn("lib/remote.py", f) for f, c in (
          ("cmd_delete", 'if recorded is None and not gone_here(s, st, a, st["instance"]):'),
-         ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
+         ("reconcile", "if missing and not found and not lost and not gone_here(s, st, a, missing[0]):"),
          ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
      and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
     ("docs/remote.md", r"\*\*What your Mac saw end is gone\*\*, whatever a later command's credentials find: the record keeps the server's "
@@ -5322,6 +5430,11 @@ CLAIMS = [
          ("cloudflare", "rest.delete_script(worker)\n            if ended is not None:\n                ended()"),
          ("sprites", 'self.destroy(name, st["instance"], ended)')))
      and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
+    ("docs/remote.md", r"A `cloud teardown` that's cut off while a listed launch's server ends is too,\s+as long as the launch's firewall or key is still found with the same credentials",
+     lambda m: 'ids = [*shown] or [e["instance"]]' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and "dict(x, ended=ids)" in py_top_fn("lib/remote.py", "cmd_cloud")
+     and 'ended = not shown and (e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and '("nsgs_of_op", "keys_of_op")' in py_top_fn("lib/remote.py", "parts_show")),
     ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
      lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
          py_top_fn("lib/remote.py", "let_go"))),
@@ -5329,29 +5442,52 @@ CLAIMS = [
      lambda m: (lambda f: f.rfind("remote_py delete ") < f.find("  events_watcher_stop\n") < f.find("remote_py identity ")
                 < f.find('"$VAULT_BIN" revoke') < f.find('"$VAULT_BIN" lock') < f.find('rm -f "$settings_file"'))(
          fn_src("scripts/vm-commands.sh", "vm_delete_remote"))),
-    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation",
-     lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
+    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation \(a listing's row is only a\s+candidate, and so is the id a launch was just answered with\)",
+     lambda m: launched_checked() and all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
-    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place",
-     lambda m: "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
-     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")),
-    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer",
+    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place \(its token, anything "
+                    r"credential-shaped\) before it's printed \(at Hetzner\s+Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle "
+                    r"Cloud also before it's cut to length\)",
+     lambda m: 'CONTROL.sub(" ", str(message or ""))\n' in raw("lib/cloud/vps.py")       # (whole until it's scrubbed)
+     and "{clean(e.message)}" in py_top_fn("providers/oci/adapter.py", "refusal")
+     and "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "if not isinstance(e, OSError) or e.errno is None:" in py_top_fn("lib/cloud/vps.py", "scrub_exception")
+     and "if inspect.isgeneratorfunction(fn):" in py_top_fn("lib/cloud/vps.py", "_scrubbing")
+     and "r.read(" not in py_top_fn("lib/provider_http.py", "stream")),
+    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer,\s+read by its id, marked for its operation and on the computer now",
      lambda m: "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_egress")
      and "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
+     and 'if fw not in (a.api.instance_nsgs(st["instance"], [fw]) or ()):' in py_top_fn("lib/remote.py", "check_firewall")
      and all(hasattr(__import__("cloud").ADAPTERS[p].API, "nsg_owner") for p in ("hetzner", "digitalocean", "vultr"))
      and 'fw = st.get("nsg")      # the one recorded' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"`net status` and `cloud doctor` read every firewall\s+the provider applies to the computer, added up, never one found by its name",
+     lambda m: "on, rules = self.api.instance_nsgs(iid, known), []" in raw("lib/cloud/vps.py")
+     and "if not its and self.api.nsg_owner(fw) is None:" in raw("lib/cloud/vps.py")
+     and 'on, rules = self.on_server(i["id"])' in raw("lib/cloud/vps.py") and "api.nsg(" not in raw("lib/cloud/vps.py")
+     and all("def instance_nsgs(self, iid, known=()):" in raw(f"providers/{p}/adapter.py")
+             for p in ("oci", "hetzner", "digitalocean", "vultr", "aws"))),
     ("SECURITY.md", r"everything `lib/remote.py` prints passes a last filter for the credentials it was given",
-     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1])" in py_top_fn("lib/remote.py", "main")
+     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)" in py_top_fn("lib/remote.py", "main")
      and "no_creds(e)" in py_top_fn("lib/remote.py", "delete_op_parts") and "no_creds(e)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "why = said(stderr, 200)" in raw("providers/sprites/cli.py")),
+    ("SECURITY.md", r"What a provider calls its things \(an image's name, say\) reaches your terminal with control characters "
+                    r"written out,\s+and the address it gives for a computer is recorded, shown and connected to only if it is one",
+     lambda m: "escape_for_terminal(data) if self._words else data" in raw("lib/remote.py")
+     and "transport.check_host(host)" in py_top_fn("lib/remote.py", "given_address")
+     and all('given_address(a, s["VM_NAME"], ' in py_top_fn("lib/remote.py", f)
+             for f in ("cmd_create", "cmd_wake", "cmd_status"))),
     ("SECURITY.md", r"nor an instance that doesn't carry its operation's mark",
      lambda m: 'if cur.get("name") != name or cur.get("op") != op:' in py_top_fn("lib/remote.py", "owned")
      and '"op": (i.freeform_tags or {}).get(OP_TAG)' in raw("providers/oci/adapter.py")),
-    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again",
+    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again;\s+a Droplet that names none yet gets the documented one",
      lambda m: 'if str(ip) not in resolvers:' in raw("providers/digitalocean/adapter.py")
+     and "named if args.first_boot and named else None" in py_top_fn("lib/remote.py", "cmd_resolvers")
+     and 'st.get("resolvers") or self.api.documented_resolvers(' in raw("providers/digitalocean/adapter.py")
+     and '--first-boot --set="$res"' in raw("scripts/remote-build.sh")
      and 'str(v.get("resolver_ip") or net[-2])' in raw("providers/digitalocean/adapter.py")
      and "if args.first_boot and st.get(\"resolvers\") is not None:" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and 'remote_py resolvers --vm "$VM_NAME" --pinned' in raw("scripts/remote-build.sh")
@@ -5571,6 +5707,10 @@ CLAIMS = [
      lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
      and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
      and len(re.findall(r"= step\(", raw(CODES))) == 2),
+    ("SECURITY.md", r"A look that doesn't finish within 45 seconds, or is\s+cut short, counts for nothing: the request fails, and you can try again",
+     lambda m: 'let r = runProcess(lsof, ["-nP", "-iTCP:\\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 45,' in raw("vault/Guest.swift")
+     and "    guard r.status == 0 || r.status == 1, !r.timedOut, !r.interrupted, !r.cancelled, !r.tooLarge, r.refused == nil else {\n        return (r.refused ?? "
+     in raw("vault/Guest.swift")),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
                     r"the\s+request expires\)",
      lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
@@ -5579,7 +5719,7 @@ CLAIMS = [
      and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
      and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
      and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
-     and "stdin: [], timeout: 15,\n                       deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 45,\n                       deadline: deadline)" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
@@ -6440,6 +6580,19 @@ CLAIMS = [
      lambda m: "    leave_group()\n    return run(argv[1:], parent=parent, check=check, want=want)" in raw("lib/proxywrap.py") and "os.setsid()" in raw("lib/proxywrap.py")
      and "if parent <= 1 or os.getppid() != parent or stop:" in raw("lib/proxywrap.py")
      and "_ = setsid()" in raw("vault/Guest.swift") and "WRAPPER = (sys.executable, os.path.join(LIB, \"proxywrap.py\"))" in raw("lib/remote.py")),
+    ("SECURITY.md", r"The socket is 0600, in a 0700 folder in the account's\s+own temporary folder, never the shared `/tmp`.*?"
+                    r"the programs that ask send nothing unless the folder is the account's alone and the program that answers is the\s+account's",
+     lambda m: 'os.path.join(runtime_dir(), f"mcomp-{kind}")' in raw("lib/brokersock.py")
+     and "own = os.confstr(_CS_DARWIN_USER_TEMP_DIR)" in raw("lib/brokersock.py")
+     and "return uid if version == 0 else None" in raw("lib/brokersock.py")
+     and in_order(raw("lib/brokersock.py").split("def ask(", 1)[1], "if not private(os.path.dirname(sock_path)):", "c.connect(sock_path)",
+                  "if peer_uid(c) != os.getuid():", "c.sendall(")
+     and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
+                      "c, why, step = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
+    ("docs/cloudflare.md", r"Its control Worker isn't updated either: `vm create` uploads it, once, so what a later version does better in it is "
+                           r"there only for computers made from then on", lambda m: worker_uploaded_once()),
+    ("SECURITY.md", r"`vm create` uploads it once, and an update of metacomputer doesn't change it, so what's said of the Worker here holds "
+                    r"for a computer made by this version", lambda m: worker_uploaded_once()),
     ("SECURITY.md", r"An SSH connection asks in its\s+own ProxyCommand, right before its tunnel starts \(`lib/proxywrap.py --id`\)",
      lambda m: 'return ("--id", st["instance"], "--check", str(len(chk)), *chk)' in raw("providers/sprites/remote.py")
      and "wrapper = (*WRAPPER, *h.connect_wrapper(sys.modules[__name__], args, ep))" in raw("lib/remote.py")
@@ -6483,10 +6636,11 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
-    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing\. "
+    ("docs/sprites.md", r"The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and makes nothing\. "
                         r"(Put the command itself \(a copy, not a link\) in a folder without spaces, and set `SPRITE_CLI` to its path there): "
                         r"the vault goes by the path a link leads to",
-     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     lambda m: in_order(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"), 'p = sprites.cli_path({"SPRITE_CLI": sys.argv[2]})',
+                        'sprites.cli_path({"SPRITE_CLI": os.path.realpath(p)})', "rlines=")
      and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")
      and "let tp = URL(fileURLWithPath: absolutePath(t)).resolvingSymlinksInPath().path\n" in raw("vault/Commands.swift")
      and m[1][1:] in doc("CHANGELOG.md")
@@ -7042,6 +7196,11 @@ CLAIMS = [
                     r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
                     r"and what changed, and names apart whatever allows more than before\.",
      lambda m: replace_keeps_settings()),
+    ("docs/guide.md", r"Type again what the secret is: its `--kind`, and all its\s+sites \(`--origin`\) or an API key's `--api-host`; a card needs only its "
+                      r"`--kind`\. Everything else stays",
+     lambda m: 'let kind = a.last("kind") ?? ""\n    guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw' in raw("vault/Commands.swift")
+     and 'guard let h = a.last("api-host")?.lowercased(), matches(h, ' in raw("vault/Commands.swift")
+     and "guard isPay || !origins.isEmpty else { throw usageError(" in raw("vault/Commands.swift") and replace_keeps_settings()),
     ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
                     r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
      lambda m: same_account_keeps_id()),
@@ -7053,6 +7212,16 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
+                    r"other's sites and approval\.\s+When its file can't take the old one's place, loads use it where it waits, and a\s+"
+                    r"change of its record that would lose it is refused \(`session policy --approval each`\)\. A load sends only what the record's hash is of",
+     lambda m: sealed_with_its_record()),
+    ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
+                    r"it belongs to\. \(v0\.11\.0 and earlier drop it: lock the\s+vault when you update from one of those\.\)",
+     lambda m: saved_with_later_fields()),
+    ("docs/install.md", r"It leaves an unlocked vault alone, which goes on as the version it was unlocked with",
+     lambda m: not any(re.search(r"secrets\W+lock", raw(f)) for f in ("install.sh", "scripts/build-vault.sh", "lib/update.py"))
+     and 'mv -f "$INSTALLED.new" "$INSTALLED"' in raw("scripts/build-vault.sh")),
     ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
                     r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
                     r"say it's for, may be\s+cut short\.",
@@ -7089,8 +7258,11 @@ CLAIMS = [
      lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
     ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
                     r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
-                    r"which is said and recorded",
-     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()),
+                    r"which is said and recorded, and a 2FA code that belonged to it belongs to no login \(a\s+capture and its rollback say and "
+                    r"record that too\)",
+     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()
+     and "let codes = secrets.filter { $0.value.totp_for == id }.keys.sorted()\n            for c in codes { secrets[c]?.totp_for = nil }\n"
+     in raw("vault/Capture.swift") and raw("vault/Capture.swift").count('rec["totp_unlinked"] = codes') == 2),
     ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
                     r"covers the secret with how to remove it\. `session policy` does the same",
      lambda m: asking_ends_what_was_allowed()),
@@ -7346,7 +7518,7 @@ CLAIMS = [
      < raw("providers/oci/adapter.py").split("def make_nsg(", 1)[1].index("self.oci.wait_until(")),
     ("SECURITY.md", r"`net egress` and `vm delete` act only on the OCIDs the computer's record\s+names, each read by its id and still tagged for this computer and one of its recorded operations",
      lambda m: "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
-     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups") and __import__("cloud").ADAPTERS["oci"].groups_by_record
+     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups")
      and hasattr(cloud_provider("oci").SDK, "nsg_owner") and hasattr(cloud_provider("oci").SDK, "nsgs_of_op")
      and "self.api.nsg_egress(self.recorded_group(name), egress)" in raw("providers/oci/adapter.py")
      and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
@@ -8329,6 +8501,46 @@ def pipeline(point):
     import hubguards
     from hubguards import registry
     return [hubguards.name_of(st) for st in getattr(registry, point)]
+
+
+def deletes_by_record():
+    """The hourly providers' firewalls and keys are deleted by what a computer's record names (its ids, its operations'
+    marks), and no facade there can look one up, or delete one, by the computer's name alone."""
+    c = vps_class()
+    api = raw("lib/cloud/vps.py")
+    return ('recorded("nsg", "made_nsg") + api.nsgs_of_op(name, *ops)' in c
+            and 'recorded("key", "made_key") + api.keys_of_op(name, *ops)' in c
+            and "self.delete_groups(name, st)" in c and "ops = self.api, self.recorded_ops(st)" in c
+            and "if comp != name or not (any(mark in (op, op[:12]) for op in ops) if mark else legacy):" in api
+            and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
+            and not any(f"def {f}(self, name)" in raw(f"providers/{p}/adapter.py") for f in ("nsg", "delete_nsg", "delete_keys")
+                        for p in ("hetzner", "digitalocean", "vultr", "aws", "oci"))
+            and not any(x in raw("lib/remote.py") for x in ("delete_nsg(", "delete_keys(")))
+
+
+def unseen_unresolved():
+    """The journal calls a launch "made" only once a read has shown its server (never on the launch's answer), and a
+    clean-up takes no server for gone while it says "sent"."""
+    reconcile, create = py_top_fn("lib/remote.py", "reconcile"), py_top_fn("lib/remote.py", "cmd_create")
+    return (not any('made("launch_state", "made")' in raw(f) for f in (
+                "lib/cloud/vps.py", *(f"providers/{p}/adapter.py" for p in ("aws", "digitalocean", "hetzner", "oci", "vultr"))))
+            and in_order(raw("lib/cloud/ubuntu_vm.py"), "cur = self.api.instance(iid)", 'made("launch_state", "made")')
+            and in_order(create, 'wait_shown(a, made["instance"], s["VM_NAME"], op)', '"launch_state": "made"')
+            and in_order(reconcile, 'st.get("launch_state") == "sent"', "and not lost and not gone_here(", "return found, lost"))
+
+
+def launched_checked():
+    """The server a launch was just answered with is deleted only after it was read by that id and its marks compared
+    (end_launched), and a firewall applied after the launch goes only on one that was read and compared the same way."""
+    def method(f, name):
+        return raw(f).split(f"    def {name}(", 1)[1].split("\n    def ", 1)[0]
+    marks = '(cur.get("name"), cur.get("op")) != (name, op)'
+    creates = [method(f, "create") for f in ("lib/cloud/vps.py", "providers/aws/adapter.py", "providers/oci/adapter.py")]
+    return (in_order(method("lib/cloud/ubuntu_vm.py", "end_launched"), "cur = self.api.instance(iid)", marks,
+                     "self.api.terminate(iid)")
+            and in_order(method("providers/digitalocean/adapter.py", "attach_firewall"), "d = self.instance(iid) or {}",
+                         '(d.get("name"), d.get("op")) != (name, op)', "raise AdapterError(", 'self.call("POST"')
+            and not any(".terminate(" in c for c in creates + [py_top_fn("lib/remote.py", "cmd_create")]))
 
 
 def in_order(names, *want):
@@ -9718,6 +9930,12 @@ def owner_looked_first():
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
 
 
+def worker_uploaded_once():
+    """Cloudflare's control Worker is uploaded in one place, where a computer is made."""
+    calls = "".join(raw(f"providers/cloudflare/{f}") for f in sorted(os.listdir(os.path.join(LAB, "providers", "cloudflare"))) if f.endswith(".py"))
+    return calls.count(".upload(") == 1 and "rest.upload(worker, modules, " in function_src("providers/cloudflare/adapter.py", "Cloudflare.create")
+
+
 def stop_cleared():
     """What a stop left behind, at a sandbox's next start (the guest's desktop-prepare): the display's lock, the runtime
     folder, LibreOffice's lock and those of every browser profile (the browsers' own folders and the ones their manifests
@@ -10257,6 +10475,12 @@ def capture_claims():
          and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
          and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
          and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
+        ("SECURITY.md", r"The name of a\s+key the vault made \(`secrets mint`\), or of its id, is never a capture's while the vendor may still have such a key, "
+                        r"with\s+`--rotate` or without: it's refused before anything is asked\. A capture and a mint of one name never overlap\.",
+         lambda m: "p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key" in cap
+         and cap.index("        let lock = MintLock.take(paths, name, wait: 0)\n        defer { _ = lock }\n        var p: Payload\n")
+         < cap.index("        guard lock != nil else {\n            return refuse(") < cap.index("        if let of = mintedHolder(p, name) {\n            return refuse(")
+         < cap.index("        let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)\n") < cap.index('approve("capture", ')),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),

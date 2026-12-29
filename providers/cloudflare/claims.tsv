@@ -10,6 +10,14 @@ SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/brok
 SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/broker\.py`\) on its standard input: never its arguments, its environment or a log	remote.py	env=R.child_env({"PYTHONDONTWRITEBYTECODE": "1"})
 SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/broker\.py`\) on its standard input: never its arguments, its environment or a log	broker.py	raw = sys.stdin.buffer.read(65536)
 SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/broker\.py`\) on its standard input: never its arguments, its environment or a log	broker.py	self.worker.scrub(str(msg), 600)
+docs/cloudflare.md	the broker refuses another account's process, or one whose\s+account can't be told	broker.py	if uid != os.getuid():
+docs/cloudflare.md	the broker refuses another account's process, or one whose\s+account can't be told	broker.py	from brokersock import ask, peer_uid, private
+docs/cloudflare.md	`tunnel\.py` and metacomputer's own commands send nothing through a folder that others can\s+enter, or to a program that isn't shown to be your account's	tunnel.py	if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+docs/cloudflare.md	`tunnel\.py` and metacomputer's own commands send nothing through a folder that others can\s+enter, or to a program that isn't shown to be your account's	tunnel.py	if peer_uid(c) != os.getuid():\n        c.close()\n        return None, 
+docs/cloudflare.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-cloudflare` in\s+your account's own temporary folder	broker.py	os.umask(0o177)
+docs/cloudflare.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-cloudflare` in\s+your account's own temporary folder	broker.py	if not private(d, make=True):
+docs/cloudflare.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-cloudflare` in\s+your account's own temporary folder	adapter.py	return brokersock.paths("cloudflare", lab, check_name(vm))
+docs/cloudflare.md	`tunnel\.py` \(its path and contents\) and the socket's path at `secrets bind`	remote.py	return ep["proxy"], check_argv(R, args, ep), st["instance"]
 SECURITY.md	which the Worker checks in constant time \(WebCrypto's verify\) within 300 s of its own clock	worker/logic.js	await crypto.subtle.verify("HMAC", key, unhex(a.sig), enc.encode(data))
 SECURITY.md	which the Worker checks in constant time \(WebCrypto's verify\) within 300 s of its own clock	worker/logic.js	export const SKEW_S = 300;
 SECURITY.md	which the Worker checks in constant time \(WebCrypto's verify\) within 300 s of its own clock	worker/index.js	if (!auth.ok) return json({ error: "unauthorized" }, 401);
@@ -37,9 +45,22 @@ docs/cloudflare.md	\*\*never follows a redirect\*\*	worker/index.js	redirect: "m
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	const plan = refresh ? [[L.SENTINEL, "deny"]] : L.startIntercepts(internet, r.allow);
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	this.c.start(opts);
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	await this.launch(r, { snapshot: r.latest });
+SECURITY.md	until then the record lets out only what both settings do	worker/index.js	await record(L.bothLet(r, want));\n      if (plan.restart) await this.stop(r, "net");
+SECURITY.md	until then the record lets out only what both settings do	worker/logic.js	return b.internet ? a : { internet: false, allow: a.allow.filter((n) => b.allow.includes(n)) };
+SECURITY.md	A name whose change fails between its two handlers \(HTTPS, then HTTP\) counts as\s+let out, and has both set again by the next change	worker/index.js	r.force.names[n] = "changing";\n      await this.save(r);\n      await this.intercept(n, k);\n      r.force.names[n] = k;
+SECURITY.md	A name whose change fails between its two handlers \(HTTPS, then HTTP\) counts as\s+let out, and has both set again by the next change	worker/logic.js	if (k !== "deny" && !want.allow.includes(n)) register.push([n, "deny"]);
+docs/cloudflare.md	A name that may be let out only in part counts as in force	adapter.py	if k in ("allow", "changing"))
+SECURITY.md	lets out anything the one in force doesn't \(or\s+the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e):\n        return
+docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
+docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, what the next start has	cli.sh	then = d.get("next")
 SECURITY.md	a snapshot that fails stops nothing	worker/index.js	const s = await this.c.snapshotContainer({ name: L.snapName(r, why, t) });
+docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	worker/index.js	r.checkpoints[label] = s.id;\n    r.latest = s.id;
+docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	adapter.py	out = self.ask("restore", {"label": newer[0]}, 900)
+docs/cloudflare.md	`start` then goes back to that snapshot, and both\s+commands name the checkpoint	adapter.py	notes.append(f"it went {other}")
+docs/cloudflare.md	`start` then goes back to that snapshot, and both\s+commands name the checkpoint	adapter.py	notes.append(f"a start goes {other}")
 docs/cloudflare.md	every 30 s for `IDLE_STOP=1`	worker/logic.js	Math.max(10000, Math.min(MINUTE, Math.floor(r.idle_min * MINUTE / 2)))
 docs/cloudflare.md	the container's own inactivity timeout is `IDLE_STOP` plus 10 minutes	worker/logic.js	export const BACKSTOP_MIN = 10;
+docs/cloudflare.md	three times in a row, with no connection in between, Cloudflare's timeout\s+ends it	worker/index.js	if (!cur || !cur.idle_failures) return;\n      cur.idle_failures = 0;
 docs/cloudflare.md	if the Worker's stop ever fails three times in a row	worker/logic.js	export const IDLE_TRIES = 3;
 docs/cloudflare.md	if the Worker's stop ever fails three times in a row	worker/index.js	} else if (this.c.running && (r.idle_failures || 0) < L.IDLE_TRIES) {
 docs/cloudflare.md	before its 30 days run out \(an alarm; a few seconds of runtime each, about every 25 days\)	worker/logic.js	export const REFRESH_MS = 25 * DAY;
@@ -56,7 +77,8 @@ docs/cloudflare.md	it's never given up on before the snapshot expires	worker/log
 docs/cloudflare.md	a second object of the Worker, the refresher, restores each in a container of its own	worker/index.js	this.env.COMPUTER.get(this.env.COMPUTER.idFromName(L.REFRESHER))
 docs/cloudflare.md	a second object of the Worker, the refresher, restores each in a container of its own	worker/index.js	// The refresh, running or not: one snapshot due per look, in the refresher's container.\n      r = await this.rec();\n      await this.refreshDue(r, Date.now());
 SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	remote.py	guard=create_lock(R, s)
-SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	adapter.py	if got is not None and not self.owns_script(name, got, op, rest):
+SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	adapter.py	got = rest.uploaded(worker)\n        if got is None:\n            raise AdapterError(
+SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	adapter.py	if not self.owns_script(name, got, op, rest):
 SECURITY.md	a container Cloudflare doesn't end after it is recorded and said as it is \(stopping	worker/index.js	r.state = "stopping";
 SECURITY.md	a container Cloudflare doesn't end after it is recorded and said as it is \(stopping	worker/index.js	!try { await this.c.destroy(); } catch {}\n    r.state = "stopped";
 SECURITY.md	and before a byte of its body is read: the signature covers the body's length and hash, sent in a header	worker/index.js	const auth = await L.verify(env.MCOMP_KEY, req.method, url, header, declared, Date.now());\n    if (!auth.ok) return json({ error: "unauthorized" }, 401);
@@ -75,3 +97,5 @@ SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its ve
 docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	manifest.py	"account": ("CLOUDFLARE_ACCOUNT_ID",)
 docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	remote.py	worker=worker, **R.where_made(a)))
 docs/cloudflare.md	It finishes a desktop recording first, but copies no other recording from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))
+docs/cloudflare.md	`net remove NAME` takes a name off,\s+and is refused, changing nothing, for one that isn't on the list	remote.py	left, why = netremove.left(have
+docs/cloudflare.md	`net remove NAME` takes a name off,\s+and is refused, changing nothing, for one that isn't on the list	remote.py	            if why:\n                raise R.Refused(why)\n            new

@@ -324,8 +324,10 @@ extension Payload {
 
     /// Stores a captured or minted value in a vault destination, made from the secret of that name as it is now. Why it can't
     /// be (without `replace`, another one stored there since the caller looked stays), and the unattended rules that went: those
-    /// that named the secret when it was another account's (recordRulesOfAnother).
-    mutating func storeCaptured(_ d: CaptureDest, _ name: String, _ value: [UInt8], replace: Bool) -> (why: String?, rules: [String]) {
+    /// that named the secret when it was another account's (recordRulesOfAnother). `untied` gets that account's 2FA codes, which belong
+    /// to no login now (as after `set --replace`).
+    mutating func storeCaptured(_ d: CaptureDest, _ name: String, _ value: [UInt8], replace: Bool,
+                                untied: ([String]) -> Void = { _ in }) -> (why: String?, rules: [String]) {
         let old = secrets[name]
         let (new, why) = captureVaultSecret(d, value: value, old: old)
         guard let new else { return (why, []) }
@@ -333,8 +335,18 @@ extension Payload {
             return ("a secret named \(name) was stored in the vault meanwhile, and it's never replaced", [])
         }
         secrets[name] = new
+        if let o = old, !sameAccount(o, new), let id = o.id {
+            let codes = secrets.filter { $0.value.totp_for == id }.keys.sorted()
+            for c in codes { secrets[c]?.totp_for = nil }
+            untied(codes)
+        }
         return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))
     }
+}
+
+/// A login's 2FA codes once a captured key has its name (storeCaptured's `untied`), said as `set` says it.
+func untiedWords(_ name: String, _ codes: [String]) -> String {
+    "No longer tied to a login (\(name) now holds another account): \(codes.joined(separator: ", "))."
 }
 
 /// Why one destination can't take this value, checked before any of them gets it: it isn't defined (any more), its
@@ -351,6 +363,11 @@ func destProblem(_ p: Payload, _ t: String, name: String, value: [UInt8]) -> Str
     }
     if let why = destProgramProblem(d) { return "\(t): \(why)" }
     return destFormProblem(d, name: name, value: value).map { "\(t): \($0)" }
+}
+
+/// The minted key (Mint.swift) whose name this is, as its own or as where its id went, while the vendor may still have a key of it.
+func mintedHolder(_ p: Payload, _ name: String) -> String? {
+    p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key
 }
 
 /// Where NAME already exists among targets: a vault destination's secret, a command destination's own check. (names,
@@ -410,6 +427,9 @@ extension UnlockServer {
         // that no rule can name, refused like any other (below), never a bad request that skips the record.
         let siteOK = siteRaw.isEmpty || canonicalOrigin(siteRaw) == siteRaw
         let site: String? = siteRaw.isEmpty || !siteOK ? nil : siteRaw
+        // One name at a time, from before the vault is read until this is done: a mint or another capture of it meanwhile is refused.
+        let lock = MintLock.take(paths, name, wait: 0)
+        defer { _ = lock }
         var p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
         // Every request has a random capture id; only a stored value has a fingerprint (of its name and value), so what
@@ -452,6 +472,12 @@ extension UnlockServer {
         }
         if let bad = asked.first(where: { p.capture_dests?[$0] == nil }) {
             return refuse("no destination named \(bad) (`metacomputer secrets capture --rules` lists them; only the owner defines one, in their own terminal)")
+        }
+        guard lock != nil else {
+            return refuse("\(name) is being changed right now (another capture, a mint, or the owner's revoke or resolve): try again shortly")
+        }
+        if let of = mintedHolder(p, name) {
+            return refuse("\(name) belongs to the key minted as \(of), and a capture never replaces that: the owner names another, or ends that key first (`metacomputer secrets mint revoke \(of)`, their own terminal)")
         }
         // The rule, or the owner's one answer when they asked for that outside the rules.
         let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)
@@ -576,13 +602,17 @@ extension UnlockServer {
                 why = "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"
             } else if d.kind == "vault" {
                 let vname = captureVaultName(name)!
-                var rules: [String] = []
+                var rules: [String] = [], codes: [String] = []
                 do {
-                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) }
+                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) { codes = $0 } }
                     ok = why == nil
-                } catch { (ok, why, rules) = (false, "the vault couldn't be written", []) }
+                } catch { (ok, why, rules, codes) = (false, "the vault couldn't be written", [], []) }
                 let ruled = recordRulesOfAnother(vname, rules) { record($0) }
                 if !ruled.isEmpty { say("          " + ruled) }
+                if !codes.isEmpty {
+                    rec["totp_unlinked"] = codes
+                    say("          " + untiedWords(vname, codes))
+                }
             } else {
                 (ok, why) = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
             }
@@ -879,13 +909,13 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first {
         throw VaultError("rollback of \(name): \(why): nothing was sent")
     }
-    var failed: [String] = [], reached: [String] = []
+    var failed: [String] = [], reached: [String] = [], codes: [String] = []
     for t in targets {
         let d = p.capture_dests![t]!
         if d.kind == "vault" {
             let vname = captureVaultName(name)!
             var why: String?, rules: [String] = []
-            try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: true) }
+            try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: true) { codes += $0 } }
             let ruled = recordRulesOfAnother(vname, rules) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
             if !ruled.isEmpty { oprint(ruled) }
             if let why { failed.append("\(t) (\(why))") } else { reached.append(t) }
@@ -908,9 +938,11 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             q.captured?[name]?.rolled = e.dests.filter { all.contains($0) }
         }
     }
-    audit(paths, ["op": "capture_rollback", "result": failed.isEmpty ? (whole ? "ok" : "partial") : (reached.isEmpty ? "error" : "partial"),
-                  "name": name, "fingerprint": fp, "dests": targets, "failed": failed, "reached": e.dests.filter { all.contains($0) }],
-          macKey: vaultAuditKey(paths, key))
+    var rec: [String: Any] = ["op": "capture_rollback", "result": failed.isEmpty ? (whole ? "ok" : "partial") : (reached.isEmpty ? "error" : "partial"),
+                              "name": name, "fingerprint": fp, "dests": targets, "failed": failed, "reached": e.dests.filter { all.contains($0) }]
+    if !codes.isEmpty { rec["totp_unlinked"] = codes }
+    audit(paths, rec, macKey: vaultAuditKey(paths, key))
+    if !codes.isEmpty { oprint(untiedWords(captureVaultName(name)!, codes)) }
     if failed.isEmpty && whole {
         oprint("Rolled \(name) back to its previous value (fingerprint \(fp)) in \(e.dests.joined(separator: ", ")); the value it replaced is kept as the previous one.")
         return Exit.ok

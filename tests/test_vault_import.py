@@ -25,6 +25,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -117,11 +118,235 @@ def make_cookies(path, rows, version=24, key=MAC_KEY):
     db.close()
 
 
+def replaced_whole(td):
+    """import-session --replace, when the vault can't be saved or the command is stopped on the way: the session's file and the vault's
+    record of it are both the old ones or both the new ones, for every reader."""
+    chrome = os.path.join(td, "whole-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"),
+                 [("localhost", "mc_session", COOKIE_LOCAL), (".google.com", "SID", COOKIE_SID)])
+    with ts.OwnVault(td, "whole", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        def put(*argv, **env):
+            """Seals localhost's cookies, or google.com's in their place, which reach an identity provider."""
+            return v.own("import-session", "--browser", "chrome", "--name", "work", "--vm", "vm", "--to-profile", "work", "--replace", *argv, **env)
+        local, google = ("--site", "localhost"), ("--site", "google.com", "--allow-identity-provider")
+
+        def load(says=None):
+            """The sites of the cookies a load sent, and what the vault says it holds: without a question, unless one is expected."""
+            sent = os.path.join(v.stubdir, "loaded-cookies.json")
+            if os.path.exists(sent):
+                os.remove(sent)
+            r = v.run("session", "load", "work", "--vm", "vm", says=says)
+            got = [c["host_key"] for c in json.load(open(sent))["cookies"]] if os.path.exists(sent) else r.stdout
+            return got, v.payload()["sessions"]["work"]["sites"]
+        files = lambda: sorted(os.listdir(os.path.join(v.dir, "sessions")))  # noqa: E731
+        ask, old, new = ("Type work to allow", "work"), (["localhost"], ["localhost"]), ([".google.com"], ["google.com"])
+        put(*local)
+        v.own("session", "policy", "work", "--approval", "session")
+        v.unlock()
+        check("a session that loads without a question, to replace", load() == old)
+        os.chmod(v.dir, 0o500)              # no new file fits there, as on a full disk; the sessions' folder still takes one
+        rc, out = put(*google)
+        os.chmod(v.dir, 0o700)
+        got = load()
+        check("import-session --replace that can't save the vault: it fails, and the session is the one it was, its cookies too, not an identity "
+              "provider's under a record that doesn't ask", rc not in (0, None) and got == old and files() == ["work.sealed"], (rc, got, files(), out[-200:]))
+        other = os.path.join(chrome, "Profile 1", "Network", "Cookies")
+        make_cookies(other, [("localhost", "mc_session", COOKIE_LOCAL + "2"), ("localhost", "mc_more", COOKIE_LOCAL + "3")])
+        db = sqlite3.connect(other)
+        db.execute("UPDATE cookies SET encrypted_value = ?", (b"v11" + bytes(48),))
+        db.commit()
+        db.close()
+        rc, out = put(*local, "--profile", "Profile 1")
+        got = load()
+        check("...one that can open none of the site's cookies: it says so, and saves no session without any", rc == 1 and "none of these 2 cookies" in out
+              and got == old and files() == ["work.sealed"], (rc, got, files(), out[-300:]))
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="1")
+        got = load()
+        check("...stopped just before the vault is saved: the same", rc == 9 and got == old and files() == ["work.sealed"], (rc, got, files()))
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        left, got = files(), load(ask)
+        check("...stopped just after: the new session whole, and a load of it asks", rc == 9 and left != ["work.sealed"] and got == new
+              and files() == ["work.sealed"], (rc, left, got, files()))
+        # The vault saved by an unlock process of an earlier version in between, which keeps no generation (SessionMeta.gen).
+        put(*local)
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        p = v.payload()
+        gen = p["sessions"]["work"].pop("gen", None)
+        v.put_payload(p)
+        got = load(ask)
+        check("...also when an earlier version saved the vault meanwhile", rc == 9 and gen and got == new, (rc, gen, got))
+        for what, argv in (("rotate-session-key", ["rotate-session-key"]), ("`session policy --approval each`", ["session", "policy", "work", "--approval", "each"])):
+            put(*local)
+            rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+            rc2, out2 = v.own(*argv)
+            got = load(ask)
+            check(f"...{what} takes the new one along", rc == 9 and rc2 == 0 and got == new and files() == ["work.sealed"],
+                  (rc, rc2, out2[-300:], got, files()))
+
+
+def waits_for_its_place(td):
+    """A new session's archive that couldn't take the old one's place: it's the one that every load sends, and nothing changes the vault's
+    record of it until it's there. No other archive is ever sent under that record."""
+    chrome = os.path.join(td, "place-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"),
+                 [("localhost", "mc_session", COOKIE_LOCAL), (".google.com", "SID", COOKIE_SID)])
+    with ts.OwnVault(td, "place", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        folder, sent = os.path.join(v.dir, "sessions"), os.path.join(v.stubdir, "loaded-cookies.json")
+        place = os.path.join(folder, "work.sealed")
+
+        def put(*argv, **env):
+            return v.own("import-session", "--browser", "chrome", "--name", "work", "--vm", "vm", "--to-profile", "work", "--replace", *argv, **env)
+        local, google = ("--site", "localhost"), ("--site", "google.com", "--allow-identity-provider")
+
+        def load():
+            if os.path.exists(sent):
+                os.remove(sent)
+            r = v.run("session", "load", "work", "--vm", "vm", says=("Type work to allow", "work"))
+            return [c["host_key"] for c in json.load(open(sent))["cookies"]] if os.path.exists(sent) else json.loads(r.stdout or "{}").get("reason")
+        policy = lambda: v.own("session", "policy", "work", "--approval", "each")  # noqa: E731
+        v.unlock()
+        for what, has_gen in (("", True), (" (its record saved by an earlier version)", False)):
+            put(*local)
+            put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+            p = v.payload()
+            if not has_gen:
+                p["sessions"]["work"].pop("gen", None)
+                v.put_payload(p)
+            os.chflags(place, stat.UF_IMMUTABLE)        # the old archive can't be replaced, though the folder takes changes
+            try:
+                first, (rc, out), files, second = load(), policy(), len(os.listdir(folder)), load()
+                now = v.payload()["sessions"]["work"]
+            finally:
+                os.chflags(place, 0)
+            check(f"an archive that can't take its place: loads send it, and a change of its record is refused, with the reason{what}",
+                  first == second == [".google.com"] and rc == 1 and "nothing was changed" in out and files == 2
+                  and now.get("gen") == p["sessions"]["work"].get("gen"), (first, second, rc, out[-300:], files, now))
+            rc, out = policy()
+            got = load()
+            check(f"...and once it can, it's there and the record changes{what}", rc == 0 and got == [".google.com"]
+                  and os.listdir(folder) == ["work.sealed"], (rc, out[-300:], got, os.listdir(folder)))
+        put(*local)
+        put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        os.chflags(place, stat.UF_IMMUTABLE)
+        rc, out = put(*local)
+        got = load()
+        os.chflags(place, 0)
+        check("...a session saved over it meanwhile is the one that loads", rc == 0 and got == ["localhost"], (rc, out[-300:], got))
+        load()
+        old = open(place, "rb").read()
+        put(*google)
+        with open(place, "wb") as f:
+            f.write(old)
+        got = load()
+        check("the archive that was there before, put back under the new session's record: nothing is sent", isinstance(got, str)
+              and "missing or was changed" in got, got)
+        put(*local)
+        p = v.payload()
+        p["sessions"]["work"].pop("sha256", None)
+        v.put_payload(p)
+        got = load()
+        check("...and a session of an earlier version, whose record doesn't say what its archive holds, loads", got == ["localhost"], got)
+        put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        os.chmod(folder, 0o500)
+        files = [os.path.join(folder, f) for f in sorted(os.listdir(folder))]
+        rc, out = v.own("session", "delete", "work")
+        os.chmod(folder, 0o700)
+        said = out.replace("\r\n", "")
+        check("session delete names each archive that it couldn't delete, one that waited too", rc == 1 and len(files) == 2
+              and "work" not in v.payload()["sessions"] and all(re.search(re.escape(f) + r"[,. ]", said) for f in files), (rc, said[-500:], files))
+
+
+def saved_meanwhile(td):
+    """import-session, when a session of that name was saved between its start and its writing (macOS's question can take a while)."""
+    chrome = os.path.join(td, "meanwhile-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"), [("localhost", "mc_session", COOKIE_LOCAL)])
+    with ts.OwnVault(td, "meanwhile", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        put = ["import-session", "--browser", "chrome", "--site", "localhost", "--vm", "vm", "--to-profile", "work", "--name"]
+        v.own(*put, "there")
+        for name, more in (("new", []), ("there", ["--replace"])):
+            lock = os.open(os.path.join(v.dir, "vault.lock"), os.O_RDWR)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = ts.Pty([v.bin, *put, name, *more], v.env)
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            p.expect("localStorage and IndexedDB: not imported")    # it has looked for the name by now, and waits for the lock to write
+            now = v.payload()
+            now["sessions"][name] = dict(now["sessions"]["there"], profile="mine", gen="ab" * 8)
+            v.put_payload(now)
+            os.close(lock)
+            rc = p.wait(60)
+            p.close()
+            check(f"import-session{' --replace' if more else ''}: a session saved under its name while it waited is kept, and it says to run it again",
+                  rc == 1 and "run it again" in p.text() and v.payload()["sessions"][name]["profile"] == "mine", (rc, p.text()[-300:]))
+
+
+def same_export_twice(td):
+    """An export imported again brings no second copy of a 2FA code, also where two logins in it have a site, a username and a password in
+    common."""
+    with ts.OwnVault(td, "twice") as v:
+        one, two = "https://one.example", "https://two.example"
+        path = os.path.join(td, "bitwarden.csv")
+
+        def imported(seed=SEED, password="Dummy-shared-1"):
+            with open(path, "w") as f:
+                f.write("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n"
+                        f',,login,both,,,0,"{one}/,{two}/",jane,{password},\n,,login,one of them,,,0,{two}/,jane,{password},{seed}\n')
+            rc, out = v.own("import-passwords", "--csv", path)
+            s = v.payload()["secrets"]
+            return rc, out, {n: (x["origins"], next((k for k, y in s.items() if y["id"] == x.get("totp_for")), None), x["value"])
+                             for n, x in s.items() if x["kind"] == "totp"}
+        want = lambda seed: {"two.example-otp": ([two], "two.example", seed)}       # noqa: E731
+        rc, out, first = imported()
+        rc2, out2, again = imported()
+        check("an export with two logins that share a site, a username and a password, imported twice: its 2FA code is there once, its own "
+              "login's", (rc, rc2) == (0, 0) and first == again == want(SEED) and "2FA codes: 0 new" in out2, (first, again, out2))
+        rc, out, now = imported(SEED2)
+        check("...a new seed in it goes to that login's code", rc == 0 and now == want(SEED2), (now, out))
+        rc, out = v.own("set", "two.example", "--kind", "password", "--origin", two, "--username", "jane", "--replace",
+                        says=[("Vault passphrase", PASS), ("Password for", "Dummy-newer-1"), ("same password again", "Dummy-newer-1")])
+        rc2, out2, now = imported(SEED2)
+        s = v.payload()["secrets"]
+        check("...and once that login has a newer password of its own, the same export still brings no second code", (rc, rc2) == (0, 0)
+              and now == want(SEED2) and s["two.example"]["value"] == "Dummy-newer-1", (now, out2))
+
+
+def virtual_tables(td):
+    """A database someone else prepared, whose table is a virtual one: refused before any row is read, however the file spells it."""
+    chrome = os.path.join(td, "virtual-chrome")
+    os.makedirs(os.path.join(chrome, "Default", "Network"))
+    with ts.OwnVault(td, "virtual", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        for path, table, columns, row, argv in (
+                ("Login Data", "logins", "origin_url, username_value, password_value, blacklisted_by_user", ("https://made.example/", "made-user", b"v10x", 0),
+                 ["import-passwords"]),
+                ("Network/Cookies", "cookies", "host_key, name, value, encrypted_value", ("made.example", "made-cookie", "", b"v10x"),
+                 ["import-session", "--site", "made.example", "--name", "made", "--vm", "vm", "--to-profile", "work"])):
+            read = []
+            for spelled in ("CREATE VIRTUAL TABLE", "CREATE\tVIRTUAL TABLE", "create\nvirtual table", "CREATE/**/VIRTUAL TABLE", "CREATE -- a\nVIRTUAL TABLE"):
+                file = os.path.join(chrome, "Default", path)
+                if os.path.exists(file):
+                    os.remove(file)
+                db = sqlite3.connect(file)
+                db.execute("CREATE TABLE meta(key, value)")
+                db.execute("INSERT INTO meta VALUES ('version', '24')")
+                db.execute(f"CREATE VIRTUAL TABLE {table} USING fts5({columns})")
+                db.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?)", row)
+                db.execute("PRAGMA writable_schema = ON")
+                db.execute("UPDATE sqlite_master SET sql = replace(sql, 'CREATE VIRTUAL TABLE', ?) WHERE name = ?", (spelled, table))
+                db.commit()
+                db.close()
+                rc, out = v.own(*argv, "--browser", "chrome", "--dry-run", says=())
+                if rc != 1 or f"the database's {table} isn't an ordinary table" not in out or "made.example" in out:
+                    read.append((spelled, rc, out[-300:]))
+            check(f"{argv[0]}: a database whose {table} is a virtual table is refused, however its schema spells that", not read, read)
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvi-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
+        for checks in (replaced_whole, waits_for_its_place, saved_meanwhile, same_export_twice, virtual_tables):
+            checks(td)
     finally:
         for p in procs:
             try:

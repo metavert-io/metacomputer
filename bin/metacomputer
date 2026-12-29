@@ -1090,7 +1090,7 @@ remote_net_status() {
   local outside="not asked (no credentials in this command)" guest
   case "${PROVIDER:-}" in ubuntu-vm) outside="none: only its own firewall (your server's host may add its own)" ;; esac
   if mc_pv_has net_status; then mc_pv_run net_status; return $?; fi
-  if remote_can_ask; then outside="$(remote_py egress --vm "$VM_NAME" 2>/dev/null || echo unknown)"; fi
+  if remote_can_ask; then outside="$(remote_line egress --vm "$VM_NAME")" || outside="unknown: $outside"; fi
   guest="unknown (it doesn't answer)"; vm_running "$VM_NAME" && guest="$(remote_egress_guest)"
   printf '%s
 ' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}"     "  outside the computer ($(remote_where))  $outside" "  its own firewall, in force  $guest"
@@ -1116,7 +1116,7 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
     ok "outside the computer ($(remote_where)): nothing to set (its firewall filters only what comes in)"
   elif remote_made; then
     remote_can_ask || die "changing $VM_NAME's egress needs $(remote_where)'s credentials in this command's environment (its rules outside the computer change too); nothing was changed"
-    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "$(remote_where) didn't take the new rules (above); nothing else was changed"
+    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed at $(remote_where) (above). The computer's own firewall and EGRESS in $MC_SETTINGS_LABEL weren't changed; what's in force: metacomputer --vm $VM_NAME net status"
     [ "$got" = "$want" ] || die "$(remote_where)'s rules read back as '$got', not $want; the guest's firewall wasn't changed"
     ok "outside the computer ($(remote_where)): EGRESS=$want"
   fi
@@ -1605,6 +1605,19 @@ if v and v["approvals"]:
 EOF
 }
 
+remote_line() { # lib/remote.py ARGS: its answer, or (exit 1) why there's none; never a warning its Python printed
+  local e said rc=0; e="$(mktemp "${TMPDIR:-/tmp}/mcomp-said.XXXXXX")" || { remote_py "$@" 2>/dev/null; return; }
+  if ! said="$(remote_py "$@" 2>"$e")"; then
+    rc=1; said="$(grep '^metacomputer: ' "$e" || cat "$e")"; said="${said##*$'\n'}"; said="${said#metacomputer: }"
+  fi
+  rm -f "$e"; printf '%s' "$said"; return "$rc"
+}
+remote_status() { # what its provider says of a computer elsewhere (JSON), or where it is and why that can't be had
+  local off=--offline said; ! remote_can_ask || off=""
+  if said="$(remote_line status --vm "$VM_NAME" --json $off)"; then printf '%s\n' "$said"; return 0; fi
+  "$PY" -I -c 'import json, sys; print(json.dumps(dict(zip(("where", "host", "provider", "egress", "note"), (x or None for x in sys.argv[1:])))))' \
+    "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}" "${EGRESS:-internet}" "$said"
+}
 do_status() {
   local json=0; [ "${1:-}" = "--json" ] && json=1
   local vm_state lease ssh_ok=false gs="{}" mcp="{}" hs="" layout=current
@@ -1622,9 +1635,7 @@ do_status() {
     # A computer elsewhere: no gateway or forwards here; where it is and what its provider says instead.
     base_state=none; fwd=""
     local pv_base; ! pv_base="$(mc_pv "${PROVIDER:-}" status_baseline)" || base_state="$pv_base"   # its provider's own
-    local off=--offline; ! remote_can_ask || off=""
-    remote="$(remote_py status --vm "$VM_NAME" --json $off 2>/dev/null || echo '{}')"
-    [ "$remote" != "{}" ] || remote="$("$PY" -I -c 'import json, sys; print(json.dumps({"where": sys.argv[1], "host": sys.argv[2] or None, "provider": sys.argv[3]}))' "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}")"
+    remote="$(remote_status)"
   fi
   if [ "$vm_state" = running ] && $gw; then
     [ "${MC_REMOTE:-0}" = 1 ] || lease="$(netgw_control "lease $(vm_mac "$VM_NAME")")"
@@ -3788,7 +3799,12 @@ do_vnc_install() { # make sure a live-view password exists in the configured sto
 }
 vnc_push() { # PASSWORD -> the VM, on ssh's stdin, within MCOMP_VNC_PUSH_WAIT seconds (a VM that holds it open can't stall a build)
   mc_number MCOMP_VNC_PUSH_WAIT "${MCOMP_VNC_PUSH_WAIT:-120}"
-  printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass; pkill -x x11vnc; /opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
+  # The server that runs has to be gone before session-init looks (one of a VM built before starts none beside it): this
+  # user's is ended, and killed when it hasn't ended after 3 s.
+  printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass
+me="-u $(id -u) -x x11vnc"; pkill $me; n=0
+while pgrep $me >/dev/null && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL $me; sleep 0.1; done
+/opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
     || die "could not install the VNC password"
   ok "live view enabled on 127.0.0.1:$VNC_PORT (password: $(vnc_password_hint))"
 }
