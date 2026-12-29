@@ -84,3 +84,5 @@ SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its ve
 docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	manifest.py	"account": ("CLOUDFLARE_ACCOUNT_ID",)
 docs/cloudflare.md	The account's ID, which isn't a secret, is kept in the computer's record on your Mac	remote.py	worker=worker, **R.where_made(a)))
 docs/cloudflare.md	It finishes a desktop recording first, but copies no other recording from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))
+docs/cloudflare.md	`net remove NAME` takes a name off,\s+and is refused, changing nothing, for one that isn't on the list	remote.py	left, why = netremove.left(have
+docs/cloudflare.md	`net remove NAME` takes a name off,\s+and is refused, changing nothing, for one that isn't on the list	remote.py	            if why:\n                raise R.Refused(why)\n            new

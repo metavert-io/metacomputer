@@ -77,16 +77,16 @@ if kind == "allowlist":
     print(f"  an allowlist is in force until net clear (back to EGRESS={setting}); a blocked name looks like a DNS failure, a blocked address like a reset connection")
 PYEOF
 }
-pv_vercel_net_list() { # allow NAME... [--exact] | remove NAME... | clear: Vercel's network policy as an allowlist of names
+pv_vercel_net_list() { # allow NAME... [--exact] | remove NAME... [--exact] | clear: Vercel's network policy as an allowlist of names
   local sub="$1"; shift
   owners_check
   handoff_hold_unless_override
   remote_can_ask || die "changing $VM_NAME's network policy needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID in this command's environment; nothing was changed"
   local a args=() exact=() names=()
-  for a in "$@"; do case "$a" in --exact) exact=(--exact) ;; --for|--for=*) die "a sandbox's allowlist stays until net clear: --for isn't available (docs/vercel.md)" ;; --override) ;; -*) die "usage: metacomputer net allow NAME... [--exact] | net remove NAME... | net clear" ;; *) names+=("$a") ;; esac; done
+  for a in "$@"; do case "$a" in --exact) exact=(--exact) ;; --for|--for=*) die "a sandbox's allowlist stays until net clear: --for isn't available (docs/vercel.md)" ;; --override) ;; -*) die "usage: metacomputer net allow NAME... [--exact] | net remove NAME... [--exact] | net clear" ;; *) names+=("$a") ;; esac; done
   case "$sub" in
     allow) args=(${exact[@]+"${exact[@]}"} ${names[@]+"${names[@]}"}) ;;
-    remove) args=(--remove ${names[@]+"${names[@]}"}) ;;
+    remove) args=(--remove ${exact[@]+"${exact[@]}"} ${names[@]+"${names[@]}"}) ;;
     clear) [ ${#names[@]} = 0 ] || die "usage: metacomputer net clear"; args=(--clear) ;;
   esac
   remote_py allow --vm "$VM_NAME" ${args[@]+"${args[@]}"} >/dev/null || exit 3

@@ -101,7 +101,8 @@ unanswered). There's no firewall in the guest: this is the one layer, and the ma
   `metacomputer --vm work net egress internet|off` sets it and reads it back; `net status` shows the setting and what
   Fly has in force, apart.
 - **An allowlist**: `net allow example.com other.org [--exact]` lists names (each with its subdomains unless
-  `--exact`; `*.name` is the subdomains only); `net remove NAME` takes names off (the last one gone: no name at all);
+  `--exact`; `*.name` is the subdomains only); `net remove NAME [--exact]` takes names off (the last one gone: no name at
+  all), and is refused, changing nothing, for a name that isn't on the list or that a `*.name` left on it still covers;
   `net clear` goes back to `EGRESS`. A list stays until it's cleared (`--for` isn't available: nothing on your Mac
   would be there to lift it). A change whose resulting policy lets out anything the one in force doesn't (adding
   names, a list where nothing goes out, every name where a list or nothing is in force) runs only at your own

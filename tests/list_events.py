@@ -1,11 +1,12 @@
 """What changing a network allowlist sends to the event stream when the computer's provider holds the list
 (lib/netpolicy.py Elsewhere): `net allow`, `net remove`, `net clear` and `net egress`, through lib/remote.py and the
-provider's hooks, on its stand-in. Each such provider's suite runs the same changes:
+provider's hooks, on its stand-in, and what `net remove` answers. Each such provider's suite runs the same changes:
 
     changes(check, remote, hooks, s, widens, policy)
 
 s: the settings of a computer the stand-in has, its record in RUN_DIR; widens: the adapter's own word on whether a change
-lets out more; policy: its policy for "internet", "off" or (allow=) a list of names.
+lets out more; policy: its policy for "internet", "off" or (allow=) a list of names; wildcards: whether its lists take
+`*.name`.
 
 And hook(provider, "net_egress off"): the provider's shell step of such a command (its cli.sh), on stand-ins of what the
 shared scripts give it."""
@@ -26,7 +27,6 @@ STEPS = [("allow", (A, B), (STARTED, "info", {"names": 2})),
          ("show", (), None),
          ("allow", (C,), (CHANGED, "warn", {"names": 3, "added": 1})),
          ("remove", (A, C), (CHANGED, "info", {"names": 1, "removed": 2})),
-         ("remove", (A,), None),
          ("remove", (B,), (CHANGED, "info", {"names": 0, "removed": 1})),
          ("allow", (A,), (CHANGED, "warn", {"names": 1, "added": 1})),
          ("clear", (), (LIFTED, "warn", {"why": "cleared"})),
@@ -74,7 +74,8 @@ IN_FORCE = [("off", (), None),
             ("clear", (), (LIFTED, "warn", {"why": "cleared"}))]
 # A change that fails: its command, how it fails, and the events it sends (each with whether it says "at the terminal").
 #   refused: before the provider took it; lost: after (its answer didn't come); unread: after, and nothing can be read
-#   either; cut off: the command itself ends there. "at the provider": the list changed there, by no command here.
+#   either; cut off: the command itself ends there; not listed: the provider isn't asked, there's nothing to take off.
+#   "at the provider": the list changed there, by no command here.
 LOST = [("allow", (A, B), "lost", [(STARTED, "info", {"names": 2}, False)]),
         ("allow", (A, B), None, []),
         ("allow", (C,), "refused", []),
@@ -82,7 +83,7 @@ LOST = [("allow", (A, B), "lost", [(STARTED, "info", {"names": 2}, False)]),
         ("allow", (C,), None, []),
         ("show", (), None, []),
         ("remove", (C,), "lost", [(CHANGED, "info", {"names": 2, "removed": 1}, False)]),
-        ("remove", (C,), None, []),
+        ("remove", (C,), "not listed", []),
         ("clear", (), "lost", [(LIFTED, "warn", {"why": "cleared"}, True)]),
         ("clear", (), None, []),
         ("allow", (A,), None, [(STARTED, "info", {"names": 1}, False)]),
@@ -111,7 +112,7 @@ LATER = [("upgraded", (), None, []),
          ("allow", (B,), None, [(CHANGED, "warn", {"names": 2, "added": 1}, False),
                                 (CHANGED, "warn", {"names": 3, "added": 1}, True)]),
          ("remove", (B,), "cut off", []),
-         ("remove", (B,), None, [(CHANGED, "info", {"names": 2, "removed": 1}, False)]),
+         ("remove", (B,), "not listed", [(CHANGED, "info", {"names": 2, "removed": 1}, False)]),
          ("internet", (), "unread", []),
          ("internet", (), None, [(LIFTED, "warn", {"why": "cleared"}, False)]),
          ("internet", (), None, [])]
@@ -125,8 +126,9 @@ die() { echo "metacomputer: $*" >&2; exit 1; }
 say() { echo "$*"; }; ok() { echo "$*"; }
 mc_cmd() { printf 'metacomputer --vm %s' "$VM_NAME"; }
 remote_can_ask() { return 0; }
+owners_check() { :; }; handoff_hold_unless_override() { :; }
 browser_set() { echo "SET $1=$2"; }
-remote_py() { case "$*" in *" --show") printf '%s\\n' "$SHOWN" ;; *) echo "metacomputer: $FAILED" >&2; return 1 ;; esac; }
+remote_py() { case "$*" in *" --show") printf '%s\\n' "$SHOWN" ;; *) echo "ASKED $*"  >&2; echo "metacomputer: $FAILED" >&2; return 1 ;; esac; }
 . "$1"; shift
 "$@"'''
     lab = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -137,11 +139,55 @@ remote_py() { case "$*" in *" --show") printf '%s\\n' "$SHOWN" ;; *) echo "metac
     return r.returncode, r.stdout + r.stderr
 
 
+def removals(check, run, remote, in_force, cmd, wildcards):
+    """What `net remove` answers for a name that isn't on the list, for one that a wildcard left on it covers, and for one
+    that's taken off. Only the last changes anything."""
+    def remove(had, *names, exact=False):
+        """From the list `had`: (what it's refused with, or "", its events, the list it leaves)"""
+        run("clear")
+        run("allow", had)
+        try:
+            return "", run("remove", names, exact=exact)[0], sorted(in_force()["allow"])
+        except remote.Refused as e:
+            return str(e), [], sorted(in_force()["allow"])
+    two = ("a.org", "example.com")
+    said, sent, left = remove(two, "nope.org")
+    check("net remove of a name that isn't on the list: refused, saying so, and nothing changes", said ==
+          f"nope.org isn't on the list ({cmd} net status). Nothing changed" and not sent and left == list(two), (said, sent, left))
+    said, sent, left = remove(two, "a.org", "nope.org", "no.example")
+    check("...together with one that is: the same, every name that isn't there named", said ==
+          f"nope.org and no.example aren't on the list ({cmd} net status). Nothing changed" and not sent and left == list(two),
+          (said, sent, left))
+    said, sent, left = remove(two, "A.org.", exact=True)
+    check("...one that is: taken off, however it's written", not said and len(sent) == 1 and left == ["example.com"], (said, left))
+    if not wildcards:
+        return
+    more = ("*.a.org", "*.example.com", "a.org", "example.com", "www.example.com")
+    for name, how in (("shop.example.com", ""), ("www.example.com", ", on the list itself too")):
+        said, sent, left = remove(more, name)
+        check(f"net remove {name} (*.example.com covers it{how}): refused, saying what still lets it out and how to close it",
+              said == f"{name} can still be reached: *.example.com is on the list and covers it. To close it, take that off: "
+              f"{cmd} net remove example.com (example.com with its subdomains). Nothing changed" and not sent
+              and left == list(more), (said, sent, left))
+    said, sent, left = remove(more, "example.com", exact=True)
+    check("...--exact takes off the name alone, not its subdomains", not said
+          and left == ["*.a.org", "*.example.com", "a.org", "www.example.com"], (said, left))
+    said, sent, left = remove(more, "example.com")
+    check("...and without it a name goes with its subdomains", not said and left == ["*.a.org", "a.org", "www.example.com"],
+          (said, left))
+    deep = ("*.example.com", "*.shop.example.com")
+    said, sent, left = remove(deep, "eu.shop.example.com")
+    check("...every wildcard that covers it is named", "*.example.com and *.shop.example.com are on the list and cover it. To "
+          f"close it, take them off: {cmd} net remove example.com shop.example.com (" in said, said)
+    said, sent, left = remove(deep, "example.com", "shop.example.com")
+    check("...and doing that closes it", not said and in_force()["outside"] == "off", (said, left))
+
+
 class CutOff(BaseException):
     """The command ends here, as one that's killed or interrupted does."""
 
 
-def changes(check, remote, hooks, s, widens, policy):
+def changes(check, remote, hooks, s, widens, policy, wildcards=True):
     import owners
     td = tempfile.mkdtemp(prefix="mcomp-list-")
     own = {"MCOMP_EVENTS_DIR": td, "MCOMP_EVENTS_SPOOL": os.path.join(td, "spool"), "MCOMP_LOG_DIR": td}
@@ -171,7 +217,7 @@ def changes(check, remote, hooks, s, widens, policy):
         a.set_policy = set_policy
         return a
 
-    def run(what, names=(), fails=None):
+    def run(what, names=(), fails=None, exact=True):
         """One command, as lib/remote.py runs it: the events it sent, and what was in force before and after it."""
         n, was, failed = len(sent()), in_force(), None
         if what == "by hand":
@@ -183,7 +229,7 @@ def changes(check, remote, hooks, s, widens, policy):
             there().set_policy(s["VM_NAME"], policy(allow=list(names)))
         else:
             opt = type("Args", (), dict(set="off" if what == "off" else "internet", setup=what == "setup", names=list(names),
-                                        exact=True, remove=what == "remove", clear=what == "clear", show=what == "show"))()
+                                        exact=exact, remove=what == "remove", clear=what == "clear", show=what == "show"))()
             if fails:
                 remote.adapter_for = lambda *a: failing(real_for(*a), fails)
             try:
@@ -196,9 +242,13 @@ def changes(check, remote, hooks, s, widens, policy):
                         hooks.cmd_allow(remote, s, remote.adapter_for(s, st), st, opt)
             except (CutOff, remote.AdapterError) as e:
                 failed = "cut off" if isinstance(e, CutOff) else str(e)
+            except remote.Refused as e:
+                if fails != "not listed" or "isn't on the list" not in str(e):
+                    raise
+                failed = fails
             finally:
                 remote.adapter_for = real_for
-            if failed != (fails and ("cut off" if fails == "cut off" else "no answer")):
+            if failed != (fails and (fails if fails in ("cut off", "not listed") else "no answer")):
                 raise AssertionError(f"{what} {names}: {failed or 'no error'}, not the one its provider gave")
         return sent()[n:], was, in_force()
 
@@ -230,6 +280,8 @@ def changes(check, remote, hooks, s, widens, policy):
         run("off")
         run("internet")
         check("no list before or after a change of EGRESS: no event of one", not sent(), sent())
+        removals(check, run, remote, in_force, f"metacomputer --vm {s['VM_NAME']}", wildcards)
+        run("clear")
         got, wrong = play(STEPS)
         check("each change of its allowlist is one event, as one of a list on this Mac is (names, added, removed, why), and "
               "nothing is sent when the list stays as it was", got == STEPS, differ(got, STEPS))

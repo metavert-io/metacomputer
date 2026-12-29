@@ -39,3 +39,5 @@ docs/vercel.md	The team's and the project's IDs, which aren't secrets, are\s+kep
 docs/vercel.md	when its sandbox isn't found,\s+`vm delete` changes nothing until you say you've looked	remote.py	is None and not R.gone_here(s, st, a, st["instance"]):
 docs/vercel.md	Both finish a desktop recording first; a\s+restore copies no other recording from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))
 docs/vercel.md	Both finish a desktop recording first; a\s+restore copies no other recording from the computer	cli.sh	      finish_recording      # (the snapshot would cut it short)
+docs/vercel.md	is refused, changing nothing, for a name that isn't on the list or\s+that a `\*\.name` left on it still covers	remote.py	left, why = netremove.left(have
+docs/vercel.md	is refused, changing nothing, for a name that isn't on the list or\s+that a `\*\.name` left on it still covers	remote.py	            if why:\n                raise R.Refused(why)\n            new

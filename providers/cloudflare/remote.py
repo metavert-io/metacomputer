@@ -726,6 +726,7 @@ def cmd_allow(R, s, a, st, args):
     if not st.get("instance"):
         raise R.Refused(f"{s['VM_NAME']} has no control Worker that this Mac knows of")
     import netpolicy
+    import netremove
     name, setting = s["VM_NAME"], (s.get("EGRESS") or "internet")
     net = netpolicy.Elsewhere(R.run_dir(s), name, st["instance"], a)     # what's in force, and its list's events
     cur = net.read(clear=args.clear)
@@ -745,7 +746,10 @@ def cmd_allow(R, s, a, st, args):
         if args.remove:
             if kind != "allowlist":
                 raise R.Refused("no allowlist is in force to take names off (metacomputer net status)")
-            left = [d for d in have if d not in want]
+            left, why = netremove.left(have, [cf.policy_for(allow=[n])["allow"] for n in args.names],
+                                       f"metacomputer --vm {name}")
+            if why:
+                raise R.Refused(why)
             new = cf.policy_for(allow=left) if left else cf.policy_for("off")
         else:
             new = cf.policy_for(allow=list(dict.fromkeys((have if kind == "allowlist" else []) + want)))

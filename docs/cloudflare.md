@@ -197,9 +197,10 @@ no egress firewall in the guest.
   handler in the Worker, which **checks that the request asks for exactly that name** (the runtime builds the request
   from its Host header, not from the name it was intercepted on: a request for another site through an allowed name is
   refused, 403), fetches only that name, and **never follows a redirect** (the redirect goes back to the browser, whose
-  next request is checked the same way). HTTP and HTTPS only; nothing else can leave. `net remove NAME` and `net clear`
-  narrow it; a change whose resulting egress lets out anything the one in force doesn't runs only at your own terminal,
-  however it's split into steps.
+  next request is checked the same way). HTTP and HTTPS only; nothing else can leave. `net remove NAME` takes a name off,
+  and is refused, changing nothing, for one that isn't on the list; `net clear` goes back to `EGRESS`. A change whose
+  resulting egress lets out anything the one in force doesn't runs only at your own terminal, however it's split into
+  steps.
 - **The allowlist's HTTPS is TLS interception.** Cloudflare's runtime terminates each allowed HTTPS connection with a
   certificate from a CA it makes at every start (in the container, valid a month), so the browser trusts it only
   because the boot script installs that CA (the system's store, Firefox through its policy, Chrome's store for the

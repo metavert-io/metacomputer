@@ -1110,7 +1110,7 @@ def hooks_tests(td):
             check("...after it's set up: refused", e and "set up already" in e, e)
         finally:
             owners.at_user_terminal = real_term
-        list_events.changes(check, remote, hooks, box.s, cf.widens, cf.policy_for)
+        list_events.changes(check, remote, hooks, box.s, cf.widens, cf.policy_for, wildcards=False)
         # exec's fixed forms
         buf = io.BytesIO()
         real_out = sys.stdout

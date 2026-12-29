@@ -146,8 +146,9 @@ the one layer, and the manifest's `outside_egress` says so.
 - **`EGRESS=off`**: Vercel's deny-all: no name resolves, no address answers. SSH keeps working (it comes in through the
   API, not out).
 - **An allowlist**: `net allow example.com other.org [--exact]` lists names (each with its subdomains unless
-  `--exact`; `*.name` is the subdomains only), with the same private ranges refused; `net remove NAME` takes names off
-  (the last one gone: nothing at all); `net clear` goes back to `EGRESS`. A list stays until it's cleared. A change
+  `--exact`; `*.name` is the subdomains only), with the same private ranges refused; `net remove NAME [--exact]` takes
+  names off (the last one gone: nothing at all), and is refused, changing nothing, for a name that isn't on the list or
+  that a `*.name` left on it still covers; `net clear` goes back to `EGRESS`. A list stays until it's cleared. A change
   whose resulting policy lets out anything the one in force doesn't runs only at your own terminal, however it's split
   into steps; narrowing it runs anywhere. Addresses can't be listed: only names. HTTPS reaches a listed name; plain HTTP
   and bare addresses are reset (a name can only be matched in TLS), and an unlisted name fails at DNS.

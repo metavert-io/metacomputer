@@ -84,16 +84,16 @@ if kind == "allowlist":
     print(f"  an allowlist is in force until net clear (back to EGRESS={setting}); a blocked name looks like a DNS failure (dnsNotFound)")
 PYEOF
 }
-pv_sprites_net_list() { # allow NAME... [--exact] | remove NAME... | clear: Fly's network policy as an allowlist of names
+pv_sprites_net_list() { # allow NAME... [--exact] | remove NAME... [--exact] | clear: Fly's network policy as an allowlist of names
   local sub="$1"; shift
   owners_check
   handoff_hold_unless_override
   remote_can_ask || die "Fly's sprite command isn't installed (docs/sprites.md); nothing was changed"
   local a args=() exact=() names=()
-  for a in "$@"; do case "$a" in --exact) exact=(--exact) ;; --for|--for=*) die "a Sprite's allowlist stays until net clear: --for isn't available (docs/sprites.md)" ;; --override) ;; -*) die "usage: metacomputer net allow NAME... [--exact] | net remove NAME... | net clear" ;; *) names+=("$a") ;; esac; done
+  for a in "$@"; do case "$a" in --exact) exact=(--exact) ;; --for|--for=*) die "a Sprite's allowlist stays until net clear: --for isn't available (docs/sprites.md)" ;; --override) ;; -*) die "usage: metacomputer net allow NAME... [--exact] | net remove NAME... [--exact] | net clear" ;; *) names+=("$a") ;; esac; done
   case "$sub" in
     allow) args=(${exact[@]+"${exact[@]}"} ${names[@]+"${names[@]}"}) ;;
-    remove) args=(--remove ${names[@]+"${names[@]}"}) ;;
+    remove) args=(--remove ${exact[@]+"${exact[@]}"} ${names[@]+"${names[@]}"}) ;;
     clear) [ ${#names[@]} = 0 ] || die "usage: metacomputer net clear"; args=(--clear) ;;
   esac
   remote_py allow --vm "$VM_NAME" ${args[@]+"${args[@]}"} >/dev/null || exit 3

@@ -758,6 +758,8 @@ def allowlist_events(td):
                 "EGRESS": "internet", "SPRITE_CLI": make_standin(td), "RUN_DIR": rd}
         hooks.create(remote, comp, remote.adapter_for(comp), rd, {}, "a" * 32)
         list_events.changes(check, remote, hooks, comp, sprites.widens, functools.partial(sprites.rules_for, exact=True))
+        rc, said = list_events.hook("sprites", "net_list remove --exact example.com")
+        check("net remove --exact: said to the adapter too", "ASKED allow --vm box --remove --exact example.com\n" in said, said)
     finally:
         if old_home is not None:
             os.environ["HOME"] = old_home
