@@ -1506,7 +1506,10 @@ it couldn't check all of it, and the window stays marked; a check found in what 
 looked at still counts. The
 check looks at a read as the VM sent it (masked), before any other step on the result
 changes it, so the hidden-text marks and the hub's notes, which put a list where the
-content wasn't one, can't make a read it couldn't look at seem whole. A page
+content wasn't one, can't make a read it couldn't look at seem whole. A read asked for as an
+element list (`tree_format: "elements"`) is looked at row by row, but it lacks the rows that
+can't be acted on, so it counts as a narrow one: it can mark a window, and lifts a mark only
+after a handoff. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
 

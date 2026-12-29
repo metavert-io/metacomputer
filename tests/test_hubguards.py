@@ -1834,6 +1834,30 @@ def bot_unchecked_checks():
         check("a whole read it can check, without the challenge, still lifts the mark", 7 not in hub.bot_marks
               and not first(res).startswith("metacomputer hub"), (res, hub.bot_marks))
         audit_case(rh, tree)
+        # A read asked for as an element list: it has no tree, and the rows that can't be acted on aren't in it.
+        plain = {"element_index": 1, "role": "link", "label": "Terms", "value": None}
+        box = {"element_index": 3, "role": "check box", "label": "I'm not a robot", "value": None}
+
+        def listed(*elements):
+            return {"content": [{"type": "text", "text": "window_id=7 pid=50 snapshot_id=s00000001"}], "structuredContent": {
+                "window_id": 7, "pid": 50, "elements": list(elements), "truncated": False, "elements_complete": True,
+                "returned_element_count": len(elements), "total_element_count": len(elements)}}
+        asked = dict(whole, tree_format="elements")
+        for table in (hub.bot_marks, hub.bot_seen):
+            table.clear()
+        res = rh.answer("get_window_state", listed(plain, box), asked)
+        check("a read that is an element list marks the window when one of them is a check, and its note says to read the "
+              "window whole before handing it over", hub.bot_marks.get(7, ("",))[0] == "recaptcha" and 7 not in hub.bot_seen
+              and first(res) == botcheck.note("recaptcha", 7, True, unseen=True), (first(res), hub.bot_marks, hub.bot_seen))
+        rh.answer("get_window_state", listed(plain), asked)
+        kept = 7 in hub.bot_marks
+        hub.handoff_seen = time.time()
+        rh.answer("get_window_state", listed(plain, box), asked)
+        still = 7 in hub.bot_marks
+        hub.handoff_seen = time.time()
+        rh.answer("get_window_state", listed(plain), asked)
+        check("…one without the check doesn't lift the mark (it lacks rows the tree has); after a handoff it does, and one "
+              "that shows the check still doesn't", kept and still and 7 not in hub.bot_marks, (kept, still, hub.bot_marks))
     finally:
         hub.shutdown()
 
@@ -1915,7 +1939,10 @@ def batch_read_checks():
                 ("a script that returned the window's state, the check in it", "run_script", script(shows_script), {},
                  "recaptcha"),
                 ("…or several states, one with the check", "run_script",
-                 script({"before": clean_script, "after": shows_script}), {}, "recaptcha")):
+                 script({"before": clean_script, "after": shows_script}), {}, "recaptcha"),
+                ("…or the window's elements alone, the check among them", "run_script",
+                 script({"window_id": win, "pid": pid, "elements": [{"role": "check box", "label": "I'm not a robot"}]}), {},
+                 "recaptcha")):
             fresh()
             res = rh.answer(tool, res, args)
             check(f"{label}: the hub's note comes first, the window is marked, the user hears of it once",
@@ -1931,7 +1958,9 @@ def batch_read_checks():
                                                                 "structuredContent": {"ok": True, "executed": 1}}, asked),
                 ("a script that returned no window's state", "run_script", script({"title": box, "rows": [box]}), {}),
                 ("a script that searched the window for something that isn't there (an empty tree)", "run_script",
-                 script(dict(clean_script, tree_markdown="")), {})):
+                 script(dict(clean_script, tree_markdown="")), {}),
+                ("a script that returned a list of its own beside a window's number", "run_script",
+                 script({"window_id": win, "elements": ["Save", "Open"]}), {})):
             fresh()
             res = rh.answer(tool, res, args)
             check(f"{label}: no note, no mark", not bot_notes(res) and not hub.bot_marks and not events,

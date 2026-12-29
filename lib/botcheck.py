@@ -65,12 +65,34 @@ LABEL = {k: label for k, label, _p in MARKS}
 LABEL["cloudflare_title"] = "Cloudflare's \"Just a moment\" page"
 
 
+def _listed(rows):
+    """(text, whole): an element list (a read asked for with tree_format "elements") as the tree shows its rows, one a
+    line: the role, the label in quotes, the value. whole is False when an item isn't an object or text, or when one of
+    the three isn't text, a number or nothing. It stops past MAX_SCAN characters: scan then says it didn't look at all."""
+    lines, size, whole = [], 0, True
+    for e in rows:
+        if isinstance(e, dict):
+            said = [e.get(k) for k in ("role", "label", "value")]
+            whole = whole and not any(isinstance(v, (dict, list)) for v in said)
+            role, label, value = (v if isinstance(v, str) else "" for v in said)
+            e = f'{role} "{label}"' + (f' value="{value}"' if value else "")
+        elif not isinstance(e, str):
+            whole = False
+            continue
+        lines.append(e)
+        size += len(e) + 1
+        if size > MAX_SCAN:
+            break
+    return "\n".join(lines), whole
+
+
 def _texts(res):
-    """(texts, whole): the text a window read hands back (the text parts, and the structured tree, markdown or a diff),
-    and whether every part that holds it is in a read's shape and will be looked at. whole is False for content that
-    isn't a list or has more than MAX_BLOCKS parts (the rest aren't looked at), an item of it that isn't an object or a
-    text part without text, a structured part that isn't an object, or a tree or title that isn't text: what such a
-    part holds can't be looked at."""
+    """(texts, whole): the text a window read hands back (the text parts, and the structured tree, markdown or a diff,
+    or its element list when there is no tree), and whether every part that holds it is in a read's shape and will be
+    looked at. whole is False for content that isn't a list or has more than MAX_BLOCKS parts (the rest aren't looked
+    at), an item of it that isn't an object or a text part without text, a structured part that isn't an object, a tree
+    or title that isn't text, or an element list that isn't one (or an item of it: _listed): what such a part holds
+    can't be looked at."""
     out, whole = [], True
     if not isinstance(res, dict):
         return out, False
@@ -96,6 +118,11 @@ def _texts(res):
                     out.append(sc[k])
             elif sc.get(k) is not None:
                 whole = False
+        rows = sc.get("elements")
+        if rows is not None and sc.get("tree_markdown") is None and sc.get("tree_diff") is None:
+            text, seen = _listed(rows) if isinstance(rows, list) else ("", False)
+            out.append(text)
+            whole = whole and seen
     elif sc is not None:
         whole = False
     return out, whole
@@ -126,8 +153,8 @@ def scan(res, bare=False):
     """(kind, checked, matches): the kind of human check a window read shows, or None, whether the whole read was
     looked at, and the texts the marks matched in it. checked is False when a part that holds its text isn't in a
     read's shape or isn't looked at (_texts), when the read holds no text at all (no text part, no tree: nothing of
-    the window to look at; bare: a window's state alone, which has no text part, so an empty tree is a read that found
-    nothing), when its text runs past MAX_SCAN (what's past it isn't looked at), or when the scan failed:
+    the window to look at; bare: a window's state alone, which has no text part, so an empty tree or element list is a
+    read that found nothing), when its text runs past MAX_SCAN (what's past it isn't looked at), or when the scan failed:
     then None means "couldn't tell", never "nothing there" (a kind found in what was looked at still counts). The kind
     is the first one found, in the read's order and then MARKS's; a row that a read of what changed lists as gone shows
     none. matches: every distinct text a mark (the title's included) matched, each cut to MATCH_MAX characters, in the
@@ -154,9 +181,10 @@ def scan(res, bare=False):
         if m:
             kind = "cloudflare_title"
             add(m.group(0).strip())
-        if not any(texts) and not (bare and texts and res["structuredContent"].get("tree_markdown") == ""):
+        sc = res.get("structuredContent")
+        if not any(texts) and not (bare and texts and (sc.get("tree_markdown") == "" or sc.get("elements") == [])):
             return (None, False, None) if kind is None else (kind, whole, tuple(found) if whole else None)
-        budget, cut, sc = MAX_SCAN, False, res.get("structuredContent")
+        budget, cut = MAX_SCAN, False
         diff = sc.get("tree_diff") if isinstance(sc, dict) and sc.get("tree_markdown") is None else None
         head = DIFF_HEAD.match(diff) if isinstance(diff, str) else None
         for i, t in enumerate(texts):

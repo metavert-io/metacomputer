@@ -5546,6 +5546,10 @@ CLAIMS = [
      and 'reads[i] = read._replace(scan=botcheck.scan(read.res, bare=r.tool == "run_script"),' in step_src("human_checks.look")
      and "kind, checked, matches = read.scan if read.scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"A read asked for as an element list \(`tree_format: \"elements\"`\) is looked at row by row, but it "
+                    r"lacks the rows that can't be acted on, so it counts as a narrow one: it can mark a window, and lifts a "
+                    r"mark only after a handoff",
+     lambda m: element_list_reads()),
     ("SECURITY.md", r"What a `run_steps` batch observes is a read of that window too \(its `observe`, and the read\s+the "
                     r"driver makes by itself after a step that failed\), and so is a window's state that a\s+`run_script` "
                     r"returns \(the first (\d+), as what it returned or right inside that; one more counts as\s+a read the "
@@ -7893,6 +7897,17 @@ def other_window_reads():
             and "reads = window_reads(r)" in step_src("human_checks.look")
             and "for read in window_reads(r) if r.bot_reads is None else r.bot_reads:" in step_src("human_checks.mark")
             and "read.lifts and not r.withheld" in hub_fn("mark_bot_check"))
+
+
+def element_list_reads():
+    """A get_window_state answer whose rows are an element list: the bot check finds a check in it, and it's a read that
+    isn't of the whole window (it lacks the tree) but lifts a mark after a handoff."""
+    import hubguards
+    rows = [{"role": "check box", "label": "I'm not a robot"}]
+    res = {"content": [{"type": "text", "text": "window_id=7"}], "structuredContent": {"window_id": 7, "elements": rows}}
+    r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {}, res, None)
+    return ([(x.whole, x.lifts) for x in human_checks_mod().window_reads(r)] == [(False, True)]
+            and botcheck_mod().scan(res)[:2] == ("recaptcha", True))
 
 
 def each_read_on_its_own():

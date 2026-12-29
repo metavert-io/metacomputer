@@ -111,6 +111,29 @@ check("…with no tree, or one that isn't text: unchecked",
       [botcheck.scan({"structuredContent": s}, bare=True)[:2] for s in
        (state, dict(state, tree_markdown=None), dict(state, tree_markdown=5), dict(state, tree_markdown=[""]))]
       == [(None, False)] * 4)
+# A read asked for as an element list (tree_format "elements") has no tree: its elements are its rows.
+link = {"element_index": 1, "element_token": "s00000001:1", "role": "link", "label": "Terms", "value": None, "enabled": True}
+
+
+def listed(*elements, **sc):
+    return {"content": [{"type": "text", "text": f"window_id=7 pid=50 elements={len(elements)} snapshot_id=s00000001"}],
+            "structuredContent": dict({"window_id": 7, "window_title": "Sign in", "elements": list(elements)}, **sc)}
+
+
+found = [botcheck.scan(listed(link, dict(link, role=role, label=label, value=value))) for role, label, value in (
+    ("check box", "I'm not a robot", None), ("document web", "reCAPTCHA", None), ("frame", "Widget containing checkbox for "
+     "hCaptcha security challenge", None), ("section", None, "Press & Hold to confirm you are a human"))]
+check("scan: an element list without a tree is looked at row by row, role, label and value", [f[:2] for f in found] == [
+    ("recaptcha", True), ("recaptcha", True), ("hcaptcha", True), ("press_and_hold", True)]
+      and found[0][2] == ('"I\'m not a robot"',), found)
+check("…one with no check in it is checked, nothing there", botcheck.scan(listed(link, dict(link, value=5), "Terms"))
+      == (None, True, ()), botcheck.scan(listed(link, dict(link, value=5), "Terms")))
+odd = [listed(elements={"0": link}), listed(link, 5), listed(link, dict(link, label=["I'm not a robot"])),
+       listed(dict(link, label="x" * botcheck.MAX_SCAN), dict(link, role="check box", label="I'm not a robot"))]
+check("…and one it can't look at isn't: not a list, an item that isn't an object, a label that isn't text, or past "
+      "MAX_SCAN characters", [botcheck.scan(r)[:2] for r in odd] == [(None, False)] * 4, [botcheck.scan(r) for r in odd])
+check("…a window's state alone with an empty list: checked, nothing there", botcheck.scan(
+    {"structuredContent": dict(state, elements=[])}, bare=True) == (None, True, ()))
 check("…and a read right at those limits, not past them, is checked",
       botcheck.scan({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN}]})[:2] == (None, True)
       and botcheck.scan({"content": [plain] * botcheck.MAX_BLOCKS})[:2] == (None, True))

@@ -504,9 +504,12 @@ def window_of(sc, args):
 
 
 def whole_read(args, res):
-    """A read of the whole window: no query, no since, its tree asked for, and not an error."""
+    """A read of the whole window: no query, no since, its tree asked for, not an error, and not an element list alone
+    (the tree also has the rows that can't be acted on)."""
+    sc = structured(res)
     return (args.get("query") in (None, "") and args.get("since") in (None, "")
-            and args.get("include_accessibility_tree", True) is not False and not res.get("isError"))
+            and args.get("include_accessibility_tree", True) is not False and not res.get("isError")
+            and (sc.get("elements") is None or sc.get("tree_markdown") is not None))
 
 
 def structured(res):
@@ -528,7 +531,8 @@ def window_reads(r):
         value = r.sc.get("value")
         inside = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
         states = (st for st in itertools.chain((value,), inside) if isinstance(st, dict) and _int(st.get("window_id"))
-                  and (st.get("tree_markdown") is not None or st.get("tree_diff") is not None))
+                  and (st.get("tree_markdown") is not None or st.get("tree_diff") is not None
+                       or isinstance(st.get("elements"), list)))
         return [WindowRead(st["window_id"], st.get("pid"), {"structuredContent": st}, False, False)
                 for st in itertools.islice(states, MAX_SCRIPT_READS + 1)]
     seen = r.sc.get("observation") if r.tool == "run_steps" else None
