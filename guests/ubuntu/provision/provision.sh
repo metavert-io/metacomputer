@@ -217,9 +217,10 @@ remote_ssh_and_firewall() {
       "Match User $OWNER" "	AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2" "Match all" \
       > /etc/ssh/sshd_config.d/11-metacomputer-owner.conf
   fi
+  # (Each grep reads all that sshd says, no -q: cut short, sshd's end would count as a no, by pipefail.)
   if ! sshd -t || { [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" \
        | grep -x 'authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2' >/dev/null; } \
-     || { [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | grep -iq "^allowusers .*\b$OWNER\b"; }; then
+     || { [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | grep -x "allowusers $OWNER" >/dev/null; }; then
     echo "the new SSH settings would lock $OWNER out: putting the server's own back"
     /opt/metacomputer/bin/remote-uninstall rollback || true
     false

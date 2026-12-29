@@ -109,7 +109,7 @@ ok "mcomp-mark built ($(stat -f %z "$M/mcomp-mark") bytes)"
 gs_macos_lume_create() {
 local ipsw
 mc_number VM_DISK_BYTES "$VM_DISK_BYTES"
-"$LUME" create --help 2>&1 | grep -q -- --isolated-install \
+"$LUME" create --help 2>&1 | grep -- --isolated-install >/dev/null \
   || die "$LUME can't install macOS without a network ($($LUME --version 2>/dev/null)): metacomputer needs mcomp-vm 0.7.2-mcomp.3 or later (./install.sh)"
 ipsw="$(gs_macos_ipsw_file)" && [ -s "$ipsw" ] || die "no restore image to install from (scripts/fetch-artifacts.sh)"
 say "installing macOS from $(basename "$ipsw") (no network device; about 3 minutes)"

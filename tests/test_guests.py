@@ -18,6 +18,7 @@
   python3 tests/test_guests.py
 """
 import errno
+import glob
 import json
 import os
 import re
@@ -2731,6 +2732,54 @@ def owner_again_checks(td):
           and not os.path.exists(s2.g.p("/etc/cloud")), p2[1][-400:])
 
 
+# The image step of Ubuntu's build hooks (guests/ubuntu/build.sh), run by itself with stand-ins for what it downloads: the
+# image is in the cache already, and gpg and gpgv say more after what's looked for than fits in a pipe.
+IMAGE_STEP = """set -Eeuo pipefail
+trap 'echo "stopped: $BASH_COMMAND"' ERR
+say() { :; }; ok() { echo "ok: $1"; }; die() { echo "DIE: $1"; exit 1; }
+more() { local i; for ((i = 0; i < 4000; i++)); do echo "$1 0123456789012345678901234567890123456789"; done; }
+curl() { :; }
+gpg() { echo "pub:-:4096"; echo "fpr:::::::::$FPR:"; more "uid:-"; }
+gpgv() { echo "[GNUPG:] VALIDSIG $FPR 2026-12-28"; more "[GNUPG:] TRUST_UNDEFINED"; }
+U="$1"; FPR=D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81; UBUNTU_SIGNING_KEY_FPR="$FPR"; UBUNTU_RELEASE=noble
+UBUNTU_BASE_URL=https://images.example.com; UBUNTU_IMAGE=image.img
+UBUNTU_IMAGE_SHA256="$(shasum -a 256 "$U/image.img" | cut -d' ' -f1)"
+printf '%s *image.img\n' "$UBUNTU_IMAGE_SHA256" > "$U/SHA256SUMS"
+. "$2"
+gs_ubuntu_fetch_image
+"""
+
+
+def early_reader_checks(td):
+    """A program that still writes when its reader has seen enough is ended by that (SIGPIPE), and under pipefail its end
+    counts as a no: so what a guest's setup and build look for, they look for in all of what a program says."""
+    print("\na look at what a program says reads all of it")
+    # A server whose sshd has more to say about its settings than fits in a pipe, after the list of who signs in.
+    s = WholeSetup(td, "own")
+    s.g.write("/etc/ssh/sshd_config.d/60-mine.conf", "".join(f"AcceptEnv MINE_{i:04d}\n" for i in range(6000)))
+    b, p = s.bootstrap(), s.provision()
+    check("own: a server with a long list of settings of its own is set up; its owner's access isn't taken for lost",
+          [b[0], p[0]] == [0, 0] and "lock jon out" not in p[1], (b[0], p[0], p[1][-500:]))
+    more = "".join(f"    (root) /usr/local/bin/tool-{i:04d}\n" for i in range(6000))
+    s.g.answers["sudo -l -U cua"] = "User cua may run the following commands on guest:\n    (ALL : ALL) ALL\n" + more
+    f = s.finalize()
+    check("own: a desktop user who can still use sudo stops the end of the setup, however much sudo says about it",
+          f[0] != 0 and "cua can still use sudo" in f[1], (f[0], f[1][-300:]))
+    u = os.path.join(td, "image")
+    os.makedirs(u)
+    for n in ("image.img", "ubuntu-signing-key.gpg"):
+        with open(os.path.join(u, n), "w") as fh:
+            fh.write(n)
+    r = subprocess.run(["/bin/bash", "-c", IMAGE_STEP, "_", u, os.path.join(LAB, "guests", "ubuntu", "build.sh")],
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    check("Ubuntu's image: the pinned key and its signature are found, however much gpg says after them",
+          r.returncode == 0 and "sha256 verified" in r.stdout, (r.returncode, r.stdout[-400:], r.stderr[-200:]))
+    early = [f"{os.path.relpath(f, LAB)}:{i}" for f in sorted(glob.glob(os.path.join(LAB, "guests", "**", "*.sh"), recursive=True))
+             for i, ln in enumerate(open(f), 1)
+             if not ln.lstrip().startswith("#") and re.search(r"\|\s*[ef]?grep\s+(?:-\S+\s+)*-[A-Za-z]*q", ln)]
+    check("no script of a guest's that runs with pipefail looks with a grep that stops at the first match (-q)", not early, early)
+
+
 def root_checks():
     td = tempfile.mkdtemp(prefix="mcroot-")
     try:
@@ -2739,6 +2788,7 @@ def root_checks():
         stale_lock_checks(td)
         first_look_checks(td)
         owner_again_checks(td)
+        early_reader_checks(td)
         home_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

@@ -384,7 +384,7 @@ gs_macos_cli_baseline() {
 # the person's run (their terminal) or a command that held the computer to take it.
 gs_macos_handoff_done() { # NOTE
   export_options
-  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep -q '"open": true'; then
+  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep '"open": true' >/dev/null; then
     "$PY" "$LAB_ROOT/lib/handoff.py" done --note "$1" && ok "the handoff is done: the agent carries on"
   fi
 }

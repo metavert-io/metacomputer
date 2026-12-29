@@ -172,7 +172,7 @@ ditto "$APP" /Applications/CuaDriver.app
 rm -rf "$X"
 chown -R root:wheel /Applications/CuaDriver.app; chmod -R go-w /Applications/CuaDriver.app
 codesign --verify --deep --strict /Applications/CuaDriver.app && echo "codesign: valid"
-spctl -a -vv -t exec /Applications/CuaDriver.app 2>&1 | head -2
+spctl -a -vv -t exec /Applications/CuaDriver.app 2>&1
 codesign -dv /Applications/CuaDriver.app 2>&1 | grep -E '^(Identifier|TeamIdentifier)=' || true
 ln -sfn /Applications/CuaDriver.app/Contents/MacOS/cua-driver /usr/local/bin/cua-driver
 /usr/local/bin/cua-driver --version

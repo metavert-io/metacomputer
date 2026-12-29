@@ -54,7 +54,7 @@ if [ -e /etc/metacomputer/remote ] && [ -z "$OWNER" ]; then
   done
 fi
 visudo -c
-if sudo -l -U "$GUSER" 2>/dev/null | grep -q '(.*) .*ALL'; then echo "finalize: $GUSER can still use sudo"; exit 1; fi
+if sudo -l -U "$GUSER" 2>/dev/null | grep '(.*) .*ALL' >/dev/null; then echo "finalize: $GUSER can still use sudo"; exit 1; fi
 [ ! -d /etc/cloud ] || touch /etc/cloud/cloud-init.disabled     # a Fly Sprite has no cloud-init
 [ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i \
       /var/lib/cloud/instances/*/user-data.txt /var/lib/cloud/instances/*/user-data.txt.i

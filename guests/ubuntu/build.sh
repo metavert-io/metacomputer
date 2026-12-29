@@ -30,10 +30,11 @@ if [ ! -s "$KEYRING" ]; then
   gpg --batch --dearmor < "$U/signing-key.asc" > "$KEYRING.part" || die "could not read Ubuntu's signing key"
   mv "$KEYRING.part" "$KEYRING"
 fi
-kfpr="$(gpg --batch --with-colons --show-keys "$KEYRING" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
+# (Both read all that gpg says: under pipefail, one that's cut short counts as failed.)
+kfpr="$(gpg --batch --with-colons --show-keys "$KEYRING" 2>/dev/null | awk -F: '$1=="fpr" && !n++ {print $10}')"
 [ "$kfpr" = "$UBUNTU_SIGNING_KEY_FPR" ] || die "Ubuntu signing key fingerprint $kfpr != pinned $UBUNTU_SIGNING_KEY_FPR"
 gpgv --keyring "$KEYRING" --status-fd 1 "$U/SHA256SUMS.gpg" "$U/SHA256SUMS" 2>/dev/null \
-  | grep -q "VALIDSIG $UBUNTU_SIGNING_KEY_FPR" || die "SHA256SUMS signature is not from $UBUNTU_SIGNING_KEY_FPR"
+  | grep "VALIDSIG $UBUNTU_SIGNING_KEY_FPR" >/dev/null || die "SHA256SUMS signature is not from $UBUNTU_SIGNING_KEY_FPR"
 ok "SHA256SUMS signed by $UBUNTU_SIGNING_KEY_FPR"
 listed="$(awk -v f="*$UBUNTU_IMAGE" '$2==f{print $1}' "$U/SHA256SUMS")"
 [ "$listed" = "$UBUNTU_IMAGE_SHA256" ] || die "pinned image digest differs from the signed SHA256SUMS ($listed)"
