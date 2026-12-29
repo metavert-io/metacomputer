@@ -10033,6 +10033,7 @@ def capture_claims():
     import secretmask
     sm, hub, cap, rec = raw("lib/secretmask.py"), hub_src(), raw("vault/Capture.swift"), raw("lib/recording.py")
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
+    capcli = raw("lib/capture.py")
     return [
         ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/hubguards/site_secrets.py`, run in `on_upstream`\), right after the card masks and before anything else sees it",
          lambda m: masks_first() and "sec_n, sec_new, shots = hub.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
@@ -10291,8 +10292,13 @@ def capture_claims():
          lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60
          and hub.index("why = self.capture_owner_problem(client)") < hub.index('if action == "end":')),
         ("skills/metacomputer/SECRETS.md", r"--for (\d+)m` at most", lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60),
-        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards",
-         lambda m: "cleared = self.clear_clipboard(window, pid)" in hub),
+        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards \(when the answer says it couldn't be, put something else on it with `clipboard_write`\)",
+         lambda m: 'text = self.read_clipboard(window)\n        said["clipboard_cleared"] = self.clear_clipboard(window, pid)\n' in hub
+         and 'if act in ("clipboard", "selection") and res.get("clipboard_cleared") is False else "")' in capcli),
+        ("SECURITY.md", r"A clipboard that couldn't be overwritten may still hold what was copied: the answer says so, whether the\s+capture was stored or refused \(`clipboard_cleared` with `--json`\)",
+         lambda m: 'answer({"ok": False, "status": status, "reason": why, **said, **extra})' in hub
+         and 'out.update({"source": action, "window_id": window, **said})' in hub
+         and "{res.get('reason') or res.get('status') or 'no answer'}{left}" in capcli and '            + left + ".")' in capcli),
         ("skills/metacomputer/SECRETS.md", r"only inside a `--begin` shield on that window \(which cleared the clipboard as it started\)",
          lambda m: 'if action == "clipboard" and not (b and b.get("clipboard_cleared")):' in hub),
         ("SECURITY.md", r"`zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,\s+`metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`",

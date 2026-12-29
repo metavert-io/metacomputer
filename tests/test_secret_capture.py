@@ -120,6 +120,7 @@ PNG = "iVBORw0KGgo="
 PNG_LONG = "iVBORw0KGgo" + "A" * 85
 out = sys.stdout
 SESSIONS = []            # (the labels its callers gave, in a call or a batch's step)
+CLIP_READ = []           # (the clipboard was read since it was last written)
 def log(m):
     with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
         f.write(json.dumps(m) + "\n")
@@ -256,18 +257,23 @@ for line in sys.stdin:
     elif name == "run_script":
         ok(mid, json.dumps({"rows": W.get("script_rows")}), {"result": {"rows": W.get("script_rows")}})
     elif name == "clipboard_read":
+        CLIP_READ.append(1)
         t = open(os.path.join(STATE, "clipboard")).read() if os.path.exists(os.path.join(STATE, "clipboard")) else None
         ok(mid, "clipboard: text/plain" + ("\n" + t if t and a.get("include_text") else ""),
            {"supported": True, "types": ["text/plain"], "text": t if a.get("include_text") else None,
             "privacy_sensitive": True, "content_redacted_from_telemetry": True})
+    elif name == "clipboard_write" and W.get("clipboard_stuck") and CLIP_READ:
+        CLIP_READ.clear()                        # (the first write after a read fails, as while a program holds it)
+        ok(mid, "the clipboard can't be written", err=True)
     elif name == "clipboard_write":
+        CLIP_READ.clear()
         open(os.path.join(STATE, "clipboard"), "w").write(a.get("text") or "")
         ok(mid, "written", {"supported": True, "written_type": "text/plain", "types": ["text/plain"],
                             "privacy_sensitive": True, "content_redacted_from_telemetry": True})
     elif name == "hotkey":
         if a.get("keys") == W.get("copy_keys", ["ctrl", "c"]) and w and w.get("selection"):
             open(os.path.join(STATE, "clipboard"), "w").write(w["selection"])
-        ok(mid, "hotkey sent", {"effect": "confirmed"})
+        ok(mid, "hotkey sent", {"effect": "confirmed"}, err=bool(W.get("hotkey_error")))
     elif name == "verify_state" and w:
         # A result that carries an image under a field the old check didn't look for (image_base64).
         ok(mid, "verified", {"window_id": int(a["window_id"]), "ok": True, "image_base64": PNG_LONG})
@@ -6983,7 +6989,39 @@ def capture_checks(v, store, deploy):
         res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_RUN_ON", "--json")
         check("...also one in which a found value starts inside another, to the character", res.returncode == 0
               and open(os.path.join(store, "proj__API_CLIP_RUN_ON")).read() == run_on, res.stdout)
+        check("...and the answer says so", jres(res).get("clipboard_cleared") is True, res.stdout)
+        world(clipboard_stuck=True)
+        try:
+            open(os.path.join(STATE, "clipboard"), "w").write(CLIP)
+            res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_LEFT", "--json")
+            left = open(os.path.join(STATE, "clipboard")).read()
+            open(os.path.join(STATE, "clipboard"), "w").write(CLIP)
+            said = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_LEFT2")
+            check("--from clipboard when it can't be cleared afterwards: stored, and the answer says that the key may still "
+                  "be on it, as JSON and in words", res.returncode == 0 and jres(res).get("clipboard_cleared") is False
+                  and open(os.path.join(store, "proj__API_CLIP_LEFT")).read() == CLIP and left == CLIP
+                  and said.returncode == 0 and "stored proj/API_CLIP_LEFT2" in said.stdout
+                  and "clipboard couldn't be cleared" in said.stdout, (res.stdout, left == CLIP, said.stdout, said.stderr))
+            res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "other/NOT_A_RULES", "--json")
+            said = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "other/NOT_A_RULES")
+            check("...a refusal after it was read says it too", res.returncode == 2 and jres(res).get("clipboard_cleared") is False
+                  and said.returncode == 2 and "clipboard couldn't be cleared" in said.stderr, (res.stdout, said.stderr))
+            open(os.path.join(STATE, "clipboard"), "w").write("short")
+            res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_SHORT", "--json")
+            check("...also when what it held isn't one the hub takes", res.returncode == 2
+                  and jres(res).get("clipboard_cleared") is False, res.stdout)
+        finally:
+            world(clipboard_stuck=False)
         cli(env, "--end", "--json")
+        world(hotkey_error=True)
+        try:
+            res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
+        finally:
+            world(hotkey_error=False)
+        check("--from selection when the copy key's answer is an error: refused, and the clipboard is cleared all the same (the "
+              "copy may have gone through)", res.returncode == 2 and "copy key" in jres(res).get("reason", "")
+              and not os.path.exists(os.path.join(store, "proj__SEL_KEY"))
+              and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
         n0 = len(calls("hotkey"))
         res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
         hk = calls("hotkey")[n0:]
