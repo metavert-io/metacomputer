@@ -2144,36 +2144,41 @@ def list_events_elsewhere():
 
 
 def list_changes_told_late():
-    """A change of such a list whose answer is lost, then one made at the provider, whose event can't be recorded at first:
-    what each of four commands sends."""
+    """A change of such a list whose answer is lost, then one made at the provider and the end of the list, whose events can't
+    be recorded at first: what each of seven commands sends."""
     import tempfile
     import netpolicy
     told, real, there = [], netpolicy.emit, {"outside": "internet"}
 
     def emit(type_, _message, data, severity=None, vm=None):
         told[-1].append((type_, severity, data))
-        return len(told) != 2
+        return len(told) not in (2, 5)
     netpolicy.emit = emit
     adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
 
     def taken():
         there.update(outside="allowlist", allow=["a.example.com"])
         raise TimeoutError("no answer")
+
+    def ends():
+        there.update(outside="off")             # (EGRESS=off: a list without names lets out as much)
+        return dict(there)
     try:
         with tempfile.TemporaryDirectory() as td:
-            for make in (taken, None, None, None):
+            for make in (taken, None, None, None, ends, None, None):
                 told.append([])
                 net = netpolicy.Elsewhere(td, "box", "id", adapter)
                 net.read()
                 if make:
                     try:
-                        net.change(make)
+                        net.change(make, ended=make is ends)
                     except TimeoutError:
                         there["allow"].append("b.example.com")
     finally:
         netpolicy.emit = real
     changed = [("net_allowlist_changed", "warn", {"names": 2, "added": 1})]
-    return told == [[("net_allowlist_started", "info", {"names": 1})], changed, changed, []]
+    lifted = [("net_allowlist_lifted", "info", {"why": "cleared"})]
+    return told == [[("net_allowlist_started", "info", {"names": 1})], changed, changed, [], lifted, lifted, []]
 
 
 def one_public_key():

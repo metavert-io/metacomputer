@@ -309,7 +309,7 @@ class Elsewhere:
 
     def __init__(self, run_dir, vm, instance, adapter):
         self.path, self.vm, self.instance, self.adapter = os.path.join(run_dir, "net-told.json"), vm, instance, adapter
-        self.told = None
+        self.told, self.ending = None, False
 
     def read(self, clear=False):
         """What's in force, as the adapter's egress() says it; a change of it that wasn't told yet is told now. clear:
@@ -328,9 +328,10 @@ class Elsewhere:
         """make() changes what's in force and returns it as read back; the event follows. ended: it ends the list (net
         clear, net egress); setup: the computer's setup makes it. An error of make() goes on to the caller, but the
         provider may have taken the change: what's in force is read once more, and told, first."""
-        with self.alone():
-            if not self.record():
-                self.keep(self.told)      # if this command is cut off, the next one tells what it changed
+        with self.alone():                # (if this command is cut off, the next one tells what it changed)
+            last = self.record()
+            if ended or self.ending or not last:
+                self.keep(last or self.told, ending=ended)
         try:
             now = make()
         except Exception:
@@ -348,8 +349,14 @@ class Elsewhere:
                 self.told, now = last, self.look()
             if failed and now.get("outside") == self.told["outside"]:
                 ended = False                       # (what's in force is as it was: nothing says that this ended the list)
+            elif self.ending:                       # (this command ends it, or one before it did and couldn't tell)
+                ended = True
             was, new = self.told, self.state(now, ended)
-            if not new["outside"] or new == was:    # (what can't be told now is left to the next command)
+            if not new["outside"]:                  # (what can't be told now is left to the next command)
+                return
+            if new == was:
+                if self.ending:                     # (the change that was to end it wasn't made)
+                    self.keep(new)
                 return
             told = None
             try:
@@ -397,20 +404,25 @@ class Elsewhere:
             return {}
 
     def record(self):
-        """What the stream was last told; None without a record of this instance of the computer that can be read."""
+        """What the stream was last told; None without a record of this instance of the computer that can be read. ending:
+        whether a command was about to end the list then, which what's in force may not show (state)."""
+        self.ending = False
         try:
-            d = read_json(self.path)
-            d = {k: d[k] for k in ("instance", "outside", "names")}
+            kept = read_json(self.path)
+            d = {k: kept[k] for k in ("instance", "outside", "names")}
             sound = isinstance(d["outside"], str) and (
                 d["names"] is None or isinstance(d["names"], list) and all(isinstance(n, str) for n in d["names"]))
         except (OSError, ValueError, TypeError, KeyError):
             return None
-        return d if sound and d["instance"] == self.instance else None
+        if not sound or d["instance"] != self.instance:
+            return None
+        self.ending = kept.get("ending") is True
+        return d
 
-    def keep(self, state):
-        self.told = state
+    def keep(self, state, ending=False):
+        self.told, self.ending = state, ending
         with contextlib.suppress(OSError):          # (at worst a later command tells the same change again)
-            os.replace(write_private(self.path, json.dumps(state) + "\n"), self.path)
+            os.replace(write_private(self.path, json.dumps(dict(state, ending=True) if ending else state) + "\n"), self.path)
 
     @contextlib.contextmanager
     def alone(self):

@@ -2144,11 +2144,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   the events of a list's changes (counts, no name, none for a change that changes nothing), and the same events, in the
   same words, for a list that a computer elsewhere has at its provider; the record of what was told of that one (0600, for
   one instance of the computer, unreadable or not writable, two commands at once), and a change whose event couldn't be
-  recorded, told by the next command that reads the list. The suites of the providers that hold
+  recorded, told by the next command that reads the list, the end of a list as that. The suites of the providers that hold
   one run `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends
   (tests/list_events.py: a warning exactly when the adapter says the change lets out more; what's in force and not what
   EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
-  list; nothing for a refused one).
+  list, and as the end of the list when it was that, with EGRESS=off too; nothing for a refused one).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few minutes, most of it whole setups of a stand-in guest).
   The registry is an explicit list of the folders in `guests/` (every folder registered, the default one

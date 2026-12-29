@@ -405,6 +405,51 @@ def told_checks():
           [(x[0], x[4]) for x in sent(logs)] == [("net_allowlist_started", {"names": 1}),
                                                  ("net_allowlist_changed", {"names": 2, "added": 1})], sent(logs))
 
+    # With EGRESS=off the end of a list looks from outside like its last name taken off.
+    run, there, logs = run_dir("t-ends"), There(), os.path.join(TD, "t-ends-logs")
+    told = os.path.join(run, "net-told.json")
+
+    def untold(new, ended=False):
+        events.append_log = full
+        try:
+            tell(run, there, new, ended=ended)
+        finally:
+            events.append_log = real
+
+    def cut_off():
+        raise KeyboardInterrupt
+
+    def later(n=2):
+        """The events since the first n, once two more commands have read the list; and what's kept of it."""
+        for _ in range(2):
+            netpolicy.Elsewhere(run, "box", "id-1", there).read()
+        return [(x[0], x[4]) for x in sent(logs)[n:]], json.load(open(told))
+    lifted = [("net_allowlist_lifted", {"why": "cleared"})]
+    with events_in(logs):
+        tell(run, there, [a, b])
+        untold("off", ended=True)
+        ends = later(1)
+        tell(run, there, [a])
+        net = netpolicy.Elsewhere(run, "box", "id-1", there)
+        net.read()
+        with contextlib.suppress(KeyboardInterrupt):
+            net.change(cut_off, ended=True)                 # (before its provider took it)
+        cut = later(3)
+        tell(run, there, "off")
+        last = later(3)
+        tell(run, there, "off", ended=True)
+        tell(run, there, [a])
+        untold("off", ended=True)
+        untold([b])
+        untold("off")
+        after = later(6)
+    empty = {"instance": "id-1", "outside": "off", "names": []}
+    check("the end of a list whose event can't be recorded is told as that, once, by the next command that reads the list, also "
+          "when a list without names lets out as much", ends == (lifted, dict(empty, names=None)), (ends, sent(logs)))
+    check("...but not an end that didn't come to it, or that another change followed: the last name taken off is told as that",
+          cut == ([], dict(empty, outside="allowlist", names=[a]))
+          and last == after == ([("net_allowlist_changed", {"names": 0, "removed": 1})], empty), (cut, last, after, sent(logs)))
+
     run, there, logs = run_dir("t-two"), There(), os.path.join(TD, "t-two-logs")
 
     def after_the_other():
