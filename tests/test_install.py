@@ -509,6 +509,10 @@ def test_get_dry_run():
               "on a VM it keeps: only reads" in out and "metacomputer call list_windows" in out, out)
         check("dry run: the VM gets Chrome unless --no-chrome, and it says Google's terms apply", "Google's terms" in out, out)
         check("dry run: numbered steps with time estimates", "[1/5] Checking this Mac" in out and "[5/5]" in out and "minute" in out, out)
+        check("dry run: its lines are its own words, without the name of an option it was given",
+              out.startswith("Dry run: checks this Mac") and "\n[1/5] Checking this Mac  (a few seconds)\n" in out
+              and not re.search(r"^ *[✓!]\S", out, re.M) and "\nDone in " in out and not re.search(r"^Done in \S+-", out, re.M),
+              (out[:400], out[-400:]))
         check("dry run: changes nothing in HOME", b.listing() == before, b.listing())
         check("dry run: no clone, install, xcode-select --install or Homebrew installer ran",
               not os.path.exists(os.path.join(b.home, "metacomputer")) and "INSTALL-RAN" not in out
@@ -524,8 +528,8 @@ def test_get_dry_run():
         p, _ = b.get("--dry-run", "--repo", repo, "--ref", "v0.1.0", "--dir", os.path.join(b.t, "elsewhere"))
         check("dry run --ref --dir: uses them", "would check out v0.1.0, commit" in p.stdout and f"{b.t}/elsewhere" in p.stdout, p.stdout)
         p, _ = b.get("--dry-run", "--repo", repo, "--ref", "nonesuch")
-        check("dry run --ref that's neither a tag nor a branch: refused", p.returncode == 1 and "neither a tag nor a branch" in p.stderr,
-              p.stderr)
+        check("dry run --ref that's neither a tag nor a branch: refused", p.returncode == 1
+              and p.stderr.strip() == f"get.sh: nonesuch is neither a tag nor a branch of {repo}", p.stderr)
         repo2 = os.path.join(b.t, "repo2")
         make_repo(repo2, tags=["v1.0.0-beta"])
         p, _ = b.get("--dry-run", "--repo", repo2)

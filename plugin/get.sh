@@ -860,7 +860,7 @@ main() {
   # metacomputer's command-line rules (scripts/strictargs.sh; this file runs on its own, so they're here): exactly -h or
   # --help prints the usage; each option once; a value never starts with '-'; anything else is refused (exit 2), and
   # nothing is done.
-  local a o seen=" "
+  local a opt seen=" "                 # (not o, which is one of the output's colours)
   # Its options (each case below is one of these; tests/test_help.py makes every misuse from this declaration):
   local flags="--no-chrome --no-build --no-codex --no-claude --no-openclaw --no-hermes --no-gemini --no-antigravity --no-cursor --replace-vm --confirm --yes --dry-run"
   local vals="--dir --ref --repo"
@@ -869,10 +869,10 @@ main() {
     case "$1" in
       -h?*|--h|--he|--hel|--help=*) echo "get.sh: '$1' isn't a request for usage: -h or --help (see --help)" >&2; exit 2 ;;
     esac
-    o="${1%%=*}"; [ "$o" = -y ] && o=--yes
-    case " $flags $vals " in *" $o "*) ;; *) echo "get.sh: unknown option: $1 (see --help)" >&2; exit 2 ;; esac
-    case "$seen" in *" $o "*) echo "get.sh: $o given twice (see --help)" >&2; exit 2 ;; esac
-    seen="$seen$o "
+    opt="${1%%=*}"; [ "$opt" = -y ] && opt=--yes
+    case " $flags $vals " in *" $opt "*) ;; *) echo "get.sh: unknown option: $1 (see --help)" >&2; exit 2 ;; esac
+    case "$seen" in *" $opt "*) echo "get.sh: $opt given twice (see --help)" >&2; exit 2 ;; esac
+    seen="$seen$opt "
     case "$1" in --dir|--ref|--repo) case "${2:-}" in -*) echo "get.sh: $1 needs a value, not '${2:-}' (see --help)" >&2; exit 2 ;; esac ;;
                  --dir=-*|--ref=-*|--repo=-*) echo "get.sh: ${1%%=*} needs a value, not '${1#*=}' (see --help)" >&2; exit 2 ;; esac
     case "$1" in
