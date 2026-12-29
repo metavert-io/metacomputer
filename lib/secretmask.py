@@ -131,9 +131,10 @@ SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦sec
 # as field_name() gives a field's name: the card masks (lib/cardmask.py) read the same ones.
 CUE_KEYS = {"name", "label", "title", "description", "placeholder", "arialabel", "help", "roledescription"}
 VALUE_KEYS = {"value", "text", "content", "currentvalue", "valuetext"}
-# ...and the fields of a row of a list that a label in a row before it counts for: its value's, and its own words, which can
-# be all it shows (not its title: a window's or a tab's, whose list is no page's rows).
-ROW_KEYS = VALUE_KEYS | {"label", "name"}
+# ...and a row's own words, which can be all it shows (ROW): a label in a row of a list before it counts for them too, as for a
+# string that is a row, but not for what reads as a name (reads_as_name). Not its title: a window's or a tab's, whose list is no
+# page's rows.
+ROW, ROW_KEYS = "row", {"label", "name"}
 SCREEN_KEYS = ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail",
                "screenshot_file_path")
 # The tools whose results say which page a window shows, and how: a window's read (its tree, the browser's own address
@@ -164,6 +165,12 @@ _WORD_PIECE = re.compile(r"\d{0,4}([A-Za-z]{2,12})\d{0,4}")
 _HEX_PIECE = re.compile(r"[0-9a-fA-F]{8,}")
 _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time's joint, a time's zone (02T14, 22Z)
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
+# The parts of a name (reads_as_name()), the words run together in one (camelCase), and what a word has at least one of.
+_NAME_SEP = re.compile(r"[-_/+=]")
+_NAME_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_VOWEL = re.compile(r"[aeiouy]", re.I)
+_CONSONANTS5 = re.compile(r"[b-df-hj-np-tv-xz]{5}", re.I)
+NAME_MAX = 256                            # (a longer token is no name)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
 GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format)
 # The driver's own ids, told by their shape and never by the field that holds one (a script's result has any fields it
@@ -334,8 +341,8 @@ class Detector:
 
     def spans(self, text, strong=False, cue=False, words_ok=False, names=None):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
-        object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
-        of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
+        object or a row before it is labelled so; with ROW, unless it reads as a name); with strong, every long high-entropy
+        token (but, with words_ok, a run of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
         qualifies (the value alone when it does), and passed over only when its value is digits alone, a driver id or one
         of names (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or
         whose value it covers whole) is the known format's; one it covers only in part is still judged. names: the
@@ -467,7 +474,7 @@ class Detector:
         rnd, lab = got
         if rnd:
             return rnd
-        if lab and (cue or self.cue_before(text, start, cues)):
+        if lab and (cue and not (cue == ROW and reads_as_name(tok)) or self.cue_before(text, start, cues)):
             return LABELLED
         return None
 
@@ -532,6 +539,25 @@ def wordy(tok):
     if 2 * sum(1 for p in lettered if not any(c.isdigit() for c in p)) < len(lettered):
         return False
     return all(len(p) <= 3 for p in pieces if not _word_piece(p))
+
+
+def reads_as_name(tok):
+    """Whether a token reads as a name, as a button, a link or a menu entry has one (a path, a slug, a file's name): each of its
+    parts is a number, at most four characters, or words with up to four digits around them; at least one is a word; and they
+    aren't three or more of one length (a code in groups). A key's digits and capitals can stand anywhere in it. (wordy() is
+    for a command's output, where every token is judged, near a label or not.)"""
+    parts = [p for p in _NAME_SEP.split(tok) if p] if len(tok) <= NAME_MAX else []
+    if len(parts) > 2 and len(set(map(len, parts))) == 1:
+        return False
+    named = False
+    for p in parts:
+        core = p.strip("0123456789")
+        word = (core.isalpha() and not _CONSONANTS5.search(core)
+                and all(_VOWEL.search(w) or (w.isupper() and len(w) <= 4) for w in _NAME_WORD.findall(core)))
+        if core and len(p) > 4 and not (word and len(p) - len(core) <= 4):
+            return False
+        named = named or (word and len(core) > 2)
+    return named
 
 
 _DETECTOR = None
@@ -1033,9 +1059,10 @@ def _walk_strings(value):
                 stack.append((v, key, str(key), cue or (labelled and field_name(key) in VALUE_KEYS)))
         elif isinstance(v, list):
             prev = collections.deque(maxlen=2)
+            held = cue and field_name(field or "") in VALUE_KEYS       # (a labelled object's list of values)
             for i, x in enumerate(v):
                 after = any(prev)               # (a string that is a row itself has no field)
-                stack.append((v, i, None if after else field, cue or after))
+                stack.append((v, i, None if after and not held else field, cue or after))
                 prev.append(isinstance(x, (dict, list, str)) and _row_label(x, det))
         elif isinstance(v, str):
             yield ("value", holder, k, field, cue)
@@ -1052,7 +1079,8 @@ def find_values(value, strong=False, words_ok=False, names=None):
         s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
-        cue = cue and (field is None or field_name(field) in ROW_KEYS)
+        if cue and field_name(field or "") not in VALUE_KEYS:
+            cue = ROW if field is None or field_name(field) in ROW_KEYS else False
         for a, b, kind in det.spans(s, strong=strong, cue=cue, words_ok=words_ok, names=names):
             val = s[a:b]
             if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):

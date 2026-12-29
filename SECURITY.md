@@ -4856,7 +4856,9 @@ running meanwhile.)
   counts at any length: past 8,192 characters it's judged by its first 8,192 and hidden whole, without a handle (the
   vault stores none that long), unless it's a picture's or a sound's own bytes in base64. A label counts for what
   follows it on its line and the next two (up to 160 characters), and in a result's fields for the value beside it and
-  the next two rows of its list (an element's value, text, label or name, or a plain string). A
+  the next two rows of its list (an element's value, text, label or name, or a plain string). In such a row's label or
+  name, or in a string that is one, what reads as a name is left: parts that are words or numbers, as in
+  `settings/page-2` or a file's name, while a key's digits and capitals can stand anywhere in it. A
   guess is never made from the driver's own ids (told by their exact shape), from an agent's own labels for its session
   or cursor (above), from the host of an address (`https://host/...`; the rest of the address is judged like any text,
   and so is all that comes before an `@` in it, a user's name) or from the number in a `name=number`

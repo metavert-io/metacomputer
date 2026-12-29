@@ -9769,10 +9769,13 @@ def capture_claims():
          and "long = [x for x in values if len(x) > MAX_VALUE]" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
         ("SECURITY.md", r"A label counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
                         r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
-                        r"name, or a plain string\)",
+                        r"name, or a plain string\)\. In such a row's label or\s+name, or in a string that is one, what reads as a name "
+                        r"is left: parts that are words or numbers, as in\s+`([^`]+)` or a file's name",
          lambda m: f"w = text[max(0, s - {m[1]}):s]" in sm and 'return "\\n".join(text.rsplit("\\n", 3)[-3:])' in sm
-         and "prev = collections.deque(maxlen=2)" in sm and secretmask.ROW_KEYS == secretmask.VALUE_KEYS | {"label", "name"}
-         and {"value", "text"} <= secretmask.VALUE_KEYS and "cue = cue and (field is None or field_name(field) in ROW_KEYS)" in sm),
+         and "prev = collections.deque(maxlen=2)" in sm and secretmask.ROW_KEYS == {"label", "name"}
+         and {"value", "text"} <= secretmask.VALUE_KEYS and secretmask.reads_as_name(m[2])
+         and "cue = ROW if field is None or field_name(field) in ROW_KEYS else False" in sm
+         and "if lab and (cue and not (cue == ROW and reads_as_name(tok)) or self.cue_before(text, start, cues)):" in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),

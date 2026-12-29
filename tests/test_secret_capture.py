@@ -433,6 +433,10 @@ DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of 
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
 B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+BASE32 = "KRUGS4ZA" + "NF2WY3DP"
+GROUPS = "7QK2-M9XD" + "-4RTB-W8LP"
+SYLLABLES = "rofJyd-" + "xuwvy7-pibjaz"
+WORDS = "red-fox-" + "94-jumping"
 SLASHES = "dQm7Zx2" + "//Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0"            # base64 with two slashes in a row
 SLASHES_FIRST = "//" + "Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0dQm7"       # ...that starts with them
 MUST_MASK_GUESSES = [
@@ -479,6 +483,12 @@ MUST_MASK_GUESSES = [
     ("...a string after an element's row", [{"label": "Client secret"}, SHORT22], SHORT22, ("normal",)),
     ("...an element's label after a string", ["Client secret", {"label": SHORT22}], SHORT22, ("normal",)),
     ("...a table's row below its header", {"table": [["Name", "Secret key"], ["prod", SHORT22]]}, SHORT22, ("normal",)),
+    ("...a setup key for codes, all capitals", {"elements": [{"label": "Setup key"}, {"label": BASE32}]}, BASE32, ("normal",)),
+    ("...a code in groups", {"refs": [{"name": "Secret"}, {"name": f"Copy {GROUPS}"}]}, GROUPS, ("normal",)),
+    ("...a password of made-up syllables", ["Password", SYLLABLES], SYLLABLES, ("normal",)),
+    ("...after a prefix of words", ["API key", {"label": "my-app_live_" + R20}], R20, ("normal",)),
+    ("a value made of words in a labelled object, after another that is a label", {"label": "API keys", "value": ["Token", WORDS]}, WORDS,
+     ("normal",)),
     ("a known format in an id field", {"window_id": AKID}, AKID, ("normal", "strong")),
     ("an unlabelled random string", f"x {UNLABELLED} y", UNLABELLED, ("strong",)),
     ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
@@ -540,6 +550,14 @@ DRIVER_IDS = {"snapshot_id": "s0000001a", "element_token": "s0000001a:24", "ref"
               "target_id": f"bt-{UUID}", "continuation": f"bc-{UUID}",
               "capture_id": "capture_4ce86a3b9f664f668bfc78e0bf9796e5_000000000000001f"}
 HOST_ID = "preview-7f3a9c2e41-build-2026"         # a host's name that looks random
+# What a settings page's buttons, links and menu entries are called, two after each heading that names a key.
+SETTINGS = [x for heading, *names in (
+    ("API keys", "open-settings-page-2", "documentation/v2/getting-started"),
+    ("Reset your password", "/help/articles/360012345678-Reset-your-password", "/settings/organizations/42/members"),
+    ("Access tokens", "Rotate now: guides/rotate-every-90-days", "workspace-subscriptions-3"),
+    ("Secret keys", "ListItemLinkSettings2", "next=/account/settings/api-keys-2"),
+    ("Credentials", "projects/my-project-471123/serviceAccounts/ci-bot", "quickstart-python-3-11"),
+    ("API key", "gpt-4-turbo-2024-04-09", "Screenshot_2026-12-28_at_14")) for x in (heading, *names)]
 # What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
 # names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
 MUST_NOT_MASK = [
@@ -599,6 +617,10 @@ MUST_NOT_MASK = [
     ("...beside its label in a row's other fields, or in a list in a field of the row after", {"elements": [
         {"label": "Secret access key", "id": HEX40}, {"label": "Copy", "help": HEX40, "at": {"commit": HEX40}, "states": [HEX40]}]},
      ("normal",)),
+    ("a settings page's buttons, links and menu entries in the two rows after a heading that names a key, in a list of elements",
+     {"elements": [{"role": "link", "label": x} for x in SETTINGS]}, ("normal",)),
+    ("...in a page tool's refs", {"refs": [{"ref": f"p1:{i}", "role": "button", "name": x} for i, x in enumerate(SETTINGS)]}, ("normal",)),
+    ("...as strings (a script's answer) and in a table", {"value": SETTINGS, "table": [[x, "Open"] for x in SETTINGS]}, ("normal",)),
     ("a file's name in a window's or a tab's title, in a list where another is on a page of keys", {"windows": [
         {"app_name": "Firefox", "title": "API keys - Console", "window_id": 11},
         {"app_name": "Files", "title": "erdos-504-FG-TASK3-claude.zip", "window_id": 12}], "tabs": [
