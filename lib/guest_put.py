@@ -317,9 +317,9 @@ def put(ssh, files, to, overwrite, user):
             raise PutError(f"could not put the files in place in {dest}: {quoted([res.get('error')])[0]}"
                            + (" (in place before that: " + ", ".join(quoted(there[:20])) + ")" if there else ""))
         # shown: for a terminal. The path that was asked for is the user's own; another one is the VM's words.
-        shown = [esc(i["dest"]) if i["dest"] == os.path.join(dest, i["name"]) else said
-                 for i, said in zip(placed, quoted([i["dest"] for i in placed]))]
-        return [dict(i, shown=s) for i, s in zip(placed, shown)], len(hashes)
+        others = [i["dest"] for i in placed if i["dest"] != os.path.join(dest, i["name"])]
+        said = dict(zip(others, quoted(others)))
+        return [dict(i, shown=said.get(i["dest"]) or esc(i["dest"])) for i in placed], len(hashes)
     finally:
         if not done:
             try:

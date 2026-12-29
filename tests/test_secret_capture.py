@@ -2305,6 +2305,92 @@ def owner_hold_checks():
 W_PH, W_EV = 19, 20
 
 
+def mask_portions_checks():
+    print("# more texts than the hub masks in one request")
+    import capture_gate
+    import guest_put
+    base_world()
+    key = GHP
+    box = tempfile.mkdtemp(prefix="portions-", dir=TD)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none"))
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
+
+    def refused(texts):
+        try:
+            return not capture_gate.ask({"action": "mask", "texts": texts}, renv)
+        except capture_gate.Unknown as e:
+            return "up to 64" in str(e)
+    try:
+        check("the hub masks 64 texts in one request, and refuses 65", not refused(["a"] * 64) and refused(["a"] * 65))
+        for n in (64, 65, 200):
+            texts = [f"file {i}" for i in range(n - 1)] + [f"file {key}"]
+            got = capture_gate.quoted(texts, env=renv)
+            check(f"{n} names from the VM are shown, the secret in the last one masked", got[:-1] == texts[:-1]
+                  and got[-1].startswith("file ") and got[-1] != capture_gate.NOT_SHOWN and key not in got[-1], (len(got), got[:1]))
+        odd = "Zq9x-Lw2pTn8vRb4"                # (no key's format: only its label, in the first text, says what it is)
+        got = capture_gate.quoted([f"password={odd}"] + ["file"] * 70 + [f"file {odd}"], env=renv)
+        check("...a secret that one of them gives away is masked in all of them", got[1] == "file" and not any(odd in t for t in got), len(got))
+        got = capture_gate.quoted(["one", "a " * (5 << 20), "two", "\x01 " * (1 << 19), "é " * (1 << 19), "three"], env=renv)
+        check("...one that's too long to ask about isn't shown, the others are", (got[0], got[1], got[2], got[5])
+              == ("one", capture_gate.NOT_SHOWN, "two", "three") and capture_gate.NOT_SHOWN not in got[3:], [t[:60] for t in got])
+        got = capture_gate.quoted(["é " * (1 << 19)] * 3, env=renv)
+        check("...long ones that don't go in one message together are shown", capture_gate.NOT_SHOWN not in got, [t[:60] for t in got])
+
+        # `recordings`, three texts for each video. A description can be long, with a secret where it's cut.
+        rec = os.path.join(box, "rec")
+        os.makedirs(rec)
+        for i in range(25):
+            open(os.path.join(rec, f"clip {i}.mp4"), "w").close()
+            with open(os.path.join(rec, f"clip {i}.json"), "w") as f:
+                json.dump({"task": f"task {i} {key} end" if i else f"task 0 {'x ' * 1990}{key}{key}" + " y" * (1 << 20), "result": "passed"}, f)
+        cfg = os.path.join(box, "test.env")
+        with open(cfg, "w") as f:
+            f.write(f'VM_NAME={renv.get("MCOMP_VM_NAME", "fake-portions-vm")}\nRUN_DIR="{renv["MCOMP_RUN_DIR"]}"\nLOG_DIR="{box}/logs"\n'
+                    f'ACTION_LOG=off\nRECORD_DIR="{rec}"\n')
+        run = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "recordings", "25"], env=dict(renv, MCOMP_CONFIG=cfg),
+                             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        rows = [x for x in run.stdout.splitlines() if "/clip " in x]
+        check("`metacomputer recordings 25` shows every name and task, their secrets masked", run.returncode == 0 and len(rows) == 25
+              and all(f"/clip {i}.mp4  task {i} " in run.stdout for i in range(25)) and run.stdout.count("[passed]") == 25
+              and capture_gate.NOT_SHOWN not in run.stdout and key not in run.stdout and max(map(len, rows)) < 1000,
+              (run.returncode, len(rows), run.stdout[:600], run.stderr[-300:]))
+
+        # `put` of 65 files, one name taken: the VM a shell on this Mac.
+        files, inbox = [os.path.join(box, f"f{i}.txt") for i in range(65)], os.path.join(os.path.realpath(box), "inbox")
+        os.makedirs(inbox)
+        for p in (*files, os.path.join(inbox, "f64.txt")):
+            with open(p, "w") as f:
+                f.write("x")
+        asked, real, keep = [], capture_gate.ask, dict(os.environ)
+
+        def count(params, *a, **k):
+            asked.extend(params.get("texts") or [])
+            return real(params, *a, **k)
+        capture_gate.ask = count
+        os.environ.update(renv)
+        try:
+            items, _n = guest_put.put(["/bin/sh", "-c"], files, inbox, False, "u")
+        finally:
+            capture_gate.ask = real
+            os.environ.clear()
+            os.environ.update(keep)
+        check("`put` of 65 files, one renamed: each path is shown, and only the renamed one's is asked about",
+              [i["shown"] for i in items] == [f"{inbox}/f{i}.txt" for i in range(64)] + [f"{inbox}/f64 (1).txt"]
+              and asked == [f"{inbox}/f64 (1).txt"], ([i["shown"] for i in items][-2:], len(asked)))
+
+        read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})          # (the hub holds the console's key now)
+        info = {}
+        got, n = capture_gate.mask_text(["a word"] * 199 + [f"out {SECRET}"], env=renv, info=info)
+        check("what the hub holds is masked in the last of 200 texts too, and it says that it holds something", n >= 1 and len(got) == 200
+              and got[0] == "a word" and SECRET not in got[-1] and info.get("strong") is True and "What holds it:" in info.get("why", ""),
+              (n, len(got), info))
+    finally:
+        h.close()
+        r.stop()
+        base_world()
+
+
 def fix2_checks():
     print("# review fixes, round 2: the hub's own words never captured as a key; a message that showed a key loses its "
           "screenshots")
@@ -8824,6 +8910,7 @@ def main():
         safe("a --from capture's value in every form", taken_form_checks)
         safe("two --from captures at once, one place left", last_place_checks)
         safe("what holds the computer, and the owner's commands", owner_hold_checks)
+        safe("more texts than the hub masks in one request", mask_portions_checks)
         safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
         safe("review fixes, round 3 (an empty field, a bracket key's screenshot, what a message newly shows)",
              fix3_checks)

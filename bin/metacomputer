@@ -2755,6 +2755,10 @@ root, n, extra, run_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
 import recording
 from capture_gate import quoted      # names and descriptions that came from the VM, secrets masked
+from secretmask import trim_ends
+def start(v):       # (4 MB can come. More than is shown, and no secret cut in two: what may be a piece of one is left out)
+    t = str(v or "")
+    return trim_ends(t[:4000], False, True) if len(t) > 4000 else t
 vids, roots = [], [root]
 if extra and os.path.isdir(extra) and not os.path.realpath(extra).startswith(os.path.realpath(root) + os.sep):
     roots.append(extra)   # RECORD_DIR outside this checkout
@@ -2773,7 +2777,7 @@ vids, words = vids[:n], []
 for _mt, p in vids:
     j = recording.read_description(p[:-4] + ".json") or {}      # (the VM's to write, in what was synced from it)
     words += [os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p,
-              str(j.get("task") or j.get("test") or j.get("kind") or ""), str(j.get("result") or "")]
+              start(j.get("task") or j.get("test") or j.get("kind")), start(j.get("result"))]
 words = quoted(words)
 for (mt, p), name, task, result in zip(vids, words[::3], words[1::3], words[2::3]):
     task = task[:200] + (f" [{result[:80]}]" if result else "")

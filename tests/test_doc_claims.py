@@ -10333,7 +10333,7 @@ def capture_claims():
          lambda m: claude_masked() and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")),
         ("SECURITY.md", r"with what their messages quote from the VM:\s+its errors, and the names of files left out or put under another name "
                          r"\(`recordings`' list too\)",
-         lambda m: "texts, _n = mask_text(texts, env)" in function_src("lib/capture_gate.py", "quoted")
+         lambda m: "masked, _n = mask_text([t for t, ok in zip(texts, fits) if ok], env)" in function_src("lib/capture_gate.py", "quoted")
          and "return [NOT_SHOWN] * len(texts)" in function_src("lib/capture_gate.py", "quoted")
          and "zip(quoted(" in function_src("lib/capture_gate.py", "left_out")
          and "escape_for_terminal" not in raw("lib/guest_import.py") and "from capture_gate import quoted" in raw("lib/recording.py")
