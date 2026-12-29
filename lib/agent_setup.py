@@ -80,8 +80,8 @@ def home(env):
 # --- JSON with comments (an agent's settings file) -------------------------------------------------------------
 def jsonc_loads(text, trailing_commas=False):
     """JSON with // and /* */ comments, as an agent may read its settings (one refuses trailing commas, and so does
-    this unless trailing_commas: another reads them); ValueError when it isn't that. Comment marks inside strings
-    are kept."""
+    this unless trailing_commas: another reads them); ValueError when it isn't that. Nothing but blanks and comments is
+    an empty document. Comment marks inside strings are kept."""
     out, i, n = [], 0, len(text)
     if text.startswith("\ufeff"):
         i = 1
@@ -129,7 +129,7 @@ def jsonc_loads(text, trailing_commas=False):
             out.append(c)
             i += 1
         text = "".join(out)
-    return json.loads(text)
+    return json.loads(text) if text.strip() else {}
 
 
 # --- the agents --------------------------------------------------------------------------------------------------

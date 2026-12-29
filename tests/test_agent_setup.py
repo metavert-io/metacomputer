@@ -1771,14 +1771,17 @@ def cursor_record_cases():
         shutil.rmtree(t, ignore_errors=True)
 
 
+# What an install adds to an agent's approvals: (agent, whose file it is, the file, what's in it before, what's added).
+APPROVALS = (("antigravity", "Antigravity CLI", ".gemini/antigravity-cli/settings.json", None, "mcp(metacomputer/*)"),
+             ("cursor", "Cursor", ".cursor/cli-config.json", None, "Mcp(metacomputer:*)"),
+             ("cursor", "Cursor's app", ".cursor/permissions.json", '{"mcpAllowlist": ["github:*"]}\n', "metacomputer:*"))
+
+
 def rule_left_cases():
     """An uninstall that can't take what the install added to an agent's approvals out again isn't finished: it says which line
     to take out yourself, and ends with exit 1 until that's gone. The command links go all the same: no server runs them."""
     print("uninstall: an approval of metacomputer's tools that can't be taken out")
-    for name, label, rel, before, what in (
-            ("antigravity", "Antigravity CLI", ".gemini/antigravity-cli/settings.json", None, "mcp(metacomputer/*)"),
-            ("cursor", "Cursor", ".cursor/cli-config.json", None, "Mcp(metacomputer:*)"),
-            ("cursor", "Cursor's app", ".cursor/permissions.json", '{"mcpAllowlist": ["github:*"]}\n', "metacomputer:*")):
+    for name, label, rel, before, what in APPROVALS:
         b = Box(agents=(name,))
         try:
             f = os.path.join(b.home, rel)
@@ -1801,6 +1804,46 @@ def rule_left_cases():
                 p = b.install("--uninstall")
                 check(f"{label}, {how}", p.returncode == 0 and open(f).read() == mine and "yourself" not in p.stdout,
                       (p.returncode, mine, p.stdout[-600:], p.stderr[-300:]))
+        finally:
+            b.close()
+
+
+def empty_file_cases():
+    """A settings file with nothing in it, or nothing but comments, approves nothing: an uninstall is finished with it, and an
+    install writes into an empty one as into one that isn't there."""
+    print("settings files with nothing in them")
+
+    def read(text, commas):
+        try:
+            return agent_setup.jsonc_loads(text, trailing_commas=commas)
+        except ValueError as e:
+            return str(e)
+    got = {(t, c): read(t, c) for t in ("", " \n", "// x\n", "/* x */ // y", "\ufeff\n") for c in (False, True)}
+    check("text with nothing in it but blanks and comments is an empty document", all(v == {} for v in got.values()), got)
+    for name, label, rel, before, what in APPROVALS:
+        b = Box(agents=(name,))
+        try:
+            f, note = os.path.join(b.home, rel), agent_setup.AGENTS[name].record({"HOME": b.home})
+            for how, text in (("nothing", ""), ("blanks", " \n"), ("a comment", "// mine\n")):
+                write(f, before or "{}\n")
+                b.install(f"--only-{name}")
+                was, noted = open(f).read(), os.path.exists(note)
+                write(f, text)
+                p = b.install("--uninstall")
+                check(f"{label}: what the install added to its settings is gone with {how} left in them: the uninstall is finished",
+                      f'"{what}"' in was and noted and p.returncode == 0 and "yourself" not in p.stdout and open(f).read() == text
+                      and not os.path.exists(note), (was, noted, p.returncode, p.stdout[-600:], p.stderr[-300:]))
+            for how, text in (("empty", ""), ("blank", " \n")):
+                write(f, text)
+                p = b.install(f"--only-{name}")
+                got = open(f).read()
+                if before:          # (a list of the app's own is never made)
+                    check(f"{label}: a settings file that's {how} stays as it is", got == text and p.returncode == 0, (got, p.stdout[-600:]))
+                else:
+                    check(f"{label}: a settings file that's {how} gets its tools' approval as a missing one does",
+                          p.returncode == 0 and got.strip() != "" and json.loads(got) == {"permissions": {"allow": [what]}}
+                          and "left as it is" not in p.stdout, (got, p.returncode, p.stdout[-600:]))
+                b.install("--uninstall")
         finally:
             b.close()
 
@@ -1913,6 +1956,7 @@ def main():
     cursor_record_cases()
     whole_file_cases()
     rule_left_cases()
+    empty_file_cases()
     cursor_check_cases()
     skill_budget_cases()
     link_cases()

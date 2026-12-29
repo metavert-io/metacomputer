@@ -184,7 +184,7 @@ class Antigravity(Agent):
         except OSError:
             out(tell, f"Antigravity CLI's settings.json couldn't be read, so it was left as it is; {by_hand}")
             return None
-        if data is None:
+        if data is None or not data.strip():        # (nothing in it: no rules, as when it isn't there)
             if not add:
                 return "there"
             d = {}

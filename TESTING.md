@@ -2554,7 +2554,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   reader) never overwritten; a settings file or a note that there's no room for in full (a file-size limit) left as it
   was, with nothing beside it, and the part of one that an ended run left taken away; an uninstall that can't take
   Antigravity CLI's or Cursor's approval of metacomputer's tools out again unfinished until it's gone, saying which line
-  to take out, the command links gone all the same; SKILL.md's rules (refusals
+  to take out, the command links gone all the same; such a settings file with nothing in it, or only comments, holding no
+  approval, and an install writing into an empty one as into a missing one; SKILL.md's rules (refusals
   and the user's own commands, secrets, codes, payments, untrusted and hidden text, isolation), handoffs and the start's
   safety check within its first 24,000 bytes (what Antigravity CLI loads) in the repository and both packages, the
   references after them; and the packages: agent-plugin/'s manifests, skills (names, quoted descriptions, links

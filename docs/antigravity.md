@@ -85,9 +85,9 @@ metacomputer's own rule, exactly `mcp(metacomputer/*)`, to `permissions.allow` i
 guards. Nothing else in that file changes. The rules for it:
 
 - Only plain JSON is written (Antigravity CLI keeps the file so): one with comments or trailing commas is left as it is,
-  and the run says which line to add yourself. The file is written to a new file beside it, with its mode, which
-  replaces it only while it's still exactly what was read, and is read back. A `settings.json` that is a link is never
-  replaced: it's left as it is, with the line to add.
+  and the run says which line to add yourself. One with nothing in it counts as one that isn't there. The file is written
+  to a new file beside it, with its mode, which replaces it only while it's still exactly what was read, and is read
+  back. A `settings.json` that is a link is never replaced: it's left as it is, with the line to add.
 - An `ask` or `deny` rule of yours for metacomputer's tools (`mcp(metacomputer/...)`) or for every MCP tool (`mcp(*)`)
   wins: no allow rule is added next to it.
 - Only a run that adds the server adds the rule: take it out if you'd rather be asked before each call, and later runs
