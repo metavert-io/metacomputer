@@ -258,13 +258,30 @@ func destFormProblem(_ d: CaptureDest, name: String, value: [UInt8]) -> String? 
     return nil
 }
 
-/// Run a command destination with the value on its standard input: (ok, why not). Its output and error output are
+/// What giving a destination a value came to: it has it, or why not. One that was given it and failed may hold it all the same;
+/// it's unsure when its program never got to say (it was stopped, or died).
+struct Handed {
+    var ok = false
+    var why: String? = nil
+    var may = false
+    var unsure = false
+}
+
+/// What a vault destination came to whose write failed: the file may be the new one already (its folder couldn't be flushed), so
+/// the vault is read again.
+func vaultTook(_ paths: Paths, _ key: VaultKey, _ name: String, _ value: [UInt8]) -> Handed {
+    guard let p = try? loadPayload(paths, key) else { return Handed(why: "the vault couldn't be written, nor read again", may: true, unsure: true) }
+    if let s = p.secrets[name], Array(s.value.utf8) == value { return Handed(ok: true) }
+    return Handed(why: "the vault couldn't be written")
+}
+
+/// Run a command destination with the value on its standard input. Its output and error output are
 /// read and dropped (a program may echo what it got); only whether it worked is kept. It runs from / (its working
 /// folder), with destEnv's environment and its pinned absolute path, within timeout.
-func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool, timeout: TimeInterval = destTimeout) -> (Bool, String?) {
-    if let why = destProgramProblem(d) { return (false, why) }
-    if let why = destFormProblem(d, name: name, value: value) { return (false, why) }
-    guard timeout >= 1 else { return (false, "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first") }
+func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool, timeout: TimeInterval = destTimeout) -> Handed {
+    if let why = destProgramProblem(d) { return Handed(why: why) }
+    if let why = destFormProblem(d, name: name, value: value) { return Handed(why: why) }
+    guard timeout >= 1 else { return Handed(why: "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first") }
     var input: [UInt8]
     switch d.stdin_form ?? "line" {
     case "value": input = value
@@ -277,12 +294,17 @@ func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool
     var r = runProcess(d.program!, destArgs(d.args ?? [], name: name), env: destEnv(d, name: name, rotate: rotate), stdin: input,
                        timeout: timeout, maxStdout: 1 << 16, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
-    if let why = r.refused { return (false, r.written == 0 ? why : "stopped while its value was being written: " + why) }
-    if r.cancelled { return (false, "stopped: the program that asked went away") }
-    if r.timedOut { return (false, "it didn't finish within \(Int(timeout)) s") }
-    if r.interrupted { return (false, "the vault was stopped while it ran") }
-    if r.tooLarge { return (false, "it wrote more than 64 KiB") }
-    return r.status == 0 ? (true, nil) : (false, "its program exited with \(r.status)")
+    // (Nothing of the value went to its input: it can't have it.)
+    let got = r.written > 0
+    func stopped(_ why: String) -> Handed { Handed(why: why, may: got, unsure: got) }
+    if let why = r.refused { return stopped(got ? "stopped while its value was being written: " + why : why) }
+    if r.cancelled { return stopped("stopped: the program that asked went away") }
+    if r.timedOut { return stopped("it didn't finish within \(Int(timeout)) s") }
+    if r.interrupted { return stopped("the vault was stopped while it ran") }
+    if r.tooLarge { return stopped("it wrote more than 64 KiB") }
+    if r.status == 0 { return Handed(ok: true) }
+    guard r.spawned else { return Handed(why: "its program couldn't be started") }
+    return r.status >= 128 ? stopped("its program was ended by a signal or exited with \(r.status)") : Handed(why: "its program exited with \(r.status)", may: got)
 }
 
 /// Whether NAME already exists in a command destination, as the owner's check arguments answer: true (0), false (1),
@@ -586,7 +608,8 @@ extension UnlockServer {
                 let ruled = recordRulesOfAnother(vname, rules) { record($0) }
                 if !ruled.isEmpty { say("          " + ruled) }
             } else {
-                (ok, why) = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
+                let h = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
+                (ok, why) = (h.ok, h.why)
             }
             var one: [String: Any] = ["name": t, "ok": ok]
             if let w = why { one["reason"] = w }
@@ -892,8 +915,8 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             if !ruled.isEmpty { oprint(ruled) }
             if let why { failed.append("\(t) (\(why))") } else { reached.append(t) }
         } else {
-            let (ok, why) = runCaptureDest(d, name: name, value: value, rotate: true)
-            if ok { reached.append(t) } else { failed.append("\(t) (\(why ?? "error"))") }
+            let h = runCaptureDest(d, name: name, value: value, rotate: true)
+            if h.ok { reached.append(t) } else { failed.append("\(t) (\(h.why ?? "error"))") }
         }
     }
     let fp = captureFingerprint(captureFingerprintKey(key), name: name, value)

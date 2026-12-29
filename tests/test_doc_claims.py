@@ -10767,23 +10767,35 @@ def mint_claims():
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",
-         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
+         lambda m: fn("func mintFinish").index("(results, unsure) = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
-         lambda m: re.search(r"\} else if !reachedAny && !hadAny && !retry \{[^}]*? = mintUndo\(ctx, name, &entry, old: old\)", fn("func mintFinish"))),
+         lambda m: re.search(r"\} else if !retry && unsent == nil && !reachedAny && !unsure && \(may\.isEmpty \|\| entry\.old_key_id == nil\) \{"
+                             r"[^}]*? = mintUndo\(ctx, name, &entry, old: old\)", fn("func mintFinish"))),
         ("SECURITY.md", r"The record stops being one to deliver before the vendor is asked, so nothing that goes wrong from there on \(a stop, a full "
                         r"disk, no answer from the vendor\) leaves a deleted key for a retry to send",
          lambda m: fn("func mintUndo(").index("guard ctx.save(name, &aside, expect: e.rev) else {") < fn("func mintUndo(").index("mintDeleteKey(")
          < fn("func mintUndo(").index("if gone == .no, ctx.save(name, &e, expect: aside.rev)")
          and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.value = nil" in fn("func mintSetAside(")
          and mt.count("mintUndo(ctx, name, &entry, old: old)") == 2),
+        ("SECURITY.md", r"A destination may have the key when its program was given it and was then stopped \(its 60 seconds, the vault locking, too "
+                        r"much output\) or killed; on a rotation also when the program said it failed",
+         lambda m: "func stopped(_ why: String) -> Handed { Handed(why: why, may: got, unsure: got) }" in cap and "let got = r.written > 0" in cap
+         and all(f"if r.{x} {{ return stopped(" in cap for x in ("cancelled", "timedOut", "interrupted", "tooLarge"))
+         and "return r.status >= 128 ? stopped(" in cap and "(may.isEmpty || entry.old_key_id == nil)" in fn("func mintFinish")),
+        ("SECURITY.md", r"Before anything is sent, the record names every destination that is about to get the key as one that may have it, and what "
+                        r"each came to is written down before the next one gets anything",
+         lambda m: fn("func opMint(").index("entry.given = plan.targets") < fn("func opMint(").index("guard ctx.save(name, &entry, expect: reservedRev) else {")
+         and fn("func mintFinish").index("now.given = missing") < fn("func mintFinish").index("mintDeliver(")
+         and "now.given = e.targets.filter { may.contains($0) || next.contains($0) }" in fn("func mintDeliver")),
         ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\), with their own 180 seconds from the\s+vendor's answer",
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
          and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Moment().addingTimeInterval(captureDeliveryBudget)")),
-        ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
+        ("SECURITY.md", r"`mint revoke` names every destination still\s+holding a deleted key, or that may",
          lambda m: 'var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []' in revoke
-         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke),
+         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke
+         and revoke.index("let may = e.mayHold") < revoke.index("ctx.save(") and "if !maybe.isEmpty {" in revoke),
         ("SECURITY.md", r"whatever else it\s+sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",
          lambda m: set(re.findall(r'req\["([a-z_]+)"\]', fn("func opMint("))) == {"kind", "target", "name", "id_name", "dests", "rotate"}),
         ("SECURITY.md", r"replaces only the key this vault minted under that\s+name: the same kind, target, id name and destinations \(a narrower `--to` or another `--id-as` is refused\), never a\s+name another key or a capture holds",

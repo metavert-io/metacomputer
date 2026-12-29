@@ -56,8 +56,8 @@ folder (`providers/<name>/mint.py`).
 
 `metacomputer secrets mint --rules` shows the kinds set up (never a credential), the rules, and every key minted
 (names, ids, fingerprints, where it went, when it expires or is due). In your own terminal:
-- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it (one
-  that couldn't delete everything says what's done and what's left: run it again);
+- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it, or
+  may (one that couldn't delete everything says what's done and what's left: run it again);
 - `metacomputer secrets mint resolve NS/NAME`: when a mint got no usable answer from the vendor (a timeout, a cut
   connection), a key may exist there that the vault can't name, so the name can't be minted again until you've looked
   at the vendor (`mint --rules` says what for and when, and `secrets status` that there is one; delete any such key there)

@@ -5000,8 +5000,9 @@ AWS, Cloudflare or Fly.io themselves.
 - **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
   unknown until you resolve it, whatever else is done with its name before that (your own revoke included). Never a
   destination left holding a deleted key without saying so: a rotation deletes the old key only once every destination
-  that held it has the new one, a mint that reached no destination deletes its new key again, and `mint revoke` names
-  every destination still holding a deleted key. Mint, retry, revoke and resolve of one name never overlap.
+  that held it has the new one, a mint that reached no destination deletes its new key again, a destination that was given
+  a key and never said what became of it counts as one that may hold it, and `mint revoke` names every destination still
+  holding a deleted key, or that may. Mint, retry, revoke and resolve of one name never overlap.
 
 Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
 talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
@@ -5092,12 +5093,19 @@ Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
   vendor (with the setup that made it); when that fails, the answer says the old key is still active, and `mint retry`
   deletes it. A record that can't be written then is a failure, said, and retryable;
-- **some do:** the record keeps the value (encrypted, in the vault) until `mint retry NS/NAME` reaches the rest; a
-  rotation's old key stays active, so a destination still holding it still works;
+- **some do, or may:** the record keeps the value (encrypted, in the vault) until `mint retry NS/NAME` reaches the rest; a
+  rotation's old key stays active, so a destination still holding it still works. A destination may have the key when its
+  program was given it and was then stopped (its 60 seconds, the vault locking, too much output) or killed; on a rotation
+  also when the program said it failed, since the new key may be there in the old one's place. The answer, `mint --rules`
+  (`may_hold` with `--json`) and `mint revoke` name it;
 - **none did:** the new key is deleted at the vendor again and the earlier record is back; if the vendor refuses that
   delete, the record keeps the key for `mint retry` (or your `mint revoke`). The record stops being one to deliver before
   the vendor is asked, so nothing that goes wrong from there on (a stop, a full disk, no answer from the vendor) leaves a
-  deleted key for a retry to send: the possible key stays listed, and the answer says how you end it.
+  deleted key for a retry to send: the possible key stays listed, and the answer says how you end it. When the first
+  destination of a first mint was given the key and said it failed, the answer names it.
+
+Before anything is sent, the record names every destination that is about to get the key as one that may have it, and what
+each came to is written down before the next one gets anything: a vault stopped halfway leaves none unnamed.
 
 Every write of a name's record checks the revision it read, so nothing written by an operation that overlapped can be
 written over. A key whose id is part of it (an access key ID) is delivered too, as `--id-as NS/NAME`.
@@ -5108,8 +5116,8 @@ anything is delivered or deleted; when no rule covers it any more, only you fini
 command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAME` (your terminal, the passphrase) waits
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
-holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
+holds a deleted key's value, or may: remove it there with each store's own command, or mint a new one into the same name
+with `--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
 goes on when you run it again, and nothing delivers a deleted key or lists one nobody made meanwhile. A key that may exist
 and has no id to delete it by (a mint cut off before its
 answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
